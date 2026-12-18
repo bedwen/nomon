@@ -20,7 +20,13 @@ import {
     test,
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
 import {
+    WorkspaceScrollController,
+    WorkspaceService,
+} from '../extensions/island/services/workspaceService.js';
+import {
+    canHoverExpand,
     computeFullscreenVisibility,
     shouldRehideFullscreenPeek,
 } from '../extensions/island/ui/motionLogic.js';
@@ -130,6 +136,94 @@ describe('ui/motionLogic.js - Fullscreen Hover-Peek Rehide Guards', () => {
         assertEqual(shouldRehideFullscreenPeek({...base, inOverview: true}), false);
         assertEqual(shouldRehideFullscreenPeek({...base, fullscreenPeekViaHover: false}), false);
         assertEqual(shouldRehideFullscreenPeek({...base, inFullscreen: false}), false);
+    });
+});
+
+describe('ui/motionLogic.js - Fullscreen Hover-Expand Suppression & Compact Scroll', () => {
+    test('canHoverExpand() blocks hover expansion when expandOnHover is false or during fullscreen / fullscreenPeek', () => {
+        const base = {
+            expandOnHover: true,
+            destroyed: false,
+            hiddenForFullscreen: false,
+            inFullscreen: false,
+            fullscreenPeek: false,
+            inOverview: false,
+            mode: 'compact',
+        };
+
+        assertEqual(canHoverExpand(base), true);
+        assertEqual(canHoverExpand({...base, expandOnHover: false}), false);
+        assertEqual(canHoverExpand({...base, inFullscreen: true}), false);
+        assertEqual(canHoverExpand({...base, fullscreenPeek: true}), false);
+        assertEqual(canHoverExpand({...base, inFullscreen: true, fullscreenPeek: true}), false);
+        assertEqual(canHoverExpand({...base, hiddenForFullscreen: true}), false);
+        assertEqual(canHoverExpand({...base, inOverview: true}), false);
+        assertEqual(canHoverExpand({...base, mode: 'expanded'}), false);
+    });
+
+    test('compact-pill scroll switches workspaces cleanly without triggering hover-expansion', () => {
+        const SCROLL_DIRS = {UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, SMOOTH: 4};
+        let activeIndex = 0;
+        const handlers = new Map();
+        const mockManager = {
+            get_n_workspaces: () => 4,
+            get_active_workspace_index: () => activeIndex,
+            get_workspace_by_index: index => ({
+                activate: () => {
+                    activeIndex = index;
+                    for (const cb of (handlers.get('active-workspace-changed') ?? []))
+                        cb();
+                },
+            }),
+            connect: (signal, cb) => {
+                if (!handlers.has(signal))
+                    handlers.set(signal, []);
+                handlers.get(signal).push(cb);
+                return handlers.get(signal).length;
+            },
+            disconnect: () => {},
+        };
+
+        const tracker = new ResourceTracker();
+        const updates = [];
+        const workspaceService = new WorkspaceService(tracker, state => updates.push(state), {
+            workspaceManager: mockManager,
+            getTimestamp: () => 0,
+        });
+        const scrollController = new WorkspaceScrollController({now: () => 1000});
+
+        try {
+            // Normal compact mode with default expandOnHover=false: scroll switches workspaces
+            assertEqual(canHoverExpand({expandOnHover: false, mode: 'compact'}), false);
+            const downEvent = {
+                get_scroll_direction: () => SCROLL_DIRS.DOWN,
+                is_pointer_emulated: () => false,
+            };
+            const stepForward = scrollController.handleScrollEvent(downEvent, SCROLL_DIRS);
+            assertEqual(stepForward, 1);
+            assertEqual(workspaceService.switchRelative(stepForward), true);
+            assertEqual(activeIndex, 1);
+            assertEqual(updates.at(-1).activeIndex, 1);
+
+            // Fullscreen edge-reveal peek even with expandOnHover=true: hover never expands, scroll still switches
+            assertEqual(canHoverExpand({
+                expandOnHover: true,
+                inFullscreen: true,
+                fullscreenPeek: true,
+                mode: 'compact',
+            }), false);
+            const upEvent = {
+                get_scroll_direction: () => SCROLL_DIRS.UP,
+                is_pointer_emulated: () => false,
+            };
+            const stepBackward = scrollController.handleScrollEvent(upEvent, SCROLL_DIRS);
+            assertEqual(stepBackward, -1);
+            assertEqual(workspaceService.switchRelative(stepBackward), true);
+            assertEqual(activeIndex, 0);
+            assertEqual(updates.at(-1).activeIndex, 0);
+        } finally {
+            tracker.dispose();
+        }
     });
 });
 

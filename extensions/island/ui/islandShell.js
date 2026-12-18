@@ -316,15 +316,21 @@ export class IslandShell {
                 return Clutter.EVENT_PROPAGATE;
             }
 
-            if (!this._settings.get_boolean('expand-on-hover') ||
-                this._inFullscreen ||
-                this._fullscreenPeek ||
-                this._mode === 'expanded')
+            if (!canHoverExpand({
+                expandOnHover: this._settings.get_boolean('expand-on-hover'),
+                destroyed: this._destroyed,
+                hiddenForFullscreen: this._hiddenForFullscreen,
+                inFullscreen: this._inFullscreen,
+                fullscreenPeek: this._fullscreenPeek,
+                inOverview: this._inOverview,
+                mode: this._mode,
+            }))
                 return Clutter.EVENT_PROPAGATE;
 
             this._hoverOpenTimer = this._tracker.timeout(HOVER_OPEN_DELAY_MS, () => {
                 this._hoverOpenTimer = 0;
                 if (canHoverExpand({
+                    expandOnHover: this._settings.get_boolean('expand-on-hover'),
                     destroyed: this._destroyed,
                     hiddenForFullscreen: this._hiddenForFullscreen,
                     inFullscreen: this._inFullscreen,
@@ -393,6 +399,8 @@ export class IslandShell {
 
             if (this._settings.get_boolean('workspace-scroll-switch')) {
                 this._cancelHoverTimers();
+                if (this._inFullscreen && this._fullscreenPeekViaHover)
+                    this._cancelFullscreenHideTimer();
                 const step = this._workspaceScroll.handleScrollEvent(event, Clutter.ScrollDirection);
                 if (step !== 0)
                     this._onWorkspaceStep?.(step);
