@@ -10,8 +10,8 @@ if [[ -z "$SLUG" ]]; then
     exit 1
 fi
 
-if [[ ! "$SLUG" =~ ^[a-z0-9-]+$ ]]; then
-    echo "Error: slug must contain only lowercase letters, digits, and hyphens (-). Example: quick-notes" >&2
+if ! LC_ALL=C bash -c '[[ "$1" =~ ^[a-z][a-z0-9-]*$ ]]' _ "$SLUG"; then
+    echo "Error: slug must start with a lowercase ASCII letter and contain only lowercase letters, digits, and hyphens (-). Example: quick-notes" >&2
     exit 1
 fi
 
@@ -25,7 +25,7 @@ if [[ -d "$EXT_DIR" ]]; then
     exit 1
 fi
 
-SHELL_MAJOR="$(gnome-shell --version 2>/dev/null | sed -nE 's/.* ([0-9]+)\..*/\1/p' | head -n 1)"
+SHELL_MAJOR="$(gnome-shell --version 2>/dev/null | sed -nE 's/.* ([0-9]+)\..*/\1/p' | head -n 1 || true)"
 SHELL_MAJOR="${SHELL_MAJOR:-50}"
 
 UUID="${SLUG}@nomon.local"
