@@ -251,6 +251,21 @@ describe('ui/motionLogic.js - Interrupted Crossfade & Generation Guards', () => 
         scaleGuard.dispose();
         assertEqual(scaleGuard.isCurrent(nextPressToken), false);
     });
+
+    test('GenerationGuard prevents interrupted fullscreen hide callback from unmapping a revealed pill', () => {
+        const fullscreenGuard = new GenerationGuard();
+
+        const hideToken = fullscreenGuard.next();
+        assertEqual(fullscreenGuard.isCurrent(hideToken), true);
+
+        // Reveal starts before hide finishes: stale hide onComplete must be rejected
+        const revealToken = fullscreenGuard.next();
+        assertEqual(fullscreenGuard.isCurrent(hideToken), false);
+        assertEqual(fullscreenGuard.isCurrent(revealToken), true);
+
+        fullscreenGuard.dispose();
+        assertEqual(fullscreenGuard.isCurrent(revealToken), false);
+    });
 });
 
 describe('Island UI & Extension Integration Contracts', () => {
@@ -262,6 +277,12 @@ describe('Island UI & Extension Integration Contracts', () => {
         assert(src.includes('computeCrossfadeIncomingState('), 'crossfadeViews should preserve interrupted incoming state');
         assert(src.includes('new ActorGenerationMap()'), 'crossfadeViews should use per-actor generation map');
         assert(src.includes('this._pillScaleGuard.invalidate()'), 'slideFullscreen should invalidate shared pressFeedback scale guard');
+        assert(src.includes('this._fullscreenGuard = new GenerationGuard()'), 'animator should guard fullscreen hide completion callbacks');
+        assert(src.includes('onShrinkingChanged?.(true)'), 'morphPill should notify when shrink starts');
+        assert(src.includes('onShrinkingChanged?.(false)'), 'morphPill should notify when shrink finishes or is interrupted');
+        assert(src.includes('{targetHeight = null}'), 'slideFullscreen should accept targetHeight to avoid stale shrinking pill height');
+        assert(src.includes('pill.visible = true'), 'slideFullscreen should restore pill visibility before revealing');
+        assert(src.includes('pill.visible = false'), 'slideFullscreen should unmap pill when hide completes');
     });
 
     test('islandShell.js removes pressFeedback from compact click handler and delegates relayout caching', async () => {
@@ -270,6 +291,29 @@ describe('Island UI & Extension Integration Contracts', () => {
         assert(!src.includes('this._animator.pressFeedback('), 'compact click handler should not call pressFeedback when expanding');
         assert(src.includes('new RelayoutCache('), 'IslandShell should use RelayoutCache');
         assert(src.includes('this._relayoutCache.evaluate('), 'IslandShell.relayout should evaluate cached geometry');
+        assert(src.includes('this._menuAnchor'), 'IslandShell should maintain a dedicated non-reactive menu anchor');
+        assert(src.includes('this._syncMenuAnchor(decision.geometry)'), 'IslandShell.relayout should sync menu anchor to target geometry');
+        assert(src.includes('this._syncPillReactivity()'), 'IslandShell should synchronize pill reactivity across fullscreen and shrink states');
+        assert(src.includes('onShrinkingChanged:'), 'IslandShell.relayout should wire morphPill shrink state to pill reactivity');
+        assert(src.includes('{targetHeight}'), 'IslandShell._applyVisibility should pass target compact height to slideFullscreen');
+        assert(
+            src.includes("if (this._mode === 'push')\n            this.relayout(true, 'resize');"),
+            'IslandShell.showPushNotification should relayout when already in push mode'
+        );
+    });
+
+    test('shellMenuService.js uses public GNOME Shell APIs, scopes signals, themes BoxPointer, and restores anchor', async () => {
+        const src = await readTextFile('extensions/island/services/shellMenuService.js');
+
+        assert(!src.includes('_boxPointer'), 'shellMenuService must not access private menu._boxPointer');
+        assert(!src.includes('_arrowAlignment'), 'shellMenuService must not access private menu._arrowAlignment');
+        assert(!src.includes('menu.connect('), 'shellMenuService must route menu signals through ResourceTracker');
+        assert(!src.includes('menu.disconnect('), 'shellMenuService must disconnect menu signals via ResourceTracker scope');
+        assert(src.includes('this._tracker.createScope()'), 'shellMenuService should use a child ResourceTracker scope per re-anchored menu');
+        assert(src.includes('saved.scope.dispose()'), 'shellMenuService._restoreAnchor should dispose the per-menu signal scope');
+        assert(src.includes('this._getThemedActor(menu)'), 'shellMenuService._setMenuThemeClass should theme the visible BoxPointer actor');
+        assert(src.includes('menu.box?.get_parent?.()'), 'shellMenuService._getBoxPointer should traverse public Clutter hierarchy from menu.box');
+        assert(src.includes('boxPointer.setPosition(saved.originalSourceActor, 0.5)'), 'shellMenuService._restoreAnchor should reposition BoxPointer to originalSourceActor');
     });
 
     test('extension.js uses scoped setting watchers and avoids redundant MPRIS double relayout', async () => {

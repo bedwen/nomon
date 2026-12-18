@@ -76,6 +76,10 @@ export class ShellMenuService {
         return Main.panel?.statusArea?.[name]?.menu ?? null;
     }
 
+    _getThemedActor(menu) {
+        return this._getBoxPointer(menu) ?? menu?.actor ?? null;
+    }
+
     _setMenuThemeClass(enabled) {
         const menus = [
             this._getStatusMenu('quickSettings'),
@@ -84,7 +88,7 @@ export class ShellMenuService {
 
         if (enabled) {
             for (const menu of menus) {
-                const actor = menu?.actor;
+                const actor = this._getThemedActor(menu);
                 if (!actor)
                     continue;
                 actor.add_style_class_name(THEMED_MENU_CLASS);
@@ -95,6 +99,9 @@ export class ShellMenuService {
 
         const actorsToClean = new Set(this._styledMenuActors);
         for (const menu of menus) {
+            const themedActor = this._getThemedActor(menu);
+            if (themedActor)
+                actorsToClean.add(themedActor);
             if (menu?.actor)
                 actorsToClean.add(menu.actor);
         }
@@ -128,10 +135,32 @@ export class ShellMenuService {
     _getBoxPointer(menu) {
         if (!menu)
             return null;
-        if (typeof menu._boxPointer?.setPosition === 'function')
-            return menu._boxPointer;
+
+        // Standard PopupMenu exposes its BoxPointer directly via public menu.actor
         if (typeof menu.actor?.setPosition === 'function')
             return menu.actor;
+
+        if (typeof menu.boxPointer?.setPosition === 'function')
+            return menu.boxPointer;
+
+        // QuickSettingsMenu wraps its BoxPointer inside a 0x0 St.Widget actor;
+        // walk up from public menu.box via Clutter.Actor.get_parent() to locate
+        // the BoxPointer without touching private internals.
+        let parent = menu.box?.get_parent?.() ?? null;
+        while (parent) {
+            if (typeof parent.setPosition === 'function')
+                return parent;
+            if (parent === menu.actor)
+                break;
+            parent = parent.get_parent?.() ?? null;
+        }
+
+        const children = menu.actor?.get_children?.() ?? [];
+        for (const child of children) {
+            if (typeof child?.setPosition === 'function')
+                return child;
+        }
+
         return null;
     }
 
@@ -139,11 +168,12 @@ export class ShellMenuService {
         if (!menu || !anchorActor)
             return;
 
-        // Standard PopupMenu sets menu.actor = menu._boxPointer, whereas
-        // QuickSettingsMenu wraps menu._boxPointer inside a 0x0 St.Widget actor.
+        menu.setSourceAlignment?.(alignment);
         const boxPointer = this._getBoxPointer(menu);
-        if (boxPointer)
+        if (boxPointer) {
+            boxPointer.setSourceAlignment?.(alignment);
             boxPointer.setPosition(anchorActor, alignment);
+        }
     }
 
     _toggleMenu(menu, anchorActor) {
@@ -192,23 +222,18 @@ export class ShellMenuService {
     _anchorMenuTo(menu, anchorActor) {
         if (!this._reanchoredMenus.has(menu)) {
             const originalSourceActor = menu.sourceActor;
-            const hasArrowAlignment = typeof menu._arrowAlignment === 'number';
-            const originalArrowAlignment = hasArrowAlignment ? menu._arrowAlignment : 0.5;
-            const signalId = menu.connect('open-state-changed', (_m, isOpen) => {
+            const scope = this._tracker.createScope();
+            scope.connect(menu, 'open-state-changed', (_m, isOpen) => {
                 if (!isOpen)
                     this._restoreAnchor(menu);
             });
             this._reanchoredMenus.set(menu, {
                 originalSourceActor,
-                hasArrowAlignment,
-                originalArrowAlignment,
-                signalId,
+                scope,
             });
         }
 
         menu.sourceActor = anchorActor;
-        if (typeof menu._arrowAlignment === 'number')
-            menu._arrowAlignment = 0.5;
         this._positionMenu(menu, anchorActor, 0.5);
     }
 
@@ -218,11 +243,8 @@ export class ShellMenuService {
             return;
 
         this._reanchoredMenus.delete(menu);
-        try {
-            menu.disconnect(saved.signalId);
-        } catch {
-            // Menu already destroyed
-        }
+        saved.scope.dispose();
+
         if (closeIfOpen) {
             try {
                 if (menu.isOpen)
@@ -233,8 +255,13 @@ export class ShellMenuService {
         }
         try {
             menu.sourceActor = saved.originalSourceActor;
-            if (saved.hasArrowAlignment)
-                menu._arrowAlignment = saved.originalArrowAlignment;
+            menu.setSourceAlignment?.(0.5);
+            const boxPointer = this._getBoxPointer(menu);
+            if (boxPointer) {
+                boxPointer.setSourceAlignment?.(0.5);
+                if (saved.originalSourceActor)
+                    boxPointer.setPosition(saved.originalSourceActor, 0.5);
+            }
         } catch {
             // Menu already destroyed
         }

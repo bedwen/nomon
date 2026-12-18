@@ -59,6 +59,7 @@ export class IslandShell {
         this._fullscreenPeek = false;
         this._fullscreenPeekViaHover = false;
         this._hiddenForFullscreen = false;
+        this._isShrinking = false;
         this._hoverOpenTimer = 0;
         this._hoverCloseTimer = 0;
         this._fullscreenHideTimer = 0;
@@ -119,6 +120,21 @@ export class IslandShell {
             affectsStruts: false,
             trackFullscreen: false,
         });
+
+        // Dedicated non-reactive anchor actor always synced to target layout
+        // geometry so shell menus anchor beneath the compact pill immediately
+        // even while the outer pill container is still mid-shrink.
+        this._menuAnchor = new St.Widget({
+            reactive: false,
+            can_focus: false,
+            opacity: 0,
+            width: initialWidth,
+            height: initialHeight,
+            visible: Boolean(initialGeometry),
+        });
+        if (initialGeometry)
+            this._menuAnchor.set_position(initialGeometry.x, initialGeometry.y);
+        Main.layoutManager.uiGroup.add_child(this._menuAnchor);
 
         this._tracker.addCleanup(() => this.destroy());
 
@@ -187,7 +203,23 @@ export class IslandShell {
     }
 
     get anchorActor() {
-        return this._pill;
+        return this._menuAnchor;
+    }
+
+    _syncMenuAnchor(geometry) {
+        if (!this._menuAnchor || !geometry)
+            return;
+
+        this._menuAnchor.set_position(geometry.x, geometry.y);
+        this._menuAnchor.set_size(geometry.width, geometry.height);
+        this._menuAnchor.visible = true;
+    }
+
+    _syncPillReactivity() {
+        if (!this._pill || this._destroyed)
+            return;
+
+        this._pill.reactive = !this._hiddenForFullscreen && !this._isShrinking;
     }
 
     destroy() {
@@ -233,8 +265,18 @@ export class IslandShell {
             this._pill = null;
         }
 
+        if (this._menuAnchor) {
+            try {
+                this._menuAnchor.destroy();
+            } catch {
+                // Actor already destroyed
+            }
+            this._menuAnchor = null;
+        }
+
         this._surface = null;
         this._contentBox = null;
+        this._isShrinking = false;
         this._relayoutCache.reset();
     }
 
@@ -533,8 +575,9 @@ export class IslandShell {
             const topMargin = Math.round(
                 this._settings.get_int('top-margin') * this._getScaleFactor()
             );
-            this._animator.slideFullscreen(this._pill, shouldHide, topMargin);
-            this._pill.reactive = !shouldHide;
+            const targetHeight = this._relayoutCache.lastGeometry?.height ?? null;
+            this._animator.slideFullscreen(this._pill, shouldHide, topMargin, {targetHeight});
+            this._syncPillReactivity();
             this._onVisibilityChanged?.(!shouldHide);
         }
 
@@ -556,7 +599,11 @@ export class IslandShell {
         if (this._mode === 'expanded')
             return;
 
-        this.setMode('push');
+        if (this._mode === 'push')
+            this.relayout(true, 'resize');
+        else
+            this.setMode('push');
+
         this._schedulePushDismiss(PUSH_AUTO_DISMISS_MS);
     }
 
@@ -729,13 +776,21 @@ export class IslandShell {
             return;
         }
 
-        if (!hadValidLayout)
+        if (!hadValidLayout && !this._hiddenForFullscreen)
             this._pill.visible = true;
+
+        this._syncMenuAnchor(decision.geometry);
 
         this._animator.morphPill(this._pill, decision.geometry, {
             kind,
             animate: decision.animate,
             surface: this._surface,
+            onShrinkingChanged: shrinking => {
+                if (this._destroyed || this._isShrinking === shrinking)
+                    return;
+                this._isShrinking = shrinking;
+                this._syncPillReactivity();
+            },
         });
         this._syncEdgeSensor();
     }
