@@ -9,8 +9,8 @@
  *    - VolumeService & ShellMenuService integration contracts
  * 2. Expanded View Fixed Half-Width Numbers-Only Workspaces + Symmetric Mini Quick Actions Card:
  *    - NightLightService event-driven GSettings observation, toggling, fallback, and cleanup
- *    - miniQuickActionsLogic.js presentation rules (DND, Night Light, Screenshot)
- *    - WorkspaceSectionView, MiniQuickActionsView, ExpandedSplitRow, extension.js, and CSS contracts
+ *    - miniQuickActionsLogic.js presentation rules (DND, Night Light, Screenshot, Screen Lock)
+ *    - QuickControlsSectionView, WorkspaceSectionView, MiniQuickActionsView, ExpandedSplitRow, extension.js, and CSS contracts
  */
 
 import GLib from 'gi://GLib';
@@ -38,6 +38,7 @@ import {
 import {
     MINI_QUICK_ACTION_IDS,
     resolveDndActionPresentation,
+    resolveLockScreenActionPresentation,
     resolveNightLightActionPresentation,
     resolveScreenshotActionPresentation,
 } from '../extensions/island/ui/miniQuickActionsLogic.js';
@@ -310,7 +311,7 @@ describe('2. NightLightService & MiniQuickActionsLogic', () => {
     });
 
     test('miniQuickActionsLogic.js resolves icons, accessible names, and active/reactive states', () => {
-        assertDeepEqual(MINI_QUICK_ACTION_IDS, ['dnd', 'night-light', 'screenshot']);
+        assertDeepEqual(MINI_QUICK_ACTION_IDS, ['dnd', 'night-light', 'screenshot', 'lock-screen']);
 
         assertDeepEqual(resolveDndActionPresentation({available: false, enabled: false}), {
             id: 'dnd',
@@ -363,6 +364,14 @@ describe('2. NightLightService & MiniQuickActionsLogic', () => {
             active: false,
             reactive: true,
         });
+
+        assertDeepEqual(resolveLockScreenActionPresentation(), {
+            id: 'lock-screen',
+            iconName: 'system-lock-screen-symbolic',
+            accessibleName: 'Lock screen',
+            active: false,
+            reactive: true,
+        });
     });
 });
 
@@ -386,13 +395,22 @@ describe('3. Integration & Architecture Contracts (Audio Switcher + 50/50 Split 
 
         assert(menuSrc.includes('menu.actor !== actor && !isObjectDisposed(menu.actor)'),
             'ShellMenuService must also theme QuickSettingsMenu outer actor so submenu overlays inherit dark styling');
+        assert(menuSrc.includes('lockScreen()'),
+            'ShellMenuService must implement lockScreen()');
+        assert(menuSrc.includes('Main.screenShield?.lock'),
+            'ShellMenuService.lockScreen() must prefer public Main.screenShield.lock');
+        assert(menuSrc.includes("org.gnome.ScreenSaver") && menuSrc.includes('dbusCall('),
+            'ShellMenuService.lockScreen() must provide async org.gnome.ScreenSaver D-Bus fallback via shared/async.js');
+        assert(menuSrc.includes('createCancellable'),
+            'ShellMenuService.lockScreen() must track D-Bus fallback cancellables via ResourceTracker');
     });
 
-    test('expandedView.js, workspaceSectionView.js, miniQuickActionsView.js, extension.js, and CSS satisfy 50/50 split contracts', async () => {
-        const [expandedSrc, wsSrc, miniSrc, extSrc, cssSrc] = await Promise.all([
+    test('expandedView.js, workspaceSectionView.js, miniQuickActionsView.js, quickControlsSectionView.js, extension.js, and CSS satisfy 50/50 split contracts', async () => {
+        const [expandedSrc, wsSrc, miniSrc, quickCtrlSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/ui/expandedView.js'),
             readTextFile('extensions/island/ui/workspaceSectionView.js'),
             readTextFile('extensions/island/ui/miniQuickActionsView.js'),
+            readTextFile('extensions/island/ui/quickControlsSectionView.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
         ]);
@@ -423,22 +441,38 @@ describe('3. Integration & Architecture Contracts (Audio Switcher + 50/50 Split 
         assert(wsSrc.includes('isObjectDisposed('),
             'WorkspaceSectionView must guard actors with isObjectDisposed()');
 
-        // MiniQuickActionsView: symmetric card, accessible names, active states, ResourceTracker & disposed guards
+        // MiniQuickActionsView: symmetric card, 4 actions including Screen Lock, accessible names, active states, ResourceTracker & disposed guards
         assert(miniSrc.includes('nomon-island-mini-actions-card'),
             'MiniQuickActionsView must use .nomon-island-mini-actions-card');
         assert(miniSrc.includes('nomon-island-mini-action-btn-active'),
             'MiniQuickActionsView must toggle active-state styling');
         assert(miniSrc.includes('accessible_name: accessibleName'),
             'MiniQuickActionsView must set accessible_name on every button');
+        assert(miniSrc.includes('resolveLockScreenActionPresentation'),
+            'MiniQuickActionsView must include Screen Lock action');
+        assert(miniSrc.includes('onLockScreen'),
+            'MiniQuickActionsView must accept onLockScreen callback');
         assert(miniSrc.includes('this._tracker.connect('),
             'MiniQuickActionsView must track signals with ResourceTracker');
         assert(miniSrc.includes('isObjectDisposed('),
             'MiniQuickActionsView must guard actors with isObjectDisposed()');
 
+        // QuickControlsSectionView: volume bar row must not duplicate the Screenshot button
+        assert(!quickCtrlSrc.includes('onScreenshot'),
+            'QuickControlsSectionView must remove unused onScreenshot wiring');
+        assert(!quickCtrlSrc.includes('camera-photo-symbolic'),
+            'QuickControlsSectionView must not render a duplicate Screenshot icon');
+        assert(!quickCtrlSrc.includes('Take screenshot'),
+            'QuickControlsSectionView must not render a duplicate Screenshot button');
+
         // extension.js wiring
         assert(extSrc.includes('NightLightService'), 'extension.js must instantiate NightLightService');
         assert(extSrc.includes('MiniQuickActionsView'), 'extension.js must instantiate MiniQuickActionsView');
         assert(extSrc.includes('new ExpandedSplitRow('), 'extension.js must compose top row with ExpandedSplitRow');
+        assert(extSrc.includes('onLockScreen: lockScreen'),
+            'extension.js must wire lockScreen action to MiniQuickActionsView');
+        assert(extSrc.includes('shellMenus.lockScreen()'),
+            'extension.js lockScreen helper must call shellMenus.lockScreen()');
         assert(extSrc.includes('miniQuickActionsView.updateDnd(dndState)'),
             'extension.js must forward DndService updates to MiniQuickActionsView');
         assert(extSrc.includes('miniQuickActionsView.updateNightLight(nightLightState)'),

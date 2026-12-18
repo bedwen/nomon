@@ -3,8 +3,8 @@
  *
  * Single responsibility: symmetric half-width Mini Quick Actions card placed
  * beside the Workspaces card in ExpandedView, providing compact one-click icon
- * buttons for Do Not Disturb, Night Light, and Screenshot with active-state
- * visual feedback and full accessibility.
+ * buttons for Do Not Disturb, Night Light, Screenshot, and Screen Lock with
+ * active-state visual feedback and full accessibility.
  */
 
 import Clutter from 'gi://Clutter';
@@ -13,6 +13,7 @@ import St from 'gi://St';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     resolveDndActionPresentation,
+    resolveLockScreenActionPresentation,
     resolveNightLightActionPresentation,
     resolveScreenshotActionPresentation,
 } from './miniQuickActionsLogic.js';
@@ -31,6 +32,7 @@ export class MiniQuickActionsView {
         onToggleDnd,
         onToggleNightLight,
         onScreenshot,
+        onLockScreen,
     } = {}) {
         this._tracker = tracker;
         this._destroyed = false;
@@ -93,6 +95,20 @@ export class MiniQuickActionsView {
             onScreenshot
         );
         this._buttonsBox.add_child(this._screenshotBtn);
+
+        const lockScreenSpec = resolveLockScreenActionPresentation();
+        this._lockScreenIcon = new St.Icon({
+            style_class: 'nomon-island-mini-action-icon',
+            icon_name: lockScreenSpec.iconName,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._lockScreenBtn = this._createButton(
+            this._lockScreenIcon,
+            lockScreenSpec.accessibleName,
+            onLockScreen
+        );
+        this._buttonsBox.add_child(this._lockScreenBtn);
 
         this._applyButtonState(this._dndBtn, this._dndIcon, initialDnd);
         this._applyButtonState(this._nightLightBtn, this._nightLightIcon, initialNightLight);

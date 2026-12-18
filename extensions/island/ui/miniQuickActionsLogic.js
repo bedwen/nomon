@@ -10,6 +10,7 @@ export const MINI_QUICK_ACTION_IDS = Object.freeze([
     'dnd',
     'night-light',
     'screenshot',
+    'lock-screen',
 ]);
 
 export function resolveDndActionPresentation({available = false, enabled = false} = {}) {
@@ -53,6 +54,16 @@ export function resolveScreenshotActionPresentation() {
         id: 'screenshot',
         iconName: 'camera-photo-symbolic',
         accessibleName: 'Take screenshot',
+        active: false,
+        reactive: true,
+    };
+}
+
+export function resolveLockScreenActionPresentation() {
+    return {
+        id: 'lock-screen',
+        iconName: 'system-lock-screen-symbolic',
+        accessibleName: 'Lock screen',
         active: false,
         reactive: true,
     };

@@ -83,6 +83,10 @@ export default class DynamicIslandExtension extends Extension {
             shell?.setExpanded(false);
             shellMenus.openScreenshot();
         };
+        const lockScreen = () => {
+            shell?.setExpanded(false);
+            shellMenus.lockScreen();
+        };
 
         const compactView = new CompactView(this._tracker, {
             onStopRecording: () => {
@@ -146,6 +150,7 @@ export default class DynamicIslandExtension extends Extension {
             onToggleDnd: () => dndService?.toggle(),
             onToggleNightLight: () => nightLightService?.toggle(),
             onScreenshot: openScreenshot,
+            onLockScreen: lockScreen,
         });
 
         const topActionsRow = new ExpandedSplitRow(
@@ -157,7 +162,6 @@ export default class DynamicIslandExtension extends Extension {
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
-            onScreenshot: openScreenshot,
         });
         const mediaCardView = new MediaCardView(this._tracker, {
             onPlayPause: () => mprisService?.playPause(),

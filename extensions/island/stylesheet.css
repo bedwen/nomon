@@ -954,13 +954,13 @@
 }
 
 .nomon-island-mini-actions-box {
-    spacing: 8px;
+    spacing: 5px;
 }
 
 .nomon-island-mini-action-btn {
-    min-width: 28px;
-    min-height: 28px;
-    padding: 6px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 5px;
     border-radius: 999px;
     background-color: rgba(255, 255, 255, 0.09);
     color: rgba(245, 245, 247, 0.90);
@@ -1010,7 +1010,7 @@
     icon-size: 14px;
 }
 
-/* Inline quick controls (volume slider + mute + screenshot) */
+/* Inline quick controls (volume slider + mute) */
 .nomon-island-quick-row {
     background-color: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.07);
