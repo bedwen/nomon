@@ -39,7 +39,7 @@ import {
     movePillItem,
     removePillItem,
     sanitizePillItems,
-} from '../extensions/island/ui/pillCustomizationLogic.js';
+} from '../extensions/island/logic/pillCustomizationLogic.js';
 
 describe('ui/pillCustomizationLogic.js - Registry & Sanitization', () => {
     test('exposes complete pill item registry and safe default layout', () => {
@@ -268,12 +268,14 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
     });
 
     test('expandedView.js, pillEditorView.js, compactView.js, islandShell.js, dndService.js, and extension.js satisfy GNOME Shell 50 & lifecycle contracts', async () => {
-        const [expandedSrc, editorSrc, compactSrc, shellSrc, dndSrc, extSrc, cssSrc, visualSrc] = await Promise.all([
+        const [expandedSrc, editorSrc, dragSrc, compactSrc, shellSrc, dndSrc, coordSrc, extSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/ui/expandedView.js'),
             readTextFile('extensions/island/ui/pillEditorView.js'),
+            readTextFile('extensions/island/ui/pillDragController.js'),
             readTextFile('extensions/island/ui/compactView.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/services/dndService.js'),
+            readTextFile('extensions/island/services/pillSettingsCoordinator.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
@@ -298,8 +300,8 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'PillEditorView must use ResourceTracker child scopes for dynamic widgets and drag sessions');
         assert(editorSrc.includes('isObjectDisposed('),
             'PillEditorView must guard actors with isObjectDisposed()');
-        assert(editorSrc.includes('computeDropInsertionIndex('),
-            'PillEditorView must delegate drag drop-target calculation to computeDropInsertionIndex()');
+        assert(dragSrc.includes('evaluateStripDropTarget('),
+            'PillDragController must delegate drag drop-target calculation to evaluateStripDropTarget()');
         assert(editorSrc.includes('insertOrMovePillItem('),
             'PillEditorView must commit drag reorder/insertion via insertOrMovePillItem()');
         assert(editorSrc.includes('cancelDrag()'),
@@ -348,8 +350,8 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'extension.js must instantiate PillEditorView');
         assert(extSrc.includes('DndService'),
             'extension.js must instantiate DndService');
-        assert(extSrc.includes("'pill-items'"),
-            'extension.js must read and watch pill-items in GSettings');
+        assert(extSrc.includes('PillSettingsCoordinator') && coordSrc.includes("'pill-items'"),
+            'extension.js and PillSettingsCoordinator must read and watch pill-items in GSettings');
 
         // Stylesheet & visual scenario
         for (const cls of [

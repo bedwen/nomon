@@ -179,10 +179,11 @@ describe('ui/motionLogic.js - Micro-Capsule Geometry, Margins & Status Dot', () 
 
 describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
     test('schema, prefs, MicroCapsuleView, IslandShell, extension, CSS, and visual scenario wire micro-pill-mode cleanly', async () => {
-        const [schemaSrc, prefsSrc, microSrc, shellSrc, extSrc, cssSrc, visualSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, microSrc, wsWidgetSrc, shellSrc, extSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
             readTextFile('extensions/island/ui/microCapsuleView.js'),
+            readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
@@ -199,9 +200,9 @@ describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
         assert(prefsSrc.includes("'micro-pill-mode'"),
             'prefs.js must expose a switch row for micro-pill-mode');
 
-        // Dedicated MicroCapsuleView uses dot window, status priority, disposed guards, and accessible_name
-        assert(microSrc.includes('computeCompactDotWindow('),
-            'MicroCapsuleView must reuse computeCompactDotWindow() for workspace dots');
+        // Dedicated MicroCapsuleView uses shared WorkspaceIndicatorWidget, status priority, disposed guards, and accessible_name
+        assert(microSrc.includes('WorkspaceIndicatorWidget') && wsWidgetSrc.includes('computeCompactDotWindow('),
+            'MicroCapsuleView must reuse computeCompactDotWindow() via WorkspaceIndicatorWidget');
         assert(microSrc.includes('resolveMicroCapsuleStatus('),
             'MicroCapsuleView must resolve status dot priority via resolveMicroCapsuleStatus()');
         assert(microSrc.includes('isObjectDisposed('),

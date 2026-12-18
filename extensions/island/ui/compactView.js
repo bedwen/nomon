@@ -20,15 +20,14 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     MAX_COMPACT_WORKSPACE_DOTS,
     WORKSPACE_INDICATOR_STYLES,
-    computeCompactDotWindow,
-    normalizeWorkspaceIndicatorStyle,
 } from '../logic/workspaceLogic.js';
 import {
     DEFAULT_PILL_ITEMS,
     arePillItemListsEqual,
     sanitizePillItems,
-} from './pillCustomizationLogic.js';
+} from '../logic/pillCustomizationLogic.js';
 import {isActorAlive} from './viewUtils.js';
+import {WorkspaceIndicatorWidget} from './workspaceIndicatorWidget.js';
 
 const STATS_BASE_EXTRA_WIDTH = 172;
 const STATS_TEMPERATURE_EXTRA_WIDTH = 52;
@@ -64,12 +63,7 @@ export class CompactView {
         this._mediaHasPlayer = false;
         this._mediaPlaying = false;
         this._showWorkspaceIndicator = true;
-        this._workspaceStyle = WORKSPACE_INDICATOR_STYLES.NUMBERS;
-        this._workspaceActiveIndex = 0;
         this._workspaceCount = 0;
-        this._workspaceLabelLength = 1;
-        this._visibleDotCount = 0;
-        this._workspaceDotWidgets = [];
         this._volumeAvailable = true;
         this._volumeMuted = false;
         this._dndAvailable = true;
@@ -163,7 +157,7 @@ export class CompactView {
         const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
         let workspaceExtra = 0;
         if (this._isWorkspaceVisible()) {
-            if (this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS) {
+            if (this._workspaceIndicator?.style === WORKSPACE_INDICATOR_STYLES.DOTS) {
                 const visibleDots = Math.min(this._workspaceCount, MAX_COMPACT_WORKSPACE_DOTS);
                 workspaceExtra = WORKSPACE_DOTS_BASE_EXTRA_WIDTH + visibleDots * WORKSPACE_DOT_STEP_WIDTH;
             } else {
@@ -218,41 +212,21 @@ export class CompactView {
     }
 
     _buildWorkspaceBadge(tracker, onWorkspaceClick) {
-        this._workspaceLabel = new St.Label({
-            style_class: 'nomon-island-workspace-badge-label',
-            text: '1',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
+        this._workspaceIndicator = new WorkspaceIndicatorWidget(tracker, {
+            style: WORKSPACE_INDICATOR_STYLES.NUMBERS,
+            allowNumbers: true,
+            minCount: 0,
+            dotsBoxClass: 'nomon-island-workspace-dots',
+            dotClass: 'nomon-island-workspace-dot',
+            activeDotClass: 'nomon-island-workspace-dot-active',
+            edgeDotClass: 'nomon-island-workspace-dot-edge',
+            labelClass: 'nomon-island-workspace-badge-label',
         });
-        this._workspaceLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-
-        this._workspaceDotsBox = new St.BoxLayout({
-            style_class: 'nomon-island-workspace-dots',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        for (let i = 0; i < MAX_COMPACT_WORKSPACE_DOTS; i++) {
-            const dot = new St.Widget({
-                style_class: 'nomon-island-workspace-dot',
-                y_align: Clutter.ActorAlign.CENTER,
-                visible: false,
-            });
-            this._workspaceDotsBox.add_child(dot);
-            this._workspaceDotWidgets.push(dot);
-        }
-
-        const badgeContent = new St.Widget({
-            layout_manager: new Clutter.BinLayout(),
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        badgeContent.add_child(this._workspaceLabel);
-        badgeContent.add_child(this._workspaceDotsBox);
 
         this._workspaceBtn = new St.Button({
             style_class: 'nomon-island-workspace-badge',
             accessible_name: 'Workspace 1, toggle Activities Overview',
-            child: badgeContent,
+            child: this._workspaceIndicator.actor,
             reactive: true,
             can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -490,51 +464,14 @@ export class CompactView {
         return changed;
     }
 
-    _syncWorkspaceBadgeContent() {
-        const useDots = this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS;
-        this._workspaceLabel.visible = !useDots;
-        this._workspaceDotsBox.visible = useDots;
+    _syncWorkspaceBadgeStyleClass() {
+        if (isObjectDisposed(this._workspaceBtn))
+            return;
 
-        if (useDots) {
+        if (this._workspaceIndicator?.style === WORKSPACE_INDICATOR_STYLES.DOTS)
             this._workspaceBtn.add_style_class_name('nomon-island-workspace-badge-dots');
-            const win = computeCompactDotWindow(
-                this._workspaceActiveIndex,
-                this._workspaceCount,
-                MAX_COMPACT_WORKSPACE_DOTS
-            );
-            this._visibleDotCount = win.indices.length;
-
-            for (let i = 0; i < this._workspaceDotWidgets.length; i++) {
-                const dot = this._workspaceDotWidgets[i];
-                if (i >= win.indices.length) {
-                    dot.visible = false;
-                    dot.remove_style_class_name('nomon-island-workspace-dot-active');
-                    dot.remove_style_class_name('nomon-island-workspace-dot-edge');
-                    continue;
-                }
-
-                const wsIndex = win.indices[i];
-                const isActive = wsIndex === win.activeIndex;
-                const isEdge = !isActive && (
-                    (i === 0 && win.hasMoreLeft) ||
-                    (i === win.indices.length - 1 && win.hasMoreRight)
-                );
-
-                dot.visible = true;
-                if (isActive)
-                    dot.add_style_class_name('nomon-island-workspace-dot-active');
-                else
-                    dot.remove_style_class_name('nomon-island-workspace-dot-active');
-
-                if (isEdge)
-                    dot.add_style_class_name('nomon-island-workspace-dot-edge');
-                else
-                    dot.remove_style_class_name('nomon-island-workspace-dot-edge');
-            }
-        } else {
+        else
             this._workspaceBtn.remove_style_class_name('nomon-island-workspace-badge-dots');
-            this._visibleDotCount = 0;
-        }
     }
 
     _syncWorkspaceBadgeVisibility() {
@@ -779,12 +716,10 @@ export class CompactView {
         if (!this._isAlive())
             return false;
 
-        const nextStyle = normalizeWorkspaceIndicatorStyle(style);
-        if (this._workspaceStyle === nextStyle)
+        if (!this._workspaceIndicator.setStyle(style))
             return false;
 
-        this._workspaceStyle = nextStyle;
-        this._syncWorkspaceBadgeContent();
+        this._syncWorkspaceBadgeStyleClass();
         return this._isWorkspaceVisible();
     }
 
@@ -792,33 +727,14 @@ export class CompactView {
         if (!this._isAlive())
             return false;
 
-        const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
-        const safeDisplay = Number.isFinite(displayIndex) && displayIndex > 0
-            ? Math.trunc(displayIndex)
-            : 1;
-        const safeActive = Number.isFinite(activeIndex)
-            ? Math.max(0, Math.trunc(activeIndex))
-            : Math.max(0, safeDisplay - 1);
-        const prevDotCount = this._visibleDotCount;
-        const prevLabelLength = this._workspaceLabelLength;
-        const nextLabelText = String(safeDisplay);
-
-        this._workspaceCount = safeCount;
-        this._workspaceActiveIndex = safeActive;
-        this._workspaceLabelLength = nextLabelText.length;
-        this._workspaceLabel.text = nextLabelText;
-        this._workspaceBtn.accessible_name = safeCount > 0
-            ? `Workspace ${safeDisplay} of ${safeCount}, toggle Activities Overview`
-            : `Workspace ${safeDisplay}, toggle Activities Overview`;
-        this._syncWorkspaceBadgeContent();
+        const updateResult = this._workspaceIndicator.update({activeIndex, displayIndex, count});
+        this._workspaceCount = updateResult.count;
+        this._workspaceBtn.accessible_name = updateResult.count > 0
+            ? `Workspace ${updateResult.displayIndex} of ${updateResult.count}, toggle Activities Overview`
+            : `Workspace ${updateResult.displayIndex}, toggle Activities Overview`;
+        this._syncWorkspaceBadgeStyleClass();
         const visibilityChanged = this._syncWorkspaceBadgeVisibility();
-        return visibilityChanged || (
-            this._isWorkspaceVisible() && (
-                this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS
-                    ? prevDotCount !== this._visibleDotCount
-                    : prevLabelLength !== this._workspaceLabelLength
-            )
-        );
+        return visibilityChanged || (this._isWorkspaceVisible() && updateResult.changed);
     }
 
     updateMedia({hasPlayer, playing, title}) {

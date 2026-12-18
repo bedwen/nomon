@@ -604,9 +604,10 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
     });
 
     test('islandShell.js, extension.js, schema, and prefs wire all 3 workspace layers and Wave 5 fixes', async () => {
-        const [shellSrc, extSrc, schemaSrc, prefsSrc, cssSrc, visualSrc] = await Promise.all([
+        const [shellSrc, extSrc, coordSrc, schemaSrc, prefsSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/services/pillSettingsCoordinator.js'),
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
             readTextFile('extensions/island/stylesheet.css'),
@@ -636,7 +637,8 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
         );
         assert(extSrc.includes('WorkspaceService'), 'extension.js must wire WorkspaceService');
         assert(extSrc.includes('WorkspaceSectionView'), 'extension.js must wire WorkspaceSectionView');
-        assert(extSrc.includes("'show-workspace-indicator'"), 'extension.js must watch show-workspace-indicator');
+        assert(extSrc.includes('PillSettingsCoordinator') && coordSrc.includes("'show-workspace-indicator'"),
+            'extension.js and PillSettingsCoordinator must watch show-workspace-indicator');
         assert(extSrc.includes('shell?.cancelHoverTimers()'), 'extension.js must cancel hover timers before compact control callbacks');
         assert(schemaSrc.includes('name="show-workspace-indicator"'), 'Schema must define show-workspace-indicator');
         assert(schemaSrc.includes('name="workspace-scroll-switch"'), 'Schema must define workspace-scroll-switch');

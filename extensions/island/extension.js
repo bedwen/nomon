@@ -22,6 +22,7 @@ import {MprisService} from './services/mprisService.js';
 import {NightLightService} from './services/nightLightService.js';
 import {NotificationService} from './services/notificationService.js';
 import {PanelController} from './services/panelController.js';
+import {PillSettingsCoordinator} from './services/pillSettingsCoordinator.js';
 import {ScreenRecordingService} from './services/screenRecordingService.js';
 import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
@@ -39,12 +40,7 @@ import {MicroCapsuleView} from './ui/microCapsuleView.js';
 import {MiniQuickActionsView} from './ui/miniQuickActionsView.js';
 import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
-import {
-    DEFAULT_PILL_ITEMS,
-    applyLegacyToggleToPillItems,
-    arePillItemListsEqual,
-    sanitizePillItems,
-} from './ui/pillCustomizationLogic.js';
+import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
 import {PillEditorView} from './ui/pillEditorView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
 import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
@@ -118,30 +114,22 @@ export default class DynamicIslandExtension extends Extension {
             },
         });
 
-        const readSanitizedPillItems = () => sanitizePillItems(this._settings.get_strv('pill-items'));
-        const persistPillItems = nextItems => {
-            const sanitized = sanitizePillItems(nextItems);
-            const current = this._settings.get_strv('pill-items');
-            if (!arePillItemListsEqual(current, sanitized))
-                this._settings.set_strv('pill-items', sanitized);
+        let pillEditorView = null;
+        const pillSettings = new PillSettingsCoordinator(this._tracker, this._settings, {
+            onChange: ({items, showWorkspaceIndicator}) => {
+                compactView.setPillItems(items);
+                compactView.setWorkspaceIndicatorVisible(showWorkspaceIndicator);
+                if (pillEditorView && !arePillItemListsEqual(pillEditorView.getItems(), items))
+                    pillEditorView.setItems(items);
+                shell?.relayout(true, 'resize');
+            },
+        });
 
-            const wantWorkspace = sanitized.includes('workspace');
-            if (this._settings.get_boolean('show-workspace-indicator') !== wantWorkspace)
-                this._settings.set_boolean('show-workspace-indicator', wantWorkspace);
-
-            const wantStats = sanitized.includes('stats');
-            if (this._settings.get_boolean('show-system-stats') !== wantStats)
-                this._settings.set_boolean('show-system-stats', wantStats);
-
-            return sanitized;
-        };
-
-        const initialPillItems = readSanitizedPillItems();
+        const initialPillItems = pillSettings.getItems();
         const initialWorkspaceStyle = this._settings.get_string('workspace-indicator-style');
         compactView.setPillItems(initialPillItems);
         compactView.setWorkspaceIndicatorVisible(
-            initialPillItems.includes('workspace') &&
-            this._settings.get_boolean('show-workspace-indicator')
+            pillSettings.isWorkspaceIndicatorVisible(initialPillItems)
         );
         compactView.setWorkspaceIndicatorStyle(initialWorkspaceStyle);
 
@@ -192,17 +180,12 @@ export default class DynamicIslandExtension extends Extension {
             onClick: item => activateNotification(item),
         });
 
-        const pillEditorView = new PillEditorView(this._tracker, {
+        pillEditorView = new PillEditorView(this._tracker, {
             onChangeItems: nextItems => {
-                const sanitized = persistPillItems(nextItems);
-                compactView.setPillItems(sanitized);
-                shell?.relayout(true, 'resize');
+                pillSettings.setItems(nextItems);
             },
             onResetItems: () => {
-                const defaults = persistPillItems(DEFAULT_PILL_ITEMS);
-                compactView.setPillItems(defaults);
-                pillEditorView.setItems(defaults);
-                shell?.relayout(true, 'resize');
+                pillSettings.resetItems();
             },
         });
         pillEditorView.setItems(initialPillItems);
@@ -363,14 +346,8 @@ export default class DynamicIslandExtension extends Extension {
             ['show-system-stats', 'stats-show-temperature', 'stats-update-interval'],
             changedKey => {
                 if (changedKey === 'show-system-stats') {
-                    const showStats = this._settings.get_boolean('show-system-stats');
-                    const next = applyLegacyToggleToPillItems(readSanitizedPillItems(), 'stats', showStats);
-                    if (next.changed) {
-                        this._settings.set_strv('pill-items', next.items);
-                        compactView.setPillItems(next.items);
-                        pillEditorView.setItems(next.items);
-                    }
-                    // SystemStatsService owns changed::show-system-stats -> sync() directly.
+                    // SystemStatsService owns changed::show-system-stats -> sync() directly,
+                    // and PillSettingsCoordinator owns show-system-stats <-> pill-items sync.
                     return;
                 }
                 statsService.sync();
@@ -388,35 +365,10 @@ export default class DynamicIslandExtension extends Extension {
                 'compact-width',
                 'compact-height',
                 'expanded-width',
-                'show-workspace-indicator',
                 'workspace-indicator-style',
-                'pill-items',
             ],
             changedKey => {
-                let activeItems = readSanitizedPillItems();
-                if (changedKey === 'show-workspace-indicator') {
-                    const showWs = this._settings.get_boolean('show-workspace-indicator');
-                    const next = applyLegacyToggleToPillItems(activeItems, 'workspace', showWs, 0);
-                    if (next.changed) {
-                        activeItems = next.items;
-                        this._settings.set_strv('pill-items', activeItems);
-                    }
-                } else if (changedKey === 'pill-items') {
-                    const wantWorkspace = activeItems.includes('workspace');
-                    if (this._settings.get_boolean('show-workspace-indicator') !== wantWorkspace)
-                        this._settings.set_boolean('show-workspace-indicator', wantWorkspace);
-                    const wantStats = activeItems.includes('stats');
-                    if (this._settings.get_boolean('show-system-stats') !== wantStats)
-                        this._settings.set_boolean('show-system-stats', wantStats);
-                }
-
                 const workspaceStyle = this._settings.get_string('workspace-indicator-style');
-                compactView.setPillItems(activeItems);
-                pillEditorView.setItems(activeItems);
-                compactView.setWorkspaceIndicatorVisible(
-                    activeItems.includes('workspace') &&
-                    this._settings.get_boolean('show-workspace-indicator')
-                );
                 compactView.setWorkspaceIndicatorStyle(workspaceStyle);
                 if (changedKey === 'micro-pill-mode')
                     shell.syncMicroPillMode();

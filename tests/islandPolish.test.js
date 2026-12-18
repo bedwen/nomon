@@ -392,8 +392,9 @@ describe('3. Dynamic Compact Pill Width & Symmetric Spacing', () => {
     });
 
     test('compactView.js, islandShell.js, and extension.js wire symmetric centered layout and dynamic width', async () => {
-        const [compactSrc, shellSrc, extSrc] = await Promise.all([
+        const [compactSrc, wsWidgetSrc, shellSrc, extSrc] = await Promise.all([
             readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/extension.js'),
         ]);
@@ -404,7 +405,7 @@ describe('3. Dynamic Compact Pill Width & Symmetric Spacing', () => {
             'CompactView._infoGroup must not stretch with x_expand: true and create empty gaps');
         assert(compactSrc.includes('this._statsTextSignature'),
             'CompactView.updateStats must signal relayout when formatted stat text length changes');
-        assert(compactSrc.includes('this._workspaceLabelLength'),
+        assert(wsWidgetSrc.includes('labelLengthChanged') && compactSrc.includes('updateResult.changed'),
             'CompactView.updateWorkspace must signal relayout when workspace number digit count changes');
         assert(compactSrc.includes('this._recTextLength'),
             'CompactView.updateRecording must signal relayout when recording text length changes');

@@ -14,8 +14,6 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     DEFAULT_PILL_ITEMS,
@@ -23,18 +21,16 @@ import {
     MIN_PILL_ITEMS,
     addPillItem,
     arePillItemListsEqual,
-    computeDropInsertionIndex,
     getAvailablePillItems,
     getPillItemDefinition,
     insertOrMovePillItem,
     movePillItem,
     removePillItem,
     sanitizePillItems,
-} from './pillCustomizationLogic.js';
+} from '../logic/pillCustomizationLogic.js';
+import {PillDragController} from './pillDragController.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
-const DRAG_THRESHOLD_PX = 6;
-const STRIP_DROP_VERTICAL_MARGIN_PX = 28;
 const EDITOR_FALLBACK_HEIGHT = 276;
 
 export class PillEditorView {
@@ -45,10 +41,25 @@ export class PillEditorView {
         this._items = [...DEFAULT_PILL_ITEMS];
         this._selectedId = this._items[0] ?? null;
         this._contentScope = null;
-        this._dragScope = null;
-        this._dragState = null;
         this._activeChipRecords = [];
         this._destroyed = false;
+
+        this._dragController = new PillDragController(this._tracker, {
+            isHostAlive: () => this._isAlive(),
+            getStripMetrics: () => this._getStripDropMetrics(),
+            onShowDropIndicator: slot => this._showDropIndicatorAt(slot),
+            onHideDropIndicator: () => this._hideDropIndicator(),
+            onDropInStrip: (itemId, dropSlot) => {
+                const res = insertOrMovePillItem(this._items, itemId, dropSlot);
+                if (res.changed)
+                    this._commitItems(res.items, itemId);
+            },
+            onDropOutsideStrip: itemId => {
+                const res = removePillItem(this._items, itemId);
+                if (res.changed)
+                    this._commitItems(res.items);
+            },
+        });
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-editor',
@@ -77,7 +88,7 @@ export class PillEditorView {
             return;
 
         this._destroyed = true;
-        this.cancelDrag();
+        this._dragController?.destroy();
         if (this._contentScope) {
             this._contentScope.dispose();
             this._contentScope = null;
@@ -371,7 +382,7 @@ export class PillEditorView {
                 this._rebuildContent();
             });
             this._contentScope.connect(selectBtn, 'button-press-event', (_actor, event) => {
-                return this._beginPointerDrag('active', id, chip, event);
+                return this._dragController.beginDrag('active', id, chip, event);
             });
             chip.add_child(selectBtn);
 
@@ -480,7 +491,7 @@ export class PillEditorView {
                             this._commitItems(res.items, def.id);
                     });
                     this._contentScope.connect(btn, 'button-press-event', (_actor, event) => {
-                        return this._beginPointerDrag('picker', def.id, btn, event);
+                        return this._dragController.beginDrag('picker', def.id, btn, event);
                     });
                 }
 
@@ -500,82 +511,6 @@ export class PillEditorView {
             btn.remove_style_class_name('nomon-island-editor-nudge-disabled');
         else
             btn.add_style_class_name('nomon-island-editor-nudge-disabled');
-    }
-
-    _beginPointerDrag(sourceType, itemId, sourceActor, event) {
-        if (!this._isAlive() || !event)
-            return Clutter.EVENT_PROPAGATE;
-        if (event.get_button?.() !== Clutter.BUTTON_PRIMARY)
-            return Clutter.EVENT_PROPAGATE;
-
-        this.cancelDrag();
-
-        const [startX, startY] = event.get_coords();
-        this._dragScope = this._tracker.createScope();
-        this._dragState = {
-            sourceType,
-            itemId,
-            sourceActor,
-            startX,
-            startY,
-            dragging: false,
-            dropSlot: -1,
-            dropOutsideStrip: false,
-            ghost: null,
-        };
-
-        this._dragScope.connect(global.stage, 'captured-event', (_stage, stageEvent) => {
-            return this._handleDragStageEvent(stageEvent);
-        });
-        this._dragScope.addCleanup(() => {
-            this._cleanupDragVisuals();
-        });
-
-        return Clutter.EVENT_PROPAGATE;
-    }
-
-    _startDragVisuals(pointerX, pointerY) {
-        const state = this._dragState;
-        if (!state || !this._isAlive())
-            return;
-
-        state.dragging = true;
-        if (!isObjectDisposed(state.sourceActor))
-            state.sourceActor.add_style_class_name('nomon-island-editor-chip-dragging');
-
-        const def = getPillItemDefinition(state.itemId);
-        if (def && !isObjectDisposed(Main.layoutManager?.uiGroup)) {
-            const ghost = new St.BoxLayout({
-                style_class: 'nomon-island-editor-drag-ghost',
-                reactive: false,
-                can_focus: false,
-            });
-            ghost.add_child(new St.Icon({
-                style_class: 'nomon-island-editor-chip-icon',
-                icon_name: def.iconName,
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-            ghost.add_child(new St.Label({
-                style_class: 'nomon-island-editor-chip-label',
-                text: def.shortLabel,
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-            Main.layoutManager.uiGroup.add_child(ghost);
-            state.ghost = ghost;
-            this._positionDragGhost(pointerX, pointerY);
-        }
-    }
-
-    _positionDragGhost(pointerX, pointerY) {
-        const ghost = this._dragState?.ghost;
-        if (!ghost || isObjectDisposed(ghost))
-            return;
-
-        const [, natW] = ghost.get_preferred_width(-1);
-        const [, natH] = ghost.get_preferred_height(-1);
-        const w = Number.isFinite(natW) && natW > 0 ? natW : 64;
-        const h = Number.isFinite(natH) && natH > 0 ? natH : 26;
-        ghost.set_position(Math.round(pointerX - w / 2), Math.round(pointerY - h / 2));
     }
 
     _getStripDropMetrics() {
@@ -615,104 +550,8 @@ export class PillEditorView {
             this._stripBox.remove_child(this._dropIndicator);
     }
 
-    _handleDragStageEvent(event) {
-        const state = this._dragState;
-        if (!state || !this._isAlive())
-            return Clutter.EVENT_PROPAGATE;
-
-        const eventType = event.type();
-
-        if (eventType === Clutter.EventType.KEY_PRESS &&
-            event.get_key_symbol() === Clutter.KEY_Escape) {
-            const wasDragging = state.dragging;
-            this.cancelDrag();
-            return wasDragging ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
-        }
-
-        if (eventType === Clutter.EventType.MOTION) {
-            const [px, py] = event.get_coords();
-            if (!state.dragging) {
-                const dist = Math.hypot(px - state.startX, py - state.startY);
-                if (dist < DRAG_THRESHOLD_PX)
-                    return Clutter.EVENT_PROPAGATE;
-                this._startDragVisuals(px, py);
-            }
-
-            this._positionDragGhost(px, py);
-
-            const metrics = this._getStripDropMetrics();
-            if (metrics) {
-                const margin = Math.round(STRIP_DROP_VERTICAL_MARGIN_PX * getScaleFactor());
-                const inStripBand =
-                    py >= metrics.stripY - margin &&
-                    py <= metrics.stripY + metrics.stripH + margin;
-                if (inStripBand) {
-                    const slot = computeDropInsertionIndex(px, metrics.slotRects);
-                    state.dropSlot = slot;
-                    state.dropOutsideStrip = false;
-                    this._showDropIndicatorAt(slot);
-                } else {
-                    state.dropSlot = -1;
-                    state.dropOutsideStrip = py > metrics.stripY + metrics.stripH + margin;
-                    this._hideDropIndicator();
-                }
-            }
-            return Clutter.EVENT_STOP;
-        }
-
-        if (eventType === Clutter.EventType.BUTTON_RELEASE) {
-            const {dragging, sourceType, itemId, dropSlot, dropOutsideStrip} = state;
-            this.cancelDrag();
-
-            if (!dragging)
-                return Clutter.EVENT_PROPAGATE;
-
-            if (dropSlot >= 0) {
-                const res = insertOrMovePillItem(this._items, itemId, dropSlot);
-                if (res.changed)
-                    this._commitItems(res.items, itemId);
-            } else if (sourceType === 'active' && dropOutsideStrip) {
-                const res = removePillItem(this._items, itemId);
-                if (res.changed)
-                    this._commitItems(res.items);
-            }
-            return Clutter.EVENT_STOP;
-        }
-
-        return Clutter.EVENT_PROPAGATE;
-    }
-
-    _cleanupDragVisuals() {
-        const state = this._dragState;
-        this._dragState = null;
-
-        this._hideDropIndicator();
-
-        if (state?.sourceActor && !isObjectDisposed(state.sourceActor)) {
-            try {
-                state.sourceActor.remove_style_class_name('nomon-island-editor-chip-dragging');
-            } catch {
-                // Source actor already destroyed
-            }
-        }
-
-        if (state?.ghost && !isObjectDisposed(state.ghost)) {
-            try {
-                state.ghost.destroy();
-            } catch {
-                // Ghost already destroyed
-            }
-        }
-    }
-
     cancelDrag() {
-        if (this._dragScope) {
-            const scope = this._dragScope;
-            this._dragScope = null;
-            scope.dispose();
-        } else {
-            this._cleanupDragVisuals();
-        }
+        this._dragController?.cancel();
     }
 
     getPreferredHeight(forWidth = -1) {
