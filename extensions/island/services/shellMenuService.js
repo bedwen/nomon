@@ -12,6 +12,8 @@ import St from 'gi://St';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {shouldRestoreMenuAnchor} from '../ui/motionLogic.js';
+
 const OPEN_DELAY_MS = 50;
 const THEMED_MENU_CLASS = 'nomon-island-themed-menu';
 const ANCHORED_MENU_CLASS = 'nomon-island-anchored-menu';
@@ -236,17 +238,50 @@ export class ShellMenuService {
         });
     }
 
+    _isMenuBoxPointerVisible(menu) {
+        const boxPointer = this._getBoxPointer(menu);
+        if (boxPointer && typeof boxPointer.visible === 'boolean')
+            return boxPointer.visible;
+        return Boolean(menu?.actor?.visible);
+    }
+
     _anchorMenuTo(menu, anchorActor) {
         if (!this._reanchoredMenus.has(menu)) {
             const originalSourceActor = menu.sourceActor;
             const anchoredBoxPointer = this._getBoxPointer(menu);
             anchoredBoxPointer?.add_style_class_name?.(ANCHORED_MENU_CLASS);
             const scope = this._tracker.createScope();
+
             scope.connect(menu, 'open-state-changed', (_m, isOpen) => {
-                if (!isOpen)
-                    this._restoreAnchor(menu);
                 this._notifyMenuOpenState();
+                if (shouldRestoreMenuAnchor({
+                    event: 'open-state-changed',
+                    isOpen: Boolean(isOpen),
+                    boxPointerVisible: this._isMenuBoxPointerVisible(menu),
+                }))
+                    this._restoreAnchor(menu);
             });
+
+            scope.connect(menu, 'menu-closed', () => {
+                if (shouldRestoreMenuAnchor({
+                    event: 'menu-closed',
+                    isOpen: Boolean(menu.isOpen),
+                    boxPointerVisible: this._isMenuBoxPointerVisible(menu),
+                }))
+                    this._restoreAnchor(menu);
+            });
+
+            if (anchoredBoxPointer) {
+                scope.connect(anchoredBoxPointer, 'notify::visible', () => {
+                    if (shouldRestoreMenuAnchor({
+                        event: 'notify-visible',
+                        isOpen: Boolean(menu.isOpen),
+                        boxPointerVisible: Boolean(anchoredBoxPointer.visible),
+                    }))
+                        this._restoreAnchor(menu);
+                });
+            }
+
             this._reanchoredMenus.set(menu, {
                 originalSourceActor,
                 anchoredBoxPointer,

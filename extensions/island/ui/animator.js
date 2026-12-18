@@ -13,6 +13,7 @@ import St from 'gi://St';
 
 import {
     ActorGenerationMap,
+    DEFAULT_COMPACT_HEIGHT,
     GenerationGuard,
     MAX_SCALE,
     MIN_DIMENSION,
@@ -24,7 +25,7 @@ import {
     sanitizeGeometry,
 } from './motionLogic.js';
 
-const FALLBACK_PILL_HEIGHT = 36;
+const FALLBACK_PILL_HEIGHT = DEFAULT_COMPACT_HEIGHT;
 const GEOMETRY_TRANSITION_PROPS = ['x', 'y', 'width', 'height'];
 
 export class IslandAnimator {

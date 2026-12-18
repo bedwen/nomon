@@ -9,6 +9,10 @@
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
+import {
+    WORKSPACE_INDICATOR_STYLES,
+    normalizeWorkspaceIndicatorStyle,
+} from '../services/workspaceService.js';
 import {computeHorizontalScrollTarget} from './motionLogic.js';
 
 const FALLBACK_ROW_HEIGHT = 40;
@@ -25,6 +29,8 @@ export class WorkspaceSectionView {
         this._pillScope = null;
         this._pillButtons = [];
         this._renderedCount = 0;
+        this._indicatorStyle = WORKSPACE_INDICATOR_STYLES.NUMBERS;
+        this._lastActiveIndex = 0;
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-workspace-row',
@@ -62,6 +68,19 @@ export class WorkspaceSectionView {
         this._tracker.addCleanup(() => this._clearPills());
     }
 
+    setIndicatorStyle(style) {
+        const nextStyle = normalizeWorkspaceIndicatorStyle(style);
+        if (this._indicatorStyle === nextStyle)
+            return false;
+
+        this._indicatorStyle = nextStyle;
+        if (this._renderedCount > 0) {
+            this._rebuildPills(this._renderedCount);
+            this._syncActiveState(this._lastActiveIndex);
+        }
+        return Boolean(this.actor.visible);
+    }
+
     _clearPills() {
         if (this._pillScope) {
             this._pillScope.dispose();
@@ -84,17 +103,35 @@ export class WorkspaceSectionView {
         if (count <= 0)
             return;
 
+        const useDots = this._indicatorStyle === WORKSPACE_INDICATOR_STYLES.DOTS;
         this._pillScope = this._tracker.createScope();
         for (let i = 0; i < count; i++) {
             const displayIndex = i + 1;
-            const btn = new St.Button({
-                style_class: 'nomon-island-workspace-pill',
-                label: String(displayIndex),
-                accessible_name: `Switch to workspace ${displayIndex}`,
-                reactive: true,
-                can_focus: true,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
+            let btn;
+            if (useDots) {
+                const indicator = new St.Widget({
+                    style_class: 'nomon-island-workspace-dot-indicator',
+                    x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                btn = new St.Button({
+                    style_class: 'nomon-island-workspace-dot-btn',
+                    child: indicator,
+                    accessible_name: `Switch to workspace ${displayIndex}`,
+                    reactive: true,
+                    can_focus: true,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+            } else {
+                btn = new St.Button({
+                    style_class: 'nomon-island-workspace-pill',
+                    label: String(displayIndex),
+                    accessible_name: `Switch to workspace ${displayIndex}`,
+                    reactive: true,
+                    can_focus: true,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+            }
             this._pillScope.connect(btn, 'clicked', () => {
                 this._onSelectWorkspace?.(i);
             });
@@ -105,28 +142,23 @@ export class WorkspaceSectionView {
         this._renderedCount = count;
     }
 
-    /**
-     * Updates the workspace pills. Returns true when workspace count or
-     * section visibility changed so the host shell can relayout.
-     */
-    updateWorkspace({activeIndex, count}) {
-        const previousCount = this._renderedCount;
-        const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
-        const nextVisible = safeCount > 0;
-        const visibilityChanged = this.actor.visible !== nextVisible;
-
-        this.actor.visible = nextVisible;
-
-        if (safeCount !== this._renderedCount)
-            this._rebuildPills(safeCount);
-
+    _syncActiveState(activeIndex) {
+        const useDots = this._indicatorStyle === WORKSPACE_INDICATOR_STYLES.DOTS;
         let activeButton = null;
         for (let i = 0; i < this._pillButtons.length; i++) {
             const btn = this._pillButtons[i];
             const isActive = i === activeIndex;
             const displayIndex = i + 1;
 
-            if (isActive) {
+            if (useDots) {
+                const indicator = btn.get_child?.() ?? btn.child;
+                if (isActive) {
+                    indicator?.add_style_class_name?.('nomon-island-workspace-dot-active');
+                    activeButton = btn;
+                } else {
+                    indicator?.remove_style_class_name?.('nomon-island-workspace-dot-active');
+                }
+            } else if (isActive) {
                 btn.add_style_class_name('nomon-island-workspace-pill-active');
                 activeButton = btn;
             } else {
@@ -146,6 +178,25 @@ export class WorkspaceSectionView {
                 });
             }
         }
+    }
+
+    /**
+     * Updates the workspace pills. Returns true when workspace count or
+     * section visibility changed so the host shell can relayout.
+     */
+    updateWorkspace({activeIndex, count}) {
+        const previousCount = this._renderedCount;
+        const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+        const nextVisible = safeCount > 0;
+        const visibilityChanged = this.actor.visible !== nextVisible;
+
+        this._lastActiveIndex = Number.isFinite(activeIndex) ? Math.trunc(activeIndex) : 0;
+        this.actor.visible = nextVisible;
+
+        if (safeCount !== this._renderedCount)
+            this._rebuildPills(safeCount);
+
+        this._syncActiveState(this._lastActiveIndex);
 
         return visibilityChanged || safeCount !== previousCount;
     }

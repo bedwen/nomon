@@ -9,6 +9,7 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -21,14 +22,17 @@ import {
 import {
     RelayoutCache,
     canHoverExpand,
+    classifyExpandedDismissEvent,
+    computeCompactPillStyle,
     computeFullscreenVisibility,
+    isPointerInTopRevealZone,
+    resolveCompactHeight,
     shouldRehideFullscreenPeek,
 } from './motionLogic.js';
 
 const MIN_PILL_DIMENSION = 1;
 const DEFAULT_COMPACT_WIDTH = 150;
 const DEFAULT_EXPANDED_WIDTH = 384;
-const COMPACT_HEIGHT = 36;
 const ACTIVITY_EXTRA_WIDTH = 96;
 const RECORDING_EXTRA_WIDTH = 64;
 const PUSH_BANNER_WIDTH = 360;
@@ -69,6 +73,7 @@ export class IslandShell {
         this._mode = 'compact';
         this._expandSource = null;
         this._expandedScope = null;
+        this._modalGrab = null;
         this._previousKeyFocus = null;
         this._hasActiveActivity = false;
         this._isRecording = false;
@@ -84,8 +89,11 @@ export class IslandShell {
         this._hoverCloseTimer = 0;
         this._fullscreenHideTimer = 0;
         this._pushDismissTimer = 0;
+        this._lastCompactViewStyle = null;
+        this._lastSurfaceStyle = null;
         this._destroyed = false;
 
+        this._syncCompactViewStyle();
         const scaleFactor = this._getScaleFactor();
         const initialGeometry = this._computeTargetGeometry();
         this._relayoutCache = new RelayoutCache(initialGeometry);
@@ -94,7 +102,7 @@ export class IslandShell {
             Math.round((this._settings.get_int('compact-width') || DEFAULT_COMPACT_WIDTH) * scaleFactor)
         );
         const initialWidth = initialGeometry?.width ?? fallbackWidth;
-        const initialHeight = initialGeometry?.height ?? Math.round(COMPACT_HEIGHT * scaleFactor);
+        const initialHeight = initialGeometry?.height ?? Math.round(this._getCompactHeight() * scaleFactor);
 
         // Outer chrome container owns hit-testing, layout bounds, press feedback,
         // and fullscreen slide transforms. Always initialized with positive size
@@ -120,6 +128,7 @@ export class IslandShell {
             y_expand: true,
         });
         this._surface.set_pivot_point(0.5, 0.0);
+        this._syncSurfaceRadius(initialGeometry);
 
         // Inner content container clips transitioning child views cleanly.
         // Compact header and push notification banner live in a vertical stack
@@ -184,6 +193,44 @@ export class IslandShell {
     _getScaleFactor() {
         const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
         return Number.isFinite(factor) && factor > 0 ? factor : 1;
+    }
+
+    _getCompactHeight() {
+        return resolveCompactHeight(this._settings.get_int('compact-height'));
+    }
+
+    _syncCompactViewStyle() {
+        if (!this._compactView?.actor)
+            return;
+
+        const {innerMinHeight, verticalPadding} = computeCompactPillStyle(this._getCompactHeight());
+        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px 14px;`;
+        if (this._lastCompactViewStyle === nextStyle)
+            return;
+
+        this._lastCompactViewStyle = nextStyle;
+        this._compactView.actor.set_style(nextStyle);
+    }
+
+    _syncSurfaceRadius(geometry = null) {
+        if (!this._surface)
+            return;
+
+        let nextStyle = null;
+        if (this._mode === 'compact') {
+            const scaleFactor = this._getScaleFactor();
+            const logicalHeight = geometry?.height > 0
+                ? Math.round(geometry.height / scaleFactor)
+                : this._getCompactHeight();
+            const radius = Math.round(logicalHeight / 2);
+            nextStyle = `border-radius: ${radius}px;`;
+        }
+
+        if (this._lastSurfaceStyle === nextStyle)
+            return;
+
+        this._lastSurfaceStyle = nextStyle;
+        this._surface.set_style(nextStyle);
     }
 
     _measureNaturalWidth(actor) {
@@ -467,16 +514,31 @@ export class IslandShell {
         }
     }
 
+    _isPointerHoldingReveal() {
+        if (this._pill?.hover)
+            return true;
+
+        if (typeof global.get_pointer !== 'function')
+            return false;
+
+        const [pointerX, pointerY] = global.get_pointer();
+        const geometry = this._relayoutCache.lastGeometry ?? this._computeTargetGeometry('compact');
+        const monitorY = Main.layoutManager.primaryMonitor?.y ?? 0;
+        return isPointerInTopRevealZone(pointerX, pointerY, geometry, monitorY);
+    }
+
     _scheduleFullscreenRehide(delayMs) {
         this._cancelFullscreenHideTimer();
         this._fullscreenHideTimer = this._tracker.timeout(delayMs, () => {
             this._fullscreenHideTimer = 0;
+            const pillHover = Boolean(this._pill?.hover);
+            const pointerHolding = pillHover || this._isPointerHoldingReveal();
             if (shouldRehideFullscreenPeek({
                 inFullscreen: this._inFullscreen,
                 inOverview: this._inOverview,
                 fullscreenPeekViaHover: this._fullscreenPeekViaHover,
                 fullscreenNotificationReveal: this._fullscreenNotificationReveal,
-                pillHover: Boolean(this._pill?.hover),
+                pillHover: pointerHolding,
                 mode: this._mode,
                 menuOpen: this._menuOpen,
             })) {
@@ -484,6 +546,16 @@ export class IslandShell {
                 this._fullscreenPeekViaHover = false;
                 this._fullscreenNotificationReveal = false;
                 this._applyVisibility();
+            } else if (pointerHolding && !pillHover && shouldRehideFullscreenPeek({
+                inFullscreen: this._inFullscreen,
+                inOverview: this._inOverview,
+                fullscreenPeekViaHover: this._fullscreenPeekViaHover,
+                fullscreenNotificationReveal: this._fullscreenNotificationReveal,
+                pillHover: false,
+                mode: this._mode,
+                menuOpen: this._menuOpen,
+            })) {
+                this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
             }
             return false;
         });
@@ -625,28 +697,58 @@ export class IslandShell {
             this.setMode('expanded', {source: 'shortcut', focus: true});
     }
 
+    _isActorInsidePill(actor) {
+        return Boolean(
+            actor &&
+            this._pill &&
+            (actor === this._pill || this._pill.contains(actor))
+        );
+    }
+
     _enterExpandedDismissScope() {
         this._exitExpandedDismissScope();
         this._expandedScope = this._tracker.createScope();
 
-        this._expandedScope.connect(global.stage, 'captured-event', (_stage, event) => {
+        let captureTarget = global.stage;
+        if (typeof Main.pushModal === 'function' && this._pill) {
+            try {
+                this._modalGrab = Main.pushModal(this._pill, {
+                    actionMode: Shell.ActionMode.POPUP,
+                });
+                captureTarget = this._pill;
+            } catch {
+                this._modalGrab = null;
+                captureTarget = global.stage;
+            }
+        }
+
+        this._expandedScope.connect(captureTarget, 'captured-event', (_actor, event) => {
             if (this._destroyed || this._mode !== 'expanded' || !this._pill)
                 return Clutter.EVENT_PROPAGATE;
 
-            const type = event.type();
-            if (type === Clutter.EventType.KEY_PRESS &&
-                event.get_key_symbol() === Clutter.KEY_Escape) {
-                this.setMode('compact');
-                return Clutter.EVENT_STOP;
+            const eventType = event.type();
+            const keySymbol = eventType === Clutter.EventType.KEY_PRESS
+                ? event.get_key_symbol()
+                : null;
+            let targetInsidePill = false;
+            if (eventType === Clutter.EventType.BUTTON_PRESS ||
+                eventType === Clutter.EventType.TOUCH_BEGIN) {
+                const target = typeof global.stage?.get_event_actor === 'function'
+                    ? global.stage.get_event_actor(event)
+                    : (event.get_source?.() ?? null);
+                targetInsidePill = this._isActorInsidePill(target);
             }
 
-            if (type === Clutter.EventType.BUTTON_PRESS ||
-                type === Clutter.EventType.TOUCH_BEGIN) {
-                const target = event.get_source();
-                if (target && target !== this._pill && !this._pill.contains(target)) {
-                    this.setMode('compact');
-                    return Clutter.EVENT_PROPAGATE;
-                }
+            const action = classifyExpandedDismissEvent({
+                eventType,
+                keySymbol,
+                targetInsidePill,
+                types: Clutter.EventType,
+                escapeKey: Clutter.KEY_Escape,
+            });
+            if (action === 'collapse-stop') {
+                this.setMode('compact');
+                return Clutter.EVENT_STOP;
             }
 
             return Clutter.EVENT_PROPAGATE;
@@ -657,6 +759,16 @@ export class IslandShell {
         if (this._expandedScope) {
             this._expandedScope.dispose();
             this._expandedScope = null;
+        }
+
+        const grab = this._modalGrab;
+        this._modalGrab = null;
+        if (grab) {
+            try {
+                Main.popModal(grab);
+            } catch {
+                // Modal grab already popped
+            }
         }
     }
 
@@ -703,9 +815,12 @@ export class IslandShell {
             fullscreenNotificationReveal: this._fullscreenNotificationReveal,
             hoverRevealEnabled: hoverEnabled,
         });
-        this._edgeBarrier.syncGeometry(
-            Math.round(this._settings.get_int('compact-width') * scaleFactor)
-        );
+        const actualCompactWidth =
+            (this._mode === 'compact' ? this._relayoutCache.lastGeometry?.width : null) ??
+            this._computeTargetGeometry('compact')?.width ??
+            Math.round((this._settings.get_int('compact-width') || DEFAULT_COMPACT_WIDTH) * scaleFactor);
+
+        this._edgeBarrier.syncGeometry(actualCompactWidth, scaleFactor);
         this._edgeBarrier.setEnabled(shouldSenseEdge);
     }
 
@@ -748,10 +863,13 @@ export class IslandShell {
                 this.relayout(false);
             }
 
+            const scaleFactor = this._getScaleFactor();
             const topMargin = Math.round(
-                this._settings.get_int('top-margin') * this._getScaleFactor()
+                this._settings.get_int('top-margin') * scaleFactor
             );
-            const targetHeight = this._relayoutCache.lastGeometry?.height ?? null;
+            const targetHeight =
+                this._relayoutCache.lastGeometry?.height ??
+                Math.round(this._getCompactHeight() * scaleFactor);
             this._animator.slideFullscreen(this._pill, shouldHide, topMargin, {targetHeight});
             this._syncPillReactivity();
             this._onVisibilityChanged?.(!shouldHide);
@@ -810,9 +928,9 @@ export class IslandShell {
         if (nextMode === 'expanded') {
             this._expandSource = source;
             this._surface.add_style_class_name('nomon-island-pill-expanded');
+            this._previousKeyFocus = global.stage?.get_key_focus?.() ?? null;
             this._enterExpandedDismissScope();
             if (focus) {
-                this._previousKeyFocus = global.stage?.get_key_focus?.() ?? null;
                 this._expandedScope?.idle(() => {
                     if (!this._destroyed && this._mode === 'expanded')
                         this._expandedView.focusDefault?.();
@@ -896,10 +1014,14 @@ export class IslandShell {
             extraWidth +
             (this._hasActiveActivity ? Math.round(ACTIVITY_EXTRA_WIDTH * scaleFactor) : 0) +
             (this._isRecording ? Math.round(RECORDING_EXTRA_WIDTH * scaleFactor) : 0);
+        const chromeAllowance = Math.round(4 * scaleFactor);
+        const verticalChromeAllowance = Math.round(2 * scaleFactor);
         const natCompactWidth = this._measureNaturalWidth(this._compactView.actor);
-        const width = Math.max(estimatedWidth, natCompactWidth);
+        const requiredCompactWidth = natCompactWidth > 0 ? natCompactWidth + chromeAllowance : 0;
+        const width = Math.max(estimatedWidth, requiredCompactWidth);
         const natCompactHeight = this._measureNaturalHeight(this._compactView.actor, width);
-        const height = Math.max(scaledCompactHeight, natCompactHeight);
+        const requiredCompactHeight = natCompactHeight > 0 ? natCompactHeight + verticalChromeAllowance : 0;
+        const height = Math.max(scaledCompactHeight, requiredCompactHeight);
         return {width, height};
     }
 
@@ -910,10 +1032,12 @@ export class IslandShell {
             monitor.width < MIN_PILL_DIMENSION || monitor.height < MIN_PILL_DIMENSION)
             return null;
 
+        this._syncCompactViewStyle();
+
         const scaleFactor = this._getScaleFactor();
         const scaledCompactHeight = Math.max(
             MIN_PILL_DIMENSION,
-            Math.round(COMPACT_HEIGHT * scaleFactor)
+            Math.round(this._getCompactHeight() * scaleFactor)
         );
         const edgeMargin = Math.round(16 * scaleFactor);
 
@@ -1005,6 +1129,7 @@ export class IslandShell {
 
         const hadValidLayout = this._relayoutCache.hasValidLayout;
         const decision = this._relayoutCache.evaluate(geometry, animate);
+        this._syncSurfaceRadius(decision.geometry ?? geometry);
         if (!decision.shouldApply) {
             this._syncEdgeSensor();
             return;

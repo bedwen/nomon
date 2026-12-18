@@ -13,6 +13,9 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 
 const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
 const ANIMATION_SPEED_KEY = 'animation-speed';
+const WORKSPACE_INDICATOR_STYLE_KEY = 'workspace-indicator-style';
+const WORKSPACE_STYLE_LABELS = ['GNOME Dots', 'Numbers'];
+const WORKSPACE_STYLE_VALUES = ['dots', 'numbers'];
 const MIN_SPEED_FACTOR = 0.5;
 const MAX_SPEED_FACTOR = 2.0;
 
@@ -159,8 +162,9 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             settings,
             'show-workspace-indicator',
             'Show workspace indicator',
-            'Display the active workspace number in the compact pill. Click it to toggle Overview.'
+            'Display the active workspace indicator in the compact pill. Click it to toggle Overview.'
         );
+        this._addWorkspaceStyleRow(workspacesGroup, settings, signalIds);
         this._addSwitch(
             workspacesGroup,
             settings,
@@ -226,8 +230,19 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'compact-width',
             'Compact width (px)',
             'Base width of the idle pill.',
-            100,
+            80,
             320,
+            4
+        );
+        this._addIntSpin(
+            layoutGroup,
+            settings,
+            'compact-height',
+            'Compact height (px)',
+            'Height of the idle pill.',
+            26,
+            44,
+            1,
             4
         );
         this._addIntSpin(
@@ -258,7 +273,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         return row;
     }
 
-    _addIntSpin(group, settings, key, title, subtitle, min, max, step) {
+    _addIntSpin(group, settings, key, title, subtitle, min, max, step, pageIncrement = step) {
         const row = new Adw.SpinRow({
             title,
             subtitle,
@@ -266,6 +281,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
                 lower: min,
                 upper: max,
                 step_increment: step,
+                page_increment: pageIncrement,
                 value: settings.get_int(key),
             }),
         });
@@ -311,6 +327,51 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             syncing = true;
             try {
                 row.value = durationScaleToSpeed(settings.get_double(ANIMATION_SPEED_KEY));
+            } finally {
+                syncing = false;
+            }
+        });
+        signalIds.push(changedId);
+
+        return row;
+    }
+
+    _addWorkspaceStyleRow(group, settings, signalIds) {
+        let syncing = false;
+        const styleToIndex = value => {
+            const idx = WORKSPACE_STYLE_VALUES.indexOf(value);
+            return idx >= 0 ? idx : WORKSPACE_STYLE_VALUES.indexOf('numbers');
+        };
+
+        const row = new Adw.ComboRow({
+            title: 'Workspace indicator style',
+            subtitle: 'Choose between GNOME-style dots with an active dash or numbered pills.',
+            model: Gtk.StringList.new(WORKSPACE_STYLE_LABELS),
+            selected: styleToIndex(settings.get_string(WORKSPACE_INDICATOR_STYLE_KEY)),
+        });
+        group.add(row);
+
+        row.connect('notify::selected', () => {
+            if (syncing)
+                return;
+
+            const nextValue = WORKSPACE_STYLE_VALUES[row.selected] ?? 'numbers';
+            syncing = true;
+            try {
+                if (settings.get_string(WORKSPACE_INDICATOR_STYLE_KEY) !== nextValue)
+                    settings.set_string(WORKSPACE_INDICATOR_STYLE_KEY, nextValue);
+            } finally {
+                syncing = false;
+            }
+        });
+
+        const changedId = settings.connect(`changed::${WORKSPACE_INDICATOR_STYLE_KEY}`, () => {
+            if (syncing)
+                return;
+
+            syncing = true;
+            try {
+                row.selected = styleToIndex(settings.get_string(WORKSPACE_INDICATOR_STYLE_KEY));
             } finally {
                 syncing = false;
             }

@@ -9,6 +9,9 @@
 export const MIN_DIMENSION = 1;
 export const MIN_SCALE = 0.05;
 export const MAX_SCALE = 10.0;
+export const MIN_COMPACT_HEIGHT = 26;
+export const MAX_COMPACT_HEIGHT = 44;
+export const DEFAULT_COMPACT_HEIGHT = 32;
 
 const MIN_ANIMATION_DURATION_MS = 40;
 const SMALL_DELTA_THRESHOLD_PX = 48;
@@ -369,4 +372,105 @@ export function shouldDeliverPushNotification({
     if (doNotDisturb && !isCritical)
         return false;
     return true;
+}
+
+/**
+ * Pure hit-test for the top-edge fullscreen reveal zone.
+ * Covers the pill's horizontal span [geometry.x, geometry.x + geometry.width]
+ * and vertically from the monitor's top edge (monitorY) through the bottom of
+ * the pill (geometry.y + geometry.height), closing the topMargin dead zone.
+ */
+export function isPointerInTopRevealZone(pointerX, pointerY, geometry, monitorY = 0) {
+    if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY) || !Number.isFinite(monitorY))
+        return false;
+
+    if (!geometry ||
+        !Number.isFinite(geometry.x) || !Number.isFinite(geometry.y) ||
+        !Number.isFinite(geometry.width) || !Number.isFinite(geometry.height) ||
+        geometry.width <= 0 || geometry.height <= 0)
+        return false;
+
+    return (
+        pointerX >= geometry.x &&
+        pointerX <= geometry.x + geometry.width &&
+        pointerY >= monitorY &&
+        pointerY <= geometry.y + geometry.height
+    );
+}
+
+/**
+ * Classifies a captured stage/modal event while the island is expanded.
+ * Returns 'collapse-stop' to collapse to compact mode and stop propagation,
+ * or 'propagate' to let interactive controls inside the pill handle the event.
+ */
+export function classifyExpandedDismissEvent({
+    eventType,
+    keySymbol = null,
+    targetInsidePill = false,
+    types = {},
+    escapeKey = null,
+} = {}) {
+    if (escapeKey !== null && eventType === types.KEY_PRESS && keySymbol === escapeKey)
+        return 'collapse-stop';
+
+    if ((eventType === types.BUTTON_PRESS || eventType === types.TOUCH_BEGIN) && !targetInsidePill)
+        return 'collapse-stop';
+
+    return 'propagate';
+}
+
+/**
+ * Pure lifecycle decision helper for ShellMenuService deferred anchor restore.
+ * Prevents restoring an unmapped panel sourceActor while the BoxPointer close
+ * animation is still visible, while guaranteeing restoration once closed and
+ * hidden (and never restoring during a rapid re-open).
+ */
+export function shouldRestoreMenuAnchor({
+    event = '',
+    isOpen = false,
+    boxPointerVisible = false,
+} = {}) {
+    if (isOpen)
+        return false;
+
+    if (event === 'open-state-changed')
+        return !boxPointerVisible;
+
+    if (event === 'menu-closed')
+        return true;
+
+    if (event === 'notify-visible')
+        return !boxPointerVisible;
+
+    return false;
+}
+
+/**
+ * Resolves and clamps the compact-height preference to the safe [26, 44] px
+ * range, falling back to DEFAULT_COMPACT_HEIGHT (32) for invalid values.
+ */
+export function resolveCompactHeight(rawHeight) {
+    if (!Number.isFinite(rawHeight) || rawHeight <= 0)
+        return DEFAULT_COMPACT_HEIGHT;
+
+    return clamp(Math.round(rawHeight), MIN_COMPACT_HEIGHT, MAX_COMPACT_HEIGHT);
+}
+
+/**
+ * Computes compact pill styling metrics derived from compact-height:
+ * - borderRadius: Math.round(height / 2) for a true capsule silhouette
+ * - verticalPadding: scaled smoothly from 2px (at 26px) to 6px (at 44px)
+ * - innerMinHeight: logical height minus the 2px outer surface border
+ */
+export function computeCompactPillStyle(height) {
+    const safeHeight = resolveCompactHeight(height);
+    const borderRadius = Math.round(safeHeight / 2);
+    const verticalPadding = clamp(Math.round((safeHeight - 20) / 4), 2, 6);
+    const innerMinHeight = Math.max(0, safeHeight - 2);
+    return {
+        height: safeHeight,
+        borderRadius,
+        verticalPadding,
+        innerMinHeight,
+    };
 }

@@ -15,10 +15,20 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {
+    MAX_COMPACT_WORKSPACE_DOTS,
+    WORKSPACE_INDICATOR_STYLES,
+    computeCompactDotWindow,
+    normalizeWorkspaceIndicatorStyle,
+} from '../services/workspaceService.js';
+
 const STATS_BASE_EXTRA_WIDTH = 172;
 const STATS_TEMPERATURE_EXTRA_WIDTH = 52;
-const NOTIF_BADGE_EXTRA_WIDTH = 26;
-const WORKSPACE_BADGE_EXTRA_WIDTH = 28;
+const BATTERY_EXTRA_WIDTH = 58;
+const NOTIF_BADGE_EXTRA_WIDTH = 28;
+const WORKSPACE_BADGE_EXTRA_WIDTH = 32;
+const WORKSPACE_DOTS_BASE_EXTRA_WIDTH = 24;
+const WORKSPACE_DOT_STEP_WIDTH = 10;
 const HOT_THRESHOLD_PERCENT = 85;
 const HOT_THRESHOLD_CELSIUS = 85;
 
@@ -26,8 +36,15 @@ export class CompactView {
     constructor(tracker, {onStopRecording, onWorkspaceClick} = {}) {
         this._statsExtraWidth = 0;
         this._hasUnreadNotifs = false;
+        this._batteryPresent = false;
+        this._batteryTextLength = 0;
+        this._clockTextLength = 0;
         this._showWorkspaceIndicator = false;
+        this._workspaceStyle = WORKSPACE_INDICATOR_STYLES.NUMBERS;
+        this._workspaceActiveIndex = 0;
         this._workspaceCount = 0;
+        this._visibleDotCount = 0;
+        this._workspaceDotWidgets = [];
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-compact',
@@ -50,16 +67,24 @@ export class CompactView {
     }
 
     /**
-     * Extra pill width (px) required by the optional system stats group and badges.
+     * Extra pill width (px) required by the optional system stats group, battery, and badges.
      */
     getExtraWidth(scaleFactor = 1) {
         const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
-        const workspaceExtra = this._showWorkspaceIndicator && this._workspaceCount > 0
-            ? WORKSPACE_BADGE_EXTRA_WIDTH
-            : 0;
+        let workspaceExtra = 0;
+        if (this._showWorkspaceIndicator && this._workspaceCount > 0) {
+            if (this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS) {
+                const visibleDots = Math.min(this._workspaceCount, MAX_COMPACT_WORKSPACE_DOTS);
+                workspaceExtra = WORKSPACE_DOTS_BASE_EXTRA_WIDTH + visibleDots * WORKSPACE_DOT_STEP_WIDTH;
+            } else {
+                workspaceExtra = WORKSPACE_BADGE_EXTRA_WIDTH;
+            }
+        }
+
         const logicalExtra =
             this._statsExtraWidth +
             workspaceExtra +
+            (this._batteryPresent ? BATTERY_EXTRA_WIDTH : 0) +
             (this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0);
         return Math.round(logicalExtra * safeScale);
     }
@@ -68,12 +93,38 @@ export class CompactView {
         this._workspaceLabel = new St.Label({
             style_class: 'nomon-island-workspace-badge-label',
             text: '1',
+            x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._workspaceLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+
+        this._workspaceDotsBox = new St.BoxLayout({
+            style_class: 'nomon-island-workspace-dots',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        for (let i = 0; i < MAX_COMPACT_WORKSPACE_DOTS; i++) {
+            const dot = new St.Widget({
+                style_class: 'nomon-island-workspace-dot',
+                y_align: Clutter.ActorAlign.CENTER,
+                visible: false,
+            });
+            this._workspaceDotsBox.add_child(dot);
+            this._workspaceDotWidgets.push(dot);
+        }
+
+        const badgeContent = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        badgeContent.add_child(this._workspaceLabel);
+        badgeContent.add_child(this._workspaceDotsBox);
+
         this._workspaceBtn = new St.Button({
             style_class: 'nomon-island-workspace-badge',
             accessible_name: 'Workspace 1, toggle Activities Overview',
-            child: this._workspaceLabel,
+            child: badgeContent,
             reactive: true,
             can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -81,6 +132,53 @@ export class CompactView {
         });
         tracker.connect(this._workspaceBtn, 'clicked', () => onWorkspaceClick?.());
         this.actor.add_child(this._workspaceBtn);
+    }
+
+    _syncWorkspaceBadgeContent() {
+        const useDots = this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS;
+        this._workspaceLabel.visible = !useDots;
+        this._workspaceDotsBox.visible = useDots;
+
+        if (useDots) {
+            this._workspaceBtn.add_style_class_name('nomon-island-workspace-badge-dots');
+            const win = computeCompactDotWindow(
+                this._workspaceActiveIndex,
+                this._workspaceCount,
+                MAX_COMPACT_WORKSPACE_DOTS
+            );
+            this._visibleDotCount = win.indices.length;
+
+            for (let i = 0; i < this._workspaceDotWidgets.length; i++) {
+                const dot = this._workspaceDotWidgets[i];
+                if (i >= win.indices.length) {
+                    dot.visible = false;
+                    dot.remove_style_class_name('nomon-island-workspace-dot-active');
+                    dot.remove_style_class_name('nomon-island-workspace-dot-edge');
+                    continue;
+                }
+
+                const wsIndex = win.indices[i];
+                const isActive = wsIndex === win.activeIndex;
+                const isEdge = !isActive && (
+                    (i === 0 && win.hasMoreLeft) ||
+                    (i === win.indices.length - 1 && win.hasMoreRight)
+                );
+
+                dot.visible = true;
+                if (isActive)
+                    dot.add_style_class_name('nomon-island-workspace-dot-active');
+                else
+                    dot.remove_style_class_name('nomon-island-workspace-dot-active');
+
+                if (isEdge)
+                    dot.add_style_class_name('nomon-island-workspace-dot-edge');
+                else
+                    dot.remove_style_class_name('nomon-island-workspace-dot-edge');
+            }
+        } else {
+            this._workspaceBtn.remove_style_class_name('nomon-island-workspace-badge-dots');
+            this._visibleDotCount = 0;
+        }
     }
 
     _syncWorkspaceBadgeVisibility() {
@@ -101,6 +199,7 @@ export class CompactView {
             text: '0:00',
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._recLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
         recBox.add_child(this._recLabel);
         recBox.add_child(new St.Icon({
             style_class: 'nomon-island-rec-icon',
@@ -121,11 +220,17 @@ export class CompactView {
     }
 
     _buildInfoGroup() {
-        this._infoGroup = new St.BoxLayout({
-            style_class: 'nomon-island-info',
+        this._infoGroup = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
             x_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
+            y_expand: true,
             reactive: true,
+        });
+
+        this._infoRow = new St.BoxLayout({
+            style_class: 'nomon-island-info',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
         });
 
         this._activityDot = new St.Widget({
@@ -133,7 +238,7 @@ export class CompactView {
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
         });
-        this._infoGroup.add_child(this._activityDot);
+        this._infoRow.add_child(this._activityDot);
 
         this._trackLabel = new St.Label({
             style_class: 'nomon-island-compact-track',
@@ -141,16 +246,15 @@ export class CompactView {
             visible: false,
         });
         this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this._infoGroup.add_child(this._trackLabel);
-
-        this._infoGroup.add_child(new St.Widget({x_expand: true}));
+        this._infoRow.add_child(this._trackLabel);
 
         this._clockLabel = new St.Label({
             style_class: 'nomon-island-clock',
             text: '--:--',
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._infoGroup.add_child(this._clockLabel);
+        this._clockLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        this._infoRow.add_child(this._clockLabel);
 
         // Unread notifications: a plain white bell with a single white dot
         this._notifBadge = new St.Widget({
@@ -174,7 +278,7 @@ export class CompactView {
             x_expand: true,
             y_expand: true,
         }));
-        this._infoGroup.add_child(this._notifBadge);
+        this._infoRow.add_child(this._notifBadge);
 
         this._batteryBox = new St.BoxLayout({
             style_class: 'nomon-island-battery-box',
@@ -190,13 +294,14 @@ export class CompactView {
             style_class: 'nomon-island-battery-label',
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._batteryLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
         this._batteryBox.add_child(this._batteryIcon);
         this._batteryBox.add_child(this._batteryLabel);
-        this._infoGroup.add_child(this._batteryBox);
+        this._infoRow.add_child(this._batteryBox);
 
         this._buildStatsGroup();
 
-        this._infoGroup.add_child(new St.Widget({x_expand: true}));
+        this._infoGroup.add_child(this._infoRow);
         this.actor.add_child(this._infoGroup);
     }
 
@@ -219,7 +324,7 @@ export class CompactView {
         this._statsGroup.add_child(this._cpuChip.box);
         this._statsGroup.add_child(this._memChip.box);
         this._statsGroup.add_child(this._tempChip.box);
-        this._infoGroup.add_child(this._statsGroup);
+        this._infoRow.add_child(this._statsGroup);
     }
 
     _createStatChip(caption) {
@@ -295,15 +400,28 @@ export class CompactView {
     }
 
     updateClock({timeText}) {
-        this._clockLabel.text = timeText;
+        const nextText = timeText ?? '';
+        const prevLength = this._clockTextLength;
+        this._clockLabel.text = nextText;
+        this._clockTextLength = nextText.length;
+        return prevLength !== this._clockTextLength;
     }
 
     updateBattery({present, percentage, iconName}) {
-        this._batteryBox.visible = Boolean(present);
-        if (present) {
+        const nextPresent = Boolean(present);
+        const nextText = nextPresent ? `${percentage}%` : '';
+        const changed =
+            this._batteryPresent !== nextPresent ||
+            this._batteryTextLength !== nextText.length;
+
+        this._batteryPresent = nextPresent;
+        this._batteryTextLength = nextText.length;
+        this._batteryBox.visible = nextPresent;
+        if (nextPresent) {
             this._batteryIcon.icon_name = iconName;
-            this._batteryLabel.text = `${percentage}%`;
+            this._batteryLabel.text = nextText;
         }
+        return changed;
     }
 
     updateNotifications({count}) {
@@ -322,17 +440,38 @@ export class CompactView {
         return this._syncWorkspaceBadgeVisibility();
     }
 
-    updateWorkspace({displayIndex, count}) {
+    setWorkspaceIndicatorStyle(style) {
+        const nextStyle = normalizeWorkspaceIndicatorStyle(style);
+        if (this._workspaceStyle === nextStyle)
+            return false;
+
+        this._workspaceStyle = nextStyle;
+        this._syncWorkspaceBadgeContent();
+        return Boolean(this._showWorkspaceIndicator && this._workspaceCount > 0);
+    }
+
+    updateWorkspace({activeIndex, displayIndex, count}) {
         const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
         const safeDisplay = Number.isFinite(displayIndex) && displayIndex > 0
             ? Math.trunc(displayIndex)
             : 1;
+        const safeActive = Number.isFinite(activeIndex)
+            ? Math.max(0, Math.trunc(activeIndex))
+            : Math.max(0, safeDisplay - 1);
+        const prevDotCount = this._visibleDotCount;
+
         this._workspaceCount = safeCount;
+        this._workspaceActiveIndex = safeActive;
         this._workspaceLabel.text = String(safeDisplay);
         this._workspaceBtn.accessible_name = safeCount > 0
             ? `Workspace ${safeDisplay} of ${safeCount}, toggle Activities Overview`
             : `Workspace ${safeDisplay}, toggle Activities Overview`;
-        return this._syncWorkspaceBadgeVisibility();
+        this._syncWorkspaceBadgeContent();
+        const visibilityChanged = this._syncWorkspaceBadgeVisibility();
+        return visibilityChanged || (
+            this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS &&
+            prevDotCount !== this._visibleDotCount
+        );
     }
 
     updateMedia({hasPlayer, playing, title}) {

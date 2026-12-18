@@ -13,6 +13,60 @@ const DEFAULT_SMOOTH_THRESHOLD = 1.0;
 const DEFAULT_SMOOTH_COOLDOWN_MS = 180;
 const DEFAULT_SMOOTH_RESET_GAP_MS = 250;
 export const DEFAULT_VOLUME_SCROLL_STEP = 0.05;
+export const WORKSPACE_INDICATOR_STYLES = Object.freeze({
+    DOTS: 'dots',
+    NUMBERS: 'numbers',
+});
+export const MAX_COMPACT_WORKSPACE_DOTS = 5;
+
+export function normalizeWorkspaceIndicatorStyle(style) {
+    return style === WORKSPACE_INDICATOR_STYLES.DOTS
+        ? WORKSPACE_INDICATOR_STYLES.DOTS
+        : WORKSPACE_INDICATOR_STYLES.NUMBERS;
+}
+
+/**
+ * Computes a centered sliding window of workspace indices for compact dot mode
+ * so high workspace counts (8-12+) stay compact and never crowd the clock.
+ */
+export function computeCompactDotWindow(activeIndex, count, maxVisible = MAX_COMPACT_WORKSPACE_DOTS) {
+    const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+    if (safeCount <= 0) {
+        return {
+            start: 0,
+            end: 0,
+            activeIndex: -1,
+            hasMoreLeft: false,
+            hasMoreRight: false,
+            indices: [],
+        };
+    }
+
+    const safeActive = Number.isFinite(activeIndex)
+        ? Math.max(0, Math.min(safeCount - 1, Math.trunc(activeIndex)))
+        : 0;
+    const safeMax = Number.isFinite(maxVisible) && maxVisible >= 1
+        ? Math.trunc(maxVisible)
+        : MAX_COMPACT_WORKSPACE_DOTS;
+    const visibleCount = Math.min(safeCount, safeMax);
+
+    let start = safeActive - Math.floor(visibleCount / 2);
+    start = Math.max(0, Math.min(safeCount - visibleCount, start));
+    const end = start + visibleCount;
+
+    const indices = [];
+    for (let i = start; i < end; i++)
+        indices.push(i);
+
+    return {
+        start,
+        end,
+        activeIndex: safeActive,
+        hasMoreLeft: start > 0,
+        hasMoreRight: end < safeCount,
+        indices,
+    };
+}
 
 export const DEFAULT_SCROLL_DIRECTIONS = Object.freeze({
     UP: 0,

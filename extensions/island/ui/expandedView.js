@@ -58,15 +58,13 @@ export class ExpandedView {
             onToggleOverview
         );
         actionsBox.add_child(this._firstFocusActor);
-        actionsBox.add_child(this._createActionButton(
+        actionsBox.add_child(this._createIconActionButton(
             'x-office-calendar-symbolic',
-            'Calendar',
             'Open Calendar and Notifications',
             onOpenCalendar
         ));
-        actionsBox.add_child(this._createActionButton(
+        actionsBox.add_child(this._createIconActionButton(
             'emblem-system-symbolic',
-            'System',
             'Open Quick Settings',
             onOpenQuickSettings
         ));
@@ -85,34 +83,9 @@ export class ExpandedView {
             child: new St.Icon({
                 style_class: 'nomon-island-action-icon',
                 icon_name: iconName,
+                x_align: Clutter.ActorAlign.CENTER,
                 y_align: Clutter.ActorAlign.CENTER,
             }),
-            reactive: true,
-            can_focus: true,
-        });
-        this._tracker.connect(btn, 'clicked', () => onClick?.());
-        return btn;
-    }
-
-    _createActionButton(iconName, labelText, accessibleName, onClick) {
-        const box = new St.BoxLayout({
-            style_class: 'nomon-island-action-btn-box',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        box.add_child(new St.Icon({
-            style_class: 'nomon-island-action-icon',
-            icon_name: iconName,
-            y_align: Clutter.ActorAlign.CENTER,
-        }));
-        box.add_child(new St.Label({
-            text: labelText,
-            y_align: Clutter.ActorAlign.CENTER,
-        }));
-
-        const btn = new St.Button({
-            style_class: 'nomon-island-action-btn',
-            accessible_name: accessibleName,
-            child: box,
             reactive: true,
             can_focus: true,
         });

@@ -21,7 +21,7 @@ export class KeybindingService {
             TOGGLE_KEY,
             this._settings,
             Meta.KeyBindingFlags.NONE,
-            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP,
             () => onToggle?.()
         );
 
