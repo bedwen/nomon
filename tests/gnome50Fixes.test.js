@@ -28,8 +28,13 @@ import {
     normalizeWorkspaceIndicatorStyle,
 } from '../extensions/island/services/workspaceService.js';
 import {
+    DEFAULT_COMPACT_HEIGHT,
+    MAX_COMPACT_HEIGHT,
+    MIN_COMPACT_HEIGHT,
     classifyExpandedDismissEvent,
+    computeCompactPillStyle,
     isPointerInTopRevealZone,
+    resolveCompactHeight,
     shouldRestoreMenuAnchor,
 } from '../extensions/island/ui/motionLogic.js';
 
@@ -547,6 +552,108 @@ describe('6. Icon-Only Calendar & System Header Buttons in Expanded View', () =>
             'test-visual-scenario.sh must support accessible_name lookup for Quick Settings');
         assert(!scenarioSrc.includes("has_style_class_name?.('nomon-island-action-btn')"),
             'test-visual-scenario.sh must not rely on removed .nomon-island-action-btn class');
+    });
+});
+
+describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-width)', () => {
+    test('resolveCompactHeight() and computeCompactPillStyle() clamp safely and scale border-radius & padding', () => {
+        assertEqual(MIN_COMPACT_HEIGHT, 26);
+        assertEqual(MAX_COMPACT_HEIGHT, 44);
+        assertEqual(DEFAULT_COMPACT_HEIGHT, 32);
+
+        // Valid values within [26, 44]
+        assertEqual(resolveCompactHeight(26), 26);
+        assertEqual(resolveCompactHeight(32), 32);
+        assertEqual(resolveCompactHeight(44), 44);
+        assertEqual(resolveCompactHeight(31.6), 32);
+
+        // Out-of-range values clamp cleanly
+        assertEqual(resolveCompactHeight(12), 26);
+        assertEqual(resolveCompactHeight(80), 44);
+
+        // Invalid / non-positive inputs fall back to default 32
+        assertEqual(resolveCompactHeight(0), 32);
+        assertEqual(resolveCompactHeight(-10), 32);
+        assertEqual(resolveCompactHeight(NaN), 32);
+        assertEqual(resolveCompactHeight(null), 32);
+        assertEqual(resolveCompactHeight(undefined), 32);
+
+        // Capsule border-radius is always Math.round(height / 2) and vertical padding scales sleekly
+        assertDeepEqual(computeCompactPillStyle(26), {
+            height: 26,
+            borderRadius: 13,
+            verticalPadding: 2,
+            innerMinHeight: 24,
+        });
+        assertDeepEqual(computeCompactPillStyle(32), {
+            height: 32,
+            borderRadius: 16,
+            verticalPadding: 3,
+            innerMinHeight: 30,
+        });
+        assertDeepEqual(computeCompactPillStyle(44), {
+            height: 44,
+            borderRadius: 22,
+            verticalPadding: 6,
+            innerMinHeight: 42,
+        });
+    });
+
+    test('schema, prefs, IslandShell, animator, extension, and CSS wire compact-height and 80px compact-width min', async () => {
+        const [schemaSrc, prefsSrc, shellSrc, animatorSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
+            readTextFile('extensions/island/prefs.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/animator.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        // GSettings schema bounds & defaults
+        assert(
+            /<key name="compact-width" type="i">[\s\S]*?<default>150<\/default>[\s\S]*?<range min="80" max="320"\/>/.test(schemaSrc),
+            'Schema must lower compact-width minimum to 80 while keeping max 320 and default 150'
+        );
+        assert(
+            /<key name="compact-height" type="i">[\s\S]*?<default>32<\/default>[\s\S]*?<range min="26" max="44"\/>[\s\S]*?<summary>Compact height<\/summary>[\s\S]*?<description>Height of the island pill in compact mode \(pixels\)\.<\/description>/.test(schemaSrc),
+            'Schema must define compact-height (i, default 32, range 26..44) with summary and description'
+        );
+
+        // Preferences UI spin rows & Reset to Defaults coverage
+        assert(
+            /'compact-width',\s*'Compact width \(px\)',\s*'Base width of the idle pill\.',\s*80,\s*320,\s*4/.test(prefsSrc),
+            'prefs.js must lower compact-width spin row minimum to 80'
+        );
+        assert(
+            /'compact-height',\s*'Compact height \(px\)',\s*'Height of the idle pill\.',\s*26,\s*44,\s*1,\s*4/.test(prefsSrc),
+            'prefs.js must add compact-height spin row with range 26..44, step 1, page 4'
+        );
+        assert(prefsSrc.includes('page_increment: pageIncrement'),
+            'prefs.js _addIntSpin must wire page_increment into Gtk.Adjustment');
+        assert(prefsSrc.includes('settings.settings_schema.list_keys()') && prefsSrc.includes('settings.reset(key)'),
+            'prefs.js Reset to Defaults must dynamically reset all schema keys including compact-height');
+
+        // IslandShell, IslandAnimator, extension.js wiring
+        assert(!shellSrc.includes('const COMPACT_HEIGHT = 36'),
+            'IslandShell must not hardcode COMPACT_HEIGHT = 36');
+        assert(shellSrc.includes("this._settings.get_int('compact-height')"),
+            'IslandShell must read compact-height from GSettings');
+        assert(shellSrc.includes('resolveCompactHeight('),
+            'IslandShell must clamp/fallback compact-height safely via resolveCompactHeight');
+        assert(shellSrc.includes('computeCompactPillStyle('),
+            'IslandShell must scale compact vertical padding and min-height from compact-height');
+        assert(shellSrc.includes('Math.round(logicalHeight / 2)'),
+            'IslandShell must derive compact pill border-radius from Math.round(height / 2)');
+        assert(animatorSrc.includes('const FALLBACK_PILL_HEIGHT = DEFAULT_COMPACT_HEIGHT;'),
+            'IslandAnimator must use DEFAULT_COMPACT_HEIGHT as FALLBACK_PILL_HEIGHT');
+        assert(extSrc.includes("'compact-height'"),
+            'extension.js must watch compact-height in watchSettings to trigger relayout');
+
+        // Stylesheet adjustments for sleek 26-32px compact rendering
+        assert(!cssSrc.includes('min-height: 36px;'),
+            'stylesheet.css must remove hardcoded min-height: 36px from .nomon-island-compact');
+        assert(cssSrc.includes('padding: 3px 14px;'),
+            'stylesheet.css must use slimmer vertical padding (3px 14px) on .nomon-island-compact');
     });
 });
 

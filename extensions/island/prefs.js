@@ -230,8 +230,19 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'compact-width',
             'Compact width (px)',
             'Base width of the idle pill.',
-            100,
+            80,
             320,
+            4
+        );
+        this._addIntSpin(
+            layoutGroup,
+            settings,
+            'compact-height',
+            'Compact height (px)',
+            'Height of the idle pill.',
+            26,
+            44,
+            1,
             4
         );
         this._addIntSpin(
@@ -262,7 +273,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         return row;
     }
 
-    _addIntSpin(group, settings, key, title, subtitle, min, max, step) {
+    _addIntSpin(group, settings, key, title, subtitle, min, max, step, pageIncrement = step) {
         const row = new Adw.SpinRow({
             title,
             subtitle,
@@ -270,6 +281,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
                 lower: min,
                 upper: max,
                 step_increment: step,
+                page_increment: pageIncrement,
                 value: settings.get_int(key),
             }),
         });

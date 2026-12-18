@@ -251,6 +251,7 @@ export default class DynamicIslandExtension extends Extension {
             [
                 'top-margin',
                 'compact-width',
+                'compact-height',
                 'expanded-width',
                 'show-workspace-indicator',
                 'workspace-indicator-style',

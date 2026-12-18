@@ -84,9 +84,15 @@
     </key>
     <key name="compact-width" type="i">
       <default>150</default>
-      <range min="100" max="320"/>
+      <range min="80" max="320"/>
       <summary>Compact pill width</summary>
       <description>Width of the island in pixels when idle.</description>
+    </key>
+    <key name="compact-height" type="i">
+      <default>32</default>
+      <range min="26" max="44"/>
+      <summary>Compact height</summary>
+      <description>Height of the island pill in compact mode (pixels).</description>
     </key>
     <key name="expanded-width" type="i">
       <default>384</default>

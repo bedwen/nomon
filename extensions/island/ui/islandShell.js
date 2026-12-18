@@ -23,15 +23,16 @@ import {
     RelayoutCache,
     canHoverExpand,
     classifyExpandedDismissEvent,
+    computeCompactPillStyle,
     computeFullscreenVisibility,
     isPointerInTopRevealZone,
+    resolveCompactHeight,
     shouldRehideFullscreenPeek,
 } from './motionLogic.js';
 
 const MIN_PILL_DIMENSION = 1;
 const DEFAULT_COMPACT_WIDTH = 150;
 const DEFAULT_EXPANDED_WIDTH = 384;
-const COMPACT_HEIGHT = 36;
 const ACTIVITY_EXTRA_WIDTH = 96;
 const RECORDING_EXTRA_WIDTH = 64;
 const PUSH_BANNER_WIDTH = 360;
@@ -88,8 +89,11 @@ export class IslandShell {
         this._hoverCloseTimer = 0;
         this._fullscreenHideTimer = 0;
         this._pushDismissTimer = 0;
+        this._lastCompactViewStyle = null;
+        this._lastSurfaceStyle = null;
         this._destroyed = false;
 
+        this._syncCompactViewStyle();
         const scaleFactor = this._getScaleFactor();
         const initialGeometry = this._computeTargetGeometry();
         this._relayoutCache = new RelayoutCache(initialGeometry);
@@ -98,7 +102,7 @@ export class IslandShell {
             Math.round((this._settings.get_int('compact-width') || DEFAULT_COMPACT_WIDTH) * scaleFactor)
         );
         const initialWidth = initialGeometry?.width ?? fallbackWidth;
-        const initialHeight = initialGeometry?.height ?? Math.round(COMPACT_HEIGHT * scaleFactor);
+        const initialHeight = initialGeometry?.height ?? Math.round(this._getCompactHeight() * scaleFactor);
 
         // Outer chrome container owns hit-testing, layout bounds, press feedback,
         // and fullscreen slide transforms. Always initialized with positive size
@@ -124,6 +128,7 @@ export class IslandShell {
             y_expand: true,
         });
         this._surface.set_pivot_point(0.5, 0.0);
+        this._syncSurfaceRadius(initialGeometry);
 
         // Inner content container clips transitioning child views cleanly.
         // Compact header and push notification banner live in a vertical stack
@@ -188,6 +193,44 @@ export class IslandShell {
     _getScaleFactor() {
         const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
         return Number.isFinite(factor) && factor > 0 ? factor : 1;
+    }
+
+    _getCompactHeight() {
+        return resolveCompactHeight(this._settings.get_int('compact-height'));
+    }
+
+    _syncCompactViewStyle() {
+        if (!this._compactView?.actor)
+            return;
+
+        const {innerMinHeight, verticalPadding} = computeCompactPillStyle(this._getCompactHeight());
+        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px 14px;`;
+        if (this._lastCompactViewStyle === nextStyle)
+            return;
+
+        this._lastCompactViewStyle = nextStyle;
+        this._compactView.actor.set_style(nextStyle);
+    }
+
+    _syncSurfaceRadius(geometry = null) {
+        if (!this._surface)
+            return;
+
+        let nextStyle = null;
+        if (this._mode === 'compact') {
+            const scaleFactor = this._getScaleFactor();
+            const logicalHeight = geometry?.height > 0
+                ? Math.round(geometry.height / scaleFactor)
+                : this._getCompactHeight();
+            const radius = Math.round(logicalHeight / 2);
+            nextStyle = `border-radius: ${radius}px;`;
+        }
+
+        if (this._lastSurfaceStyle === nextStyle)
+            return;
+
+        this._lastSurfaceStyle = nextStyle;
+        this._surface.set_style(nextStyle);
     }
 
     _measureNaturalWidth(actor) {
@@ -820,10 +863,13 @@ export class IslandShell {
                 this.relayout(false);
             }
 
+            const scaleFactor = this._getScaleFactor();
             const topMargin = Math.round(
-                this._settings.get_int('top-margin') * this._getScaleFactor()
+                this._settings.get_int('top-margin') * scaleFactor
             );
-            const targetHeight = this._relayoutCache.lastGeometry?.height ?? null;
+            const targetHeight =
+                this._relayoutCache.lastGeometry?.height ??
+                Math.round(this._getCompactHeight() * scaleFactor);
             this._animator.slideFullscreen(this._pill, shouldHide, topMargin, {targetHeight});
             this._syncPillReactivity();
             this._onVisibilityChanged?.(!shouldHide);
@@ -969,11 +1015,12 @@ export class IslandShell {
             (this._hasActiveActivity ? Math.round(ACTIVITY_EXTRA_WIDTH * scaleFactor) : 0) +
             (this._isRecording ? Math.round(RECORDING_EXTRA_WIDTH * scaleFactor) : 0);
         const chromeAllowance = Math.round(4 * scaleFactor);
+        const verticalChromeAllowance = Math.round(2 * scaleFactor);
         const natCompactWidth = this._measureNaturalWidth(this._compactView.actor);
         const requiredCompactWidth = natCompactWidth > 0 ? natCompactWidth + chromeAllowance : 0;
         const width = Math.max(estimatedWidth, requiredCompactWidth);
         const natCompactHeight = this._measureNaturalHeight(this._compactView.actor, width);
-        const requiredCompactHeight = natCompactHeight > 0 ? natCompactHeight + chromeAllowance : 0;
+        const requiredCompactHeight = natCompactHeight > 0 ? natCompactHeight + verticalChromeAllowance : 0;
         const height = Math.max(scaledCompactHeight, requiredCompactHeight);
         return {width, height};
     }
@@ -985,10 +1032,12 @@ export class IslandShell {
             monitor.width < MIN_PILL_DIMENSION || monitor.height < MIN_PILL_DIMENSION)
             return null;
 
+        this._syncCompactViewStyle();
+
         const scaleFactor = this._getScaleFactor();
         const scaledCompactHeight = Math.max(
             MIN_PILL_DIMENSION,
-            Math.round(COMPACT_HEIGHT * scaleFactor)
+            Math.round(this._getCompactHeight() * scaleFactor)
         );
         const edgeMargin = Math.round(16 * scaleFactor);
 
@@ -1080,6 +1129,7 @@ export class IslandShell {
 
         const hadValidLayout = this._relayoutCache.hasValidLayout;
         const decision = this._relayoutCache.evaluate(geometry, animate);
+        this._syncSurfaceRadius(decision.geometry ?? geometry);
         if (!decision.shouldApply) {
             this._syncEdgeSensor();
             return;
