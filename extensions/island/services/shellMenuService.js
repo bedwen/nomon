@@ -96,10 +96,14 @@ export class ShellMenuService {
         if (enabled) {
             for (const menu of menus) {
                 const actor = this._getThemedActor(menu);
-                if (!actor)
-                    continue;
-                actor.add_style_class_name(THEMED_MENU_CLASS);
-                this._styledMenuActors.add(actor);
+                if (actor && !isObjectDisposed(actor)) {
+                    actor.add_style_class_name(THEMED_MENU_CLASS);
+                    this._styledMenuActors.add(actor);
+                }
+                if (menu?.actor && menu.actor !== actor && !isObjectDisposed(menu.actor)) {
+                    menu.actor.add_style_class_name(THEMED_MENU_CLASS);
+                    this._styledMenuActors.add(menu.actor);
+                }
             }
             return;
         }

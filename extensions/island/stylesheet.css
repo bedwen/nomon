@@ -867,24 +867,25 @@
     color: rgba(245, 245, 247, 0.72);
 }
 
-/* Expanded workspace switcher row */
+/* Expanded 50/50 split row: numbers-only Workspaces + Mini Quick Actions */
+.nomon-island-split-row {
+    margin: 0;
+    padding: 0;
+}
+
 .nomon-island-workspace-row {
     background-color: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: 14px;
-    padding: 6px 10px;
-    spacing: 8px;
-}
-
-.nomon-island-workspace-heading {
-    font-size: 8.5pt;
-    font-weight: 700;
-    color: rgba(245, 245, 247, 0.68);
+    padding: 6px 8px;
+    min-width: 0;
+    min-height: 40px;
 }
 
 .nomon-island-workspace-scroll {
     margin: 0;
     padding: 0;
+    min-width: 0;
 }
 
 .nomon-island-workspace-scroll StScrollBar {
@@ -896,7 +897,7 @@
 }
 
 .nomon-island-workspace-pills {
-    spacing: 6px;
+    spacing: 5px;
 }
 
 .nomon-island-workspace-pill {
@@ -942,40 +943,71 @@
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
-.nomon-island-workspace-dot-btn {
-    min-width: 24px;
-    min-height: 24px;
-    padding: 4px 5px;
+/* Symmetric half-width Mini Quick Actions card */
+.nomon-island-mini-actions-card {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    padding: 6px 8px;
+    min-width: 0;
+    min-height: 40px;
+}
+
+.nomon-island-mini-actions-box {
+    spacing: 8px;
+}
+
+.nomon-island-mini-action-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 6px;
     border-radius: 999px;
-    background-color: transparent;
+    background-color: rgba(255, 255, 255, 0.09);
+    color: rgba(245, 245, 247, 0.90);
     transition-duration: 120ms;
 }
 
-.nomon-island-workspace-dot-btn:hover {
-    background-color: rgba(255, 255, 255, 0.14);
+.nomon-island-mini-action-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
 }
 
-.nomon-island-workspace-dot-btn:focus {
-    background-color: rgba(255, 255, 255, 0.16);
+.nomon-island-mini-action-btn:focus {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
-.nomon-island-workspace-dot-btn:active {
-    background-color: rgba(255, 255, 255, 0.24);
+.nomon-island-mini-action-btn:active {
+    background-color: rgba(255, 255, 255, 0.26);
 }
 
-.nomon-island-workspace-dot-indicator {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background-color: rgba(255, 255, 255, 0.42);
-    transition-duration: 140ms;
-}
-
-.nomon-island-workspace-dot-indicator.nomon-island-workspace-dot-active {
-    width: 20px;
-    height: 7px;
+.nomon-island-mini-action-btn-active {
     background-color: #ffffff;
+    color: #0a0a0c;
+}
+
+.nomon-island-mini-action-btn-active:hover {
+    background-color: rgba(255, 255, 255, 0.90);
+    color: #0a0a0c;
+}
+
+.nomon-island-mini-action-btn-active:focus {
+    background-color: #ffffff;
+    color: #0a0a0c;
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-mini-action-btn-unavailable,
+.nomon-island-mini-action-btn-unavailable:hover,
+.nomon-island-mini-action-btn-unavailable:focus {
+    background-color: rgba(255, 255, 255, 0.04);
+    color: rgba(245, 245, 247, 0.34);
+    box-shadow: none;
+}
+
+.nomon-island-mini-action-icon {
+    icon-size: 14px;
 }
 
 /* Inline quick controls (volume slider + mute + screenshot) */

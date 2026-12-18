@@ -15,12 +15,86 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 
 const HEADER_BASE_HEIGHT = 64;
 const SECTION_SPACING = 10;
+const SPLIT_ROW_SPACING = 8;
 
 function getScaleFactor() {
     if (isObjectDisposed(global.stage))
         return 1;
     const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
     return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+/**
+ * Composes two equal half-width cards side by side in a symmetric 50/50
+ * horizontal row using a homogeneous Clutter.GridLayout so neither card
+ * stretches past 50% regardless of child content width.
+ */
+export class ExpandedSplitRow {
+    constructor(tracker, leftSection, rightSection) {
+        this._tracker = tracker;
+        this._leftSection = leftSection;
+        this._rightSection = rightSection;
+        this._destroyed = false;
+
+        this._layout = new Clutter.GridLayout({
+            column_homogeneous: true,
+            row_homogeneous: true,
+            column_spacing: Math.round(SPLIT_ROW_SPACING * getScaleFactor()),
+        });
+
+        this.actor = new St.Widget({
+            style_class: 'nomon-island-split-row',
+            layout_manager: this._layout,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this.actor, 'destroy', () => {
+            this._destroyed = true;
+        });
+
+        if (this._leftSection?.actor)
+            this._layout.attach(this._leftSection.actor, 0, 0, 1, 1);
+        if (this._rightSection?.actor)
+            this._layout.attach(this._rightSection.actor, 1, 0, 1, 1);
+
+        const themeContext = !isObjectDisposed(global.stage)
+            ? St.ThemeContext.get_for_stage(global.stage)
+            : null;
+        if (themeContext) {
+            this._tracker.connect(themeContext, 'notify::scale-factor', () => {
+                if (this._isAlive() && this._layout)
+                    this._layout.column_spacing = Math.round(SPLIT_ROW_SPACING * getScaleFactor());
+            });
+        }
+    }
+
+    _isAlive() {
+        return !this._destroyed && !isObjectDisposed(this.actor);
+    }
+
+    getPreferredHeight(forWidth = -1) {
+        if (!this._isAlive() || !this.actor.visible)
+            return 0;
+
+        if (this.actor.get_stage?.()) {
+            try {
+                const [, natHeight] = this.actor.get_preferred_height(forWidth);
+                if (Number.isFinite(natHeight) && natHeight > 0)
+                    return Math.ceil(natHeight);
+            } catch {
+                // Fall back to child preferred heights below
+            }
+        }
+
+        const spacing = Math.round(SPLIT_ROW_SPACING * getScaleFactor());
+        const halfWidth = forWidth > spacing ? Math.floor((forWidth - spacing) / 2) : -1;
+        const leftHeight = this._leftSection?.getPreferredHeight?.(halfWidth) ?? 0;
+        const rightHeight = this._rightSection?.getPreferredHeight?.(halfWidth) ?? 0;
+        return Math.max(
+            Number.isFinite(leftHeight) ? leftHeight : 0,
+            Number.isFinite(rightHeight) ? rightHeight : 0
+        );
+    }
 }
 
 export class ExpandedView {

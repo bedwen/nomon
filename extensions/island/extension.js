@@ -18,6 +18,7 @@ import {DndService} from './services/dndService.js';
 import {FullscreenService} from './services/fullscreenService.js';
 import {KeybindingService} from './services/keybindingService.js';
 import {MprisService} from './services/mprisService.js';
+import {NightLightService} from './services/nightLightService.js';
 import {NotificationService} from './services/notificationService.js';
 import {PanelController} from './services/panelController.js';
 import {ScreenRecordingService} from './services/screenRecordingService.js';
@@ -29,9 +30,10 @@ import {WorkspaceService} from './services/workspaceService.js';
 
 import {IslandAnimator} from './ui/animator.js';
 import {CompactView} from './ui/compactView.js';
-import {ExpandedView} from './ui/expandedView.js';
+import {ExpandedSplitRow, ExpandedView} from './ui/expandedView.js';
 import {IslandShell} from './ui/islandShell.js';
 import {MediaCardView} from './ui/mediaCardView.js';
+import {MiniQuickActionsView} from './ui/miniQuickActionsView.js';
 import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
 import {
@@ -61,6 +63,7 @@ export default class DynamicIslandExtension extends Extension {
         let recordingService = null;
         let volumeService = null;
         let dndService = null;
+        let nightLightService = null;
         let statsService = null;
         let workspaceService = null;
 
@@ -138,7 +141,18 @@ export default class DynamicIslandExtension extends Extension {
         const workspaceSection = new WorkspaceSectionView(this._tracker, {
             onSelectWorkspace: index => workspaceService?.activateWorkspace(index),
         });
-        workspaceSection.setIndicatorStyle(initialWorkspaceStyle);
+
+        const miniQuickActionsView = new MiniQuickActionsView(this._tracker, {
+            onToggleDnd: () => dndService?.toggle(),
+            onToggleNightLight: () => nightLightService?.toggle(),
+            onScreenshot: openScreenshot,
+        });
+
+        const topActionsRow = new ExpandedSplitRow(
+            this._tracker,
+            workspaceSection,
+            miniQuickActionsView
+        );
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
@@ -185,7 +199,7 @@ export default class DynamicIslandExtension extends Extension {
         pillEditorView.setItems(initialPillItems);
 
         const expandedView = new ExpandedView(this._tracker, {
-            sections: [workspaceSection, quickControlsSection, mediaCardView, notificationsSection],
+            sections: [topActionsRow, quickControlsSection, mediaCardView, notificationsSection],
             editorSection: pillEditorView,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
@@ -228,8 +242,13 @@ export default class DynamicIslandExtension extends Extension {
         });
 
         dndService = new DndService(this._tracker, dndState => {
+            miniQuickActionsView.updateDnd(dndState);
             if (compactView.updateDnd(dndState))
                 shell.relayout(true, 'resize');
+        });
+
+        nightLightService = new NightLightService(this._tracker, nightLightState => {
+            miniQuickActionsView.updateNightLight(nightLightState);
         });
 
         mprisService = new MprisService(this._tracker, mediaState => {
@@ -369,7 +388,6 @@ export default class DynamicIslandExtension extends Extension {
                     this._settings.get_boolean('show-workspace-indicator')
                 );
                 compactView.setWorkspaceIndicatorStyle(workspaceStyle);
-                workspaceSection.setIndicatorStyle(workspaceStyle);
                 shell.relayout(true, 'resize');
             },
             {immediate: false}
