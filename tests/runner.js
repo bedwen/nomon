@@ -20,6 +20,7 @@ import './batteryEfficiency.test.js';
 import './workspaceService.test.js';
 import './fullscreen.test.js';
 import './gnome50Fixes.test.js';
+import './islandPolish.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

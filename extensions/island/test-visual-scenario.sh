@@ -24,7 +24,7 @@ island_cleanup() {
 visual_register_cleanup island_cleanup
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 06-click-expanded.png 06b-workspace-switch.png 07-quicksettings-click.png" "true" || exit 1
+    "01-idle.png 06-click-expanded.png 06b-workspace-switch.png 06c-mid-collapse.png 07-quicksettings-click.png" "true" || exit 1
 
 # 1. Idle compact pill and workspace badge verification
 shot 01-idle || exit 1
@@ -202,17 +202,22 @@ pointer_move 640 600
 sleep 0.9
 metrics_stop || exit 1
 
-metrics_write_report || exit 1
-
-# 5c. Outside-click collapse verification: open expanded view, click outside, assert collapsed
+# 5c. Outside-click collapse verification: open expanded view, click outside,
+#     capture mid-collapse screenshot (~120ms), measure expanded-to-compact smoothness, and assert collapsed
 pointer_move "$SPX" "$SPY"
 sleep 0.1
 pointer_click
 sleep 0.7
 pointer_move 640 600
 sleep 0.1
+metrics_start "expanded-to-compact" || exit 1
 pointer_click
-sleep 0.7
+sleep 0.12
+shot 06c-mid-collapse || exit 1
+sleep 0.65
+metrics_stop || exit 1
+metrics_write_report || exit 1
+
 OUTSIDE_COLLAPSE_ROW="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
 if [[ -n "${OUTSIDE_COLLAPSE_ROW:-}" ]]; then
     echo "[scenario] ERROR: Expanded island failed to collapse on outside click." >&2
@@ -241,12 +246,37 @@ FS_PID=$!
 sleep 3.0
 shot 08-fullscreen-hidden || true
 
+# 6a. Pure top-edge hover reveal (gentle pointer arrival at y = 0 without pointer_push_up)
 pointer_move 640 300
 sleep 0.3
 pointer_move 640 0
-sleep 0.3
+sleep 0.7
+FS_HOVER_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
+echo "[scenario] Fullscreen pure-hover revealed pill center: ${FS_HOVER_PILL_POS:-not-found}"
+if [[ -z "${FS_HOVER_PILL_POS:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen pure top-edge hover (without push) failed to reveal compact pill." >&2
+    exit 1
+fi
+FS_HOVER_EXPANDED="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
+if [[ -n "${FS_HOVER_EXPANDED:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen top-edge hover auto-expanded instead of showing compact pill only." >&2
+    exit 1
+fi
+shot 09-fullscreen-edge-reveal || exit 1
+
+# 6b. Off-center top-edge safety check (near browser tabs / left controls at x = 180 must NOT reveal)
+pointer_move 640 400
+sleep 2.2
+pointer_move 180 300
+sleep 0.2
+pointer_move 180 0
 pointer_push_up
-sleep 0.9
-shot 09-fullscreen-edge-reveal || true
+sleep 0.4
+FS_OFFCENTER_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
+echo "[scenario] Fullscreen off-center (x=180) pill center (expected empty): ${FS_OFFCENTER_PILL_POS:-none}"
+if [[ -n "${FS_OFFCENTER_PILL_POS:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen off-center top-edge push (x=180) unexpectedly revealed the pill." >&2
+    exit 1
+fi
 
 gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true

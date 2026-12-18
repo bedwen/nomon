@@ -27,11 +27,17 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-const SENSOR_PADDING_X = 90;
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {
+    computeTopEdgeSegment,
+    isPointerInTopEdgeSegment,
+} from '../ui/motionLogic.js';
+
+const SENSOR_PADDING_X = 24;
 const EDGE_MARGIN_X = 64;
 const ADJACENT_MONITOR_MARGIN_X = 16;
 const MIN_BARRIER_WIDTH = 48;
-const HOVER_STRIP_HEIGHT = 2;
+const HOVER_STRIP_HEIGHT = 6;
 const HOVER_DWELL_MS = 80;
 const MOUSE_BUTTON_MASK =
     Clutter.ModifierType.BUTTON1_MASK |
@@ -50,22 +56,41 @@ export class TopEdgeBarrier {
         this._hoverStrip = null;
         this._barrierScope = null;
         this._hoverDwellTimer = 0;
+        this._activeSegment = null;
         this._signature = '';
+        this._destroyed = false;
 
         tracker.connect(Main.layoutManager, 'monitors-changed', () => {
-            this._rebuild();
+            if (!this._destroyed)
+                this._rebuild();
         });
 
         tracker.addCleanup(() => this.destroy());
     }
 
+    _canUseChrome() {
+        return Boolean(
+            !this._destroyed &&
+            !this._tracker?.disposed &&
+            Main.layoutManager &&
+            !isObjectDisposed(Main.layoutManager.uiGroup) &&
+            !isObjectDisposed(global.stage)
+        );
+    }
+
     destroy() {
+        if (this._destroyed)
+            return;
+        this._destroyed = true;
         this._enabled = false;
         this._onTrigger = null;
         this._destroyBarrier();
     }
 
     setEnabled(enabled) {
+        if (this._destroyed)
+            return;
+
         const nextEnabled = Boolean(enabled);
         if (this._enabled === nextEnabled)
             return;
@@ -75,6 +100,9 @@ export class TopEdgeBarrier {
     }
 
     syncGeometry(compactWidth, scaleFactor = this._scaleFactor) {
+        if (this._destroyed)
+            return;
+
         const nextWidth = Number.isFinite(compactWidth) && compactWidth > 0
             ? Math.round(compactWidth)
             : 0;
@@ -106,11 +134,44 @@ export class TopEdgeBarrier {
         return (state & MOUSE_BUTTON_MASK) !== 0;
     }
 
+    _isPointerStillInSegment() {
+        if (!this._activeSegment)
+            return false;
+        if (typeof global.get_pointer !== 'function')
+            return true;
+
+        const [px, py] = global.get_pointer();
+        return isPointerInTopEdgeSegment(px, py, this._activeSegment);
+    }
+
     _cancelHoverDwell() {
         if (this._hoverDwellTimer) {
             this._tracker?.removeSource(this._hoverDwellTimer);
             this._hoverDwellTimer = 0;
         }
+    }
+
+    _armHoverDwell(event = null) {
+        if (!this._enabled || !this._isNormalActionMode() || this._isMouseButtonHeld(event)) {
+            this._cancelHoverDwell();
+            return;
+        }
+
+        // Keep an already-running dwell timer alive while the pointer drifts
+        // gently along the top edge so small horizontal motion never resets it.
+        if (this._hoverDwellTimer)
+            return;
+
+        this._hoverDwellTimer = this._tracker.timeout(HOVER_DWELL_MS, () => {
+            this._hoverDwellTimer = 0;
+            if (!this._enabled ||
+                !this._isNormalActionMode() ||
+                this._isMouseButtonHeld() ||
+                !this._isPointerStillInSegment())
+                return false;
+            this._trigger();
+            return false;
+        });
     }
 
     _trigger() {
@@ -132,80 +193,28 @@ export class TopEdgeBarrier {
         const minBarrierWidth = Math.round(MIN_BARRIER_WIDTH * scale);
         const stripHeight = Math.max(2, Math.round(HOVER_STRIP_HEIGHT * scale));
 
-        const maxSafeWidth = monitor.width - edgeMarginX * 2;
-        if (maxSafeWidth < minBarrierWidth)
-            return null;
-
-        const desiredWidth = Math.max(this._compactWidth + sensorPaddingX * 2, minBarrierWidth);
-        const width = Math.min(desiredWidth, maxSafeWidth);
-        const initialX1 = monitor.x + Math.round((monitor.width - width) / 2);
-        const initialX2 = initialX1 + width;
-        const y = monitor.y;
-
-        let segments = [{x1: initialX1, x2: initialX2}];
-        const monitors = Main.layoutManager.monitors ?? [monitor];
-
-        for (const other of monitors) {
-            if (!other || other === monitor)
-                continue;
-
-            // Only monitors extending above the primary monitor's top edge can be blocked
-            if (other.y >= y || other.y + other.height < y)
-                continue;
-
-            const blockStart = other.x - adjacentMarginX;
-            const blockEnd = other.x + other.width + adjacentMarginX;
-            const nextSegments = [];
-
-            for (const seg of segments) {
-                if (blockEnd <= seg.x1 || blockStart >= seg.x2) {
-                    nextSegments.push(seg);
-                } else {
-                    if (blockStart > seg.x1)
-                        nextSegments.push({x1: seg.x1, x2: blockStart});
-                    if (blockEnd < seg.x2)
-                        nextSegments.push({x1: blockEnd, x2: seg.x2});
-                }
-            }
-
-            segments = nextSegments;
-            if (segments.length === 0)
-                return null;
-        }
-
-        const monitorCenterX = monitor.x + monitor.width / 2;
-        let best = null;
-        for (const seg of segments) {
-            const segWidth = seg.x2 - seg.x1;
-            if (segWidth < minBarrierWidth)
-                continue;
-
-            if (!best) {
-                best = seg;
-                continue;
-            }
-
-            const bestWidth = best.x2 - best.x1;
-            if (segWidth > bestWidth) {
-                best = seg;
-            } else if (segWidth === bestWidth) {
-                const segDist = Math.abs((seg.x1 + seg.x2) / 2 - monitorCenterX);
-                const bestDist = Math.abs((best.x1 + best.x2) / 2 - monitorCenterX);
-                if (segDist < bestDist)
-                    best = seg;
-            }
-        }
-
-        if (!best)
-            return null;
-
-        return {x1: best.x1, x2: best.x2, y, height: stripHeight};
+        return computeTopEdgeSegment({
+            primaryMonitor: monitor,
+            monitors: Main.layoutManager.monitors ?? [monitor],
+            compactWidth: this._compactWidth,
+            scaleFactor: 1,
+            sensorPaddingX,
+            edgeMarginX,
+            adjacentMarginX,
+            minBarrierWidth,
+            hoverStripHeight: stripHeight,
+        });
     }
 
     _rebuild() {
-        if (!this._enabled) {
+        if (!this._enabled || !this._canUseChrome()) {
             this._destroyBarrier();
             return;
+        }
+
+        if (this._hoverStrip && isObjectDisposed(this._hoverStrip)) {
+            this._hoverStrip = null;
+            this._signature = '';
         }
 
         const segment = this._computeBarrierSegment();
@@ -215,45 +224,62 @@ export class TopEdgeBarrier {
         }
 
         const {x1, x2, y, height} = segment;
-        const signature = `${x1}:${x2}:${y}:${height}`;
+        const stripWidth = Math.max(1, Math.round(x2 - x1));
+        const stripHeight = Math.max(2, Math.round(height));
+        const signature = `${x1}:${x2}:${y}:${stripHeight}`;
         if ((this._hoverStrip || this._barrier) && signature === this._signature)
             return;
 
         this._destroyBarrier();
+        this._activeSegment = segment;
         this._barrierScope = this._tracker.createScope();
 
-        // 1. Primary Hover Hotzone (transparent reactive strip at y = monitor.y)
+        // 1. Primary Hover Hotzone (fully pickable transparent reactive strip
+        //    at y = monitor.y; avoids opacity: 0 which Clutter/Wayland can skip
+        //    during hit-testing).
         try {
-            this._hoverStrip = new St.Widget({
+            const strip = new St.Widget({
                 reactive: true,
-                opacity: 0,
+                opacity: 255,
+                style: 'background-color: transparent;',
                 x: x1,
                 y,
-                width: Math.max(1, x2 - x1),
-                height,
+                width: stripWidth,
+                height: stripHeight,
                 visible: true,
             });
+            this._hoverStrip = strip;
             Main.layoutManager.addChrome(this._hoverStrip, {
                 affectsStruts: false,
                 trackFullscreen: false,
             });
+            const stripParent = this._hoverStrip.get_parent?.();
+            if (typeof stripParent?.set_child_above_sibling === 'function')
+                stripParent.set_child_above_sibling(this._hoverStrip, null);
 
-            this._barrierScope.connect(this._hoverStrip, 'enter-event', (_actor, event) => {
-                if (!this._enabled || !this._isNormalActionMode() || this._isMouseButtonHeld(event))
-                    return Clutter.EVENT_PROPAGATE;
-
+            this._barrierScope.connect(strip, 'destroy', () => {
+                if (this._hoverStrip === strip)
+                    this._hoverStrip = null;
                 this._cancelHoverDwell();
-                this._hoverDwellTimer = this._tracker.timeout(HOVER_DWELL_MS, () => {
-                    this._hoverDwellTimer = 0;
-                    if (!this._enabled || !this._isNormalActionMode() || this._isMouseButtonHeld())
-                        return false;
-                    this._trigger();
-                    return false;
-                });
+                const scope = this._barrierScope;
+                this._barrierScope = null;
+                scope?.dispose();
+                this._destroyMetaBarrier();
+                this._activeSegment = null;
+                this._signature = '';
+            });
+
+            this._barrierScope.connect(strip, 'enter-event', (_actor, event) => {
+                this._armHoverDwell(event);
                 return Clutter.EVENT_PROPAGATE;
             });
 
-            this._barrierScope.connect(this._hoverStrip, 'leave-event', () => {
+            this._barrierScope.connect(strip, 'motion-event', (_actor, event) => {
+                this._armHoverDwell(event);
+                return Clutter.EVENT_PROPAGATE;
+            });
+
+            this._barrierScope.connect(strip, 'leave-event', () => {
                 this._cancelHoverDwell();
                 return Clutter.EVENT_PROPAGATE;
             });
@@ -261,7 +287,27 @@ export class TopEdgeBarrier {
             this._destroyHoverStrip();
         }
 
-        // 2. Co-Primary Instant Push Trigger (Meta.Barrier::hit with 0ms dwell)
+        // 2. Fullscreen-only Wayland motion fallback on global.stage:
+        //    Ensures gentle pointer arrival at y = monitor.y..monitor.y+height
+        //    is detected even if a fullscreen Wayland surface prevents
+        //    enter-event delivery on the chrome strip. Scoped strictly to
+        //    _barrierScope so it is completely disconnected outside fullscreen.
+        if (global.stage) {
+            this._barrierScope.connect(global.stage, 'captured-event', (_actor, event) => {
+                if (!this._enabled || event.type() !== Clutter.EventType.MOTION)
+                    return Clutter.EVENT_PROPAGATE;
+
+                const [px, py] = event.get_coords();
+                if (isPointerInTopEdgeSegment(px, py, this._activeSegment))
+                    this._armHoverDwell(event);
+                else if (this._hoverDwellTimer)
+                    this._cancelHoverDwell();
+
+                return Clutter.EVENT_PROPAGATE;
+            });
+        }
+
+        // 3. Co-Primary Instant Push Trigger (Meta.Barrier::hit with 0ms dwell)
         try {
             this._barrier = new Meta.Barrier({
                 backend: global.backend,
@@ -295,21 +341,28 @@ export class TopEdgeBarrier {
 
         const strip = this._hoverStrip;
         this._hoverStrip = null;
+        if (isObjectDisposed(strip))
+            return;
+
         try {
             strip.visible = false;
             strip.reactive = false;
         } catch {
             // Strip already destroyed
         }
-        try {
-            Main.layoutManager.removeChrome(strip);
-        } catch {
-            // Chrome already removed
+        if (!isObjectDisposed(Main.layoutManager?.uiGroup) && strip.get_parent?.()) {
+            try {
+                Main.layoutManager.removeChrome(strip);
+            } catch {
+                // Chrome already removed
+            }
         }
-        try {
-            strip.destroy();
-        } catch {
-            // Strip already destroyed
+        if (!isObjectDisposed(strip)) {
+            try {
+                strip.destroy();
+            } catch {
+                // Strip already destroyed
+            }
         }
     }
 
@@ -319,6 +372,9 @@ export class TopEdgeBarrier {
 
         const barrier = this._barrier;
         this._barrier = null;
+        if (isObjectDisposed(barrier))
+            return;
+
         try {
             barrier.destroy();
         } catch {
@@ -332,6 +388,7 @@ export class TopEdgeBarrier {
         this._barrierScope = null;
         this._destroyHoverStrip();
         this._destroyMetaBarrier();
+        this._activeSegment = null;
         this._signature = '';
     }
 }

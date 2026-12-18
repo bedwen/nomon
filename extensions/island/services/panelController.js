@@ -13,6 +13,8 @@
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+
 export class PanelController {
     constructor(tracker, settings) {
         this._tracker = tracker;
@@ -46,11 +48,13 @@ export class PanelController {
     }
 
     isHidden() {
-        return Boolean(this._hidden) || !this._panelBox?.visible;
+        if (isObjectDisposed(this._panelBox))
+            return Boolean(this._hidden);
+        return Boolean(this._hidden) || !this._panelBox.visible;
     }
 
     sync(inOverview = Main.overview?.visible ?? false) {
-        if (!this._panelBox || !this._settings || this._restoring)
+        if (isObjectDisposed(this._panelBox) || !this._settings || this._restoring)
             return;
 
         const hideTopPanel = this._settings.get_boolean('hide-top-panel');
@@ -67,7 +71,7 @@ export class PanelController {
     }
 
     _applyHidden() {
-        if (!this._panelBox || this._applying)
+        if (isObjectDisposed(this._panelBox) || this._applying)
             return;
 
         this._applying = true;
@@ -81,7 +85,7 @@ export class PanelController {
     }
 
     _applyVisible() {
-        if (!this._panelBox || this._applying)
+        if (isObjectDisposed(this._panelBox) || this._applying)
             return;
 
         this._applying = true;
@@ -98,7 +102,7 @@ export class PanelController {
         this._restoring = true;
         this._hidden = false;
         try {
-            if (this._panelBox) {
+            if (!isObjectDisposed(this._panelBox)) {
                 if (this._wasVisibleOnEnable) {
                     if (!this._panelBox.visible)
                         this._panelBox.show();

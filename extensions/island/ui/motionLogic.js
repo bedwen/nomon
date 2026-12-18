@@ -474,3 +474,233 @@ export function computeCompactPillStyle(height) {
         innerMinHeight,
     };
 }
+
+/**
+ * Computes the continuous visual starting rectangle for a geometry-eased shrink
+ * transition (e.g. expanded -> compact). When interrupting an in-flight FLIP
+ * transform (scale != 1 or translation != 0), returns the current visual bounds
+ * so the pill can normalize its surface transform to 1:1 without any jump.
+ */
+export function computeShrinkTransitionStart({
+    curX = 0,
+    curY = 0,
+    curW = MIN_DIMENSION,
+    curH = MIN_DIMENSION,
+    curTx = 0,
+    curTy = 0,
+    curSx = 1.0,
+    curSy = 1.0,
+} = {}) {
+    const safeX = finiteOr(curX, 0);
+    const safeY = finiteOr(curY, 0);
+    const safeW = Math.max(MIN_DIMENSION, finiteOr(curW, MIN_DIMENSION));
+    const safeH = Math.max(MIN_DIMENSION, finiteOr(curH, MIN_DIMENSION));
+    const safeTx = finiteOr(curTx, 0);
+    const safeTy = finiteOr(curTy, 0);
+    const safeSx = clamp(finiteOr(curSx, 1.0), MIN_SCALE, MAX_SCALE);
+    const safeSy = clamp(finiteOr(curSy, 1.0), MIN_SCALE, MAX_SCALE);
+
+    const hasActiveTransform =
+        Math.abs(safeSx - 1.0) > 0.001 ||
+        Math.abs(safeSy - 1.0) > 0.001 ||
+        Math.abs(safeTx) > 0.5 ||
+        Math.abs(safeTy) > 0.5;
+
+    const visW = Math.max(MIN_DIMENSION, Math.round(safeW * safeSx));
+    const visH = Math.max(MIN_DIMENSION, Math.round(safeH * safeSy));
+    const visCenterX = safeX + safeW / 2 + safeTx;
+    const visX = Math.round(visCenterX - visW / 2);
+    const visY = Math.round(safeY + safeTy);
+
+    return {
+        x: visX,
+        y: visY,
+        width: visW,
+        height: visH,
+        needsSnap: hasActiveTransform,
+    };
+}
+
+/**
+ * Resolves the inline surface border-radius (px) for the pill surface.
+ * - In compact mode while shrinking from expanded, keeps at least 24px so the
+ *   transition starts smoothly from the expanded card's 24px corners and Cairo
+ *   clamps the radius naturally to height/2 as the pill reaches capsule height.
+ * - In settled compact mode, uses the exact capsule radius Math.round(height/2).
+ * - Outside compact mode, returns null so CSS rules (.nomon-island-pill /
+ *   .nomon-island-pill-expanded) control the radius.
+ */
+export function computeSurfaceBorderRadius({
+    mode = 'compact',
+    compactRadius = Math.round(DEFAULT_COMPACT_HEIGHT / 2),
+    isShrinkingFromExpanded = false,
+    expandedRadius = 24,
+} = {}) {
+    if (mode !== 'compact')
+        return null;
+
+    const safeCompactRadius = Math.max(1, Math.round(finiteOr(compactRadius, Math.round(DEFAULT_COMPACT_HEIGHT / 2))));
+    if (isShrinkingFromExpanded) {
+        const safeExpandedRadius = Math.max(1, Math.round(finiteOr(expandedRadius, 24)));
+        return Math.max(safeCompactRadius, safeExpandedRadius);
+    }
+
+    return safeCompactRadius;
+}
+
+/**
+ * Computes the safe top-edge fullscreen reveal segment on the primary monitor:
+ * - Scoped tightly to the compact pill's centered horizontal region
+ *   (`compactWidth + sensorPaddingX * 2`, clamped by `minBarrierWidth` and
+ *   left/right `edgeMarginX` so browser tabs, window controls, the top-left
+ *   GNOME Hot Corner, and adjacent side monitors stay untouched).
+ * - Subtracts any horizontal span covered by a monitor positioned directly
+ *   above the primary monitor so vertical pointer travel is never blocked.
+ */
+export function computeTopEdgeSegment({
+    primaryMonitor,
+    monitors = null,
+    compactWidth = 0,
+    scaleFactor = 1,
+    sensorPaddingX = 24,
+    edgeMarginX = 64,
+    adjacentMarginX = 16,
+    minBarrierWidth = 48,
+    hoverStripHeight = 6,
+} = {}) {
+    if (!primaryMonitor || !Number.isFinite(primaryMonitor.width) || primaryMonitor.width <= 0)
+        return null;
+
+    const scale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+    const scaledPaddingX = Math.round(sensorPaddingX * scale);
+    const scaledEdgeMarginX = Math.round(edgeMarginX * scale);
+    const scaledAdjacentMarginX = Math.round(adjacentMarginX * scale);
+    const scaledMinWidth = Math.round(minBarrierWidth * scale);
+    const stripHeight = Math.max(2, Math.round(hoverStripHeight * scale));
+
+    const maxSafeWidth = primaryMonitor.width - scaledEdgeMarginX * 2;
+    if (maxSafeWidth < scaledMinWidth)
+        return null;
+
+    const safeCompactWidth = Number.isFinite(compactWidth) && compactWidth > 0
+        ? Math.round(compactWidth)
+        : 0;
+    const desiredWidth = Math.max(
+        safeCompactWidth + scaledPaddingX * 2,
+        scaledMinWidth
+    );
+    const width = Math.min(desiredWidth, maxSafeWidth);
+    const initialX1 = primaryMonitor.x + Math.round((primaryMonitor.width - width) / 2);
+    const initialX2 = initialX1 + width;
+    const y = primaryMonitor.y;
+
+    let segments = [{x1: initialX1, x2: initialX2}];
+    const allMonitors = Array.isArray(monitors) && monitors.length > 0 ? monitors : [primaryMonitor];
+
+    for (const other of allMonitors) {
+        if (!other || other === primaryMonitor)
+            continue;
+
+        // Only monitors extending above the primary monitor's top edge can be blocked
+        if (other.y >= y || other.y + other.height < y)
+            continue;
+
+        const blockStart = other.x - scaledAdjacentMarginX;
+        const blockEnd = other.x + other.width + scaledAdjacentMarginX;
+        const nextSegments = [];
+
+        for (const seg of segments) {
+            if (blockEnd <= seg.x1 || blockStart >= seg.x2) {
+                nextSegments.push(seg);
+            } else {
+                if (blockStart > seg.x1)
+                    nextSegments.push({x1: seg.x1, x2: blockStart});
+                if (blockEnd < seg.x2)
+                    nextSegments.push({x1: blockEnd, x2: seg.x2});
+            }
+        }
+
+        segments = nextSegments;
+        if (segments.length === 0)
+            return null;
+    }
+
+    const monitorCenterX = primaryMonitor.x + primaryMonitor.width / 2;
+    let best = null;
+    for (const seg of segments) {
+        const segWidth = seg.x2 - seg.x1;
+        if (segWidth < scaledMinWidth)
+            continue;
+
+        if (!best) {
+            best = seg;
+            continue;
+        }
+
+        const bestWidth = best.x2 - best.x1;
+        if (segWidth > bestWidth) {
+            best = seg;
+        } else if (segWidth === bestWidth) {
+            const segDist = Math.abs((seg.x1 + seg.x2) / 2 - monitorCenterX);
+            const bestDist = Math.abs((best.x1 + best.x2) / 2 - monitorCenterX);
+            if (segDist < bestDist)
+                best = seg;
+        }
+    }
+
+    if (!best)
+        return null;
+
+    return {x1: best.x1, x2: best.x2, y, height: stripHeight};
+}
+
+/**
+ * Pure hit-test for whether pointer coordinates (pointerX, pointerY) fall
+ * within an active top-edge fullscreen sensor segment {x1, x2, y, height}.
+ */
+export function isPointerInTopEdgeSegment(pointerX, pointerY, segment) {
+    if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY) || !segment)
+        return false;
+
+    const {x1, x2, y, height} = segment;
+    if (!Number.isFinite(x1) || !Number.isFinite(x2) ||
+        !Number.isFinite(y) || !Number.isFinite(height) ||
+        x2 <= x1 || height <= 0)
+        return false;
+
+    return (
+        pointerX >= x1 &&
+        pointerX <= x2 &&
+        pointerY >= y &&
+        pointerY <= y + height
+    );
+}
+
+/**
+ * Computes compact pill width dynamically from the measured natural width of
+ * visible compact content once mapped on stage, using compactBase strictly as
+ * a minimum width floor (without stacking hardcoded extra-width estimates).
+ * Falls back to compactBase + fallback extras only before the actor is mapped
+ * on stage (measuredNaturalWidth <= 0).
+ */
+export function computeCompactWidth({
+    compactBase = 150,
+    measuredNaturalWidth = 0,
+    chromeAllowance = 4,
+    fallbackExtraWidth = 0,
+    activityExtraWidth = 0,
+    recordingExtraWidth = 0,
+} = {}) {
+    const safeBase = Math.max(MIN_DIMENSION, Math.round(finiteOr(compactBase, MIN_DIMENSION)));
+    const safeNat = finiteOr(measuredNaturalWidth, 0);
+    const safeChrome = Math.max(0, Math.round(finiteOr(chromeAllowance, 0)));
+
+    if (safeNat > 0)
+        return Math.max(safeBase, Math.ceil(safeNat) + safeChrome);
+
+    const safeExtra =
+        Math.max(0, Math.round(finiteOr(fallbackExtraWidth, 0))) +
+        Math.max(0, Math.round(finiteOr(activityExtraWidth, 0))) +
+        Math.max(0, Math.round(finiteOr(recordingExtraWidth, 0)));
+    return Math.max(MIN_DIMENSION, safeBase + safeExtra);
+}

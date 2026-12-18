@@ -7,7 +7,67 @@
  */
 
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
+
+/**
+ * Returns true if `object` is nullish or is a GObject whose underlying C
+ * instance has already been disposed/finalized, without emitting Gjs-CRITICAL.
+ */
+export function isObjectDisposed(object) {
+    if (!object)
+        return true;
+
+    if (object instanceof GObject.Object) {
+        const isFinalizedFn = GObject.Object.prototype?.is_finalized;
+        if (typeof isFinalizedFn === 'function') {
+            try {
+                if (isFinalizedFn.call(object))
+                    return true;
+            } catch {
+                return true;
+            }
+        }
+        try {
+            const repr = GObject.Object.prototype.toString.call(object);
+            if (repr.includes('(DISPOSED)') || repr.includes('(FINALIZED)'))
+                return true;
+        } catch {
+            return true;
+        }
+        return false;
+    }
+
+    if (typeof object.is_finalized === 'function') {
+        try {
+            return Boolean(object.is_finalized());
+        } catch {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function safeDisconnect(object, id) {
+    if (!id || isObjectDisposed(object))
+        return;
+
+    if (object instanceof GObject.Object) {
+        try {
+            if (!GObject.signal_handler_is_connected(object, id))
+                return;
+        } catch {
+            return;
+        }
+    }
+
+    try {
+        object.disconnect(id);
+    } catch {
+        // Object already destroyed
+    }
+}
 
 export class ResourceTracker {
     constructor(parent = null) {
@@ -48,7 +108,7 @@ export class ResourceTracker {
      * Connects a GObject signal and disconnects it automatically on dispose().
      */
     connect(object, signal, callback) {
-        if (this._disposed || !object)
+        if (this._disposed || isObjectDisposed(object))
             return 0;
 
         const id = object.connect(signal, callback);
@@ -71,11 +131,7 @@ export class ResourceTracker {
             return false;
 
         this._signals.splice(index, 1);
-        try {
-            object.disconnect(signalId);
-        } catch {
-            // Object already destroyed
-        }
+        safeDisconnect(object, signalId);
         return true;
     }
 
@@ -249,11 +305,7 @@ export class ResourceTracker {
 
         for (let i = this._signals.length - 1; i >= 0; i--) {
             const {object, id} = this._signals[i];
-            try {
-                object.disconnect(id);
-            } catch {
-                // Object already destroyed
-            }
+            safeDisconnect(object, id);
         }
         this._signals.length = 0;
 

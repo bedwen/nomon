@@ -9,6 +9,8 @@
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+
 import {
     WORKSPACE_INDICATOR_STYLES,
     normalizeWorkspaceIndicatorStyle,
@@ -88,6 +90,8 @@ export class WorkspaceSectionView {
         }
 
         for (const btn of this._pillButtons) {
+            if (isObjectDisposed(btn))
+                continue;
             try {
                 btn.destroy();
             } catch {

@@ -11,6 +11,8 @@
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+
 import {
     ActorGenerationMap,
     DEFAULT_COMPACT_HEIGHT,
@@ -21,6 +23,7 @@ import {
     clamp,
     computeCrossfadeIncomingState,
     computeMorphTiming,
+    computeShrinkTransitionStart,
     finiteOr,
     sanitizeGeometry,
 } from './motionLogic.js';
@@ -40,7 +43,11 @@ export class IslandAnimator {
     }
 
     _animationsEnabled() {
-        return Boolean(St.Settings.get().enable_animations);
+        return Boolean(St.Settings?.get?.()?.enable_animations);
+    }
+
+    _isActorAlive(actor) {
+        return Boolean(actor) && !isObjectDisposed(actor);
     }
 
     duration(baseMs) {
@@ -86,7 +93,10 @@ export class IslandAnimator {
         surface = null,
         onShrinkingChanged = null,
     } = {}) {
-        if (this._disposed || !pill)
+        if (this._disposed || !this._isActorAlive(pill))
+            return;
+
+        if (surface && !this._isActorAlive(surface))
             return;
 
         const target = sanitizeGeometry(geometry);
@@ -110,11 +120,10 @@ export class IslandAnimator {
         const curSx = clamp(finiteOr(morphActor.scale_x, 1.0), MIN_SCALE, MAX_SCALE);
         const curSy = clamp(finiteOr(morphActor.scale_y, 1.0), MIN_SCALE, MAX_SCALE);
 
-        // When snapping (e.g. monitors-changed or initial placement), explicitly
-        // cancel any active geometry or transform transitions on both pill and
-        // surface so an in-flight animation cannot clobber the new geometry.
-        if (!animate)
-            this._cancelGeometryTransitions(pill);
+        // Cancel any in-flight geometry transitions on pill and transform
+        // transitions on surface so an interrupted morph cannot clobber the
+        // new target geometry.
+        this._cancelGeometryTransitions(pill);
         morphActor.remove_all_transitions();
 
         const animationsEnabled = this._animationsEnabled();
@@ -177,9 +186,9 @@ export class IslandAnimator {
             return;
         }
 
-        // Shrinking: keep the larger layout bounds during the transition so
-        // outgoing content is not clipped or upscaled, then commit target size
-        // once on completion.
+        // Shrinking: animate the pill's geometry directly with 1:1 surface
+        // scale so rounded capsule corners and incoming compact content are
+        // never vertically squashed or snapped on completion.
         const isShrinking =
             target.width <= curW &&
             target.height <= curH &&
@@ -188,30 +197,35 @@ export class IslandAnimator {
             (target.width < curW || target.height < curH);
 
         if (isShrinking) {
-            const curCenterX = curX + curW / 2;
-            const endTx = targetCenterX - curCenterX;
-            const endTy = target.y - curY;
-            const endSx = clamp(target.width / curW, MIN_SCALE, 1.0);
-            const endSy = clamp(target.height / curH, MIN_SCALE, 1.0);
+            const start = computeShrinkTransitionStart({
+                curX,
+                curY,
+                curW,
+                curH,
+                curTx,
+                curTy,
+                curSx,
+                curSy,
+            });
+
+            this._resetSurfaceTransform(morphActor);
+            if (start.needsSnap) {
+                pill.set_position(start.x, start.y);
+                pill.set_size(start.width, start.height);
+            }
 
             onShrinkingChanged?.(true);
 
-            morphActor.translation_x = curTx;
-            morphActor.translation_y = curTy;
-            morphActor.scale_x = curSx;
-            morphActor.scale_y = curSy;
-
-            morphActor.ease({
-                translation_x: endTx,
-                translation_y: endTy,
-                scale_x: endSx,
-                scale_y: endSy,
+            pill.ease({
+                x: target.x,
+                y: target.y,
+                width: target.width,
+                height: target.height,
                 duration: dur,
-                mode,
+                mode: Clutter.AnimationMode.EASE_OUT_QUINT,
                 onComplete: () => {
-                    if (this._disposed || !this._morphGuard.isCurrent(token))
+                    if (this._disposed || !this._morphGuard.isCurrent(token) || !this._isActorAlive(pill))
                         return;
-                    this._resetSurfaceTransform(morphActor);
                     pill.set_position(target.x, target.y);
                     pill.set_size(target.width, target.height);
                     onShrinkingChanged?.(false);
@@ -247,7 +261,8 @@ export class IslandAnimator {
     }
 
     crossfadeViews(compactActor, expandedActor, expanding, isStillTarget) {
-        if (this._disposed || !compactActor || !expandedActor || compactActor === expandedActor)
+        if (this._disposed || !this._isActorAlive(compactActor) ||
+            !this._isActorAlive(expandedActor) || compactActor === expandedActor)
             return;
 
         this._trackActor(compactActor);
@@ -303,7 +318,8 @@ export class IslandAnimator {
                 duration: durOut,
                 mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
                 onComplete: () => {
-                    if (this._disposed || !this._crossfadeGuards.isCurrent(outgoing, outgoingToken))
+                    if (this._disposed || !this._crossfadeGuards.isCurrent(outgoing, outgoingToken) ||
+                        !this._isActorAlive(outgoing))
                         return;
                     if (isStillTarget?.() && outgoing) {
                         outgoing.visible = false;
@@ -347,7 +363,7 @@ export class IslandAnimator {
      * the compact pill header while keeping the compact header visible.
      */
     animateBannerVisibility(bannerActor, visible, isStillTarget, {immediate = false} = {}) {
-        if (this._disposed || !bannerActor)
+        if (this._disposed || !this._isActorAlive(bannerActor))
             return;
 
         this._trackActor(bannerActor);
@@ -411,7 +427,8 @@ export class IslandAnimator {
             duration: durOut,
             mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
             onComplete: () => {
-                if (this._disposed || !this._crossfadeGuards.isCurrent(bannerActor, token))
+                if (this._disposed || !this._crossfadeGuards.isCurrent(bannerActor, token) ||
+                    !this._isActorAlive(bannerActor))
                     return;
                 if (isStillTarget?.() && bannerActor) {
                     bannerActor.visible = false;
@@ -424,7 +441,7 @@ export class IslandAnimator {
     }
 
     pressFeedback(pill) {
-        if (this._disposed || !pill)
+        if (this._disposed || !this._isActorAlive(pill))
             return;
 
         this._trackActor(pill);
@@ -441,7 +458,7 @@ export class IslandAnimator {
             duration: durDown,
             mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
             onComplete: () => {
-                if (this._disposed || !this._pillScaleGuard.isCurrent(token))
+                if (this._disposed || !this._pillScaleGuard.isCurrent(token) || !this._isActorAlive(pill))
                     return;
                 pill.ease({
                     scale_x: 1.0,
@@ -459,7 +476,7 @@ export class IslandAnimator {
      * curve because opacity must stay within 0..255.
      */
     slideFullscreen(pill, hidden, topMargin, {targetHeight = null} = {}) {
-        if (this._disposed || !pill)
+        if (this._disposed || !this._isActorAlive(pill))
             return;
 
         this._trackActor(pill);
@@ -505,7 +522,7 @@ export class IslandAnimator {
                 : Clutter.AnimationMode.EASE_OUT_BACK,
             onComplete: hidden
                 ? () => {
-                    if (this._disposed || !this._fullscreenGuard.isCurrent(token))
+                    if (this._disposed || !this._fullscreenGuard.isCurrent(token) || !this._isActorAlive(pill))
                         return;
                     pill.visible = false;
                 }
@@ -535,6 +552,8 @@ export class IslandAnimator {
         this._fullscreenGuard.dispose();
 
         for (const actor of this._trackedActors) {
+            if (!this._isActorAlive(actor))
+                continue;
             try {
                 actor.remove_all_transitions();
             } catch {
