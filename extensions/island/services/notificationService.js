@@ -32,6 +32,8 @@ export class NotificationService {
         this._fullscreenQueue = [];
         this._isFullscreen = false;
         this._fullscreenFlushTimer = 0;
+        this._suppressRebuild = false;
+        this._rebuildCount = 0;
         this._injectionManager = new InjectionManager();
         this._desktopNotificationsSettings = this._loadDesktopNotificationsSettings();
 
@@ -61,8 +63,13 @@ export class NotificationService {
             this._trackSource(source, true);
         });
 
-        for (const source of tray.getSources())
-            this._trackSource(source, false);
+        this._suppressRebuild = true;
+        try {
+            for (const source of tray.getSources())
+                this._trackSource(source, false);
+        } finally {
+            this._suppressRebuild = false;
+        }
 
         this._tracker.addCleanup(() => this._dispose());
         this._rebuildList();
@@ -138,23 +145,24 @@ export class NotificationService {
         if (!source || this._sources.has(source))
             return;
 
-        const addedId = source.connect('notification-added', (_src, notification) => {
+        const scope = this._tracker.createScope();
+        this._sources.set(source, scope);
+
+        scope.connect(source, 'notification-added', (_src, notification) => {
             this._onNotificationAdded(source, notification, true);
         });
-        const destroyId = source.connect('destroy', () => {
+        scope.connect(source, 'destroy', () => {
             this._untrackSource(source);
             this._rebuildList();
         });
-
-        this._sources.set(source, {addedId, destroyId});
 
         for (const notification of source.notifications ?? [])
             this._onNotificationAdded(source, notification, emitPushForExisting);
     }
 
     _untrackSource(source) {
-        const ids = this._sources.get(source);
-        if (!ids)
+        const scope = this._sources.get(source);
+        if (!scope)
             return;
 
         this._sources.delete(source);
@@ -164,37 +172,30 @@ export class NotificationService {
         } catch {
             // Source notifications unavailable during finalization
         }
-        try {
-            source.disconnect(ids.addedId);
-            source.disconnect(ids.destroyId);
-        } catch {
-            // Source already finalized
-        }
+        scope.dispose();
     }
 
     _trackNotification(notification) {
         if (!notification || this._notifications.has(notification))
             return;
 
-        const destroyId = notification.connect('destroy', () => {
-            this._notifications.delete(notification);
+        const scope = this._tracker.createScope();
+        this._notifications.set(notification, scope);
+
+        scope.connect(notification, 'destroy', () => {
+            this._untrackNotification(notification);
             this._removeQueuedNotification(notification);
             this._rebuildList();
         });
-        this._notifications.set(notification, destroyId);
     }
 
     _untrackNotification(notification) {
-        const destroyId = this._notifications.get(notification);
-        if (destroyId === undefined)
+        const scope = this._notifications.get(notification);
+        if (!scope)
             return;
 
         this._notifications.delete(notification);
-        try {
-            notification.disconnect(destroyId);
-        } catch {
-            // Notification already finalized
-        }
+        scope.dispose();
     }
 
     _onNotificationAdded(source, notification, isLivePush) {
@@ -311,6 +312,11 @@ export class NotificationService {
     }
 
     _rebuildList() {
+        if (this._suppressRebuild)
+            return;
+
+        this._rebuildCount += 1;
+
         const all = [];
         for (const source of this._sources.keys()) {
             for (const notification of source.notifications ?? [])
@@ -338,7 +344,6 @@ export class NotificationService {
             if (typeof notification.activate === 'function') {
                 try {
                     notification.activate();
-                    this._rebuildList();
                     return true;
                 } catch {
                     // Fall through to source/app activation
@@ -375,6 +380,7 @@ export class NotificationService {
 
         this._removeQueuedNotification(notification);
 
+        const beforeCount = this._rebuildCount;
         const dismissedReason = MessageTray.NotificationDestroyedReason?.DISMISSED ?? 2;
         try {
             if (typeof notification.destroy === 'function')
@@ -383,7 +389,10 @@ export class NotificationService {
             // Notification already destroyed
         }
 
-        this._rebuildList();
+        if (this._rebuildCount === beforeCount) {
+            this._untrackNotification(notification);
+            this._rebuildList();
+        }
         return true;
     }
 
@@ -391,12 +400,17 @@ export class NotificationService {
         this._cancelFullscreenFlush();
         this._fullscreenQueue.length = 0;
 
-        for (const source of Array.from(this._sources.keys())) {
-            try {
-                source.destroy();
-            } catch {
-                // Ignore transient source errors
+        this._suppressRebuild = true;
+        try {
+            for (const source of Array.from(this._sources.keys())) {
+                try {
+                    source.destroy();
+                } catch {
+                    // Ignore transient source errors
+                }
             }
+        } finally {
+            this._suppressRebuild = false;
         }
         this._rebuildList();
     }

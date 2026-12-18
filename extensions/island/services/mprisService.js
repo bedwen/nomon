@@ -322,8 +322,11 @@ export class MprisService {
 
         if (Object.prototype.hasOwnProperty.call(props, 'PlaybackStatus')) {
             const rawStatus = unwrapVariant(props['PlaybackStatus']);
-            entry.status = typeof rawStatus === 'string' && rawStatus ? rawStatus : 'Stopped';
-            changed = true;
+            const nextStatus = typeof rawStatus === 'string' && rawStatus ? rawStatus : 'Stopped';
+            if (nextStatus !== entry.status) {
+                entry.status = nextStatus;
+                changed = true;
+            }
         }
 
         if (Object.prototype.hasOwnProperty.call(props, 'Metadata')) {
@@ -332,15 +335,25 @@ export class MprisService {
             const rawArtists = unwrapVariant(meta['xesam:artist']) ?? [];
             const rawArtUrl = unwrapVariant(meta['mpris:artUrl']) ?? '';
 
-            entry.title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
-            entry.artist = Array.isArray(rawArtists)
+            const nextTitle = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+            const nextArtist = Array.isArray(rawArtists)
                 ? rawArtists.filter(Boolean).join(', ').trim()
                 : String(rawArtists || '').trim();
-            entry.artUrl = typeof rawArtUrl === 'string' ? rawArtUrl.trim() : '';
-            entry.length = Object.prototype.hasOwnProperty.call(meta, 'mpris:length')
+            const nextArtUrl = typeof rawArtUrl === 'string' ? rawArtUrl.trim() : '';
+            const nextLength = Object.prototype.hasOwnProperty.call(meta, 'mpris:length')
                 ? parseMicroseconds(meta['mpris:length'])
                 : null;
-            changed = true;
+
+            if (nextTitle !== entry.title ||
+                nextArtist !== entry.artist ||
+                nextArtUrl !== entry.artUrl ||
+                nextLength !== entry.length) {
+                entry.title = nextTitle;
+                entry.artist = nextArtist;
+                entry.artUrl = nextArtUrl;
+                entry.length = nextLength;
+                changed = true;
+            }
         }
 
         if (Object.prototype.hasOwnProperty.call(props, 'CanControl')) {

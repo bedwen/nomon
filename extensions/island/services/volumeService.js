@@ -7,13 +7,16 @@
 
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
 
+const DEFAULT_RESTORE_RATIO = 0.25;
+
 export class VolumeService {
     constructor(tracker, onChange) {
         this._tracker = tracker;
         this._onChange = onChange;
         this._control = Volume.getMixerControl();
         this._stream = null;
-        this._streamSignalIds = [];
+        this._streamScope = null;
+        this._lastNonZeroVolume = 0;
 
         this._tracker.connect(this._control, 'default-sink-changed', () => this._bindDefaultSink());
         this._tracker.connect(this._control, 'state-changed', () => this._bindDefaultSink());
@@ -23,17 +26,10 @@ export class VolumeService {
     }
 
     _unbindStream() {
-        if (this._stream) {
-            for (const id of this._streamSignalIds) {
-                try {
-                    this._stream.disconnect(id);
-                } catch {
-                    // Stream already finalized
-                }
-            }
-        }
-        this._streamSignalIds = [];
+        this._streamScope?.dispose();
+        this._streamScope = null;
         this._stream = null;
+        this._lastNonZeroVolume = 0;
     }
 
     _bindDefaultSink() {
@@ -47,10 +43,12 @@ export class VolumeService {
         this._stream = nextStream;
 
         if (this._stream) {
-            this._streamSignalIds.push(
-                this._stream.connect('notify::volume', () => this._emit()),
-                this._stream.connect('notify::is-muted', () => this._emit())
-            );
+            if (this._stream.volume > 0)
+                this._lastNonZeroVolume = this._stream.volume;
+
+            this._streamScope = this._tracker.createScope();
+            this._streamScope.connect(this._stream, 'notify::volume', () => this._emit());
+            this._streamScope.connect(this._stream, 'notify::is-muted', () => this._emit());
         }
 
         this._emit();
@@ -79,6 +77,9 @@ export class VolumeService {
             return;
         }
 
+        if (this._stream.volume > 0)
+            this._lastNonZeroVolume = this._stream.volume;
+
         const muted = Boolean(this._stream.is_muted);
         const rawLevel = Math.max(0, Math.min(1, this._stream.volume / maxNorm));
         const effectiveLevel = muted ? 0 : rawLevel;
@@ -101,10 +102,13 @@ export class VolumeService {
         const targetVolume = Math.round(clamped * maxNorm);
 
         if (targetVolume <= 0) {
+            if (this._stream.volume > 0)
+                this._lastNonZeroVolume = this._stream.volume;
             this._stream.volume = 0;
             if (!this._stream.is_muted)
                 this._stream.change_is_muted(true);
         } else {
+            this._lastNonZeroVolume = targetVolume;
             this._stream.volume = targetVolume;
             if (this._stream.is_muted)
                 this._stream.change_is_muted(false);
@@ -124,6 +128,19 @@ export class VolumeService {
     toggleMute() {
         if (!this._stream)
             return;
-        this._stream.change_is_muted(!this._stream.is_muted);
+
+        const nextMuted = !this._stream.is_muted;
+        if (!nextMuted && this._stream.volume <= 0) {
+            const maxNorm = this._control.get_vol_max_norm();
+            if (maxNorm > 0) {
+                const restored = this._lastNonZeroVolume > 0
+                    ? Math.min(this._lastNonZeroVolume, maxNorm)
+                    : Math.max(1, Math.round(maxNorm * DEFAULT_RESTORE_RATIO));
+                this._stream.volume = restored;
+                this._stream.push_volume();
+            }
+        }
+
+        this._stream.change_is_muted(nextMuted);
     }
 }
