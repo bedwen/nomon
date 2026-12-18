@@ -245,6 +245,7 @@ class NomonManagerApp {
         this._shell = new ShellDbusClient(this._tracker);
         this._rows = [];
         this._refreshSeq = 0;
+        this._refreshScope = null;
         this._buttonState = new WeakMap();
 
         this._app = new Adw.Application({
@@ -260,7 +261,13 @@ class NomonManagerApp {
         return this._app.run([]);
     }
 
+    _disposeRefreshScope() {
+        this._refreshScope?.dispose();
+        this._refreshScope = null;
+    }
+
     _onShutdown() {
+        this._disposeRefreshScope();
         this._shell.dispose();
         this._tracker.dispose();
     }
@@ -293,7 +300,8 @@ class NomonManagerApp {
             revealed: false,
         });
         this._tracker.connect(this._banner, 'button-clicked', () => {
-            this._reconnectAndRefresh().catch(console.error);
+            this._reconnectAndRefresh().catch(err =>
+                this._handleActionError('reconnect to GNOME Shell', err));
         });
         toolbarView.add_top_bar(this._banner);
 
@@ -302,7 +310,8 @@ class NomonManagerApp {
             css_classes: ['suggested-action'],
         });
         this._tracker.connect(this._installAllBtn, 'clicked', () => {
-            this._runInstallAll().catch(console.error);
+            this._runInstallAll().catch(err =>
+                this._handleActionError('install all extensions', err));
         });
         header.pack_start(this._installAllBtn);
 
@@ -311,7 +320,8 @@ class NomonManagerApp {
             tooltip_text: 'Run quality and compatibility checks (make check)',
         });
         this._tracker.connect(this._checkBtn, 'clicked', () => {
-            this._runCheck().catch(console.error);
+            this._runCheck().catch(err =>
+                this._handleActionError('run quality checks', err));
         });
         header.pack_end(this._checkBtn);
 
@@ -320,7 +330,8 @@ class NomonManagerApp {
             tooltip_text: 'Refresh',
         });
         this._tracker.connect(this._refreshBtn, 'clicked', () => {
-            this._refreshWithLoading().catch(console.error);
+            this._refreshWithLoading().catch(err =>
+                this._handleActionError('refresh extensions', err));
         });
         header.pack_end(this._refreshBtn);
 
@@ -342,12 +353,14 @@ class NomonManagerApp {
         this._group.add(this._emptyStatus);
 
         this._window.present();
-        this._initializeConnection().catch(console.error);
+        this._initializeConnection().catch(err =>
+            this._handleActionError('initialize GNOME Shell connection', err));
     }
 
     async _initializeConnection() {
         await this._shell.connect({
-            onStateChanged: () => this._refresh().catch(console.error),
+            onStateChanged: () => this._refresh().catch(err =>
+                this._handleActionError('refresh extensions', err)),
             onConnectionChanged: (connected, errorMessage) => {
                 this._updateConnectionBanner(connected, errorMessage);
             },
@@ -386,11 +399,65 @@ class NomonManagerApp {
         this._toastOverlay.add_toast(new Adw.Toast({title: message, timeout}));
     }
 
+    _handleActionError(action, err) {
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            return;
+
+        const message = err?.message || String(err);
+        console.error(`[Nomon UI] Failed to ${action}:`, err);
+
+        if (this._tracker.disposed)
+            return;
+
+        this._toast(`Failed to ${action}: ${message}`);
+        if (!this._shell.isConnected)
+            this._updateConnectionBanner(false, this._shell.lastError || message);
+    }
+
+    _isWidgetAttached(widget) {
+        if (!widget || this._tracker.disposed)
+            return false;
+
+        try {
+            if (typeof widget.get_parent === 'function' && !widget.get_parent())
+                return false;
+            if (typeof widget.get_root === 'function' && !widget.get_root())
+                return false;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     _setButtonLoading(button, loading, loadingLabel = null) {
         if (!button)
             return;
 
-        if (loading) {
+        if (!loading) {
+            const saved = this._buttonState.get(button);
+            this._buttonState.delete(button);
+
+            if (!this._isWidgetAttached(button))
+                return;
+
+            try {
+                if (saved) {
+                    if (saved.iconName)
+                        button.set_icon_name(saved.iconName);
+                    else if (saved.label !== null && saved.label !== undefined)
+                        button.set_label(saved.label);
+                }
+                button.sensitive = true;
+            } catch (err) {
+                console.warn('[Nomon UI] Skipping button restore for detached widget:', err);
+            }
+            return;
+        }
+
+        if (!this._isWidgetAttached(button))
+            return;
+
+        try {
             if (!this._buttonState.has(button)) {
                 this._buttonState.set(button, {
                     label: button.label,
@@ -413,18 +480,10 @@ class NomonManagerApp {
             } else {
                 button.set_child(spinner);
             }
-            return;
-        }
-
-        const saved = this._buttonState.get(button);
-        if (saved) {
-            if (saved.iconName)
-                button.set_icon_name(saved.iconName);
-            else if (saved.label !== null && saved.label !== undefined)
-                button.set_label(saved.label);
+        } catch (err) {
             this._buttonState.delete(button);
+            console.warn('[Nomon UI] Failed to set button loading state:', err);
         }
-        button.sensitive = true;
     }
 
     async _withButtonLoading(button, fn, loadingLabel = null) {
@@ -432,7 +491,10 @@ class NomonManagerApp {
         try {
             return await fn();
         } finally {
-            this._setButtonLoading(button, false);
+            if (this._isWidgetAttached(button))
+                this._setButtonLoading(button, false);
+            else if (button)
+                this._buttonState.delete(button);
         }
     }
 
@@ -517,47 +579,68 @@ class NomonManagerApp {
     }
 
     async _refresh() {
+        if (this._tracker.disposed)
+            return;
+
         const seq = ++this._refreshSeq;
-        const cancellable = this._tracker.createCancellable();
+        this._disposeRefreshScope();
 
-        let repoExts = [];
+        const refreshScope = this._tracker.createScope();
+        this._refreshScope = refreshScope;
+        const cancellable = refreshScope.createCancellable();
+
         try {
-            repoExts = await this._scanRepoExtensions(cancellable);
-        } catch (err) {
-            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                return;
-            console.error('[Nomon UI] Failed to scan repository extensions:', err);
-            this._toast(`Failed to scan extensions: ${err.message}`);
-        }
-
-        let shellExts = {};
-        if (this._shell.isConnected) {
+            let repoExts = [];
             try {
-                shellExts = await this._shell.listExtensions(cancellable);
-                this._updateConnectionBanner(true);
+                repoExts = await this._scanRepoExtensions(cancellable);
             } catch (err) {
                 if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                     return;
-                this._updateConnectionBanner(false, err.message);
+                console.error('[Nomon UI] Failed to scan repository extensions:', err);
+                if (seq === this._refreshSeq && !refreshScope.disposed && !this._tracker.disposed)
+                    this._toast(`Failed to scan extensions: ${err.message}`);
             }
-        } else {
-            this._updateConnectionBanner(false, this._shell.lastError);
-        }
 
-        if (seq !== this._refreshSeq || this._tracker.disposed)
-            return;
+            if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
+                return;
 
-        for (const row of this._rows)
-            this._group.remove(row);
-        this._rows = [];
+            let shellExts = {};
+            if (this._shell.isConnected) {
+                try {
+                    shellExts = await this._shell.listExtensions(cancellable);
+                    if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
+                        return;
+                    this._updateConnectionBanner(true);
+                } catch (err) {
+                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        return;
+                    if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
+                        return;
+                    this._updateConnectionBanner(false, err.message);
+                }
+            } else {
+                this._updateConnectionBanner(false, this._shell.lastError);
+            }
 
-        this._emptyStatus.visible = repoExts.length === 0;
+            if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
+                return;
 
-        for (const item of repoExts) {
-            const shellInfo = shellExts[item.meta.uuid] ?? null;
-            const row = this._createExtensionRow(item, shellInfo);
-            this._group.add(row);
-            this._rows.push(row);
+            for (const row of this._rows)
+                this._group.remove(row);
+            this._rows = [];
+
+            this._emptyStatus.visible = repoExts.length === 0;
+
+            for (const item of repoExts) {
+                const shellInfo = shellExts[item.meta.uuid] ?? null;
+                const row = this._createExtensionRow(item, shellInfo);
+                this._group.add(row);
+                this._rows.push(row);
+            }
+        } finally {
+            refreshScope.dispose();
+            if (this._refreshScope === refreshScope)
+                this._refreshScope = null;
         }
     }
 
@@ -701,19 +784,12 @@ class NomonManagerApp {
         const installBtn = new Gtk.Button({
             label: installedOnDisk ? 'Update' : 'Install',
         });
-        installBtn.connect('clicked', async () => {
-            await this._withButtonLoading(
-                installBtn,
-                async () => {
-                    const res = await execCommand(
-                        [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--install', slug],
-                        {cwd: this._rootDir}
-                    );
-                    this._toast(res.ok ? `Installed ${displayName}` : `Install failed: ${res.stderr.trim()}`);
-                    await this._refresh();
-                },
-                installedOnDisk ? 'Updating…' : 'Installing…'
-            );
+        installBtn.connect('clicked', () => {
+            this._handleInstallClick(installBtn, slug, displayName, installedOnDisk).catch(err =>
+                this._handleActionError(
+                    `${installedOnDisk ? 'update' : 'install'} ${displayName}`,
+                    err
+                ));
         });
         controls.append(installBtn);
 
@@ -722,14 +798,9 @@ class NomonManagerApp {
                 icon_name: 'preferences-system-symbolic',
                 tooltip_text: 'Open extension preferences',
             });
-            prefsBtn.connect('clicked', async () => {
-                await this._withButtonLoading(prefsBtn, async () => {
-                    try {
-                        await this._shell.openPrefs(meta.uuid);
-                    } catch (err) {
-                        this._toast(`Failed to open preferences: ${err.message}`);
-                    }
-                });
+            prefsBtn.connect('clicked', () => {
+                this._handleOpenPrefsClick(prefsBtn, meta.uuid).catch(err =>
+                    this._handleActionError(`open preferences for ${displayName}`, err));
             });
             controls.append(prefsBtn);
         }
@@ -739,26 +810,15 @@ class NomonManagerApp {
                 icon_name: 'user-trash-symbolic',
                 tooltip_text: 'Uninstall extension',
             });
-            removeBtn.connect('clicked', async () => {
-                const confirmed = await this._confirmUninstall(displayName, meta.uuid);
-                if (!confirmed)
-                    return;
-
-                await this._withButtonLoading(removeBtn, async () => {
-                    if (isActive && this._shell.isConnected) {
-                        try {
-                            await this._shell.disableExtension(meta.uuid);
-                        } catch {
-                            // Still remove from disk if disable fails
-                        }
-                    }
-                    const res = await execCommand(
-                        [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--uninstall', slug],
-                        {cwd: this._rootDir}
-                    );
-                    this._toast(res.ok ? `Uninstalled ${displayName}` : `Uninstall failed: ${res.stderr.trim()}`);
-                    await this._refresh();
-                });
+            removeBtn.connect('clicked', () => {
+                this._handleUninstallClick(
+                    removeBtn,
+                    slug,
+                    displayName,
+                    meta.uuid,
+                    isActive
+                ).catch(err =>
+                    this._handleActionError(`uninstall ${displayName}`, err));
             });
             controls.append(removeBtn);
         }
@@ -783,27 +843,31 @@ class NomonManagerApp {
             action
                 .then(async ok => {
                     if (ok) {
-                        suppressToggle = true;
-                        sw.set_state(desired);
-                        suppressToggle = false;
+                        if (this._isWidgetAttached(sw)) {
+                            suppressToggle = true;
+                            sw.set_state(desired);
+                            suppressToggle = false;
+                        }
                         await this._refresh();
                     } else {
                         throw new Error('GNOME Shell rejected the state change.');
                     }
                 })
                 .catch(err => {
-                    suppressToggle = true;
-                    sw.set_active(!desired);
-                    sw.set_state(!desired);
-                    suppressToggle = false;
-                    this._toast(
-                        `Failed to ${desired ? 'enable' : 'disable'} ${displayName}: ${err.message}`
+                    if (this._isWidgetAttached(sw)) {
+                        suppressToggle = true;
+                        sw.set_active(!desired);
+                        sw.set_state(!desired);
+                        suppressToggle = false;
+                    }
+                    this._handleActionError(
+                        `${desired ? 'enable' : 'disable'} ${displayName}`,
+                        err
                     );
-                    if (!this._shell.isConnected)
-                        this._updateConnectionBanner(false, err.message);
                 })
                 .finally(() => {
-                    sw.sensitive = this._shell.isConnected && Boolean(shellInfo);
+                    if (this._isWidgetAttached(sw))
+                        sw.sensitive = this._shell.isConnected && Boolean(shellInfo);
                 });
 
             // Return true so GTK waits for sw.set_state(...) after the async D-Bus call finishes.
@@ -813,6 +877,56 @@ class NomonManagerApp {
 
         row.add_suffix(controls);
         return row;
+    }
+
+    async _handleInstallClick(button, slug, displayName, installedOnDisk) {
+        await this._withButtonLoading(
+            button,
+            async () => {
+                const res = await execCommand(
+                    [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--install', slug],
+                    {cwd: this._rootDir}
+                );
+                this._toast(res.ok ? `Installed ${displayName}` : `Install failed: ${res.stderr.trim()}`);
+                await this._refresh();
+            },
+            installedOnDisk ? 'Updating…' : 'Installing…'
+        );
+    }
+
+    async _handleOpenPrefsClick(button, uuid) {
+        await this._withButtonLoading(button, async () => {
+            try {
+                await this._shell.openPrefs(uuid);
+            } catch (err) {
+                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    return;
+                console.error(`[Nomon UI] Failed to open preferences (${uuid}):`, err);
+                this._toast(`Failed to open preferences: ${err.message}`);
+            }
+        });
+    }
+
+    async _handleUninstallClick(button, slug, displayName, uuid, isActive) {
+        const confirmed = await this._confirmUninstall(displayName, uuid);
+        if (!confirmed)
+            return;
+
+        await this._withButtonLoading(button, async () => {
+            if (isActive && this._shell.isConnected) {
+                try {
+                    await this._shell.disableExtension(uuid);
+                } catch {
+                    // Still remove from disk if disable fails
+                }
+            }
+            const res = await execCommand(
+                [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--uninstall', slug],
+                {cwd: this._rootDir}
+            );
+            this._toast(res.ok ? `Uninstalled ${displayName}` : `Uninstall failed: ${res.stderr.trim()}`);
+            await this._refresh();
+        });
     }
 
     async _runInstallAll() {
