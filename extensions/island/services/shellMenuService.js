@@ -19,42 +19,72 @@ export class ShellMenuService {
         this._settings = settings;
         this._isPanelHidden = isPanelHidden;
         this._reanchoredMenus = new Map();
+        this._styledMenuActors = new Set();
         this._pendingOpenTimer = 0;
+        this._disposed = false;
 
         this._tracker.addCleanup(() => {
+            this._disposed = true;
             if (this._pendingOpenTimer) {
                 this._tracker.removeSource(this._pendingOpenTimer);
                 this._pendingOpenTimer = 0;
             }
-            this._restoreAllAnchors();
+            this._restoreAllAnchors({closeOpenMenus: true});
             this._setMenuThemeClass(false);
+            this._isPanelHidden = null;
+            this._settings = null;
+            this._tracker = null;
         });
 
         this.syncMenuTheme();
     }
 
     syncMenuTheme() {
+        if (this._disposed || !this._settings)
+            return;
         const enabled = this._settings.get_boolean('theme-shell-menus');
         this._setMenuThemeClass(enabled);
     }
 
+    _getStatusMenu(name) {
+        return Main.panel?.statusArea?.[name]?.menu ?? null;
+    }
+
     _setMenuThemeClass(enabled) {
         const menus = [
-            Main.panel.statusArea.quickSettings?.menu,
-            Main.panel.statusArea.dateMenu?.menu,
+            this._getStatusMenu('quickSettings'),
+            this._getStatusMenu('dateMenu'),
         ];
+
+        if (enabled) {
+            for (const menu of menus) {
+                const actor = menu?.actor;
+                if (!actor)
+                    continue;
+                actor.add_style_class_name(THEMED_MENU_CLASS);
+                this._styledMenuActors.add(actor);
+            }
+            return;
+        }
+
+        const actorsToClean = new Set(this._styledMenuActors);
         for (const menu of menus) {
-            if (!menu?.actor)
-                continue;
-            if (enabled)
-                menu.actor.add_style_class_name(THEMED_MENU_CLASS);
-            else
-                menu.actor.remove_style_class_name(THEMED_MENU_CLASS);
+            if (menu?.actor)
+                actorsToClean.add(menu.actor);
+        }
+        this._styledMenuActors.clear();
+
+        for (const actor of actorsToClean) {
+            try {
+                actor.remove_style_class_name(THEMED_MENU_CLASS);
+            } catch {
+                // Actor already destroyed
+            }
         }
     }
 
     toggleOverview() {
-        Main.overview.toggle();
+        Main.overview?.toggle?.();
     }
 
     openScreenshot() {
@@ -62,15 +92,24 @@ export class ShellMenuService {
     }
 
     toggleCalendar(anchorActor) {
-        this._toggleMenu(Main.panel.statusArea.dateMenu?.menu, anchorActor);
+        this._toggleMenu(this._getStatusMenu('dateMenu'), anchorActor);
     }
 
     toggleQuickSettings(anchorActor) {
-        this._toggleMenu(Main.panel.statusArea.quickSettings?.menu, anchorActor);
+        this._toggleMenu(this._getStatusMenu('quickSettings'), anchorActor);
+    }
+
+    _positionMenu(menu, anchorActor, alignment = 0.5) {
+        if (!menu || !anchorActor)
+            return;
+
+        // PopupMenu exposes its BoxPointer publicly via menu.actor
+        if (typeof menu.actor?.setPosition === 'function')
+            menu.actor.setPosition(anchorActor, alignment);
     }
 
     _toggleMenu(menu, anchorActor) {
-        if (!menu)
+        if (this._disposed || !menu)
             return;
 
         if (this._pendingOpenTimer) {
@@ -78,8 +117,8 @@ export class ShellMenuService {
             this._pendingOpenTimer = 0;
         }
 
-        const dateMenu = Main.panel.statusArea.dateMenu?.menu;
-        const quickMenu = Main.panel.statusArea.quickSettings?.menu;
+        const dateMenu = this._getStatusMenu('dateMenu');
+        const quickMenu = this._getStatusMenu('quickSettings');
         for (const other of [dateMenu, quickMenu]) {
             if (other && other !== menu && other.isOpen)
                 other.close(BoxPointer.PopupAnimation.NONE);
@@ -92,13 +131,21 @@ export class ShellMenuService {
 
         this._pendingOpenTimer = this._tracker.timeout(OPEN_DELAY_MS, () => {
             this._pendingOpenTimer = 0;
-            if (this._isPanelHidden?.() && anchorActor)
+            if (this._disposed)
+                return false;
+
+            const shouldAnchor = Boolean(this._isPanelHidden?.() && anchorActor);
+            if (shouldAnchor)
                 this._anchorMenuTo(menu, anchorActor);
 
             menu.open(BoxPointer.PopupAnimation.FULL);
 
-            if (this._isPanelHidden?.() && anchorActor && menu._boxPointer)
-                menu._boxPointer.setPosition(anchorActor, 0.5);
+            if (shouldAnchor) {
+                if (!menu.isOpen)
+                    this._restoreAnchor(menu);
+                else
+                    this._positionMenu(menu, anchorActor, 0.5);
+            }
 
             return false;
         });
@@ -115,11 +162,10 @@ export class ShellMenuService {
         }
 
         menu.sourceActor = anchorActor;
-        if (menu._boxPointer)
-            menu._boxPointer.setPosition(anchorActor, 0.5);
+        this._positionMenu(menu, anchorActor, 0.5);
     }
 
-    _restoreAnchor(menu) {
+    _restoreAnchor(menu, {closeIfOpen = false} = {}) {
         const saved = this._reanchoredMenus.get(menu);
         if (!saved)
             return;
@@ -130,11 +176,23 @@ export class ShellMenuService {
         } catch {
             // Menu already destroyed
         }
-        menu.sourceActor = saved.originalSourceActor;
+        if (closeIfOpen) {
+            try {
+                if (menu.isOpen)
+                    menu.close(BoxPointer.PopupAnimation.NONE);
+            } catch {
+                // Menu already destroyed
+            }
+        }
+        try {
+            menu.sourceActor = saved.originalSourceActor;
+        } catch {
+            // Menu already destroyed
+        }
     }
 
-    _restoreAllAnchors() {
+    _restoreAllAnchors({closeOpenMenus = false} = {}) {
         for (const menu of Array.from(this._reanchoredMenus.keys()))
-            this._restoreAnchor(menu);
+            this._restoreAnchor(menu, {closeIfOpen: closeOpenMenus});
     }
 }
