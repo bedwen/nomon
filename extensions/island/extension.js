@@ -9,7 +9,7 @@
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {watchSetting, watchSettings} from './lib/shared/settings.js';
 
 import {ArtLoader} from './services/artLoader.js';
@@ -26,6 +26,7 @@ import {ScreenRecordingService} from './services/screenRecordingService.js';
 import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
 import {TopEdgeBarrier} from './services/topEdgeBarrier.js';
+import {UnredirectInhibitor} from './services/unredirectInhibitor.js';
 import {VolumeService} from './services/volumeService.js';
 import {WorkspaceService} from './services/workspaceService.js';
 
@@ -218,6 +219,10 @@ export default class DynamicIslandExtension extends Extension {
         const edgeBarrier = new TopEdgeBarrier(this._tracker, {
             onTrigger: () => shell?.revealFromEdgeHover(),
         });
+        const unredirectInhibitor = new UnredirectInhibitor(this._tracker, {
+            getCompositor: () => global.compositor,
+            isDisposed: isObjectDisposed,
+        });
 
         const microCapsuleView = new MicroCapsuleView(this._tracker);
 
@@ -229,6 +234,7 @@ export default class DynamicIslandExtension extends Extension {
             expandedView,
             pushBannerView,
             edgeBarrier,
+            unredirectInhibitor,
             onVolumeStep: delta => volumeService?.step(delta),
             onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
             onVisibilityChanged: visible => statsService?.setSuspended(!visible),
@@ -304,8 +310,8 @@ export default class DynamicIslandExtension extends Extension {
                 shell.relayout(true, 'resize');
         });
 
-        const fullscreenService = new FullscreenService(this._tracker, this._settings, hidden => {
-            shell.setFullscreenHidden(hidden);
+        const fullscreenService = new FullscreenService(this._tracker, this._settings, state => {
+            shell.setFullscreenState(state);
         });
 
         new KeybindingService(this._tracker, this._settings, {
@@ -334,7 +340,12 @@ export default class DynamicIslandExtension extends Extension {
             this._tracker,
             this._settings,
             ['hide-in-fullscreen', 'fullscreen-hover-reveal'],
-            () => fullscreenService.sync(),
+            changedKey => {
+                if (changedKey === 'fullscreen-hover-reveal')
+                    shell.syncFullscreenHoverReveal();
+                else
+                    fullscreenService.sync();
+            },
             {immediate: true}
         );
 

@@ -6,6 +6,20 @@
  * shell menu anchor restoration policies for Nomon Island.
  */
 
+import {finiteOr} from './motionMath.js';
+
+export const DEFAULT_HOLD_CORRIDOR_MARGIN_X = 8;
+export const DEFAULT_HOLD_CORRIDOR_MARGIN_Y = 8;
+export const DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT = 24;
+
+export const FULLSCREEN_PHASES = Object.freeze({
+    NORMAL: 'normal',
+    HIDDEN: 'hidden',
+    REVEALED_HOVER: 'revealed-hover',
+    REVEALED_SHORTCUT: 'revealed-shortcut',
+    REVEALED_NOTIFICATION: 'revealed-notification',
+});
+
 /**
  * Pure guard for hover-to-expand eligibility (both on pointer enter and in the
  * delayed hover-open timer callback).
@@ -22,10 +36,12 @@ export function canHoverExpand({
     inOverview = false,
     mode = 'compact',
     microPillMode = false,
+    shrinkingFromExpanded = false,
 } = {}) {
     return Boolean(
         expandOnHover &&
         !microPillMode &&
+        !shrinkingFromExpanded &&
         !destroyed &&
         !hiddenForFullscreen &&
         !inFullscreen &&
@@ -101,27 +117,291 @@ export function shouldDeliverPushNotification({
 }
 
 /**
- * Pure hit-test for the top-edge fullscreen reveal zone.
- * Covers the pill's horizontal span [geometry.x, geometry.x + geometry.width]
- * and vertically from the monitor's top edge (monitorY) through the bottom of
- * the pill (geometry.y + geometry.height), closing the topMargin dead zone.
+ * Single-source-of-truth pure state machine for fullscreen visibility,
+ * top-edge reveal sensing, pointer-corridor monitoring, and Mutter unredirect
+ * inhibition.
+ *
+ * Explicit phases:
+ * - 'normal': no fullscreen hiding active (either not fullscreen or hide-in-fullscreen = false)
+ * - 'hidden': fullscreen + hide-in-fullscreen = true, island tucked away
+ * - 'revealed-hover': transient top-edge hover/push reveal while fullscreen
+ * - 'revealed-shortcut': persistent shortcut reveal while fullscreen
+ * - 'revealed-notification': transient push notification reveal while fullscreen
  */
-export function isPointerInTopRevealZone(pointerX, pointerY, geometry, monitorY = 0) {
+export class FullscreenStateMachine {
+    constructor({
+        monitorInFullscreen = false,
+        hideInFullscreen = true,
+        inOverview = false,
+        hoverRevealEnabled = true,
+    } = {}) {
+        this._monitorInFullscreen = Boolean(monitorInFullscreen);
+        this._hideInFullscreen = Boolean(hideInFullscreen);
+        this._inOverview = Boolean(inOverview);
+        this._hoverRevealEnabled = Boolean(hoverRevealEnabled);
+        this._phase = this.effectiveFullscreenHiding
+            ? FULLSCREEN_PHASES.HIDDEN
+            : FULLSCREEN_PHASES.NORMAL;
+    }
+
+    get phase() {
+        return this._phase;
+    }
+
+    get monitorInFullscreen() {
+        return this._monitorInFullscreen;
+    }
+
+    get hideInFullscreen() {
+        return this._hideInFullscreen;
+    }
+
+    get inOverview() {
+        return this._inOverview;
+    }
+
+    get hoverRevealEnabled() {
+        return this._hoverRevealEnabled;
+    }
+
+    get effectiveFullscreenHiding() {
+        return Boolean(this._monitorInFullscreen && this._hideInFullscreen);
+    }
+
+    get isRevealed() {
+        return (
+            this._phase === FULLSCREEN_PHASES.REVEALED_HOVER ||
+            this._phase === FULLSCREEN_PHASES.REVEALED_SHORTCUT ||
+            this._phase === FULLSCREEN_PHASES.REVEALED_NOTIFICATION
+        );
+    }
+
+    get isTransientReveal() {
+        return (
+            this._phase === FULLSCREEN_PHASES.REVEALED_HOVER ||
+            this._phase === FULLSCREEN_PHASES.REVEALED_NOTIFICATION
+        );
+    }
+
+    get shouldHide() {
+        return Boolean(
+            this.effectiveFullscreenHiding &&
+            !this._inOverview &&
+            this._phase === FULLSCREEN_PHASES.HIDDEN
+        );
+    }
+
+    get shouldSenseEdge() {
+        return Boolean(this.shouldHide && this._hoverRevealEnabled);
+    }
+
+    /**
+     * Inhibit Mutter fullscreen unredirect ONLY while a fullscreen window is
+     * active on the primary monitor AND the island is visibly displayed over it
+     * outside Overview. Keeps unredirect enabled while tucked away so games and
+     * fullscreen video retain direct scanout.
+     */
+    get shouldInhibitUnredirect() {
+        return Boolean(
+            this._monitorInFullscreen &&
+            !this._inOverview &&
+            !this.shouldHide
+        );
+    }
+
+    /**
+     * Monitor stage pointer motion ONLY during transient fullscreen reveals
+     * outside Overview.
+     */
+    get shouldMonitorPointer() {
+        return Boolean(
+            this.effectiveFullscreenHiding &&
+            !this._inOverview &&
+            this.isTransientReveal
+        );
+    }
+
+    getSnapshot() {
+        return {
+            phase: this._phase,
+            monitorInFullscreen: this._monitorInFullscreen,
+            hideInFullscreen: this._hideInFullscreen,
+            inOverview: this._inOverview,
+            hoverRevealEnabled: this._hoverRevealEnabled,
+            effectiveFullscreenHiding: this.effectiveFullscreenHiding,
+            isRevealed: this.isRevealed,
+            isTransientReveal: this.isTransientReveal,
+            shouldHide: this.shouldHide,
+            shouldSenseEdge: this.shouldSenseEdge,
+            shouldInhibitUnredirect: this.shouldInhibitUnredirect,
+            shouldMonitorPointer: this.shouldMonitorPointer,
+        };
+    }
+
+    setFullscreenState({
+        monitorInFullscreen = this._monitorInFullscreen,
+        hideInFullscreen = this._hideInFullscreen,
+        hoverRevealEnabled = this._hoverRevealEnabled,
+    } = {}) {
+        const nextMonitorFs = Boolean(monitorInFullscreen);
+        const nextHideFs = Boolean(hideInFullscreen);
+        const nextHoverReveal = Boolean(hoverRevealEnabled);
+
+        this._monitorInFullscreen = nextMonitorFs;
+        this._hideInFullscreen = nextHideFs;
+        this._hoverRevealEnabled = nextHoverReveal;
+
+        if (!this.effectiveFullscreenHiding) {
+            this._phase = FULLSCREEN_PHASES.NORMAL;
+        } else if (this._phase === FULLSCREEN_PHASES.NORMAL) {
+            this._phase = FULLSCREEN_PHASES.HIDDEN;
+        } else if (!this._hoverRevealEnabled && this._phase === FULLSCREEN_PHASES.REVEALED_HOVER) {
+            this._phase = FULLSCREEN_PHASES.HIDDEN;
+        }
+
+        return this.getSnapshot();
+    }
+
+    setHoverRevealEnabled(enabled) {
+        return this.setFullscreenState({hoverRevealEnabled: Boolean(enabled)});
+    }
+
+    setOverview(inOverview) {
+        this._inOverview = Boolean(inOverview);
+        if (this.isTransientReveal) {
+            this._phase = this.effectiveFullscreenHiding
+                ? FULLSCREEN_PHASES.HIDDEN
+                : FULLSCREEN_PHASES.NORMAL;
+        }
+        return this.getSnapshot();
+    }
+
+    revealFromEdgeHover() {
+        if (!this.effectiveFullscreenHiding || this._inOverview || !this._hoverRevealEnabled)
+            return false;
+
+        if (this._phase === FULLSCREEN_PHASES.REVEALED_SHORTCUT)
+            return false;
+
+        this._phase = FULLSCREEN_PHASES.REVEALED_HOVER;
+        return true;
+    }
+
+    toggleShortcut() {
+        if (!this.effectiveFullscreenHiding)
+            return {handled: false, revealed: false};
+
+        if (this._phase === FULLSCREEN_PHASES.HIDDEN) {
+            this._phase = FULLSCREEN_PHASES.REVEALED_SHORTCUT;
+            return {handled: true, revealed: true};
+        }
+
+        this._phase = FULLSCREEN_PHASES.HIDDEN;
+        return {handled: true, revealed: false};
+    }
+
+    revealForNotification() {
+        if (!this.effectiveFullscreenHiding || this._inOverview)
+            return false;
+
+        if (this._phase !== FULLSCREEN_PHASES.HIDDEN)
+            return false;
+
+        this._phase = FULLSCREEN_PHASES.REVEALED_NOTIFICATION;
+        return true;
+    }
+
+    canRehide({mode = 'compact', menuOpen = false, pointerHolding = false} = {}) {
+        return Boolean(
+            this.effectiveFullscreenHiding &&
+            !this._inOverview &&
+            this.isTransientReveal &&
+            !pointerHolding &&
+            mode === 'compact' &&
+            !menuOpen
+        );
+    }
+
+    rehide({mode = 'compact', menuOpen = false, pointerHolding = false} = {}) {
+        if (!this.canRehide({mode, menuOpen, pointerHolding}))
+            return false;
+
+        this._phase = FULLSCREEN_PHASES.HIDDEN;
+        return true;
+    }
+}
+
+/**
+ * Pure hit-test for the top-edge fullscreen reveal / hold corridor.
+ * Covers BOTH:
+ * 1. The pill bounds bridged to monitorY (closing the top-margin dead zone)
+ *    with optional horizontal/vertical forgiveness margins (marginX, marginY).
+ * 2. When `segment` is provided, the active top-edge trigger segment corridor
+ *    [segment.x1 - marginX, segment.x2 + marginX] x [segment.y, segment.y + corridorHeight]
+ *    so sliding horizontally from the trigger point to the pill never drops out.
+ */
+export function isPointerInTopRevealZone(
+    pointerX,
+    pointerY,
+    geometry,
+    monitorY = 0,
+    {
+        segment = null,
+        marginX = 0,
+        marginY = 0,
+        corridorHeight = null,
+    } = {}
+) {
     if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY) || !Number.isFinite(monitorY))
         return false;
 
-    if (!geometry ||
-        !Number.isFinite(geometry.x) || !Number.isFinite(geometry.y) ||
-        !Number.isFinite(geometry.width) || !Number.isFinite(geometry.height) ||
-        geometry.width <= 0 || geometry.height <= 0)
-        return false;
+    const safeMarginX = Math.max(0, finiteOr(marginX, 0));
+    const safeMarginY = Math.max(0, finiteOr(marginY, 0));
 
-    return (
-        pointerX >= geometry.x &&
-        pointerX <= geometry.x + geometry.width &&
-        pointerY >= monitorY &&
-        pointerY <= geometry.y + geometry.height
+    const hasValidGeometry = Boolean(
+        geometry &&
+        Number.isFinite(geometry.x) &&
+        Number.isFinite(geometry.y) &&
+        Number.isFinite(geometry.width) &&
+        Number.isFinite(geometry.height) &&
+        geometry.width > 0 &&
+        geometry.height > 0
     );
+
+    if (hasValidGeometry) {
+        const inPillBridge =
+            pointerX >= geometry.x - safeMarginX &&
+            pointerX <= geometry.x + geometry.width + safeMarginX &&
+            pointerY >= monitorY &&
+            pointerY <= geometry.y + geometry.height + safeMarginY;
+        if (inPillBridge)
+            return true;
+    }
+
+    const hasValidSegment = Boolean(
+        segment &&
+        Number.isFinite(segment.x1) &&
+        Number.isFinite(segment.x2) &&
+        Number.isFinite(segment.y) &&
+        Number.isFinite(segment.height) &&
+        segment.x2 > segment.x1 &&
+        segment.height > 0
+    );
+
+    if (hasValidSegment) {
+        const effectiveHeight = Number.isFinite(corridorHeight) && corridorHeight > 0
+            ? corridorHeight
+            : Math.max(segment.height, segment.height + safeMarginY);
+        const inEdgeCorridor =
+            pointerX >= segment.x1 - safeMarginX &&
+            pointerX <= segment.x2 + safeMarginX &&
+            pointerY >= segment.y &&
+            pointerY <= segment.y + effectiveHeight;
+        if (inEdgeCorridor)
+            return true;
+    }
+
+    return false;
 }
 
 /**

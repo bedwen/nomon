@@ -21,9 +21,16 @@ import {
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {UnredirectInhibitor} from '../extensions/island/services/unredirectInhibitor.js';
 import {
+    DEFAULT_HOLD_CORRIDOR_MARGIN_X,
+    DEFAULT_HOLD_CORRIDOR_MARGIN_Y,
+    DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT,
+    FULLSCREEN_PHASES,
+    FullscreenStateMachine,
     canHoverExpand,
     computeFullscreenVisibility,
+    isPointerInTopRevealZone,
     shouldDeliverPushNotification,
     shouldRehideFullscreenPeek,
 } from '../extensions/island/logic/fullscreenPolicy.js';
@@ -34,6 +41,7 @@ import {
     computeEffectiveTopMargin,
     formatCompactSurfaceStyle,
 } from '../extensions/island/logic/pillStyleLogic.js';
+import {computeTopEdgeSegment} from '../extensions/island/logic/topEdgeGeometry.js';
 import {WorkspaceScrollController} from '../extensions/island/logic/workspaceLogic.js';
 import {WorkspaceService} from '../extensions/island/services/workspaceService.js';
 
@@ -397,20 +405,315 @@ describe('ui/motionLogic.js - Fullscreen Hover-Expand Suppression & Compact Scro
     });
 });
 
+describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', () => {
+    test('transitions cleanly across normal, hidden, revealed-hover, revealed-shortcut, and revealed-notification', () => {
+        const fsm = new FullscreenStateMachine({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            inOverview: false,
+            hoverRevealEnabled: true,
+        });
+
+        // Initial normal state outside fullscreen
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.NORMAL);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldSenseEdge, false);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldMonitorPointer, false);
+
+        // Enter fullscreen with hide-in-fullscreen = true -> hidden (unredirect stays enabled!)
+        fsm.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldHide, true);
+        assertEqual(fsm.shouldSenseEdge, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldMonitorPointer, false);
+
+        // Top-edge hover reveal -> revealed-hover (unredirect disabled, pointer monitored, edge sensor off)
+        assertEqual(fsm.revealFromEdgeHover(), true);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldSenseEdge, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldMonitorPointer, true);
+
+        // Rehide blocked while pointer holds corridor, expanded, push, or menu is open
+        assertEqual(fsm.rehide({mode: 'compact', menuOpen: false, pointerHolding: true}), false);
+        assertEqual(fsm.rehide({mode: 'expanded', menuOpen: false, pointerHolding: false}), false);
+        assertEqual(fsm.rehide({mode: 'push', menuOpen: false, pointerHolding: false}), false);
+        assertEqual(fsm.rehide({mode: 'compact', menuOpen: true, pointerHolding: false}), false);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
+
+        // Rehide succeeds when compact, no menu, pointer outside corridor -> hidden + unredirect restored
+        assertEqual(fsm.rehide({mode: 'compact', menuOpen: false, pointerHolding: false}), true);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldHide, true);
+        assertEqual(fsm.shouldSenseEdge, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldMonitorPointer, false);
+
+        // Shortcut toggle reveals persistently (no pointer monitor, rehide blocked)
+        assertDeepEqual(fsm.toggleShortcut(), {handled: true, revealed: true});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_SHORTCUT);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldMonitorPointer, false);
+        assertEqual(fsm.rehide({mode: 'compact', menuOpen: false, pointerHolding: false}), false);
+        // Edge hover does not downgrade persistent shortcut reveal
+        assertEqual(fsm.revealFromEdgeHover(), false);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_SHORTCUT);
+
+        // Shortcut toggle again hides back to hidden
+        assertDeepEqual(fsm.toggleShortcut(), {handled: true, revealed: false});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+
+        // Push notification reveals transiently -> revealed-notification
+        assertEqual(fsm.revealForNotification(), true);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_NOTIFICATION);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldMonitorPointer, true);
+        // Blocked during push mode, succeeds once back in compact and pointer outside
+        assertEqual(fsm.rehide({mode: 'push', menuOpen: false, pointerHolding: false}), false);
+        assertEqual(fsm.rehide({mode: 'compact', menuOpen: false, pointerHolding: false}), true);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+
+        // Exiting fullscreen resets to normal and restores unredirect
+        fsm.revealFromEdgeHover();
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
+        fsm.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.NORMAL);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldMonitorPointer, false);
+    });
+
+    test('handles hide-in-fullscreen = false, Overview transitions, and hover-reveal toggle cleanly', () => {
+        const fsm = new FullscreenStateMachine({
+            monitorInFullscreen: true,
+            hideInFullscreen: false,
+            inOverview: false,
+            hoverRevealEnabled: true,
+        });
+
+        // Fullscreen + hide-in-fullscreen = false -> normal phase, stays visible AND inhibits unredirect!
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.NORMAL);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldSenseEdge, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldMonitorPointer, false);
+        assertDeepEqual(fsm.toggleShortcut(), {handled: false, revealed: false});
+
+        // Overview during fullscreen + hide-in-fullscreen = false releases unredirect to Overview
+        fsm.setOverview(true);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+        fsm.setOverview(false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
+
+        // Switching hide-in-fullscreen to true tucks away and restores unredirect
+        fsm.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldHide, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+
+        // Opening Overview during transient hover reveal clears transient reveal so closing Overview rehides
+        fsm.revealFromEdgeHover();
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
+        fsm.setOverview(true);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldHide, false);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+        fsm.setOverview(false);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldHide, true);
+
+        // Disabling fullscreen-hover-reveal while in revealed-hover tucks away immediately
+        fsm.revealFromEdgeHover();
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
+        fsm.setHoverRevealEnabled(false);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldSenseEdge, false);
+        assertEqual(fsm.revealFromEdgeHover(), false);
+    });
+
+    test('isPointerInTopRevealZone() unifies top-edge segment corridor + pill + top-margin bridge across multi-monitor and HiDPI', () => {
+        const monitor1080 = {x: 0, y: 0, width: 1920, height: 1080};
+        const seg1080 = computeTopEdgeSegment({
+            primaryMonitor: monitor1080,
+            compactWidth: 160,
+            scaleFactor: 1,
+        });
+        const pill1080 = {x: 880, y: 8, width: 160, height: 32};
+        const corridorOpts = {
+            segment: seg1080,
+            marginX: DEFAULT_HOLD_CORRIDOR_MARGIN_X,
+            marginY: DEFAULT_HOLD_CORRIDOR_MARGIN_Y,
+            corridorHeight: DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT,
+        };
+
+        // Triggering off-pill at x = 400, y = 0 and sliding horizontally to pill stays inside hold corridor
+        assertEqual(isPointerInTopRevealZone(400, 0, pill1080, 0, corridorOpts), true);
+        assertEqual(isPointerInTopRevealZone(600, 12, pill1080, 0, corridorOpts), true);
+        assertEqual(isPointerInTopRevealZone(872, 20, pill1080, 0, corridorOpts), true);
+        // Inside pill and slight forgiveness margin below/beside pill
+        assertEqual(isPointerInTopRevealZone(960, 44, pill1080, 0, corridorOpts), true);
+        assertEqual(isPointerInTopRevealZone(1048, 24, pill1080, 0, corridorOpts), true);
+        // Outside corridor below pill or far outside trigger segment
+        assertEqual(isPointerInTopRevealZone(400, 30, pill1080, 0, corridorOpts), false);
+        assertEqual(isPointerInTopRevealZone(960, 52, pill1080, 0, corridorOpts), false);
+        assertEqual(isPointerInTopRevealZone(100, 0, pill1080, 0, corridorOpts), false);
+
+        // Non-zero monitor.x / monitor.y with HiDPI 2x scaling
+        const monitor4kOffset = {x: 1920, y: 1080, width: 3840, height: 2160};
+        const seg4k = computeTopEdgeSegment({
+            primaryMonitor: monitor4kOffset,
+            compactWidth: 320,
+            scaleFactor: 2,
+        });
+        const pill4k = {x: 1920 + 1760, y: 1080 + 16, width: 320, height: 64};
+        const hidpiOpts = {
+            segment: seg4k,
+            marginX: DEFAULT_HOLD_CORRIDOR_MARGIN_X * 2,
+            marginY: DEFAULT_HOLD_CORRIDOR_MARGIN_Y * 2,
+            corridorHeight: DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT * 2,
+        };
+
+        // Sliding along top-edge segment on offset HiDPI monitor holds reveal
+        assertEqual(isPointerInTopRevealZone(seg4k.x1 + 100, 1080, pill4k, 1080, hidpiOpts), true);
+        assertEqual(isPointerInTopRevealZone(seg4k.x1 + 100, 1080 + 48, pill4k, 1080, hidpiOpts), true);
+        assertEqual(isPointerInTopRevealZone(seg4k.x1 + 100, 1080 + 50, pill4k, 1080, hidpiOpts), false);
+        // Pill + top-margin bridge + 2x forgiveness margin (y <= 1080 + 16 + 64 + 16 = 1176)
+        assertEqual(isPointerInTopRevealZone(pill4k.x + 160, 1080 + 8, pill4k, 1080, hidpiOpts), true);
+        assertEqual(isPointerInTopRevealZone(pill4k.x + 160, 1176, pill4k, 1080, hidpiOpts), true);
+        assertEqual(isPointerInTopRevealZone(pill4k.x + 160, 1177, pill4k, 1080, hidpiOpts), false);
+        // Above monitor.y is outside
+        assertEqual(isPointerInTopRevealZone(pill4k.x + 160, 1079, pill4k, 1080, hidpiOpts), false);
+    });
+});
+
+describe('services/unredirectInhibitor.js - Balanced Unredirect Lifecycle', () => {
+    test('balances disable_unredirect() and enable_unredirect() across hide, reveal, exit, and tracker dispose', () => {
+        let disableCount = 0;
+        let enableCount = 0;
+        const mockCompositor = {
+            disable_unredirect: () => {
+                disableCount += 1;
+            },
+            enable_unredirect: () => {
+                enableCount += 1;
+            },
+        };
+
+        const tracker = new ResourceTracker();
+        const inhibitor = new UnredirectInhibitor(tracker, {
+            getCompositor: () => mockCompositor,
+            isDisposed: () => false,
+        });
+
+        // Initially uninhibited (e.g. normal desktop or hidden in fullscreen)
+        assertEqual(inhibitor.inhibited, false);
+        inhibitor.setInhibited(false);
+        assertEqual(disableCount, 0);
+        assertEqual(enableCount, 0);
+
+        // Visibly overlaying fullscreen -> calls disable_unredirect once (idempotent on repeat calls)
+        inhibitor.setInhibited(true);
+        inhibitor.setInhibited(true);
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(disableCount, 1);
+        assertEqual(enableCount, 0);
+
+        // Rehide or fullscreen exit -> calls enable_unredirect once (idempotent on repeat calls)
+        inhibitor.setInhibited(false);
+        inhibitor.setInhibited(false);
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(disableCount, 1);
+        assertEqual(enableCount, 1);
+
+        // Re-inhibit, then dispose tracker (simulating extension disable() / shell destroy()) -> auto-restores!
+        inhibitor.setInhibited(true);
+        assertEqual(disableCount, 2);
+        assertEqual(enableCount, 1);
+
+        tracker.dispose();
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(inhibitor.disposed, true);
+        assertEqual(disableCount, 2);
+        assertEqual(enableCount, 2);
+
+        // Post-dispose calls are no-ops
+        inhibitor.setInhibited(true);
+        assertEqual(disableCount, 2);
+        assertEqual(enableCount, 2);
+    });
+
+    test('handles disposed or unavailable compositor safely without throwing', () => {
+        let disposed = false;
+        let disableCount = 0;
+        let enableCount = 0;
+        const mockCompositor = {
+            disable_unredirect: () => {
+                disableCount += 1;
+            },
+            enable_unredirect: () => {
+                enableCount += 1;
+            },
+        };
+
+        const tracker = new ResourceTracker();
+        const inhibitor = new UnredirectInhibitor(tracker, {
+            getCompositor: () => mockCompositor,
+            isDisposed: () => disposed,
+        });
+
+        inhibitor.setInhibited(true);
+        assertEqual(disableCount, 1);
+        assertEqual(inhibitor.inhibited, true);
+
+        // Compositor disposed during GNOME Shell shutdown -> dispose() resets cleanly without calling enable_unredirect
+        disposed = true;
+        tracker.dispose();
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(enableCount, 0);
+    });
+});
+
 describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', () => {
-    test('fullscreenService.js tracks workspace switches and guards primary monitor bounds', async () => {
+    test('fullscreenService.js separates monitor fullscreen state from preference and deduplicates sync', async () => {
         const src = await readTextFile('extensions/island/services/fullscreenService.js');
 
         assert(src.includes('active-workspace-changed'), 'FullscreenService should re-sync on workspace switches');
         assert(src.includes('primaryIndex >= monitorCount'), 'FullscreenService should guard primaryIndex against monitors.length');
+        assert(src.includes('isPrimaryMonitorFullscreen()'), 'FullscreenService should separate isPrimaryMonitorFullscreen() from hide-in-fullscreen');
+        assert(src.includes('getState()'), 'FullscreenService should expose getState() returning {monitorInFullscreen, hideInFullscreen}');
+        assert(src.includes('this._lastState'), 'FullscreenService should deduplicate unchanged fullscreen state notifications');
     });
 
-    test('islandShell.js anchors menus to compact bounds and coordinates fullscreen transitions cleanly', async () => {
-        const src = await readTextFile('extensions/island/ui/islandShell.js');
+    test('islandShell.js uses addTopChrome, FullscreenStateMachine, injected UnredirectInhibitor, and scoped pointer monitor', async () => {
+        const [src, extSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
 
+        assert(src.includes('Main.layoutManager.addTopChrome(this._pill'), 'IslandShell must register this._pill via addTopChrome for top-window-group z-order');
+        assert(src.includes('set_child_above_sibling(this._pill, null)'), 'IslandShell must raise pill above siblings in addChrome fallback');
         assert(src.includes("this._computeTargetGeometry('compact')"), 'IslandShell._syncMenuAnchor must always anchor to compact pill geometry');
-        assert(src.includes('computeFullscreenVisibility('), 'IslandShell must delegate fullscreen visibility to computeFullscreenVisibility');
-        assert(src.includes('shouldRehideFullscreenPeek('), 'IslandShell must guard fullscreen hover-peek rehide via shouldRehideFullscreenPeek');
+        assert(src.includes('new FullscreenStateMachine('), 'IslandShell must own a single-source-of-truth FullscreenStateMachine');
+        assert(src.includes('unredirectInhibitor = null'), 'IslandShell must accept UnredirectInhibitor via constructor DI');
+        assert(!src.includes("from '../services/"), 'IslandShell must not import from ../services/ directly');
+        assert(src.includes('this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect)'), 'IslandShell must sync unredirect inhibition in _applyVisibility');
+        assert(extSrc.includes('new UnredirectInhibitor('), 'extension.js must instantiate UnredirectInhibitor in the composition root');
+        assert(extSrc.includes('unredirectInhibitor,'), 'extension.js must inject unredirectInhibitor into IslandShell');
+        assert(src.includes('this._revealMonitorScope = this._tracker.createScope()'), 'IslandShell must scope stage captured-event pointer monitor to transient fullscreen reveal');
+        assert(src.includes("this._revealMonitorScope.connect(global.stage, 'captured-event'"), 'IslandShell must monitor stage motion events during transient fullscreen reveal');
+        assert(src.includes('_isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {})'), 'IslandShell._isPointerHoldingReveal must accept options including ignorePillHover');
+        assert(src.includes('!ignorePillHover && pointerX === null && pointerY === null && this._pill.hover'), 'IslandShell._isPointerHoldingReveal must only short-circuit on this._pill.hover when ignorePillHover is false and coords are omitted');
+        assert(src.includes('ignorePillHover: true'), 'IslandShell leave-event handler must ignore stale G_SIGNAL_RUN_LAST this._pill.hover');
+        assert(src.includes('this._isPointerHoldingReveal({pointerX: px, pointerY: py})'), 'IslandShell stage motion monitor must pass explicit pointer coordinates as an options object');
+        assert(src.includes('pointerHolding && !this._pill.hover &&'), 'IslandShell._scheduleFullscreenRehide must reschedule for Wayland corridor hold when not hovering pill');
+        assert(!src.includes('pointerHolding && !this._revealMonitorScope'), 'IslandShell._scheduleFullscreenRehide must not gate corridor reschedule on !this._revealMonitorScope');
         assert(src.includes('setMenuOpen(open)'), 'IslandShell must track open shell menus to avoid premature fullscreen rehide');
         assert(src.includes('this._snapViewsToCompact()'), 'IslandShell must snap views to compact when hiding for fullscreen');
         assert(src.includes('animate: decision.animate && !this._hiddenForFullscreen'), 'IslandShell.relayout must snap silently while hidden for fullscreen');
@@ -467,10 +770,10 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         );
         assert(prefsSrc.includes("'expand-on-hover'"),
             'prefs.js must keep the expand-on-hover opt-in toggle');
-        assert(shellSrc.includes('inFullscreen: this._inFullscreen'),
-            'IslandShell must pass inFullscreen to canHoverExpand()');
-        assert(shellSrc.includes('fullscreenPeek: this._fullscreenPeek'),
-            'IslandShell must pass fullscreenPeek to canHoverExpand()');
+        assert(shellSrc.includes('inFullscreen: this._fullscreenState.effectiveFullscreenHiding'),
+            'IslandShell must pass fullscreen hiding state to canHoverExpand()');
+        assert(shellSrc.includes('fullscreenPeek: this._fullscreenState.isRevealed'),
+            'IslandShell must pass fullscreen reveal state to canHoverExpand()');
         assert(visualSrc.includes('06-click-expanded'),
             'Visual test scenario should capture 06-click-expanded via click interaction');
         assert(!visualSrc.includes('06-hover-expanded'),
@@ -497,10 +800,10 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'IslandShell must stack compactView and pushBannerView vertically so notifications appear below the pill');
         assert(shellSrc.includes('height = compactDims.height + bannerHeight'),
             'IslandShell push geometry must sum compact header height and notification banner height');
-        assert(shellSrc.includes('this._fullscreenNotificationReveal = true'),
+        assert(shellSrc.includes('this._fullscreenState.revealForNotification()'),
             'IslandShell.showPushNotification must reveal the pill when a notification arrives in fullscreen');
-        assert(shellSrc.includes('fullscreenNotificationReveal: this._fullscreenNotificationReveal'),
-            'IslandShell must pass fullscreenNotificationReveal to computeFullscreenVisibility and shouldRehideFullscreenPeek');
+        assert(shellSrc.includes('this._fullscreenState.canRehide('),
+            'IslandShell must guard fullscreen rehide via FullscreenStateMachine.canRehide()');
         assert(shellSrc.includes('this._animator.animateBannerVisibility('),
             'IslandShell must animate push banner visibility while keeping compactView visible');
         assert(animatorSrc.includes('animateBannerVisibility('),

@@ -220,6 +220,10 @@ describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
             'IslandShell must collapse back to micro-capsule after a short leave delay');
         assert(shellSrc.includes('_cancelMicroCollapseTimer()'),
             'IslandShell must cancel pending micro-collapse timers cleanly');
+        assert(shellSrc.includes('_isPointerInPillOrTopMargin('),
+            'IslandShell must hold micro-capsule open while pointer is in the top-margin dead zone above the pill');
+        assert(shellSrc.includes('!this._fullscreenState.isRevealed'),
+            'IslandShell must never collapse to micro-capsule while revealed in fullscreen');
         assert(shellSrc.includes('affectsStruts: false') && !shellSrc.includes('affectsStruts: true'),
             'IslandShell must strictly preserve affectsStruts: false');
 

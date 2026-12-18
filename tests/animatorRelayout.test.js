@@ -22,6 +22,7 @@ import {
     test,
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
+import {canHoverExpand} from '../extensions/island/logic/fullscreenPolicy.js';
 import {
     ActorGenerationMap,
     GenerationGuard,
@@ -293,8 +294,16 @@ describe('Island UI & Extension Integration Contracts', () => {
         assert(src.includes('this._relayoutCache.evaluate('), 'IslandShell.relayout should evaluate cached geometry');
         assert(src.includes('this._menuAnchor'), 'IslandShell should maintain a dedicated non-reactive menu anchor');
         assert(src.includes('this._syncMenuAnchor(decision.geometry)'), 'IslandShell.relayout should sync menu anchor to target geometry');
-        assert(src.includes('this._syncPillReactivity()'), 'IslandShell should synchronize pill reactivity across fullscreen and shrink states');
-        assert(src.includes('onShrinkingChanged:'), 'IslandShell.relayout should wire morphPill shrink state to pill reactivity');
+        assert(src.includes('this._syncPillReactivity()'), 'IslandShell should synchronize pill reactivity');
+        assert(src.includes('this._pill.reactive = !this._hiddenForFullscreen;'),
+            'IslandShell._syncPillReactivity must keep pill reactive during compact width shrinks to prevent spurious leave-event');
+        assert(!src.includes('!this._hiddenForFullscreen && !this._isShrinking'),
+            'IslandShell._syncPillReactivity must not disable reactive during _isShrinking');
+        assert(src.includes('shrinkingFromExpanded: this._shrinkingFromExpanded'),
+            'IslandShell must guard enter-event hover-reexpand with shrinkingFromExpanded instead of toggling reactive');
+        assertEqual(canHoverExpand({expandOnHover: true, mode: 'compact', shrinkingFromExpanded: true}), false);
+        assertEqual(canHoverExpand({expandOnHover: true, mode: 'compact', shrinkingFromExpanded: false}), true);
+        assert(src.includes('onShrinkingChanged:'), 'IslandShell.relayout should wire morphPill shrink completion');
         assert(src.includes('{targetHeight}'), 'IslandShell._applyVisibility should pass target compact height to slideFullscreen');
         assert(
             src.includes("if (this._mode === 'push')\n            this.relayout(true, 'resize');"),

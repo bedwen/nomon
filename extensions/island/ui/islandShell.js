@@ -16,6 +16,11 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
+    DEFAULT_HOLD_CORRIDOR_MARGIN_X,
+    DEFAULT_HOLD_CORRIDOR_MARGIN_Y,
+    DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT,
+    FULLSCREEN_PHASES,
+    FullscreenStateMachine,
     canHoverExpand,
     classifyExpandedDismissEvent,
     computeFullscreenVisibility,
@@ -64,6 +69,7 @@ export class IslandShell {
         expandedView,
         pushBannerView,
         edgeBarrier,
+        unredirectInhibitor = null,
         onVolumeStep,
         onWorkspaceStep,
         onVisibilityChanged,
@@ -95,10 +101,14 @@ export class IslandShell {
         this._hasActiveActivity = false;
         this._isRecording = false;
         this._inOverview = false;
-        this._inFullscreen = false;
-        this._fullscreenPeek = false;
-        this._fullscreenPeekViaHover = false;
-        this._fullscreenNotificationReveal = false;
+        this._fullscreenState = new FullscreenStateMachine({
+            monitorInFullscreen: false,
+            hideInFullscreen: Boolean(this._settings.get_boolean('hide-in-fullscreen')),
+            inOverview: false,
+            hoverRevealEnabled: Boolean(this._settings.get_boolean('fullscreen-hover-reveal')),
+        });
+        this._unredirectInhibitor = unredirectInhibitor;
+        this._revealMonitorScope = null;
         this._hiddenForFullscreen = false;
         this._menuOpen = false;
         this._isShrinking = false;
@@ -184,10 +194,18 @@ export class IslandShell {
         this._surface.add_child(this._contentBox);
         this._pill.add_child(this._surface);
 
-        Main.layoutManager.addChrome(this._pill, {
+        const chromeOptions = {
             affectsStruts: false,
             trackFullscreen: false,
-        });
+        };
+        if (typeof Main.layoutManager.addTopChrome === 'function') {
+            Main.layoutManager.addTopChrome(this._pill, chromeOptions);
+        } else {
+            Main.layoutManager.addChrome(this._pill, chromeOptions);
+            const pillParent = this._pill.get_parent?.();
+            if (typeof pillParent?.set_child_above_sibling === 'function')
+                pillParent.set_child_above_sibling(this._pill, null);
+        }
 
         // Dedicated non-reactive anchor actor always synced to target layout
         // geometry so shell menus anchor beneath the compact pill immediately
@@ -269,6 +287,8 @@ export class IslandShell {
         this._expandSource = null;
         this._previousKeyFocus = null;
         this._exitExpandedDismissScope();
+        this._disposeFullscreenPointerMonitor();
+        this._unredirectInhibitor?.dispose?.();
         this._cancelHoverTimers();
         this._cancelFullscreenHideTimer();
         this._cancelPushTimer();
@@ -317,8 +337,9 @@ export class IslandShell {
             ),
             inOverview: this._inOverview,
             menuOpen: this._menuOpen,
-            fullscreenPeek: this._fullscreenPeek,
-            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
+            fullscreenPeek: this._fullscreenState.isRevealed,
+            fullscreenNotificationReveal:
+                this._fullscreenState.phase === FULLSCREEN_PHASES.REVEALED_NOTIFICATION,
             hiddenForFullscreen: this._hiddenForFullscreen,
         });
     }
@@ -487,7 +508,7 @@ export class IslandShell {
         if (!this._hasLivePill())
             return;
 
-        this._pill.reactive = !this._hiddenForFullscreen && !this._isShrinking;
+        this._pill.reactive = !this._hiddenForFullscreen;
     }
 
     destroy() {
@@ -501,6 +522,8 @@ export class IslandShell {
         this._expandSource = null;
         this._previousKeyFocus = null;
         this._exitExpandedDismissScope();
+        this._disposeFullscreenPointerMonitor();
+        this._unredirectInhibitor?.dispose?.();
         this._cancelHoverTimers();
         this._cancelFullscreenHideTimer();
         this._cancelPushTimer();
@@ -586,11 +609,12 @@ export class IslandShell {
                 expandOnHover: this._settings.get_boolean('expand-on-hover'),
                 destroyed: this._destroyed,
                 hiddenForFullscreen: this._hiddenForFullscreen,
-                inFullscreen: this._inFullscreen,
-                fullscreenPeek: this._fullscreenPeek || this._fullscreenNotificationReveal,
+                inFullscreen: this._fullscreenState.effectiveFullscreenHiding,
+                fullscreenPeek: this._fullscreenState.isRevealed,
                 inOverview: this._inOverview,
                 mode: this._mode,
                 microPillMode: this._isMicroPillMode(),
+                shrinkingFromExpanded: this._shrinkingFromExpanded,
             }))
                 return Clutter.EVENT_PROPAGATE;
 
@@ -600,11 +624,12 @@ export class IslandShell {
                     expandOnHover: this._settings.get_boolean('expand-on-hover'),
                     destroyed: this._destroyed,
                     hiddenForFullscreen: this._hiddenForFullscreen,
-                    inFullscreen: this._inFullscreen,
-                    fullscreenPeek: this._fullscreenPeek || this._fullscreenNotificationReveal,
+                    inFullscreen: this._fullscreenState.effectiveFullscreenHiding,
+                    fullscreenPeek: this._fullscreenState.isRevealed,
                     inOverview: this._inOverview,
                     mode: this._mode,
                     microPillMode: this._isMicroPillMode(),
+                    shrinkingFromExpanded: this._shrinkingFromExpanded,
                 }))
                     this.setMode('expanded', {source: 'hover'});
                 return false;
@@ -612,7 +637,7 @@ export class IslandShell {
             return Clutter.EVENT_PROPAGATE;
         });
 
-        this._tracker.connect(this._pill, 'leave-event', () => {
+        this._tracker.connect(this._pill, 'leave-event', (_actor, event) => {
             this._cancelHoverTimers();
 
             if (this._mode === 'push') {
@@ -635,8 +660,11 @@ export class IslandShell {
                             this._expandSource === 'hover' &&
                             this._settings.get_boolean('expand-on-hover')) {
                             this.setMode('compact');
-                            if (this._inFullscreen &&
-                                (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal))
+                            if (this._fullscreenState.canRehide({
+                                mode: this._mode,
+                                menuOpen: this._menuOpen,
+                                pointerHolding: this._isPointerHoldingReveal(),
+                            }))
                                 this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
                         }
                         return false;
@@ -645,11 +673,40 @@ export class IslandShell {
                 return Clutter.EVENT_PROPAGATE;
             }
 
-            if (this._mode === 'compact' && this._isMicroPillMode() && !this._isMicroCapsule)
+            if (this._mode === 'compact' &&
+                this._isMicroPillMode() &&
+                !this._isMicroCapsule &&
+                !this._fullscreenState.isRevealed)
                 this._scheduleMicroCollapse();
 
-            if (this._inFullscreen &&
-                (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal))
+            // St.Widget::leave-event is G_SIGNAL_RUN_LAST, so this._pill.hover is
+            // still true inside this handler; ignore stale hover state and schedule
+            // rehide even if the pointer is currently in the top-edge/top-margin
+            // corridor so leaving the corridor over a focused Wayland client
+            // (where global.stage::captured-event receives no MOTION) still rehides.
+            let pointerX = null;
+            let pointerY = null;
+            if (typeof event?.get_coords === 'function') {
+                const [ex, ey] = event.get_coords();
+                if (Number.isFinite(ex) && Number.isFinite(ey)) {
+                    pointerX = ex;
+                    pointerY = ey;
+                }
+            }
+            const pointerHolding = this._isPointerHoldingReveal({
+                pointerX,
+                pointerY,
+                ignorePillHover: true,
+            });
+            if (this._fullscreenState.canRehide({
+                mode: this._mode,
+                menuOpen: this._menuOpen,
+                pointerHolding,
+            }) || (pointerHolding && this._fullscreenState.canRehide({
+                mode: this._mode,
+                menuOpen: this._menuOpen,
+                pointerHolding: false,
+            })))
                 this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
 
             return Clutter.EVENT_PROPAGATE;
@@ -709,8 +766,7 @@ export class IslandShell {
 
             if (this._settings.get_boolean('workspace-scroll-switch')) {
                 this._cancelHoverTimers();
-                if (this._inFullscreen &&
-                    (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal))
+                if (this._fullscreenState.isTransientReveal)
                     this._cancelFullscreenHideTimer();
                 const step = this._workspaceScroll.handleScrollEvent(event, Clutter.ScrollDirection);
                 if (step !== 0)
@@ -763,15 +819,42 @@ export class IslandShell {
         }
     }
 
+    _isPointerInPillOrTopMargin(pointerX = null, pointerY = null) {
+        if (!this._hasLivePill())
+            return false;
+        if (pointerX === null && pointerY === null && this._pill.hover)
+            return true;
+
+        let px = pointerX;
+        let py = pointerY;
+        if (px === null || py === null) {
+            if (typeof global.get_pointer !== 'function')
+                return false;
+            [px, py] = global.get_pointer();
+        }
+
+        const scaleFactor = this._getScaleFactor();
+        const geometry = this._relayoutCache.lastGeometry ?? this._computeTargetGeometry('compact');
+        const monitorY = Main.layoutManager.primaryMonitor?.y ?? 0;
+        return isPointerInTopRevealZone(px, py, geometry, monitorY, {
+            marginX: Math.round(DEFAULT_HOLD_CORRIDOR_MARGIN_X * scaleFactor),
+            marginY: Math.round(DEFAULT_HOLD_CORRIDOR_MARGIN_Y * scaleFactor),
+        });
+    }
+
     _scheduleMicroCollapse(delayMs = MICRO_CAPSULE_COLLAPSE_DELAY_MS) {
         this._cancelMicroCollapseTimer();
-        if (!this._hasLivePill() || !this._isMicroPillMode())
+        if (!this._hasLivePill() || !this._isMicroPillMode() || this._fullscreenState.isRevealed)
             return;
 
         this._microCollapseTimer = this._tracker.timeout(delayMs, () => {
             this._microCollapseTimer = 0;
-            if (!this._hasLivePill() || this._pill.hover)
+            if (!this._hasLivePill() || this._pill.hover || this._fullscreenState.isRevealed)
                 return false;
+            if (this._isPointerInPillOrTopMargin()) {
+                this._scheduleMicroCollapse(delayMs);
+                return false;
+            }
             this._microRevealed = false;
             this._syncMicroCapsuleState({animate: true, kind: 'collapse'});
             return false;
@@ -828,19 +911,79 @@ export class IslandShell {
         }
     }
 
-    _isPointerHoldingReveal() {
+    _isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {}) {
         if (!this._hasLivePill())
             return false;
-        if (this._pill.hover)
+        if (!ignorePillHover && pointerX === null && pointerY === null && this._pill.hover)
             return true;
 
-        if (typeof global.get_pointer !== 'function')
-            return false;
+        let px = pointerX;
+        let py = pointerY;
+        if (px === null || py === null) {
+            if (typeof global.get_pointer !== 'function')
+                return false;
+            [px, py] = global.get_pointer();
+        }
 
-        const [pointerX, pointerY] = global.get_pointer();
+        const scaleFactor = this._getScaleFactor();
         const geometry = this._relayoutCache.lastGeometry ?? this._computeTargetGeometry('compact');
         const monitorY = Main.layoutManager.primaryMonitor?.y ?? 0;
-        return isPointerInTopRevealZone(pointerX, pointerY, geometry, monitorY);
+        const segment = this._edgeBarrier?.getSegment?.() ?? null;
+        const marginX = Math.round(DEFAULT_HOLD_CORRIDOR_MARGIN_X * scaleFactor);
+        const marginY = Math.round(DEFAULT_HOLD_CORRIDOR_MARGIN_Y * scaleFactor);
+        const corridorHeight = Math.max(
+            Math.round(DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT * scaleFactor),
+            (segment?.height ?? 0) + marginY
+        );
+        return isPointerInTopRevealZone(px, py, geometry, monitorY, {
+            segment,
+            marginX,
+            marginY,
+            corridorHeight,
+        });
+    }
+
+    _disposeFullscreenPointerMonitor() {
+        if (this._revealMonitorScope) {
+            this._revealMonitorScope.dispose();
+            this._revealMonitorScope = null;
+        }
+    }
+
+    _syncFullscreenPointerMonitor() {
+        const shouldMonitor = Boolean(
+            this._hasLivePill() &&
+            !isObjectDisposed(global.stage) &&
+            this._fullscreenState.shouldMonitorPointer
+        );
+        if (!shouldMonitor) {
+            this._disposeFullscreenPointerMonitor();
+            return;
+        }
+        if (this._revealMonitorScope)
+            return;
+
+        this._revealMonitorScope = this._tracker.createScope();
+        this._revealMonitorScope.connect(global.stage, 'captured-event', (_actor, event) => {
+            if (!this._hasLivePill() || !this._fullscreenState.shouldMonitorPointer)
+                return Clutter.EVENT_PROPAGATE;
+            if (event.type() !== Clutter.EventType.MOTION)
+                return Clutter.EVENT_PROPAGATE;
+
+            const [px, py] = event.get_coords();
+            if (this._isPointerHoldingReveal({pointerX: px, pointerY: py})) {
+                this._cancelFullscreenHideTimer();
+            } else if (!this._fullscreenHideTimer &&
+                this._fullscreenState.canRehide({
+                    mode: this._mode,
+                    menuOpen: this._menuOpen,
+                    pointerHolding: false,
+                })) {
+                this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
+            }
+
+            return Clutter.EVENT_PROPAGATE;
+        });
     }
 
     _scheduleFullscreenRehide(delayMs) {
@@ -849,30 +992,20 @@ export class IslandShell {
             this._fullscreenHideTimer = 0;
             if (!this._hasLivePill())
                 return false;
-            const pillHover = Boolean(this._pill.hover);
-            const pointerHolding = pillHover || this._isPointerHoldingReveal();
-            if (shouldRehideFullscreenPeek({
-                inFullscreen: this._inFullscreen,
-                inOverview: this._inOverview,
-                fullscreenPeekViaHover: this._fullscreenPeekViaHover,
-                fullscreenNotificationReveal: this._fullscreenNotificationReveal,
-                pillHover: pointerHolding,
+
+            const pointerHolding = this._isPointerHoldingReveal();
+            if (this._fullscreenState.rehide({
                 mode: this._mode,
                 menuOpen: this._menuOpen,
+                pointerHolding,
             })) {
-                this._fullscreenPeek = false;
-                this._fullscreenPeekViaHover = false;
-                this._fullscreenNotificationReveal = false;
                 this._applyVisibility();
-            } else if (pointerHolding && !pillHover && shouldRehideFullscreenPeek({
-                inFullscreen: this._inFullscreen,
-                inOverview: this._inOverview,
-                fullscreenPeekViaHover: this._fullscreenPeekViaHover,
-                fullscreenNotificationReveal: this._fullscreenNotificationReveal,
-                pillHover: false,
-                mode: this._mode,
-                menuOpen: this._menuOpen,
-            })) {
+            } else if (pointerHolding && !this._pill.hover &&
+                this._fullscreenState.canRehide({
+                    mode: this._mode,
+                    menuOpen: this._menuOpen,
+                    pointerHolding: false,
+                })) {
                 this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
             }
             return false;
@@ -895,17 +1028,16 @@ export class IslandShell {
             return;
         }
 
-        if (this._mode === 'compact' && this._isMicroPillMode() && !this._pill.hover)
+        if (this._mode === 'compact' &&
+            this._isMicroPillMode() &&
+            !this._pill.hover &&
+            !this._fullscreenState.isRevealed)
             this._scheduleMicroCollapse();
 
-        if (shouldRehideFullscreenPeek({
-            inFullscreen: this._inFullscreen,
-            inOverview: this._inOverview,
-            fullscreenPeekViaHover: this._fullscreenPeekViaHover,
-            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
-            pillHover: Boolean(this._pill.hover),
+        if (this._fullscreenState.canRehide({
             mode: this._mode,
             menuOpen: false,
+            pointerHolding: this._isPointerHoldingReveal(),
         }))
             this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
     }
@@ -964,37 +1096,47 @@ export class IslandShell {
         this._inOverview = inOverview;
         if (!inOverview)
             this._microRevealed = Boolean(this._pill.hover);
-        if (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal) {
-            this._fullscreenPeek = false;
-            this._fullscreenPeekViaHover = false;
-            this._fullscreenNotificationReveal = false;
+
+        const prevPhase = this._fullscreenState.phase;
+        const snapshot = this._fullscreenState.setOverview(inOverview);
+        if (prevPhase !== snapshot.phase)
             this._cancelFullscreenHideTimer();
-        }
 
         if (!this._syncMicroCapsuleState({animate: !wasHidden, kind: 'overview'}))
             this.relayout(!wasHidden, 'overview');
         this._applyVisibility();
     }
 
-    setFullscreenHidden(hidden) {
+    setFullscreenState({monitorInFullscreen = false, hideInFullscreen = true} = {}) {
         if (!this._hasLivePill())
             return;
 
-        this._inFullscreen = hidden;
-        const hoverRevealEnabled = this._settings.get_boolean('fullscreen-hover-reveal');
-        if (!hidden) {
-            this._fullscreenPeek = false;
-            this._fullscreenPeekViaHover = false;
-            this._fullscreenNotificationReveal = false;
+        const prevPhase = this._fullscreenState.phase;
+        const snapshot = this._fullscreenState.setFullscreenState({
+            monitorInFullscreen,
+            hideInFullscreen,
+            hoverRevealEnabled: this._settings.get_boolean('fullscreen-hover-reveal'),
+        });
+        if (!snapshot.isTransientReveal && prevPhase !== snapshot.phase)
             this._cancelFullscreenHideTimer();
-        } else if (!hoverRevealEnabled && this._fullscreenPeekViaHover) {
-            this._fullscreenPeek = false;
-            this._fullscreenPeekViaHover = false;
-            this._cancelFullscreenHideTimer();
-        }
+
         this._applyVisibility();
-        if (!hidden && !this._hiddenForFullscreen)
+        if (!snapshot.effectiveFullscreenHiding && !this._hiddenForFullscreen)
             this._syncMicroCapsuleState({animate: true});
+    }
+
+    syncFullscreenHoverReveal() {
+        if (!this._hasLivePill())
+            return;
+
+        const prevPhase = this._fullscreenState.phase;
+        const snapshot = this._fullscreenState.setHoverRevealEnabled(
+            this._settings.get_boolean('fullscreen-hover-reveal')
+        );
+        if (!snapshot.isTransientReveal && prevPhase !== snapshot.phase)
+            this._cancelFullscreenHideTimer();
+
+        this._applyVisibility();
     }
 
     /**
@@ -1002,17 +1144,21 @@ export class IslandShell {
      * the island is tucked away in fullscreen: drops the island in right away.
      */
     revealFromEdgeHover() {
-        if (!this._hasLivePill() || !this._inFullscreen || this._inOverview ||
-            !this._settings.get_boolean('fullscreen-hover-reveal'))
+        if (!this._hasLivePill())
             return;
 
-        this._fullscreenPeek = true;
-        this._fullscreenPeekViaHover = true;
+        this._fullscreenState.setHoverRevealEnabled(
+            this._settings.get_boolean('fullscreen-hover-reveal')
+        );
+        if (!this._fullscreenState.revealFromEdgeHover())
+            return;
+
         this.setMode('compact');
         this._syncMicroCapsuleState({animate: false});
         this._applyVisibility();
 
-        // If the pointer never reaches the island, tuck it away again after a short grace.
+        // If the pointer never moves into or leaves the hold corridor, tuck away
+        // cleanly after a short grace window (cancelled immediately on corridor motion).
         this._scheduleFullscreenRehide(FULLSCREEN_PEEK_GRACE_MS);
     }
 
@@ -1020,13 +1166,10 @@ export class IslandShell {
         if (!this._hasLivePill())
             return;
 
-        if (this._inFullscreen) {
+        const result = this._fullscreenState.toggleShortcut();
+        if (result.handled) {
             this._cancelFullscreenHideTimer();
-            const wasRevealed = this._fullscreenPeek || this._fullscreenNotificationReveal;
-            this._fullscreenPeek = !wasRevealed;
-            this._fullscreenPeekViaHover = false;
-            this._fullscreenNotificationReveal = false;
-            if (this._fullscreenPeek) {
+            if (result.revealed) {
                 this.setMode('compact');
                 this._syncMicroCapsuleState({animate: false});
             }
@@ -1153,14 +1296,7 @@ export class IslandShell {
             return;
 
         const scaleFactor = this._getScaleFactor();
-        const hoverEnabled = this._settings.get_boolean('fullscreen-hover-reveal');
-        const {shouldSenseEdge} = computeFullscreenVisibility({
-            inFullscreen: this._inFullscreen,
-            inOverview: this._inOverview,
-            fullscreenPeek: this._fullscreenPeek,
-            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
-            hoverRevealEnabled: hoverEnabled,
-        });
+        const shouldSenseEdge = this._fullscreenState.shouldSenseEdge;
         const actualCompactWidth =
             (this._mode === 'compact' && !this._isMicroCapsule ? this._relayoutCache.lastGeometry?.width : null) ??
             this._computeTargetGeometry('compact', {forceFullCompact: true})?.width ??
@@ -1194,13 +1330,7 @@ export class IslandShell {
         if (!this._hasLivePill() || isObjectDisposed(Main.layoutManager?.uiGroup))
             return;
 
-        const {shouldHide} = computeFullscreenVisibility({
-            inFullscreen: this._inFullscreen,
-            inOverview: this._inOverview,
-            fullscreenPeek: this._fullscreenPeek,
-            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
-            hoverRevealEnabled: this._settings.get_boolean('fullscreen-hover-reveal'),
-        });
+        const {shouldHide, shouldInhibitUnredirect} = this._fullscreenState.getSnapshot();
         if (shouldHide)
             this._cancelHoverTimers();
         if (this._hiddenForFullscreen !== shouldHide) {
@@ -1223,6 +1353,8 @@ export class IslandShell {
             this._onVisibilityChanged?.(!shouldHide);
         }
 
+        this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect);
+        this._syncFullscreenPointerMonitor();
         this._syncEdgeSensor();
     }
 
@@ -1265,10 +1397,7 @@ export class IslandShell {
         if (this._mode === 'expanded')
             return;
 
-        const revealingInFullscreen =
-            this._inFullscreen && !this._inOverview && !this._fullscreenPeek;
-        if (revealingInFullscreen)
-            this._fullscreenNotificationReveal = true;
+        const revealingInFullscreen = this._fullscreenState.revealForNotification();
 
         this._cancelFullscreenHideTimer();
 
@@ -1414,14 +1543,10 @@ export class IslandShell {
 
         this.relayout(true, expanding ? 'expand' : 'collapse');
 
-        if (nextMode === 'compact' && shouldRehideFullscreenPeek({
-            inFullscreen: this._inFullscreen,
-            inOverview: this._inOverview,
-            fullscreenPeekViaHover: this._fullscreenPeekViaHover,
-            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
-            pillHover: Boolean(this._hasLivePill() && this._pill.hover),
+        if (nextMode === 'compact' && this._fullscreenState.canRehide({
             mode: this._mode,
             menuOpen: this._menuOpen,
+            pointerHolding: this._isPointerHoldingReveal(),
         }))
             this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
     }
