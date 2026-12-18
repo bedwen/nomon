@@ -637,7 +637,7 @@ export class IslandShell {
             return Clutter.EVENT_PROPAGATE;
         });
 
-        this._tracker.connect(this._pill, 'leave-event', () => {
+        this._tracker.connect(this._pill, 'leave-event', (_actor, event) => {
             this._cancelHoverTimers();
 
             if (this._mode === 'push') {
@@ -679,11 +679,34 @@ export class IslandShell {
                 !this._fullscreenState.isRevealed)
                 this._scheduleMicroCollapse();
 
+            // St.Widget::leave-event is G_SIGNAL_RUN_LAST, so this._pill.hover is
+            // still true inside this handler; ignore stale hover state and schedule
+            // rehide even if the pointer is currently in the top-edge/top-margin
+            // corridor so leaving the corridor over a focused Wayland client
+            // (where global.stage::captured-event receives no MOTION) still rehides.
+            let pointerX = null;
+            let pointerY = null;
+            if (typeof event?.get_coords === 'function') {
+                const [ex, ey] = event.get_coords();
+                if (Number.isFinite(ex) && Number.isFinite(ey)) {
+                    pointerX = ex;
+                    pointerY = ey;
+                }
+            }
+            const pointerHolding = this._isPointerHoldingReveal({
+                pointerX,
+                pointerY,
+                ignorePillHover: true,
+            });
             if (this._fullscreenState.canRehide({
                 mode: this._mode,
                 menuOpen: this._menuOpen,
-                pointerHolding: this._isPointerHoldingReveal(),
-            }))
+                pointerHolding,
+            }) || (pointerHolding && this._fullscreenState.canRehide({
+                mode: this._mode,
+                menuOpen: this._menuOpen,
+                pointerHolding: false,
+            })))
                 this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
 
             return Clutter.EVENT_PROPAGATE;
@@ -888,10 +911,10 @@ export class IslandShell {
         }
     }
 
-    _isPointerHoldingReveal(pointerX = null, pointerY = null) {
+    _isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {}) {
         if (!this._hasLivePill())
             return false;
-        if (pointerX === null && pointerY === null && this._pill.hover)
+        if (!ignorePillHover && pointerX === null && pointerY === null && this._pill.hover)
             return true;
 
         let px = pointerX;
@@ -948,7 +971,7 @@ export class IslandShell {
                 return Clutter.EVENT_PROPAGATE;
 
             const [px, py] = event.get_coords();
-            if (this._isPointerHoldingReveal(px, py)) {
+            if (this._isPointerHoldingReveal({pointerX: px, pointerY: py})) {
                 this._cancelFullscreenHideTimer();
             } else if (!this._fullscreenHideTimer &&
                 this._fullscreenState.canRehide({
@@ -977,7 +1000,7 @@ export class IslandShell {
                 pointerHolding,
             })) {
                 this._applyVisibility();
-            } else if (pointerHolding && !this._revealMonitorScope &&
+            } else if (pointerHolding && !this._pill.hover &&
                 this._fullscreenState.canRehide({
                     mode: this._mode,
                     menuOpen: this._menuOpen,

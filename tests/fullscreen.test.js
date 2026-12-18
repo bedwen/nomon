@@ -708,6 +708,12 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         assert(extSrc.includes('unredirectInhibitor,'), 'extension.js must inject unredirectInhibitor into IslandShell');
         assert(src.includes('this._revealMonitorScope = this._tracker.createScope()'), 'IslandShell must scope stage captured-event pointer monitor to transient fullscreen reveal');
         assert(src.includes("this._revealMonitorScope.connect(global.stage, 'captured-event'"), 'IslandShell must monitor stage motion events during transient fullscreen reveal');
+        assert(src.includes('_isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {})'), 'IslandShell._isPointerHoldingReveal must accept options including ignorePillHover');
+        assert(src.includes('!ignorePillHover && pointerX === null && pointerY === null && this._pill.hover'), 'IslandShell._isPointerHoldingReveal must only short-circuit on this._pill.hover when ignorePillHover is false and coords are omitted');
+        assert(src.includes('ignorePillHover: true'), 'IslandShell leave-event handler must ignore stale G_SIGNAL_RUN_LAST this._pill.hover');
+        assert(src.includes('this._isPointerHoldingReveal({pointerX: px, pointerY: py})'), 'IslandShell stage motion monitor must pass explicit pointer coordinates as an options object');
+        assert(src.includes('pointerHolding && !this._pill.hover &&'), 'IslandShell._scheduleFullscreenRehide must reschedule for Wayland corridor hold when not hovering pill');
+        assert(!src.includes('pointerHolding && !this._revealMonitorScope'), 'IslandShell._scheduleFullscreenRehide must not gate corridor reschedule on !this._revealMonitorScope');
         assert(src.includes('setMenuOpen(open)'), 'IslandShell must track open shell menus to avoid premature fullscreen rehide');
         assert(src.includes('this._snapViewsToCompact()'), 'IslandShell must snap views to compact when hiding for fullscreen');
         assert(src.includes('animate: decision.animate && !this._hiddenForFullscreen'), 'IslandShell.relayout must snap silently while hidden for fullscreen');
