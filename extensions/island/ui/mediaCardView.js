@@ -1,15 +1,19 @@
 /**
  * ui/mediaCardView.js
  *
- * Single responsibility: render the expanded media player card (cover art,
- * track metadata, and playback controls) using a narrow injected command interface.
+ * Single responsibility: render the expanded media player card (player switcher,
+ * cover art, track metadata, raise-window trigger, and capability-aware playback
+ * controls) using a narrow injected command interface.
  */
 
 import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {ArtLoader, classifyArtUrl, sanitizeCssUrl} from '../services/artLoader.js';
+
 const FALLBACK_ACTIVE_HEIGHT = 70;
+const FALLBACK_MULTI_PLAYER_HEIGHT = 96;
 const FALLBACK_IDLE_HEIGHT = 28;
 
 function getScaleFactor() {
@@ -18,9 +22,27 @@ function getScaleFactor() {
 }
 
 export class MediaCardView {
-    constructor(tracker, {onPlayPause, onNext, onPrevious}) {
+    constructor(tracker, {
+        onPlayPause,
+        onNext,
+        onPrevious,
+        onSelectPlayer,
+        onCyclePlayer,
+        onRaisePlayer,
+        artLoader = null,
+    } = {}) {
         this._tracker = tracker;
         this._hasPlayer = false;
+        this._hasMultiplePlayers = false;
+        this._players = [];
+        this._activeBusName = null;
+        this._lastArtUrl = null;
+        this._artRequestScope = null;
+        this._artLoader = artLoader ?? new ArtLoader(tracker);
+
+        this._onSelectPlayer = onSelectPlayer;
+        this._onCyclePlayer = onCyclePlayer;
+        this._onRaisePlayer = onRaisePlayer;
 
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
@@ -29,9 +51,63 @@ export class MediaCardView {
 
         this._card = new St.BoxLayout({
             style_class: 'nomon-island-media-card',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+
+        // Compact player switcher row (shown only when >1 active player)
+        this._playerRow = new St.BoxLayout({
+            style_class: 'nomon-island-media-header',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
+        });
+        const switchBox = new St.BoxLayout({
+            style_class: 'nomon-island-player-switch-box',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        switchBox.add_child(new St.Icon({
+            style_class: 'nomon-island-player-switch-icon',
+            icon_name: 'audio-x-generic-symbolic',
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+        this._playerLabel = new St.Label({
+            style_class: 'nomon-island-player-switch-label',
+            text: '',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._playerLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        switchBox.add_child(this._playerLabel);
+        switchBox.add_child(new St.Icon({
+            style_class: 'nomon-island-player-switch-chevron',
+            icon_name: 'go-next-symbolic',
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+
+        this._playerSwitchBtn = new St.Button({
+            style_class: 'nomon-island-player-switch',
+            accessible_name: 'Switch media player',
+            child: switchBox,
+            reactive: true,
+            can_focus: true,
+            x_align: Clutter.ActorAlign.START,
+        });
+        this._tracker.connect(this._playerSwitchBtn, 'clicked', () => this._handleCyclePlayer());
+        this._playerRow.add_child(this._playerSwitchBtn);
+        this._card.add_child(this._playerRow);
+
+        // Main row: clickable art + metadata area (raises player when supported) + playback controls
+        const mainRow = new St.BoxLayout({
+            style_class: 'nomon-island-media-main',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        const identityRow = new St.BoxLayout({
+            style_class: 'nomon-island-media-identity',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
         });
 
         this._artBox = new St.Bin({
@@ -44,7 +120,7 @@ export class MediaCardView {
             icon_name: 'audio-x-generic-symbolic',
         });
         this._artBox.set_child(this._artFallbackIcon);
-        this._card.add_child(this._artBox);
+        identityRow.add_child(this._artBox);
 
         const metaBox = new St.BoxLayout({
             style_class: 'nomon-island-media-meta',
@@ -64,18 +140,34 @@ export class MediaCardView {
         this._artistLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         metaBox.add_child(this._titleLabel);
         metaBox.add_child(this._artistLabel);
-        this._card.add_child(metaBox);
+        identityRow.add_child(metaBox);
+
+        this._raiseBtn = new St.Button({
+            style_class: 'nomon-island-media-raise-btn',
+            accessible_name: 'Open media player',
+            child: identityRow,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            reactive: false,
+            can_focus: false,
+        });
+        this._tracker.connect(this._raiseBtn, 'clicked', () => {
+            if (this._raiseBtn.reactive)
+                this._onRaisePlayer?.();
+        });
+        mainRow.add_child(this._raiseBtn);
 
         const controls = new St.BoxLayout({
             style_class: 'nomon-island-media-controls',
             y_align: Clutter.ActorAlign.CENTER,
         });
-        controls.add_child(this._createControlButton(
+        this._prevBtn = this._createControlButton(
             'media-skip-backward-symbolic',
             'Previous track',
             false,
             onPrevious
-        ));
+        );
+        controls.add_child(this._prevBtn);
         this._playPauseBtn = this._createControlButton(
             'media-playback-start-symbolic',
             'Play',
@@ -83,13 +175,16 @@ export class MediaCardView {
             onPlayPause
         );
         controls.add_child(this._playPauseBtn);
-        controls.add_child(this._createControlButton(
+        this._nextBtn = this._createControlButton(
             'media-skip-forward-symbolic',
             'Next track',
             false,
             onNext
-        ));
-        this._card.add_child(controls);
+        );
+        controls.add_child(this._nextBtn);
+        mainRow.add_child(controls);
+
+        this._card.add_child(mainRow);
 
         this._idleNote = new St.Label({
             style_class: 'nomon-island-idle-note',
@@ -99,6 +194,19 @@ export class MediaCardView {
 
         this.actor.add_child(this._card);
         this.actor.add_child(this._idleNote);
+    }
+
+    _handleCyclePlayer() {
+        if (this._onCyclePlayer) {
+            this._onCyclePlayer();
+            return;
+        }
+        if (this._onSelectPlayer && this._players.length > 1) {
+            const idx = this._players.findIndex(p => p.busName === this._activeBusName);
+            const next = this._players[(idx + 1) % this._players.length];
+            if (next?.busName)
+                this._onSelectPlayer(next.busName);
+        }
     }
 
     _createControlButton(iconName, accessibleName, primary, onClick) {
@@ -116,8 +224,92 @@ export class MediaCardView {
             can_focus: true,
         });
         btn._icon = icon;
-        this._tracker.connect(btn, 'clicked', () => onClick?.());
+        this._tracker.connect(btn, 'clicked', () => {
+            if (btn.reactive)
+                onClick?.();
+        });
         return btn;
+    }
+
+    _setControlEnabled(btn, enabled) {
+        const active = Boolean(enabled);
+        btn.reactive = active;
+        btn.can_focus = active;
+        if (active)
+            btn.remove_style_class_name('nomon-island-ctrl-btn-disabled');
+        else
+            btn.add_style_class_name('nomon-island-ctrl-btn-disabled');
+    }
+
+    _cancelPendingArt() {
+        if (this._artRequestScope) {
+            this._artRequestScope.dispose();
+            this._artRequestScope = null;
+        }
+    }
+
+    _clearArtDisplay() {
+        this._artBox.set_style(null);
+        this._artFallbackIcon.visible = true;
+    }
+
+    _applyLocalArtUri(localUri) {
+        const safeUrl = sanitizeCssUrl(localUri);
+        if (!safeUrl) {
+            this._clearArtDisplay();
+            return;
+        }
+        this._artBox.set_style(`background-image: url('${safeUrl}');`);
+        this._artFallbackIcon.visible = false;
+    }
+
+    _updateArtwork(rawArtUrl) {
+        const normalizedUrl = typeof rawArtUrl === 'string' ? rawArtUrl.trim() : '';
+
+        // Cache hit: skip redundant set_style() and network fetches
+        if (normalizedUrl === this._lastArtUrl)
+            return;
+
+        this._lastArtUrl = normalizedUrl;
+        this._cancelPendingArt();
+
+        const kind = classifyArtUrl(normalizedUrl);
+        if (kind === 'unsupported') {
+            this._clearArtDisplay();
+            return;
+        }
+
+        if (kind === 'file') {
+            this._applyLocalArtUri(normalizedUrl);
+            return;
+        }
+
+        // Remote artwork: show fallback until async download completes
+        this._clearArtDisplay();
+
+        const requestScope = this._tracker.createScope();
+        this._artRequestScope = requestScope;
+        const cancellable = requestScope.createCancellable();
+
+        this._artLoader.resolve(normalizedUrl, cancellable)
+            .then(localUri => {
+                if (this._tracker.disposed || requestScope.disposed || this._lastArtUrl !== normalizedUrl)
+                    return;
+
+                if (localUri)
+                    this._applyLocalArtUri(localUri);
+                else
+                    this._clearArtDisplay();
+            })
+            .catch(() => {
+                if (!this._tracker.disposed && !requestScope.disposed && this._lastArtUrl === normalizedUrl)
+                    this._clearArtDisplay();
+            })
+            .finally(() => {
+                if (this._artRequestScope === requestScope)
+                    this._artRequestScope = null;
+                requestScope.dispose();
+            });
     }
 
     getPreferredHeight(forWidth = -1) {
@@ -131,33 +323,81 @@ export class MediaCardView {
             }
         }
 
-        const base = this._hasPlayer ? FALLBACK_ACTIVE_HEIGHT : FALLBACK_IDLE_HEIGHT;
+        const base = !this._hasPlayer
+            ? FALLBACK_IDLE_HEIGHT
+            : this._hasMultiplePlayers
+                ? FALLBACK_MULTI_PLAYER_HEIGHT
+                : FALLBACK_ACTIVE_HEIGHT;
         return Math.round(base * getScaleFactor());
     }
 
-    updateMedia({hasPlayer, playing, status, title, artist, artUrl}) {
+    updateMedia({
+        hasPlayer,
+        activeBusName = null,
+        identity = '',
+        playing = false,
+        status = 'Stopped',
+        title = '',
+        artist = '',
+        artUrl = '',
+        canGoNext = true,
+        canGoPrevious = true,
+        canPlay = true,
+        canPause = true,
+        canRaise = false,
+        players = [],
+    }) {
         this._hasPlayer = Boolean(hasPlayer);
+        this._players = Array.isArray(players) ? players : [];
+        this._activeBusName = activeBusName;
+        this._hasMultiplePlayers = this._hasPlayer && this._players.length > 1;
+
         this._card.visible = this._hasPlayer;
         this._idleNote.visible = !this._hasPlayer;
 
-        if (!this._hasPlayer)
+        if (!this._hasPlayer) {
+            this._playerRow.visible = false;
+            this._cancelPendingArt();
+            if (this._lastArtUrl !== null) {
+                this._lastArtUrl = null;
+                this._clearArtDisplay();
+            }
             return;
+        }
+
+        // Player switcher row
+        this._playerRow.visible = this._hasMultiplePlayers;
+        if (this._hasMultiplePlayers) {
+            const activeIdx = Math.max(0, this._players.findIndex(p => p.busName === activeBusName));
+            const labelName = identity || this._players[activeIdx]?.identity || 'Player';
+            this._playerLabel.text = `${labelName} (${activeIdx + 1}/${this._players.length})`;
+            this._playerSwitchBtn.accessible_name = `Switch media player (${this._playerLabel.text})`;
+        }
+
+        // Raise player affordance on art + metadata area
+        const raisable = Boolean(canRaise);
+        this._raiseBtn.reactive = raisable;
+        this._raiseBtn.can_focus = raisable;
+        this._raiseBtn.accessible_name = identity ? `Open ${identity}` : 'Open media player';
+        if (raisable)
+            this._raiseBtn.add_style_class_name('nomon-island-media-raisable');
+        else
+            this._raiseBtn.remove_style_class_name('nomon-island-media-raisable');
 
         this._titleLabel.text = title || 'Media';
         this._artistLabel.text = artist || status || '';
         this._artistLabel.visible = Boolean(this._artistLabel.text);
+
+        // Capability-aware playback controls
+        const canTogglePlayback = playing ? canPause !== false : canPlay !== false;
         this._playPauseBtn._icon.icon_name = playing
             ? 'media-playback-pause-symbolic'
             : 'media-playback-start-symbolic';
         this._playPauseBtn.accessible_name = playing ? 'Pause' : 'Play';
+        this._setControlEnabled(this._prevBtn, canGoPrevious !== false);
+        this._setControlEnabled(this._playPauseBtn, canTogglePlayback);
+        this._setControlEnabled(this._nextBtn, canGoNext !== false);
 
-        if (artUrl && artUrl.startsWith('file://')) {
-            const safeUrl = artUrl.replace(/'/g, '%27');
-            this._artBox.set_style(`background-image: url('${safeUrl}');`);
-            this._artFallbackIcon.visible = false;
-        } else {
-            this._artBox.set_style(null);
-            this._artFallbackIcon.visible = true;
-        }
+        this._updateArtwork(artUrl);
     }
 }

@@ -35,6 +35,7 @@ fi
 OUT_DIR="$ROOT_DIR/dist/test-visual/$SLUG"
 LOG_FILE="$OUT_DIR/gnome-shell.log"
 STATUS_FILE="$OUT_DIR/scenario-status.env"
+METRICS_FILE="$OUT_DIR/frame-metrics.json"
 
 # Resolve scenario hook: extension-local hook > scripts/visual-scenarios/<slug>.sh > built-in scenario
 CUSTOM_HOOK=false
@@ -56,7 +57,7 @@ else
 fi
 
 mkdir -p "$OUT_DIR"
-rm -f "$OUT_DIR"/*.png "$LOG_FILE" "$STATUS_FILE"
+rm -f "$OUT_DIR"/*.png "$LOG_FILE" "$STATUS_FILE" "$METRICS_FILE"
 
 "$ROOT_DIR/scripts/build.sh" --install "$SLUG"
 
@@ -128,6 +129,80 @@ elif [[ "$SCENARIO_MODE" == "generic" ]]; then
         echo "[ERROR] Expected generic screenshot missing or empty: 01-idle.png"
         FAILED=1
     fi
+fi
+
+echo "==> Animation smoothness metrics:"
+if [[ -s "$METRICS_FILE" ]]; then
+    IS_SOFTWARE="false"
+    if [[ "${LIBGL_ALWAYS_SOFTWARE:-0}" == "1" || "${LIBGL_ALWAYS_SOFTWARE:-}" == "true" ]]; then
+        IS_SOFTWARE="true"
+    fi
+
+    if [[ "$IS_SOFTWARE" == "true" ]]; then
+        MAX_STALL_MS="${VISUAL_MAX_STALL_MS:-2000}"
+        WARN_P95_MS="${VISUAL_WARN_P95_MS:-120}"
+    else
+        MAX_STALL_MS="${VISUAL_MAX_STALL_MS:-500}"
+        WARN_P95_MS="${VISUAL_WARN_P95_MS:-34}"
+    fi
+    MIN_FRAMES="${VISUAL_MIN_FRAMES:-1}"
+
+    if command -v gjs >/dev/null 2>&1; then
+        METRICS_RC=0
+        gjs -c "
+            const GLib = imports.gi.GLib;
+            const [, bytes] = GLib.file_get_contents(ARGV[0]);
+            const maxStall = Number(ARGV[1]);
+            const minFrames = Number(ARGV[2]);
+            const warnP95 = Number(ARGV[3]);
+            const report = JSON.parse(new TextDecoder().decode(bytes));
+            const phases = Array.isArray(report.phases) ? report.phases : [];
+            let bad = false;
+            print('mode=' + report.mode + ' software_rendering=' + Boolean(report.softwareRendering) + ' drop_threshold_ms=' + report.dropThresholdMs);
+            for (const p of phases) {
+                print('  phase=' + p.phase
+                    + ' frames=' + p.frameCount
+                    + ' duration_ms=' + p.durationMs
+                    + ' avg_ms=' + p.avgFrameMs
+                    + ' p95_ms=' + p.p95FrameMs
+                    + ' max_ms=' + p.maxFrameMs
+                    + ' dropped=' + p.droppedFrames
+                    + ' allocs=' + p.allocationCount);
+                if (p.frameCount < minFrames) {
+                    print('  [ERROR] Phase ' + p.phase + ' recorded too few frames (' + p.frameCount + ' < ' + minFrames + ')');
+                    bad = true;
+                }
+                if (p.maxFrameMs > maxStall) {
+                    print('  [ERROR] Phase ' + p.phase + ' exceeded max frame stall threshold (' + p.maxFrameMs + 'ms > ' + maxStall + 'ms)');
+                    bad = true;
+                }
+                if (p.p95FrameMs > warnP95) {
+                    print('  [WARN] Phase ' + p.phase + ' elevated p95 frame interval (' + p.p95FrameMs + 'ms > ' + warnP95 + 'ms)');
+                }
+            }
+            const s = report.summary || {};
+            print('summary phases=' + (s.phaseCount ?? phases.length)
+                + ' total_frames=' + (s.totalFrames ?? 0)
+                + ' total_dropped=' + (s.totalDroppedFrames ?? 0)
+                + ' total_allocs=' + (s.totalAllocations ?? 0)
+                + ' worst_p95_ms=' + (s.worstP95FrameMs ?? 0)
+                + ' worst_max_ms=' + (s.worstMaxFrameMs ?? 0)
+                + ' max_stall_threshold_ms=' + maxStall);
+            if (phases.length === 0 || bad)
+                imports.system.exit(1);
+        " "$METRICS_FILE" "$MAX_STALL_MS" "$MIN_FRAMES" "$WARN_P95_MS" || METRICS_RC=$?
+        if [[ "$METRICS_RC" -ne 0 ]]; then
+            echo "[ERROR] Animation smoothness threshold check failed (see $METRICS_FILE)"
+            FAILED=1
+        fi
+    else
+        cat "$METRICS_FILE"
+    fi
+elif [[ "$SCENARIO_MODE" == "island" ]]; then
+    echo "[ERROR] Missing animation smoothness report: $METRICS_FILE"
+    FAILED=1
+else
+    echo "(smoothness metrics not collected for mode: $SCENARIO_MODE)"
 fi
 
 echo "==> Error check:"

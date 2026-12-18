@@ -81,6 +81,9 @@ export default class DynamicIslandExtension extends Extension {
             onPlayPause: () => mprisService?.playPause(),
             onNext: () => mprisService?.next(),
             onPrevious: () => mprisService?.previous(),
+            onSelectPlayer: busName => mprisService?.selectPlayer(busName),
+            onCyclePlayer: () => mprisService?.cyclePlayer(),
+            onRaisePlayer: () => mprisService?.raisePlayer(),
         });
         const activateNotification = item => {
             shell?.setExpanded(false);
