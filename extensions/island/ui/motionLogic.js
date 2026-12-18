@@ -245,3 +245,51 @@ export class ActorGenerationMap {
         this._tokens.clear();
     }
 }
+
+/**
+ * Pure guard for the delayed hover-open timer callback.
+ * Ensures the island only auto-expands from hover while alive, visible
+ * (not hidden for fullscreen), outside Activities Overview, and still in
+ * compact mode.
+ */
+export function canHoverExpand({
+    destroyed = false,
+    hiddenForFullscreen = false,
+    inOverview = false,
+    mode = 'compact',
+} = {}) {
+    return !destroyed && !hiddenForFullscreen && !inOverview && mode === 'compact';
+}
+
+/**
+ * Computes the clamped horizontal ScrollView adjustment value needed to keep
+ * an actor interval [actorLeft, actorRight] visible inside the current
+ * viewport [current, current + pageSize]. Returns null when scrolling is
+ * unnecessary or geometry is not yet allocated.
+ */
+export function computeHorizontalScrollTarget({
+    current,
+    lower = 0,
+    upper,
+    pageSize,
+    actorLeft,
+    actorRight,
+} = {}) {
+    if (!Number.isFinite(current) || !Number.isFinite(lower) ||
+        !Number.isFinite(upper) || !Number.isFinite(pageSize) ||
+        !Number.isFinite(actorLeft) || !Number.isFinite(actorRight))
+        return null;
+
+    if (pageSize <= 0 || upper <= lower + pageSize || actorRight <= actorLeft)
+        return null;
+
+    let target = current;
+    if (actorLeft < current)
+        target = actorLeft;
+    else if (actorRight > current + pageSize)
+        target = actorRight - pageSize;
+
+    const maxScroll = Math.max(lower, upper - pageSize);
+    const clamped = clamp(target, lower, maxScroll);
+    return clamped === current ? null : clamped;
+}
