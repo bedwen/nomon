@@ -11,34 +11,44 @@
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
-const MIN_DIMENSION = 1;
-const MIN_SCALE = 0.05;
-const MAX_SCALE = 10.0;
+import {
+    ActorGenerationMap,
+    GenerationGuard,
+    MAX_SCALE,
+    MIN_DIMENSION,
+    MIN_SCALE,
+    clamp,
+    computeCrossfadeIncomingState,
+    computeMorphTiming,
+    finiteOr,
+    sanitizeGeometry,
+} from './motionLogic.js';
+
 const FALLBACK_PILL_HEIGHT = 36;
-
-function clamp(value, min, max) {
-    return Math.min(max, Math.max(min, value));
-}
-
-function finiteOr(value, fallback) {
-    return Number.isFinite(value) ? value : fallback;
-}
+const GEOMETRY_TRANSITION_PROPS = ['x', 'y', 'width', 'height'];
 
 export class IslandAnimator {
     constructor(getSpeedMultiplier) {
         this._getSpeedMultiplier = getSpeedMultiplier;
         this._disposed = false;
         this._trackedActors = new Set();
-        this._morphGeneration = 0;
-        this._crossfadeGeneration = 0;
-        this._pressGeneration = 0;
+        this._morphGuard = new GenerationGuard();
+        this._crossfadeGuards = new ActorGenerationMap();
+        this._pillScaleGuard = new GenerationGuard();
+    }
+
+    _animationsEnabled() {
+        return Boolean(St.Settings.get().enable_animations);
     }
 
     duration(baseMs) {
-        if (!St.Settings.get().enable_animations)
+        if (!this._animationsEnabled())
             return 0;
 
-        const multiplier = finiteOr(this._getSpeedMultiplier?.(), 1.0);
+        const multiplier = Math.max(0, finiteOr(this._getSpeedMultiplier?.(), 1.0));
+        if (multiplier === 0)
+            return 0;
+
         return Math.max(40, Math.round(baseMs * multiplier));
     }
 
@@ -47,28 +57,18 @@ export class IslandAnimator {
             this._trackedActors.add(actor);
     }
 
-    _sanitizeGeometry(geometry) {
-        if (!geometry)
-            return null;
-
-        const {x, y, width, height} = geometry;
-        if (!Number.isFinite(x) || !Number.isFinite(y) ||
-            !Number.isFinite(width) || !Number.isFinite(height))
-            return null;
-
-        return {
-            x: Math.round(x),
-            y: Math.round(y),
-            width: Math.max(MIN_DIMENSION, Math.round(width)),
-            height: Math.max(MIN_DIMENSION, Math.round(height)),
-        };
-    }
-
     _resetSurfaceTransform(surface) {
         surface.translation_x = 0;
         surface.translation_y = 0;
         surface.scale_x = 1.0;
         surface.scale_y = 1.0;
+    }
+
+    _cancelGeometryTransitions(pill) {
+        if (typeof pill.remove_transition === 'function') {
+            for (const prop of GEOMETRY_TRANSITION_PROPS)
+                pill.remove_transition(prop);
+        }
     }
 
     /**
@@ -82,7 +82,7 @@ export class IslandAnimator {
         if (this._disposed || !pill)
             return;
 
-        const target = this._sanitizeGeometry(geometry);
+        const target = sanitizeGeometry(geometry);
         if (!target)
             return;
 
@@ -90,23 +90,7 @@ export class IslandAnimator {
         this._trackActor(pill);
         this._trackActor(morphActor);
 
-        const generation = ++this._morphGeneration;
-
-        let baseMs = 280;
-        let mode = Clutter.AnimationMode.EASE_OUT_QUINT;
-
-        if (kind === 'expand') {
-            baseMs = 380;
-            mode = Clutter.AnimationMode.EASE_OUT_BACK;
-        } else if (kind === 'overview') {
-            baseMs = 400;
-            mode = Clutter.AnimationMode.EASE_OUT_QUINT;
-        } else if (kind === 'collapse') {
-            baseMs = 280;
-            mode = Clutter.AnimationMode.EASE_OUT_QUINT;
-        }
-
-        const dur = animate ? this.duration(baseMs) : 0;
+        const token = this._morphGuard.next();
 
         // Read current layout and visual bounds before cancelling transitions
         const curX = finiteOr(pill.x, target.x);
@@ -119,10 +103,17 @@ export class IslandAnimator {
         const curSx = clamp(finiteOr(morphActor.scale_x, 1.0), MIN_SCALE, MAX_SCALE);
         const curSy = clamp(finiteOr(morphActor.scale_y, 1.0), MIN_SCALE, MAX_SCALE);
 
+        // When snapping (e.g. monitors-changed or initial placement), explicitly
+        // cancel any active geometry or transform transitions on both pill and
+        // surface so an in-flight animation cannot clobber the new geometry.
+        if (!animate)
+            this._cancelGeometryTransitions(pill);
         morphActor.remove_all_transitions();
 
+        const animationsEnabled = this._animationsEnabled();
+
         // Immediate snap when animations are disabled or actor has no valid prior size
-        if (dur === 0 || curW < MIN_DIMENSION || curH < MIN_DIMENSION) {
+        if (!animate || !animationsEnabled || curW < MIN_DIMENSION || curH < MIN_DIMENSION) {
             this._resetSurfaceTransform(morphActor);
             pill.set_position(target.x, target.y);
             pill.set_size(target.width, target.height);
@@ -135,6 +126,28 @@ export class IslandAnimator {
         const visCenterX = curX + curW / 2 + curTx;
         const visTopY = curY + curTy;
         const targetCenterX = target.x + target.width / 2;
+
+        const distance = Math.max(
+            Math.abs(targetCenterX - visCenterX),
+            Math.abs(target.y - visTopY),
+            Math.abs(target.width - visW),
+            Math.abs(target.height - visH)
+        );
+
+        const {duration: dur, mode} = computeMorphTiming({
+            kind,
+            distance,
+            speedMultiplier: this._getSpeedMultiplier?.(),
+            animationsEnabled,
+            modes: Clutter.AnimationMode,
+        });
+
+        if (dur === 0) {
+            this._resetSurfaceTransform(morphActor);
+            pill.set_position(target.x, target.y);
+            pill.set_size(target.width, target.height);
+            return;
+        }
 
         // Pure translation when size is unchanged (e.g. Overview glide)
         if (target.width === Math.round(curW) && target.height === Math.round(curH) &&
@@ -184,7 +197,7 @@ export class IslandAnimator {
                 duration: dur,
                 mode,
                 onComplete: () => {
-                    if (this._disposed || generation !== this._morphGeneration)
+                    if (this._disposed || !this._morphGuard.isCurrent(token))
                         return;
                     this._resetSurfaceTransform(morphActor);
                     pill.set_position(target.x, target.y);
@@ -226,18 +239,23 @@ export class IslandAnimator {
         this._trackActor(compactActor);
         this._trackActor(expandedActor);
 
-        const generation = ++this._crossfadeGeneration;
-        const durOut = this.duration(110);
-        const durIn = this.duration(expanding ? 260 : 210);
-        const delayIn = this.duration(expanding ? 60 : 40);
+        const outgoing = expanding ? compactActor : expandedActor;
+        const incoming = expanding ? expandedActor : compactActor;
+
+        // Advance per-actor generation tokens for both actors so an interrupted
+        // outgoing actor's fade-out callback can never hide it after it becomes
+        // incoming again.
+        const outgoingToken = this._crossfadeGuards.nextFor(outgoing);
+        this._crossfadeGuards.nextFor(incoming);
 
         compactActor.remove_all_transitions();
         expandedActor.remove_all_transitions();
 
-        const outgoing = expanding ? compactActor : expandedActor;
-        const incoming = expanding ? expandedActor : compactActor;
+        const durOutBase = this.duration(110);
+        const durInBase = this.duration(expanding ? 260 : 210);
+        const delayInBase = this.duration(expanding ? 60 : 40);
 
-        if (durOut === 0 && durIn === 0) {
+        if (durOutBase === 0 && durInBase === 0) {
             outgoing.visible = false;
             outgoing.opacity = 0;
             outgoing.translation_y = 0;
@@ -252,72 +270,62 @@ export class IslandAnimator {
             return;
         }
 
-        if (expanding) {
-            compactActor.ease({
-                opacity: 0,
-                scale_x: 0.93,
-                scale_y: 0.93,
-                duration: durOut,
-                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                onComplete: () => {
-                    if (this._disposed || generation !== this._crossfadeGeneration)
-                        return;
-                    if (isStillTarget?.() && compactActor) {
-                        compactActor.visible = false;
-                        compactActor.scale_x = 1.0;
-                        compactActor.scale_y = 1.0;
-                    }
-                },
-            });
-
-            expandedActor.visible = true;
-            expandedActor.opacity = 0;
-            expandedActor.translation_y = -6;
-            expandedActor.scale_x = 0.97;
-            expandedActor.scale_y = 0.97;
-            expandedActor.ease({
-                opacity: 255,
-                translation_y: 0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                delay: delayIn,
-                duration: durIn,
-                mode: Clutter.AnimationMode.EASE_OUT_QUINT,
-            });
+        const outOpacity = clamp(finiteOr(outgoing.opacity, 0), 0, 255);
+        if (!outgoing.visible || outOpacity <= 0) {
+            outgoing.visible = false;
+            outgoing.opacity = 0;
+            outgoing.translation_y = 0;
+            outgoing.scale_x = 1.0;
+            outgoing.scale_y = 1.0;
         } else {
-            expandedActor.ease({
-                opacity: 0,
-                translation_y: -5,
-                scale_x: 0.97,
-                scale_y: 0.97,
+            const outFraction = clamp(outOpacity / 255, 0.25, 1.0);
+            const durOut = Math.max(40, Math.round(durOutBase * outFraction));
+            const outParams = expanding
+                ? {opacity: 0, scale_x: 0.93, scale_y: 0.93}
+                : {opacity: 0, translation_y: -5, scale_x: 0.97, scale_y: 0.97};
+
+            outgoing.ease({
+                ...outParams,
                 duration: durOut,
                 mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
                 onComplete: () => {
-                    if (this._disposed || generation !== this._crossfadeGeneration)
+                    if (this._disposed || !this._crossfadeGuards.isCurrent(outgoing, outgoingToken))
                         return;
-                    if (isStillTarget?.() && expandedActor) {
-                        expandedActor.visible = false;
-                        expandedActor.translation_y = 0;
-                        expandedActor.scale_x = 1.0;
-                        expandedActor.scale_y = 1.0;
+                    if (isStillTarget?.() && outgoing) {
+                        outgoing.visible = false;
+                        outgoing.translation_y = 0;
+                        outgoing.scale_x = 1.0;
+                        outgoing.scale_y = 1.0;
                     }
                 },
-            });
-
-            compactActor.visible = true;
-            compactActor.opacity = 0;
-            compactActor.translation_y = 0;
-            compactActor.scale_x = 0.95;
-            compactActor.scale_y = 0.95;
-            compactActor.ease({
-                opacity: 255,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                delay: delayIn,
-                duration: durIn,
-                mode: Clutter.AnimationMode.EASE_OUT_QUINT,
             });
         }
+
+        // Preserve current visual opacity/scale/translation when interrupting an
+        // in-flight fade-out instead of snapping to opacity 0 for a frame.
+        const incomingStart = computeCrossfadeIncomingState(incoming, {
+            defaultOffsetY: expanding ? -6 : 0,
+            defaultScale: expanding ? 0.97 : 0.95,
+        });
+
+        incoming.visible = true;
+        incoming.opacity = incomingStart.opacity;
+        incoming.translation_y = incomingStart.translationY;
+        incoming.scale_x = incomingStart.scaleX;
+        incoming.scale_y = incomingStart.scaleY;
+
+        const durIn = Math.max(40, Math.round(durInBase * incomingStart.remainingFraction));
+        const delayIn = incomingStart.interrupted ? 0 : delayInBase;
+
+        incoming.ease({
+            opacity: 255,
+            translation_y: 0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            delay: delayIn,
+            duration: durIn,
+            mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+        });
     }
 
     pressFeedback(pill) {
@@ -325,7 +333,7 @@ export class IslandAnimator {
             return;
 
         this._trackActor(pill);
-        const generation = ++this._pressGeneration;
+        const token = this._pillScaleGuard.next();
         const durDown = this.duration(80);
         const durUp = this.duration(180);
 
@@ -338,7 +346,7 @@ export class IslandAnimator {
             duration: durDown,
             mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
             onComplete: () => {
-                if (this._disposed || generation !== this._pressGeneration)
+                if (this._disposed || !this._pillScaleGuard.isCurrent(token))
                     return;
                 pill.ease({
                     scale_x: 1.0,
@@ -360,9 +368,9 @@ export class IslandAnimator {
             return;
 
         this._trackActor(pill);
-        // Cancel any pending pressFeedback release callback so it cannot fight
-        // with fullscreen scale transitions.
-        this._pressGeneration += 1;
+        // Cancel any pending pressFeedback release callback so it cannot
+        // overwrite slideFullscreen's hidden scale (0.88).
+        this._pillScaleGuard.invalidate();
 
         const safeHeight = Math.max(
             MIN_DIMENSION,
@@ -412,9 +420,9 @@ export class IslandAnimator {
             return;
 
         this._disposed = true;
-        this._morphGeneration += 1;
-        this._crossfadeGeneration += 1;
-        this._pressGeneration += 1;
+        this._morphGuard.dispose();
+        this._crossfadeGuards.dispose();
+        this._pillScaleGuard.dispose();
 
         for (const actor of this._trackedActors) {
             try {

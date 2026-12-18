@@ -1,7 +1,7 @@
 /**
  * shared/async.js
  *
- * Non-blocking asynchronous I/O and subprocess helpers for GNOME Shell.
+ * Non-blocking asynchronous I/O, subprocess, and D-Bus helpers for GNOME Shell.
  * Uses only built-in GLib and Gio APIs.
  */
 
@@ -27,8 +27,222 @@ Gio._promisify(Gio.FileEnumerator.prototype, 'close_async', 'close_finish');
 const textDecoder = new TextDecoder('utf-8');
 const textEncoder = new TextEncoder();
 
+const DBUS_PROPERTIES_INTERFACE = 'org.freedesktop.DBus.Properties';
+const DBUS_DEFAULT_TIMEOUT_MS = -1;
+
+/**
+ * Creates a standardized GIO cancellation error.
+ *
+ * @param {string} message
+ * @returns {Gio.IOErrorEnum}
+ */
+function createCancelledError(message) {
+    return new Gio.IOErrorEnum({
+        code: Gio.IOErrorEnum.CANCELLED,
+        message,
+    });
+}
+
+/**
+ * Creates a standardized GIO timeout error.
+ *
+ * @param {string} message
+ * @returns {Gio.IOErrorEnum}
+ */
+function createTimeoutError(message) {
+    return new Gio.IOErrorEnum({
+        code: Gio.IOErrorEnum.TIMED_OUT,
+        message,
+    });
+}
+
+/**
+ * Validates an optional timeout value in milliseconds.
+ *
+ * @param {number|null|undefined} timeoutMs
+ * @param {object} [options]
+ * @param {boolean} [options.allowDefault=false] Whether -1 (GLib default) is accepted.
+ * @returns {number} Normalized timeout in ms (0 for no timeout, or -1 when allowDefault is true).
+ */
+function validateTimeoutMs(timeoutMs, {allowDefault = false} = {}) {
+    if (timeoutMs === null || timeoutMs === undefined || timeoutMs === 0)
+        return allowDefault ? DBUS_DEFAULT_TIMEOUT_MS : 0;
+
+    if (allowDefault && timeoutMs === DBUS_DEFAULT_TIMEOUT_MS)
+        return DBUS_DEFAULT_TIMEOUT_MS;
+
+    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0)
+        throw new RangeError(`Invalid timeoutMs value: ${timeoutMs}`);
+
+    return Math.ceil(timeoutMs);
+}
+
+/**
+ * Normalizes a D-Bus replyType parameter into a GLib.VariantType or null.
+ *
+ * @param {GLib.VariantType|string|null|undefined} replyType
+ * @returns {GLib.VariantType|null}
+ */
+function normalizeVariantType(replyType) {
+    if (replyType === null || replyType === undefined)
+        return null;
+
+    if (typeof replyType === 'string')
+        return GLib.VariantType.new(replyType);
+
+    return replyType;
+}
+
+/**
+ * Safely disconnects a Gio.Cancellable handler, deferring via GLib.idle_add when
+ * called from inside the cancellable's own `cancelled` callback to avoid GLib
+ * mutex deadlock.
+ *
+ * @param {Gio.Cancellable|null} cancellable
+ * @param {number} handlerId
+ * @param {boolean} defer
+ */
+function disconnectCancellableHandler(cancellable, handlerId, defer) {
+    if (!cancellable || !handlerId)
+        return;
+
+    const disconnect = () => {
+        try {
+            cancellable.disconnect(handlerId);
+        } catch {
+            // Handler already disconnected
+        }
+    };
+
+    if (defer) {
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            disconnect();
+            return GLib.SOURCE_REMOVE;
+        });
+    } else {
+        disconnect();
+    }
+}
+
+/**
+ * Runs an asynchronous operation with linked Gio.Cancellable propagation and an
+ * optional GLib timeout, guaranteeing timer and signal handler cleanup without
+ * leaks.
+ *
+ * @template T
+ * @param {Gio.Cancellable|null} cancellable External cancellable.
+ * @param {number} timeoutMs Positive timeout in milliseconds, or 0 for no timeout.
+ * @param {(internalCancellable: Gio.Cancellable) => Promise<T>} executor
+ * @param {object} options
+ * @param {string} options.timeoutMessage Error message on timeout.
+ * @param {string} options.cancelMessage Error message on cancellation.
+ * @param {(reason: 'timeout'|'cancelled') => void} [options.onAbort]
+ * @returns {Promise<T>}
+ */
+function runWithCancellableAndTimeout(
+    cancellable,
+    timeoutMs,
+    executor,
+    {timeoutMessage, cancelMessage, onAbort = null}
+) {
+    if (cancellable?.is_cancelled())
+        return Promise.reject(createCancelledError(cancelMessage));
+
+    return new Promise((resolve, reject) => {
+        const internalCancellable = new Gio.Cancellable();
+        let settled = false;
+        let timeoutId = 0;
+        let cancelHandlerId = 0;
+
+        const cleanup = (inCancelCallback = false) => {
+            if (timeoutId) {
+                GLib.Source.remove(timeoutId);
+                timeoutId = 0;
+            }
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                disconnectCancellableHandler(cancellable, id, inCancelCallback);
+            }
+        };
+
+        const abort = (reason, inCancelCallback = false) => {
+            if (settled)
+                return;
+
+            settled = true;
+            cleanup(inCancelCallback);
+
+            try {
+                onAbort?.(reason);
+            } catch {
+                // Best-effort abort cleanup (e.g. subprocess already exited)
+            }
+
+            try {
+                internalCancellable.cancel();
+            } catch {
+                // Already cancelled
+            }
+
+            reject(
+                reason === 'timeout'
+                    ? createTimeoutError(timeoutMessage)
+                    : createCancelledError(cancelMessage)
+            );
+        };
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                abort('cancelled', true);
+            });
+        }
+
+        if (timeoutMs > 0) {
+            timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+                timeoutId = 0;
+                abort('timeout', false);
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+
+        let operation;
+        try {
+            operation = executor(internalCancellable);
+        } catch (err) {
+            if (!settled) {
+                settled = true;
+                cleanup(false);
+                reject(err);
+            }
+            return;
+        }
+
+        Promise.resolve(operation).then(
+            value => {
+                if (settled)
+                    return;
+                settled = true;
+                cleanup(false);
+                resolve(value);
+            },
+            err => {
+                if (settled)
+                    return;
+                settled = true;
+                cleanup(false);
+                reject(err);
+            }
+        );
+    });
+}
+
 /**
  * Lists the entry names of a directory asynchronously.
+ *
+ * @param {string} path Directory path to list.
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @returns {Promise<string[]>}
  */
 export async function listDirectory(path, cancellable = null) {
     const dir = Gio.File.new_for_path(path);
@@ -57,6 +271,10 @@ export async function listDirectory(path, cancellable = null) {
 
 /**
  * Reads a UTF-8 text file asynchronously.
+ *
+ * @param {string} path File path to read.
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @returns {Promise<string>}
  */
 export async function readTextFile(path, cancellable = null) {
     const file = Gio.File.new_for_path(path);
@@ -66,6 +284,11 @@ export async function readTextFile(path, cancellable = null) {
 
 /**
  * Writes a UTF-8 text file atomically and asynchronously.
+ *
+ * @param {string} path File path to write.
+ * @param {string} content UTF-8 text content.
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @returns {Promise<void>}
  */
 export async function writeTextFile(path, content, cancellable = null) {
     const file = Gio.File.new_for_path(path);
@@ -81,8 +304,22 @@ export async function writeTextFile(path, content, cancellable = null) {
 
 /**
  * Executes an external command asynchronously without blocking the main thread.
+ * On timeout or cancellation, terminates the child process with force_exit(),
+ * removes any timeout source, and rejects with a Gio.IOErrorEnum error.
+ *
+ * @param {string[]} argv Command and arguments vector.
+ * @param {object} [options]
+ * @param {Gio.Cancellable|null} [options.cancellable=null] Optional cancellable.
+ * @param {string|null} [options.cwd=null] Optional working directory.
+ * @param {number} [options.timeoutMs=0] Optional timeout in milliseconds (0 = no timeout).
+ * @returns {Promise<{ok: boolean, exitStatus: number, stdout: string, stderr: string}>}
  */
-export async function execCommand(argv, {cancellable = null, cwd = null} = {}) {
+export async function execCommand(argv, {cancellable = null, cwd = null, timeoutMs = 0} = {}) {
+    const normalizedTimeout = validateTimeoutMs(timeoutMs);
+
+    if (cancellable?.is_cancelled())
+        throw createCancelledError(`Command cancelled before spawn: ${argv?.[0] ?? ''}`);
+
     const launcher = new Gio.SubprocessLauncher({
         flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
     });
@@ -91,7 +328,21 @@ export async function execCommand(argv, {cancellable = null, cwd = null} = {}) {
         launcher.set_cwd(cwd);
 
     const proc = launcher.spawnv(argv);
-    const [stdout, stderr] = await proc.communicate_utf8_async(null, cancellable);
+    const cmdLabel = argv?.[0] ?? 'command';
+
+    const [stdout, stderr] = await runWithCancellableAndTimeout(
+        cancellable,
+        normalizedTimeout,
+        internalCancellable => proc.communicate_utf8_async(null, internalCancellable),
+        {
+            timeoutMessage: `Command timed out after ${normalizedTimeout}ms: ${cmdLabel}`,
+            cancelMessage: `Command cancelled: ${cmdLabel}`,
+            onAbort: () => {
+                proc.force_exit();
+            },
+        }
+    );
+
     const ok = proc.get_successful();
     const exitStatus = proc.get_exit_status();
 
@@ -101,4 +352,241 @@ export async function execCommand(argv, {cancellable = null, cwd = null} = {}) {
         stdout: stdout ?? '',
         stderr: stderr ?? '',
     };
+}
+
+/**
+ * Calls a D-Bus method asynchronously with cancellation and optional timeout support.
+ *
+ * @param {string} busName Well-known or unique D-Bus name.
+ * @param {string} objectPath D-Bus object path.
+ * @param {string} interfaceName D-Bus interface name.
+ * @param {string} methodName D-Bus method name.
+ * @param {object} [options]
+ * @param {Gio.DBusConnection} [options.bus] D-Bus connection (defaults to Gio.DBus.session).
+ * @param {GLib.Variant|null} [options.parameters=null] Method call parameters.
+ * @param {GLib.VariantType|string|null} [options.replyType=null] Expected reply variant type.
+ * @param {Gio.DBusCallFlags} [options.flags=Gio.DBusCallFlags.NONE] Call flags.
+ * @param {number} [options.timeoutMs=-1] Timeout in ms (-1 or 0 uses GLib default).
+ * @param {Gio.Cancellable|null} [options.cancellable=null] Optional cancellable.
+ * @returns {Promise<GLib.Variant>}
+ */
+export async function dbusCall(
+    busName,
+    objectPath,
+    interfaceName,
+    methodName,
+    {
+        bus,
+        parameters = null,
+        replyType = null,
+        flags = Gio.DBusCallFlags.NONE,
+        timeoutMs = DBUS_DEFAULT_TIMEOUT_MS,
+        cancellable = null,
+    } = {}
+) {
+    const normalizedTimeout = validateTimeoutMs(timeoutMs, {allowDefault: true});
+    const jsTimeout = normalizedTimeout > 0 ? normalizedTimeout : 0;
+    const variantReplyType = normalizeVariantType(replyType);
+
+    if (cancellable?.is_cancelled())
+        throw createCancelledError(`D-Bus call cancelled: ${interfaceName}.${methodName}`);
+
+    const connection = bus ?? Gio.DBus.session;
+    if (!connection)
+        throw new Error('No D-Bus connection available');
+
+    return runWithCancellableAndTimeout(
+        cancellable,
+        jsTimeout,
+        internalCancellable => new Promise((resolve, reject) => {
+            connection.call(
+                busName,
+                objectPath,
+                interfaceName,
+                methodName,
+                parameters,
+                variantReplyType,
+                flags,
+                normalizedTimeout,
+                internalCancellable,
+                (conn, res) => {
+                    try {
+                        resolve(conn.call_finish(res));
+                    } catch (err) {
+                        reject(err);
+                    }
+                }
+            );
+        }),
+        {
+            timeoutMessage: `D-Bus call timed out after ${jsTimeout}ms: ${interfaceName}.${methodName}`,
+            cancelMessage: `D-Bus call cancelled: ${interfaceName}.${methodName}`,
+        }
+    );
+}
+
+/**
+ * Calls a D-Bus method asynchronously and parses its string reply as JSON.
+ *
+ * @param {string} busName Well-known or unique D-Bus name.
+ * @param {string} objectPath D-Bus object path.
+ * @param {string} interfaceName D-Bus interface name.
+ * @param {string} methodName D-Bus method name.
+ * @param {object} [options] Same options as {@link dbusCall}.
+ * @returns {Promise<any>} Parsed JSON value.
+ */
+export async function dbusCallJson(busName, objectPath, interfaceName, methodName, options = {}) {
+    const reply = await dbusCall(busName, objectPath, interfaceName, methodName, {
+        replyType: '(s)',
+        ...options,
+    });
+
+    const unpacked = reply && typeof reply.deepUnpack === 'function' ? reply.deepUnpack() : reply;
+    const raw = Array.isArray(unpacked) && unpacked.length === 1 ? unpacked[0] : unpacked;
+
+    if (typeof raw !== 'string') {
+        throw new TypeError(
+            `Expected D-Bus method "${interfaceName}.${methodName}" to return a JSON string`
+        );
+    }
+
+    return JSON.parse(raw);
+}
+
+/**
+ * Reads a D-Bus property asynchronously via org.freedesktop.DBus.Properties.Get.
+ *
+ * @param {string} busName Well-known or unique D-Bus name.
+ * @param {string} objectPath D-Bus object path.
+ * @param {string} interfaceName Target interface owning the property.
+ * @param {string} propertyName Property name to read.
+ * @param {object} [options]
+ * @param {Gio.DBusConnection} [options.bus] D-Bus connection (defaults to Gio.DBus.session).
+ * @param {Gio.DBusCallFlags} [options.flags=Gio.DBusCallFlags.NONE] Call flags.
+ * @param {number} [options.timeoutMs=-1] Timeout in ms (-1 or 0 uses GLib default).
+ * @param {Gio.Cancellable|null} [options.cancellable=null] Optional cancellable.
+ * @param {boolean} [options.unpack=true] Recursively unpack the returned GLib.Variant when true.
+ * @returns {Promise<any>}
+ */
+export async function dbusGetProperty(
+    busName,
+    objectPath,
+    interfaceName,
+    propertyName,
+    {
+        bus,
+        flags = Gio.DBusCallFlags.NONE,
+        timeoutMs = DBUS_DEFAULT_TIMEOUT_MS,
+        cancellable = null,
+        unpack = true,
+    } = {}
+) {
+    const reply = await dbusCall(
+        busName,
+        objectPath,
+        DBUS_PROPERTIES_INTERFACE,
+        'Get',
+        {
+            bus,
+            parameters: new GLib.Variant('(ss)', [interfaceName, propertyName]),
+            replyType: '(v)',
+            flags,
+            timeoutMs,
+            cancellable,
+        }
+    );
+
+    const unpacked = reply && typeof reply.deepUnpack === 'function' ? reply.deepUnpack() : reply;
+    const innerVariant = Array.isArray(unpacked) ? unpacked[0] : unpacked;
+
+    if (!unpack)
+        return innerVariant;
+
+    if (innerVariant && typeof innerVariant.recursiveUnpack === 'function')
+        return innerVariant.recursiveUnpack();
+
+    if (innerVariant && typeof innerVariant.deepUnpack === 'function')
+        return innerVariant.deepUnpack();
+
+    return innerVariant;
+}
+
+/**
+ * Creates a Gio.DBusProxy asynchronously without blocking the main loop.
+ *
+ * @param {string} busName Well-known or unique D-Bus name.
+ * @param {string} objectPath D-Bus object path.
+ * @param {string} interfaceName D-Bus interface name.
+ * @param {object} [options]
+ * @param {Gio.BusType} [options.busType=Gio.BusType.SESSION] Bus type (ignored if connection is provided).
+ * @param {Gio.DBusConnection|null} [options.connection=null] Existing D-Bus connection.
+ * @param {Gio.DBusProxyFlags} [options.flags=Gio.DBusProxyFlags.NONE] Proxy creation flags.
+ * @param {Gio.DBusInterfaceInfo|null} [options.interfaceInfo=null] Optional interface info.
+ * @param {number} [options.timeoutMs=0] Optional timeout in ms (0 = no timeout).
+ * @param {Gio.Cancellable|null} [options.cancellable=null] Optional cancellable.
+ * @returns {Promise<Gio.DBusProxy>}
+ */
+export async function createDbusProxy(
+    busName,
+    objectPath,
+    interfaceName,
+    {
+        busType = Gio.BusType.SESSION,
+        connection = null,
+        flags = Gio.DBusProxyFlags.NONE,
+        interfaceInfo = null,
+        timeoutMs = 0,
+        cancellable = null,
+    } = {}
+) {
+    const normalizedTimeout = validateTimeoutMs(timeoutMs);
+
+    if (!connection && busType !== Gio.BusType.SESSION && busType !== Gio.BusType.SYSTEM)
+        throw new RangeError(`Invalid D-Bus busType: ${busType}`);
+
+    return runWithCancellableAndTimeout(
+        cancellable,
+        normalizedTimeout,
+        internalCancellable => new Promise((resolve, reject) => {
+            if (connection) {
+                Gio.DBusProxy.new(
+                    connection,
+                    flags,
+                    interfaceInfo,
+                    busName,
+                    objectPath,
+                    interfaceName,
+                    internalCancellable,
+                    (_source, res) => {
+                        try {
+                            resolve(Gio.DBusProxy.new_finish(res));
+                        } catch (err) {
+                            reject(err);
+                        }
+                    }
+                );
+            } else {
+                Gio.DBusProxy.new_for_bus(
+                    busType,
+                    flags,
+                    interfaceInfo,
+                    busName,
+                    objectPath,
+                    interfaceName,
+                    internalCancellable,
+                    (_source, res) => {
+                        try {
+                            resolve(Gio.DBusProxy.new_for_bus_finish(res));
+                        } catch (err) {
+                            reject(err);
+                        }
+                    }
+                );
+            }
+        }),
+        {
+            timeoutMessage: `D-Bus proxy creation timed out after ${normalizedTimeout}ms: ${interfaceName}`,
+            cancelMessage: `D-Bus proxy creation cancelled: ${interfaceName}`,
+        }
+    );
 }

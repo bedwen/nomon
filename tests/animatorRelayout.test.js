@@ -1,0 +1,320 @@
+/**
+ * tests/animatorRelayout.test.js
+ *
+ * Zero-dependency GJS unit tests covering:
+ * - RelayoutCache geometry-equality skipping and animate: false cache updates
+ * - Distance-aware morph timing and reduced-motion snapping
+ * - Interrupted crossfade visual state preservation
+ * - Generation-counter guards for crossfade and pressFeedback/slideFullscreen
+ * - Integration contracts across animator.js, islandShell.js, extension.js,
+ *   and notificationsSectionView.js
+ */
+
+import GLib from 'gi://GLib';
+import System from 'system';
+
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    describe,
+    runSuites,
+    test,
+} from './harness.js';
+import {readTextFile} from '../shared/async.js';
+import {
+    ActorGenerationMap,
+    GenerationGuard,
+    RelayoutCache,
+    computeCrossfadeIncomingState,
+    computeMorphTiming,
+    isSameGeometry,
+    sanitizeGeometry,
+} from '../extensions/island/ui/motionLogic.js';
+
+describe('ui/motionLogic.js - RelayoutCache & Geometry Equality', () => {
+    test('first valid layout always applies with animate: false and caches target', () => {
+        const cache = new RelayoutCache();
+        assertEqual(cache.hasValidLayout, false);
+
+        const first = cache.evaluate({x: 885.4, y: 8, width: 150.2, height: 36}, true);
+        assertEqual(first.shouldApply, true);
+        assertEqual(first.animate, false);
+        assertDeepEqual(first.geometry, {x: 885, y: 8, width: 150, height: 36});
+        assertEqual(cache.hasValidLayout, true);
+        assertDeepEqual(cache.lastGeometry, {x: 885, y: 8, width: 150, height: 36});
+    });
+
+    test('skips animated relayout when computed target geometry matches cached target', () => {
+        const cache = new RelayoutCache({x: 885, y: 8, width: 150, height: 36});
+
+        const same = cache.evaluate({x: 885, y: 8, width: 150, height: 36}, true);
+        assertEqual(same.shouldApply, false);
+
+        const resized = cache.evaluate({x: 768, y: 8, width: 384, height: 220}, true);
+        assertEqual(resized.shouldApply, true);
+        assertEqual(resized.animate, true);
+        assertDeepEqual(resized.geometry, {x: 768, y: 8, width: 384, height: 220});
+
+        const sameAgain = cache.evaluate({x: 768, y: 8, width: 384, height: 220}, true);
+        assertEqual(sameAgain.shouldApply, false);
+    });
+
+    test('animate: false always applies and updates the cached geometry', () => {
+        const cache = new RelayoutCache({x: 885, y: 8, width: 150, height: 36});
+
+        // Identical geometry with animate: false (e.g. monitors-changed) must still apply
+        const forcedSame = cache.evaluate({x: 885, y: 8, width: 150, height: 36}, false);
+        assertEqual(forcedSame.shouldApply, true);
+        assertEqual(forcedSame.animate, false);
+
+        // New monitor geometry with animate: false updates cache
+        const moved = cache.evaluate({x: 1205, y: 8, width: 150, height: 36}, false);
+        assertEqual(moved.shouldApply, true);
+        assertEqual(moved.animate, false);
+        assertDeepEqual(cache.lastGeometry, {x: 1205, y: 8, width: 150, height: 36});
+
+        // Subsequent animated relayout at new position is skipped
+        const afterMove = cache.evaluate({x: 1205, y: 8, width: 150, height: 36}, true);
+        assertEqual(afterMove.shouldApply, false);
+    });
+
+    test('ignores invalid geometry without corrupting cache and supports reset()', () => {
+        const cache = new RelayoutCache({x: 100, y: 8, width: 150, height: 36});
+
+        const invalid = cache.evaluate({x: NaN, y: 8, width: 150, height: 36}, true);
+        assertEqual(invalid.shouldApply, false);
+        assertDeepEqual(cache.lastGeometry, {x: 100, y: 8, width: 150, height: 36});
+
+        cache.reset();
+        assertEqual(cache.hasValidLayout, false);
+        assertEqual(cache.lastGeometry, null);
+
+        const afterReset = cache.evaluate({x: 100, y: 8, width: 150, height: 36}, true);
+        assertEqual(afterReset.shouldApply, true);
+        assertEqual(afterReset.animate, false);
+    });
+
+    test('sanitizeGeometry and isSameGeometry handle edge cases', () => {
+        assertEqual(sanitizeGeometry(null), null);
+        assertEqual(sanitizeGeometry({x: 0, y: 0, width: Infinity, height: 36}), null);
+        assertDeepEqual(sanitizeGeometry({x: 10.6, y: 7.4, width: 0, height: -5}), {
+            x: 11,
+            y: 7,
+            width: 1,
+            height: 1,
+        });
+        assertEqual(isSameGeometry({x: 1, y: 2, width: 3, height: 4}, {x: 1, y: 2, width: 3, height: 4}), true);
+        assertEqual(isSameGeometry({x: 1, y: 2, width: 3, height: 4}, {x: 1, y: 2, width: 3, height: 5}), false);
+    });
+});
+
+describe('ui/motionLogic.js - Distance-Aware Timing & Reduced Motion', () => {
+    const MODES = {EASE_OUT_QUINT: 'QUINT', EASE_OUT_BACK: 'BACK'};
+
+    test('returns duration 0 when animations are disabled (reduced motion)', () => {
+        const result = computeMorphTiming({
+            kind: 'expand',
+            distance: 240,
+            speedMultiplier: 1.0,
+            animationsEnabled: false,
+            modes: MODES,
+        });
+        assertEqual(result.duration, 0);
+    });
+
+    test('returns duration 0 for sub-pixel or zero distance', () => {
+        const result = computeMorphTiming({
+            kind: 'resize',
+            distance: 0.4,
+            speedMultiplier: 1.0,
+            animationsEnabled: true,
+            modes: MODES,
+        });
+        assertEqual(result.duration, 0);
+    });
+
+    test('scales duration down and avoids EASE_OUT_BACK overshoot for small geometry changes', () => {
+        const small = computeMorphTiming({
+            kind: 'expand',
+            distance: 16,
+            speedMultiplier: 1.0,
+            animationsEnabled: true,
+            modes: MODES,
+        });
+        const large = computeMorphTiming({
+            kind: 'expand',
+            distance: 240,
+            speedMultiplier: 1.0,
+            animationsEnabled: true,
+            modes: MODES,
+        });
+
+        assert(small.duration > 0 && small.duration < large.duration,
+            `Small delta (${small.duration}ms) should be shorter than large delta (${large.duration}ms)`);
+        assertEqual(small.mode, MODES.EASE_OUT_QUINT);
+        assertEqual(large.mode, MODES.EASE_OUT_BACK);
+        assertEqual(large.duration, 380);
+    });
+
+    test('respects speedMultiplier including 0 for instant snap', () => {
+        const halfSpeed = computeMorphTiming({
+            kind: 'collapse',
+            distance: 240,
+            speedMultiplier: 0.5,
+            animationsEnabled: true,
+            modes: MODES,
+        });
+        assertEqual(halfSpeed.duration, 140);
+
+        const zeroSpeed = computeMorphTiming({
+            kind: 'collapse',
+            distance: 240,
+            speedMultiplier: 0,
+            animationsEnabled: true,
+            modes: MODES,
+        });
+        assertEqual(zeroSpeed.duration, 0);
+    });
+});
+
+describe('ui/motionLogic.js - Interrupted Crossfade & Generation Guards', () => {
+    test('fresh hidden incoming actor starts from opacity 0 and default scale/offset', () => {
+        const hiddenActor = {visible: false, opacity: 255, scale_x: 1.0, scale_y: 1.0, translation_y: 0};
+        const state = computeCrossfadeIncomingState(hiddenActor, {defaultOffsetY: -6, defaultScale: 0.97});
+
+        assertEqual(state.interrupted, false);
+        assertEqual(state.opacity, 0);
+        assertEqual(state.scaleX, 0.97);
+        assertEqual(state.scaleY, 0.97);
+        assertEqual(state.translationY, -6);
+        assertEqual(state.remainingFraction, 1.0);
+    });
+
+    test('interrupted visible incoming actor preserves current visual opacity, scale, and offset', () => {
+        const inFlightActor = {
+            visible: true,
+            opacity: 153,
+            scale_x: 0.96,
+            scale_y: 0.96,
+            translation_y: -2,
+        };
+        const state = computeCrossfadeIncomingState(inFlightActor, {defaultOffsetY: -6, defaultScale: 0.97});
+
+        assertEqual(state.interrupted, true);
+        assertEqual(state.opacity, 153);
+        assertEqual(state.scaleX, 0.96);
+        assertEqual(state.scaleY, 0.96);
+        assertEqual(state.translationY, -2);
+        assert(state.remainingFraction > 0.39 && state.remainingFraction < 0.41,
+            `Expected remainingFraction near 0.4, got ${state.remainingFraction}`);
+    });
+
+    test('ActorGenerationMap cancels stale fade-out callback when outgoing actor becomes incoming again', () => {
+        const guards = new ActorGenerationMap();
+        const compactActor = {name: 'compact'};
+        const expandedActor = {name: 'expanded'};
+
+        // 1. Expand: compact fades out, expanded fades in
+        const compactFadeOutToken = guards.nextFor(compactActor);
+        guards.nextFor(expandedActor);
+        assertEqual(guards.isCurrent(compactActor, compactFadeOutToken), true);
+
+        // 2. Interrupt & collapse: expanded fades out, compact becomes incoming again
+        const expandedFadeOutToken = guards.nextFor(expandedActor);
+        guards.nextFor(compactActor);
+
+        // Stale fade-out callback for compact must be rejected
+        assertEqual(guards.isCurrent(compactActor, compactFadeOutToken), false);
+        // Active fade-out callback for expanded remains valid
+        assertEqual(guards.isCurrent(expandedActor, expandedFadeOutToken), true);
+
+        // 3. Disposal invalidates everything
+        guards.dispose();
+        assertEqual(guards.isCurrent(expandedActor, expandedFadeOutToken), false);
+    });
+
+    test('GenerationGuard prevents delayed pressFeedback callback from overwriting slideFullscreen', () => {
+        const scaleGuard = new GenerationGuard();
+
+        const pressToken = scaleGuard.next();
+        assertEqual(scaleGuard.isCurrent(pressToken), true);
+
+        // slideFullscreen invalidates the shared pill scale guard
+        scaleGuard.invalidate();
+        assertEqual(scaleGuard.isCurrent(pressToken), false);
+
+        // New pressFeedback after fullscreen reveal gets a valid token until disposed
+        const nextPressToken = scaleGuard.next();
+        assertEqual(scaleGuard.isCurrent(nextPressToken), true);
+
+        scaleGuard.dispose();
+        assertEqual(scaleGuard.isCurrent(nextPressToken), false);
+    });
+});
+
+describe('Island UI & Extension Integration Contracts', () => {
+    test('animator.js uses motionLogic guards, cancels geometry transitions on snap, and preserves interrupted opacity', async () => {
+        const src = await readTextFile('extensions/island/ui/animator.js');
+
+        assert(src.includes('_cancelGeometryTransitions(pill)'), 'morphPill should cancel geometry transitions on animate: false');
+        assert(src.includes('computeMorphTiming('), 'morphPill should use distance-aware computeMorphTiming');
+        assert(src.includes('computeCrossfadeIncomingState('), 'crossfadeViews should preserve interrupted incoming state');
+        assert(src.includes('new ActorGenerationMap()'), 'crossfadeViews should use per-actor generation map');
+        assert(src.includes('this._pillScaleGuard.invalidate()'), 'slideFullscreen should invalidate shared pressFeedback scale guard');
+    });
+
+    test('islandShell.js removes pressFeedback from compact click handler and delegates relayout caching', async () => {
+        const src = await readTextFile('extensions/island/ui/islandShell.js');
+
+        assert(!src.includes('this._animator.pressFeedback('), 'compact click handler should not call pressFeedback when expanding');
+        assert(src.includes('new RelayoutCache('), 'IslandShell should use RelayoutCache');
+        assert(src.includes('this._relayoutCache.evaluate('), 'IslandShell.relayout should evaluate cached geometry');
+    });
+
+    test('extension.js uses scoped setting watchers and avoids redundant MPRIS double relayout', async () => {
+        const src = await readTextFile('extensions/island/extension.js');
+
+        const watchSettingsCalls = src.match(/\bwatchSettings\(/g) ?? [];
+        const watchSettingCalls = src.match(/\bwatchSetting\(/g) ?? [];
+        assertEqual(watchSettingsCalls.length + watchSettingCalls.length, 5,
+            'Settings watchers should be split into 5 scoped responsibility groups');
+        assert(src.includes('const relaidOut = shell.setActivityActive('),
+            'MPRIS callback should check whether setActivityActive already triggered relayout');
+    });
+
+    test('notificationsSectionView.js reuses pooled row widgets without destroy_all_children()', async () => {
+        const src = await readTextFile('extensions/island/ui/notificationsSectionView.js');
+
+        assert(!src.includes('destroy_all_children'), 'NotificationsSectionView must not destroy all children on updates');
+        assert(src.includes('this._rowPool'), 'NotificationsSectionView should reuse a row pool');
+        assert(src.includes('this._overflowBtn'), 'NotificationsSectionView should reuse a persistent overflow button');
+        assert(src.includes('accessible_name'), 'NotificationsSectionView should preserve accessibility labels');
+    });
+});
+
+// Allow running this file standalone via `gjs -m tests/animatorRelayout.test.js`
+if (System.programInvocationName?.endsWith('animatorRelayout.test.js')) {
+    const loop = new GLib.MainLoop(null, false);
+    let exitCode = 1;
+
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        runSuites()
+            .then(({failed}) => {
+                exitCode = failed === 0 ? 0 : 1;
+            })
+            .catch(err => {
+                printerr(`Fatal test error: ${err?.message ?? err}`);
+                if (err?.stack)
+                    printerr(err.stack);
+                exitCode = 1;
+            })
+            .finally(() => {
+                loop.quit();
+            });
+        return GLib.SOURCE_REMOVE;
+    });
+
+    loop.run();
+    System.exit(exitCode);
+}

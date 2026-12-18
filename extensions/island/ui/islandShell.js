@@ -13,6 +13,8 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {RelayoutCache} from './motionLogic.js';
+
 const MIN_PILL_DIMENSION = 1;
 const DEFAULT_COMPACT_WIDTH = 150;
 const DEFAULT_EXPANDED_WIDTH = 384;
@@ -62,11 +64,10 @@ export class IslandShell {
         this._fullscreenHideTimer = 0;
         this._pushDismissTimer = 0;
         this._destroyed = false;
-        this._lastGeometry = null;
-        this._hasValidLayout = false;
 
         const scaleFactor = this._getScaleFactor();
         const initialGeometry = this._computeTargetGeometry();
+        this._relayoutCache = new RelayoutCache(initialGeometry);
         const fallbackWidth = Math.max(
             MIN_PILL_DIMENSION,
             Math.round((this._settings.get_int('compact-width') || DEFAULT_COMPACT_WIDTH) * scaleFactor)
@@ -124,8 +125,6 @@ export class IslandShell {
         this._bindInteractions();
         this._bindThemeContext();
         if (initialGeometry) {
-            this._hasValidLayout = true;
-            this._lastGeometry = initialGeometry;
             this._syncEdgeSensor();
             this._tracker.idle(() => {
                 this.relayout(false);
@@ -236,8 +235,7 @@ export class IslandShell {
 
         this._surface = null;
         this._contentBox = null;
-        this._lastGeometry = null;
-        this._hasValidLayout = false;
+        this._relayoutCache.reset();
     }
 
     _bindInteractions() {
@@ -302,7 +300,6 @@ export class IslandShell {
         this._tracker.connect(compactClick, 'recognize', () => {
             if (this._mode !== 'compact')
                 return;
-            this._animator.pressFeedback(this._pill);
             this._cancelHoverTimers();
             this.setMode('expanded', {source: 'click'});
         });
@@ -374,10 +371,13 @@ export class IslandShell {
 
     setActivityActive(active) {
         if (this._hasActiveActivity === active)
-            return;
+            return false;
         this._hasActiveActivity = active;
-        if (this._mode === 'compact')
+        if (this._mode === 'compact') {
             this.relayout(true, 'resize');
+            return true;
+        }
+        return false;
     }
 
     setRecordingActive(recording) {
@@ -714,16 +714,6 @@ export class IslandShell {
         return {x, y, width, height};
     }
 
-    _isSameGeometry(a, b) {
-        return Boolean(
-            a && b &&
-            a.x === b.x &&
-            a.y === b.y &&
-            a.width === b.width &&
-            a.height === b.height
-        );
-    }
-
     relayout(animate = true, kind = 'resize') {
         if (this._destroyed || !this._pill)
             return;
@@ -732,28 +722,19 @@ export class IslandShell {
         if (!geometry)
             return;
 
-        if (!this._hasValidLayout) {
-            this._hasValidLayout = true;
+        const hadValidLayout = this._relayoutCache.hasValidLayout;
+        const decision = this._relayoutCache.evaluate(geometry, animate);
+        if (!decision.shouldApply) {
+            this._syncEdgeSensor();
+            return;
+        }
+
+        if (!hadValidLayout)
             this._pill.visible = true;
-            this._lastGeometry = geometry;
-            this._animator.morphPill(this._pill, geometry, {
-                kind,
-                animate: false,
-                surface: this._surface,
-            });
-            this._syncEdgeSensor();
-            return;
-        }
 
-        if (animate && this._isSameGeometry(this._lastGeometry, geometry)) {
-            this._syncEdgeSensor();
-            return;
-        }
-
-        this._lastGeometry = geometry;
-        this._animator.morphPill(this._pill, geometry, {
+        this._animator.morphPill(this._pill, decision.geometry, {
             kind,
-            animate,
+            animate: decision.animate,
             surface: this._surface,
         });
         this._syncEdgeSensor();
