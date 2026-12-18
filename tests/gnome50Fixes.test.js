@@ -397,13 +397,11 @@ describe('4. Workspace Indicator Style Preference (GNOME Dots vs Numbers)', () =
 
         assert(compactSrc.includes('setWorkspaceIndicatorStyle(style)'), 'CompactView must expose setWorkspaceIndicatorStyle()');
         assert(compactSrc.includes('computeCompactDotWindow('), 'CompactView must use computeCompactDotWindow()');
-        assert(wsSecSrc.includes('setIndicatorStyle(style)'), 'WorkspaceSectionView must expose setIndicatorStyle()');
-        assert(wsSecSrc.includes('nomon-island-workspace-dot-btn'), 'WorkspaceSectionView must render dot buttons in dots style');
-        assert(wsSecSrc.includes('nomon-island-workspace-dot-indicator'), 'WorkspaceSectionView must render dot indicator widgets');
+        assert(!wsSecSrc.includes('nomon-island-workspace-dot-btn'), 'WorkspaceSectionView must render numbers-only pills in expanded view');
+        assert(!wsSecSrc.includes("text: 'Workspaces'"), 'WorkspaceSectionView must omit the Workspaces text label');
 
         assert(extSrc.includes("'workspace-indicator-style'"), 'extension.js must initialize and watch workspace-indicator-style');
         assert(extSrc.includes('compactView.setWorkspaceIndicatorStyle('), 'extension.js must sync compactView workspace style');
-        assert(extSrc.includes('workspaceSection.setIndicatorStyle('), 'extension.js must sync workspaceSection indicator style');
 
         for (const cls of [
             '.nomon-island-workspace-badge-dots',
@@ -411,8 +409,6 @@ describe('4. Workspace Indicator Style Preference (GNOME Dots vs Numbers)', () =
             '.nomon-island-workspace-dot',
             '.nomon-island-workspace-dot-active',
             '.nomon-island-workspace-dot-edge',
-            '.nomon-island-workspace-dot-btn',
-            '.nomon-island-workspace-dot-indicator',
         ]) {
             assert(cssSrc.includes(cls), `stylesheet.css must define ${cls}`);
         }

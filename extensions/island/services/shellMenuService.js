@@ -2,9 +2,10 @@
  * services/shellMenuService.js
  *
  * Single responsibility: open GNOME Shell's built-in Quick Settings, Calendar/
- * Notifications menu, Activities Overview, and Screenshot UI; re-anchor popups
- * cleanly beneath Nomon Island when the top panel is hidden; and apply the
- * optional scoped obsidian theme class to Quick Settings & Calendar popups.
+ * Notifications menu, Activities Overview, Screenshot UI, and Screen Lock;
+ * re-anchor popups cleanly beneath Nomon Island when the top panel is hidden;
+ * and apply the optional scoped obsidian theme class to Quick Settings &
+ * Calendar popups.
  */
 
 import St from 'gi://St';
@@ -12,12 +13,17 @@ import St from 'gi://St';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {dbusCall} from '../lib/shared/async.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {shouldRestoreMenuAnchor} from '../ui/motionLogic.js';
 
 const OPEN_DELAY_MS = 50;
 const THEMED_MENU_CLASS = 'nomon-island-themed-menu';
 const ANCHORED_MENU_CLASS = 'nomon-island-anchored-menu';
+const SCREENSAVER_BUS_NAME = 'org.gnome.ScreenSaver';
+const SCREENSAVER_OBJECT_PATH = '/org/gnome/ScreenSaver';
+const SCREENSAVER_INTERFACE = 'org.gnome.ScreenSaver';
+const LOCK_TIMEOUT_MS = 3000;
 
 export class ShellMenuService {
     constructor(tracker, settings, {isPanelHidden, onMenuOpenChanged = null}) {
@@ -96,10 +102,14 @@ export class ShellMenuService {
         if (enabled) {
             for (const menu of menus) {
                 const actor = this._getThemedActor(menu);
-                if (!actor)
-                    continue;
-                actor.add_style_class_name(THEMED_MENU_CLASS);
-                this._styledMenuActors.add(actor);
+                if (actor && !isObjectDisposed(actor)) {
+                    actor.add_style_class_name(THEMED_MENU_CLASS);
+                    this._styledMenuActors.add(actor);
+                }
+                if (menu?.actor && menu.actor !== actor && !isObjectDisposed(menu.actor)) {
+                    menu.actor.add_style_class_name(THEMED_MENU_CLASS);
+                    this._styledMenuActors.add(menu.actor);
+                }
             }
             return;
         }
@@ -131,6 +141,35 @@ export class ShellMenuService {
 
     openScreenshot() {
         Main.screenshotUI?.open?.();
+    }
+
+    lockScreen() {
+        if (this._disposed)
+            return false;
+
+        if (typeof Main.screenShield?.lock === 'function') {
+            try {
+                Main.screenShield.lock(true);
+                return true;
+            } catch {
+                // Fall back to org.gnome.ScreenSaver D-Bus Lock below
+            }
+        }
+
+        const cancellable = this._tracker?.createCancellable?.() ?? null;
+        dbusCall(
+            SCREENSAVER_BUS_NAME,
+            SCREENSAVER_OBJECT_PATH,
+            SCREENSAVER_INTERFACE,
+            'Lock',
+            {
+                timeoutMs: LOCK_TIMEOUT_MS,
+                cancellable,
+            }
+        ).catch(() => {
+            // ScreenSaver D-Bus service unavailable or cancelled on disable
+        });
+        return true;
     }
 
     toggleCalendar(anchorActor) {

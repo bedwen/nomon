@@ -2,8 +2,8 @@
  * ui/quickControlsSectionView.js
  *
  * Single responsibility: pluggable quick controls bar inside ExpandedView
- * providing instant volume slider, mute toggle, percentage readout, and
- * one-click screenshot access without opening Quick Settings.
+ * providing instant volume slider, mute toggle, and percentage readout
+ * without opening Quick Settings.
  */
 
 import Clutter from 'gi://Clutter';
@@ -19,7 +19,7 @@ function getScaleFactor() {
 }
 
 export class QuickControlsSectionView {
-    constructor(tracker, {onVolumeChange, onToggleMute, onScreenshot}) {
+    constructor(tracker, {onVolumeChange, onToggleMute}) {
         this._tracker = tracker;
         this._syncingFromService = false;
 
@@ -62,20 +62,6 @@ export class QuickControlsSectionView {
             y_align: Clutter.ActorAlign.CENTER,
         });
         this.actor.add_child(this._pctLabel);
-
-        const screenshotBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn',
-            accessible_name: 'Take screenshot',
-            child: new St.Icon({
-                style_class: 'nomon-island-quick-icon',
-                icon_name: 'camera-photo-symbolic',
-            }),
-            reactive: true,
-            can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._tracker.connect(screenshotBtn, 'clicked', () => onScreenshot?.());
-        this.actor.add_child(screenshotBtn);
     }
 
     updateVolume({available, level, percentage, iconName}) {
