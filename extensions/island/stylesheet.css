@@ -269,7 +269,69 @@
     border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: 16px;
     padding: 10px 12px;
+    spacing: 8px;
+}
+
+.nomon-island-media-header {
+    spacing: 6px;
+}
+
+.nomon-island-player-switch {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 2px 8px;
+    color: rgba(245, 245, 247, 0.88);
+    transition-duration: 120ms;
+}
+
+.nomon-island-player-switch:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+}
+
+.nomon-island-player-switch:focus {
+    background-color: rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-player-switch-box {
+    spacing: 5px;
+}
+
+.nomon-island-player-switch-icon,
+.nomon-island-player-switch-chevron {
+    icon-size: 11px;
+    color: rgba(245, 245, 247, 0.76);
+}
+
+.nomon-island-player-switch-label {
+    font-size: 8pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.90);
+}
+
+.nomon-island-media-main {
+    spacing: 10px;
+}
+
+.nomon-island-media-identity {
     spacing: 12px;
+}
+
+.nomon-island-media-raise-btn {
+    border-radius: 11px;
+    padding: 2px;
+    background-color: transparent;
+    transition-duration: 120ms;
+}
+
+.nomon-island-media-raisable:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.nomon-island-media-raisable:focus {
+    background-color: rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
 .nomon-island-art {
@@ -336,6 +398,14 @@
 .nomon-island-ctrl-btn-primary:focus {
     background-color: rgba(255, 255, 255, 0.24);
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-ctrl-btn-disabled,
+.nomon-island-ctrl-btn-disabled:hover,
+.nomon-island-ctrl-btn-disabled:focus {
+    color: rgba(245, 245, 247, 0.28);
+    background-color: rgba(255, 255, 255, 0.04);
+    box-shadow: none;
 }
 
 .nomon-island-ctrl-icon {
