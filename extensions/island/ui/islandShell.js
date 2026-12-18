@@ -316,7 +316,10 @@ export class IslandShell {
                 return Clutter.EVENT_PROPAGATE;
             }
 
-            if (!this._settings.get_boolean('expand-on-hover') || this._mode === 'expanded')
+            if (!this._settings.get_boolean('expand-on-hover') ||
+                this._inFullscreen ||
+                this._fullscreenPeek ||
+                this._mode === 'expanded')
                 return Clutter.EVENT_PROPAGATE;
 
             this._hoverOpenTimer = this._tracker.timeout(HOVER_OPEN_DELAY_MS, () => {
@@ -324,6 +327,8 @@ export class IslandShell {
                 if (canHoverExpand({
                     destroyed: this._destroyed,
                     hiddenForFullscreen: this._hiddenForFullscreen,
+                    inFullscreen: this._inFullscreen,
+                    fullscreenPeek: this._fullscreenPeek,
                     inOverview: this._inOverview,
                     mode: this._mode,
                 }))

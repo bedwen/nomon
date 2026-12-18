@@ -188,6 +188,30 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         assert(cssSrc.includes('.nomon-island-anchored-menu'),
             'stylesheet.css should define .nomon-island-anchored-menu positioning rules');
     });
+
+    test('expand-on-hover defaults to false, stays opt-in in prefs, and never expands during fullscreen edge-reveal', async () => {
+        const [schemaSrc, prefsSrc, shellSrc, visualSrc] = await Promise.all([
+            readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
+            readTextFile('extensions/island/prefs.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/test-visual-scenario.sh'),
+        ]);
+
+        assert(
+            /<key name="expand-on-hover" type="b">\s*<default>false<\/default>/.test(schemaSrc),
+            'expand-on-hover must default to false in gschema.xml'
+        );
+        assert(prefsSrc.includes("'expand-on-hover'"),
+            'prefs.js must keep the expand-on-hover opt-in toggle');
+        assert(shellSrc.includes('inFullscreen: this._inFullscreen'),
+            'IslandShell must pass inFullscreen to canHoverExpand()');
+        assert(shellSrc.includes('fullscreenPeek: this._fullscreenPeek'),
+            'IslandShell must pass fullscreenPeek to canHoverExpand()');
+        assert(visualSrc.includes('06-click-expanded'),
+            'Visual test scenario should capture 06-click-expanded via click interaction');
+        assert(!visualSrc.includes('06-hover-expanded'),
+            'Visual test scenario should not rely on hover-to-expand');
+    });
 });
 
 // Allow running this file standalone via `gjs -m tests/fullscreen.test.js`

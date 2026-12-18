@@ -24,7 +24,7 @@ island_cleanup() {
 visual_register_cleanup island_cleanup
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 06-hover-expanded.png 06b-workspace-switch.png 07-quicksettings-click.png" "true" || exit 1
+    "01-idle.png 06-click-expanded.png 06b-workspace-switch.png 07-quicksettings-click.png" "true" || exit 1
 
 # 1. Idle compact pill and workspace badge verification
 shot 01-idle || exit 1
@@ -59,18 +59,28 @@ shot 05-stats-temperature || true
 set_pref "set_boolean('stats-show-temperature', false)" || true
 sleep 1.0
 
-# 5. Real pointer interaction: hover opens the island, clicking "System" opens Quick Settings
-PILL_POS="$(actor_center "a.visible && a.has_style_class_name?.('nomon-island-pill')")"
+# 5. Real pointer interaction: hovering keeps pill compact, clicking opens expanded view
+PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
+if [[ -z "${PILL_POS:-}" ]]; then
+    PILL_POS="$(actor_center "a.visible && a.has_style_class_name?.('nomon-island-pill')")"
+fi
 if [[ -n "${PILL_POS:-}" ]]; then
     read -r PX PY <<<"$PILL_POS"
-    echo "[scenario] Island pill center: $PX $PY"
+    echo "[scenario] Island pill click target center: $PX $PY"
     pointer_move "$PX" "$PY"
 else
     echo "[scenario] Island pill center fallback: 640 26"
     pointer_move 640 26
 fi
+sleep 0.6
+HOVER_ROW_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
+if [[ -n "${HOVER_ROW_POS:-}" ]]; then
+    echo "[scenario] ERROR: Island auto-expanded on hover while expand-on-hover defaults to false." >&2
+    exit 1
+fi
+pointer_click
 sleep 1.0
-shot 06-hover-expanded || exit 1
+shot 06-click-expanded || exit 1
 
 # 5a. Expanded workspace switcher verification: assert row/pills, switch to workspace 2, restore workspace 1
 shell_eval_checked "ensure_two_workspaces" "
@@ -163,7 +173,10 @@ sleep 1.2
 
 # 5b. Animation smoothness measurement across compact -> expanded -> overview -> compact
 metrics_init "nomon-island-pill" || exit 1
-SMOOTH_PILL_POS="$(actor_center "a.visible && a.has_style_class_name?.('nomon-island-pill')")"
+SMOOTH_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
+if [[ -z "${SMOOTH_PILL_POS:-}" ]]; then
+    SMOOTH_PILL_POS="$(actor_center "a.visible && a.has_style_class_name?.('nomon-island-pill')")"
+fi
 if [[ -n "${SMOOTH_PILL_POS:-}" ]]; then
     read -r SPX SPY <<<"$SMOOTH_PILL_POS"
 else
@@ -173,6 +186,8 @@ fi
 
 metrics_start "compact-to-expanded" || exit 1
 pointer_move "$SPX" "$SPY"
+sleep 0.1
+pointer_click
 sleep 0.8
 metrics_stop || exit 1
 

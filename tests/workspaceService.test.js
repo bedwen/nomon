@@ -499,16 +499,20 @@ describe('services/workspaceService.js - WorkspaceScrollController', () => {
 });
 
 describe('Island Hover Guard & Horizontal Workspace Scroll Math', () => {
-    test('canHoverExpand() only permits expansion while alive, visible, outside overview, and compact', () => {
+    test('canHoverExpand() only permits expansion while alive, visible, outside fullscreen/overview, and compact', () => {
         assertEqual(canHoverExpand({
             destroyed: false,
             hiddenForFullscreen: false,
+            inFullscreen: false,
+            fullscreenPeek: false,
             inOverview: false,
             mode: 'compact',
         }), true);
 
         assertEqual(canHoverExpand({destroyed: true, mode: 'compact'}), false);
         assertEqual(canHoverExpand({hiddenForFullscreen: true, mode: 'compact'}), false);
+        assertEqual(canHoverExpand({inFullscreen: true, mode: 'compact'}), false);
+        assertEqual(canHoverExpand({fullscreenPeek: true, mode: 'compact'}), false);
         assertEqual(canHoverExpand({inOverview: true, mode: 'compact'}), false);
         assertEqual(canHoverExpand({mode: 'expanded'}), false);
         assertEqual(canHoverExpand({mode: 'push'}), false);

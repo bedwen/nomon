@@ -248,17 +248,26 @@ export class ActorGenerationMap {
 
 /**
  * Pure guard for the delayed hover-open timer callback.
- * Ensures the island only auto-expands from hover while alive, visible
- * (not hidden for fullscreen), outside Activities Overview, and still in
- * compact mode.
+ * Ensures the island only auto-expands from hover while alive, visible,
+ * outside fullscreen / fullscreen edge-reveal peek, outside Activities
+ * Overview, and still in compact mode.
  */
 export function canHoverExpand({
     destroyed = false,
     hiddenForFullscreen = false,
+    inFullscreen = false,
+    fullscreenPeek = false,
     inOverview = false,
     mode = 'compact',
 } = {}) {
-    return !destroyed && !hiddenForFullscreen && !inOverview && mode === 'compact';
+    return (
+        !destroyed &&
+        !hiddenForFullscreen &&
+        !inFullscreen &&
+        !fullscreenPeek &&
+        !inOverview &&
+        mode === 'compact'
+    );
 }
 
 /**
