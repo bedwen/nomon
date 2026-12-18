@@ -35,6 +35,7 @@ export class IslandAnimator {
         this._morphGuard = new GenerationGuard();
         this._crossfadeGuards = new ActorGenerationMap();
         this._pillScaleGuard = new GenerationGuard();
+        this._fullscreenGuard = new GenerationGuard();
     }
 
     _animationsEnabled() {
@@ -78,7 +79,12 @@ export class IslandAnimator {
      *
      * kind: 'expand' | 'collapse' | 'overview' | 'resize'
      */
-    morphPill(pill, geometry, {kind = 'resize', animate = true, surface = null} = {}) {
+    morphPill(pill, geometry, {
+        kind = 'resize',
+        animate = true,
+        surface = null,
+        onShrinkingChanged = null,
+    } = {}) {
         if (this._disposed || !pill)
             return;
 
@@ -117,6 +123,7 @@ export class IslandAnimator {
             this._resetSurfaceTransform(morphActor);
             pill.set_position(target.x, target.y);
             pill.set_size(target.width, target.height);
+            onShrinkingChanged?.(false);
             return;
         }
 
@@ -146,6 +153,7 @@ export class IslandAnimator {
             this._resetSurfaceTransform(morphActor);
             pill.set_position(target.x, target.y);
             pill.set_size(target.width, target.height);
+            onShrinkingChanged?.(false);
             return;
         }
 
@@ -153,6 +161,7 @@ export class IslandAnimator {
         if (target.width === Math.round(curW) && target.height === Math.round(curH) &&
             Math.abs(curSx - 1.0) < 0.001 && Math.abs(curSy - 1.0) < 0.001) {
             pill.set_position(target.x, target.y);
+            onShrinkingChanged?.(false);
             morphActor.translation_x = visCenterX - targetCenterX;
             morphActor.translation_y = visTopY - target.y;
             morphActor.scale_x = 1.0;
@@ -184,6 +193,8 @@ export class IslandAnimator {
             const endSx = clamp(target.width / curW, MIN_SCALE, 1.0);
             const endSy = clamp(target.height / curH, MIN_SCALE, 1.0);
 
+            onShrinkingChanged?.(true);
+
             morphActor.translation_x = curTx;
             morphActor.translation_y = curTy;
             morphActor.scale_x = curSx;
@@ -202,6 +213,7 @@ export class IslandAnimator {
                     this._resetSurfaceTransform(morphActor);
                     pill.set_position(target.x, target.y);
                     pill.set_size(target.width, target.height);
+                    onShrinkingChanged?.(false);
                 },
             });
             return;
@@ -211,6 +223,7 @@ export class IslandAnimator {
         // visual delta onto the compositor surface, and ease smoothly to 1:1.
         pill.set_position(target.x, target.y);
         pill.set_size(target.width, target.height);
+        onShrinkingChanged?.(false);
 
         const initTx = visCenterX - targetCenterX;
         const initTy = visTopY - target.y;
@@ -363,19 +376,21 @@ export class IslandAnimator {
      * or tucks it away smoothly (hide). Opacity uses its own non-overshooting
      * curve because opacity must stay within 0..255.
      */
-    slideFullscreen(pill, hidden, topMargin) {
+    slideFullscreen(pill, hidden, topMargin, {targetHeight = null} = {}) {
         if (this._disposed || !pill)
             return;
 
         this._trackActor(pill);
         // Cancel any pending pressFeedback release callback so it cannot
-        // overwrite slideFullscreen's hidden scale (0.88).
+        // overwrite slideFullscreen's hidden scale (0.88), and advance the
+        // fullscreen guard so an interrupted hide cannot unmap a reveal.
         this._pillScaleGuard.invalidate();
+        const token = this._fullscreenGuard.next();
 
-        const safeHeight = Math.max(
-            MIN_DIMENSION,
-            finiteOr(pill.height, 0) > 0 ? pill.height : FALLBACK_PILL_HEIGHT
-        );
+        const preferredHeight = finiteOr(targetHeight, 0) > 0
+            ? targetHeight
+            : (finiteOr(pill.height, 0) > 0 ? pill.height : FALLBACK_PILL_HEIGHT);
+        const safeHeight = Math.max(MIN_DIMENSION, preferredHeight);
         const safeMargin = Math.max(0, finiteOr(topMargin, 0));
         const slideOffset = -Math.round(safeHeight + safeMargin + 22);
         const hiddenScale = 0.88;
@@ -385,11 +400,15 @@ export class IslandAnimator {
 
         pill.remove_all_transitions();
 
+        if (!hidden)
+            pill.visible = true;
+
         if (durSlide === 0 && durOpacity === 0) {
             pill.translation_y = hidden ? slideOffset : 0;
             pill.scale_x = hidden ? hiddenScale : 1.0;
             pill.scale_y = hidden ? hiddenScale : 1.0;
             pill.opacity = hidden ? 0 : 255;
+            pill.visible = !hidden;
             return;
         }
 
@@ -401,6 +420,13 @@ export class IslandAnimator {
             mode: hidden
                 ? Clutter.AnimationMode.EASE_IN_CUBIC
                 : Clutter.AnimationMode.EASE_OUT_BACK,
+            onComplete: hidden
+                ? () => {
+                    if (this._disposed || !this._fullscreenGuard.isCurrent(token))
+                        return;
+                    pill.visible = false;
+                }
+                : undefined,
         });
         pill.ease({
             opacity: hidden ? 0 : 255,
@@ -423,6 +449,7 @@ export class IslandAnimator {
         this._morphGuard.dispose();
         this._crossfadeGuards.dispose();
         this._pillScaleGuard.dispose();
+        this._fullscreenGuard.dispose();
 
         for (const actor of this._trackedActors) {
             try {
