@@ -506,6 +506,50 @@ describe('5. Quick Settings / Calendar Close-Animation Anchor Restore', () => {
     });
 });
 
+describe('6. Icon-Only Calendar & System Header Buttons in Expanded View', () => {
+    test('ExpandedView renders Overview, Calendar, and Quick Settings as accessible icon-only buttons', async () => {
+        const viewSrc = await readTextFile('extensions/island/ui/expandedView.js');
+        const cssSrc = await readTextFile('extensions/island/stylesheet.css');
+        const scenarioSrc = await readTextFile('extensions/island/test-visual-scenario.sh');
+
+        // All three header triggers use the icon-only button factory with accessible names
+        assert(viewSrc.includes("'view-grid-symbolic'"), 'ExpandedView must include Overview icon');
+        assert(viewSrc.includes("'x-office-calendar-symbolic'"), 'ExpandedView must include Calendar icon');
+        assert(viewSrc.includes("'emblem-system-symbolic'"), 'ExpandedView must include Quick Settings / System icon');
+        assert(viewSrc.includes("'Toggle Activities Overview'"), 'Overview button must keep accessible_name');
+        assert(viewSrc.includes("'Open Calendar and Notifications'"), 'Calendar button must keep accessible_name');
+        assert(viewSrc.includes("'Open Quick Settings'"), 'Quick Settings button must keep accessible_name');
+        assert(viewSrc.includes('accessible_name: accessibleName'), 'Icon action buttons must set accessible_name');
+        assert(viewSrc.includes('can_focus: true'), 'Icon action buttons must remain keyboard focusable');
+
+        // Visible text labels and text-button helper/class are removed
+        assert(!viewSrc.includes('_createActionButton'), 'ExpandedView should not retain unused _createActionButton');
+        assert(!viewSrc.includes('nomon-island-action-btn'), 'ExpandedView should not use text action button style class');
+        assert(!viewSrc.includes("'Calendar'"), 'Calendar button should not render a visible Calendar text label');
+        assert(!viewSrc.includes("'System'"), 'System button should not render a visible System text label');
+
+        // Stylesheet provides balanced circular icon button styling with hover/focus/active states
+        for (const cls of [
+            '.nomon-island-icon-btn',
+            '.nomon-island-icon-btn:hover',
+            '.nomon-island-icon-btn:focus',
+            '.nomon-island-icon-btn:active',
+            '.nomon-island-action-icon',
+        ]) {
+            assert(cssSrc.includes(cls), `stylesheet.css must define ${cls}`);
+        }
+        assert(!cssSrc.includes('.nomon-island-action-btn'), 'stylesheet.css should remove unused .nomon-island-action-btn rules');
+
+        // Visual scenario locates the Quick Settings button by icon button class / accessible_name / icon_name
+        assert(scenarioSrc.includes("has_style_class_name?.('nomon-island-icon-btn')"),
+            'test-visual-scenario.sh must query .nomon-island-icon-btn');
+        assert(scenarioSrc.includes("accessible_name === 'Open Quick Settings'"),
+            'test-visual-scenario.sh must support accessible_name lookup for Quick Settings');
+        assert(!scenarioSrc.includes("has_style_class_name?.('nomon-island-action-btn')"),
+            'test-visual-scenario.sh must not rely on removed .nomon-island-action-btn class');
+    });
+});
+
 // Allow running this file standalone via `gjs -m tests/gnome50Fixes.test.js`
 if (System.programInvocationName?.endsWith('gnome50Fixes.test.js')) {
     const loop = new GLib.MainLoop(null, false);

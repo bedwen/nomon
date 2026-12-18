@@ -128,11 +128,11 @@ shell_eval_checked "restore_workspace_0" "
     })();" >/dev/null || exit 1
 sleep 0.4
 
-# Locate the Quick Settings / System action button reliably on GNOME Shell 50
-SYSTEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-action-btn') && find(a, c => c.text === 'System' || c.get_text?.() === 'System' || c.icon_name === 'emblem-system-symbolic' || c.get_icon_name?.() === 'emblem-system-symbolic')")"
+# Locate the Quick Settings / System icon button reliably on GNOME Shell 50
+SYSTEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-icon-btn') && (a.accessible_name === 'Open Quick Settings' || a.get_accessible_name?.() === 'Open Quick Settings' || find(a, c => c.icon_name === 'emblem-system-symbolic' || c.get_icon_name?.() === 'emblem-system-symbolic'))")"
 
 if [[ -z "${SYSTEM_POS:-}" ]]; then
-    # Fallback: last visible action button inside the expanded header actions container
+    # Fallback: last visible icon button inside the expanded header actions container
     SYSTEM_POS="$(shell_eval "
         (() => {
             const find = (a, f) => {
@@ -145,7 +145,7 @@ if [[ -z "${SYSTEM_POS:-}" ]]; then
                 return null;
             };
             const actions = find(global.stage, a => a.visible && a.has_style_class_name?.('nomon-island-header-actions'));
-            const btns = (actions?.get_children?.() ?? []).filter(c => c.visible && c.has_style_class_name?.('nomon-island-action-btn'));
+            const btns = (actions?.get_children?.() ?? []).filter(c => c.visible && c.has_style_class_name?.('nomon-island-icon-btn'));
             const target = btns.length > 0 ? btns[btns.length - 1] : Main.panel?.statusArea?.quickSettings?.container;
             if (!target) return 'none';
             const [x, y] = target.get_transformed_position();
