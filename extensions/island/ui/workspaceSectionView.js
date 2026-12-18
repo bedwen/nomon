@@ -44,9 +44,10 @@ export class WorkspaceSectionView {
             style_class: 'nomon-island-workspace-scroll',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
-            hscrollbar_policy: St.PolicyType.AUTOMATIC,
+            hscrollbar_policy: St.PolicyType.EXTERNAL,
             vscrollbar_policy: St.PolicyType.NEVER,
             overlay_scrollbars: true,
+            enable_mouse_scrolling: true,
         });
 
         this._pillsBox = new St.BoxLayout({

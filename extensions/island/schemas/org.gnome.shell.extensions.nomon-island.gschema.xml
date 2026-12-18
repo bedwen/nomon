@@ -48,7 +48,7 @@
       <description>Seconds between system stats samples (higher values use less CPU).</description>
     </key>
     <key name="expand-on-hover" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Expand on hover</summary>
       <description>Smoothly expands the island when hovering over it with the pointer.</description>
     </key>

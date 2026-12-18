@@ -18,7 +18,7 @@ export class NotificationBannerView {
             style_class: 'nomon-island-push',
             accessible_name: 'Notification',
             x_expand: true,
-            y_expand: true,
+            y_expand: false,
             reactive: true,
             can_focus: true,
             visible: false,

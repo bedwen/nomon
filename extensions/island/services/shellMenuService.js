@@ -14,15 +14,18 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const OPEN_DELAY_MS = 50;
 const THEMED_MENU_CLASS = 'nomon-island-themed-menu';
+const ANCHORED_MENU_CLASS = 'nomon-island-anchored-menu';
 
 export class ShellMenuService {
-    constructor(tracker, settings, {isPanelHidden}) {
+    constructor(tracker, settings, {isPanelHidden, onMenuOpenChanged = null}) {
         this._tracker = tracker;
         this._settings = settings;
         this._isPanelHidden = isPanelHidden;
+        this._onMenuOpenChanged = onMenuOpenChanged;
         this._stSettings = St.Settings?.get?.() ?? null;
         this._reanchoredMenus = new Map();
         this._styledMenuActors = new Set();
+        this._lastReportedMenuOpen = false;
         this._pendingOpenTimer = 0;
         this._disposed = false;
 
@@ -45,6 +48,7 @@ export class ShellMenuService {
             this._setMenuThemeClass(false);
             this._stSettings = null;
             this._isPanelHidden = null;
+            this._onMenuOpenChanged = null;
             this._settings = null;
             this._tracker = null;
         });
@@ -164,6 +168,18 @@ export class ShellMenuService {
         return null;
     }
 
+    _notifyMenuOpenState() {
+        const anyOpen = Boolean(
+            this._getStatusMenu('quickSettings')?.isOpen ||
+            this._getStatusMenu('dateMenu')?.isOpen
+        );
+        if (this._lastReportedMenuOpen === anyOpen)
+            return;
+
+        this._lastReportedMenuOpen = anyOpen;
+        this._onMenuOpenChanged?.(anyOpen);
+    }
+
     _positionMenu(menu, anchorActor, alignment = 0.5) {
         if (!menu || !anchorActor)
             return;
@@ -214,6 +230,7 @@ export class ShellMenuService {
                 else
                     this._positionMenu(menu, anchorActor, 0.5);
             }
+            this._notifyMenuOpenState();
 
             return false;
         });
@@ -222,13 +239,17 @@ export class ShellMenuService {
     _anchorMenuTo(menu, anchorActor) {
         if (!this._reanchoredMenus.has(menu)) {
             const originalSourceActor = menu.sourceActor;
+            const anchoredBoxPointer = this._getBoxPointer(menu);
+            anchoredBoxPointer?.add_style_class_name?.(ANCHORED_MENU_CLASS);
             const scope = this._tracker.createScope();
             scope.connect(menu, 'open-state-changed', (_m, isOpen) => {
                 if (!isOpen)
                     this._restoreAnchor(menu);
+                this._notifyMenuOpenState();
             });
             this._reanchoredMenus.set(menu, {
                 originalSourceActor,
+                anchoredBoxPointer,
                 scope,
             });
         }
@@ -254,10 +275,12 @@ export class ShellMenuService {
             }
         }
         try {
+            saved.anchoredBoxPointer?.remove_style_class_name?.(ANCHORED_MENU_CLASS);
             menu.sourceActor = saved.originalSourceActor;
             menu.setSourceAlignment?.(0.5);
             const boxPointer = this._getBoxPointer(menu);
             if (boxPointer) {
+                boxPointer.remove_style_class_name?.(ANCHORED_MENU_CLASS);
                 boxPointer.setSourceAlignment?.(0.5);
                 if (saved.originalSourceActor)
                     boxPointer.setPosition(saved.originalSourceActor, 0.5);
@@ -265,6 +288,7 @@ export class ShellMenuService {
         } catch {
             // Menu already destroyed
         }
+        this._notifyMenuOpenState();
     }
 
     _restoreAllAnchors({closeOpenMenus = false} = {}) {

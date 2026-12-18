@@ -4,8 +4,8 @@
  * Single responsibility: observe GNOME's Main.messageTray for incoming push
  * notifications and active notification sources, suppress overlapping native
  * GNOME Shell notification banners via InjectionManager while preserving tray
- * history, and queue notifications arriving during fullscreen while respecting
- * Do Not Disturb (DND).
+ * history, and deliver live push notifications (in both normal and fullscreen
+ * modes) while respecting Do Not Disturb (DND) and show-notification-banners.
  */
 
 import Gio from 'gi://Gio';
@@ -14,9 +14,9 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
+import {shouldDeliverPushNotification} from '../ui/motionLogic.js';
+
 const MAX_RECENT_ITEMS = 4;
-const MAX_FULLSCREEN_QUEUE = 50;
-const FULLSCREEN_FLUSH_DELAY_MS = 350;
 const DESKTOP_NOTIFICATIONS_SCHEMA = 'org.gnome.desktop.notifications';
 const DESKTOP_SHOW_BANNERS_KEY = 'show-banners';
 
@@ -29,9 +29,6 @@ export class NotificationService {
         this._sources = new Map();
         this._notifications = new Map();
         this._items = [];
-        this._fullscreenQueue = [];
-        this._isFullscreen = false;
-        this._fullscreenFlushTimer = 0;
         this._suppressRebuild = false;
         this._rebuildCount = 0;
         this._injectionManager = new InjectionManager();
@@ -134,11 +131,11 @@ export class NotificationService {
     }
 
     _canDeliverPush(notification) {
-        if (!this._settings.get_boolean('show-notification-banners'))
-            return false;
-        if (this._isDoNotDisturbEnabled() && !this._isCritical(notification))
-            return false;
-        return true;
+        return shouldDeliverPushNotification({
+            showNotificationBanners: this._settings.get_boolean('show-notification-banners'),
+            doNotDisturb: this._isDoNotDisturbEnabled(),
+            isCritical: this._isCritical(notification),
+        });
     }
 
     _trackSource(source, emitPushForExisting) {
@@ -184,7 +181,6 @@ export class NotificationService {
 
         scope.connect(notification, 'destroy', () => {
             this._untrackNotification(notification);
-            this._removeQueuedNotification(notification);
             this._rebuildList();
         });
     }
@@ -210,87 +206,7 @@ export class NotificationService {
         if (!isLivePush || !this._canDeliverPush(notification))
             return;
 
-        if (this._isFullscreen) {
-            this._enqueueFullscreenNotification(item);
-            return;
-        }
-
         this._onPush?.(item);
-    }
-
-    _enqueueFullscreenNotification(item) {
-        if (this._fullscreenQueue.some(entry => entry.notification === item.notification))
-            return;
-
-        this._fullscreenQueue.push(item);
-        if (this._fullscreenQueue.length > MAX_FULLSCREEN_QUEUE)
-            this._fullscreenQueue.shift();
-    }
-
-    _removeQueuedNotification(notification) {
-        if (this._fullscreenQueue.length === 0)
-            return;
-
-        this._fullscreenQueue = this._fullscreenQueue.filter(
-            entry => entry.notification !== notification
-        );
-    }
-
-    _cancelFullscreenFlush() {
-        if (this._fullscreenFlushTimer) {
-            this._tracker.removeSource(this._fullscreenFlushTimer);
-            this._fullscreenFlushTimer = 0;
-        }
-    }
-
-    setFullscreen(inFullscreen) {
-        const nextFullscreen = Boolean(inFullscreen);
-        if (this._isFullscreen === nextFullscreen)
-            return;
-
-        this._isFullscreen = nextFullscreen;
-
-        if (this._isFullscreen) {
-            this._cancelFullscreenFlush();
-            return;
-        }
-
-        if (this._fullscreenQueue.length > 0) {
-            this._cancelFullscreenFlush();
-            this._fullscreenFlushTimer = this._tracker.timeout(FULLSCREEN_FLUSH_DELAY_MS, () => {
-                this._fullscreenFlushTimer = 0;
-                this._flushFullscreenQueue();
-                return false;
-            });
-        }
-    }
-
-    _flushFullscreenQueue() {
-        if (this._isFullscreen || this._fullscreenQueue.length === 0)
-            return;
-
-        const queued = this._fullscreenQueue.splice(0, this._fullscreenQueue.length);
-        const deliverable = queued.filter(entry => this._canDeliverPush(entry.notification));
-
-        if (deliverable.length === 0)
-            return;
-
-        if (deliverable.length === 1) {
-            this._onPush?.(deliverable[0]);
-            return;
-        }
-
-        const latest = deliverable[deliverable.length - 1];
-        this._onPush?.({
-            title: `${deliverable.length} missed notifications`,
-            body: latest.body ? `${latest.title}: ${latest.body}` : latest.title,
-            appName: latest.appName,
-            gicon: latest.gicon,
-            iconName: latest.iconName || 'preferences-system-notifications-symbolic',
-            notification: latest.notification,
-            source: latest.source,
-            isSummary: true,
-        });
     }
 
     _serialize(source, notification) {
@@ -340,7 +256,6 @@ export class NotificationService {
         const source = item.source ?? notification?.source ?? null;
 
         if (notification) {
-            this._removeQueuedNotification(notification);
             if (typeof notification.activate === 'function') {
                 try {
                     notification.activate();
@@ -378,8 +293,6 @@ export class NotificationService {
         if (!notification)
             return false;
 
-        this._removeQueuedNotification(notification);
-
         const beforeCount = this._rebuildCount;
         const dismissedReason = MessageTray.NotificationDestroyedReason?.DISMISSED ?? 2;
         try {
@@ -397,9 +310,6 @@ export class NotificationService {
     }
 
     clearAll() {
-        this._cancelFullscreenFlush();
-        this._fullscreenQueue.length = 0;
-
         this._suppressRebuild = true;
         try {
             for (const source of Array.from(this._sources.keys())) {
@@ -416,9 +326,6 @@ export class NotificationService {
     }
 
     _dispose() {
-        this._cancelFullscreenFlush();
-        this._fullscreenQueue.length = 0;
-
         this._injectionManager.clear();
 
         for (const notification of Array.from(this._notifications.keys()))
