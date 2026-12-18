@@ -10,7 +10,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
-import {watchSettings} from './lib/shared/settings.js';
+import {watchSetting, watchSettings} from './lib/shared/settings.js';
 
 import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
@@ -132,8 +132,9 @@ export default class DynamicIslandExtension extends Extension {
         mprisService = new MprisService(this._tracker, mediaState => {
             compactView.updateMedia(mediaState);
             mediaCardView.updateMedia(mediaState);
-            shell.setActivityActive(Boolean(mediaState.hasPlayer && mediaState.playing));
-            shell.relayout(true, 'resize');
+            const relaidOut = shell.setActivityActive(Boolean(mediaState.hasPlayer && mediaState.playing));
+            if (!relaidOut)
+                shell.relayout(true, 'resize');
         });
 
         recordingService = new ScreenRecordingService(this._tracker, recState => {
@@ -183,27 +184,41 @@ export default class DynamicIslandExtension extends Extension {
         watchSettings(
             this._tracker,
             this._settings,
-            [
-                'hide-top-panel',
-                'show-panel-in-overview',
-                'hide-in-fullscreen',
-                'fullscreen-hover-reveal',
-                'show-system-stats',
-                'stats-show-temperature',
-                'stats-update-interval',
-                'theme-shell-menus',
-                'top-margin',
-                'compact-width',
-                'expanded-width',
-            ],
-            () => {
-                panelController.sync();
-                fullscreenService.sync();
-                shellMenus.syncMenuTheme();
-                statsService.sync();
-                shell.relayout(true, 'resize');
-            },
+            ['hide-top-panel', 'show-panel-in-overview'],
+            () => panelController.sync(),
             {immediate: true}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['hide-in-fullscreen', 'fullscreen-hover-reveal'],
+            () => fullscreenService.sync(),
+            {immediate: true}
+        );
+
+        watchSetting(
+            this._tracker,
+            this._settings,
+            'theme-shell-menus',
+            () => shellMenus.syncMenuTheme(),
+            {immediate: true}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['show-system-stats', 'stats-show-temperature', 'stats-update-interval'],
+            () => statsService.sync(),
+            {immediate: true}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['top-margin', 'compact-width', 'expanded-width'],
+            () => shell.relayout(true, 'resize'),
+            {immediate: false}
         );
     }
 

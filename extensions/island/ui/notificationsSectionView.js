@@ -2,7 +2,9 @@
  * ui/notificationsSectionView.js
  *
  * Single responsibility: pluggable notifications section inside ExpandedView.
- * Displays recent unread notifications and provides one-click Clear / Open actions.
+ * Displays recent unread notifications using a pooled set of reusable row
+ * widgets to avoid destructive child rebuilds on every update, while providing
+ * one-click Clear / Activate / Dismiss / Open actions.
  */
 
 import Clutter from 'gi://Clutter';
@@ -10,6 +12,7 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 const MAX_VISIBLE_ROWS = 3;
+const DEFAULT_NOTIF_ICON = 'preferences-system-notifications-symbolic';
 
 export class NotificationsSectionView {
     constructor(tracker, {onClearAll, onOpenNotifications, onActivateNotification, onDismissNotification}) {
@@ -17,9 +20,9 @@ export class NotificationsSectionView {
         this._onOpenNotifications = onOpenNotifications;
         this._onActivateNotification = onActivateNotification;
         this._onDismissNotification = onDismissNotification;
-        this._rowsScope = null;
         this._visibleCount = 0;
         this._overflowCount = 0;
+        this._rowPool = [];
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-notif-section',
@@ -60,30 +63,25 @@ export class NotificationsSectionView {
             x_expand: true,
         });
         this.actor.add_child(this._listBox);
+
+        this._initRowPool();
+        this._initOverflowButton();
+
+        this._tracker.addCleanup(() => {
+            for (const slot of this._rowPool)
+                slot.item = null;
+        });
     }
 
-    updateNotifications({count, items}) {
-        this._rowsScope?.dispose();
-        this._rowsScope = this._tracker.createScope();
-        this._listBox.destroy_all_children();
+    _initRowPool() {
+        for (let i = 0; i < MAX_VISIBLE_ROWS; i++) {
+            const slot = {item: null};
 
-        const visibleItems = (items ?? []).slice(0, MAX_VISIBLE_ROWS);
-        const totalCount = Number.isFinite(count) ? Math.max(count, visibleItems.length) : visibleItems.length;
-        this._visibleCount = visibleItems.length;
-        this._overflowCount = Math.max(0, totalCount - visibleItems.length);
-        this.actor.visible = this._visibleCount > 0;
-
-        if (!this.actor.visible)
-            return;
-
-        this._titleLabel.text = totalCount > 0 ? `Notifications (${totalCount})` : 'Notifications';
-
-        for (const item of visibleItems) {
-            const itemTitle = item.title || item.appName || 'Notification';
-            const rowContainer = new St.BoxLayout({
+            const container = new St.BoxLayout({
                 style_class: 'nomon-island-notif-row-box',
                 x_expand: true,
                 y_align: Clutter.ActorAlign.CENTER,
+                visible: false,
             });
 
             const rowContent = new St.BoxLayout({
@@ -94,12 +92,9 @@ export class NotificationsSectionView {
 
             const icon = new St.Icon({
                 style_class: 'nomon-island-notif-icon',
+                icon_name: DEFAULT_NOTIF_ICON,
                 y_align: Clutter.ActorAlign.CENTER,
             });
-            if (item.gicon)
-                icon.gicon = item.gicon;
-            else
-                icon.icon_name = item.iconName || 'preferences-system-notifications-symbolic';
             rowContent.add_child(icon);
 
             const textCol = new St.BoxLayout({
@@ -107,39 +102,40 @@ export class NotificationsSectionView {
                 x_expand: true,
                 y_align: Clutter.ActorAlign.CENTER,
             });
-            const title = new St.Label({
-                style_class: 'nomon-island-notif-title',
-                text: itemTitle,
-            });
-            title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            textCol.add_child(title);
 
-            if (item.body) {
-                const body = new St.Label({
-                    style_class: 'nomon-island-notif-body',
-                    text: item.body,
-                });
-                body.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-                textCol.add_child(body);
-            }
+            const titleLabel = new St.Label({
+                style_class: 'nomon-island-notif-title',
+                text: '',
+            });
+            titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            textCol.add_child(titleLabel);
+
+            const bodyLabel = new St.Label({
+                style_class: 'nomon-island-notif-body',
+                text: '',
+                visible: false,
+            });
+            bodyLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            textCol.add_child(bodyLabel);
 
             rowContent.add_child(textCol);
 
             const rowBtn = new St.Button({
                 style_class: 'nomon-island-notif-row',
                 child: rowContent,
-                accessible_name: item.body ? `${itemTitle}: ${item.body}` : itemTitle,
                 x_expand: true,
                 reactive: true,
                 can_focus: true,
             });
-            this._rowsScope.connect(rowBtn, 'clicked', () => {
+            this._tracker.connect(rowBtn, 'clicked', () => {
+                if (!slot.item)
+                    return;
                 if (this._onActivateNotification)
-                    this._onActivateNotification(item);
+                    this._onActivateNotification(slot.item);
                 else
                     this._onOpenNotifications?.();
             });
-            rowContainer.add_child(rowBtn);
+            container.add_child(rowBtn);
 
             const dismissBtn = new St.Button({
                 style_class: 'nomon-island-ctrl-btn',
@@ -147,31 +143,88 @@ export class NotificationsSectionView {
                     style_class: 'nomon-island-ctrl-icon',
                     icon_name: 'window-close-symbolic',
                 }),
-                accessible_name: `Dismiss notification: ${itemTitle}`,
                 y_align: Clutter.ActorAlign.CENTER,
                 reactive: true,
                 can_focus: true,
             });
-            this._rowsScope.connect(dismissBtn, 'clicked', () => {
-                this._onDismissNotification?.(item);
+            this._tracker.connect(dismissBtn, 'clicked', () => {
+                if (!slot.item)
+                    return;
+                this._onDismissNotification?.(slot.item);
             });
-            rowContainer.add_child(dismissBtn);
+            container.add_child(dismissBtn);
 
-            this._listBox.add_child(rowContainer);
+            slot.container = container;
+            slot.icon = icon;
+            slot.titleLabel = titleLabel;
+            slot.bodyLabel = bodyLabel;
+            slot.rowBtn = rowBtn;
+            slot.dismissBtn = dismissBtn;
+
+            this._rowPool.push(slot);
+            this._listBox.add_child(container);
+        }
+    }
+
+    _initOverflowButton() {
+        this._overflowBtn = new St.Button({
+            style_class: 'nomon-island-notif-clear',
+            label: '',
+            x_align: Clutter.ActorAlign.CENTER,
+            reactive: true,
+            can_focus: true,
+            visible: false,
+        });
+        this._tracker.connect(this._overflowBtn, 'clicked', () => this._onOpenNotifications?.());
+        this._listBox.add_child(this._overflowBtn);
+    }
+
+    _bindRow(slot, item) {
+        const itemTitle = item.title || item.appName || 'Notification';
+        const hasBody = Boolean(item.body);
+
+        slot.item = item;
+        if (item.gicon) {
+            slot.icon.gicon = item.gicon;
+        } else {
+            slot.icon.gicon = null;
+            slot.icon.icon_name = item.iconName || DEFAULT_NOTIF_ICON;
+        }
+
+        slot.titleLabel.text = itemTitle;
+        slot.bodyLabel.visible = hasBody;
+        slot.bodyLabel.text = hasBody ? item.body : '';
+        slot.rowBtn.accessible_name = hasBody ? `${itemTitle}: ${item.body}` : itemTitle;
+        slot.dismissBtn.accessible_name = `Dismiss notification: ${itemTitle}`;
+        slot.container.visible = true;
+    }
+
+    updateNotifications({count, items}) {
+        const visibleItems = (items ?? []).slice(0, MAX_VISIBLE_ROWS);
+        const totalCount = Number.isFinite(count) ? Math.max(count, visibleItems.length) : visibleItems.length;
+        this._visibleCount = visibleItems.length;
+        this._overflowCount = Math.max(0, totalCount - visibleItems.length);
+        this.actor.visible = this._visibleCount > 0;
+
+        this._titleLabel.text = totalCount > 0 ? `Notifications (${totalCount})` : 'Notifications';
+
+        for (let i = 0; i < this._rowPool.length; i++) {
+            const slot = this._rowPool[i];
+            if (i < visibleItems.length) {
+                this._bindRow(slot, visibleItems[i]);
+            } else {
+                slot.item = null;
+                slot.container.visible = false;
+            }
         }
 
         if (this._overflowCount > 0) {
             const noun = this._overflowCount === 1 ? 'notification' : 'notifications';
-            const overflowBtn = new St.Button({
-                style_class: 'nomon-island-notif-clear',
-                label: `+${this._overflowCount} more ${noun}`,
-                accessible_name: `Open ${this._overflowCount} more ${noun}`,
-                x_align: Clutter.ActorAlign.CENTER,
-                reactive: true,
-                can_focus: true,
-            });
-            this._rowsScope.connect(overflowBtn, 'clicked', () => this._onOpenNotifications?.());
-            this._listBox.add_child(overflowBtn);
+            this._overflowBtn.label = `+${this._overflowCount} more ${noun}`;
+            this._overflowBtn.accessible_name = `Open ${this._overflowCount} more ${noun}`;
+            this._overflowBtn.visible = true;
+        } else {
+            this._overflowBtn.visible = false;
         }
     }
 
