@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 ROOT_DIR := $(CURDIR)
 
-.PHONY: help new build install uninstall pack check ui dev test-visual logs clean
+.PHONY: help new build install uninstall pack check test ui dev test-visual logs clean
 
 help:
 	@echo "Nomon — Zero-Dependency GNOME Shell Extension Infrastructure"
@@ -13,6 +13,7 @@ help:
 	@echo "  make uninstall EXT=slug            Uninstall an installed extension"
 	@echo "  make pack [EXT=slug]               Package extension(s) as distributable .zip"
 	@echo "  make check                         Run sync I/O, monkey-patch, and schema checks"
+	@echo "  make test                          Run GJS unit test suite"
 	@echo "  make ui                            Open native GTK 4 / Libadwaita manager UI"
 	@echo "  make dev                           Start an isolated nested GNOME Shell session"
 	@echo "  make test-visual [EXT=slug]        Run isolated headless visual screenshot test"
@@ -38,6 +39,9 @@ pack:
 
 check:
 	@./scripts/check.sh
+
+test:
+	@gjs -m "$(ROOT_DIR)/tests/runner.js"
 
 ui:
 	@gjs -m "$(ROOT_DIR)/tools/manager.js" "$(ROOT_DIR)"
