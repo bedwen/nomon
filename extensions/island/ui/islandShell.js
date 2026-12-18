@@ -13,6 +13,9 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+const MIN_PILL_DIMENSION = 1;
+const DEFAULT_COMPACT_WIDTH = 150;
+const DEFAULT_EXPANDED_WIDTH = 384;
 const COMPACT_HEIGHT = 36;
 const ACTIVITY_EXTRA_WIDTH = 96;
 const RECORDING_EXTRA_WIDTH = 64;
@@ -55,15 +58,42 @@ export class IslandShell {
         this._hoverCloseTimer = 0;
         this._fullscreenHideTimer = 0;
         this._pushDismissTimer = 0;
+        this._destroyed = false;
+        this._lastGeometry = null;
+        this._hasValidLayout = false;
 
-        // Outer pill renders rounded corners with NO rectangular clip_to_allocation
+        const initialGeometry = this._computeTargetGeometry();
+        const fallbackWidth = Math.max(
+            MIN_PILL_DIMENSION,
+            Math.round(this._settings.get_int('compact-width') || DEFAULT_COMPACT_WIDTH)
+        );
+        const initialWidth = initialGeometry?.width ?? fallbackWidth;
+        const initialHeight = initialGeometry?.height ?? COMPACT_HEIGHT;
+
+        // Outer chrome container owns hit-testing, layout bounds, press feedback,
+        // and fullscreen slide transforms. Always initialized with positive size
+        // before addChrome so Clutter/Pixman never sees a 0x0 chrome region.
         this._pill = new St.Widget({
-            style_class: 'nomon-island-pill',
             layout_manager: new Clutter.BinLayout(),
             reactive: true,
             track_hover: true,
+            width: initialWidth,
+            height: initialHeight,
+            visible: Boolean(initialGeometry),
         });
         this._pill.set_pivot_point(0.5, 0.0);
+        if (initialGeometry)
+            this._pill.set_position(initialGeometry.x, initialGeometry.y);
+
+        // Visual pill surface renders rounded corners (no rectangular clip) and
+        // owns compositor FLIP morph transforms independently of outer transforms.
+        this._surface = new St.Widget({
+            style_class: 'nomon-island-pill',
+            layout_manager: new Clutter.BinLayout(),
+            x_expand: true,
+            y_expand: true,
+        });
+        this._surface.set_pivot_point(0.5, 0.0);
 
         // Inner content container clips transitioning child views cleanly
         this._contentBox = new St.Widget({
@@ -77,27 +107,74 @@ export class IslandShell {
         if (this._pushBannerView)
             this._contentBox.add_child(this._pushBannerView.actor);
 
-        this._pill.add_child(this._contentBox);
+        this._surface.add_child(this._contentBox);
+        this._pill.add_child(this._surface);
 
         Main.layoutManager.addChrome(this._pill, {
             affectsStruts: false,
             trackFullscreen: false,
         });
 
-        this._tracker.addCleanup(() => {
-            if (this._pill) {
-                Main.layoutManager.removeChrome(this._pill);
-                this._pill.destroy();
-                this._pill = null;
-            }
-        });
+        this._tracker.addCleanup(() => this.destroy());
 
         this._bindInteractions();
-        this.relayout(false);
+        if (initialGeometry) {
+            this._hasValidLayout = true;
+            this._lastGeometry = initialGeometry;
+            this._syncEdgeSensor();
+        } else {
+            this.relayout(false);
+        }
     }
 
     get anchorActor() {
-        return this._pill;
+        return this._surface ?? this._pill;
+    }
+
+    destroy() {
+        if (this._destroyed)
+            return;
+
+        this._destroyed = true;
+        this._cancelHoverTimers();
+        this._cancelFullscreenHideTimer();
+        this._cancelPushTimer();
+
+        this._animator?.destroy?.();
+
+        for (const actor of [
+            this._pill,
+            this._surface,
+            this._contentBox,
+            this._compactView?.actor,
+            this._expandedView?.actor,
+            this._pushBannerView?.actor,
+        ]) {
+            try {
+                actor?.remove_all_transitions();
+            } catch {
+                // Actor already destroyed
+            }
+        }
+
+        if (this._pill) {
+            try {
+                Main.layoutManager.removeChrome(this._pill);
+            } catch {
+                // Chrome already removed
+            }
+            try {
+                this._pill.destroy();
+            } catch {
+                // Actor already destroyed
+            }
+            this._pill = null;
+        }
+
+        this._surface = null;
+        this._contentBox = null;
+        this._lastGeometry = null;
+        this._hasValidLayout = false;
     }
 
     _bindInteractions() {
@@ -348,7 +425,7 @@ export class IslandShell {
     }
 
     setMode(nextMode) {
-        if (this._mode === nextMode || !this._pill)
+        if (this._destroyed || this._mode === nextMode || !this._pill || !this._surface)
             return;
 
         const prevMode = this._mode;
@@ -358,9 +435,9 @@ export class IslandShell {
             this._cancelPushTimer();
 
         if (nextMode === 'expanded')
-            this._pill.add_style_class_name('nomon-island-pill-expanded');
+            this._surface.add_style_class_name('nomon-island-pill-expanded');
         else
-            this._pill.remove_style_class_name('nomon-island-pill-expanded');
+            this._surface.remove_style_class_name('nomon-island-pill-expanded');
 
         const outgoing = this._actorForMode(prevMode);
         const incoming = this._actorForMode(nextMode);
@@ -373,6 +450,9 @@ export class IslandShell {
                     actor.remove_all_transitions();
                     actor.visible = false;
                     actor.opacity = 0;
+                    actor.translation_y = 0;
+                    actor.scale_x = 1.0;
+                    actor.scale_y = 1.0;
                 }
             }
         }
@@ -381,53 +461,116 @@ export class IslandShell {
             expanding ? outgoing : incoming,
             expanding ? incoming : outgoing,
             expanding,
-            () => this._mode === nextMode
+            () => !this._destroyed && this._mode === nextMode
         );
         this.relayout(true, expanding ? 'expand' : 'collapse');
     }
 
     _computeTargetGeometry() {
         const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor)
+        if (!monitor ||
+            !Number.isFinite(monitor.width) || !Number.isFinite(monitor.height) ||
+            monitor.width < MIN_PILL_DIMENSION || monitor.height < MIN_PILL_DIMENSION)
             return null;
 
-        const topMargin = this._settings.get_int('top-margin');
-        const compactBase = this._settings.get_int('compact-width');
-        const expandedBase = this._settings.get_int('expanded-width');
+        const rawTopMargin = this._settings.get_int('top-margin');
+        const topMargin = Number.isFinite(rawTopMargin) ? Math.max(0, Math.round(rawTopMargin)) : 0;
+
+        const rawCompact = this._settings.get_int('compact-width');
+        const compactBase = Math.max(
+            MIN_PILL_DIMENSION,
+            Number.isFinite(rawCompact) && rawCompact > 0 ? Math.round(rawCompact) : DEFAULT_COMPACT_WIDTH
+        );
+
+        const rawExpanded = this._settings.get_int('expanded-width');
+        const expandedBase = Math.max(
+            MIN_PILL_DIMENSION,
+            Number.isFinite(rawExpanded) && rawExpanded > 0 ? Math.round(rawExpanded) : DEFAULT_EXPANDED_WIDTH
+        );
 
         let width;
         let height;
 
         if (this._mode === 'expanded') {
             width = expandedBase;
-            height = this._expandedView.getPreferredHeight();
+            const preferred = this._expandedView.getPreferredHeight();
+            height = Number.isFinite(preferred) && preferred > 0 ? preferred : COMPACT_HEIGHT;
         } else if (this._mode === 'push' && this._pushBannerView) {
             width = Math.max(PUSH_BANNER_WIDTH, compactBase);
-            height = this._pushBannerView.getPreferredHeight();
+            const preferred = this._pushBannerView.getPreferredHeight();
+            height = Number.isFinite(preferred) && preferred > 0 ? preferred : COMPACT_HEIGHT;
         } else {
+            const rawExtra = this._compactView.getExtraWidth();
+            const extraWidth = Number.isFinite(rawExtra) ? Math.max(0, rawExtra) : 0;
             width =
                 compactBase +
-                this._compactView.getExtraWidth() +
+                extraWidth +
                 (this._hasActiveActivity ? ACTIVITY_EXTRA_WIDTH : 0) +
                 (this._isRecording ? RECORDING_EXTRA_WIDTH : 0);
             height = COMPACT_HEIGHT;
         }
 
-        width = Math.min(width, monitor.width - 32);
+        const monitorWidth = Math.round(monitor.width);
+        const monitorHeight = Math.round(monitor.height);
+        const monitorX = Number.isFinite(monitor.x) ? Math.round(monitor.x) : 0;
+        const monitorY = Number.isFinite(monitor.y) ? Math.round(monitor.y) : 0;
+
+        const maxWidth = monitorWidth > 32 ? monitorWidth - 32 : monitorWidth;
+        width = Math.max(MIN_PILL_DIMENSION, Math.round(Math.min(width, maxWidth)));
+
+        const maxHeight = Math.max(MIN_PILL_DIMENSION, monitorHeight - topMargin);
+        height = Math.max(MIN_PILL_DIMENSION, Math.round(Math.min(height, maxHeight)));
+
         const x = this._inOverview
-            ? monitor.x + monitor.width - width - 16
-            : monitor.x + Math.round((monitor.width - width) / 2);
-        const y = monitor.y + topMargin;
+            ? Math.max(monitorX, monitorX + monitorWidth - width - 16)
+            : monitorX + Math.round((monitorWidth - width) / 2);
+        const y = monitorY + topMargin;
 
         return {x, y, width, height};
     }
 
+    _isSameGeometry(a, b) {
+        return Boolean(
+            a && b &&
+            a.x === b.x &&
+            a.y === b.y &&
+            a.width === b.width &&
+            a.height === b.height
+        );
+    }
+
     relayout(animate = true, kind = 'resize') {
-        if (!this._pill)
+        if (this._destroyed || !this._pill)
             return;
 
         const geometry = this._computeTargetGeometry();
-        this._animator.morphPill(this._pill, geometry, {kind, animate});
+        if (!geometry)
+            return;
+
+        if (!this._hasValidLayout) {
+            this._hasValidLayout = true;
+            this._pill.visible = true;
+            this._lastGeometry = geometry;
+            this._animator.morphPill(this._pill, geometry, {
+                kind,
+                animate: false,
+                surface: this._surface,
+            });
+            this._syncEdgeSensor();
+            return;
+        }
+
+        if (animate && this._isSameGeometry(this._lastGeometry, geometry)) {
+            this._syncEdgeSensor();
+            return;
+        }
+
+        this._lastGeometry = geometry;
+        this._animator.morphPill(this._pill, geometry, {
+            kind,
+            animate,
+            surface: this._surface,
+        });
         this._syncEdgeSensor();
     }
 }
