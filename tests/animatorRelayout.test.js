@@ -287,27 +287,35 @@ describe('Island UI & Extension Integration Contracts', () => {
     });
 
     test('islandShell.js removes pressFeedback from compact click handler and delegates relayout caching', async () => {
-        const src = await readTextFile('extensions/island/ui/islandShell.js');
+        const [src, geomSrc, interactSrc, revealSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
+            readTextFile('extensions/island/ui/islandInteractionController.js'),
+            readTextFile('extensions/island/ui/islandRevealController.js'),
+        ]);
 
-        assert(!src.includes('this._animator.pressFeedback('), 'compact click handler should not call pressFeedback when expanding');
-        assert(src.includes('new RelayoutCache('), 'IslandShell should use RelayoutCache');
-        assert(src.includes('this._relayoutCache.evaluate('), 'IslandShell.relayout should evaluate cached geometry');
+        assert(!src.includes('this._animator.pressFeedback(') && !interactSrc.includes('pressFeedback('),
+            'compact click handler should not call pressFeedback when expanding');
+        assert(geomSrc.includes('new RelayoutCache('), 'IslandGeometryCalculator should use RelayoutCache');
+        assert(geomSrc.includes('this._relayoutCache.evaluate(') && src.includes('this._geometry.evaluateRelayout('),
+            'IslandShell.relayout should evaluate cached geometry via IslandGeometryCalculator');
         assert(src.includes('this._menuAnchor'), 'IslandShell should maintain a dedicated non-reactive menu anchor');
-        assert(src.includes('this._syncMenuAnchor(decision.geometry)'), 'IslandShell.relayout should sync menu anchor to target geometry');
+        assert(src.includes('this._geometry.syncMenuAnchor(this._menuAnchor, decision.geometry'),
+            'IslandShell.relayout should sync menu anchor to target geometry');
         assert(src.includes('this._syncPillReactivity()'), 'IslandShell should synchronize pill reactivity');
-        assert(src.includes('this._pill.reactive = !this._hiddenForFullscreen;'),
+        assert(src.includes('this._pill.reactive = !this._reveal.hiddenForFullscreen;'),
             'IslandShell._syncPillReactivity must keep pill reactive during compact width shrinks to prevent spurious leave-event');
-        assert(!src.includes('!this._hiddenForFullscreen && !this._isShrinking'),
+        assert(!src.includes('!this._reveal.hiddenForFullscreen && !this._reveal.isShrinking'),
             'IslandShell._syncPillReactivity must not disable reactive during _isShrinking');
-        assert(src.includes('shrinkingFromExpanded: this._shrinkingFromExpanded'),
-            'IslandShell must guard enter-event hover-reexpand with shrinkingFromExpanded instead of toggling reactive');
+        assert(interactSrc.includes('shrinkingFromExpanded: this._reveal.shrinkingFromExpanded'),
+            'IslandInteractionController must guard enter-event hover-reexpand with shrinkingFromExpanded instead of toggling reactive');
         assertEqual(canHoverExpand({expandOnHover: true, mode: 'compact', shrinkingFromExpanded: true}), false);
         assertEqual(canHoverExpand({expandOnHover: true, mode: 'compact', shrinkingFromExpanded: false}), true);
         assert(src.includes('onShrinkingChanged:'), 'IslandShell.relayout should wire morphPill shrink completion');
-        assert(src.includes('{targetHeight}'), 'IslandShell._applyVisibility should pass target compact height to slideFullscreen');
+        assert(src.includes('{targetHeight}'), 'IslandShell fullscreen visibility handler should pass target compact height to slideFullscreen');
         assert(
-            src.includes("if (this._mode === 'push')\n            this.relayout(true, 'resize');"),
-            'IslandShell.showPushNotification should relayout when already in push mode'
+            revealSrc.includes("if (this._state.mode === 'push')\n            this._onRelayout?.(true, 'resize');"),
+            'IslandRevealController.showPushNotification should relayout when already in push mode'
         );
     });
 

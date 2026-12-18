@@ -604,8 +604,10 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
     });
 
     test('islandShell.js, extension.js, schema, and prefs wire all 3 workspace layers and Wave 5 fixes', async () => {
-        const [shellSrc, extSrc, coordSrc, schemaSrc, prefsSrc, cssSrc, visualSrc] = await Promise.all([
+        const [shellSrc, interactSrc, revealSrc, extSrc, coordSrc, schemaSrc, prefsSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandInteractionController.js'),
+            readTextFile('extensions/island/ui/islandRevealController.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/services/pillSettingsCoordinator.js'),
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
@@ -614,26 +616,26 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
-        assert(shellSrc.includes('workspace-scroll-switch'), 'IslandShell must check workspace-scroll-switch setting');
-        assert(shellSrc.includes('WorkspaceScrollController'), 'IslandShell must use WorkspaceScrollController');
-        assert(shellSrc.includes('resolveVolumeScrollDelta('), 'IslandShell must support smooth touchpad scrolling for volume');
+        assert(interactSrc.includes('workspace-scroll-switch'), 'IslandInteractionController must check workspace-scroll-switch setting');
+        assert(interactSrc.includes('WorkspaceScrollController'), 'IslandInteractionController must use WorkspaceScrollController');
+        assert(interactSrc.includes('resolveVolumeScrollDelta('), 'IslandInteractionController must support smooth touchpad scrolling for volume');
         assert(
-            shellSrc.includes("if (this._mode !== 'compact')\n                return Clutter.EVENT_PROPAGATE;"),
-            'IslandShell scroll-event must propagate immediately outside compact mode'
+            interactSrc.includes("if (this._reveal.mode !== 'compact')\n            return this._clutter.EVENT_PROPAGATE;"),
+            'IslandInteractionController scroll-event must propagate immediately outside compact mode'
         );
-        assert(shellSrc.includes('canHoverExpand('), 'IslandShell _hoverOpenTimer callback must guard hover expansion');
+        assert(interactSrc.includes('canHoverExpand('), 'IslandInteractionController _hoverOpenTimer callback must guard hover expansion');
         assert(shellSrc.includes('cancelHoverTimers()'), 'IslandShell must expose cancelHoverTimers() for compact control callbacks');
         assert(
-            shellSrc.includes('setExpanded(expanded) {\n        this._cancelHoverTimers();'),
-            'IslandShell.setExpanded() must cancel hover timers at entry'
+            revealSrc.includes('setExpanded(expanded) {\n        this._cancelAllHoverTimers();'),
+            'IslandRevealController.setExpanded() must cancel hover timers at entry'
         );
         assert(
-            shellSrc.includes('setMode(nextMode, {source = \'manual\', focus = false} = {}) {\n        this._cancelHoverTimers();'),
-            'IslandShell.setMode() must cancel hover timers at entry'
+            revealSrc.includes('setMode(nextMode, {source = \'manual\', focus = false} = {}) {\n        this._cancelAllHoverTimers();'),
+            'IslandRevealController.setMode() must cancel hover timers at entry'
         );
         assert(
-            shellSrc.includes('if (shouldHide)\n            this._cancelHoverTimers();'),
-            'IslandShell._applyVisibility() must cancel hover timers on fullscreen hide'
+            revealSrc.includes('if (shouldHide)\n            this._cancelAllHoverTimers();'),
+            'IslandRevealController.applyVisibility() must cancel hover timers on fullscreen hide'
         );
         assert(extSrc.includes('WorkspaceService'), 'extension.js must wire WorkspaceService');
         assert(extSrc.includes('WorkspaceSectionView'), 'extension.js must wire WorkspaceSectionView');

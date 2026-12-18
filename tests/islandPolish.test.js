@@ -117,9 +117,10 @@ describe('1. Expanded-to-Compact Collapse Morph Smoothness', () => {
     });
 
     test('animator.js, islandShell.js, stylesheet.css, and test-visual-scenario.sh satisfy smooth collapse contracts', async () => {
-        const [animatorSrc, shellSrc, cssSrc, visualSrc] = await Promise.all([
+        const [animatorSrc, geomSrc, revealSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/ui/animator.js'),
-            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
+            readTextFile('extensions/island/ui/islandRevealController.js'),
             readTextFile('extensions/island/stylesheet.css'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
@@ -133,10 +134,10 @@ describe('1. Expanded-to-Compact Collapse Morph Smoothness', () => {
         assert(!animatorSrc.includes('if (!animate)\n            this._cancelGeometryTransitions(pill);'),
             'animator.js must cancel in-flight geometry transitions on every morphPill call');
 
-        assert(shellSrc.includes('computeSurfaceBorderRadius('),
-            'islandShell.js must use computeSurfaceBorderRadius for smooth collapse corners');
-        assert(shellSrc.includes('this._shrinkingFromExpanded'),
-            'islandShell.js must track expanded-to-compact shrink state for border-radius continuity');
+        assert(geomSrc.includes('computeSurfaceBorderRadius('),
+            'islandGeometry.js must use computeSurfaceBorderRadius for smooth collapse corners');
+        assert(revealSrc.includes('shrinkingFromExpanded'),
+            'islandRevealController.js must track expanded-to-compact shrink state for border-radius continuity');
 
         const pillRuleMatch = cssSrc.match(/\.nomon-island-pill\s*\{[^}]*\}/);
         assert(pillRuleMatch !== null, 'stylesheet.css must define .nomon-island-pill');
@@ -392,10 +393,10 @@ describe('3. Dynamic Compact Pill Width & Symmetric Spacing', () => {
     });
 
     test('compactView.js, islandShell.js, and extension.js wire symmetric centered layout and dynamic width', async () => {
-        const [compactSrc, wsWidgetSrc, shellSrc, extSrc] = await Promise.all([
+        const [compactSrc, wsWidgetSrc, geomSrc, extSrc] = await Promise.all([
             readTextFile('extensions/island/ui/compactView.js'),
             readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
-            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/extension.js'),
         ]);
 
@@ -410,8 +411,8 @@ describe('3. Dynamic Compact Pill Width & Symmetric Spacing', () => {
         assert(compactSrc.includes('this._recTextLength'),
             'CompactView.updateRecording must signal relayout when recording text length changes');
 
-        assert(shellSrc.includes('computeCompactWidth({'),
-            'IslandShell._computeCompactDimensions must delegate dynamic width calculation to computeCompactWidth');
+        assert(geomSrc.includes('computeCompactWidth({'),
+            'IslandGeometryCalculator.computeCompactDimensions must delegate dynamic width calculation to computeCompactWidth');
         assert(extSrc.includes('const recChanged = compactView.updateRecording(recState);'),
             'extension.js must trigger relayout when recording text length changes');
     });
@@ -458,7 +459,10 @@ describe('4. GNOME Shell 50 Shutdown Teardown & Disposed-Actor Safety', () => {
     });
 
     test('islandShell.js tracks actor destroy signals and guards chrome/property access during shutdown', async () => {
-        const src = await readTextFile('extensions/island/ui/islandShell.js');
+        const [src, revealSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandRevealController.js'),
+        ]);
 
         assert(src.includes('_bindActorDisposal()'),
             'IslandShell must connect destroy signals on owned actors');
@@ -470,8 +474,11 @@ describe('4. GNOME Shell 50 Shutdown Teardown & Disposed-Actor Safety', () => {
             'IslandShell must track _menuAnchor destroy signal');
         assert(src.includes('!isObjectDisposed(Main.layoutManager?.uiGroup) && pill.get_parent?.()'),
             'IslandShell.destroy must guard Main.layoutManager.removeChrome against disposed uiGroup');
-        assert(src.includes('if (!this._hasLivePill() || isObjectDisposed(Main.layoutManager?.uiGroup))'),
-            'IslandShell._applyVisibility must bail out when pill or uiGroup is disposed');
+        assert(
+            revealSrc.includes('if (!this._hasLivePill() || this._isUiGroupDisposed?.())') &&
+            src.includes('isUiGroupDisposed: () => isObjectDisposed(Main.layoutManager?.uiGroup)'),
+            'IslandRevealController.applyVisibility must bail out when pill or uiGroup is disposed'
+        );
     });
 
     test('compactView.js, workspaceSectionView.js, panelController.js, and shellMenuService.js guard disposed actors', async () => {

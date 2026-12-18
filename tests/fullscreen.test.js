@@ -692,31 +692,46 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     });
 
     test('islandShell.js uses addTopChrome, FullscreenStateMachine, injected UnredirectInhibitor, and scoped pointer monitor', async () => {
-        const [src, extSrc] = await Promise.all([
+        const [src, geomSrc, revealSrc, extSrc] = await Promise.all([
             readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
+            readTextFile('extensions/island/ui/islandRevealController.js'),
             readTextFile('extensions/island/extension.js'),
         ]);
 
         assert(src.includes('Main.layoutManager.addTopChrome(this._pill'), 'IslandShell must register this._pill via addTopChrome for top-window-group z-order');
         assert(src.includes('set_child_above_sibling(this._pill, null)'), 'IslandShell must raise pill above siblings in addChrome fallback');
-        assert(src.includes("this._computeTargetGeometry('compact')"), 'IslandShell._syncMenuAnchor must always anchor to compact pill geometry');
-        assert(src.includes('new FullscreenStateMachine('), 'IslandShell must own a single-source-of-truth FullscreenStateMachine');
-        assert(src.includes('unredirectInhibitor = null'), 'IslandShell must accept UnredirectInhibitor via constructor DI');
-        assert(!src.includes("from '../services/"), 'IslandShell must not import from ../services/ directly');
-        assert(src.includes('this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect)'), 'IslandShell must sync unredirect inhibition in _applyVisibility');
+        assert(geomSrc.includes("this.computeTargetGeometry('compact', {"), 'IslandGeometryCalculator.syncMenuAnchor must always anchor to compact pill geometry');
+        assert(revealSrc.includes('new FullscreenStateMachine('), 'IslandRevealController must own a single-source-of-truth FullscreenStateMachine');
+        assert(src.includes('unredirectInhibitor = null') && revealSrc.includes('unredirectInhibitor = null'),
+            'IslandShell and IslandRevealController must accept UnredirectInhibitor via constructor DI');
+        assert(!src.includes("from '../services/") && !revealSrc.includes("from '../services/"),
+            'UI layer must not import from ../services/ directly');
+        assert(revealSrc.includes('this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect)'),
+            'IslandRevealController must sync unredirect inhibition in applyVisibility');
         assert(extSrc.includes('new UnredirectInhibitor('), 'extension.js must instantiate UnredirectInhibitor in the composition root');
         assert(extSrc.includes('unredirectInhibitor,'), 'extension.js must inject unredirectInhibitor into IslandShell');
-        assert(src.includes('this._revealMonitorScope = this._tracker.createScope()'), 'IslandShell must scope stage captured-event pointer monitor to transient fullscreen reveal');
-        assert(src.includes("this._revealMonitorScope.connect(global.stage, 'captured-event'"), 'IslandShell must monitor stage motion events during transient fullscreen reveal');
-        assert(src.includes('_isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {})'), 'IslandShell._isPointerHoldingReveal must accept options including ignorePillHover');
-        assert(src.includes('!ignorePillHover && pointerX === null && pointerY === null && this._pill.hover'), 'IslandShell._isPointerHoldingReveal must only short-circuit on this._pill.hover when ignorePillHover is false and coords are omitted');
-        assert(src.includes('ignorePillHover: true'), 'IslandShell leave-event handler must ignore stale G_SIGNAL_RUN_LAST this._pill.hover');
-        assert(src.includes('this._isPointerHoldingReveal({pointerX: px, pointerY: py})'), 'IslandShell stage motion monitor must pass explicit pointer coordinates as an options object');
-        assert(src.includes('pointerHolding && !this._pill.hover &&'), 'IslandShell._scheduleFullscreenRehide must reschedule for Wayland corridor hold when not hovering pill');
-        assert(!src.includes('pointerHolding && !this._revealMonitorScope'), 'IslandShell._scheduleFullscreenRehide must not gate corridor reschedule on !this._revealMonitorScope');
-        assert(src.includes('setMenuOpen(open)'), 'IslandShell must track open shell menus to avoid premature fullscreen rehide');
+        assert(revealSrc.includes('this._revealMonitorScope = this._scope.createScope()'),
+            'IslandRevealController must scope stage captured-event pointer monitor to transient fullscreen reveal');
+        assert(revealSrc.includes("this._revealMonitorScope.connect(stage, 'captured-event'"),
+            'IslandRevealController must monitor stage motion events during transient fullscreen reveal');
+        assert(revealSrc.includes('isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {})'),
+            'IslandRevealController.isPointerHoldingReveal must accept options including ignorePillHover');
+        assert(revealSrc.includes('!ignorePillHover && pointerX === null && pointerY === null && pill.hover'),
+            'IslandRevealController.isPointerHoldingReveal must only short-circuit on pill.hover when ignorePillHover is false and coords are omitted');
+        assert(revealSrc.includes('ignorePillHover: true'),
+            'IslandRevealController leave handler must ignore stale G_SIGNAL_RUN_LAST pill.hover');
+        assert(revealSrc.includes('this.isPointerHoldingReveal({pointerX: px, pointerY: py})'),
+            'IslandRevealController stage motion monitor must pass explicit pointer coordinates as an options object');
+        assert(revealSrc.includes('pointerHolding && !pill.hover &&'),
+            'IslandRevealController.scheduleFullscreenRehide must reschedule for Wayland corridor hold when not hovering pill');
+        assert(!revealSrc.includes('pointerHolding && !this._revealMonitorScope'),
+            'IslandRevealController.scheduleFullscreenRehide must not gate corridor reschedule on !this._revealMonitorScope');
+        assert(src.includes('setMenuOpen(open)') && revealSrc.includes('setMenuOpen(open)'),
+            'IslandShell and IslandRevealController must track open shell menus to avoid premature fullscreen rehide');
         assert(src.includes('this._snapViewsToCompact()'), 'IslandShell must snap views to compact when hiding for fullscreen');
-        assert(src.includes('animate: decision.animate && !this._hiddenForFullscreen'), 'IslandShell.relayout must snap silently while hidden for fullscreen');
+        assert(src.includes('animate: decision.animate && !this._reveal.hiddenForFullscreen'),
+            'IslandShell.relayout must snap silently while hidden for fullscreen');
     });
 
     test('animator.js hardens slideFullscreen against oversized height and unmapped hide', async () => {
@@ -757,10 +772,10 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     });
 
     test('expand-on-hover defaults to false, stays opt-in in prefs, and never expands during fullscreen edge-reveal', async () => {
-        const [schemaSrc, prefsSrc, shellSrc, visualSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, interactSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
-            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandInteractionController.js'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
@@ -770,10 +785,10 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         );
         assert(prefsSrc.includes("'expand-on-hover'"),
             'prefs.js must keep the expand-on-hover opt-in toggle');
-        assert(shellSrc.includes('inFullscreen: this._fullscreenState.effectiveFullscreenHiding'),
-            'IslandShell must pass fullscreen hiding state to canHoverExpand()');
-        assert(shellSrc.includes('fullscreenPeek: this._fullscreenState.isRevealed'),
-            'IslandShell must pass fullscreen reveal state to canHoverExpand()');
+        assert(interactSrc.includes('inFullscreen: this._reveal.fullscreenState.effectiveFullscreenHiding'),
+            'IslandInteractionController must pass fullscreen hiding state to canHoverExpand()');
+        assert(interactSrc.includes('fullscreenPeek: this._reveal.fullscreenState.isRevealed'),
+            'IslandInteractionController must pass fullscreen reveal state to canHoverExpand()');
         assert(visualSrc.includes('06-click-expanded'),
             'Visual test scenario should capture 06-click-expanded via click interaction');
         assert(!visualSrc.includes('06-hover-expanded'),
@@ -781,10 +796,12 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     });
 
     test('incoming notifications render below the compact pill and reveal/rehide cleanly in fullscreen', async () => {
-        const [notifSrc, extSrc, shellSrc, animatorSrc, bannerSrc] = await Promise.all([
+        const [notifSrc, extSrc, shellSrc, geomSrc, revealSrc, animatorSrc, bannerSrc] = await Promise.all([
             readTextFile('extensions/island/services/notificationService.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
+            readTextFile('extensions/island/ui/islandRevealController.js'),
             readTextFile('extensions/island/ui/animator.js'),
             readTextFile('extensions/island/ui/notificationBannerView.js'),
         ]);
@@ -798,12 +815,12 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
 
         assert(shellSrc.includes('this._compactStack'),
             'IslandShell must stack compactView and pushBannerView vertically so notifications appear below the pill');
-        assert(shellSrc.includes('height = compactDims.height + bannerHeight'),
-            'IslandShell push geometry must sum compact header height and notification banner height');
-        assert(shellSrc.includes('this._fullscreenState.revealForNotification()'),
-            'IslandShell.showPushNotification must reveal the pill when a notification arrives in fullscreen');
-        assert(shellSrc.includes('this._fullscreenState.canRehide('),
-            'IslandShell must guard fullscreen rehide via FullscreenStateMachine.canRehide()');
+        assert(geomSrc.includes('height = compactDims.height + bannerHeight'),
+            'IslandGeometryCalculator push geometry must sum compact header height and notification banner height');
+        assert(revealSrc.includes('this._fullscreenState.revealForNotification()'),
+            'IslandRevealController.showPushNotification must reveal the pill when a notification arrives in fullscreen');
+        assert(revealSrc.includes('this._fullscreenState.canRehide('),
+            'IslandRevealController must guard fullscreen rehide via FullscreenStateMachine.canRehide()');
         assert(shellSrc.includes('this._animator.animateBannerVisibility('),
             'IslandShell must animate push banner visibility while keeping compactView visible');
         assert(animatorSrc.includes('animateBannerVisibility('),
@@ -813,11 +830,12 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     });
 
     test('always-visible fullscreen clarity, slim top-hugging mode, and zero-struts contracts are wired end-to-end', async () => {
-        const [schemaSrc, prefsSrc, extSrc, shellSrc, barrierSrc, cssSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, extSrc, shellSrc, geomSrc, barrierSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/services/topEdgeBarrier.js'),
             readTextFile('extensions/island/stylesheet.css'),
         ]);
@@ -840,25 +858,25 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         assert(prefsSrc.includes('always visible above fullscreen windows without reserving workspace space'),
             'prefs.js must clarify always-visible fullscreen behavior without reserving workspace space');
 
-        // Extension watcher & IslandShell wiring
+        // Extension watcher & IslandGeometryCalculator wiring
         assert(extSrc.includes("'top-hugging-mode'"),
             'extension.js must watch top-hugging-mode for live relayout');
-        assert(shellSrc.includes('computeEffectiveTopMargin('),
-            'IslandShell must compute effective top margin via computeEffectiveTopMargin');
-        assert(shellSrc.includes('computeEffectiveCompactHeight('),
-            'IslandShell must compute effective compact height via computeEffectiveCompactHeight');
-        assert(shellSrc.includes('formatCompactSurfaceStyle('),
-            'IslandShell must format compact surface styles via formatCompactSurfaceStyle');
-        assert(shellSrc.includes('nomon-island-pill-top-hugging'),
-            'IslandShell must toggle .nomon-island-pill-top-hugging on surface');
+        assert(geomSrc.includes('computeEffectiveTopMargin('),
+            'IslandGeometryCalculator must compute effective top margin via computeEffectiveTopMargin');
+        assert(geomSrc.includes('computeEffectiveCompactHeight('),
+            'IslandGeometryCalculator must compute effective compact height via computeEffectiveCompactHeight');
+        assert(geomSrc.includes('formatCompactSurfaceStyle('),
+            'IslandGeometryCalculator must format compact surface styles via formatCompactSurfaceStyle');
+        assert(geomSrc.includes('nomon-island-pill-top-hugging'),
+            'IslandGeometryCalculator must toggle .nomon-island-pill-top-hugging on surface');
 
         // Zero workspace struts preserved everywhere
-        assert(!shellSrc.includes('affectsStruts: true'),
-            'IslandShell must never reserve workspace struts');
+        assert(!shellSrc.includes('affectsStruts: true') && !geomSrc.includes('affectsStruts: true'),
+            'IslandShell and IslandGeometryCalculator must never reserve workspace struts');
         assert(!barrierSrc.includes('affectsStruts: true'),
             'TopEdgeBarrier must never reserve workspace struts');
-        assert(shellSrc.includes('affectsStruts: false'),
-            'IslandShell must explicitly set affectsStruts: false');
+        assert(geomSrc.includes('affectsStruts: false') && shellSrc.includes('CHROME_OPTIONS'),
+            'IslandGeometryCalculator and IslandShell must explicitly enforce affectsStruts: false via CHROME_OPTIONS');
 
         // Stylesheet top-hugging rules
         assert(cssSrc.includes('.nomon-island-pill-top-hugging'),
