@@ -12,6 +12,13 @@ export const MAX_SCALE = 10.0;
 export const MIN_COMPACT_HEIGHT = 26;
 export const MAX_COMPACT_HEIGHT = 44;
 export const DEFAULT_COMPACT_HEIGHT = 32;
+export const TOP_HUGGING_COMPACT_HEIGHT = 24;
+export const MICRO_CAPSULE_HEIGHT = 18;
+export const MICRO_CAPSULE_MIN_WIDTH = 64;
+export const MICRO_CAPSULE_DEFAULT_WIDTH = 68;
+export const MICRO_CAPSULE_TOP_MARGIN = 4;
+export const MICRO_CAPSULE_COLLAPSE_DELAY_MS = 400;
+export const DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18;
 
 const MIN_ANIMATION_DURATION_MS = 40;
 const SMALL_DELTA_THRESHOLD_PX = 48;
@@ -264,9 +271,11 @@ export function canHoverExpand({
     fullscreenPeek = false,
     inOverview = false,
     mode = 'compact',
+    microPillMode = false,
 } = {}) {
     return Boolean(
         expandOnHover &&
+        !microPillMode &&
         !destroyed &&
         !hiddenForFullscreen &&
         !inFullscreen &&
@@ -457,12 +466,166 @@ export function resolveCompactHeight(rawHeight) {
 }
 
 /**
- * Computes compact pill styling metrics derived from compact-height:
- * - borderRadius: Math.round(height / 2) for a true capsule silhouette
- * - verticalPadding: scaled smoothly from 2px (at 26px) to 6px (at 44px)
- * - innerMinHeight: logical height minus the 2px outer surface border
+ * Resolves the effective top margin (px) for the island pill.
+ * - Returns 0 in slim top-hugging mode so the pill attaches flush to the top
+ *   screen edge without reserving workspace struts.
+ * - Returns MICRO_CAPSULE_TOP_MARGIN (4px) when resting in floating
+ *   micro-capsule mode so it floats subtly away from the screen edge.
  */
-export function computeCompactPillStyle(height) {
+export function computeEffectiveTopMargin(
+    rawTopMargin,
+    topHuggingMode = false,
+    {microCapsule = false} = {}
+) {
+    if (topHuggingMode)
+        return 0;
+
+    if (microCapsule)
+        return MICRO_CAPSULE_TOP_MARGIN;
+
+    if (!Number.isFinite(rawTopMargin))
+        return 0;
+
+    return Math.max(0, Math.round(rawTopMargin));
+}
+
+/**
+ * Pure state guard for deciding whether the island should rest in its
+ * Micro-Capsule (mini dot pill) state.
+ *
+ * Rests in Micro-Capsule only when micro-pill-mode is enabled, the island is
+ * in compact mode, not hovered/revealed, outside Activities Overview, no shell
+ * menu is open, and not hidden or temporarily revealed in fullscreen.
+ */
+export function shouldRestInMicroCapsule({
+    microPillMode = false,
+    mode = 'compact',
+    hovered = false,
+    inOverview = false,
+    menuOpen = false,
+    fullscreenPeek = false,
+    fullscreenNotificationReveal = false,
+    hiddenForFullscreen = false,
+} = {}) {
+    return Boolean(
+        microPillMode &&
+        mode === 'compact' &&
+        !hovered &&
+        !inOverview &&
+        !menuOpen &&
+        !fullscreenPeek &&
+        !fullscreenNotificationReveal &&
+        !hiddenForFullscreen
+    );
+}
+
+/**
+ * Computes logical styling metrics for the resting Micro-Capsule.
+ * - Always 18px tall with a 9px capsule radius (applied to bottom corners only
+ *   when top-hugging mode is also active).
+ * - Floats 4px from the top edge unless top-hugging mode pins it to 0px.
+ */
+export function computeMicroCapsuleStyle({topHuggingMode = false} = {}) {
+    const height = MICRO_CAPSULE_HEIGHT;
+    return {
+        height,
+        minWidth: MICRO_CAPSULE_MIN_WIDTH,
+        defaultWidth: MICRO_CAPSULE_DEFAULT_WIDTH,
+        borderRadius: Math.round(height / 2),
+        topMargin: topHuggingMode ? 0 : MICRO_CAPSULE_TOP_MARGIN,
+        verticalPadding: topHuggingMode ? 1 : 2,
+        horizontalPadding: 10,
+        innerMinHeight: Math.max(0, height - (topHuggingMode ? 1 : 2)),
+    };
+}
+
+/**
+ * Computes scaled Micro-Capsule width (px) from measured natural width once
+ * mapped on stage, or falls back to a clean dot-count estimate around 64-76px
+ * before mapping.
+ */
+export function computeMicroCapsuleWidth({
+    measuredNaturalWidth = 0,
+    dotCount = 1,
+    hasStatusDot = false,
+    scaleFactor = 1,
+} = {}) {
+    const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+    const minWidth = Math.max(MIN_DIMENSION, Math.round(MICRO_CAPSULE_MIN_WIDTH * safeScale));
+    const safeNat = finiteOr(measuredNaturalWidth, 0);
+
+    if (safeNat > 0) {
+        const chromeAllowance = Math.round(4 * safeScale);
+        return Math.max(minWidth, Math.ceil(safeNat) + chromeAllowance);
+    }
+
+    const safeDots = clamp(Math.round(finiteOr(dotCount, 1)), 1, 5);
+    const activeDashWidth = 12;
+    const inactiveDotWidth = 4;
+    const dotSpacing = 4;
+    const dotsContentWidth = activeDashWidth + (safeDots - 1) * (inactiveDotWidth + dotSpacing);
+    const statusWidth = hasStatusDot ? 9 : 0;
+    const paddingAndChrome = 24;
+    const logicalWidth = Math.max(
+        MICRO_CAPSULE_DEFAULT_WIDTH,
+        dotsContentWidth + statusWidth + paddingAndChrome
+    );
+    return Math.max(minWidth, Math.round(logicalWidth * safeScale));
+}
+
+/**
+ * Resolves the single subtle status accent dot shown inside the Micro-Capsule.
+ * Priority: screen recording (red) > unread notifications (accent) > active media (green) > none.
+ */
+export function resolveMicroCapsuleStatus({
+    isRecording = false,
+    hasUnreadNotifications = false,
+    mediaPlaying = false,
+} = {}) {
+    if (isRecording)
+        return 'recording';
+    if (hasUnreadNotifications)
+        return 'notification';
+    if (mediaPlaying)
+        return 'media';
+    return 'none';
+}
+
+/**
+ * Resolves the effective compact pill height (px).
+ * Uses the slimmer TOP_HUGGING_COMPACT_HEIGHT (24px) when top-hugging mode is
+ * active; otherwise resolves compact-height within [26, 44] px.
+ */
+export function computeEffectiveCompactHeight(rawHeight, topHuggingMode = false) {
+    if (topHuggingMode)
+        return TOP_HUGGING_COMPACT_HEIGHT;
+
+    return resolveCompactHeight(rawHeight);
+}
+
+/**
+ * Computes compact pill styling metrics derived from compact-height:
+ * - In floating mode (topHuggingMode = false):
+ *   - borderRadius: Math.round(height / 2) for a true capsule silhouette
+ *   - verticalPadding: scaled smoothly from 2px (at 26px) to 6px (at 44px)
+ *   - innerMinHeight: logical height minus the 2px outer surface border
+ * - In slim top-hugging mode (topHuggingMode = true):
+ *   - height: TOP_HUGGING_COMPACT_HEIGHT (24px)
+ *   - borderRadius: 12px (applied to bottom corners only)
+ *   - verticalPadding: 1px to keep compact icons and labels unclipped
+ *   - innerMinHeight: logical height minus the 1px bottom border (top border is 0)
+ */
+export function computeCompactPillStyle(height, {topHuggingMode = false} = {}) {
+    if (topHuggingMode) {
+        const safeHeight = TOP_HUGGING_COMPACT_HEIGHT;
+        return {
+            height: safeHeight,
+            borderRadius: Math.round(safeHeight / 2),
+            verticalPadding: 1,
+            innerMinHeight: Math.max(0, safeHeight - 1),
+        };
+    }
+
     const safeHeight = resolveCompactHeight(height);
     const borderRadius = Math.round(safeHeight / 2);
     const verticalPadding = clamp(Math.round((safeHeight - 20) / 4), 2, 6);
@@ -549,11 +712,31 @@ export function computeSurfaceBorderRadius({
 }
 
 /**
+ * Formats the inline surface style string for a resolved compact border radius.
+ * - Returns null when radius is null (non-compact modes defer to stylesheet).
+ * - In top-hugging mode, flattens top corners (`0 0 <r>px <r>px`) and removes
+ *   the top border (`border-top-width: 0`) for a clean top-edge notch.
+ */
+export function formatCompactSurfaceStyle(radius, {topHuggingMode = false} = {}) {
+    if (radius === null || radius === undefined || !Number.isFinite(radius))
+        return null;
+
+    const safeRadius = Math.max(1, Math.round(radius));
+    if (topHuggingMode)
+        return `border-radius: 0 0 ${safeRadius}px ${safeRadius}px; border-top-width: 0;`;
+
+    return `border-radius: ${safeRadius}px;`;
+}
+
+/**
  * Computes the safe top-edge fullscreen reveal segment on the primary monitor:
- * - Scoped tightly to the compact pill's centered horizontal region
- *   (`compactWidth + sensorPaddingX * 2`, clamped by `minBarrierWidth` and
- *   left/right `edgeMarginX` so browser tabs, window controls, the top-left
- *   GNOME Hot Corner, and adjacent side monitors stay untouched).
+ * - Spans a generous central portion of the primary monitor's top edge (~64%
+ *   by default via `edgeMarginRatio = 0.18` on each side) so natural upward
+ *   mouse flicks/bumps reliably trigger without needing a dead-center bullseye,
+ *   while keeping the top-left GNOME Hot Corner, left browser tabs (e.g. x=180
+ *   on 1280px), and top-right window controls safely excluded.
+ * - Still honors `compactWidth + sensorPaddingX * 2` on narrower screens,
+ *   clamped to `[scaledEdgeMarginX, primaryMonitor.width - scaledEdgeMarginX]`.
  * - Subtracts any horizontal span covered by a monitor positioned directly
  *   above the primary monitor so vertical pointer travel is never blocked.
  */
@@ -564,6 +747,7 @@ export function computeTopEdgeSegment({
     scaleFactor = 1,
     sensorPaddingX = 24,
     edgeMarginX = 64,
+    edgeMarginRatio = DEFAULT_TOP_EDGE_MARGIN_RATIO,
     adjacentMarginX = 16,
     minBarrierWidth = 48,
     hoverStripHeight = 6,
@@ -578,18 +762,28 @@ export function computeTopEdgeSegment({
     const scaledMinWidth = Math.round(minBarrierWidth * scale);
     const stripHeight = Math.max(2, Math.round(hoverStripHeight * scale));
 
-    const maxSafeWidth = primaryMonitor.width - scaledEdgeMarginX * 2;
-    if (maxSafeWidth < scaledMinWidth)
+    const hardMaxWidth = primaryMonitor.width - scaledEdgeMarginX * 2;
+    if (hardMaxWidth < scaledMinWidth)
         return null;
+
+    const safeMarginRatio = Number.isFinite(edgeMarginRatio)
+        ? clamp(edgeMarginRatio, 0, 0.45)
+        : DEFAULT_TOP_EDGE_MARGIN_RATIO;
+    const safeEdgeMarginX = Math.max(
+        scaledEdgeMarginX,
+        Math.round(primaryMonitor.width * safeMarginRatio)
+    );
+    const centralSpanWidth = Math.max(0, primaryMonitor.width - safeEdgeMarginX * 2);
 
     const safeCompactWidth = Number.isFinite(compactWidth) && compactWidth > 0
         ? Math.round(compactWidth)
         : 0;
     const desiredWidth = Math.max(
+        centralSpanWidth,
         safeCompactWidth + scaledPaddingX * 2,
         scaledMinWidth
     );
-    const width = Math.min(desiredWidth, maxSafeWidth);
+    const width = Math.min(desiredWidth, hardMaxWidth);
     const initialX1 = primaryMonitor.x + Math.round((primaryMonitor.width - width) / 2);
     const initialX2 = initialX1 + width;
     const y = primaryMonitor.y;

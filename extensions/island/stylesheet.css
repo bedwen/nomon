@@ -15,9 +15,96 @@
     box-shadow: none;
 }
 
+.nomon-island-pill-top-hugging {
+    border-top-width: 0;
+    border-radius: 0 0 16px 16px;
+}
+
+.nomon-island-pill-top-hugging.nomon-island-pill-expanded {
+    border-top-width: 0;
+    border-radius: 0 0 24px 24px;
+}
+
+.nomon-island-pill-micro {
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+.nomon-island-micro-capsule {
+    padding: 2px 10px;
+    spacing: 6px;
+}
+
+.nomon-island-micro-dots {
+    spacing: 4px;
+}
+
+.nomon-island-micro-dot {
+    width: 4px;
+    height: 4px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.34);
+    transition-duration: 140ms;
+}
+
+.nomon-island-micro-dot-edge {
+    width: 3px;
+    height: 3px;
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+.nomon-island-micro-dot-active {
+    width: 12px;
+    height: 4px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.94);
+}
+
+.nomon-island-micro-status-dot {
+    width: 4px;
+    height: 4px;
+    border-radius: 999px;
+    background-color: #78aeed;
+    transition-duration: 140ms;
+}
+
+.nomon-island-micro-status-recording {
+    background-color: #ff453a;
+}
+
+.nomon-island-micro-status-notification {
+    background-color: #78aeed;
+}
+
+.nomon-island-micro-status-media {
+    background-color: #30d158;
+}
+
 .nomon-island-compact {
     padding: 3px 14px;
     spacing: 8px;
+}
+
+.nomon-island-compact-top-hugging {
+    spacing: 6px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-pill-quick-btn {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-workspace-badge {
+    min-height: 16px;
+    padding: 0 6px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-workspace-badge-dots {
+    padding: 2px 7px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-rec-btn {
+    padding: 0 7px;
 }
 
 .nomon-island-info {

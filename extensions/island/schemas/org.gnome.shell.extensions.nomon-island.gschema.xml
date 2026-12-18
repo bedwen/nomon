@@ -14,12 +14,12 @@
     <key name="hide-in-fullscreen" type="b">
       <default>true</default>
       <summary>Auto-hide in fullscreen</summary>
-      <description>Automatically slides the island out of view when a fullscreen window is active on the primary monitor.</description>
+      <description>Automatically slides the island out of view when a fullscreen window is active on the primary monitor. Disable to keep the island always visible above fullscreen windows without reserving workspace space.</description>
     </key>
     <key name="fullscreen-hover-reveal" type="b">
       <default>true</default>
       <summary>Reveal on top-edge hover in fullscreen</summary>
-      <description>Slides the compact island down when moving the pointer to the top-center screen edge during fullscreen.</description>
+      <description>Slides the compact island down when moving the pointer to the top screen edge during fullscreen.</description>
     </key>
     <key name="show-workspace-indicator" type="b">
       <default>true</default>
@@ -75,6 +75,16 @@
       <default>['&lt;Super&gt;&lt;Alt&gt;i']</default>
       <summary>Toggle Nomon Island shortcut</summary>
       <description>Global shortcut to reveal the compact pill in fullscreen or toggle the island.</description>
+    </key>
+    <key name="top-hugging-mode" type="b">
+      <default>false</default>
+      <summary>Slim top-hugging mode</summary>
+      <description>Attaches a slimmer compact pill flush against the top screen edge with flat top corners without reserving workspace space.</description>
+    </key>
+    <key name="micro-pill-mode" type="b">
+      <default>false</default>
+      <summary>Micro-capsule resting mode</summary>
+      <description>Shrinks the idle island into a tiny floating micro-capsule showing workspace dots and subtle status indicators; hover to reveal the full compact pill.</description>
     </key>
     <key name="top-margin" type="i">
       <default>8</default>

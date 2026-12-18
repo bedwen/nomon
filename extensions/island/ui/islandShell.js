@@ -21,16 +21,23 @@ import {
     resolveVolumeScrollDelta,
 } from '../services/workspaceService.js';
 import {
+    MICRO_CAPSULE_COLLAPSE_DELAY_MS,
     RelayoutCache,
     canHoverExpand,
     classifyExpandedDismissEvent,
     computeCompactPillStyle,
     computeCompactWidth,
+    computeEffectiveCompactHeight,
+    computeEffectiveTopMargin,
     computeFullscreenVisibility,
+    computeMicroCapsuleStyle,
+    computeMicroCapsuleWidth,
     computeSurfaceBorderRadius,
+    formatCompactSurfaceStyle,
     isPointerInTopRevealZone,
     resolveCompactHeight,
     shouldRehideFullscreenPeek,
+    shouldRestInMicroCapsule,
 } from './motionLogic.js';
 
 const MIN_PILL_DIMENSION = 1;
@@ -50,6 +57,7 @@ export class IslandShell {
     constructor(tracker, settings, {
         animator,
         compactView,
+        microCapsuleView = null,
         expandedView,
         pushBannerView,
         edgeBarrier,
@@ -61,6 +69,7 @@ export class IslandShell {
         this._settings = settings;
         this._animator = animator;
         this._compactView = compactView;
+        this._microCapsuleView = microCapsuleView;
         this._expandedView = expandedView;
         this._pushBannerView = pushBannerView;
         this._edgeBarrier = edgeBarrier;
@@ -91,15 +100,23 @@ export class IslandShell {
         this._menuOpen = false;
         this._isShrinking = false;
         this._shrinkingFromExpanded = false;
+        this._microRevealed = false;
+        this._isMicroCapsule = false;
         this._hoverOpenTimer = 0;
         this._hoverCloseTimer = 0;
+        this._microCollapseTimer = 0;
         this._fullscreenHideTimer = 0;
         this._pushDismissTimer = 0;
         this._lastCompactViewStyle = null;
+        this._lastMicroCapsuleStyle = null;
         this._lastSurfaceStyle = null;
+        this._lastTopHuggingMode = null;
+        this._lastMicroCapsuleClass = null;
         this._destroyed = false;
 
+        this._isMicroCapsule = this._shouldBeMicroCapsule();
         this._syncCompactViewStyle();
+        this._syncMicroCapsuleStyle();
         const scaleFactor = this._getScaleFactor();
         const initialGeometry = this._computeTargetGeometry();
         this._relayoutCache = new RelayoutCache(initialGeometry);
@@ -155,8 +172,11 @@ export class IslandShell {
         if (this._pushBannerView)
             this._compactStack.add_child(this._pushBannerView.actor);
 
+        if (this._microCapsuleView)
+            this._contentBox.add_child(this._microCapsuleView.actor);
         this._contentBox.add_child(this._compactStack);
         this._contentBox.add_child(this._expandedView.actor);
+        this._snapViewsToCompact();
 
         this._surface.add_child(this._contentBox);
         this._pill.add_child(this._surface);
@@ -275,16 +295,79 @@ export class IslandShell {
         return Number.isFinite(factor) && factor > 0 ? factor : 1;
     }
 
+    _isTopHuggingMode() {
+        return Boolean(this._settings.get_boolean('top-hugging-mode'));
+    }
+
+    _isMicroPillMode() {
+        return Boolean(
+            this._microCapsuleView &&
+            typeof this._settings.get_boolean === 'function' &&
+            this._settings.get_boolean('micro-pill-mode')
+        );
+    }
+
+    _shouldBeMicroCapsule({ignoreReveal = false} = {}) {
+        return shouldRestInMicroCapsule({
+            microPillMode: this._isMicroPillMode(),
+            mode: this._mode,
+            hovered: Boolean(
+                !ignoreReveal &&
+                (this._microRevealed || (this._hasLivePill() && this._pill.hover))
+            ),
+            inOverview: this._inOverview,
+            menuOpen: this._menuOpen,
+            fullscreenPeek: this._fullscreenPeek,
+            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
+            hiddenForFullscreen: this._hiddenForFullscreen,
+        });
+    }
+
+    _getEffectiveTopMargin(microCapsule = this._isMicroCapsule) {
+        return computeEffectiveTopMargin(
+            this._settings.get_int('top-margin'),
+            this._isTopHuggingMode(),
+            {microCapsule: Boolean(microCapsule)}
+        );
+    }
+
     _getCompactHeight() {
-        return resolveCompactHeight(this._settings.get_int('compact-height'));
+        const rawHeight = resolveCompactHeight(this._settings.get_int('compact-height'));
+        return computeEffectiveCompactHeight(rawHeight, this._isTopHuggingMode());
+    }
+
+    _syncMicroCapsuleStyle() {
+        if (!this._isActorAlive(this._microCapsuleView?.actor))
+            return;
+
+        const topHuggingMode = this._isTopHuggingMode();
+        const {innerMinHeight, verticalPadding, horizontalPadding} = computeMicroCapsuleStyle({
+            topHuggingMode,
+        });
+        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px ${horizontalPadding}px;`;
+        if (this._lastMicroCapsuleStyle === nextStyle)
+            return;
+
+        this._lastMicroCapsuleStyle = nextStyle;
+        this._microCapsuleView.actor.set_style(nextStyle);
     }
 
     _syncCompactViewStyle() {
         if (!this._isActorAlive(this._compactView?.actor))
             return;
 
-        const {innerMinHeight, verticalPadding} = computeCompactPillStyle(this._getCompactHeight());
-        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px 14px;`;
+        const topHuggingMode = this._isTopHuggingMode();
+        if (topHuggingMode)
+            this._compactView.actor.add_style_class_name?.('nomon-island-compact-top-hugging');
+        else
+            this._compactView.actor.remove_style_class_name?.('nomon-island-compact-top-hugging');
+
+        const {innerMinHeight, verticalPadding} = computeCompactPillStyle(
+            this._getCompactHeight(),
+            {topHuggingMode}
+        );
+        const horizontalPadding = topHuggingMode ? 12 : 14;
+        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px ${horizontalPadding}px;`;
         if (this._lastCompactViewStyle === nextStyle)
             return;
 
@@ -296,20 +379,40 @@ export class IslandShell {
         if (!this._isActorAlive(this._surface))
             return;
 
+        const topHuggingMode = this._isTopHuggingMode();
+        if (this._lastTopHuggingMode !== topHuggingMode) {
+            this._lastTopHuggingMode = topHuggingMode;
+            if (topHuggingMode)
+                this._surface.add_style_class_name?.('nomon-island-pill-top-hugging');
+            else
+                this._surface.remove_style_class_name?.('nomon-island-pill-top-hugging');
+        }
+
+        const isMicro = Boolean(this._mode === 'compact' && this._isMicroCapsule);
+        if (this._lastMicroCapsuleClass !== isMicro) {
+            this._lastMicroCapsuleClass = isMicro;
+            if (isMicro)
+                this._surface.add_style_class_name?.('nomon-island-pill-micro');
+            else
+                this._surface.remove_style_class_name?.('nomon-island-pill-micro');
+        }
+
         let nextStyle = null;
         if (this._mode === 'compact') {
             const scaleFactor = this._getScaleFactor();
+            const fallbackHeight = isMicro
+                ? computeMicroCapsuleStyle({topHuggingMode}).height
+                : this._getCompactHeight();
             const logicalHeight = geometry?.height > 0
                 ? Math.round(geometry.height / scaleFactor)
-                : this._getCompactHeight();
+                : fallbackHeight;
             const compactRadius = Math.round(logicalHeight / 2);
             const radius = computeSurfaceBorderRadius({
                 mode: this._mode,
                 compactRadius,
                 isShrinkingFromExpanded: this._shrinkingFromExpanded,
             });
-            if (radius !== null)
-                nextStyle = `border-radius: ${radius}px;`;
+            nextStyle = formatCompactSurfaceStyle(radius, {topHuggingMode});
         }
 
         if (this._lastSurfaceStyle === nextStyle)
@@ -373,12 +476,12 @@ export class IslandShell {
         if (!this._isActorAlive(this._menuAnchor) || !geometry)
             return;
 
-        // Always anchor shell menus (Quick Settings / Calendar) to the compact
-        // pill bounds so their vertical origin never drifts to an expanded
-        // card's height during collapse animations or before Clutter reallocates.
-        const anchorGeometry = this._mode === 'compact'
+        // Always anchor shell menus (Quick Settings / Calendar) to the full compact
+        // pill bounds so their vertical origin never drifts to an expanded card's
+        // height or a resting micro-capsule's dimensions.
+        const anchorGeometry = this._mode === 'compact' && !this._isMicroCapsule
             ? geometry
-            : (this._computeTargetGeometry('compact') ?? geometry);
+            : (this._computeTargetGeometry('compact', {forceFullCompact: true}) ?? geometry);
 
         const safeWidth = Math.max(MIN_PILL_DIMENSION, Math.round(anchorGeometry.width));
         const safeHeight = Math.max(MIN_PILL_DIMENSION, Math.round(anchorGeometry.height));
@@ -415,6 +518,7 @@ export class IslandShell {
             this._pill,
             this._surface,
             this._contentBox,
+            this._microCapsuleView?.actor,
             this._compactStack,
             this._compactView?.actor,
             this._expandedView?.actor,
@@ -480,6 +584,11 @@ export class IslandShell {
                 return Clutter.EVENT_PROPAGATE;
             }
 
+            if (this._mode === 'compact' && this._isMicroPillMode()) {
+                this._microRevealed = true;
+                this._syncMicroCapsuleState({animate: true, kind: 'expand'});
+            }
+
             if (!canHoverExpand({
                 expandOnHover: this._settings.get_boolean('expand-on-hover'),
                 destroyed: this._destroyed,
@@ -488,6 +597,7 @@ export class IslandShell {
                 fullscreenPeek: this._fullscreenPeek || this._fullscreenNotificationReveal,
                 inOverview: this._inOverview,
                 mode: this._mode,
+                microPillMode: this._isMicroPillMode(),
             }))
                 return Clutter.EVENT_PROPAGATE;
 
@@ -501,6 +611,7 @@ export class IslandShell {
                     fullscreenPeek: this._fullscreenPeek || this._fullscreenNotificationReveal,
                     inOverview: this._inOverview,
                     mode: this._mode,
+                    microPillMode: this._isMicroPillMode(),
                 }))
                     this.setMode('expanded', {source: 'hover'});
                 return false;
@@ -540,6 +651,9 @@ export class IslandShell {
                 }
                 return Clutter.EVENT_PROPAGATE;
             }
+
+            if (this._mode === 'compact' && this._isMicroPillMode() && !this._isMicroCapsule)
+                this._scheduleMicroCollapse();
 
             if (this._inFullscreen &&
                 (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal))
@@ -581,6 +695,17 @@ export class IslandShell {
             this.setMode('expanded', {source: 'click'});
         });
         this._compactView.clickActor.add_action(compactClick);
+
+        if (this._isActorAlive(this._microCapsuleView?.actor)) {
+            const microClick = new Clutter.ClickGesture();
+            this._tracker.connect(microClick, 'recognize', () => {
+                if (this._mode !== 'compact')
+                    return;
+                this._cancelHoverTimers();
+                this.setMode('expanded', {source: 'click'});
+            });
+            this._microCapsuleView.actor.add_action(microClick);
+        }
 
         // Mouse wheel or touchpad scroll over the compact pill switches
         // workspaces when enabled; otherwise it adjusts system volume directly.
@@ -635,6 +760,72 @@ export class IslandShell {
             this._tracker.removeSource(this._hoverCloseTimer);
             this._hoverCloseTimer = 0;
         }
+        this._cancelMicroCollapseTimer();
+    }
+
+    _cancelMicroCollapseTimer() {
+        if (this._microCollapseTimer) {
+            this._tracker.removeSource(this._microCollapseTimer);
+            this._microCollapseTimer = 0;
+        }
+    }
+
+    _scheduleMicroCollapse(delayMs = MICRO_CAPSULE_COLLAPSE_DELAY_MS) {
+        this._cancelMicroCollapseTimer();
+        if (!this._hasLivePill() || !this._isMicroPillMode())
+            return;
+
+        this._microCollapseTimer = this._tracker.timeout(delayMs, () => {
+            this._microCollapseTimer = 0;
+            if (!this._hasLivePill() || this._pill.hover)
+                return false;
+            this._microRevealed = false;
+            this._syncMicroCapsuleState({animate: true, kind: 'collapse'});
+            return false;
+        });
+    }
+
+    _syncMicroCapsuleState({animate = true, kind = null} = {}) {
+        if (!this._hasLivePill())
+            return false;
+
+        const nextMicro = this._shouldBeMicroCapsule();
+        if (this._isMicroCapsule === nextMicro)
+            return false;
+
+        this._isMicroCapsule = nextMicro;
+        if (this._mode === 'compact' &&
+            this._isActorAlive(this._microCapsuleView?.actor) &&
+            this._isActorAlive(this._compactStack)) {
+            if (animate && !this._hiddenForFullscreen) {
+                this._animator.crossfadeViews(
+                    this._microCapsuleView.actor,
+                    this._compactStack,
+                    !nextMicro,
+                    () => !this._destroyed && this._mode === 'compact' && this._isMicroCapsule === nextMicro
+                );
+            } else {
+                this._snapViewsToCompact();
+            }
+            this.relayout(animate, kind ?? (nextMicro ? 'collapse' : 'expand'));
+        }
+
+        return true;
+    }
+
+    syncMicroPillMode() {
+        if (!this._hasLivePill())
+            return;
+
+        if (!this._isMicroPillMode()) {
+            this._cancelMicroCollapseTimer();
+            this._microRevealed = false;
+        } else if (!this._pill.hover) {
+            this._microRevealed = false;
+        }
+
+        if (!this._syncMicroCapsuleState({animate: true}))
+            this.relayout(true, 'resize');
     }
 
     _cancelFullscreenHideTimer() {
@@ -706,8 +897,13 @@ export class IslandShell {
         this._menuOpen = nextOpen;
         if (this._menuOpen) {
             this._cancelFullscreenHideTimer();
+            this._cancelMicroCollapseTimer();
+            this._syncMicroCapsuleState({animate: true, kind: 'expand'});
             return;
         }
+
+        if (this._mode === 'compact' && this._isMicroPillMode() && !this._pill.hover)
+            this._scheduleMicroCollapse();
 
         if (shouldRehideFullscreenPeek({
             inFullscreen: this._inFullscreen,
@@ -773,6 +969,8 @@ export class IslandShell {
 
         const wasHidden = this._hiddenForFullscreen;
         this._inOverview = inOverview;
+        if (!inOverview)
+            this._microRevealed = Boolean(this._pill.hover);
         if (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal) {
             this._fullscreenPeek = false;
             this._fullscreenPeekViaHover = false;
@@ -780,7 +978,8 @@ export class IslandShell {
             this._cancelFullscreenHideTimer();
         }
 
-        this.relayout(!wasHidden, 'overview');
+        if (!this._syncMicroCapsuleState({animate: !wasHidden, kind: 'overview'}))
+            this.relayout(!wasHidden, 'overview');
         this._applyVisibility();
     }
 
@@ -801,6 +1000,8 @@ export class IslandShell {
             this._cancelFullscreenHideTimer();
         }
         this._applyVisibility();
+        if (!hidden && !this._hiddenForFullscreen)
+            this._syncMicroCapsuleState({animate: true});
     }
 
     /**
@@ -815,6 +1016,7 @@ export class IslandShell {
         this._fullscreenPeek = true;
         this._fullscreenPeekViaHover = true;
         this.setMode('compact');
+        this._syncMicroCapsuleState({animate: false});
         this._applyVisibility();
 
         // If the pointer never reaches the island, tuck it away again after a short grace.
@@ -831,8 +1033,10 @@ export class IslandShell {
             this._fullscreenPeek = !wasRevealed;
             this._fullscreenPeekViaHover = false;
             this._fullscreenNotificationReveal = false;
-            if (this._fullscreenPeek)
+            if (this._fullscreenPeek) {
                 this.setMode('compact');
+                this._syncMicroCapsuleState({animate: false});
+            }
             this._applyVisibility();
             return;
         }
@@ -965,8 +1169,8 @@ export class IslandShell {
             hoverRevealEnabled: hoverEnabled,
         });
         const actualCompactWidth =
-            (this._mode === 'compact' ? this._relayoutCache.lastGeometry?.width : null) ??
-            this._computeTargetGeometry('compact')?.width ??
+            (this._mode === 'compact' && !this._isMicroCapsule ? this._relayoutCache.lastGeometry?.width : null) ??
+            this._computeTargetGeometry('compact', {forceFullCompact: true})?.width ??
             Math.round((this._settings.get_int('compact-width') || DEFAULT_COMPACT_WIDTH) * scaleFactor);
 
         this._edgeBarrier.syncGeometry(actualCompactWidth, scaleFactor);
@@ -985,7 +1189,9 @@ export class IslandShell {
             actor.scale_y = 1.0;
         };
 
-        snap(this._compactStack, true);
+        const showMicro = Boolean(this._isMicroCapsule && this._isActorAlive(this._microCapsuleView?.actor));
+        snap(this._microCapsuleView?.actor, showMicro);
+        snap(this._compactStack, !showMicro);
         snap(this._compactView?.actor, true);
         snap(this._pushBannerView?.actor, false);
         snap(this._expandedView?.actor, false);
@@ -1014,7 +1220,7 @@ export class IslandShell {
 
             const scaleFactor = this._getScaleFactor();
             const topMargin = Math.round(
-                this._settings.get_int('top-margin') * scaleFactor
+                this._getEffectiveTopMargin() * scaleFactor
             );
             const targetHeight =
                 this._relayoutCache.lastGeometry?.height ??
@@ -1090,9 +1296,18 @@ export class IslandShell {
             return;
 
         const prevMode = this._mode;
+        const prevMicro = this._isMicroCapsule;
         this._mode = nextMode;
         this._workspaceScroll.reset();
         this._volumeScroll.reset();
+
+        if (nextMode === 'compact') {
+            this._microRevealed = Boolean(this._hasLivePill() && this._pill.hover);
+            this._isMicroCapsule = this._shouldBeMicroCapsule();
+        } else {
+            this._microRevealed = false;
+            this._isMicroCapsule = false;
+        }
 
         if (nextMode !== 'push')
             this._cancelPushTimer();
@@ -1123,27 +1338,49 @@ export class IslandShell {
                 this._restoreFocusAfterCollapse();
         }
 
+        const hideActor = actor => {
+            if (!this._isActorAlive(actor))
+                return;
+            actor.remove_all_transitions();
+            actor.visible = false;
+            actor.opacity = 0;
+            actor.translation_y = 0;
+            actor.scale_x = 1.0;
+            actor.scale_y = 1.0;
+        };
+
         const expanding = nextMode !== 'compact';
         const isCompactPushTransition =
             (prevMode === 'compact' && nextMode === 'push') ||
             (prevMode === 'push' && nextMode === 'compact');
 
         if (isCompactPushTransition && this._pushBannerView) {
-            if (this._expandedView?.actor) {
-                this._expandedView.actor.remove_all_transitions();
-                this._expandedView.actor.visible = false;
-                this._expandedView.actor.opacity = 0;
-                this._expandedView.actor.translation_y = 0;
-                this._expandedView.actor.scale_x = 1.0;
-                this._expandedView.actor.scale_y = 1.0;
-            }
-            if (this._compactStack) {
-                this._compactStack.remove_all_transitions();
-                this._compactStack.visible = true;
-                this._compactStack.opacity = 255;
-                this._compactStack.translation_y = 0;
-                this._compactStack.scale_x = 1.0;
-                this._compactStack.scale_y = 1.0;
+            hideActor(this._expandedView?.actor);
+            if (nextMode === 'push' && prevMicro && this._isActorAlive(this._microCapsuleView?.actor)) {
+                this._animator.crossfadeViews(
+                    this._microCapsuleView.actor,
+                    this._compactStack,
+                    true,
+                    () => !this._destroyed && this._mode === 'push'
+                );
+            } else if (nextMode === 'compact' && this._isMicroCapsule &&
+                this._isActorAlive(this._microCapsuleView?.actor)) {
+                this._animator.crossfadeViews(
+                    this._microCapsuleView.actor,
+                    this._compactStack,
+                    false,
+                    () => !this._destroyed && this._mode === 'compact' && this._isMicroCapsule
+                );
+            } else {
+                hideActor(this._microCapsuleView?.actor);
+                if (this._compactStack) {
+                    this._compactStack.remove_all_transitions();
+                    this._compactStack.visible = true;
+                    this._compactStack.opacity = 255;
+                    this._compactStack.translation_y = 0;
+                    this._compactStack.scale_x = 1.0;
+                    this._compactStack.scale_y = 1.0;
+                }
             }
             this._animator.animateBannerVisibility(
                 this._pushBannerView.actor,
@@ -1162,8 +1399,20 @@ export class IslandShell {
                 this._pushBannerView.actor.scale_y = 1.0;
             }
             const toExpanded = nextMode === 'expanded';
+            const compactActor = toExpanded
+                ? (prevMicro && this._isActorAlive(this._microCapsuleView?.actor)
+                    ? this._microCapsuleView.actor
+                    : this._compactStack)
+                : (this._isMicroCapsule && this._isActorAlive(this._microCapsuleView?.actor)
+                    ? this._microCapsuleView.actor
+                    : this._compactStack);
+            const unusedCompactActor = compactActor === this._compactStack
+                ? this._microCapsuleView?.actor
+                : this._compactStack;
+            hideActor(unusedCompactActor);
+
             this._animator.crossfadeViews(
-                this._compactStack,
+                compactActor,
                 this._expandedView.actor,
                 toExpanded,
                 () => !this._destroyed && this._mode === nextMode
@@ -1188,7 +1437,7 @@ export class IslandShell {
         const rawExtra = this._compactView.getExtraWidth(scaleFactor);
         const extraWidth = Number.isFinite(rawExtra) ? Math.max(0, rawExtra) : 0;
         const chromeAllowance = Math.round(4 * scaleFactor);
-        const verticalChromeAllowance = Math.round(2 * scaleFactor);
+        const verticalChromeAllowance = Math.round((this._isTopHuggingMode() ? 1 : 2) * scaleFactor);
         const natCompactWidth = this._measureNaturalWidth(this._compactView.actor);
         const width = computeCompactWidth({
             compactBase,
@@ -1204,14 +1453,21 @@ export class IslandShell {
         return {width, height};
     }
 
-    _computeTargetGeometry(mode = this._mode) {
+    _computeTargetGeometry(mode = this._mode, {forceFullCompact = false} = {}) {
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor ||
             !Number.isFinite(monitor.width) || !Number.isFinite(monitor.height) ||
             monitor.width < MIN_PILL_DIMENSION || monitor.height < MIN_PILL_DIMENSION)
             return null;
 
+        const useMicroCapsule = Boolean(
+            !forceFullCompact &&
+            mode === 'compact' &&
+            this._isMicroCapsule &&
+            this._microCapsuleView
+        );
         this._syncCompactViewStyle();
+        this._syncMicroCapsuleStyle();
 
         const scaleFactor = this._getScaleFactor();
         const scaledCompactHeight = Math.max(
@@ -1220,10 +1476,10 @@ export class IslandShell {
         );
         const edgeMargin = Math.round(16 * scaleFactor);
 
-        const rawTopMargin = this._settings.get_int('top-margin');
-        const topMargin = Number.isFinite(rawTopMargin)
-            ? Math.max(0, Math.round(rawTopMargin * scaleFactor))
-            : 0;
+        const topMargin = Math.max(
+            0,
+            Math.round(this._getEffectiveTopMargin(useMicroCapsule) * scaleFactor)
+        );
 
         const rawCompact = this._settings.get_int('compact-width');
         const compactBase = Math.max(
@@ -1269,6 +1525,18 @@ export class IslandShell {
                     : scaledCompactHeight;
             }
             height = compactDims.height + bannerHeight;
+        } else if (useMicroCapsule) {
+            const microStyle = computeMicroCapsuleStyle({
+                topHuggingMode: this._isTopHuggingMode(),
+            });
+            const natMicroWidth = this._measureNaturalWidth(this._microCapsuleView.actor);
+            width = computeMicroCapsuleWidth({
+                measuredNaturalWidth: natMicroWidth,
+                dotCount: this._microCapsuleView.getDotCount?.() ?? 1,
+                hasStatusDot: Boolean(this._microCapsuleView.hasStatusDot?.()),
+                scaleFactor,
+            });
+            height = Math.max(MIN_PILL_DIMENSION, Math.round(microStyle.height * scaleFactor));
         } else {
             const compactDims = this._computeCompactDimensions(
                 scaleFactor,

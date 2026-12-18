@@ -314,8 +314,36 @@ if [[ -z "${CUSTOM_QUICK_BTN:-}" ]]; then
 fi
 shot 06e-customized-pill || exit 1
 
-# Restore default pill layout before fullscreen checks
+# Restore default pill layout before micro-capsule and fullscreen checks
 set_pref "reset('pill-items')" || true
+sleep 0.5
+
+# 5e. Micro-capsule resting mode verification (resting micro-capsule -> hover reveal to compact pill -> restore false)
+pointer_move 640 600
+sleep 0.2
+set_pref "set_boolean('micro-pill-mode', true)" || exit 1
+sleep 0.7
+
+MICRO_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-micro-capsule')")"
+echo "[scenario] Micro-capsule resting center: ${MICRO_POS:-not-found}"
+if [[ -z "${MICRO_POS:-}" ]]; then
+    echo "[scenario] ERROR: Micro-capsule (.nomon-island-micro-capsule) not visible when micro-pill-mode is enabled." >&2
+    exit 1
+fi
+shot 06f-micro-capsule || true
+
+read -r MX MY <<<"$MICRO_POS"
+pointer_move "$MX" "$MY"
+sleep 0.6
+MICRO_REVEALED_INFO="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
+echo "[scenario] Compact pill revealed on micro-capsule hover: ${MICRO_REVEALED_INFO:-not-found}"
+if [[ -z "${MICRO_REVEALED_INFO:-}" ]]; then
+    echo "[scenario] ERROR: Hovering micro-capsule failed to reveal compact pill (.nomon-island-info)." >&2
+    exit 1
+fi
+pointer_move 640 600
+sleep 0.6
+set_pref "set_boolean('micro-pill-mode', false)" || exit 1
 sleep 0.5
 
 # 6. Fullscreen: island tucks away, hovering at top edge (y = 0) or pushing drops it in
@@ -358,7 +386,27 @@ if [[ -n "${FS_HOVER_EXPANDED:-}" ]]; then
 fi
 shot 09-fullscreen-edge-reveal || exit 1
 
-# 6b. Off-center top-edge safety check (near browser tabs / left controls at x = 180 must NOT reveal)
+# 6b. Off-dead-center upward bump reveal (x = 380 on 1280px must trigger without a dead-center bullseye)
+pointer_move 640 400
+sleep 2.2
+pointer_move 380 300
+sleep 0.2
+pointer_move 380 0
+pointer_push_up
+sleep 0.4
+FS_BUMP_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
+echo "[scenario] Fullscreen off-dead-center bump (x=380) pill center: ${FS_BUMP_PILL_POS:-not-found}"
+if [[ -z "${FS_BUMP_PILL_POS:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen off-dead-center top-edge bump (x=380) failed to reveal compact pill." >&2
+    exit 1
+fi
+FS_BUMP_EXPANDED="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
+if [[ -n "${FS_BUMP_EXPANDED:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen top-edge bump auto-expanded instead of showing compact pill only." >&2
+    exit 1
+fi
+
+# 6c. Off-center top-edge safety check (near browser tabs / left controls at x = 180 must NOT reveal)
 pointer_move 640 400
 sleep 2.2
 pointer_move 180 300
