@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Visual test scenario for the Dynamic Island extension.
+# Executed INSIDE an isolated dbus session by scripts/test-visual.sh.
+set -uo pipefail
+
+UUID="$1"
+OUT_DIR="$2"
+LOG_FILE="$3"
+MODE="${4:-island}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=../../scripts/visual-scenario.sh
+source "$ROOT_DIR/scripts/visual-scenario.sh"
+
+FULLSCREEN_APP="$OUT_DIR/fullscreen-window.js"
+FS_PID=0
+
+island_cleanup() {
+    [[ "$FS_PID" != "0" ]] && kill "$FS_PID" 2>/dev/null || true
+    rm -f "$FULLSCREEN_APP"
+}
+visual_register_cleanup island_cleanup
+
+visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
+    "01-idle.png 06-hover-expanded.png 07-quicksettings-click.png" "true" || exit 1
+
+# 1. Idle compact pill
+shot 01-idle || exit 1
+
+# 2. Live push notification (single banner)
+notify-send "Dynamic Island" "Live push notification verified!" 2>/dev/null || true
+sleep 0.7
+shot 02-push || true
+sleep 5.0
+
+# 3. Overview: island glides to the top-right, search bar stays free
+shell_eval_checked "overview_show" "Main.overview.show(); 'overview-open';" >/dev/null || true
+sleep 0.9
+shot 03-overview || true
+shell_eval_checked "overview_hide" "Main.overview.hide(); 'overview-closed';" >/dev/null || true
+sleep 0.9
+
+# 4. Optional system stats (CPU / RAM), then with temperature
+set_pref "set_boolean('show-system-stats', true)" || true
+sleep 3.2
+shot 04-stats || true
+set_pref "set_boolean('stats-show-temperature', true)" || true
+sleep 3.2
+shot 05-stats-temperature || true
+set_pref "set_boolean('stats-show-temperature', false)" || true
+sleep 1.0
+
+# 5. Real pointer interaction: hover opens the island, clicking "System" opens Quick Settings
+PILL_POS="$(actor_center "a.visible && a.has_style_class_name?.('nomon-island-pill')")"
+if [[ -n "${PILL_POS:-}" ]]; then
+    read -r PX PY <<<"$PILL_POS"
+    echo "[scenario] Island pill center: $PX $PY"
+    pointer_move "$PX" "$PY"
+else
+    echo "[scenario] Island pill center fallback: 640 26"
+    pointer_move 640 26
+fi
+sleep 1.0
+shot 06-hover-expanded || exit 1
+
+# Locate the Quick Settings / System action button reliably on GNOME Shell 50
+SYSTEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-action-btn') && find(a, c => c.text === 'System' || c.get_text?.() === 'System' || c.icon_name === 'emblem-system-symbolic' || c.get_icon_name?.() === 'emblem-system-symbolic')")"
+
+if [[ -z "${SYSTEM_POS:-}" ]]; then
+    # Fallback: last visible action button inside the expanded header actions container
+    SYSTEM_POS="$(shell_eval "
+        (() => {
+            const find = (a, f) => {
+                if (!a) return null;
+                if (f(a)) return a;
+                for (const c of (a.get_children?.() ?? [])) {
+                    const r = find(c, f);
+                    if (r) return r;
+                }
+                return null;
+            };
+            const actions = find(global.stage, a => a.visible && a.has_style_class_name?.('nomon-island-header-actions'));
+            const btns = (actions?.get_children?.() ?? []).filter(c => c.visible && c.has_style_class_name?.('nomon-island-action-btn'));
+            const target = btns.length > 0 ? btns[btns.length - 1] : Main.panel?.statusArea?.quickSettings?.container;
+            if (!target) return 'none';
+            const [x, y] = target.get_transformed_position();
+            const [w, h] = target.get_transformed_size();
+            return Math.round(x + w / 2) + ' ' + Math.round(y + h / 2);
+        })();" | parse_eval_coords)"
+fi
+
+echo "[scenario] System button center: ${SYSTEM_POS:-not-found}"
+if [[ -z "${SYSTEM_POS:-}" ]]; then
+    echo "[scenario] ERROR: Failed to locate System / Quick Settings button." >&2
+    exit 1
+fi
+
+read -r SX SY <<<"$SYSTEM_POS"
+pointer_move "$SX" "$SY"
+sleep 0.3
+pointer_click
+sleep 1.0
+shot 07-quicksettings-click || exit 1
+shell_eval_checked "qs_close" "Main.panel.statusArea.quickSettings.menu.close(false); 'qs-closed';" >/dev/null || true
+
+pointer_move 640 600
+sleep 1.2
+
+# 5b. Animation smoothness measurement across compact -> expanded -> overview -> compact
+metrics_init "nomon-island-pill" || exit 1
+SMOOTH_PILL_POS="$(actor_center "a.visible && a.has_style_class_name?.('nomon-island-pill')")"
+if [[ -n "${SMOOTH_PILL_POS:-}" ]]; then
+    read -r SPX SPY <<<"$SMOOTH_PILL_POS"
+else
+    SPX=640
+    SPY=26
+fi
+
+metrics_start "compact-to-expanded" || exit 1
+pointer_move "$SPX" "$SPY"
+sleep 0.8
+metrics_stop || exit 1
+
+metrics_start "expanded-to-overview" || exit 1
+shell_eval_checked "metrics_overview_show" "Main.overview.show(); 'overview-open';" >/dev/null || exit 1
+sleep 0.9
+metrics_stop || exit 1
+
+metrics_start "overview-to-compact" || exit 1
+shell_eval_checked "metrics_overview_hide" "Main.overview.hide(); 'overview-closed';" >/dev/null || exit 1
+pointer_move 640 600
+sleep 0.9
+metrics_stop || exit 1
+
+metrics_write_report || exit 1
+
+# 6. Fullscreen: island tucks away, pushing the pointer to the top edge drops it in
+cat >"$FULLSCREEN_APP" <<'EOF'
+import Gtk from 'gi://Gtk?version=4.0';
+const app = new Gtk.Application({application_id: 'local.nomon.TestFullscreen'});
+app.connect('activate', () => {
+    const win = new Gtk.ApplicationWindow({application: app, title: 'fullscreen-test'});
+    const css = new Gtk.CssProvider();
+    css.load_from_string('window { background: #f2f2f2; }');
+    Gtk.StyleContext.add_provider_for_display(win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+    win.fullscreen();
+    win.present();
+});
+app.run([]);
+EOF
+
+WAYLAND_NAME="$(grep -oE "Using Wayland display name '[^']+'" "$LOG_FILE" | tail -n 1 | sed -E "s/.*'([^']+)'/\1/")"
+echo "[scenario] Wayland display: ${WAYLAND_NAME:-unknown}"
+WAYLAND_DISPLAY="$WAYLAND_NAME" GDK_BACKEND=wayland gjs -m "$FULLSCREEN_APP" >/dev/null 2>&1 &
+FS_PID=$!
+sleep 3.0
+shot 08-fullscreen-hidden || true
+
+pointer_move 640 300
+sleep 0.3
+pointer_move 640 2
+sleep 0.2
+pointer_push_up
+sleep 0.9
+shot 09-fullscreen-edge-reveal || true
+
+gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true

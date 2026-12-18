@@ -16,6 +16,7 @@ import './async.test.js';
 import './settings.test.js';
 import './mpris.test.js';
 import './animatorRelayout.test.js';
+import './batteryEfficiency.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;
