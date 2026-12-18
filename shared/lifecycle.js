@@ -10,12 +10,38 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
 export class ResourceTracker {
-    constructor() {
+    constructor(parent = null) {
+        this._parent = parent;
+        this._children = new Set();
         this._signals = [];
         this._sources = new Set();
         this._cancellables = new Set();
         this._cleanups = [];
         this._disposed = false;
+    }
+
+    /**
+     * Returns whether this tracker has been disposed.
+     */
+    get disposed() {
+        return this._disposed;
+    }
+
+    /**
+     * Creates a child ResourceTracker scope tied to this tracker's lifecycle.
+     * Disposing the child detaches it from the parent; disposing the parent
+     * automatically disposes all active child scopes.
+     */
+    createScope() {
+        const child = new ResourceTracker(this);
+        if (this._disposed) {
+            child._parent = null;
+            child.dispose();
+            return child;
+        }
+
+        this._children.add(child);
+        return child;
     }
 
     /**
@@ -31,6 +57,29 @@ export class ResourceTracker {
     }
 
     /**
+     * Disconnects and untracks a single previously connected signal.
+     * Returns true if the signal was found and disconnected, false otherwise.
+     */
+    disconnect(object, signalId) {
+        if (!object || !signalId)
+            return false;
+
+        const index = this._signals.findIndex(
+            entry => entry.object === object && entry.id === signalId
+        );
+        if (index === -1)
+            return false;
+
+        this._signals.splice(index, 1);
+        try {
+            object.disconnect(signalId);
+        } catch {
+            // Object already destroyed
+        }
+        return true;
+    }
+
+    /**
      * Wrapper around GLib.timeout_add. Automatically removes the source when
      * the callback returns false or when dispose() is called.
      */
@@ -39,7 +88,7 @@ export class ResourceTracker {
             return 0;
 
         const id = GLib.timeout_add(priority, ms, () => {
-            const keep = callback();
+            const keep = Boolean(callback()) && !this._disposed;
             if (!keep)
                 this._sources.delete(id);
             return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
@@ -57,7 +106,7 @@ export class ResourceTracker {
             return 0;
 
         const id = GLib.idle_add(priority, () => {
-            const keep = callback();
+            const keep = Boolean(callback()) && !this._disposed;
             if (!keep)
                 this._sources.delete(id);
             return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
@@ -73,8 +122,14 @@ export class ResourceTracker {
     removeSource(id) {
         if (id && this._sources.has(id)) {
             this._sources.delete(id);
-            GLib.Source.remove(id);
+            try {
+                GLib.Source.remove(id);
+            } catch {
+                // Source already removed
+            }
+            return true;
         }
+        return false;
     }
 
     /**
@@ -159,6 +214,20 @@ export class ResourceTracker {
             return;
 
         this._disposed = true;
+
+        if (this._parent) {
+            this._parent._children.delete(this);
+            this._parent = null;
+        }
+
+        if (this._children.size > 0) {
+            const children = Array.from(this._children);
+            this._children.clear();
+            for (let i = children.length - 1; i >= 0; i--) {
+                children[i]._parent = null;
+                children[i].dispose();
+            }
+        }
 
         for (const cancellable of this._cancellables) {
             try {

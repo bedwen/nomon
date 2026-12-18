@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  check-and-test:
+    name: Static Checks & GJS Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GJS and GLib tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gjs gir1.2-glib-2.0 libglib2.0-bin jq make
+
+      - name: Run static quality checks
+        run: make check
+
+      - name: Run unit tests
+        run: make test

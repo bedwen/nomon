@@ -1,0 +1,39 @@
+/**
+ * tests/runner.js
+ *
+ * Entry point for the zero-dependency GJS unit test suite.
+ * Runs all test suites inside a GLib.MainLoop and exits with 0 on pass or 1 on failure.
+ */
+
+import GLib from 'gi://GLib';
+import System from 'system';
+
+import {runSuites} from './harness.js';
+
+// Register all test suites
+import './lifecycle.test.js';
+import './async.test.js';
+import './settings.test.js';
+
+const loop = new GLib.MainLoop(null, false);
+let exitCode = 1;
+
+GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+    runSuites()
+        .then(({failed}) => {
+            exitCode = failed === 0 ? 0 : 1;
+        })
+        .catch(err => {
+            printerr(`Fatal test runner error: ${err?.message ?? err}`);
+            if (err?.stack)
+                printerr(err.stack);
+            exitCode = 1;
+        })
+        .finally(() => {
+            loop.quit();
+        });
+    return GLib.SOURCE_REMOVE;
+});
+
+loop.run();
+System.exit(exitCode);

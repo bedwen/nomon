@@ -1,0 +1,211 @@
+/**
+ * tests/harness.js
+ *
+ * Lightweight, zero-dependency GJS (ESM) unit test harness and assertion library.
+ */
+
+import GLib from 'gi://GLib';
+
+const suites = [];
+let currentSuite = null;
+
+/**
+ * Registers a named test suite.
+ */
+export function describe(name, fn) {
+    const suite = {name, tests: []};
+    suites.push(suite);
+    const previous = currentSuite;
+    currentSuite = suite;
+    try {
+        fn();
+    } finally {
+        currentSuite = previous;
+    }
+}
+
+/**
+ * Registers a synchronous or asynchronous test case inside the current suite.
+ */
+export function test(name, fn) {
+    if (!currentSuite)
+        throw new Error(`test("${name}") must be called inside describe()`);
+    currentSuite.tests.push({name, fn});
+}
+
+/**
+ * Delays execution asynchronously using GLib.timeout_add.
+ */
+export function sleep(ms) {
+    return new Promise(resolve => {
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+}
+
+/**
+ * Asserts that a condition is truthy.
+ */
+export function assert(condition, message = 'Assertion failed') {
+    if (!condition)
+        throw new Error(message);
+}
+
+/**
+ * Asserts strict equality (Object.is semantics for NaN, === otherwise).
+ */
+export function assertEqual(actual, expected, message = null) {
+    if (!Object.is(actual, expected)) {
+        const detail = `Expected ${formatValue(expected)}, got ${formatValue(actual)}`;
+        throw new Error(message ? `${message}: ${detail}` : detail);
+    }
+}
+
+/**
+ * Asserts deep structural equality for primitives, arrays, and plain objects.
+ */
+export function assertDeepEqual(actual, expected, message = null) {
+    if (!deepEqual(actual, expected)) {
+        const detail = `Expected ${formatValue(expected)}, got ${formatValue(actual)}`;
+        throw new Error(message ? `${message}: ${detail}` : detail);
+    }
+}
+
+/**
+ * Asserts that a synchronous function throws an error.
+ */
+export function assertThrows(fn, expectedPattern = null, message = null) {
+    let threw = false;
+    let caught = null;
+    try {
+        fn();
+    } catch (err) {
+        threw = true;
+        caught = err;
+    }
+
+    if (!threw)
+        throw new Error(message ?? 'Expected function to throw an error');
+
+    if (expectedPattern)
+        matchErrorPattern(caught, expectedPattern, message);
+
+    return caught;
+}
+
+/**
+ * Asserts that a promise or async function rejects with an error.
+ */
+export async function assertRejects(promiseOrFn, expectedPattern = null, message = null) {
+    let rejected = false;
+    let caught = null;
+    try {
+        const promise = typeof promiseOrFn === 'function' ? promiseOrFn() : promiseOrFn;
+        await promise;
+    } catch (err) {
+        rejected = true;
+        caught = err;
+    }
+
+    if (!rejected)
+        throw new Error(message ?? 'Expected promise to reject');
+
+    if (expectedPattern)
+        matchErrorPattern(caught, expectedPattern, message);
+
+    return caught;
+}
+
+function matchErrorPattern(err, expectedPattern, message) {
+    const text = err instanceof Error ? err.message : String(err);
+    const matches = expectedPattern instanceof RegExp
+        ? expectedPattern.test(text)
+        : text.includes(String(expectedPattern));
+
+    if (!matches) {
+        const detail = `Error "${text}" did not match ${formatValue(expectedPattern)}`;
+        throw new Error(message ? `${message}: ${detail}` : detail);
+    }
+}
+
+function deepEqual(a, b) {
+    if (Object.is(a, b))
+        return true;
+
+    if (typeof a !== typeof b || a === null || b === null)
+        return false;
+
+    if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+            return false;
+        for (let i = 0; i < a.length; i++) {
+            if (!deepEqual(a[i], b[i]))
+                return false;
+        }
+        return true;
+    }
+
+    if (typeof a === 'object') {
+        const keysA = Object.keys(a);
+        const keysB = Object.keys(b);
+        if (keysA.length !== keysB.length)
+            return false;
+        for (const key of keysA) {
+            if (!Object.prototype.hasOwnProperty.call(b, key))
+                return false;
+            if (!deepEqual(a[key], b[key]))
+                return false;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+function formatValue(value) {
+    if (typeof value === 'string')
+        return JSON.stringify(value);
+    if (value instanceof RegExp)
+        return value.toString();
+    try {
+        return JSON.stringify(value);
+    } catch {
+        return String(value);
+    }
+}
+
+/**
+ * Executes all registered test suites sequentially and reports results.
+ */
+export async function runSuites() {
+    let passed = 0;
+    let failed = 0;
+    const failures = [];
+
+    for (const suite of suites) {
+        print(`\n[${suite.name}]`);
+        for (const tc of suite.tests) {
+            try {
+                await tc.fn();
+                passed++;
+                print(`  PASS  ${tc.name}`);
+            } catch (err) {
+                failed++;
+                failures.push({suite: suite.name, test: tc.name, err});
+                print(`  FAIL  ${tc.name}`);
+                print(`        ${err?.message ?? err}`);
+                if (err?.stack) {
+                    const firstLines = err.stack.trim().split('\n').slice(0, 4);
+                    for (const line of firstLines)
+                        print(`        ${line}`);
+                }
+            }
+        }
+    }
+
+    const total = passed + failed;
+    print(`\n==> Results: ${passed}/${total} passed, ${failed} failed.`);
+    return {passed, failed, total, failures};
+}
