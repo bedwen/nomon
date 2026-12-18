@@ -15,7 +15,6 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 
 import {
     ActorGenerationMap,
-    DEFAULT_COMPACT_HEIGHT,
     GenerationGuard,
     MAX_SCALE,
     MIN_DIMENSION,
@@ -26,7 +25,8 @@ import {
     computeShrinkTransitionStart,
     finiteOr,
     sanitizeGeometry,
-} from './motionLogic.js';
+} from '../logic/motionMath.js';
+import {DEFAULT_COMPACT_HEIGHT} from '../logic/pillStyleLogic.js';
 
 const FALLBACK_PILL_HEIGHT = DEFAULT_COMPACT_HEIGHT;
 const GEOMETRY_TRANSITION_PROPS = ['x', 'y', 'width', 'height'];

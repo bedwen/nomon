@@ -6,6 +6,8 @@
 
 import Gio from 'gi://Gio';
 
+import {createDbusProxy} from '../lib/shared/async.js';
+
 const UPOWER_BUS = 'org.freedesktop.UPower';
 const UPOWER_DISPLAY_PATH = '/org/freedesktop/UPower/devices/DisplayDevice';
 const UPOWER_DEVICE_IFACE = 'org.freedesktop.UPower.Device';
@@ -24,38 +26,36 @@ export class BatteryService {
         this._cancellable = tracker.createCancellable();
         this._proxy = null;
 
-        this._init();
-    }
-
-    _init() {
-        Gio.DBusProxy.new_for_bus(
-            Gio.BusType.SYSTEM,
-            Gio.DBusProxyFlags.NONE,
-            null,
-            UPOWER_BUS,
-            UPOWER_DISPLAY_PATH,
-            UPOWER_DEVICE_IFACE,
-            this._cancellable,
-            (_src, res) => {
-                let proxy;
-                try {
-                    proxy = Gio.DBusProxy.new_for_bus_finish(res);
-                } catch {
-                    return;
-                }
-
-                if (this._cancellable.is_cancelled())
-                    return;
-
-                this._proxy = proxy;
-                this._tracker.connect(proxy, 'g-properties-changed', () => this._emit());
-                this._emit();
-            }
-        );
-
         this._tracker.addCleanup(() => {
             this._proxy = null;
         });
+
+        this._init();
+    }
+
+    async _init() {
+        let proxy;
+        try {
+            proxy = await createDbusProxy(
+                UPOWER_BUS,
+                UPOWER_DISPLAY_PATH,
+                UPOWER_DEVICE_IFACE,
+                {
+                    busType: Gio.BusType.SYSTEM,
+                    flags: Gio.DBusProxyFlags.NONE,
+                    cancellable: this._cancellable,
+                }
+            );
+        } catch {
+            return;
+        }
+
+        if (this._cancellable.is_cancelled() || this._tracker.disposed)
+            return;
+
+        this._proxy = proxy;
+        this._tracker.connect(proxy, 'g-properties-changed', () => this._emit());
+        this._emit();
     }
 
     _emit() {

@@ -19,13 +19,15 @@ import {
     test,
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
+import {computeShrinkTransitionStart} from '../extensions/island/logic/motionMath.js';
 import {
     computeCompactWidth,
-    computeShrinkTransitionStart,
     computeSurfaceBorderRadius,
+} from '../extensions/island/logic/pillStyleLogic.js';
+import {
     computeTopEdgeSegment,
     isPointerInTopEdgeSegment,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/topEdgeGeometry.js';
 
 describe('1. Expanded-to-Compact Collapse Morph Smoothness', () => {
     test('computeShrinkTransitionStart() preserves exact bounds when steady and normalizes mid-FLIP transforms', () => {
@@ -276,15 +278,15 @@ describe('2. Fullscreen Top-Edge Pointer Reveal Reliability', () => {
         assertEqual(isPointerInTopEdgeSegment(960, 0, null), false);
     });
 
-    test('topEdgeBarrier.js, motionLogic.js, and test-visual-scenario.sh satisfy widened Wayland hover/push reveal contracts', async () => {
-        const [barrierSrc, motionSrc, visualSrc] = await Promise.all([
+    test('topEdgeBarrier.js, topEdgeGeometry.js, and test-visual-scenario.sh satisfy widened Wayland hover/push reveal contracts', async () => {
+        const [barrierSrc, topEdgeSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/services/topEdgeBarrier.js'),
-            readTextFile('extensions/island/ui/motionLogic.js'),
+            readTextFile('extensions/island/logic/topEdgeGeometry.js'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
-        assert(motionSrc.includes('export const DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18;'),
-            'motionLogic.js must define DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18 for ~64% central top-edge reveal');
+        assert(topEdgeSrc.includes('export const DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18;'),
+            'topEdgeGeometry.js must define DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18 for ~64% central top-edge reveal');
         assert(barrierSrc.includes('Main.layoutManager.addTopChrome'),
             'TopEdgeBarrier must prefer Main.layoutManager.addTopChrome when available');
         assert(barrierSrc.includes('affectsStruts: false'),

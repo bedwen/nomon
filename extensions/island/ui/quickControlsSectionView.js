@@ -11,12 +11,9 @@ import St from 'gi://St';
 
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
-const FALLBACK_ROW_HEIGHT = 42;
+import {measurePreferredHeight} from './viewUtils.js';
 
-function getScaleFactor() {
-    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-    return Number.isFinite(factor) && factor > 0 ? factor : 1;
-}
+const FALLBACK_ROW_HEIGHT = 42;
 
 export class QuickControlsSectionView {
     constructor(tracker, {onVolumeChange, onToggleMute}) {
@@ -81,16 +78,6 @@ export class QuickControlsSectionView {
     }
 
     getPreferredHeight(forWidth = -1) {
-        if (this.actor?.get_stage?.()) {
-            try {
-                const [, natHeight] = this.actor.get_preferred_height(forWidth);
-                if (Number.isFinite(natHeight) && natHeight > 0)
-                    return Math.ceil(natHeight);
-            } catch {
-                // Fall back to scale-aware estimate below
-            }
-        }
-
-        return Math.round(FALLBACK_ROW_HEIGHT * getScaleFactor());
+        return measurePreferredHeight(this.actor, FALLBACK_ROW_HEIGHT, {forWidth});
     }
 }

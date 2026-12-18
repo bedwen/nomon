@@ -11,6 +11,8 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {measurePreferredHeight} from './viewUtils.js';
+
 const MAX_VISIBLE_ROWS = 3;
 const DEFAULT_NOTIF_ICON = 'preferences-system-notifications-symbolic';
 
@@ -231,29 +233,16 @@ export class NotificationsSectionView {
         }
     }
 
-    _getScaleFactor() {
-        try {
-            const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-            return Number.isFinite(factor) && factor > 0 ? factor : 1;
-        } catch {
-            return 1;
-        }
-    }
-
     getPreferredHeight() {
         if (this._visibleCount === 0)
             return 0;
 
-        try {
-            const [, naturalHeight] = this.actor.get_preferred_height(-1);
-            if (Number.isFinite(naturalHeight) && naturalHeight > 0)
-                return Math.ceil(naturalHeight);
-        } catch {
-            // Fall back to scale-factor-aware estimate if actor is not yet realized
-        }
-
-        const scaleFactor = this._getScaleFactor();
         const fallbackOverflow = this._overflowCount > 0 ? 28 : 0;
-        return Math.ceil((34 + (this._visibleCount * 46) + fallbackOverflow) * scaleFactor);
+        const baseHeight = 34 + (this._visibleCount * 46) + fallbackOverflow;
+        return measurePreferredHeight(
+            this.actor,
+            scaleFactor => Math.ceil(baseHeight * scaleFactor),
+            {requireStage: false}
+        );
     }
 }

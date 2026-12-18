@@ -22,20 +22,20 @@ import {
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
-    WorkspaceScrollController,
-    WorkspaceService,
-} from '../extensions/island/services/workspaceService.js';
+    canHoverExpand,
+    computeFullscreenVisibility,
+    shouldDeliverPushNotification,
+    shouldRehideFullscreenPeek,
+} from '../extensions/island/logic/fullscreenPolicy.js';
 import {
     TOP_HUGGING_COMPACT_HEIGHT,
-    canHoverExpand,
     computeCompactPillStyle,
     computeEffectiveCompactHeight,
     computeEffectiveTopMargin,
-    computeFullscreenVisibility,
     formatCompactSurfaceStyle,
-    shouldDeliverPushNotification,
-    shouldRehideFullscreenPeek,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/pillStyleLogic.js';
+import {WorkspaceScrollController} from '../extensions/island/logic/workspaceLogic.js';
+import {WorkspaceService} from '../extensions/island/services/workspaceService.js';
 
 describe('ui/motionLogic.js - Fullscreen Visibility & Edge Barrier Transitions', () => {
     test('stays visible and disables edge barrier outside fullscreen', () => {

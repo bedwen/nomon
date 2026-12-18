@@ -31,7 +31,7 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     computeTopEdgeSegment,
     isPointerInTopEdgeSegment,
-} from '../ui/motionLogic.js';
+} from '../logic/topEdgeGeometry.js';
 
 const SENSOR_PADDING_X = 24;
 const EDGE_MARGIN_X = 64;
