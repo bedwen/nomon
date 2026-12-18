@@ -3,7 +3,7 @@
  *
  * Zero-dependency GJS unit and integration-contract tests covering:
  * 1. Expanded-to-compact collapse morph smoothness (no rectangular corner/content squashing)
- * 2. Fullscreen top-edge pointer reveal reliability (wide safe segment, hit-testing, Wayland contracts)
+ * 2. Fullscreen top-edge pointer reveal reliability (pill-scoped segment, hit-testing, Wayland contracts)
  * 3. Dynamic compact pill width & symmetric spacing (content-driven width with compact-width floor)
  */
 
@@ -149,41 +149,57 @@ describe('1. Expanded-to-Compact Collapse Morph Smoothness', () => {
 });
 
 describe('2. Fullscreen Top-Edge Pointer Reveal Reliability', () => {
-    test('computeTopEdgeSegment() spans most of the top edge with hot-corner margins, HiDPI scaling, and stacked-monitor safety', () => {
-        // Standard 1920x1080 single monitor: full safe top edge [64, 1856] (1792px, ~93% of width)
+    test('computeTopEdgeSegment() stays scoped tightly to the pill horizontal region with HiDPI and stacked-monitor safety', () => {
+        // Standard 1920x1080 single monitor with 160px pill: 160 + 24*2 = 208px centered at 960 -> [856, 1064]
         const seg1080 = computeTopEdgeSegment({
             primaryMonitor: {x: 0, y: 0, width: 1920, height: 1080},
             compactWidth: 160,
             scaleFactor: 1,
         });
-        assertDeepEqual(seg1080, {x1: 64, x2: 1856, y: 0, height: 6});
+        assertDeepEqual(seg1080, {x1: 856, x2: 1064, y: 0, height: 6});
 
-        // Compact 1280x720 monitor: full safe top edge [64, 1216] (1152px, 90% of width)
+        // Compact 1280x720 monitor with 150px pill: 150 + 24*2 = 198px centered at 640 -> [541, 739]
         const seg720 = computeTopEdgeSegment({
             primaryMonitor: {x: 0, y: 0, width: 1280, height: 720},
             compactWidth: 150,
             scaleFactor: 1,
         });
-        assertDeepEqual(seg720, {x1: 64, x2: 1216, y: 0, height: 6});
+        assertDeepEqual(seg720, {x1: 541, x2: 739, y: 0, height: 6});
 
-        // HiDPI 2x on 3840x2160 monitor: strip height scales to 12px, hot-corner margin scales to 128px
+        // HiDPI 2x on 3840x2160 monitor with 320px pill: 320 + 48*2 = 416px centered at 1920 -> [1712, 2128], height 12px
         const seg4k = computeTopEdgeSegment({
             primaryMonitor: {x: 0, y: 0, width: 3840, height: 2160},
             compactWidth: 320,
             scaleFactor: 2,
         });
-        assertDeepEqual(seg4k, {x1: 128, x2: 3712, y: 0, height: 12});
+        assertDeepEqual(seg4k, {x1: 1712, x2: 2128, y: 0, height: 12});
 
-        // Stacked monitor directly above left-center subtracts overlapping span and picks largest free segment
+        // Minimum barrier width floor when compactWidth is 0: 48px centered at 960 -> [936, 984]
+        const segMin = computeTopEdgeSegment({
+            primaryMonitor: {x: 0, y: 0, width: 1920, height: 1080},
+            compactWidth: 0,
+            scaleFactor: 1,
+        });
+        assertDeepEqual(segMin, {x1: 936, x2: 984, y: 0, height: 6});
+
+        // Edge margin clamping on very narrow monitor: 300px wide with 64px margins -> maxSafeWidth 172 -> [64, 236]
+        const segNarrow = computeTopEdgeSegment({
+            primaryMonitor: {x: 0, y: 0, width: 300, height: 480},
+            compactWidth: 260,
+            scaleFactor: 1,
+        });
+        assertDeepEqual(segNarrow, {x1: 64, x2: 236, y: 0, height: 6});
+
+        // Stacked monitor directly above left-center subtracts overlapping span from the pill region
         const primary = {x: 0, y: 1080, width: 1920, height: 1080};
-        const upperLeft = {x: 0, y: 0, width: 1000, height: 1080};
+        const upperLeft = {x: 0, y: 0, width: 960, height: 1080};
         const segStacked = computeTopEdgeSegment({
             primaryMonitor: primary,
             monitors: [primary, upperLeft],
             compactWidth: 160,
             scaleFactor: 1,
         });
-        assertDeepEqual(segStacked, {x1: 1016, x2: 1856, y: 1080, height: 6});
+        assertDeepEqual(segStacked, {x1: 976, x2: 1064, y: 1080, height: 6});
 
         // Stacked monitor covering entire top edge returns null so vertical travel is never blocked
         const upperFull = {x: 0, y: 0, width: 1920, height: 1080};
@@ -197,7 +213,7 @@ describe('2. Fullscreen Top-Edge Pointer Reveal Reliability', () => {
             null
         );
 
-        // Horizontally adjacent side monitor does not reduce top-edge coverage
+        // Horizontally adjacent side monitor does not reduce the pill-scoped top-edge region
         const sideRight = {x: 1920, y: 0, width: 1920, height: 1080};
         const segSide = computeTopEdgeSegment({
             primaryMonitor: {x: 0, y: 0, width: 1920, height: 1080},
@@ -205,23 +221,34 @@ describe('2. Fullscreen Top-Edge Pointer Reveal Reliability', () => {
             compactWidth: 160,
             scaleFactor: 1,
         });
-        assertDeepEqual(segSide, {x1: 64, x2: 1856, y: 0, height: 6});
+        assertDeepEqual(segSide, {x1: 856, x2: 1064, y: 0, height: 6});
     });
 
-    test('isPointerInTopEdgeSegment() matches off-center and center top-edge arrival while keeping hot-corner margins safe', () => {
-        const segment = {x1: 64, x2: 1856, y: 0, height: 6};
+    test('isPointerInTopEdgeSegment() matches ONLY the pill horizontal region and ignores browser tabs / screen edges', () => {
+        const segment = computeTopEdgeSegment({
+            primaryMonitor: {x: 0, y: 0, width: 1920, height: 1080},
+            compactWidth: 160,
+            scaleFactor: 1,
+        });
+        assertDeepEqual(segment, {x1: 856, x2: 1064, y: 0, height: 6});
 
-        // Center and off-center positions across the wide top edge
+        // Inside the pill's horizontal span at y = 0..6
         assertEqual(isPointerInTopEdgeSegment(960, 0, segment), true);
-        assertEqual(isPointerInTopEdgeSegment(64, 0, segment), true);
-        assertEqual(isPointerInTopEdgeSegment(180, 0, segment), true);
-        assertEqual(isPointerInTopEdgeSegment(1750, 3.5, segment), true);
-        assertEqual(isPointerInTopEdgeSegment(1856, 6, segment), true);
+        assertEqual(isPointerInTopEdgeSegment(856, 0, segment), true);
+        assertEqual(isPointerInTopEdgeSegment(900, 3.5, segment), true);
+        assertEqual(isPointerInTopEdgeSegment(1064, 6, segment), true);
 
-        // Top-left GNOME Hot Corner (0..63), top-right margin (1857..1920), or below strip height
+        // Outside the pill's horizontal span (browser tabs, top-left/top-right window controls, hot corner)
         assertEqual(isPointerInTopEdgeSegment(0, 0, segment), false);
-        assertEqual(isPointerInTopEdgeSegment(63, 0, segment), false);
-        assertEqual(isPointerInTopEdgeSegment(1857, 0, segment), false);
+        assertEqual(isPointerInTopEdgeSegment(180, 0, segment), false);
+        assertEqual(isPointerInTopEdgeSegment(500, 0, segment), false);
+        assertEqual(isPointerInTopEdgeSegment(855, 0, segment), false);
+        assertEqual(isPointerInTopEdgeSegment(1065, 0, segment), false);
+        assertEqual(isPointerInTopEdgeSegment(1400, 0, segment), false);
+        assertEqual(isPointerInTopEdgeSegment(1750, 0, segment), false);
+        assertEqual(isPointerInTopEdgeSegment(1919, 0, segment), false);
+
+        // Below strip height or above monitor top edge
         assertEqual(isPointerInTopEdgeSegment(960, 7, segment), false);
         assertEqual(isPointerInTopEdgeSegment(960, -1, segment), false);
 
@@ -230,14 +257,19 @@ describe('2. Fullscreen Top-Edge Pointer Reveal Reliability', () => {
         assertEqual(isPointerInTopEdgeSegment(960, 0, null), false);
     });
 
-    test('topEdgeBarrier.js and test-visual-scenario.sh satisfy wide top-edge push and Wayland hover-reveal contracts', async () => {
-        const [barrierSrc, visualSrc] = await Promise.all([
+    test('topEdgeBarrier.js, motionLogic.js, and test-visual-scenario.sh satisfy pill-scoped Wayland hover/push reveal contracts', async () => {
+        const [barrierSrc, motionSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/services/topEdgeBarrier.js'),
+            readTextFile('extensions/island/ui/motionLogic.js'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
-        assert(barrierSrc.includes('const MIN_MONITOR_WIDTH_RATIO = 1.0;'),
-            'TopEdgeBarrier must span the full safe top edge (MIN_MONITOR_WIDTH_RATIO = 1.0)');
+        assert(barrierSrc.includes('const SENSOR_PADDING_X = 24;'),
+            'TopEdgeBarrier must use modest centering padding (SENSOR_PADDING_X = 24) scoped to the pill');
+        assert(!barrierSrc.includes('MIN_MONITOR_WIDTH_RATIO'),
+            'TopEdgeBarrier must not widen the trigger using a monitor width ratio');
+        assert(!motionSrc.includes('minMonitorWidthRatio'),
+            'computeTopEdgeSegment must not expand trigger width using minMonitorWidthRatio');
         assert(barrierSrc.includes('Meta.BarrierDirection.POSITIVE_Y'),
             'TopEdgeBarrier must configure Meta.Barrier to trigger on upward (-Y) push');
         assert(barrierSrc.includes('opacity: 255,'),
@@ -259,8 +291,8 @@ describe('2. Fullscreen Top-Edge Pointer Reveal Reliability', () => {
 
         assert(visualSrc.includes('FS_HOVER_PILL_POS='),
             'test-visual-scenario.sh must verify pure top-edge hover reveal');
-        assert(visualSrc.includes('FS_PUSH_PILL_POS='),
-            'test-visual-scenario.sh must verify off-center wide top-edge upward push reveal');
+        assert(visualSrc.includes('FS_OFFCENTER_PILL_POS='),
+            'test-visual-scenario.sh must verify off-center top-edge push does not reveal the pill');
     });
 });
 

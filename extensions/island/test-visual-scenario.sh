@@ -264,7 +264,7 @@ if [[ -n "${FS_HOVER_EXPANDED:-}" ]]; then
 fi
 shot 09-fullscreen-edge-reveal || exit 1
 
-# 6b. Wide top-edge upward push reveal (off-center bump at x = 180, outside hot-corner margin)
+# 6b. Off-center top-edge safety check (near browser tabs / left controls at x = 180 must NOT reveal)
 pointer_move 640 400
 sleep 2.2
 pointer_move 180 300
@@ -272,15 +272,10 @@ sleep 0.2
 pointer_move 180 0
 pointer_push_up
 sleep 0.4
-FS_PUSH_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
-echo "[scenario] Fullscreen off-center push revealed pill center: ${FS_PUSH_PILL_POS:-not-found}"
-if [[ -z "${FS_PUSH_PILL_POS:-}" ]]; then
-    echo "[scenario] ERROR: Fullscreen off-center top-edge upward push failed to reveal compact pill." >&2
-    exit 1
-fi
-FS_PUSH_EXPANDED="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
-if [[ -n "${FS_PUSH_EXPANDED:-}" ]]; then
-    echo "[scenario] ERROR: Fullscreen off-center top-edge push auto-expanded instead of showing compact pill only." >&2
+FS_OFFCENTER_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
+echo "[scenario] Fullscreen off-center (x=180) pill center (expected empty): ${FS_OFFCENTER_PILL_POS:-none}"
+if [[ -n "${FS_OFFCENTER_PILL_POS:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen off-center top-edge push (x=180) unexpectedly revealed the pill." >&2
     exit 1
 fi
 

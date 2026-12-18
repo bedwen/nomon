@@ -32,12 +32,11 @@ import {
     isPointerInTopEdgeSegment,
 } from '../ui/motionLogic.js';
 
-const SENSOR_PADDING_X = 220;
+const SENSOR_PADDING_X = 24;
 const EDGE_MARGIN_X = 64;
 const ADJACENT_MONITOR_MARGIN_X = 16;
 const MIN_BARRIER_WIDTH = 48;
 const HOVER_STRIP_HEIGHT = 6;
-const MIN_MONITOR_WIDTH_RATIO = 1.0;
 const HOVER_DWELL_MS = 80;
 const MOUSE_BUTTON_MASK =
     Clutter.ModifierType.BUTTON1_MASK |
@@ -182,7 +181,6 @@ export class TopEdgeBarrier {
             adjacentMarginX,
             minBarrierWidth,
             hoverStripHeight: stripHeight,
-            minMonitorWidthRatio: MIN_MONITOR_WIDTH_RATIO,
         });
     }
 
