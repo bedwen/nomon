@@ -71,6 +71,99 @@ strip_js_comments() {
     }' "$1"
 }
 
+# Detects Clutter .ease({ ... }) calls whose top-level options object animates
+# layout-triggering geometry properties (x, y, width, height).
+# Input: output of strip_js_comments ("<line>:<code>").
+# Exits 0 if one or more violations are found (matching grep semantics), 1 otherwise.
+find_layout_ease_calls() {
+    awk '
+    BEGIN {
+        in_ease = 0
+        paren_depth = 0
+        brace_depth = 0
+        in_str = ""
+        escaped = 0
+        top_buf = ""
+        ease_line = 0
+        found = 0
+    }
+    {
+        sep = index($0, ":")
+        line_num = substr($0, 1, sep - 1)
+        code = substr($0, sep + 1)
+        n = length(code)
+        i = 1
+        while (i <= n) {
+            c = substr(code, i, 1)
+
+            if (in_str != "") {
+                if (escaped) {
+                    escaped = 0
+                } else if (c == "\\") {
+                    escaped = 1
+                } else if (c == in_str) {
+                    in_str = ""
+                }
+                i += 1
+                continue
+            }
+
+            if (c == "\"" || c == "\x27" || c == "`") {
+                in_str = c
+                i += 1
+                continue
+            }
+
+            if (!in_ease) {
+                rest = substr(code, i)
+                if (match(rest, /^\.ease[[:space:]]*\(/)) {
+                    in_ease = 1
+                    paren_depth = 1
+                    brace_depth = 0
+                    top_buf = ""
+                    ease_line = line_num
+                    i += RLENGTH
+                    continue
+                }
+                i += 1
+                continue
+            }
+
+            if (c == "(") {
+                paren_depth += 1
+            } else if (c == ")") {
+                paren_depth -= 1
+                if (paren_depth == 0) {
+                    if (top_buf ~ /(^|[{,])[[:space:]]*(x|y|width|height)[[:space:]]*([:,}])/) {
+                        printf "%s:%s\n", ease_line, top_buf
+                        found = 1
+                    }
+                    in_ease = 0
+                    top_buf = ""
+                }
+            } else if (c == "{") {
+                brace_depth += 1
+                if (brace_depth == 1)
+                    top_buf = top_buf "{"
+            } else if (c == "}") {
+                if (brace_depth == 1)
+                    top_buf = top_buf "}"
+                if (brace_depth > 0)
+                    brace_depth -= 1
+            } else if (brace_depth == 1) {
+                top_buf = top_buf c
+            }
+
+            i += 1
+        }
+        if (in_ease && brace_depth == 1)
+            top_buf = top_buf " "
+    }
+    END {
+        exit (found ? 0 : 1)
+    }' "$1"
+}
+
 validate_metadata_json() {
     local meta="$1"
     local rel="$2"
@@ -135,6 +228,13 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
             echo "[WARN] Deprecated St.BoxLayout 'vertical: true' detected ($rel). Use 'orientation: Clutter.Orientation.VERTICAL':"
             cat "$TMP_MATCHES"
             WARNINGS=$((WARNINGS + 1))
+        fi
+
+        # Layout-triggering .ease() properties (x, y, width, height) cause per-frame Clutter relayouts
+        if find_layout_ease_calls "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            echo "[ERROR] Layout-triggering .ease() property (x/y/width/height) detected ($rel). Use GPU-composited transforms instead:"
+            cat "$TMP_MATCHES"
+            ERRORS=$((ERRORS + 1))
         fi
 
         # Enforce unidirectional layering: services/ must not import from ui/

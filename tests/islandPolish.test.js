@@ -125,12 +125,12 @@ describe('1. Expanded-to-Compact Collapse Morph Smoothness', () => {
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
-        assert(animatorSrc.includes('computeShrinkTransitionStart('),
-            'animator.js must compute continuous visual start bounds for shrink transitions');
-        assert(animatorSrc.includes('pill.ease({'),
-            'animator.js must ease pill geometry directly during shrink so surface scale stays 1:1');
+        assert(animatorSrc.includes('computeShrinkCompositorTransform('),
+            'animator.js must compute GPU-composited shrink transform with clamped uniform-biased scale');
+        assert(animatorSrc.includes('morphActor.ease({'),
+            'animator.js must ease GPU-composited properties on morphActor during shrink');
         assert(!animatorSrc.includes('scale_x: endSx'),
-            'animator.js must not squash surface with non-uniform scale_x/scale_y during shrink');
+            'animator.js must not squash surface with extreme non-uniform scale_x/scale_y during shrink');
         assert(!animatorSrc.includes('if (!animate)\n            this._cancelGeometryTransitions(pill);'),
             'animator.js must cancel in-flight geometry transitions on every morphPill call');
 

@@ -22,7 +22,7 @@ import {
     clamp,
     computeCrossfadeIncomingState,
     computeMorphTiming,
-    computeShrinkTransitionStart,
+    computeShrinkCompositorTransform,
     finiteOr,
     sanitizeGeometry,
 } from '../logic/motionMath.js';
@@ -66,11 +66,15 @@ export class IslandAnimator {
             this._trackedActors.add(actor);
     }
 
-    _resetSurfaceTransform(surface) {
+    _resetSurfaceTransform(surface, {resetOpacity = false} = {}) {
         surface.translation_x = 0;
         surface.translation_y = 0;
         surface.scale_x = 1.0;
         surface.scale_y = 1.0;
+        if (typeof surface.has_clip === 'function' && surface.has_clip())
+            surface.remove_clip();
+        if (resetOpacity)
+            surface.opacity = 255;
     }
 
     _cancelGeometryTransitions(pill) {
@@ -104,6 +108,7 @@ export class IslandAnimator {
             return;
 
         const morphActor = surface ?? pill;
+        const hasSeparateSurface = Boolean(surface && surface !== pill);
         this._trackActor(pill);
         this._trackActor(morphActor);
 
@@ -130,7 +135,7 @@ export class IslandAnimator {
 
         // Immediate snap when animations are disabled or actor has no valid prior size
         if (!animate || !animationsEnabled || curW < MIN_DIMENSION || curH < MIN_DIMENSION) {
-            this._resetSurfaceTransform(morphActor);
+            this._resetSurfaceTransform(morphActor, {resetOpacity: hasSeparateSurface});
             pill.set_position(target.x, target.y);
             pill.set_size(target.width, target.height);
             onShrinkingChanged?.(false);
@@ -160,7 +165,7 @@ export class IslandAnimator {
         });
 
         if (dur === 0) {
-            this._resetSurfaceTransform(morphActor);
+            this._resetSurfaceTransform(morphActor, {resetOpacity: hasSeparateSurface});
             pill.set_position(target.x, target.y);
             pill.set_size(target.width, target.height);
             onShrinkingChanged?.(false);
@@ -176,6 +181,8 @@ export class IslandAnimator {
             morphActor.translation_y = visTopY - target.y;
             morphActor.scale_x = 1.0;
             morphActor.scale_y = 1.0;
+            if (hasSeparateSurface)
+                morphActor.opacity = 255;
 
             morphActor.ease({
                 translation_x: 0,
@@ -186,9 +193,9 @@ export class IslandAnimator {
             return;
         }
 
-        // Shrinking: animate the pill's geometry directly with 1:1 surface
-        // scale so rounded capsule corners and incoming compact content are
-        // never vertically squashed or snapped on completion.
+        // Shrinking: commit target compact geometry once (0 per-frame Clutter
+        // relayouts) and animate only GPU-composited properties on the surface
+        // with clamped, uniform-biased scale so rounded corners stay smooth.
         const isShrinking =
             target.width <= curW &&
             target.height <= curH &&
@@ -197,7 +204,7 @@ export class IslandAnimator {
             (target.width < curW || target.height < curH);
 
         if (isShrinking) {
-            const start = computeShrinkTransitionStart({
+            const shrink = computeShrinkCompositorTransform({
                 curX,
                 curY,
                 curW,
@@ -206,28 +213,37 @@ export class IslandAnimator {
                 curTy,
                 curSx,
                 curSy,
+                targetX: target.x,
+                targetY: target.y,
+                targetW: target.width,
+                targetH: target.height,
             });
 
-            this._resetSurfaceTransform(morphActor);
-            if (start.needsSnap) {
-                pill.set_position(start.x, start.y);
-                pill.set_size(start.width, start.height);
-            }
-
+            pill.set_position(target.x, target.y);
+            pill.set_size(target.width, target.height);
             onShrinkingChanged?.(true);
 
-            pill.ease({
-                x: target.x,
-                y: target.y,
-                width: target.width,
-                height: target.height,
+            morphActor.set_pivot_point?.(0.5, 0.0);
+            morphActor.translation_x = shrink.translationX;
+            morphActor.translation_y = shrink.translationY;
+            morphActor.scale_x = shrink.scaleX;
+            morphActor.scale_y = shrink.scaleY;
+            if (hasSeparateSurface)
+                morphActor.opacity = shrink.opacity;
+
+            morphActor.ease({
+                translation_x: 0,
+                translation_y: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                ...(hasSeparateSurface ? {opacity: 255} : {}),
                 duration: dur,
                 mode: Clutter.AnimationMode.EASE_OUT_QUINT,
                 onComplete: () => {
-                    if (this._disposed || !this._morphGuard.isCurrent(token) || !this._isActorAlive(pill))
+                    if (this._disposed || !this._morphGuard.isCurrent(token) ||
+                        !this._isActorAlive(pill) || !this._isActorAlive(morphActor))
                         return;
-                    pill.set_position(target.x, target.y);
-                    pill.set_size(target.width, target.height);
+                    this._resetSurfaceTransform(morphActor, {resetOpacity: hasSeparateSurface});
                     onShrinkingChanged?.(false);
                 },
             });
@@ -249,6 +265,8 @@ export class IslandAnimator {
         morphActor.translation_y = initTy;
         morphActor.scale_x = initSx;
         morphActor.scale_y = initSy;
+        if (hasSeparateSurface)
+            morphActor.opacity = 255;
 
         morphActor.ease({
             translation_x: 0,

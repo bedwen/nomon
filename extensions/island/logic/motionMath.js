@@ -10,6 +10,9 @@
 export const MIN_DIMENSION = 1;
 export const MIN_SCALE = 0.05;
 export const MAX_SCALE = 10.0;
+export const SHRINK_MAX_SCALE = 1.35;
+export const SHRINK_MAX_ASPECT_RATIO = 1.25;
+export const SHRINK_MIN_OPACITY = 204;
 
 const MIN_ANIMATION_DURATION_MS = 40;
 const SMALL_DELTA_THRESHOLD_PX = 48;
@@ -323,5 +326,84 @@ export function computeShrinkTransitionStart({
         width: visW,
         height: visH,
         needsSnap: hasActiveTransform,
+    };
+}
+
+/**
+ * Computes a GPU-composited starting transform (translation, clamped
+ * uniform-biased scale, and subtle opacity ramp) for shrinking the pill into
+ * its target compact geometry.
+ *
+ * The caller commits the target compact layout bounds once at shrink start
+ * (0 per-frame Clutter relayouts) and eases these compositor properties to
+ * identity (translation 0, scale 1.0, opacity 255). Bounding both the maximum
+ * scale (SHRINK_MAX_SCALE) and X/Y aspect divergence (SHRINK_MAX_ASPECT_RATIO)
+ * prevents border-radius squashing or rectangular corner artifacts on large
+ * expanded-to-compact collapses.
+ */
+export function computeShrinkCompositorTransform({
+    curX = 0,
+    curY = 0,
+    curW = MIN_DIMENSION,
+    curH = MIN_DIMENSION,
+    curTx = 0,
+    curTy = 0,
+    curSx = 1.0,
+    curSy = 1.0,
+    targetX = 0,
+    targetY = 0,
+    targetW = MIN_DIMENSION,
+    targetH = MIN_DIMENSION,
+} = {}) {
+    const start = computeShrinkTransitionStart({
+        curX,
+        curY,
+        curW,
+        curH,
+        curTx,
+        curTy,
+        curSx,
+        curSy,
+    });
+
+    const safeTargetX = finiteOr(targetX, 0);
+    const safeTargetY = finiteOr(targetY, 0);
+    const safeTargetW = Math.max(MIN_DIMENSION, finiteOr(targetW, MIN_DIMENSION));
+    const safeTargetH = Math.max(MIN_DIMENSION, finiteOr(targetH, MIN_DIMENSION));
+
+    const visCenterX = start.x + start.width / 2;
+    const targetCenterX = safeTargetX + safeTargetW / 2;
+    const translationX = visCenterX - targetCenterX;
+    const translationY = start.y - safeTargetY;
+
+    const rawSx = clamp(start.width / safeTargetW, MIN_SCALE, MAX_SCALE);
+    const rawSy = clamp(start.height / safeTargetH, MIN_SCALE, MAX_SCALE);
+
+    let scaleX = clamp(rawSx, MIN_SCALE, SHRINK_MAX_SCALE);
+    let scaleY = clamp(rawSy, MIN_SCALE, SHRINK_MAX_SCALE);
+
+    // Keep X/Y scale ratio bounded so rounded capsule corners never squash
+    if (scaleX > scaleY * SHRINK_MAX_ASPECT_RATIO)
+        scaleX = scaleY * SHRINK_MAX_ASPECT_RATIO;
+    else if (scaleY > scaleX * SHRINK_MAX_ASPECT_RATIO)
+        scaleY = scaleX * SHRINK_MAX_ASPECT_RATIO;
+
+    const maxExcess = Math.max(
+        scaleX > 0 ? rawSx / scaleX : 1.0,
+        scaleY > 0 ? rawSy / scaleY : 1.0
+    );
+    const clamped = maxExcess > 1.001;
+    const clampFraction = clamped ? clamp((maxExcess - 1.0) / 1.5, 0, 1) : 0;
+    const opacity = clamped
+        ? Math.round(255 - (255 - SHRINK_MIN_OPACITY) * clampFraction)
+        : 255;
+
+    return {
+        translationX,
+        translationY,
+        scaleX,
+        scaleY,
+        opacity,
+        clamped,
     };
 }
