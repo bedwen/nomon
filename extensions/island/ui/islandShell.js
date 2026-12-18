@@ -13,6 +13,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {WorkspaceScrollController} from '../services/workspaceService.js';
 import {RelayoutCache} from './motionLogic.js';
 
 const MIN_PILL_DIMENSION = 1;
@@ -36,6 +37,7 @@ export class IslandShell {
         pushBannerView,
         edgeBarrier,
         onVolumeStep,
+        onWorkspaceStep,
         onVisibilityChanged,
     }) {
         this._tracker = tracker;
@@ -46,7 +48,9 @@ export class IslandShell {
         this._pushBannerView = pushBannerView;
         this._edgeBarrier = edgeBarrier;
         this._onVolumeStep = onVolumeStep;
+        this._onWorkspaceStep = onWorkspaceStep;
         this._onVisibilityChanged = onVisibilityChanged;
+        this._workspaceScroll = new WorkspaceScrollController();
 
         this._mode = 'compact';
         this._expandSource = null;
@@ -347,8 +351,16 @@ export class IslandShell {
         });
         this._compactView.clickActor.add_action(compactClick);
 
-        // Mouse wheel over the island adjusts system volume directly
+        // Mouse wheel over the compact pill switches workspaces when enabled;
+        // otherwise it adjusts system volume directly.
         this._tracker.connect(this._pill, 'scroll-event', (_actor, event) => {
+            if (this._mode === 'compact' && this._settings.get_boolean('workspace-scroll-switch')) {
+                const step = this._workspaceScroll.handleScrollEvent(event, Clutter.ScrollDirection);
+                if (step !== 0)
+                    this._onWorkspaceStep?.(step);
+                return Clutter.EVENT_STOP;
+            }
+
             const dir = event.get_scroll_direction();
             if (dir === Clutter.ScrollDirection.UP) {
                 this._onVolumeStep?.(0.05);
@@ -621,6 +633,7 @@ export class IslandShell {
 
         const prevMode = this._mode;
         this._mode = nextMode;
+        this._workspaceScroll.reset();
 
         if (nextMode !== 'push')
             this._cancelPushTimer();

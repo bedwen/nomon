@@ -147,6 +147,28 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
         this._addShortcutRow(shortcutsGroup, window, settings, signalIds);
 
+        // Workspaces group
+        const workspacesGroup = new Adw.PreferencesGroup({
+            title: 'Workspaces',
+            description: 'Configure the compact workspace badge and scroll-wheel workspace switching.',
+        });
+        page.add(workspacesGroup);
+
+        this._addSwitch(
+            workspacesGroup,
+            settings,
+            'show-workspace-indicator',
+            'Show workspace indicator',
+            'Display the active workspace number in the compact pill. Click it to toggle Overview.'
+        );
+        this._addSwitch(
+            workspacesGroup,
+            settings,
+            'workspace-scroll-switch',
+            'Scroll on pill to switch workspaces',
+            'Use the mouse scroll wheel over the compact pill to step between workspaces.'
+        );
+
         // System stats group
         const statsGroup = new Adw.PreferencesGroup({
             title: 'System Stats',

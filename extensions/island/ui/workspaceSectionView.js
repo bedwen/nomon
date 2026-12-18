@@ -1,0 +1,144 @@
+/**
+ * ui/workspaceSectionView.js
+ *
+ * Single responsibility: pluggable expanded-view section rendering numbered
+ * workspace switcher pills (1..n_workspaces) with active-state highlighting,
+ * keyboard accessibility, and leak-free dynamic signal scoping.
+ */
+
+import Clutter from 'gi://Clutter';
+import St from 'gi://St';
+
+const FALLBACK_ROW_HEIGHT = 40;
+
+function getScaleFactor() {
+    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
+    return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+export class WorkspaceSectionView {
+    constructor(tracker, {onSelectWorkspace} = {}) {
+        this._tracker = tracker;
+        this._onSelectWorkspace = onSelectWorkspace;
+        this._pillScope = null;
+        this._pillButtons = [];
+        this._renderedCount = 0;
+
+        this.actor = new St.BoxLayout({
+            style_class: 'nomon-island-workspace-row',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+
+        this._headingLabel = new St.Label({
+            style_class: 'nomon-island-workspace-heading',
+            text: 'Workspaces',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this.actor.add_child(this._headingLabel);
+
+        this._pillsBox = new St.BoxLayout({
+            style_class: 'nomon-island-workspace-pills',
+            x_expand: true,
+            x_align: Clutter.ActorAlign.END,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this.actor.add_child(this._pillsBox);
+
+        this._tracker.addCleanup(() => this._clearPills());
+    }
+
+    _clearPills() {
+        if (this._pillScope) {
+            this._pillScope.dispose();
+            this._pillScope = null;
+        }
+
+        for (const btn of this._pillButtons) {
+            try {
+                btn.destroy();
+            } catch {
+                // Button already destroyed
+            }
+        }
+        this._pillButtons = [];
+        this._renderedCount = 0;
+    }
+
+    _rebuildPills(count) {
+        this._clearPills();
+        if (count <= 0)
+            return;
+
+        this._pillScope = this._tracker.createScope();
+        for (let i = 0; i < count; i++) {
+            const displayIndex = i + 1;
+            const btn = new St.Button({
+                style_class: 'nomon-island-workspace-pill',
+                label: String(displayIndex),
+                accessible_name: `Switch to workspace ${displayIndex}`,
+                reactive: true,
+                can_focus: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            this._pillScope.connect(btn, 'clicked', () => {
+                this._onSelectWorkspace?.(i);
+            });
+            this._pillsBox.add_child(btn);
+            this._pillButtons.push(btn);
+        }
+
+        this._renderedCount = count;
+    }
+
+    /**
+     * Updates the workspace pills. Returns true when workspace count or
+     * section visibility changed so the host shell can relayout.
+     */
+    updateWorkspace({activeIndex, count}) {
+        const previousCount = this._renderedCount;
+        const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+        const nextVisible = safeCount > 0;
+        const visibilityChanged = this.actor.visible !== nextVisible;
+
+        this.actor.visible = nextVisible;
+
+        if (safeCount !== this._renderedCount)
+            this._rebuildPills(safeCount);
+
+        for (let i = 0; i < this._pillButtons.length; i++) {
+            const btn = this._pillButtons[i];
+            const isActive = i === activeIndex;
+            const displayIndex = i + 1;
+
+            if (isActive)
+                btn.add_style_class_name('nomon-island-workspace-pill-active');
+            else
+                btn.remove_style_class_name('nomon-island-workspace-pill-active');
+
+            btn.accessible_name = isActive
+                ? `Workspace ${displayIndex} (active)`
+                : `Switch to workspace ${displayIndex}`;
+        }
+
+        return visibilityChanged || safeCount !== previousCount;
+    }
+
+    getPreferredHeight(forWidth = -1) {
+        if (!this.actor?.visible)
+            return 0;
+
+        if (this.actor?.get_stage?.()) {
+            try {
+                const [, natHeight] = this.actor.get_preferred_height(forWidth);
+                if (Number.isFinite(natHeight) && natHeight > 0)
+                    return Math.ceil(natHeight);
+            } catch {
+                // Fall back to scale-aware estimate below
+            }
+        }
+
+        return Math.round(FALLBACK_ROW_HEIGHT * getScaleFactor());
+    }
+}
