@@ -81,6 +81,11 @@
       <summary>Slim top-hugging mode</summary>
       <description>Attaches a slimmer compact pill flush against the top screen edge with flat top corners without reserving workspace space.</description>
     </key>
+    <key name="micro-pill-mode" type="b">
+      <default>false</default>
+      <summary>Micro-capsule resting mode</summary>
+      <description>Shrinks the idle island into a tiny floating micro-capsule showing workspace dots and subtle status indicators; hover to reveal the full compact pill.</description>
+    </key>
     <key name="top-margin" type="i">
       <default>8</default>
       <range min="0" max="32"/>

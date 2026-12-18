@@ -33,6 +33,7 @@ import {CompactView} from './ui/compactView.js';
 import {ExpandedSplitRow, ExpandedView} from './ui/expandedView.js';
 import {IslandShell} from './ui/islandShell.js';
 import {MediaCardView} from './ui/mediaCardView.js';
+import {MicroCapsuleView} from './ui/microCapsuleView.js';
 import {MiniQuickActionsView} from './ui/miniQuickActionsView.js';
 import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
@@ -215,10 +216,13 @@ export default class DynamicIslandExtension extends Extension {
             onTrigger: () => shell?.revealFromEdgeHover(),
         });
 
+        const microCapsuleView = new MicroCapsuleView(this._tracker);
+
         const animator = new IslandAnimator(() => this._settings.get_double('animation-speed'));
         shell = new IslandShell(this._tracker, this._settings, {
             animator,
             compactView,
+            microCapsuleView,
             expandedView,
             pushBannerView,
             edgeBarrier,
@@ -229,8 +233,9 @@ export default class DynamicIslandExtension extends Extension {
 
         workspaceService = new WorkspaceService(this._tracker, workspaceState => {
             const compactChanged = compactView.updateWorkspace(workspaceState);
+            const microChanged = microCapsuleView.updateWorkspace(workspaceState);
             const expandedChanged = workspaceSection.updateWorkspace(workspaceState);
-            if (compactChanged || expandedChanged)
+            if (compactChanged || microChanged || expandedChanged)
                 shell.relayout(true, 'resize');
         });
 
@@ -257,6 +262,7 @@ export default class DynamicIslandExtension extends Extension {
 
         mprisService = new MprisService(this._tracker, mediaState => {
             compactView.updateMedia(mediaState);
+            microCapsuleView.updateMedia(mediaState);
             mediaCardView.updateMedia(mediaState);
             const relaidOut = shell.setActivityActive(Boolean(mediaState.hasPlayer && mediaState.playing));
             if (!relaidOut)
@@ -265,14 +271,16 @@ export default class DynamicIslandExtension extends Extension {
 
         recordingService = new ScreenRecordingService(this._tracker, recState => {
             const recChanged = compactView.updateRecording(recState);
+            const microChanged = microCapsuleView.updateRecording(recState);
             const relaidOut = shell.setRecordingActive(recState.recording);
-            if (recChanged && !relaidOut)
+            if ((recChanged || microChanged) && !relaidOut)
                 shell.relayout(true, 'resize');
         });
 
         notificationService = new NotificationService(this._tracker, this._settings, {
             onListChanged: notifState => {
                 compactView.updateNotifications(notifState);
+                microCapsuleView.updateNotifications(notifState);
                 notificationsSection.updateNotifications(notifState);
                 shell.relayout(true, 'resize');
             },
@@ -359,6 +367,7 @@ export default class DynamicIslandExtension extends Extension {
             this._settings,
             [
                 'top-hugging-mode',
+                'micro-pill-mode',
                 'top-margin',
                 'compact-width',
                 'compact-height',
@@ -393,7 +402,10 @@ export default class DynamicIslandExtension extends Extension {
                     this._settings.get_boolean('show-workspace-indicator')
                 );
                 compactView.setWorkspaceIndicatorStyle(workspaceStyle);
-                shell.relayout(true, 'resize');
+                if (changedKey === 'micro-pill-mode')
+                    shell.syncMicroPillMode();
+                else
+                    shell.relayout(true, 'resize');
             },
             {immediate: false}
         );

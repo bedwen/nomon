@@ -13,6 +13,11 @@ export const MIN_COMPACT_HEIGHT = 26;
 export const MAX_COMPACT_HEIGHT = 44;
 export const DEFAULT_COMPACT_HEIGHT = 32;
 export const TOP_HUGGING_COMPACT_HEIGHT = 24;
+export const MICRO_CAPSULE_HEIGHT = 18;
+export const MICRO_CAPSULE_MIN_WIDTH = 64;
+export const MICRO_CAPSULE_DEFAULT_WIDTH = 68;
+export const MICRO_CAPSULE_TOP_MARGIN = 4;
+export const MICRO_CAPSULE_COLLAPSE_DELAY_MS = 400;
 export const DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18;
 
 const MIN_ANIMATION_DURATION_MS = 40;
@@ -266,9 +271,11 @@ export function canHoverExpand({
     fullscreenPeek = false,
     inOverview = false,
     mode = 'compact',
+    microPillMode = false,
 } = {}) {
     return Boolean(
         expandOnHover &&
+        !microPillMode &&
         !destroyed &&
         !hiddenForFullscreen &&
         !inFullscreen &&
@@ -460,17 +467,128 @@ export function resolveCompactHeight(rawHeight) {
 
 /**
  * Resolves the effective top margin (px) for the island pill.
- * Returns 0 in slim top-hugging mode so the pill attaches flush to the top
- * screen edge without reserving workspace struts.
+ * - Returns 0 in slim top-hugging mode so the pill attaches flush to the top
+ *   screen edge without reserving workspace struts.
+ * - Returns MICRO_CAPSULE_TOP_MARGIN (4px) when resting in floating
+ *   micro-capsule mode so it floats subtly away from the screen edge.
  */
-export function computeEffectiveTopMargin(rawTopMargin, topHuggingMode = false) {
+export function computeEffectiveTopMargin(
+    rawTopMargin,
+    topHuggingMode = false,
+    {microCapsule = false} = {}
+) {
     if (topHuggingMode)
         return 0;
+
+    if (microCapsule)
+        return MICRO_CAPSULE_TOP_MARGIN;
 
     if (!Number.isFinite(rawTopMargin))
         return 0;
 
     return Math.max(0, Math.round(rawTopMargin));
+}
+
+/**
+ * Pure state guard for deciding whether the island should rest in its
+ * Micro-Capsule (mini dot pill) state.
+ *
+ * Rests in Micro-Capsule only when micro-pill-mode is enabled, the island is
+ * in compact mode, not hovered/revealed, outside Activities Overview, no shell
+ * menu is open, and not hidden or temporarily revealed in fullscreen.
+ */
+export function shouldRestInMicroCapsule({
+    microPillMode = false,
+    mode = 'compact',
+    hovered = false,
+    inOverview = false,
+    menuOpen = false,
+    fullscreenPeek = false,
+    fullscreenNotificationReveal = false,
+    hiddenForFullscreen = false,
+} = {}) {
+    return Boolean(
+        microPillMode &&
+        mode === 'compact' &&
+        !hovered &&
+        !inOverview &&
+        !menuOpen &&
+        !fullscreenPeek &&
+        !fullscreenNotificationReveal &&
+        !hiddenForFullscreen
+    );
+}
+
+/**
+ * Computes logical styling metrics for the resting Micro-Capsule.
+ * - Always 18px tall with a 9px capsule radius (applied to bottom corners only
+ *   when top-hugging mode is also active).
+ * - Floats 4px from the top edge unless top-hugging mode pins it to 0px.
+ */
+export function computeMicroCapsuleStyle({topHuggingMode = false} = {}) {
+    const height = MICRO_CAPSULE_HEIGHT;
+    return {
+        height,
+        minWidth: MICRO_CAPSULE_MIN_WIDTH,
+        defaultWidth: MICRO_CAPSULE_DEFAULT_WIDTH,
+        borderRadius: Math.round(height / 2),
+        topMargin: topHuggingMode ? 0 : MICRO_CAPSULE_TOP_MARGIN,
+        verticalPadding: topHuggingMode ? 1 : 2,
+        horizontalPadding: 10,
+        innerMinHeight: Math.max(0, height - (topHuggingMode ? 1 : 2)),
+    };
+}
+
+/**
+ * Computes scaled Micro-Capsule width (px) from measured natural width once
+ * mapped on stage, or falls back to a clean dot-count estimate around 64-76px
+ * before mapping.
+ */
+export function computeMicroCapsuleWidth({
+    measuredNaturalWidth = 0,
+    dotCount = 1,
+    hasStatusDot = false,
+    scaleFactor = 1,
+} = {}) {
+    const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+    const minWidth = Math.max(MIN_DIMENSION, Math.round(MICRO_CAPSULE_MIN_WIDTH * safeScale));
+    const safeNat = finiteOr(measuredNaturalWidth, 0);
+
+    if (safeNat > 0) {
+        const chromeAllowance = Math.round(4 * safeScale);
+        return Math.max(minWidth, Math.ceil(safeNat) + chromeAllowance);
+    }
+
+    const safeDots = clamp(Math.round(finiteOr(dotCount, 1)), 1, 5);
+    const activeDashWidth = 12;
+    const inactiveDotWidth = 4;
+    const dotSpacing = 4;
+    const dotsContentWidth = activeDashWidth + (safeDots - 1) * (inactiveDotWidth + dotSpacing);
+    const statusWidth = hasStatusDot ? 9 : 0;
+    const paddingAndChrome = 24;
+    const logicalWidth = Math.max(
+        MICRO_CAPSULE_DEFAULT_WIDTH,
+        dotsContentWidth + statusWidth + paddingAndChrome
+    );
+    return Math.max(minWidth, Math.round(logicalWidth * safeScale));
+}
+
+/**
+ * Resolves the single subtle status accent dot shown inside the Micro-Capsule.
+ * Priority: screen recording (red) > unread notifications (accent) > active media (green) > none.
+ */
+export function resolveMicroCapsuleStatus({
+    isRecording = false,
+    hasUnreadNotifications = false,
+    mediaPlaying = false,
+} = {}) {
+    if (isRecording)
+        return 'recording';
+    if (hasUnreadNotifications)
+        return 'notification';
+    if (mediaPlaying)
+        return 'media';
+    return 'none';
 }
 
 /**

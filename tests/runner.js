@@ -23,6 +23,7 @@ import './gnome50Fixes.test.js';
 import './islandPolish.test.js';
 import './pillCustomization.test.js';
 import './audioSwitcherAndQuickActions.test.js';
+import './microCapsule.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

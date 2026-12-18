@@ -234,6 +234,13 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'Slim top-hugging mode',
             'Attach a slimmer pill flush against the top screen edge without reserving workspace space.'
         );
+        this._addSwitch(
+            layoutGroup,
+            settings,
+            'micro-pill-mode',
+            'Micro-capsule resting mode',
+            'Shrink the idle island into a tiny dot capsule; hover to reveal the full compact pill.'
+        );
         const topMarginRow = this._addIntSpin(
             layoutGroup,
             settings,

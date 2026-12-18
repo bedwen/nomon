@@ -314,8 +314,36 @@ if [[ -z "${CUSTOM_QUICK_BTN:-}" ]]; then
 fi
 shot 06e-customized-pill || exit 1
 
-# Restore default pill layout before fullscreen checks
+# Restore default pill layout before micro-capsule and fullscreen checks
 set_pref "reset('pill-items')" || true
+sleep 0.5
+
+# 5e. Micro-capsule resting mode verification (resting micro-capsule -> hover reveal to compact pill -> restore false)
+pointer_move 640 600
+sleep 0.2
+set_pref "set_boolean('micro-pill-mode', true)" || exit 1
+sleep 0.7
+
+MICRO_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-micro-capsule')")"
+echo "[scenario] Micro-capsule resting center: ${MICRO_POS:-not-found}"
+if [[ -z "${MICRO_POS:-}" ]]; then
+    echo "[scenario] ERROR: Micro-capsule (.nomon-island-micro-capsule) not visible when micro-pill-mode is enabled." >&2
+    exit 1
+fi
+shot 06f-micro-capsule || true
+
+read -r MX MY <<<"$MICRO_POS"
+pointer_move "$MX" "$MY"
+sleep 0.6
+MICRO_REVEALED_INFO="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
+echo "[scenario] Compact pill revealed on micro-capsule hover: ${MICRO_REVEALED_INFO:-not-found}"
+if [[ -z "${MICRO_REVEALED_INFO:-}" ]]; then
+    echo "[scenario] ERROR: Hovering micro-capsule failed to reveal compact pill (.nomon-island-info)." >&2
+    exit 1
+fi
+pointer_move 640 600
+sleep 0.6
+set_pref "set_boolean('micro-pill-mode', false)" || exit 1
 sleep 0.5
 
 # 6. Fullscreen: island tucks away, hovering at top edge (y = 0) or pushing drops it in
