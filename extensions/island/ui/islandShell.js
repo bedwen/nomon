@@ -673,11 +673,14 @@ export class IslandShell {
         } else if (this._mode === 'push' && this._pushBannerView) {
             width = Math.max(Math.round(PUSH_BANNER_WIDTH * scaleFactor), compactBase);
             const natHeight = this._measureNaturalHeight(this._pushBannerView.actor, width);
-            const rawFallback = this._pushBannerView.getPreferredHeight?.();
-            const fallbackHeight = Number.isFinite(rawFallback) && rawFallback > 0
-                ? Math.round(rawFallback * scaleFactor)
-                : scaledCompactHeight;
-            height = Math.max(natHeight, fallbackHeight);
+            if (natHeight > 0) {
+                height = natHeight;
+            } else {
+                const rawFallback = this._pushBannerView.getPreferredHeight?.();
+                height = Number.isFinite(rawFallback) && rawFallback > 0
+                    ? Math.ceil(rawFallback)
+                    : scaledCompactHeight;
+            }
         } else {
             const rawExtra = this._compactView.getExtraWidth(scaleFactor);
             const extraWidth = Number.isFinite(rawExtra) ? Math.max(0, rawExtra) : 0;
