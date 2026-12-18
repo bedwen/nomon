@@ -53,7 +53,7 @@
       <description>Styles Quick Settings and Calendar popups with Nomon Island's dark obsidian palette.</description>
     </key>
     <key name="toggle-island-shortcut" type="as">
-      <default>['&lt;Super&gt;quotedbl', '&lt;Super&gt;grave']</default>
+      <default>['&lt;Super&gt;&lt;Alt&gt;i']</default>
       <summary>Toggle Nomon Island shortcut</summary>
       <description>Global shortcut to reveal the compact pill in fullscreen or toggle the island.</description>
     </key>
@@ -78,8 +78,8 @@
     <key name="animation-speed" type="d">
       <default>1.0</default>
       <range min="0.5" max="2.0"/>
-      <summary>Animation speed multiplier</summary>
-      <description>Controls the duration multiplier for morph and spring transitions (lower is faster).</description>
+      <summary>Animation duration scale</summary>
+      <description>Duration multiplier for morph and spring transitions (0.5 = 2x faster, 1.0 = normal, 2.0 = 2x slower).</description>
     </key>
   </schema>
 </schemalist>

@@ -16,6 +16,7 @@ export class NotificationBannerView {
 
         this.actor = new St.Button({
             style_class: 'nomon-island-push',
+            accessible_name: 'Notification',
             x_expand: true,
             y_expand: true,
             reactive: true,
@@ -45,7 +46,7 @@ export class NotificationBannerView {
 
         const textBox = new St.BoxLayout({
             style_class: 'nomon-island-push-text',
-            vertical: true,
+            orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -75,20 +76,42 @@ export class NotificationBannerView {
 
     setNotification(item) {
         this._currentItem = item;
-        if (!item)
+        if (!item) {
+            this.actor.accessible_name = 'Notification';
             return;
+        }
 
         if (item.gicon)
             this._icon.gicon = item.gicon;
         else
             this._icon.icon_name = item.iconName || 'preferences-system-notifications-symbolic';
 
-        this._titleLabel.text = item.title || item.appName || 'Notification';
-        this._bodyLabel.text = item.body || item.appName || '';
-        this._bodyLabel.visible = Boolean(this._bodyLabel.text);
+        const titleText = item.title || item.appName || 'Notification';
+        const bodyText = item.body || item.appName || '';
+        this._titleLabel.text = titleText;
+        this._bodyLabel.text = bodyText;
+        this._bodyLabel.visible = Boolean(bodyText);
+        this.actor.accessible_name = bodyText ? `${titleText}: ${bodyText}` : titleText;
+    }
+
+    _getScaleFactor() {
+        try {
+            const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
+            return Number.isFinite(factor) && factor > 0 ? factor : 1;
+        } catch {
+            return 1;
+        }
     }
 
     getPreferredHeight() {
-        return 66;
+        try {
+            const [, naturalHeight] = this.actor.get_preferred_height(-1);
+            if (Number.isFinite(naturalHeight) && naturalHeight > 0)
+                return Math.ceil(naturalHeight);
+        } catch {
+            // Fall back to scale-factor-aware estimate if actor is not yet realized
+        }
+
+        return Math.ceil(66 * this._getScaleFactor());
     }
 }
