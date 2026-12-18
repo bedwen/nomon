@@ -2,15 +2,23 @@
  * services/notificationService.js
  *
  * Single responsibility: observe GNOME's Main.messageTray for incoming push
- * notifications and active notification sources. When Nomon Island push
- * banners are enabled, marks incoming notifications as acknowledged so
- * MessageTray._updateState() skips creating/animating a duplicate native
- * banner altogether while preserving the notification in the tray history.
+ * notifications and active notification sources, suppress overlapping native
+ * GNOME Shell notification banners via InjectionManager while preserving tray
+ * history, and queue notifications arriving during fullscreen while respecting
+ * Do Not Disturb (DND).
  */
 
+import Gio from 'gi://Gio';
+
+import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 const MAX_RECENT_ITEMS = 4;
+const MAX_FULLSCREEN_QUEUE = 50;
+const FULLSCREEN_FLUSH_DELAY_MS = 350;
+const DESKTOP_NOTIFICATIONS_SCHEMA = 'org.gnome.desktop.notifications';
+const DESKTOP_SHOW_BANNERS_KEY = 'show-banners';
 
 export class NotificationService {
     constructor(tracker, settings, {onListChanged, onPush}) {
@@ -19,15 +27,35 @@ export class NotificationService {
         this._onListChanged = onListChanged;
         this._onPush = onPush;
         this._sources = new Map();
+        this._notifications = new Map();
         this._items = [];
+        this._fullscreenQueue = [];
+        this._isFullscreen = false;
+        this._fullscreenFlushTimer = 0;
+        this._injectionManager = new InjectionManager();
+        this._desktopNotificationsSettings = this._loadDesktopNotificationsSettings();
 
         this._init();
+    }
+
+    _loadDesktopNotificationsSettings() {
+        try {
+            const schemaSource = Gio.SettingsSchemaSource.get_default();
+            const schema = schemaSource?.lookup(DESKTOP_NOTIFICATIONS_SCHEMA, true);
+            if (schema)
+                return new Gio.Settings({settings_schema: schema});
+        } catch {
+            // Desktop notifications schema unavailable in this environment
+        }
+        return null;
     }
 
     _init() {
         const tray = Main.messageTray;
         if (!tray)
             return;
+
+        this._suppressNativeBanners(tray);
 
         this._tracker.connect(tray, 'source-added', (_tray, source) => {
             this._trackSource(source, true);
@@ -36,8 +64,74 @@ export class NotificationService {
         for (const source of tray.getSources())
             this._trackSource(source, false);
 
-        this._tracker.addCleanup(() => this._disposeSources());
+        this._tracker.addCleanup(() => this._dispose());
         this._rebuildList();
+    }
+
+    _shouldSuppressNativeBanners() {
+        return this._settings.get_boolean('show-notification-banners');
+    }
+
+    _suppressNativeBanners(tray) {
+        const trayProto = Object.getPrototypeOf(tray);
+        if (typeof trayProto?._showNotification === 'function') {
+            const service = this;
+            this._injectionManager.overrideMethod(
+                trayProto,
+                '_showNotification',
+                originalMethod => {
+                    return function (...args) {
+                        if (service._shouldSuppressNativeBanners()) {
+                            service._drainNativeQueue(this);
+                            return;
+                        }
+                        return originalMethod.apply(this, args);
+                    };
+                }
+            );
+        }
+
+        // Dismiss any native banner that was already visible at startup/enable
+        if (this._shouldSuppressNativeBanners()) {
+            this._drainNativeQueue(tray);
+            if (tray._notification && typeof tray._hideNotification === 'function') {
+                try {
+                    tray._hideNotification(false);
+                } catch {
+                    // Ignore transient banner dismissal errors
+                }
+            }
+        }
+    }
+
+    _drainNativeQueue(tray) {
+        if (!Array.isArray(tray?._notificationQueue))
+            return;
+
+        while (tray._notificationQueue.length > 0) {
+            const queued = tray._notificationQueue.shift();
+            if (queued)
+                queued.acknowledged = true;
+        }
+    }
+
+    _isDoNotDisturbEnabled() {
+        if (!this._desktopNotificationsSettings)
+            return false;
+        return !this._desktopNotificationsSettings.get_boolean(DESKTOP_SHOW_BANNERS_KEY);
+    }
+
+    _isCritical(notification) {
+        const criticalUrgency = MessageTray.Urgency?.CRITICAL ?? 3;
+        return notification?.urgency === criticalUrgency;
+    }
+
+    _canDeliverPush(notification) {
+        if (!this._settings.get_boolean('show-notification-banners'))
+            return false;
+        if (this._isDoNotDisturbEnabled() && !this._isCritical(notification))
+            return false;
+        return true;
     }
 
     _trackSource(source, emitPushForExisting) {
@@ -65,6 +159,12 @@ export class NotificationService {
 
         this._sources.delete(source);
         try {
+            for (const notification of source.notifications ?? [])
+                this._untrackNotification(notification);
+        } catch {
+            // Source notifications unavailable during finalization
+        }
+        try {
             source.disconnect(ids.addedId);
             source.disconnect(ids.destroyId);
         } catch {
@@ -72,24 +172,122 @@ export class NotificationService {
         }
     }
 
+    _trackNotification(notification) {
+        if (!notification || this._notifications.has(notification))
+            return;
+
+        const destroyId = notification.connect('destroy', () => {
+            this._notifications.delete(notification);
+            this._removeQueuedNotification(notification);
+            this._rebuildList();
+        });
+        this._notifications.set(notification, destroyId);
+    }
+
+    _untrackNotification(notification) {
+        const destroyId = this._notifications.get(notification);
+        if (destroyId === undefined)
+            return;
+
+        this._notifications.delete(notification);
+        try {
+            notification.disconnect(destroyId);
+        } catch {
+            // Notification already finalized
+        }
+    }
+
     _onNotificationAdded(source, notification, isLivePush) {
         if (!notification)
             return;
 
-        // Prevent GNOME's native banner from ever being created/animated when handled by Nomon Island
-        if (isLivePush && this._settings.get_boolean('show-notification-banners'))
-            notification.acknowledged = true;
+        this._trackNotification(notification);
 
         const item = this._serialize(source, notification);
-
-        this._tracker.connect(notification, 'destroy', () => {
-            this._rebuildList();
-        });
-
         this._rebuildList();
 
-        if (isLivePush)
-            this._onPush?.(item);
+        if (!isLivePush || !this._canDeliverPush(notification))
+            return;
+
+        if (this._isFullscreen) {
+            this._enqueueFullscreenNotification(item);
+            return;
+        }
+
+        this._onPush?.(item);
+    }
+
+    _enqueueFullscreenNotification(item) {
+        if (this._fullscreenQueue.some(entry => entry.notification === item.notification))
+            return;
+
+        this._fullscreenQueue.push(item);
+        if (this._fullscreenQueue.length > MAX_FULLSCREEN_QUEUE)
+            this._fullscreenQueue.shift();
+    }
+
+    _removeQueuedNotification(notification) {
+        if (this._fullscreenQueue.length === 0)
+            return;
+
+        this._fullscreenQueue = this._fullscreenQueue.filter(
+            entry => entry.notification !== notification
+        );
+    }
+
+    _cancelFullscreenFlush() {
+        if (this._fullscreenFlushTimer) {
+            this._tracker.removeSource(this._fullscreenFlushTimer);
+            this._fullscreenFlushTimer = 0;
+        }
+    }
+
+    setFullscreen(inFullscreen) {
+        const nextFullscreen = Boolean(inFullscreen);
+        if (this._isFullscreen === nextFullscreen)
+            return;
+
+        this._isFullscreen = nextFullscreen;
+
+        if (this._isFullscreen) {
+            this._cancelFullscreenFlush();
+            return;
+        }
+
+        if (this._fullscreenQueue.length > 0) {
+            this._cancelFullscreenFlush();
+            this._fullscreenFlushTimer = this._tracker.timeout(FULLSCREEN_FLUSH_DELAY_MS, () => {
+                this._fullscreenFlushTimer = 0;
+                this._flushFullscreenQueue();
+                return false;
+            });
+        }
+    }
+
+    _flushFullscreenQueue() {
+        if (this._isFullscreen || this._fullscreenQueue.length === 0)
+            return;
+
+        const queued = this._fullscreenQueue.splice(0, this._fullscreenQueue.length);
+        const deliverable = queued.filter(entry => this._canDeliverPush(entry.notification));
+
+        if (deliverable.length === 0)
+            return;
+
+        if (deliverable.length === 1) {
+            this._onPush?.(deliverable[0]);
+            return;
+        }
+
+        const latest = deliverable[deliverable.length - 1];
+        this._onPush?.({
+            title: `${deliverable.length} missed notifications`,
+            body: latest.body ? `${latest.title}: ${latest.body}` : latest.title,
+            appName: latest.appName,
+            gicon: latest.gicon,
+            iconName: latest.iconName || 'preferences-system-notifications-symbolic',
+            notification: latest.notification,
+        });
     }
 
     _serialize(source, notification) {
@@ -126,6 +324,9 @@ export class NotificationService {
     }
 
     clearAll() {
+        this._cancelFullscreenFlush();
+        this._fullscreenQueue.length = 0;
+
         for (const source of Array.from(this._sources.keys())) {
             try {
                 source.destroy();
@@ -136,9 +337,21 @@ export class NotificationService {
         this._rebuildList();
     }
 
-    _disposeSources() {
+    _dispose() {
+        this._cancelFullscreenFlush();
+        this._fullscreenQueue.length = 0;
+
+        this._injectionManager.clear();
+
+        for (const notification of Array.from(this._notifications.keys()))
+            this._untrackNotification(notification);
+        this._notifications.clear();
+
         for (const source of Array.from(this._sources.keys()))
             this._untrackSource(source);
+        this._sources.clear();
+
+        this._desktopNotificationsSettings = null;
         this._items = [];
     }
 }
