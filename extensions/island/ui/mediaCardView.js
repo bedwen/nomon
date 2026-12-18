@@ -9,13 +9,21 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+const FALLBACK_ACTIVE_HEIGHT = 70;
+const FALLBACK_IDLE_HEIGHT = 28;
+
+function getScaleFactor() {
+    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
+    return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
 export class MediaCardView {
     constructor(tracker, {onPlayPause, onNext, onPrevious}) {
         this._tracker = tracker;
         this._hasPlayer = false;
 
         this.actor = new St.BoxLayout({
-            vertical: true,
+            orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
         });
 
@@ -40,7 +48,7 @@ export class MediaCardView {
 
         const metaBox = new St.BoxLayout({
             style_class: 'nomon-island-media-meta',
-            vertical: true,
+            orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -62,10 +70,25 @@ export class MediaCardView {
             style_class: 'nomon-island-media-controls',
             y_align: Clutter.ActorAlign.CENTER,
         });
-        controls.add_child(this._createControlButton('media-skip-backward-symbolic', false, onPrevious));
-        this._playPauseBtn = this._createControlButton('media-playback-start-symbolic', true, onPlayPause);
+        controls.add_child(this._createControlButton(
+            'media-skip-backward-symbolic',
+            'Previous track',
+            false,
+            onPrevious
+        ));
+        this._playPauseBtn = this._createControlButton(
+            'media-playback-start-symbolic',
+            'Play',
+            true,
+            onPlayPause
+        );
         controls.add_child(this._playPauseBtn);
-        controls.add_child(this._createControlButton('media-skip-forward-symbolic', false, onNext));
+        controls.add_child(this._createControlButton(
+            'media-skip-forward-symbolic',
+            'Next track',
+            false,
+            onNext
+        ));
         this._card.add_child(controls);
 
         this._idleNote = new St.Label({
@@ -78,7 +101,7 @@ export class MediaCardView {
         this.actor.add_child(this._idleNote);
     }
 
-    _createControlButton(iconName, primary, onClick) {
+    _createControlButton(iconName, accessibleName, primary, onClick) {
         const icon = new St.Icon({
             style_class: 'nomon-island-ctrl-icon',
             icon_name: iconName,
@@ -87,6 +110,7 @@ export class MediaCardView {
             style_class: primary
                 ? 'nomon-island-ctrl-btn nomon-island-ctrl-btn-primary'
                 : 'nomon-island-ctrl-btn',
+            accessible_name: accessibleName,
             child: icon,
             reactive: true,
             can_focus: true,
@@ -96,8 +120,19 @@ export class MediaCardView {
         return btn;
     }
 
-    getPreferredHeight() {
-        return this._hasPlayer ? 70 : 28;
+    getPreferredHeight(forWidth = -1) {
+        if (this.actor?.get_stage?.()) {
+            try {
+                const [, natHeight] = this.actor.get_preferred_height(forWidth);
+                if (Number.isFinite(natHeight) && natHeight > 0)
+                    return Math.ceil(natHeight);
+            } catch {
+                // Fall back to scale-aware estimate below
+            }
+        }
+
+        const base = this._hasPlayer ? FALLBACK_ACTIVE_HEIGHT : FALLBACK_IDLE_HEIGHT;
+        return Math.round(base * getScaleFactor());
     }
 
     updateMedia({hasPlayer, playing, status, title, artist, artUrl}) {
@@ -114,6 +149,7 @@ export class MediaCardView {
         this._playPauseBtn._icon.icon_name = playing
             ? 'media-playback-pause-symbolic'
             : 'media-playback-start-symbolic';
+        this._playPauseBtn.accessible_name = playing ? 'Pause' : 'Play';
 
         if (artUrl && artUrl.startsWith('file://')) {
             const safeUrl = artUrl.replace(/'/g, '%27');
