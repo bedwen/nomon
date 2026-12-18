@@ -550,9 +550,9 @@ export function computeSurfaceBorderRadius({
 
 /**
  * Computes the safe top-edge fullscreen reveal segment on the primary monitor:
- * - Covers a generous centered span (at least minMonitorWidthRatio of monitor
- *   width and compactWidth + 2 * sensorPaddingX) clamped inside left/right
- *   edge margins so the top-left hot corner and adjacent side monitors stay safe.
+ * - Spans most of the primary monitor's top edge (defaulting to full safe
+ *   width inside left/right edge margins so the top-left GNOME Hot Corner and
+ *   adjacent side monitors stay safe).
  * - Subtracts any horizontal span covered by a monitor positioned directly
  *   above the primary monitor so vertical pointer travel is never blocked.
  */
@@ -566,7 +566,7 @@ export function computeTopEdgeSegment({
     adjacentMarginX = 16,
     minBarrierWidth = 48,
     hoverStripHeight = 6,
-    minMonitorWidthRatio = 0.6,
+    minMonitorWidthRatio = 1.0,
 } = {}) {
     if (!primaryMonitor || !Number.isFinite(primaryMonitor.width) || primaryMonitor.width <= 0)
         return null;
@@ -585,7 +585,7 @@ export function computeTopEdgeSegment({
     const safeCompactWidth = Number.isFinite(compactWidth) && compactWidth > 0
         ? Math.round(compactWidth)
         : 0;
-    const ratioWidth = Math.round(primaryMonitor.width * clamp(finiteOr(minMonitorWidthRatio, 0.6), 0, 1));
+    const ratioWidth = Math.round(primaryMonitor.width * clamp(finiteOr(minMonitorWidthRatio, 1.0), 0, 1));
     const desiredWidth = Math.max(
         safeCompactWidth + scaledPaddingX * 2,
         ratioWidth,
