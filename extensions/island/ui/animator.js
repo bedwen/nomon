@@ -390,7 +390,8 @@ export class IslandAnimator {
         const preferredHeight = finiteOr(targetHeight, 0) > 0
             ? targetHeight
             : (finiteOr(pill.height, 0) > 0 ? pill.height : FALLBACK_PILL_HEIGHT);
-        const safeHeight = Math.max(MIN_DIMENSION, preferredHeight);
+        const currentHeight = finiteOr(pill.height, 0);
+        const safeHeight = Math.max(MIN_DIMENSION, preferredHeight, currentHeight);
         const safeMargin = Math.max(0, finiteOr(topMargin, 0));
         const slideOffset = -Math.round(safeHeight + safeMargin + 22);
         const hiddenScale = 0.88;
@@ -403,7 +404,7 @@ export class IslandAnimator {
         if (!hidden)
             pill.visible = true;
 
-        if (durSlide === 0 && durOpacity === 0) {
+        if ((durSlide === 0 && durOpacity === 0) || (hidden && !pill.visible)) {
             pill.translation_y = hidden ? slideOffset : 0;
             pill.scale_x = hidden ? hiddenScale : 1.0;
             pill.scale_y = hidden ? hiddenScale : 1.0;

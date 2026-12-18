@@ -293,3 +293,46 @@ export function computeHorizontalScrollTarget({
     const clamped = clamp(target, lower, maxScroll);
     return clamped === current ? null : clamped;
 }
+
+/**
+ * Pure state evaluation for fullscreen visibility and top-edge barrier sensing.
+ *
+ * - Hides the island only when a fullscreen window is active on the primary
+ *   monitor, Activities Overview is closed, and the user is not peeking.
+ * - Enables the top-edge reveal barrier only while hidden for fullscreen,
+ *   outside Overview, and when fullscreen hover-reveal is enabled.
+ */
+export function computeFullscreenVisibility({
+    inFullscreen = false,
+    inOverview = false,
+    fullscreenPeek = false,
+    hoverRevealEnabled = true,
+} = {}) {
+    const shouldHide = Boolean(inFullscreen && !inOverview && !fullscreenPeek);
+    const shouldSenseEdge = Boolean(inFullscreen && !inOverview && shouldHide && hoverRevealEnabled);
+    return {shouldHide, shouldSenseEdge};
+}
+
+/**
+ * Pure guard for deciding whether a fullscreen hover-peek should tuck away.
+ * Never rehides while the pointer hovers the pill, while the island is not in
+ * compact mode, while a shell menu (Quick Settings / Calendar) is open, or
+ * while Activities Overview is active.
+ */
+export function shouldRehideFullscreenPeek({
+    inFullscreen = false,
+    inOverview = false,
+    fullscreenPeekViaHover = false,
+    pillHover = false,
+    mode = 'compact',
+    menuOpen = false,
+} = {}) {
+    return Boolean(
+        inFullscreen &&
+        !inOverview &&
+        fullscreenPeekViaHover &&
+        !pillHover &&
+        mode === 'compact' &&
+        !menuOpen
+    );
+}

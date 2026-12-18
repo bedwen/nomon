@@ -42,8 +42,10 @@ export default class DynamicIslandExtension extends Extension {
         this._settings = this.getSettings();
 
         const panelController = new PanelController(this._tracker, this._settings);
+        let shell = null;
         const shellMenus = new ShellMenuService(this._tracker, this._settings, {
             isPanelHidden: () => panelController.isHidden(),
+            onMenuOpenChanged: open => shell?.setMenuOpen(open),
         });
 
         let mprisService = null;
@@ -52,7 +54,6 @@ export default class DynamicIslandExtension extends Extension {
         let volumeService = null;
         let statsService = null;
         let workspaceService = null;
-        let shell = null;
 
         const openCalendarTray = () => {
             shell?.setExpanded(false);
