@@ -15,22 +15,22 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-import {UnredirectInhibitor} from '../services/unredirectInhibitor.js';
-import {
-    DEFAULT_VOLUME_SCROLL_STEP,
-    WorkspaceScrollController,
-    resolveVolumeScrollDelta,
-} from '../services/workspaceService.js';
 import {
     DEFAULT_HOLD_CORRIDOR_MARGIN_X,
     DEFAULT_HOLD_CORRIDOR_MARGIN_Y,
     DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT,
     FULLSCREEN_PHASES,
     FullscreenStateMachine,
-    MICRO_CAPSULE_COLLAPSE_DELAY_MS,
-    RelayoutCache,
     canHoverExpand,
     classifyExpandedDismissEvent,
+    computeFullscreenVisibility,
+    isPointerInTopRevealZone,
+    shouldRehideFullscreenPeek,
+    shouldRestInMicroCapsule,
+} from '../logic/fullscreenPolicy.js';
+import {RelayoutCache} from '../logic/motionMath.js';
+import {
+    MICRO_CAPSULE_COLLAPSE_DELAY_MS,
     computeCompactPillStyle,
     computeCompactWidth,
     computeEffectiveCompactHeight,
@@ -39,10 +39,14 @@ import {
     computeMicroCapsuleWidth,
     computeSurfaceBorderRadius,
     formatCompactSurfaceStyle,
-    isPointerInTopRevealZone,
     resolveCompactHeight,
-    shouldRestInMicroCapsule,
-} from './motionLogic.js';
+} from '../logic/pillStyleLogic.js';
+import {
+    DEFAULT_VOLUME_SCROLL_STEP,
+    WorkspaceScrollController,
+    resolveVolumeScrollDelta,
+} from '../logic/workspaceLogic.js';
+import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const MIN_PILL_DIMENSION = 1;
 const DEFAULT_COMPACT_WIDTH = 150;
@@ -65,6 +69,7 @@ export class IslandShell {
         expandedView,
         pushBannerView,
         edgeBarrier,
+        unredirectInhibitor = null,
         onVolumeStep,
         onWorkspaceStep,
         onVisibilityChanged,
@@ -102,10 +107,7 @@ export class IslandShell {
             inOverview: false,
             hoverRevealEnabled: Boolean(this._settings.get_boolean('fullscreen-hover-reveal')),
         });
-        this._unredirectInhibitor = new UnredirectInhibitor(this._tracker, {
-            getCompositor: () => global.compositor,
-            isDisposed: isObjectDisposed,
-        });
+        this._unredirectInhibitor = unredirectInhibitor;
         this._revealMonitorScope = null;
         this._hiddenForFullscreen = false;
         this._menuOpen = false;
@@ -237,7 +239,7 @@ export class IslandShell {
     }
 
     _isActorAlive(actor) {
-        return Boolean(actor) && !isObjectDisposed(actor);
+        return isActorAlive(actor);
     }
 
     _hasLivePill() {
@@ -310,10 +312,7 @@ export class IslandShell {
     }
 
     _getScaleFactor() {
-        if (isObjectDisposed(global.stage))
-            return 1;
-        const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-        return Number.isFinite(factor) && factor > 0 ? factor : 1;
+        return getScaleFactor(this._pill);
     }
 
     _isTopHuggingMode() {
@@ -467,14 +466,7 @@ export class IslandShell {
     }
 
     _measureNaturalHeight(actor, forWidth = -1) {
-        if (!this._isActorAlive(actor) || !actor.get_stage?.())
-            return 0;
-        try {
-            const [, natHeight] = actor.get_preferred_height(forWidth);
-            return Number.isFinite(natHeight) && natHeight > 0 ? Math.ceil(natHeight) : 0;
-        } catch {
-            return 0;
-        }
+        return measurePreferredHeight(actor, 0, {forWidth});
     }
 
     _bindThemeContext() {
@@ -1338,7 +1330,7 @@ export class IslandShell {
             this._onVisibilityChanged?.(!shouldHide);
         }
 
-        this._unredirectInhibitor.setInhibited(shouldInhibitUnredirect);
+        this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect);
         this._syncFullscreenPointerMonitor();
         this._syncEdgeSensor();
     }

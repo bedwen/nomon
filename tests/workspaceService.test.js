@@ -21,17 +21,15 @@ import {
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {canHoverExpand} from '../extensions/island/logic/fullscreenPolicy.js';
+import {computeHorizontalScrollTarget} from '../extensions/island/logic/motionMath.js';
 import {
     DEFAULT_SCROLL_DIRECTIONS,
     DEFAULT_VOLUME_SCROLL_STEP,
     WorkspaceScrollController,
-    WorkspaceService,
     resolveVolumeScrollDelta,
-} from '../extensions/island/services/workspaceService.js';
-import {
-    canHoverExpand,
-    computeHorizontalScrollTarget,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/workspaceLogic.js';
+import {WorkspaceService} from '../extensions/island/services/workspaceService.js';
 
 /**
  * Deterministic mock Meta.WorkspaceManager for pure GJS testing.

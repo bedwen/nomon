@@ -22,12 +22,13 @@ import {
     WORKSPACE_INDICATOR_STYLES,
     computeCompactDotWindow,
     normalizeWorkspaceIndicatorStyle,
-} from '../services/workspaceService.js';
+} from '../logic/workspaceLogic.js';
 import {
     DEFAULT_PILL_ITEMS,
     arePillItemListsEqual,
     sanitizePillItems,
 } from './pillCustomizationLogic.js';
+import {isActorAlive} from './viewUtils.js';
 
 const STATS_BASE_EXTRA_WIDTH = 172;
 const STATS_TEMPERATURE_EXTRA_WIDTH = 52;
@@ -102,7 +103,7 @@ export class CompactView {
     }
 
     _isAlive() {
-        return !this._destroyed && !isObjectDisposed(this.actor);
+        return !this._destroyed && isActorAlive(this.actor);
     }
 
     /**

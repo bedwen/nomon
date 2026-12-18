@@ -23,27 +23,27 @@ import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {UnredirectInhibitor} from '../extensions/island/services/unredirectInhibitor.js';
 import {
-    WorkspaceScrollController,
-    WorkspaceService,
-} from '../extensions/island/services/workspaceService.js';
-import {
     DEFAULT_HOLD_CORRIDOR_MARGIN_X,
     DEFAULT_HOLD_CORRIDOR_MARGIN_Y,
     DEFAULT_HOLD_CORRIDOR_MIN_HEIGHT,
     FULLSCREEN_PHASES,
     FullscreenStateMachine,
-    TOP_HUGGING_COMPACT_HEIGHT,
     canHoverExpand,
-    computeCompactPillStyle,
-    computeEffectiveCompactHeight,
-    computeEffectiveTopMargin,
     computeFullscreenVisibility,
-    computeTopEdgeSegment,
-    formatCompactSurfaceStyle,
     isPointerInTopRevealZone,
     shouldDeliverPushNotification,
     shouldRehideFullscreenPeek,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/fullscreenPolicy.js';
+import {
+    TOP_HUGGING_COMPACT_HEIGHT,
+    computeCompactPillStyle,
+    computeEffectiveCompactHeight,
+    computeEffectiveTopMargin,
+    formatCompactSurfaceStyle,
+} from '../extensions/island/logic/pillStyleLogic.js';
+import {computeTopEdgeSegment} from '../extensions/island/logic/topEdgeGeometry.js';
+import {WorkspaceScrollController} from '../extensions/island/logic/workspaceLogic.js';
+import {WorkspaceService} from '../extensions/island/services/workspaceService.js';
 
 describe('ui/motionLogic.js - Fullscreen Visibility & Edge Barrier Transitions', () => {
     test('stays visible and disables edge barrier outside fullscreen', () => {
@@ -691,15 +691,21 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         assert(src.includes('this._lastState'), 'FullscreenService should deduplicate unchanged fullscreen state notifications');
     });
 
-    test('islandShell.js uses addTopChrome, FullscreenStateMachine, UnredirectInhibitor, and scoped pointer monitor', async () => {
-        const src = await readTextFile('extensions/island/ui/islandShell.js');
+    test('islandShell.js uses addTopChrome, FullscreenStateMachine, injected UnredirectInhibitor, and scoped pointer monitor', async () => {
+        const [src, extSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
 
         assert(src.includes('Main.layoutManager.addTopChrome(this._pill'), 'IslandShell must register this._pill via addTopChrome for top-window-group z-order');
         assert(src.includes('set_child_above_sibling(this._pill, null)'), 'IslandShell must raise pill above siblings in addChrome fallback');
         assert(src.includes("this._computeTargetGeometry('compact')"), 'IslandShell._syncMenuAnchor must always anchor to compact pill geometry');
         assert(src.includes('new FullscreenStateMachine('), 'IslandShell must own a single-source-of-truth FullscreenStateMachine');
-        assert(src.includes('new UnredirectInhibitor('), 'IslandShell must own a balanced UnredirectInhibitor');
-        assert(src.includes('this._unredirectInhibitor.setInhibited(shouldInhibitUnredirect)'), 'IslandShell must sync unredirect inhibition in _applyVisibility');
+        assert(src.includes('unredirectInhibitor = null'), 'IslandShell must accept UnredirectInhibitor via constructor DI');
+        assert(!src.includes("from '../services/"), 'IslandShell must not import from ../services/ directly');
+        assert(src.includes('this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect)'), 'IslandShell must sync unredirect inhibition in _applyVisibility');
+        assert(extSrc.includes('new UnredirectInhibitor('), 'extension.js must instantiate UnredirectInhibitor in the composition root');
+        assert(extSrc.includes('unredirectInhibitor,'), 'extension.js must inject unredirectInhibitor into IslandShell');
         assert(src.includes('this._revealMonitorScope = this._tracker.createScope()'), 'IslandShell must scope stage captured-event pointer monitor to transient fullscreen reveal');
         assert(src.includes("this._revealMonitorScope.connect(global.stage, 'captured-event'"), 'IslandShell must monitor stage motion events during transient fullscreen reveal');
         assert(src.includes('setMenuOpen(open)'), 'IslandShell must track open shell menus to avoid premature fullscreen rehide');

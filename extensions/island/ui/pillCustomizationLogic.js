@@ -102,7 +102,7 @@ export const PILL_ITEM_DEFINITIONS = Object.freeze([
     }),
 ]);
 
-export const PILL_ITEM_MAP = new Map(
+const PILL_ITEM_MAP = new Map(
     PILL_ITEM_DEFINITIONS.map(def => [def.id, def])
 );
 

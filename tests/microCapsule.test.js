@@ -25,19 +25,21 @@ import {
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {
+    canHoverExpand,
+    shouldRestInMicroCapsule,
+} from '../extensions/island/logic/fullscreenPolicy.js';
+import {
     MICRO_CAPSULE_COLLAPSE_DELAY_MS,
     MICRO_CAPSULE_DEFAULT_WIDTH,
     MICRO_CAPSULE_HEIGHT,
     MICRO_CAPSULE_MIN_WIDTH,
     MICRO_CAPSULE_TOP_MARGIN,
-    canHoverExpand,
     computeEffectiveTopMargin,
     computeMicroCapsuleStyle,
     computeMicroCapsuleWidth,
     formatCompactSurfaceStyle,
     resolveMicroCapsuleStatus,
-    shouldRestInMicroCapsule,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/pillStyleLogic.js';
 
 describe('ui/motionLogic.js - Micro-Capsule Resting State Transitions', () => {
     test('rests in micro-capsule only when micro-pill-mode is enabled and island is idle in compact mode', () => {

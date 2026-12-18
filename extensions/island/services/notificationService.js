@@ -14,7 +14,7 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
-import {shouldDeliverPushNotification} from '../ui/motionLogic.js';
+import {shouldDeliverPushNotification} from '../logic/fullscreenPolicy.js';
 
 const MAX_RECENT_ITEMS = 4;
 const DESKTOP_NOTIFICATIONS_SCHEMA = 'org.gnome.desktop.notifications';

@@ -9,9 +9,10 @@
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {watchSetting, watchSettings} from './lib/shared/settings.js';
 
+import {ArtLoader} from './services/artLoader.js';
 import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
 import {DndService} from './services/dndService.js';
@@ -25,6 +26,7 @@ import {ScreenRecordingService} from './services/screenRecordingService.js';
 import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
 import {TopEdgeBarrier} from './services/topEdgeBarrier.js';
+import {UnredirectInhibitor} from './services/unredirectInhibitor.js';
 import {VolumeService} from './services/volumeService.js';
 import {WorkspaceService} from './services/workspaceService.js';
 
@@ -164,6 +166,7 @@ export default class DynamicIslandExtension extends Extension {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
         });
+        const artLoader = new ArtLoader(this._tracker);
         const mediaCardView = new MediaCardView(this._tracker, {
             onPlayPause: () => mprisService?.playPause(),
             onNext: () => mprisService?.next(),
@@ -171,6 +174,7 @@ export default class DynamicIslandExtension extends Extension {
             onSelectPlayer: busName => mprisService?.selectPlayer(busName),
             onCyclePlayer: () => mprisService?.cyclePlayer(),
             onRaisePlayer: () => mprisService?.raisePlayer(),
+            artLoader,
         });
         const activateNotification = item => {
             shell?.setExpanded(false);
@@ -215,6 +219,10 @@ export default class DynamicIslandExtension extends Extension {
         const edgeBarrier = new TopEdgeBarrier(this._tracker, {
             onTrigger: () => shell?.revealFromEdgeHover(),
         });
+        const unredirectInhibitor = new UnredirectInhibitor(this._tracker, {
+            getCompositor: () => global.compositor,
+            isDisposed: isObjectDisposed,
+        });
 
         const microCapsuleView = new MicroCapsuleView(this._tracker);
 
@@ -226,6 +234,7 @@ export default class DynamicIslandExtension extends Extension {
             expandedView,
             pushBannerView,
             edgeBarrier,
+            unredirectInhibitor,
             onVolumeStep: delta => volumeService?.step(delta),
             onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
             onVisibilityChanged: visible => statsService?.setSuspended(!visible),
@@ -361,6 +370,8 @@ export default class DynamicIslandExtension extends Extension {
                         compactView.setPillItems(next.items);
                         pillEditorView.setItems(next.items);
                     }
+                    // SystemStatsService owns changed::show-system-stats -> sync() directly.
+                    return;
                 }
                 statsService.sync();
             },

@@ -10,16 +10,12 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
-import {ArtLoader, classifyArtUrl, sanitizeCssUrl} from '../services/artLoader.js';
+import {classifyArtUrl, sanitizeCssUrl} from '../logic/artUrlLogic.js';
+import {measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ACTIVE_HEIGHT = 70;
 const FALLBACK_MULTI_PLAYER_HEIGHT = 96;
 const FALLBACK_IDLE_HEIGHT = 28;
-
-function getScaleFactor() {
-    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-    return Number.isFinite(factor) && factor > 0 ? factor : 1;
-}
 
 export class MediaCardView {
     constructor(tracker, {
@@ -38,7 +34,7 @@ export class MediaCardView {
         this._activeBusName = null;
         this._lastArtUrl = null;
         this._artRequestScope = null;
-        this._artLoader = artLoader ?? new ArtLoader(tracker);
+        this._artLoader = artLoader;
 
         this._onSelectPlayer = onSelectPlayer;
         this._onCyclePlayer = onCyclePlayer;
@@ -286,6 +282,8 @@ export class MediaCardView {
 
         // Remote artwork: show fallback until async download completes
         this._clearArtDisplay();
+        if (!this._artLoader)
+            return;
 
         const requestScope = this._tracker.createScope();
         this._artRequestScope = requestScope;
@@ -313,22 +311,12 @@ export class MediaCardView {
     }
 
     getPreferredHeight(forWidth = -1) {
-        if (this.actor?.get_stage?.()) {
-            try {
-                const [, natHeight] = this.actor.get_preferred_height(forWidth);
-                if (Number.isFinite(natHeight) && natHeight > 0)
-                    return Math.ceil(natHeight);
-            } catch {
-                // Fall back to scale-aware estimate below
-            }
-        }
-
         const base = !this._hasPlayer
             ? FALLBACK_IDLE_HEIGHT
             : this._hasMultiplePlayers
                 ? FALLBACK_MULTI_PLAYER_HEIGHT
                 : FALLBACK_ACTIVE_HEIGHT;
-        return Math.round(base * getScaleFactor());
+        return measurePreferredHeight(this.actor, base, {forWidth});
     }
 
     updateMedia({

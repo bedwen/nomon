@@ -12,17 +12,11 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const HEADER_BASE_HEIGHT = 64;
 const SECTION_SPACING = 10;
 const SPLIT_ROW_SPACING = 8;
-
-function getScaleFactor() {
-    if (isObjectDisposed(global.stage))
-        return 1;
-    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-    return Number.isFinite(factor) && factor > 0 ? factor : 1;
-}
 
 /**
  * Composes two equal half-width cards side by side in a symmetric 50/50
@@ -69,30 +63,26 @@ export class ExpandedSplitRow {
     }
 
     _isAlive() {
-        return !this._destroyed && !isObjectDisposed(this.actor);
+        return !this._destroyed && isActorAlive(this.actor);
     }
 
     getPreferredHeight(forWidth = -1) {
         if (!this._isAlive() || !this.actor.visible)
             return 0;
 
-        if (this.actor.get_stage?.()) {
-            try {
-                const [, natHeight] = this.actor.get_preferred_height(forWidth);
-                if (Number.isFinite(natHeight) && natHeight > 0)
-                    return Math.ceil(natHeight);
-            } catch {
-                // Fall back to child preferred heights below
-            }
-        }
-
-        const spacing = Math.round(SPLIT_ROW_SPACING * getScaleFactor());
-        const halfWidth = forWidth > spacing ? Math.floor((forWidth - spacing) / 2) : -1;
-        const leftHeight = this._leftSection?.getPreferredHeight?.(halfWidth) ?? 0;
-        const rightHeight = this._rightSection?.getPreferredHeight?.(halfWidth) ?? 0;
-        return Math.max(
-            Number.isFinite(leftHeight) ? leftHeight : 0,
-            Number.isFinite(rightHeight) ? rightHeight : 0
+        return measurePreferredHeight(
+            this.actor,
+            scaleFactor => {
+                const spacing = Math.round(SPLIT_ROW_SPACING * scaleFactor);
+                const halfWidth = forWidth > spacing ? Math.floor((forWidth - spacing) / 2) : -1;
+                const leftHeight = this._leftSection?.getPreferredHeight?.(halfWidth) ?? 0;
+                const rightHeight = this._rightSection?.getPreferredHeight?.(halfWidth) ?? 0;
+                return Math.max(
+                    Number.isFinite(leftHeight) ? leftHeight : 0,
+                    Number.isFinite(rightHeight) ? rightHeight : 0
+                );
+            },
+            {forWidth}
         );
     }
 }
@@ -198,7 +188,7 @@ export class ExpandedView {
     }
 
     _isAlive() {
-        return !this._destroyed && !isObjectDisposed(this.actor);
+        return !this._destroyed && isActorAlive(this.actor);
     }
 
     _createIconActionButton(iconName, accessibleName, onClick) {
@@ -284,36 +274,31 @@ export class ExpandedView {
         if (!this._isAlive())
             return 0;
 
-        if (this.actor?.get_stage?.()) {
-            try {
-                const [, natHeight] = this.actor.get_preferred_height(forWidth);
-                if (Number.isFinite(natHeight) && natHeight > 0)
-                    return Math.ceil(natHeight);
-            } catch {
-                // Fall back to scale-aware estimate below
-            }
-        }
+        return measurePreferredHeight(
+            this.actor,
+            scaleFactor => {
+                let total = Math.round(HEADER_BASE_HEIGHT * scaleFactor);
 
-        const scaleFactor = getScaleFactor();
-        let total = Math.round(HEADER_BASE_HEIGHT * scaleFactor);
+                if (this._editMode && this._editorSection) {
+                    const editorHeight = this._editorSection.getPreferredHeight?.(forWidth) ?? 0;
+                    if (Number.isFinite(editorHeight) && editorHeight > 0)
+                        total += editorHeight;
+                    return total;
+                }
 
-        if (this._editMode && this._editorSection) {
-            const editorHeight = this._editorSection.getPreferredHeight?.(forWidth) ?? 0;
-            if (Number.isFinite(editorHeight) && editorHeight > 0)
-                total += editorHeight;
-            return total;
-        }
-
-        let visibleSections = 0;
-        for (const section of this._sections) {
-            const h = section.getPreferredHeight?.(forWidth) ?? 0;
-            if (Number.isFinite(h) && h > 0) {
-                total += h;
-                visibleSections += 1;
-            }
-        }
-        if (visibleSections > 1)
-            total += (visibleSections - 1) * Math.round(SECTION_SPACING * scaleFactor);
-        return total;
+                let visibleSections = 0;
+                for (const section of this._sections) {
+                    const h = section.getPreferredHeight?.(forWidth) ?? 0;
+                    if (Number.isFinite(h) && h > 0) {
+                        total += h;
+                        visibleSections += 1;
+                    }
+                }
+                if (visibleSections > 1)
+                    total += (visibleSections - 1) * Math.round(SECTION_SPACING * scaleFactor);
+                return total;
+            },
+            {forWidth}
+        );
     }
 }

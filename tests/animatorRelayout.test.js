@@ -22,16 +22,16 @@ import {
     test,
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
+import {canHoverExpand} from '../extensions/island/logic/fullscreenPolicy.js';
 import {
     ActorGenerationMap,
     GenerationGuard,
     RelayoutCache,
-    canHoverExpand,
     computeCrossfadeIncomingState,
     computeMorphTiming,
     isSameGeometry,
     sanitizeGeometry,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/motionMath.js';
 
 describe('ui/motionLogic.js - RelayoutCache & Geometry Equality', () => {
     test('first valid layout always applies with animate: false and caches target', () => {

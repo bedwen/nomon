@@ -22,21 +22,23 @@ import {
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {
-    MAX_COMPACT_WORKSPACE_DOTS,
-    WORKSPACE_INDICATOR_STYLES,
-    computeCompactDotWindow,
-    normalizeWorkspaceIndicatorStyle,
-} from '../extensions/island/services/workspaceService.js';
+    classifyExpandedDismissEvent,
+    isPointerInTopRevealZone,
+    shouldRestoreMenuAnchor,
+} from '../extensions/island/logic/fullscreenPolicy.js';
 import {
     DEFAULT_COMPACT_HEIGHT,
     MAX_COMPACT_HEIGHT,
     MIN_COMPACT_HEIGHT,
-    classifyExpandedDismissEvent,
     computeCompactPillStyle,
-    isPointerInTopRevealZone,
     resolveCompactHeight,
-    shouldRestoreMenuAnchor,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/pillStyleLogic.js';
+import {
+    MAX_COMPACT_WORKSPACE_DOTS,
+    WORKSPACE_INDICATOR_STYLES,
+    computeCompactDotWindow,
+    normalizeWorkspaceIndicatorStyle,
+} from '../extensions/island/logic/workspaceLogic.js';
 
 describe('1. Fullscreen Top-Edge Pointer Reveal & Top Reveal Zone', () => {
     test('isPointerInTopRevealZone() covers the topMargin gap above the pill and pill bounds', () => {

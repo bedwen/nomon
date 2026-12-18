@@ -17,15 +17,9 @@ import {
     resolveNightLightActionPresentation,
     resolveScreenshotActionPresentation,
 } from './miniQuickActionsLogic.js';
+import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_CARD_HEIGHT = 40;
-
-function getScaleFactor() {
-    if (isObjectDisposed(global.stage))
-        return 1;
-    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-    return Number.isFinite(factor) && factor > 0 ? factor : 1;
-}
 
 export class MiniQuickActionsView {
     constructor(tracker, {
@@ -115,7 +109,7 @@ export class MiniQuickActionsView {
     }
 
     _isAlive() {
-        return !this._destroyed && !isObjectDisposed(this.actor);
+        return !this._destroyed && isActorAlive(this.actor);
     }
 
     _createButton(icon, accessibleName, onClick) {
@@ -175,16 +169,6 @@ export class MiniQuickActionsView {
         if (!this._isAlive() || !this.actor.visible)
             return 0;
 
-        if (this.actor.get_stage?.()) {
-            try {
-                const [, natHeight] = this.actor.get_preferred_height(forWidth);
-                if (Number.isFinite(natHeight) && natHeight > 0)
-                    return Math.ceil(natHeight);
-            } catch {
-                // Fall back to scale-aware estimate below
-            }
-        }
-
-        return Math.round(FALLBACK_CARD_HEIGHT * getScaleFactor());
+        return measurePreferredHeight(this.actor, FALLBACK_CARD_HEIGHT, {forWidth});
     }
 }

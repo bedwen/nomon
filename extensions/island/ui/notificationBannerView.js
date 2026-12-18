@@ -9,6 +9,10 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {measurePreferredHeight} from './viewUtils.js';
+
+const FALLBACK_BANNER_HEIGHT = 66;
+
 export class NotificationBannerView {
     constructor(tracker, {onClick}) {
         this._tracker = tracker;
@@ -94,24 +98,11 @@ export class NotificationBannerView {
         this.actor.accessible_name = bodyText ? `${titleText}: ${bodyText}` : titleText;
     }
 
-    _getScaleFactor() {
-        try {
-            const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-            return Number.isFinite(factor) && factor > 0 ? factor : 1;
-        } catch {
-            return 1;
-        }
-    }
-
     getPreferredHeight() {
-        try {
-            const [, naturalHeight] = this.actor.get_preferred_height(-1);
-            if (Number.isFinite(naturalHeight) && naturalHeight > 0)
-                return Math.ceil(naturalHeight);
-        } catch {
-            // Fall back to scale-factor-aware estimate if actor is not yet realized
-        }
-
-        return Math.ceil(66 * this._getScaleFactor());
+        return measurePreferredHeight(
+            this.actor,
+            scaleFactor => Math.ceil(FALLBACK_BANNER_HEIGHT * scaleFactor),
+            {requireStage: false}
+        );
     }
 }
