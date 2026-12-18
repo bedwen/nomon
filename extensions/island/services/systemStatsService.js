@@ -10,6 +10,9 @@
  */
 
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {listDirectory, readTextFile} from '../lib/shared/async.js';
 
@@ -22,12 +25,11 @@ export class SystemStatsService {
         this._tracker = tracker;
         this._settings = settings;
         this._onChange = onChange;
-        this._cancellable = tracker.createCancellable();
 
-        this._timerId = 0;
-        this._warmupId = 0;
+        this._pollScope = null;
         this._intervalSeconds = 0;
         this._suspended = false;
+        this._locked = Boolean(Main.sessionMode?.isLocked);
         this._busy = false;
         this._active = false;
 
@@ -36,6 +38,21 @@ export class SystemStatsService {
         this._temperatureResolved = false;
 
         this._snapshot = {cpu: null, memory: null, temperature: null};
+
+        if (Main.sessionMode) {
+            this._tracker.connect(Main.sessionMode, 'updated', () => {
+                const locked = Boolean(Main.sessionMode.isLocked);
+                if (this._locked === locked)
+                    return;
+
+                this._locked = locked;
+                this.sync();
+            });
+        }
+
+        this._tracker.connect(this._settings, 'changed::show-system-stats', () => {
+            this.sync();
+        });
 
         this._tracker.addCleanup(() => this._stop());
     }
@@ -46,8 +63,9 @@ export class SystemStatsService {
     sync() {
         const enabled = this._settings.get_boolean('show-system-stats');
         const interval = this._settings.get_int('stats-update-interval');
+        this._locked = Boolean(Main.sessionMode?.isLocked);
 
-        if (!enabled || this._suspended) {
+        if (!enabled || this._suspended || this._locked) {
             this._stop();
             this._emit();
             return;
@@ -75,51 +93,75 @@ export class SystemStatsService {
     _start(intervalSeconds) {
         this._stop();
 
+        if (this._tracker.disposed)
+            return;
+
+        const scope = this._tracker.createScope();
+        const cancellable = scope.createCancellable();
+        const seconds = Math.max(1, Math.round(intervalSeconds));
+
+        this._pollScope = scope;
         this._active = true;
         this._intervalSeconds = intervalSeconds;
         this._previousCpu = null;
+        this._busy = false;
 
-        this._sample();
+        this._sample(scope, cancellable);
 
         // A second early sample provides the first CPU delta without a long "--" phase.
-        this._warmupId = this._tracker.timeout(WARMUP_DELAY_MS, () => {
-            this._warmupId = 0;
-            this._sample();
+        scope.timeout(WARMUP_DELAY_MS, () => {
+            this._sample(scope, cancellable);
             return false;
         });
 
-        this._timerId = this._tracker.timeout(intervalSeconds * 1000, () => {
-            this._sample();
-            return true;
+        let timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
+            if (scope.disposed || !this._active) {
+                timerId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            this._sample(scope, cancellable);
+            return GLib.SOURCE_CONTINUE;
+        });
+
+        scope.addCleanup(() => {
+            if (timerId) {
+                const id = timerId;
+                timerId = 0;
+                try {
+                    GLib.Source.remove(id);
+                } catch {
+                    // Source already removed
+                }
+            }
         });
     }
 
     _stop() {
         this._active = false;
         this._intervalSeconds = 0;
+        this._busy = false;
 
-        if (this._timerId) {
-            this._tracker.removeSource(this._timerId);
-            this._timerId = 0;
-        }
-        if (this._warmupId) {
-            this._tracker.removeSource(this._warmupId);
-            this._warmupId = 0;
+        if (this._pollScope) {
+            this._pollScope.dispose();
+            this._pollScope = null;
         }
     }
 
-    async _sample() {
-        if (this._busy || !this._active)
+    async _sample(scope, cancellable) {
+        if (this._busy || !this._active || scope.disposed || this._pollScope !== scope)
             return;
 
         this._busy = true;
         try {
             const wantTemperature = this._settings.get_boolean('stats-show-temperature');
             const [statText, memText, temperature] = await Promise.all([
-                readTextFile('/proc/stat', this._cancellable),
-                readTextFile('/proc/meminfo', this._cancellable),
-                wantTemperature ? this._readTemperature() : Promise.resolve(null),
+                readTextFile('/proc/stat', cancellable),
+                readTextFile('/proc/meminfo', cancellable),
+                wantTemperature ? this._readTemperature(cancellable) : Promise.resolve(null),
             ]);
+
+            if (!this._active || scope.disposed || this._pollScope !== scope)
+                return;
 
             this._snapshot = {
                 cpu: this._computeCpuLoad(statText),
@@ -131,7 +173,8 @@ export class SystemStatsService {
             if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 console.warn('[Nomon] System stats sampling failed:', err.message);
         } finally {
-            this._busy = false;
+            if (this._pollScope === scope)
+                this._busy = false;
         }
     }
 
@@ -171,44 +214,84 @@ export class SystemStatsService {
         return Math.max(0, Math.min(100, ((total - available) / total) * 100));
     }
 
-    async _resolveTemperaturePath() {
+    async _isReadableTemperatureFile(path, cancellable) {
         try {
-            for (const entry of await listDirectory('/sys/class/hwmon', this._cancellable)) {
-                const name = (await readTextFile(`/sys/class/hwmon/${entry}/name`, this._cancellable)).trim();
-                if (PREFERRED_HWMON_NAMES.includes(name))
-                    return `/sys/class/hwmon/${entry}/temp1_input`;
+            const raw = (await readTextFile(path, cancellable)).trim();
+            return raw.length > 0 && Number.isFinite(Number(raw));
+        } catch (err) {
+            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
+            return false;
+        }
+    }
+
+    async _resolveTemperaturePath(cancellable) {
+        try {
+            const entries = await listDirectory('/sys/class/hwmon', cancellable);
+            for (const entry of entries) {
+                try {
+                    const name = (await readTextFile(`/sys/class/hwmon/${entry}/name`, cancellable)).trim();
+                    if (!PREFERRED_HWMON_NAMES.includes(name))
+                        continue;
+
+                    const candidatePath = `/sys/class/hwmon/${entry}/temp1_input`;
+                    if (await this._isReadableTemperatureFile(candidatePath, cancellable))
+                        return candidatePath;
+                } catch (err) {
+                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        throw err;
+                    // Single hwmon entry failed to read; continue scanning remaining sensors
+                }
             }
-        } catch {
+        } catch (err) {
+            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
             // hwmon not available; fall through to thermal zones
         }
 
         try {
-            for (const entry of await listDirectory('/sys/class/thermal', this._cancellable)) {
+            const entries = await listDirectory('/sys/class/thermal', cancellable);
+            for (const entry of entries) {
                 if (!entry.startsWith('thermal_zone'))
                     continue;
-                const type = (await readTextFile(`/sys/class/thermal/${entry}/type`, this._cancellable)).trim();
-                if (PREFERRED_THERMAL_TYPES.includes(type))
-                    return `/sys/class/thermal/${entry}/temp`;
+                try {
+                    const type = (await readTextFile(`/sys/class/thermal/${entry}/type`, cancellable)).trim();
+                    if (!PREFERRED_THERMAL_TYPES.includes(type))
+                        continue;
+
+                    const candidatePath = `/sys/class/thermal/${entry}/temp`;
+                    if (await this._isReadableTemperatureFile(candidatePath, cancellable))
+                        return candidatePath;
+                } catch (err) {
+                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        throw err;
+                    // Single thermal zone failed to read; continue scanning remaining zones
+                }
             }
-        } catch {
+        } catch (err) {
+            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
             // No usable thermal zone
         }
 
         return null;
     }
 
-    async _readTemperature() {
+    async _readTemperature(cancellable) {
         if (!this._temperatureResolved) {
-            this._temperaturePath = await this._resolveTemperaturePath();
+            this._temperaturePath = await this._resolveTemperaturePath(cancellable);
             this._temperatureResolved = true;
         }
         if (!this._temperaturePath)
             return null;
 
         try {
-            const milliDegrees = Number((await readTextFile(this._temperaturePath, this._cancellable)).trim());
+            const raw = (await readTextFile(this._temperaturePath, cancellable)).trim();
+            const milliDegrees = raw.length > 0 ? Number(raw) : NaN;
             return Number.isFinite(milliDegrees) ? milliDegrees / 1000 : null;
-        } catch {
+        } catch (err) {
+            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
             return null;
         }
     }

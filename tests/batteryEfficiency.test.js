@@ -1,0 +1,311 @@
+/**
+ * tests/batteryEfficiency.test.js
+ *
+ * Unit tests for Wave 2 Battery & CPU Efficiency improvements:
+ * - MprisService D-Bus signal filtering (MATCH_ARG0_NAMESPACE + targeted PropertiesChanged)
+ *   and scoped lifecycle cleanup
+ * - SystemStatsService & ScreenRecordingService coalesced timer and pause/sensor contracts
+ */
+
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import System from 'system';
+
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    describe,
+    runSuites,
+    test,
+} from './harness.js';
+import {readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
+import {MprisService} from '../extensions/island/services/mprisService.js';
+
+/**
+ * Deterministic mock Gio.DBusConnection for testing MprisService without a live session bus.
+ */
+class MockDBusConnection {
+    constructor() {
+        this._nextSubId = 1;
+        this.subscriptions = new Map();
+        this.unsubscribedIds = [];
+        this.calls = [];
+        this._callResponder = null;
+    }
+
+    setCallResponder(fn) {
+        this._callResponder = fn;
+    }
+
+    signal_subscribe(sender, interfaceName, member, objectPath, arg0, flags, callback) {
+        const id = this._nextSubId++;
+        this.subscriptions.set(id, {
+            id,
+            sender,
+            interfaceName,
+            member,
+            objectPath,
+            arg0,
+            flags,
+            callback,
+        });
+        return id;
+    }
+
+    signal_unsubscribe(id) {
+        this.unsubscribedIds.push(id);
+        this.subscriptions.delete(id);
+    }
+
+    call(busName, objectPath, interfaceName, methodName, parameters, replyType, flags, timeout, cancellable, callback) {
+        const record = {
+            busName,
+            objectPath,
+            interfaceName,
+            methodName,
+            parameters,
+            replyType,
+            flags,
+            timeout,
+            cancellable,
+        };
+        this.calls.push(record);
+
+        if (!callback)
+            return;
+
+        const result = this._callResponder?.(record) ?? null;
+        if (result !== null)
+            callback(this, {result, cancellable});
+    }
+
+    call_finish(res) {
+        if (res.cancellable?.is_cancelled())
+            throw new Gio.IOErrorEnum({code: Gio.IOErrorEnum.CANCELLED, message: 'Cancelled'});
+        if (res.result instanceof Error)
+            throw res.result;
+        return res.result;
+    }
+
+    emitSignal(subId, params) {
+        const sub = this.subscriptions.get(subId);
+        if (!sub)
+            throw new Error(`No active subscription with id ${subId}`);
+        sub.callback(this, sub.sender, sub.objectPath, sub.interfaceName, sub.member, params);
+    }
+
+    findSubscription(predicate) {
+        for (const sub of this.subscriptions.values()) {
+            if (predicate(sub))
+                return sub;
+        }
+        return null;
+    }
+}
+
+describe('services/mprisService.js - Filtered D-Bus Subscriptions & Lifecycle', () => {
+    test('subscribes to NameOwnerChanged with MATCH_ARG0_NAMESPACE for org.mpris.MediaPlayer2', () => {
+        const tracker = new ResourceTracker();
+        const bus = new MockDBusConnection();
+
+        new MprisService(tracker, () => {}, {bus});
+
+        const nameOwnerSub = bus.findSubscription(s => s.member === 'NameOwnerChanged');
+        assert(nameOwnerSub !== null, 'NameOwnerChanged subscription should be registered');
+        assertEqual(nameOwnerSub.sender, 'org.freedesktop.DBus');
+        assertEqual(nameOwnerSub.interfaceName, 'org.freedesktop.DBus');
+        assertEqual(nameOwnerSub.objectPath, '/org/freedesktop/DBus');
+        assertEqual(nameOwnerSub.arg0, 'org.mpris.MediaPlayer2');
+        assertEqual(nameOwnerSub.flags, Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE);
+
+        tracker.dispose();
+        assertEqual(bus.subscriptions.size, 0);
+        assertDeepEqual(bus.unsubscribedIds, [nameOwnerSub.id]);
+    });
+
+    test('subscribes to PropertiesChanged with targeted sender, path, and arg0 filters', () => {
+        const tracker = new ResourceTracker();
+        const bus = new MockDBusConnection();
+        const states = [];
+
+        bus.setCallResponder(call => {
+            if (call.methodName === 'ListNames') {
+                return new GLib.Variant('(as)', [[
+                    'org.freedesktop.Notifications',
+                    'org.mpris.MediaPlayer2.spotify',
+                ]]);
+            }
+            if (call.methodName === 'GetAll') {
+                return new GLib.Variant('(a{sv})', [{
+                    PlaybackStatus: GLib.Variant.new_string('Playing'),
+                    Metadata: new GLib.Variant('a{sv}', {
+                        'xesam:title': GLib.Variant.new_string('Midnight City'),
+                        'xesam:artist': GLib.Variant.new_strv(['M83']),
+                        'mpris:artUrl': GLib.Variant.new_string('file:///cover.jpg'),
+                    }),
+                }]);
+            }
+            return null;
+        });
+
+        const service = new MprisService(tracker, state => states.push(state), {bus});
+
+        const propSub = bus.findSubscription(s => s.member === 'PropertiesChanged');
+        assert(propSub !== null, 'PropertiesChanged subscription should be registered');
+        assertEqual(propSub.sender, 'org.mpris.MediaPlayer2.spotify');
+        assertEqual(propSub.interfaceName, 'org.freedesktop.DBus.Properties');
+        assertEqual(propSub.objectPath, '/org/mpris/MediaPlayer2');
+        assertEqual(propSub.arg0, 'org.mpris.MediaPlayer2.Player');
+        assertEqual(propSub.flags, Gio.DBusSignalFlags.NONE);
+
+        assertEqual(states.length, 1);
+        assertDeepEqual(states[0], {
+            hasPlayer: true,
+            playing: true,
+            status: 'Playing',
+            title: 'Midnight City',
+            artist: 'M83',
+            artUrl: 'file:///cover.jpg',
+        });
+
+        // Irrelevant property changes (Volume, Position) must not wake/emit state updates
+        bus.emitSignal(propSub.id, new GLib.Variant('(sa{sv}as)', [
+            'org.mpris.MediaPlayer2.Player',
+            {Volume: GLib.Variant.new_double(0.75)},
+            [],
+        ]));
+        assertEqual(states.length, 1);
+
+        // Partial update with PlaybackStatus preserves existing metadata
+        bus.emitSignal(propSub.id, new GLib.Variant('(sa{sv}as)', [
+            'org.mpris.MediaPlayer2.Player',
+            {PlaybackStatus: GLib.Variant.new_string('Paused')},
+            [],
+        ]));
+        assertEqual(states.length, 2);
+        assertEqual(states[1].status, 'Paused');
+        assertEqual(states[1].playing, false);
+        assertEqual(states[1].title, 'Midnight City');
+        assertEqual(states[1].artist, 'M83');
+
+        // Playback commands call directly on the active bus name
+        service.playPause();
+        const playPauseCall = bus.calls.find(c => c.methodName === 'PlayPause');
+        assert(playPauseCall !== undefined, 'PlayPause D-Bus call should be dispatched');
+        assertEqual(playPauseCall.busName, 'org.mpris.MediaPlayer2.spotify');
+        assertEqual(playPauseCall.interfaceName, 'org.mpris.MediaPlayer2.Player');
+
+        tracker.dispose();
+        assertEqual(bus.subscriptions.size, 0);
+    });
+
+    test('handles player appearance, invalidation refresh, and removal cleanly', () => {
+        const tracker = new ResourceTracker();
+        const bus = new MockDBusConnection();
+        const states = [];
+        let getAllCount = 0;
+
+        bus.setCallResponder(call => {
+            if (call.methodName === 'ListNames')
+                return new GLib.Variant('(as)', [[]]);
+            if (call.methodName === 'GetAll') {
+                getAllCount++;
+                return new GLib.Variant('(a{sv})', [{
+                    PlaybackStatus: GLib.Variant.new_string(getAllCount > 1 ? 'Paused' : 'Playing'),
+                    Metadata: new GLib.Variant('a{sv}', {
+                        'xesam:title': GLib.Variant.new_string(`Track ${getAllCount}`),
+                    }),
+                }]);
+            }
+            return null;
+        });
+
+        new MprisService(tracker, state => states.push(state), {bus});
+
+        const nameOwnerSub = bus.findSubscription(s => s.member === 'NameOwnerChanged');
+        assertEqual(bus.subscriptions.size, 1);
+
+        // New player appears
+        bus.emitSignal(nameOwnerSub.id, new GLib.Variant('(sss)', [
+            'org.mpris.MediaPlayer2.vlc',
+            '',
+            ':1.99',
+        ]));
+
+        const propSub = bus.findSubscription(s => s.member === 'PropertiesChanged');
+        assert(propSub !== null, 'Player PropertiesChanged subscription should exist');
+        assertEqual(getAllCount, 1);
+        assertEqual(states[states.length - 1].title, 'Track 1');
+
+        // Invalidated Metadata triggers GetAll refresh
+        bus.emitSignal(propSub.id, new GLib.Variant('(sa{sv}as)', [
+            'org.mpris.MediaPlayer2.Player',
+            {},
+            ['Metadata'],
+        ]));
+        assertEqual(getAllCount, 2);
+        assertEqual(states[states.length - 1].title, 'Track 2');
+
+        // Player disappears -> unsubscribes PropertiesChanged
+        bus.emitSignal(nameOwnerSub.id, new GLib.Variant('(sss)', [
+            'org.mpris.MediaPlayer2.vlc',
+            ':1.99',
+            '',
+        ]));
+        assertEqual(bus.findSubscription(s => s.member === 'PropertiesChanged'), null);
+        assertEqual(states[states.length - 1].hasPlayer, false);
+
+        tracker.dispose();
+        assertEqual(bus.subscriptions.size, 0);
+    });
+});
+
+describe('services - Timer Coalescing, Lock Pause & Resilient Sensor Contracts', () => {
+    test('systemStatsService.js uses GLib.timeout_add_seconds, lock/setting pause, and resilient sensor scan', async () => {
+        const src = await readTextFile('extensions/island/services/systemStatsService.js');
+
+        assert(src.includes('GLib.timeout_add_seconds('), 'Should use GLib.timeout_add_seconds for polling');
+        assert(src.includes('Main.sessionMode'), 'Should observe Main.sessionMode for lock screen');
+        assert(src.includes('isLocked'), 'Should check Main.sessionMode.isLocked');
+        assert(src.includes("'updated'"), 'Should connect to Main.sessionMode updated signal');
+        assert(src.includes('changed::show-system-stats'), 'Should watch show-system-stats GSettings key');
+        assert(src.includes('this._tracker.createScope()'), 'Should manage polling session with createScope()');
+        assert(src.includes('_isReadableTemperatureFile'), 'Should verify temp1_input readability before caching');
+    });
+
+    test('screenRecordingService.js uses GLib.timeout_add_seconds with safe cleanup', async () => {
+        const src = await readTextFile('extensions/island/services/screenRecordingService.js');
+
+        assert(src.includes('GLib.timeout_add_seconds('), 'Should use GLib.timeout_add_seconds for elapsed timer');
+        assert(!src.includes('this._tracker.timeout(1000'), 'Should not use millisecond GLib.timeout_add for 1s timer');
+        assert(src.includes('GLib.Source.remove('), 'Should remove timeout_add_seconds source in _stopTimer()');
+    });
+});
+
+// Allow running this file standalone via `gjs -m tests/batteryEfficiency.test.js`
+if (System.programInvocationName?.endsWith('batteryEfficiency.test.js')) {
+    const loop = new GLib.MainLoop(null, false);
+    let exitCode = 1;
+
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        runSuites()
+            .then(({failed}) => {
+                exitCode = failed === 0 ? 0 : 1;
+            })
+            .catch(err => {
+                printerr(`Fatal test error: ${err?.message ?? err}`);
+                if (err?.stack)
+                    printerr(err.stack);
+                exitCode = 1;
+            })
+            .finally(() => {
+                loop.quit();
+            });
+        return GLib.SOURCE_REMOVE;
+    });
+
+    loop.run();
+    System.exit(exitCode);
+}
