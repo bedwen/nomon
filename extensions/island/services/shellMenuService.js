@@ -125,13 +125,25 @@ export class ShellMenuService {
         this._toggleMenu(this._getStatusMenu('quickSettings'), anchorActor);
     }
 
+    _getBoxPointer(menu) {
+        if (!menu)
+            return null;
+        if (typeof menu._boxPointer?.setPosition === 'function')
+            return menu._boxPointer;
+        if (typeof menu.actor?.setPosition === 'function')
+            return menu.actor;
+        return null;
+    }
+
     _positionMenu(menu, anchorActor, alignment = 0.5) {
         if (!menu || !anchorActor)
             return;
 
-        // PopupMenu exposes its BoxPointer publicly via menu.actor
-        if (typeof menu.actor?.setPosition === 'function')
-            menu.actor.setPosition(anchorActor, alignment);
+        // Standard PopupMenu sets menu.actor = menu._boxPointer, whereas
+        // QuickSettingsMenu wraps menu._boxPointer inside a 0x0 St.Widget actor.
+        const boxPointer = this._getBoxPointer(menu);
+        if (boxPointer)
+            boxPointer.setPosition(anchorActor, alignment);
     }
 
     _toggleMenu(menu, anchorActor) {
@@ -180,14 +192,23 @@ export class ShellMenuService {
     _anchorMenuTo(menu, anchorActor) {
         if (!this._reanchoredMenus.has(menu)) {
             const originalSourceActor = menu.sourceActor;
+            const hasArrowAlignment = typeof menu._arrowAlignment === 'number';
+            const originalArrowAlignment = hasArrowAlignment ? menu._arrowAlignment : 0.5;
             const signalId = menu.connect('open-state-changed', (_m, isOpen) => {
                 if (!isOpen)
                     this._restoreAnchor(menu);
             });
-            this._reanchoredMenus.set(menu, {originalSourceActor, signalId});
+            this._reanchoredMenus.set(menu, {
+                originalSourceActor,
+                hasArrowAlignment,
+                originalArrowAlignment,
+                signalId,
+            });
         }
 
         menu.sourceActor = anchorActor;
+        if (typeof menu._arrowAlignment === 'number')
+            menu._arrowAlignment = 0.5;
         this._positionMenu(menu, anchorActor, 0.5);
     }
 
@@ -212,6 +233,8 @@ export class ShellMenuService {
         }
         try {
             menu.sourceActor = saved.originalSourceActor;
+            if (saved.hasArrowAlignment)
+                menu._arrowAlignment = saved.originalArrowAlignment;
         } catch {
             // Menu already destroyed
         }

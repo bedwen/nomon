@@ -187,7 +187,7 @@ export class IslandShell {
     }
 
     get anchorActor() {
-        return this._surface ?? this._pill;
+        return this._pill;
     }
 
     destroy() {
