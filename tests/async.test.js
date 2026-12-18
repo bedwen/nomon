@@ -13,9 +13,14 @@ import {
     assertEqual,
     assertRejects,
     describe,
+    sleep,
     test,
 } from './harness.js';
 import {
+    createDbusProxy,
+    dbusCall,
+    dbusCallJson,
+    dbusGetProperty,
     execCommand,
     listDirectory,
     readTextFile,
@@ -152,5 +157,436 @@ describe('shared/async.js - Async I/O & Subprocess Helpers', () => {
     test('execCommand() rejects when binary does not exist', async () => {
         await assertRejects(() => execCommand(['/nonexistent-nomon-binary-xyz']));
         assert(true);
+    });
+
+    test('execCommand() completes normally when finishing before timeoutMs', async () => {
+        const result = await execCommand(['/bin/sh', '-c', 'printf "fast"'], {timeoutMs: 2000});
+        assertEqual(result.ok, true);
+        assertEqual(result.exitStatus, 0);
+        assertEqual(result.stdout, 'fast');
+    });
+
+    test('execCommand() terminates child subprocess on timeout and rejects with TIMED_OUT', async () => {
+        const tmpDir = createTempDir();
+        try {
+            const pidFile = GLib.build_filenamev([tmpDir, 'child.pid']);
+            const startUs = GLib.get_monotonic_time();
+
+            const err = await assertRejects(
+                () => execCommand(
+                    ['/bin/sh', '-c', `echo $$ > "${pidFile}"; exec sleep 30`],
+                    {timeoutMs: 120}
+                ),
+                /timed out/i
+            );
+
+            const elapsedMs = (GLib.get_monotonic_time() - startUs) / 1000;
+            assert(elapsedMs < 3000, `Expected prompt timeout rejection, took ${elapsedMs}ms`);
+            assert(
+                err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.TIMED_OUT),
+                `Expected Gio.IOErrorEnum.TIMED_OUT, got: ${err}`
+            );
+
+            // Give GLib's child watch a brief moment to reap the force-exited child
+            await sleep(80);
+            if (Gio.File.new_for_path(pidFile).query_exists(null)) {
+                const pid = (await readTextFile(pidFile)).trim();
+                assert(pid.length > 0, 'Expected child PID to be recorded');
+                assert(
+                    !Gio.File.new_for_path(`/proc/${pid}`).query_exists(null),
+                    `Expected timed-out subprocess (PID ${pid}) to be terminated`
+                );
+            }
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('execCommand() terminates running child subprocess on mid-flight Gio.Cancellable cancellation', async () => {
+        const tmpDir = createTempDir();
+        try {
+            const pidFile = GLib.build_filenamev([tmpDir, 'cancel.pid']);
+            const cancellable = new Gio.Cancellable();
+
+            let cancelTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+                cancelTimerId = 0;
+                cancellable.cancel();
+                return GLib.SOURCE_REMOVE;
+            });
+
+            try {
+                const err = await assertRejects(
+                    () => execCommand(
+                        ['/bin/sh', '-c', `echo $$ > "${pidFile}"; exec sleep 30`],
+                        {cancellable, timeoutMs: 5000}
+                    )
+                );
+
+                assert(
+                    err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED),
+                    `Expected Gio.IOErrorEnum.CANCELLED, got: ${err}`
+                );
+            } finally {
+                if (cancelTimerId) {
+                    try {
+                        GLib.Source.remove(cancelTimerId);
+                    } catch {
+                        // Already fired
+                    }
+                }
+            }
+
+            await sleep(80);
+            if (Gio.File.new_for_path(pidFile).query_exists(null)) {
+                const pid = (await readTextFile(pidFile)).trim();
+                assert(pid.length > 0, 'Expected child PID to be recorded');
+                assert(
+                    !Gio.File.new_for_path(`/proc/${pid}`).query_exists(null),
+                    `Expected cancelled subprocess (PID ${pid}) to be terminated`
+                );
+            }
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('execCommand() does not spawn child when Gio.Cancellable is already cancelled', async () => {
+        const tmpDir = createTempDir();
+        try {
+            const sentinel = GLib.build_filenamev([tmpDir, 'should-not-exist']);
+            const cancellable = new Gio.Cancellable();
+            cancellable.cancel();
+
+            const err = await assertRejects(() => execCommand(
+                ['/bin/sh', '-c', `touch "${sentinel}"`],
+                {cancellable}
+            ));
+
+            assert(
+                err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED),
+                `Expected Gio.IOErrorEnum.CANCELLED, got: ${err}`
+            );
+            await sleep(40);
+            assert(
+                !Gio.File.new_for_path(sentinel).query_exists(null),
+                'Pre-cancelled command should not have been spawned'
+            );
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('execCommand() rejects with RangeError on invalid timeoutMs', async () => {
+        const negErr = await assertRejects(() => execCommand(['/bin/true'], {timeoutMs: -10}));
+        assert(negErr instanceof RangeError, `Expected RangeError, got ${negErr}`);
+
+        const nanErr = await assertRejects(() => execCommand(['/bin/true'], {timeoutMs: Number.NaN}));
+        assert(nanErr instanceof RangeError, `Expected RangeError, got ${nanErr}`);
+    });
+});
+
+/**
+ * Deterministic mock Gio.DBusConnection for testing async D-Bus helpers
+ * without requiring a live session bus.
+ */
+class MockDBusConnection {
+    constructor(responder = null) {
+        this.calls = [];
+        this._responder = responder;
+    }
+
+    call(
+        busName,
+        objectPath,
+        interfaceName,
+        methodName,
+        parameters,
+        replyType,
+        flags,
+        timeout,
+        cancellable,
+        callback
+    ) {
+        const record = {
+            busName,
+            objectPath,
+            interfaceName,
+            methodName,
+            parameters,
+            replyType,
+            flags,
+            timeout,
+            cancellable,
+        };
+        this.calls.push(record);
+
+        if (!this._responder)
+            return;
+
+        const outcome = this._responder(record);
+        if (!outcome || outcome.stall)
+            return;
+
+        const deliver = () => {
+            callback?.(this, {
+                result: outcome.result,
+                error: outcome.error,
+                cancellable,
+            });
+        };
+
+        if (outcome.delayMs > 0) {
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, outcome.delayMs, () => {
+                deliver();
+                return GLib.SOURCE_REMOVE;
+            });
+        } else {
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                deliver();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    call_finish(res) {
+        if (res.cancellable?.is_cancelled()) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Mock D-Bus call cancelled',
+            });
+        }
+        if (res.error)
+            throw res.error;
+        return res.result;
+    }
+}
+
+describe('shared/async.js - Async D-Bus Helpers', () => {
+    test('dbusCall() forwards arguments, converts string replyType, and resolves reply variant', async () => {
+        const bus = new MockDBusConnection(() => ({
+            result: new GLib.Variant('(as)', [['org.example.One', 'org.example.Two']]),
+        }));
+
+        const params = new GLib.Variant('(s)', ['filter']);
+        const reply = await dbusCall(
+            'org.freedesktop.DBus',
+            '/org/freedesktop/DBus',
+            'org.freedesktop.DBus',
+            'ListNames',
+            {
+                bus,
+                parameters: params,
+                replyType: '(as)',
+                flags: Gio.DBusCallFlags.NO_AUTO_START,
+                timeoutMs: 2500,
+            }
+        );
+
+        assertEqual(bus.calls.length, 1);
+        const call = bus.calls[0];
+        assertEqual(call.busName, 'org.freedesktop.DBus');
+        assertEqual(call.objectPath, '/org/freedesktop/DBus');
+        assertEqual(call.interfaceName, 'org.freedesktop.DBus');
+        assertEqual(call.methodName, 'ListNames');
+        assertEqual(call.parameters, params);
+        assertEqual(call.replyType.dup_string(), '(as)');
+        assertEqual(call.flags, Gio.DBusCallFlags.NO_AUTO_START);
+        assertEqual(call.timeout, 2500);
+        assert(call.cancellable instanceof Gio.Cancellable);
+
+        assertDeepEqual(reply.deepUnpack(), [['org.example.One', 'org.example.Two']]);
+    });
+
+    test('dbusCall() propagates D-Bus errors from call_finish()', async () => {
+        const bus = new MockDBusConnection(() => ({
+            error: new Error('org.freedesktop.DBus.Error.ServiceUnknown'),
+        }));
+
+        await assertRejects(
+            () => dbusCall('org.example.Missing', '/obj', 'org.example.Iface', 'Ping', {bus}),
+            'ServiceUnknown'
+        );
+    });
+
+    test('dbusCall() rejects immediately without calling bus when pre-cancelled', async () => {
+        const bus = new MockDBusConnection(() => ({
+            result: new GLib.Variant('(s)', ['ok']),
+        }));
+        const cancellable = new Gio.Cancellable();
+        cancellable.cancel();
+
+        const err = await assertRejects(
+            () => dbusCall('org.example.App', '/obj', 'org.example.Iface', 'Ping', {
+                bus,
+                cancellable,
+            })
+        );
+
+        assertEqual(bus.calls.length, 0);
+        assert(err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED));
+    });
+
+    test('dbusCall() cancels in-flight call via Gio.Cancellable and cancels internal cancellable', async () => {
+        const bus = new MockDBusConnection(() => ({stall: true}));
+        const cancellable = new Gio.Cancellable();
+
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+            cancellable.cancel();
+            return GLib.SOURCE_REMOVE;
+        });
+
+        const err = await assertRejects(
+            () => dbusCall('org.example.App', '/obj', 'org.example.Iface', 'SlowCall', {
+                bus,
+                cancellable,
+                timeoutMs: 5000,
+            })
+        );
+
+        assert(err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED));
+        assertEqual(bus.calls.length, 1);
+        assertEqual(bus.calls[0].cancellable.is_cancelled(), true);
+    });
+
+    test('dbusCall() rejects stalled call with TIMED_OUT after timeoutMs', async () => {
+        const bus = new MockDBusConnection(() => ({stall: true}));
+
+        const err = await assertRejects(
+            () => dbusCall('org.example.App', '/obj', 'org.example.Iface', 'HungMethod', {
+                bus,
+                timeoutMs: 60,
+            }),
+            /timed out/i
+        );
+
+        assert(err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.TIMED_OUT));
+        assertEqual(bus.calls.length, 1);
+        assertEqual(bus.calls[0].cancellable.is_cancelled(), true);
+    });
+
+    test('dbusCall() rejects with RangeError on invalid timeoutMs', async () => {
+        const bus = new MockDBusConnection();
+        const err = await assertRejects(
+            () => dbusCall('org.example.App', '/obj', 'org.example.Iface', 'Ping', {
+                bus,
+                timeoutMs: -5,
+            })
+        );
+        assert(err instanceof RangeError, `Expected RangeError, got ${err}`);
+    });
+
+    test('dbusCallJson() parses (s) and direct s replies and rejects invalid payloads', async () => {
+        const tupleBus = new MockDBusConnection(() => ({
+            result: new GLib.Variant('(s)', [JSON.stringify({status: 'ok', count: 3})]),
+        }));
+
+        const parsed = await dbusCallJson(
+            'org.example.App',
+            '/obj',
+            'org.example.Iface',
+            'GetStatus',
+            {bus: tupleBus}
+        );
+        assertDeepEqual(parsed, {status: 'ok', count: 3});
+        assertEqual(tupleBus.calls[0].replyType.dup_string(), '(s)');
+
+        const directBus = new MockDBusConnection(() => ({
+            result: new GLib.Variant('s', '{"direct":true}'),
+        }));
+        const directParsed = await dbusCallJson(
+            'org.example.App',
+            '/obj',
+            'org.example.Iface',
+            'GetDirect',
+            {bus: directBus, replyType: 's'}
+        );
+        assertDeepEqual(directParsed, {direct: true});
+
+        const badJsonBus = new MockDBusConnection(() => ({
+            result: new GLib.Variant('(s)', ['{not valid json']),
+        }));
+        const syntaxErr = await assertRejects(
+            () => dbusCallJson('org.example.App', '/obj', 'org.example.Iface', 'BadJson', {
+                bus: badJsonBus,
+            })
+        );
+        assert(syntaxErr instanceof SyntaxError, `Expected SyntaxError, got ${syntaxErr}`);
+
+        const nonStringBus = new MockDBusConnection(() => ({
+            result: new GLib.Variant('(i)', [42]),
+        }));
+        const typeErr = await assertRejects(
+            () => dbusCallJson('org.example.App', '/obj', 'org.example.Iface', 'GetInt', {
+                bus: nonStringBus,
+                replyType: '(i)',
+            })
+        );
+        assert(typeErr instanceof TypeError, `Expected TypeError, got ${typeErr}`);
+    });
+
+    test('dbusGetProperty() reads and unpacks nested variants or returns raw variant when unpack is false', async () => {
+        const metadataVariant = new GLib.Variant('a{sv}', {
+            title: new GLib.Variant('s', 'Track 1'),
+            length: new GLib.Variant('i', 215),
+        });
+        const bus = new MockDBusConnection(() => ({
+            result: new GLib.Variant('(v)', [metadataVariant]),
+        }));
+
+        const unpacked = await dbusGetProperty(
+            'org.mpris.MediaPlayer2.player',
+            '/org/mpris/MediaPlayer2',
+            'org.mpris.MediaPlayer2.Player',
+            'Metadata',
+            {bus, timeoutMs: 1000}
+        );
+
+        assertEqual(bus.calls.length, 1);
+        assertEqual(bus.calls[0].interfaceName, 'org.freedesktop.DBus.Properties');
+        assertEqual(bus.calls[0].methodName, 'Get');
+        assertDeepEqual(bus.calls[0].parameters.deepUnpack(), [
+            'org.mpris.MediaPlayer2.Player',
+            'Metadata',
+        ]);
+        assertEqual(bus.calls[0].replyType.dup_string(), '(v)');
+        assertDeepEqual(unpacked, {title: 'Track 1', length: 215});
+
+        const raw = await dbusGetProperty(
+            'org.mpris.MediaPlayer2.player',
+            '/org/mpris/MediaPlayer2',
+            'org.mpris.MediaPlayer2.Player',
+            'Metadata',
+            {bus, unpack: false}
+        );
+        assert(raw instanceof GLib.Variant, 'Expected raw GLib.Variant when unpack is false');
+        assertEqual(raw.get_type_string(), 'a{sv}');
+    });
+
+    test('createDbusProxy() rejects on pre-cancelled cancellable, invalid timeoutMs, and unavailable bus', async () => {
+        const cancellable = new Gio.Cancellable();
+        cancellable.cancel();
+
+        const cancelErr = await assertRejects(() => createDbusProxy(
+            'org.example.App',
+            '/org/example/App',
+            'org.example.App',
+            {cancellable}
+        ));
+        assert(cancelErr.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED));
+
+        const rangeErr = await assertRejects(() => createDbusProxy(
+            'org.example.App',
+            '/org/example/App',
+            'org.example.App',
+            {timeoutMs: -1}
+        ));
+        assert(rangeErr instanceof RangeError, `Expected RangeError, got ${rangeErr}`);
+
+        await assertRejects(() => createDbusProxy(
+            'org.example.App',
+            '/org/example/App',
+            'org.example.App',
+            {busType: Gio.BusType.NONE, timeoutMs: 500}
+        ));
     });
 });
