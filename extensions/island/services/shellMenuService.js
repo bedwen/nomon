@@ -7,6 +7,8 @@
  * optional scoped obsidian theme class to Quick Settings & Calendar popups.
  */
 
+import St from 'gi://St';
+
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -18,10 +20,20 @@ export class ShellMenuService {
         this._tracker = tracker;
         this._settings = settings;
         this._isPanelHidden = isPanelHidden;
+        this._stSettings = St.Settings?.get?.() ?? null;
         this._reanchoredMenus = new Map();
         this._styledMenuActors = new Set();
         this._pendingOpenTimer = 0;
         this._disposed = false;
+
+        if (this._stSettings) {
+            this._tracker.connect(this._stSettings, 'notify::color-scheme', () => {
+                this.syncMenuTheme();
+            });
+            this._tracker.connect(this._stSettings, 'notify::high-contrast', () => {
+                this.syncMenuTheme();
+            });
+        }
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
@@ -31,6 +43,7 @@ export class ShellMenuService {
             }
             this._restoreAllAnchors({closeOpenMenus: true});
             this._setMenuThemeClass(false);
+            this._stSettings = null;
             this._isPanelHidden = null;
             this._settings = null;
             this._tracker = null;
@@ -39,11 +52,24 @@ export class ShellMenuService {
         this.syncMenuTheme();
     }
 
+    _shouldApplyDarkMenuTheme() {
+        if (!this._settings?.get_boolean('theme-shell-menus'))
+            return false;
+
+        if (this._stSettings?.high_contrast)
+            return false;
+
+        const preferLight = St.SystemColorScheme?.PREFER_LIGHT;
+        if (preferLight !== undefined && this._stSettings?.color_scheme === preferLight)
+            return false;
+
+        return true;
+    }
+
     syncMenuTheme() {
         if (this._disposed || !this._settings)
             return;
-        const enabled = this._settings.get_boolean('theme-shell-menus');
-        this._setMenuThemeClass(enabled);
+        this._setMenuThemeClass(this._shouldApplyDarkMenuTheme());
     }
 
     _getStatusMenu(name) {

@@ -46,8 +46,11 @@ export class CompactView {
     /**
      * Extra pill width (px) required by the optional system stats group and badges.
      */
-    getExtraWidth() {
-        return this._statsExtraWidth + (this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0);
+    getExtraWidth(scaleFactor = 1) {
+        const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+        const logicalExtra =
+            this._statsExtraWidth + (this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0);
+        return Math.round(logicalExtra * safeScale);
     }
 
     _buildLiveActivity(tracker, onStopRecording) {
@@ -69,6 +72,7 @@ export class CompactView {
         }));
         this._recBtn = new St.Button({
             style_class: 'nomon-island-rec-btn',
+            accessible_name: 'Stop screen recording',
             child: recBox,
             reactive: true,
             can_focus: true,
@@ -77,21 +81,6 @@ export class CompactView {
         });
         tracker.connect(this._recBtn, 'clicked', () => onStopRecording?.());
         this.actor.add_child(this._recBtn);
-
-        this._activityDot = new St.Widget({
-            style_class: 'nomon-island-dot',
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        this.actor.add_child(this._activityDot);
-
-        this._trackLabel = new St.Label({
-            style_class: 'nomon-island-compact-track',
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this.actor.add_child(this._trackLabel);
     }
 
     _buildInfoGroup() {
@@ -101,6 +90,21 @@ export class CompactView {
             y_align: Clutter.ActorAlign.CENTER,
             reactive: true,
         });
+
+        this._activityDot = new St.Widget({
+            style_class: 'nomon-island-dot',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._infoGroup.add_child(this._activityDot);
+
+        this._trackLabel = new St.Label({
+            style_class: 'nomon-island-compact-track',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._infoGroup.add_child(this._trackLabel);
 
         this._infoGroup.add_child(new St.Widget({x_expand: true}));
 
