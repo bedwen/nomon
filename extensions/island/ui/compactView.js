@@ -1,14 +1,15 @@
 /**
  * ui/compactView.js
  *
- * Single responsibility: render the compact idle/activity pill contents:
- * workspace indicator badge, live recording badge, media indicator, clock,
- * unread-notification dot, battery badge, and an optional system stats group
- * (CPU / RAM / temperature).
+ * Single responsibility: render the compact idle/activity pill contents in the
+ * user-configured order: workspace indicator badge, live recording badge, media
+ * indicator, clock, unread-notification dot, battery badge, optional system
+ * stats group (CPU / RAM / temperature), and quick compact action icons
+ * (volume mute, Do Not Disturb, Quick Settings, screenshot).
  *
- * Only the central info group is the click target for expanding the island, so
- * interactive children (the workspace badge and recording stop button) never
- * compete with it.
+ * Interactive children inside the pill expose isInteractiveActor() so
+ * IslandShell never competes with button clicks while keeping passive items
+ * and pill background clicks expanding the island cleanly.
  */
 
 import Clutter from 'gi://Clutter';
@@ -22,6 +23,11 @@ import {
     computeCompactDotWindow,
     normalizeWorkspaceIndicatorStyle,
 } from '../services/workspaceService.js';
+import {
+    DEFAULT_PILL_ITEMS,
+    arePillItemListsEqual,
+    sanitizePillItems,
+} from './pillCustomizationLogic.js';
 
 const STATS_BASE_EXTRA_WIDTH = 172;
 const STATS_TEMPERATURE_EXTRA_WIDTH = 52;
@@ -30,11 +36,22 @@ const NOTIF_BADGE_EXTRA_WIDTH = 28;
 const WORKSPACE_BADGE_EXTRA_WIDTH = 32;
 const WORKSPACE_DOTS_BASE_EXTRA_WIDTH = 24;
 const WORKSPACE_DOT_STEP_WIDTH = 10;
+const QUICK_ICON_EXTRA_WIDTH = 26;
 const HOT_THRESHOLD_PERCENT = 85;
 const HOT_THRESHOLD_CELSIUS = 85;
 
 export class CompactView {
-    constructor(tracker, {onStopRecording, onWorkspaceClick} = {}) {
+    constructor(tracker, {
+        onStopRecording,
+        onWorkspaceClick,
+        onToggleMute,
+        onToggleDnd,
+        onOpenQuickSettings,
+        onScreenshot,
+    } = {}) {
+        this._pillItems = [...DEFAULT_PILL_ITEMS];
+        this._pillItemSet = new Set(this._pillItems);
+        this._statsEnabled = false;
         this._statsExtraWidth = 0;
         this._statsTextSignature = '';
         this._hasUnreadNotifs = false;
@@ -43,13 +60,21 @@ export class CompactView {
         this._clockTextLength = 0;
         this._recVisible = false;
         this._recTextLength = 0;
-        this._showWorkspaceIndicator = false;
+        this._mediaHasPlayer = false;
+        this._mediaPlaying = false;
+        this._showWorkspaceIndicator = true;
         this._workspaceStyle = WORKSPACE_INDICATOR_STYLES.NUMBERS;
         this._workspaceActiveIndex = 0;
         this._workspaceCount = 0;
         this._workspaceLabelLength = 1;
         this._visibleDotCount = 0;
         this._workspaceDotWidgets = [];
+        this._volumeAvailable = true;
+        this._volumeMuted = false;
+        this._dndAvailable = true;
+        this._dndEnabled = false;
+        this._interactiveButtons = [];
+        this._itemActors = new Map();
         this._destroyed = false;
 
         this.actor = new St.BoxLayout({
@@ -64,9 +89,16 @@ export class CompactView {
             this._destroyed = true;
         });
 
-        this._buildWorkspaceBadge(tracker, onWorkspaceClick);
         this._buildLiveActivity(tracker, onStopRecording);
-        this._buildInfoGroup();
+        this._buildInfoGroup(tracker, {
+            onWorkspaceClick,
+            onToggleMute,
+            onToggleDnd,
+            onOpenQuickSettings,
+            onScreenshot,
+        });
+        this._applyPillItemOrder();
+        this._syncAllItemVisibility();
     }
 
     _isAlive() {
@@ -74,19 +106,62 @@ export class CompactView {
     }
 
     /**
-     * Actor that should receive the "tap to expand" gesture.
+     * Actor that receives the "tap to expand" gesture.
      */
     get clickActor() {
         return this._infoGroup;
     }
 
     /**
-     * Extra pill width (px) required by the optional system stats group, battery, and badges.
+     * Returns true when `actor` is one of the interactive compact pill buttons
+     * (or a descendant of one), so IslandShell lets the button handle its click
+     * without expanding the island.
+     */
+    isInteractiveActor(actor) {
+        if (!actor || isObjectDisposed(actor) || !this._isAlive())
+            return false;
+
+        for (const btn of this._interactiveButtons) {
+            if (isObjectDisposed(btn) || !btn.visible)
+                continue;
+            if (actor === btn || btn.contains(actor))
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * Updates the active compact pill items and their display order without
+     * destroying reusable child widgets. Returns true when layout changed.
+     */
+    setPillItems(rawItems) {
+        if (!this._isAlive())
+            return false;
+
+        const nextItems = sanitizePillItems(rawItems);
+        const orderChanged = !arePillItemListsEqual(this._pillItems, nextItems);
+        this._pillItems = nextItems;
+        this._pillItemSet = new Set(nextItems);
+
+        if (orderChanged)
+            this._applyPillItemOrder();
+
+        const visibilityChanged = this._syncAllItemVisibility();
+        return orderChanged || visibilityChanged;
+    }
+
+    getPillItems() {
+        return [...this._pillItems];
+    }
+
+    /**
+     * Extra pill width (px) required by the optional system stats group, battery,
+     * badges, and quick action icons (used as off-stage fallback before mapping).
      */
     getExtraWidth(scaleFactor = 1) {
         const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
         let workspaceExtra = 0;
-        if (this._showWorkspaceIndicator && this._workspaceCount > 0) {
+        if (this._isWorkspaceVisible()) {
             if (this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS) {
                 const visibleDots = Math.min(this._workspaceCount, MAX_COMPACT_WORKSPACE_DOTS);
                 workspaceExtra = WORKSPACE_DOTS_BASE_EXTRA_WIDTH + visibleDots * WORKSPACE_DOT_STEP_WIDTH;
@@ -95,12 +170,50 @@ export class CompactView {
             }
         }
 
+        let quickIconsExtra = 0;
+        for (const id of ['volume', 'dnd', 'settings', 'screenshot']) {
+            if (this._pillItemSet.has(id))
+                quickIconsExtra += QUICK_ICON_EXTRA_WIDTH;
+        }
+
         const logicalExtra =
-            this._statsExtraWidth +
+            (this._pillItemSet.has('stats') ? this._statsExtraWidth : 0) +
             workspaceExtra +
-            (this._batteryPresent ? BATTERY_EXTRA_WIDTH : 0) +
-            (this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0);
+            (this._pillItemSet.has('battery') && this._batteryPresent ? BATTERY_EXTRA_WIDTH : 0) +
+            (this._pillItemSet.has('notifications') && this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0) +
+            quickIconsExtra;
         return Math.round(logicalExtra * safeScale);
+    }
+
+    _buildLiveActivity(tracker, onStopRecording) {
+        // Live screen recording pill (always kept accessible outside clickActor)
+        const recBox = new St.BoxLayout({
+            style_class: 'nomon-island-rec-box',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._recLabel = new St.Label({
+            style_class: 'nomon-island-rec-label',
+            text: '0:00',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._recLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        recBox.add_child(this._recLabel);
+        recBox.add_child(new St.Icon({
+            style_class: 'nomon-island-rec-icon',
+            icon_name: 'screencast-stop-symbolic',
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+        this._recBtn = new St.Button({
+            style_class: 'nomon-island-rec-btn',
+            accessible_name: 'Stop screen recording',
+            child: recBox,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        tracker.connect(this._recBtn, 'clicked', () => onStopRecording?.());
+        this.actor.add_child(this._recBtn);
     }
 
     _buildWorkspaceBadge(tracker, onWorkspaceClick) {
@@ -145,7 +258,235 @@ export class CompactView {
             visible: false,
         });
         tracker.connect(this._workspaceBtn, 'clicked', () => onWorkspaceClick?.());
-        this.actor.add_child(this._workspaceBtn);
+        this._interactiveButtons.push(this._workspaceBtn);
+        return this._workspaceBtn;
+    }
+
+    _buildQuickIconButton(tracker, iconName, accessibleName, onClick) {
+        const icon = new St.Icon({
+            style_class: 'nomon-island-pill-quick-icon',
+            icon_name: iconName,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        const btn = new St.Button({
+            style_class: 'nomon-island-pill-quick-btn',
+            accessible_name: accessibleName,
+            child: icon,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        tracker.connect(btn, 'clicked', () => onClick?.());
+        this._interactiveButtons.push(btn);
+        return {btn, icon};
+    }
+
+    _buildInfoGroup(tracker, {
+        onWorkspaceClick,
+        onToggleMute,
+        onToggleDnd,
+        onOpenQuickSettings,
+        onScreenshot,
+    }) {
+        this._infoGroup = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            x_expand: false,
+            y_expand: true,
+            reactive: true,
+        });
+
+        this._infoRow = new St.BoxLayout({
+            style_class: 'nomon-island-info',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        // 1. Workspace indicator
+        this._itemActors.set('workspace', this._buildWorkspaceBadge(tracker, onWorkspaceClick));
+
+        // 2. Live media indicator (dot + active track title)
+        this._mediaBox = new St.BoxLayout({
+            style_class: 'nomon-island-media-compact',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._activityDot = new St.Widget({
+            style_class: 'nomon-island-dot',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._mediaBox.add_child(this._activityDot);
+
+        this._trackLabel = new St.Label({
+            style_class: 'nomon-island-compact-track',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._mediaBox.add_child(this._trackLabel);
+        this._itemActors.set('media', this._mediaBox);
+
+        // 3. Clock
+        this._clockLabel = new St.Label({
+            style_class: 'nomon-island-clock',
+            text: '--:--',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._clockLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        this._itemActors.set('clock', this._clockLabel);
+
+        // 4. Unread notifications badge
+        this._notifBadge = new St.Widget({
+            style_class: 'nomon-island-notif-badge',
+            layout_manager: new Clutter.BinLayout(),
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._notifBadge.add_child(new St.Icon({
+            style_class: 'nomon-island-notif-badge-icon',
+            icon_name: 'preferences-system-notifications-symbolic',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            x_expand: true,
+            y_expand: true,
+        }));
+        this._notifBadge.add_child(new St.Widget({
+            style_class: 'nomon-island-notif-badge-dot',
+            x_align: Clutter.ActorAlign.START,
+            y_align: Clutter.ActorAlign.START,
+            x_expand: true,
+            y_expand: true,
+        }));
+        this._itemActors.set('notifications', this._notifBadge);
+
+        // 5. Battery status
+        this._batteryBox = new St.BoxLayout({
+            style_class: 'nomon-island-battery-box',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._batteryIcon = new St.Icon({
+            style_class: 'nomon-island-battery-icon',
+            icon_name: 'battery-good-symbolic',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._batteryLabel = new St.Label({
+            style_class: 'nomon-island-battery-label',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._batteryLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        this._batteryBox.add_child(this._batteryIcon);
+        this._batteryBox.add_child(this._batteryLabel);
+        this._itemActors.set('battery', this._batteryBox);
+
+        // 6. System stats
+        this._buildStatsGroup();
+        this._itemActors.set('stats', this._statsGroup);
+
+        // 7. Volume / Mute toggle button
+        const volumeQuick = this._buildQuickIconButton(
+            tracker,
+            'audio-volume-high-symbolic',
+            'Toggle mute',
+            onToggleMute
+        );
+        this._volumeBtn = volumeQuick.btn;
+        this._volumeIcon = volumeQuick.icon;
+        this._itemActors.set('volume', this._volumeBtn);
+
+        // 8. Do Not Disturb toggle button
+        const dndQuick = this._buildQuickIconButton(
+            tracker,
+            'notifications-disabled-symbolic',
+            'Toggle Do Not Disturb',
+            onToggleDnd
+        );
+        this._dndBtn = dndQuick.btn;
+        this._dndIcon = dndQuick.icon;
+        this._itemActors.set('dnd', this._dndBtn);
+
+        // 9. Quick Settings shortcut button
+        const settingsQuick = this._buildQuickIconButton(
+            tracker,
+            'emblem-system-symbolic',
+            'Open Quick Settings',
+            onOpenQuickSettings
+        );
+        this._settingsBtn = settingsQuick.btn;
+        this._itemActors.set('settings', this._settingsBtn);
+
+        // 10. Screenshot shortcut button
+        const screenshotQuick = this._buildQuickIconButton(
+            tracker,
+            'camera-photo-symbolic',
+            'Take screenshot',
+            onScreenshot
+        );
+        this._screenshotBtn = screenshotQuick.btn;
+        this._itemActors.set('screenshot', this._screenshotBtn);
+
+        // Attach all persistent item actors to _infoRow once
+        for (const actor of this._itemActors.values())
+            this._infoRow.add_child(actor);
+
+        this._infoGroup.add_child(this._infoRow);
+        this.actor.add_child(this._infoGroup);
+    }
+
+    _applyPillItemOrder() {
+        if (!this._isAlive() || isObjectDisposed(this._infoRow))
+            return;
+
+        let index = 0;
+        for (const id of this._pillItems) {
+            const actor = this._itemActors.get(id);
+            if (!actor || isObjectDisposed(actor))
+                continue;
+            if (actor.get_parent() === this._infoRow)
+                this._infoRow.set_child_at_index(actor, index);
+            else
+                this._infoRow.insert_child_at_index(actor, index);
+            index += 1;
+        }
+    }
+
+    _isWorkspaceVisible() {
+        return Boolean(
+            this._pillItemSet.has('workspace') &&
+            this._showWorkspaceIndicator &&
+            this._workspaceCount > 0
+        );
+    }
+
+    _syncAllItemVisibility() {
+        if (!this._isAlive())
+            return false;
+
+        let changed = false;
+        const setVisible = (actor, nextVisible) => {
+            if (!actor || isObjectDisposed(actor))
+                return;
+            const flag = Boolean(nextVisible);
+            if (actor.visible !== flag) {
+                actor.visible = flag;
+                changed = true;
+            }
+        };
+
+        setVisible(this._workspaceBtn, this._isWorkspaceVisible());
+        setVisible(this._mediaBox, this._pillItemSet.has('media') && this._mediaHasPlayer);
+        setVisible(this._clockLabel, this._pillItemSet.has('clock'));
+        setVisible(this._notifBadge, this._pillItemSet.has('notifications') && this._hasUnreadNotifs);
+        setVisible(this._batteryBox, this._pillItemSet.has('battery') && this._batteryPresent);
+        setVisible(this._statsGroup, this._pillItemSet.has('stats') && this._statsEnabled);
+        setVisible(this._volumeBtn, this._pillItemSet.has('volume') && this._volumeAvailable);
+        setVisible(this._dndBtn, this._pillItemSet.has('dnd') && this._dndAvailable);
+        setVisible(this._settingsBtn, this._pillItemSet.has('settings'));
+        setVisible(this._screenshotBtn, this._pillItemSet.has('screenshot'));
+
+        return changed;
     }
 
     _syncWorkspaceBadgeContent() {
@@ -196,127 +537,10 @@ export class CompactView {
     }
 
     _syncWorkspaceBadgeVisibility() {
-        const nextVisible = Boolean(this._showWorkspaceIndicator && this._workspaceCount > 0);
+        const nextVisible = this._isWorkspaceVisible();
         const changed = this._workspaceBtn.visible !== nextVisible;
         this._workspaceBtn.visible = nextVisible;
         return changed;
-    }
-
-    _buildLiveActivity(tracker, onStopRecording) {
-        // Live screen recording pill (1-click stop)
-        const recBox = new St.BoxLayout({
-            style_class: 'nomon-island-rec-box',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._recLabel = new St.Label({
-            style_class: 'nomon-island-rec-label',
-            text: '0:00',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._recLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-        recBox.add_child(this._recLabel);
-        recBox.add_child(new St.Icon({
-            style_class: 'nomon-island-rec-icon',
-            icon_name: 'screencast-stop-symbolic',
-            y_align: Clutter.ActorAlign.CENTER,
-        }));
-        this._recBtn = new St.Button({
-            style_class: 'nomon-island-rec-btn',
-            accessible_name: 'Stop screen recording',
-            child: recBox,
-            reactive: true,
-            can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        tracker.connect(this._recBtn, 'clicked', () => onStopRecording?.());
-        this.actor.add_child(this._recBtn);
-    }
-
-    _buildInfoGroup() {
-        this._infoGroup = new St.Widget({
-            layout_manager: new Clutter.BinLayout(),
-            x_expand: false,
-            y_expand: true,
-            reactive: true,
-        });
-
-        this._infoRow = new St.BoxLayout({
-            style_class: 'nomon-island-info',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-
-        this._activityDot = new St.Widget({
-            style_class: 'nomon-island-dot',
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        this._infoRow.add_child(this._activityDot);
-
-        this._trackLabel = new St.Label({
-            style_class: 'nomon-island-compact-track',
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this._infoRow.add_child(this._trackLabel);
-
-        this._clockLabel = new St.Label({
-            style_class: 'nomon-island-clock',
-            text: '--:--',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._clockLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-        this._infoRow.add_child(this._clockLabel);
-
-        // Unread notifications: a plain white bell with a single white dot
-        this._notifBadge = new St.Widget({
-            style_class: 'nomon-island-notif-badge',
-            layout_manager: new Clutter.BinLayout(),
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        this._notifBadge.add_child(new St.Icon({
-            style_class: 'nomon-island-notif-badge-icon',
-            icon_name: 'preferences-system-notifications-symbolic',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-            x_expand: true,
-            y_expand: true,
-        }));
-        this._notifBadge.add_child(new St.Widget({
-            style_class: 'nomon-island-notif-badge-dot',
-            x_align: Clutter.ActorAlign.START,
-            y_align: Clutter.ActorAlign.START,
-            x_expand: true,
-            y_expand: true,
-        }));
-        this._infoRow.add_child(this._notifBadge);
-
-        this._batteryBox = new St.BoxLayout({
-            style_class: 'nomon-island-battery-box',
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-        this._batteryIcon = new St.Icon({
-            style_class: 'nomon-island-battery-icon',
-            icon_name: 'battery-good-symbolic',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._batteryLabel = new St.Label({
-            style_class: 'nomon-island-battery-label',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._batteryLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-        this._batteryBox.add_child(this._batteryIcon);
-        this._batteryBox.add_child(this._batteryLabel);
-        this._infoRow.add_child(this._batteryBox);
-
-        this._buildStatsGroup();
-
-        this._infoGroup.add_child(this._infoRow);
-        this.actor.add_child(this._infoGroup);
     }
 
     _buildStatsGroup() {
@@ -338,7 +562,6 @@ export class CompactView {
         this._statsGroup.add_child(this._cpuChip.box);
         this._statsGroup.add_child(this._memChip.box);
         this._statsGroup.add_child(this._tempChip.box);
-        this._infoRow.add_child(this._statsGroup);
     }
 
     _createStatChip(caption) {
@@ -385,15 +608,17 @@ export class CompactView {
 
         const previousWidth = this._statsExtraWidth;
         const previousSig = this._statsTextSignature;
+        const active = Boolean(enabled) && this._pillItemSet.has('stats');
 
-        this._statsGroup.visible = Boolean(enabled);
-        const tempVisible = Boolean(enabled && showTemperature && temperature !== null);
+        this._statsEnabled = Boolean(enabled);
+        this._statsGroup.visible = active;
+        const tempVisible = Boolean(active && showTemperature && temperature !== null);
         this._tempChip.box.visible = tempVisible;
 
         let cpuText = '';
         let memText = '';
         let tempText = '';
-        if (enabled) {
+        if (active) {
             cpuText = cpu === null ? '--' : `${Math.round(cpu)}%`;
             memText = memory === null ? '--' : `${Math.round(memory)}%`;
             this._setStat(
@@ -416,10 +641,10 @@ export class CompactView {
             }
         }
 
-        this._statsExtraWidth = enabled
+        this._statsExtraWidth = active
             ? STATS_BASE_EXTRA_WIDTH + (tempVisible ? STATS_TEMPERATURE_EXTRA_WIDTH : 0)
             : 0;
-        this._statsTextSignature = enabled
+        this._statsTextSignature = active
             ? `${cpuText.length}:${memText.length}:${tempVisible ? tempText.length : 0}`
             : '';
 
@@ -434,7 +659,7 @@ export class CompactView {
         const prevLength = this._clockTextLength;
         this._clockLabel.text = nextText;
         this._clockTextLength = nextText.length;
-        return prevLength !== this._clockTextLength;
+        return this._pillItemSet.has('clock') && prevLength !== this._clockTextLength;
     }
 
     updateBattery({present, percentage, iconName}) {
@@ -449,12 +674,12 @@ export class CompactView {
 
         this._batteryPresent = nextPresent;
         this._batteryTextLength = nextText.length;
-        this._batteryBox.visible = nextPresent;
+        this._batteryBox.visible = nextPresent && this._pillItemSet.has('battery');
         if (nextPresent) {
             this._batteryIcon.icon_name = iconName;
             this._batteryLabel.text = nextText;
         }
-        return changed;
+        return this._pillItemSet.has('battery') && changed;
     }
 
     updateNotifications({count}) {
@@ -462,7 +687,55 @@ export class CompactView {
             return;
 
         this._hasUnreadNotifs = count > 0;
-        this._notifBadge.visible = this._hasUnreadNotifs;
+        this._notifBadge.visible = this._hasUnreadNotifs && this._pillItemSet.has('notifications');
+    }
+
+    updateVolume({available = true, muted = false, iconName = 'audio-volume-high-symbolic', percentage = 0} = {}) {
+        if (!this._isAlive())
+            return false;
+
+        const nextAvailable = Boolean(available);
+        const prevVisible = this._volumeBtn.visible;
+        this._volumeAvailable = nextAvailable;
+        this._volumeMuted = Boolean(muted);
+
+        this._volumeIcon.icon_name = iconName || 'audio-volume-high-symbolic';
+        this._volumeBtn.accessible_name = this._volumeMuted
+            ? 'Unmute audio'
+            : `Mute audio (${percentage}%)`;
+        if (this._volumeMuted)
+            this._volumeBtn.add_style_class_name('nomon-island-pill-quick-btn-muted');
+        else
+            this._volumeBtn.remove_style_class_name('nomon-island-pill-quick-btn-muted');
+
+        const nextVisible = nextAvailable && this._pillItemSet.has('volume');
+        this._volumeBtn.visible = nextVisible;
+        return prevVisible !== nextVisible;
+    }
+
+    updateDnd({available = true, enabled = false} = {}) {
+        if (!this._isAlive())
+            return false;
+
+        const nextAvailable = Boolean(available);
+        const prevVisible = this._dndBtn.visible;
+        this._dndAvailable = nextAvailable;
+        this._dndEnabled = Boolean(enabled);
+
+        this._dndIcon.icon_name = this._dndEnabled
+            ? 'notifications-disabled-symbolic'
+            : 'preferences-system-notifications-symbolic';
+        this._dndBtn.accessible_name = this._dndEnabled
+            ? 'Disable Do Not Disturb'
+            : 'Enable Do Not Disturb';
+        if (this._dndEnabled)
+            this._dndBtn.add_style_class_name('nomon-island-pill-quick-btn-active');
+        else
+            this._dndBtn.remove_style_class_name('nomon-island-pill-quick-btn-active');
+
+        const nextVisible = nextAvailable && this._pillItemSet.has('dnd');
+        this._dndBtn.visible = nextVisible;
+        return prevVisible !== nextVisible;
     }
 
     updateRecording({recording, elapsedText}) {
@@ -501,7 +774,7 @@ export class CompactView {
 
         this._workspaceStyle = nextStyle;
         this._syncWorkspaceBadgeContent();
-        return Boolean(this._showWorkspaceIndicator && this._workspaceCount > 0);
+        return this._isWorkspaceVisible();
     }
 
     updateWorkspace({activeIndex, displayIndex, count}) {
@@ -529,9 +802,11 @@ export class CompactView {
         this._syncWorkspaceBadgeContent();
         const visibilityChanged = this._syncWorkspaceBadgeVisibility();
         return visibilityChanged || (
-            this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS
-                ? prevDotCount !== this._visibleDotCount
-                : prevLabelLength !== this._workspaceLabelLength
+            this._isWorkspaceVisible() && (
+                this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS
+                    ? prevDotCount !== this._visibleDotCount
+                    : prevLabelLength !== this._workspaceLabelLength
+            )
         );
     }
 
@@ -539,13 +814,17 @@ export class CompactView {
         if (!this._isAlive())
             return;
 
-        this._activityDot.visible = Boolean(hasPlayer);
-        if (playing)
+        this._mediaHasPlayer = Boolean(hasPlayer);
+        this._mediaPlaying = Boolean(playing);
+
+        this._mediaBox.visible = this._mediaHasPlayer && this._pillItemSet.has('media');
+        this._activityDot.visible = this._mediaHasPlayer;
+        if (this._mediaPlaying)
             this._activityDot.remove_style_class_name('nomon-island-dot-paused');
         else
             this._activityDot.add_style_class_name('nomon-island-dot-paused');
 
-        this._trackLabel.visible = Boolean(hasPlayer && playing);
+        this._trackLabel.visible = Boolean(this._mediaHasPlayer && this._mediaPlaying);
         this._trackLabel.text = title || '';
     }
 }

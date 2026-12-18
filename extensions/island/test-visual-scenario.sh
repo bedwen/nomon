@@ -24,7 +24,7 @@ island_cleanup() {
 visual_register_cleanup island_cleanup
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 06-click-expanded.png 06b-workspace-switch.png 06c-mid-collapse.png 07-quicksettings-click.png" "true" || exit 1
+    "01-idle.png 06-click-expanded.png 06b-workspace-switch.png 06c-mid-collapse.png 06d-edit-mode.png 06e-customized-pill.png 07-quicksettings-click.png" "true" || exit 1
 
 # 1. Idle compact pill and workspace badge verification
 shot 01-idle || exit 1
@@ -223,6 +223,75 @@ if [[ -n "${OUTSIDE_COLLAPSE_ROW:-}" ]]; then
     echo "[scenario] ERROR: Expanded island failed to collapse on outside click." >&2
     exit 1
 fi
+
+# 5d. Interactive pill customization (Edit Mode toggle, add item, exit cleanly, verify customized pill)
+set_pref "set_boolean('show-system-stats', false)" || true
+sleep 0.4
+pointer_move "$SPX" "$SPY"
+sleep 0.1
+pointer_click
+sleep 0.7
+
+EDIT_BTN_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-edit-btn')")"
+echo "[scenario] Edit Mode pencil button center: ${EDIT_BTN_POS:-not-found}"
+if [[ -z "${EDIT_BTN_POS:-}" ]]; then
+    echo "[scenario] ERROR: Edit Mode pencil button (.nomon-island-edit-btn) not found in expanded header." >&2
+    exit 1
+fi
+
+read -r EX EY <<<"$EDIT_BTN_POS"
+pointer_move "$EX" "$EY"
+sleep 0.2
+pointer_click
+sleep 0.6
+
+EDITOR_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor')")"
+echo "[scenario] Pill editor view center: ${EDITOR_POS:-not-found}"
+if [[ -z "${EDITOR_POS:-}" ]]; then
+    echo "[scenario] ERROR: Pill editor view (.nomon-island-editor) not rendered in Edit Mode." >&2
+    exit 1
+fi
+shot 06d-edit-mode || exit 1
+
+PICKER_ITEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-picker-item') && (a.accessible_name === 'Add Mute Toggle to compact pill' || a.get_accessible_name?.() === 'Add Mute Toggle to compact pill')")"
+if [[ -z "${PICKER_ITEM_POS:-}" ]]; then
+    PICKER_ITEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-picker-item')")"
+fi
+echo "[scenario] Picker item center: ${PICKER_ITEM_POS:-not-found}"
+if [[ -z "${PICKER_ITEM_POS:-}" ]]; then
+    echo "[scenario] ERROR: No available picker item (.nomon-island-editor-picker-item) found in Edit Mode." >&2
+    exit 1
+fi
+
+read -r PKX PKY <<<"$PICKER_ITEM_POS"
+pointer_move "$PKX" "$PKY"
+sleep 0.2
+pointer_click
+sleep 0.4
+
+# Exit Edit Mode and collapse to customized compact pill via outside click
+pointer_move 640 600
+sleep 0.1
+pointer_click
+sleep 0.8
+
+EDITOR_AFTER_EXIT="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor')")"
+if [[ -n "${EDITOR_AFTER_EXIT:-}" ]]; then
+    echo "[scenario] ERROR: Edit Mode failed to exit on outside click." >&2
+    exit 1
+fi
+
+CUSTOM_QUICK_BTN="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill-quick-btn')")"
+echo "[scenario] Customized compact pill quick button center: ${CUSTOM_QUICK_BTN:-not-found}"
+if [[ -z "${CUSTOM_QUICK_BTN:-}" ]]; then
+    echo "[scenario] ERROR: Customized compact pill quick icon button (.nomon-island-pill-quick-btn) not visible." >&2
+    exit 1
+fi
+shot 06e-customized-pill || exit 1
+
+# Restore default pill layout before fullscreen checks
+set_pref "reset('pill-items')" || true
+sleep 0.5
 
 # 6. Fullscreen: island tucks away, hovering at top edge (y = 0) or pushing drops it in
 cat >"$FULLSCREEN_APP" <<'EOF'
