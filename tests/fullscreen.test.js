@@ -28,6 +28,7 @@ import {
 import {
     canHoverExpand,
     computeFullscreenVisibility,
+    shouldDeliverPushNotification,
     shouldRehideFullscreenPeek,
 } from '../extensions/island/ui/motionLogic.js';
 
@@ -102,15 +103,53 @@ describe('ui/motionLogic.js - Fullscreen Visibility & Edge Barrier Transitions',
             {shouldHide: true, shouldSenseEdge: true}
         );
     });
+
+    test('reveals pill and disables edge barrier for incoming fullscreen notifications (even when hover-reveal is disabled)', () => {
+        assertDeepEqual(
+            computeFullscreenVisibility({
+                inFullscreen: true,
+                inOverview: false,
+                fullscreenPeek: false,
+                fullscreenNotificationReveal: true,
+                hoverRevealEnabled: true,
+            }),
+            {shouldHide: false, shouldSenseEdge: false}
+        );
+
+        assertDeepEqual(
+            computeFullscreenVisibility({
+                inFullscreen: true,
+                inOverview: false,
+                fullscreenPeek: false,
+                fullscreenNotificationReveal: true,
+                hoverRevealEnabled: false,
+            }),
+            {shouldHide: false, shouldSenseEdge: false}
+        );
+    });
 });
 
-describe('ui/motionLogic.js - Fullscreen Hover-Peek Rehide Guards', () => {
+describe('ui/motionLogic.js - Fullscreen Hover-Peek & Notification Rehide Guards', () => {
     test('permits rehide when compact, unhovered, outside Overview, and no shell menu is open', () => {
         assertEqual(
             shouldRehideFullscreenPeek({
                 inFullscreen: true,
                 inOverview: false,
                 fullscreenPeekViaHover: true,
+                pillHover: false,
+                mode: 'compact',
+                menuOpen: false,
+            }),
+            true
+        );
+
+        // Also permits rehide after a fullscreen notification banner dismisses back to compact
+        assertEqual(
+            shouldRehideFullscreenPeek({
+                inFullscreen: true,
+                inOverview: false,
+                fullscreenPeekViaHover: false,
+                fullscreenNotificationReveal: true,
                 pillHover: false,
                 mode: 'compact',
                 menuOpen: false,
@@ -124,6 +163,7 @@ describe('ui/motionLogic.js - Fullscreen Hover-Peek Rehide Guards', () => {
             inFullscreen: true,
             inOverview: false,
             fullscreenPeekViaHover: true,
+            fullscreenNotificationReveal: false,
             pillHover: false,
             mode: 'compact',
             menuOpen: false,
@@ -136,6 +176,58 @@ describe('ui/motionLogic.js - Fullscreen Hover-Peek Rehide Guards', () => {
         assertEqual(shouldRehideFullscreenPeek({...base, inOverview: true}), false);
         assertEqual(shouldRehideFullscreenPeek({...base, fullscreenPeekViaHover: false}), false);
         assertEqual(shouldRehideFullscreenPeek({...base, inFullscreen: false}), false);
+
+        // Same guards apply to fullscreen notification reveals
+        const notifBase = {
+            inFullscreen: true,
+            inOverview: false,
+            fullscreenPeekViaHover: false,
+            fullscreenNotificationReveal: true,
+            pillHover: false,
+            mode: 'compact',
+            menuOpen: false,
+        };
+        assertEqual(shouldRehideFullscreenPeek({...notifBase, pillHover: true}), false);
+        assertEqual(shouldRehideFullscreenPeek({...notifBase, mode: 'expanded'}), false);
+        assertEqual(shouldRehideFullscreenPeek({...notifBase, mode: 'push'}), false);
+        assertEqual(shouldRehideFullscreenPeek({...notifBase, menuOpen: true}), false);
+        assertEqual(shouldRehideFullscreenPeek({...notifBase, inOverview: true}), false);
+        assertEqual(shouldRehideFullscreenPeek({...notifBase, inFullscreen: false}), false);
+    });
+
+    test('shouldDeliverPushNotification() respects DND and show-notification-banners', () => {
+        assertEqual(
+            shouldDeliverPushNotification({
+                showNotificationBanners: true,
+                doNotDisturb: false,
+                isCritical: false,
+            }),
+            true
+        );
+        assertEqual(
+            shouldDeliverPushNotification({
+                showNotificationBanners: true,
+                doNotDisturb: true,
+                isCritical: false,
+            }),
+            false
+        );
+        assertEqual(
+            shouldDeliverPushNotification({
+                showNotificationBanners: true,
+                doNotDisturb: true,
+                isCritical: true,
+            }),
+            true
+        );
+        assertEqual(
+            shouldDeliverPushNotification({
+                showNotificationBanners: false,
+                doNotDisturb: false,
+                isCritical: true,
+            }),
+            false
+        );
     });
 });
 
@@ -305,6 +397,38 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'Visual test scenario should capture 06-click-expanded via click interaction');
         assert(!visualSrc.includes('06-hover-expanded'),
             'Visual test scenario should not rely on hover-to-expand');
+    });
+
+    test('incoming notifications render below the compact pill and reveal/rehide cleanly in fullscreen', async () => {
+        const [notifSrc, extSrc, shellSrc, animatorSrc, bannerSrc] = await Promise.all([
+            readTextFile('extensions/island/services/notificationService.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/animator.js'),
+            readTextFile('extensions/island/ui/notificationBannerView.js'),
+        ]);
+
+        assert(notifSrc.includes('shouldDeliverPushNotification('),
+            'NotificationService must check DND and show-notification-banners via shouldDeliverPushNotification');
+        assert(!notifSrc.includes('_fullscreenQueue'),
+            'NotificationService must not defer incoming notifications into a fullscreen queue');
+        assert(!extSrc.includes('notificationService.setFullscreen'),
+            'extension.js must not suppress live notification delivery during fullscreen');
+
+        assert(shellSrc.includes('this._compactStack'),
+            'IslandShell must stack compactView and pushBannerView vertically so notifications appear below the pill');
+        assert(shellSrc.includes('height = compactDims.height + bannerHeight'),
+            'IslandShell push geometry must sum compact header height and notification banner height');
+        assert(shellSrc.includes('this._fullscreenNotificationReveal = true'),
+            'IslandShell.showPushNotification must reveal the pill when a notification arrives in fullscreen');
+        assert(shellSrc.includes('fullscreenNotificationReveal: this._fullscreenNotificationReveal'),
+            'IslandShell must pass fullscreenNotificationReveal to computeFullscreenVisibility and shouldRehideFullscreenPeek');
+        assert(shellSrc.includes('this._animator.animateBannerVisibility('),
+            'IslandShell must animate push banner visibility while keeping compactView visible');
+        assert(animatorSrc.includes('animateBannerVisibility('),
+            'IslandAnimator must expose animateBannerVisibility for below-pill push transitions');
+        assert(bannerSrc.includes('y_expand: false'),
+            'NotificationBannerView.actor must use y_expand: false to sit cleanly below the compact pill');
     });
 });
 

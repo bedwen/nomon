@@ -76,6 +76,7 @@ export class IslandShell {
         this._inFullscreen = false;
         this._fullscreenPeek = false;
         this._fullscreenPeekViaHover = false;
+        this._fullscreenNotificationReveal = false;
         this._hiddenForFullscreen = false;
         this._menuOpen = false;
         this._isShrinking = false;
@@ -120,17 +121,27 @@ export class IslandShell {
         });
         this._surface.set_pivot_point(0.5, 0.0);
 
-        // Inner content container clips transitioning child views cleanly
+        // Inner content container clips transitioning child views cleanly.
+        // Compact header and push notification banner live in a vertical stack
+        // so incoming notifications always appear cleanly beneath the pill.
         this._contentBox = new St.Widget({
             layout_manager: new Clutter.BinLayout(),
             x_expand: true,
             y_expand: true,
             clip_to_allocation: true,
         });
-        this._contentBox.add_child(this._compactView.actor);
-        this._contentBox.add_child(this._expandedView.actor);
+        this._compactStack = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            y_expand: true,
+        });
+        this._compactStack.set_pivot_point(0.5, 0.0);
+        this._compactStack.add_child(this._compactView.actor);
         if (this._pushBannerView)
-            this._contentBox.add_child(this._pushBannerView.actor);
+            this._compactStack.add_child(this._pushBannerView.actor);
+
+        this._contentBox.add_child(this._compactStack);
+        this._contentBox.add_child(this._expandedView.actor);
 
         this._surface.add_child(this._contentBox);
         this._pill.add_child(this._surface);
@@ -266,6 +277,7 @@ export class IslandShell {
             this._pill,
             this._surface,
             this._contentBox,
+            this._compactStack,
             this._compactView?.actor,
             this._expandedView?.actor,
             this._pushBannerView?.actor,
@@ -302,6 +314,7 @@ export class IslandShell {
 
         this._surface = null;
         this._contentBox = null;
+        this._compactStack = null;
         this._isShrinking = false;
         this._relayoutCache.reset();
     }
@@ -321,7 +334,7 @@ export class IslandShell {
                 destroyed: this._destroyed,
                 hiddenForFullscreen: this._hiddenForFullscreen,
                 inFullscreen: this._inFullscreen,
-                fullscreenPeek: this._fullscreenPeek,
+                fullscreenPeek: this._fullscreenPeek || this._fullscreenNotificationReveal,
                 inOverview: this._inOverview,
                 mode: this._mode,
             }))
@@ -334,7 +347,7 @@ export class IslandShell {
                     destroyed: this._destroyed,
                     hiddenForFullscreen: this._hiddenForFullscreen,
                     inFullscreen: this._inFullscreen,
-                    fullscreenPeek: this._fullscreenPeek,
+                    fullscreenPeek: this._fullscreenPeek || this._fullscreenNotificationReveal,
                     inOverview: this._inOverview,
                     mode: this._mode,
                 }))
@@ -364,7 +377,8 @@ export class IslandShell {
                             this._expandSource === 'hover' &&
                             this._settings.get_boolean('expand-on-hover')) {
                             this.setMode('compact');
-                            if (this._inFullscreen && this._fullscreenPeekViaHover)
+                            if (this._inFullscreen &&
+                                (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal))
                                 this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
                         }
                         return false;
@@ -373,7 +387,8 @@ export class IslandShell {
                 return Clutter.EVENT_PROPAGATE;
             }
 
-            if (this._inFullscreen && this._fullscreenPeekViaHover)
+            if (this._inFullscreen &&
+                (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal))
                 this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
 
             return Clutter.EVENT_PROPAGATE;
@@ -399,7 +414,8 @@ export class IslandShell {
 
             if (this._settings.get_boolean('workspace-scroll-switch')) {
                 this._cancelHoverTimers();
-                if (this._inFullscreen && this._fullscreenPeekViaHover)
+                if (this._inFullscreen &&
+                    (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal))
                     this._cancelFullscreenHideTimer();
                 const step = this._workspaceScroll.handleScrollEvent(event, Clutter.ScrollDirection);
                 if (step !== 0)
@@ -459,12 +475,14 @@ export class IslandShell {
                 inFullscreen: this._inFullscreen,
                 inOverview: this._inOverview,
                 fullscreenPeekViaHover: this._fullscreenPeekViaHover,
+                fullscreenNotificationReveal: this._fullscreenNotificationReveal,
                 pillHover: Boolean(this._pill?.hover),
                 mode: this._mode,
                 menuOpen: this._menuOpen,
             })) {
                 this._fullscreenPeek = false;
                 this._fullscreenPeekViaHover = false;
+                this._fullscreenNotificationReveal = false;
                 this._applyVisibility();
             }
             return false;
@@ -486,6 +504,7 @@ export class IslandShell {
             inFullscreen: this._inFullscreen,
             inOverview: this._inOverview,
             fullscreenPeekViaHover: this._fullscreenPeekViaHover,
+            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
             pillHover: Boolean(this._pill?.hover),
             mode: this._mode,
             menuOpen: false,
@@ -539,9 +558,10 @@ export class IslandShell {
 
         const wasHidden = this._hiddenForFullscreen;
         this._inOverview = inOverview;
-        if (this._fullscreenPeekViaHover) {
+        if (this._fullscreenPeekViaHover || this._fullscreenNotificationReveal) {
             this._fullscreenPeek = false;
             this._fullscreenPeekViaHover = false;
+            this._fullscreenNotificationReveal = false;
             this._cancelFullscreenHideTimer();
         }
 
@@ -552,7 +572,12 @@ export class IslandShell {
     setFullscreenHidden(hidden) {
         this._inFullscreen = hidden;
         const hoverRevealEnabled = this._settings.get_boolean('fullscreen-hover-reveal');
-        if (!hidden || (!hoverRevealEnabled && this._fullscreenPeekViaHover)) {
+        if (!hidden) {
+            this._fullscreenPeek = false;
+            this._fullscreenPeekViaHover = false;
+            this._fullscreenNotificationReveal = false;
+            this._cancelFullscreenHideTimer();
+        } else if (!hoverRevealEnabled && this._fullscreenPeekViaHover) {
             this._fullscreenPeek = false;
             this._fullscreenPeekViaHover = false;
             this._cancelFullscreenHideTimer();
@@ -584,8 +609,10 @@ export class IslandShell {
 
         if (this._inFullscreen) {
             this._cancelFullscreenHideTimer();
-            this._fullscreenPeek = !this._fullscreenPeek;
+            const wasRevealed = this._fullscreenPeek || this._fullscreenNotificationReveal;
+            this._fullscreenPeek = !wasRevealed;
             this._fullscreenPeekViaHover = false;
+            this._fullscreenNotificationReveal = false;
             if (this._fullscreenPeek)
                 this.setMode('compact');
             this._applyVisibility();
@@ -673,6 +700,7 @@ export class IslandShell {
             inFullscreen: this._inFullscreen,
             inOverview: this._inOverview,
             fullscreenPeek: this._fullscreenPeek,
+            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
             hoverRevealEnabled: hoverEnabled,
         });
         this._edgeBarrier.syncGeometry(
@@ -682,18 +710,21 @@ export class IslandShell {
     }
 
     _snapViewsToCompact() {
-        for (const m of ['compact', 'push', 'expanded']) {
-            const actor = this._actorForMode(m);
+        const snap = (actor, visible) => {
             if (!actor)
-                continue;
+                return;
             actor.remove_all_transitions();
-            const isCompact = m === 'compact';
-            actor.visible = isCompact;
-            actor.opacity = isCompact ? 255 : 0;
+            actor.visible = visible;
+            actor.opacity = visible ? 255 : 0;
             actor.translation_y = 0;
             actor.scale_x = 1.0;
             actor.scale_y = 1.0;
-        }
+        };
+
+        snap(this._compactStack, true);
+        snap(this._compactView?.actor, true);
+        snap(this._pushBannerView?.actor, false);
+        snap(this._expandedView?.actor, false);
     }
 
     _applyVisibility() {
@@ -704,6 +735,7 @@ export class IslandShell {
             inFullscreen: this._inFullscreen,
             inOverview: this._inOverview,
             fullscreenPeek: this._fullscreenPeek,
+            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
             hoverRevealEnabled: this._settings.get_boolean('fullscreen-hover-reveal'),
         });
         if (shouldHide)
@@ -736,7 +768,7 @@ export class IslandShell {
     showPushNotification(item) {
         if (!this._pushBannerView || !this._pill)
             return;
-        if (this._hiddenForFullscreen || !this._settings.get_boolean('show-notification-banners'))
+        if (!this._settings.get_boolean('show-notification-banners'))
             return;
 
         this._pushBannerView.setNotification(item);
@@ -744,20 +776,22 @@ export class IslandShell {
         if (this._mode === 'expanded')
             return;
 
+        const revealingInFullscreen =
+            this._inFullscreen && !this._inOverview && !this._fullscreenPeek;
+        if (revealingInFullscreen)
+            this._fullscreenNotificationReveal = true;
+
+        this._cancelFullscreenHideTimer();
+
         if (this._mode === 'push')
             this.relayout(true, 'resize');
         else
             this.setMode('push');
 
-        this._schedulePushDismiss(PUSH_AUTO_DISMISS_MS);
-    }
+        if (revealingInFullscreen)
+            this._applyVisibility();
 
-    _actorForMode(mode) {
-        if (mode === 'expanded')
-            return this._expandedView.actor;
-        if (mode === 'push' && this._pushBannerView)
-            return this._pushBannerView.actor;
-        return this._compactView.actor;
+        this._schedulePushDismiss(PUSH_AUTO_DISMISS_MS);
     }
 
     setMode(nextMode, {source = 'manual', focus = false} = {}) {
@@ -793,35 +827,80 @@ export class IslandShell {
                 this._restoreFocusAfterCollapse();
         }
 
-        const outgoing = this._actorForMode(prevMode);
-        const incoming = this._actorForMode(nextMode);
         const expanding = nextMode !== 'compact';
+        const isCompactPushTransition =
+            (prevMode === 'compact' && nextMode === 'push') ||
+            (prevMode === 'push' && nextMode === 'compact');
 
-        for (const m of ['compact', 'push', 'expanded']) {
-            if (m !== prevMode && m !== nextMode) {
-                const actor = this._actorForMode(m);
-                if (actor) {
-                    actor.remove_all_transitions();
-                    actor.visible = false;
-                    actor.opacity = 0;
-                    actor.translation_y = 0;
-                    actor.scale_x = 1.0;
-                    actor.scale_y = 1.0;
-                }
+        if (isCompactPushTransition && this._pushBannerView) {
+            if (this._expandedView?.actor) {
+                this._expandedView.actor.remove_all_transitions();
+                this._expandedView.actor.visible = false;
+                this._expandedView.actor.opacity = 0;
+                this._expandedView.actor.translation_y = 0;
+                this._expandedView.actor.scale_x = 1.0;
+                this._expandedView.actor.scale_y = 1.0;
             }
+            if (this._compactStack) {
+                this._compactStack.remove_all_transitions();
+                this._compactStack.visible = true;
+                this._compactStack.opacity = 255;
+                this._compactStack.translation_y = 0;
+                this._compactStack.scale_x = 1.0;
+                this._compactStack.scale_y = 1.0;
+            }
+            this._animator.animateBannerVisibility(
+                this._pushBannerView.actor,
+                nextMode === 'push',
+                () => !this._destroyed && this._mode === nextMode,
+                {immediate: this._hiddenForFullscreen}
+            );
+        } else {
+            if (this._pushBannerView?.actor && prevMode === 'expanded') {
+                const showBanner = nextMode === 'push';
+                this._pushBannerView.actor.remove_all_transitions();
+                this._pushBannerView.actor.visible = showBanner;
+                this._pushBannerView.actor.opacity = showBanner ? 255 : 0;
+                this._pushBannerView.actor.translation_y = 0;
+                this._pushBannerView.actor.scale_x = 1.0;
+                this._pushBannerView.actor.scale_y = 1.0;
+            }
+            const toExpanded = nextMode === 'expanded';
+            this._animator.crossfadeViews(
+                this._compactStack,
+                this._expandedView.actor,
+                toExpanded,
+                () => !this._destroyed && this._mode === nextMode
+            );
         }
 
-        this._animator.crossfadeViews(
-            expanding ? outgoing : incoming,
-            expanding ? incoming : outgoing,
-            expanding,
-            () => !this._destroyed && this._mode === nextMode
-        );
         this.relayout(true, expanding ? 'expand' : 'collapse');
 
-        if (nextMode === 'compact' && this._inFullscreen &&
-            this._fullscreenPeekViaHover && !this._menuOpen)
+        if (nextMode === 'compact' && shouldRehideFullscreenPeek({
+            inFullscreen: this._inFullscreen,
+            inOverview: this._inOverview,
+            fullscreenPeekViaHover: this._fullscreenPeekViaHover,
+            fullscreenNotificationReveal: this._fullscreenNotificationReveal,
+            pillHover: Boolean(this._pill?.hover),
+            mode: this._mode,
+            menuOpen: this._menuOpen,
+        }))
             this._scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
+    }
+
+    _computeCompactDimensions(scaleFactor, compactBase, scaledCompactHeight) {
+        const rawExtra = this._compactView.getExtraWidth(scaleFactor);
+        const extraWidth = Number.isFinite(rawExtra) ? Math.max(0, rawExtra) : 0;
+        const estimatedWidth =
+            compactBase +
+            extraWidth +
+            (this._hasActiveActivity ? Math.round(ACTIVITY_EXTRA_WIDTH * scaleFactor) : 0) +
+            (this._isRecording ? Math.round(RECORDING_EXTRA_WIDTH * scaleFactor) : 0);
+        const natCompactWidth = this._measureNaturalWidth(this._compactView.actor);
+        const width = Math.max(estimatedWidth, natCompactWidth);
+        const natCompactHeight = this._measureNaturalHeight(this._compactView.actor, width);
+        const height = Math.max(scaledCompactHeight, natCompactHeight);
+        return {width, height};
     }
 
     _computeTargetGeometry(mode = this._mode) {
@@ -870,28 +949,31 @@ export class IslandShell {
             const preferred = this._expandedView.getPreferredHeight(width);
             height = Number.isFinite(preferred) && preferred > 0 ? preferred : scaledCompactHeight;
         } else if (mode === 'push' && this._pushBannerView) {
-            width = Math.max(Math.round(PUSH_BANNER_WIDTH * scaleFactor), compactBase);
-            const natHeight = this._measureNaturalHeight(this._pushBannerView.actor, width);
-            if (natHeight > 0) {
-                height = natHeight;
+            const compactDims = this._computeCompactDimensions(
+                scaleFactor,
+                compactBase,
+                scaledCompactHeight
+            );
+            width = Math.max(Math.round(PUSH_BANNER_WIDTH * scaleFactor), compactDims.width);
+            const natBannerHeight = this._measureNaturalHeight(this._pushBannerView.actor, width);
+            let bannerHeight;
+            if (natBannerHeight > 0) {
+                bannerHeight = natBannerHeight;
             } else {
                 const rawFallback = this._pushBannerView.getPreferredHeight?.();
-                height = Number.isFinite(rawFallback) && rawFallback > 0
+                bannerHeight = Number.isFinite(rawFallback) && rawFallback > 0
                     ? Math.ceil(rawFallback)
                     : scaledCompactHeight;
             }
+            height = compactDims.height + bannerHeight;
         } else {
-            const rawExtra = this._compactView.getExtraWidth(scaleFactor);
-            const extraWidth = Number.isFinite(rawExtra) ? Math.max(0, rawExtra) : 0;
-            const estimatedWidth =
-                compactBase +
-                extraWidth +
-                (this._hasActiveActivity ? Math.round(ACTIVITY_EXTRA_WIDTH * scaleFactor) : 0) +
-                (this._isRecording ? Math.round(RECORDING_EXTRA_WIDTH * scaleFactor) : 0);
-            const natCompactWidth = this._measureNaturalWidth(this._compactView.actor);
-            width = Math.max(estimatedWidth, natCompactWidth);
-            const natCompactHeight = this._measureNaturalHeight(this._compactView.actor, width);
-            height = Math.max(scaledCompactHeight, natCompactHeight);
+            const compactDims = this._computeCompactDimensions(
+                scaleFactor,
+                compactBase,
+                scaledCompactHeight
+            );
+            width = compactDims.width;
+            height = compactDims.height;
         }
 
         const monitorWidth = Math.round(monitor.width);

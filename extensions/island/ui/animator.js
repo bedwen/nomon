@@ -341,6 +341,87 @@ export class IslandAnimator {
         });
     }
 
+    /**
+     * Smoothly reveals or hides the push notification banner positioned below
+     * the compact pill header while keeping the compact header visible.
+     */
+    animateBannerVisibility(bannerActor, visible, isStillTarget, {immediate = false} = {}) {
+        if (this._disposed || !bannerActor)
+            return;
+
+        this._trackActor(bannerActor);
+        const token = this._crossfadeGuards.nextFor(bannerActor);
+        bannerActor.remove_all_transitions();
+
+        const durInBase = immediate ? 0 : this.duration(240);
+        const durOutBase = immediate ? 0 : this.duration(110);
+
+        if (visible) {
+            if (durInBase === 0) {
+                bannerActor.visible = true;
+                bannerActor.opacity = 255;
+                bannerActor.translation_y = 0;
+                bannerActor.scale_x = 1.0;
+                bannerActor.scale_y = 1.0;
+                return;
+            }
+
+            const incomingStart = computeCrossfadeIncomingState(bannerActor, {
+                defaultOffsetY: -6,
+                defaultScale: 0.97,
+            });
+            bannerActor.visible = true;
+            bannerActor.opacity = incomingStart.opacity;
+            bannerActor.translation_y = incomingStart.translationY;
+            bannerActor.scale_x = incomingStart.scaleX;
+            bannerActor.scale_y = incomingStart.scaleY;
+
+            const durIn = Math.max(40, Math.round(durInBase * incomingStart.remainingFraction));
+            const delayIn = incomingStart.interrupted ? 0 : this.duration(40);
+            bannerActor.ease({
+                opacity: 255,
+                translation_y: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                delay: delayIn,
+                duration: durIn,
+                mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+            });
+            return;
+        }
+
+        const outOpacity = clamp(finiteOr(bannerActor.opacity, 0), 0, 255);
+        if (durOutBase === 0 || !bannerActor.visible || outOpacity <= 0) {
+            bannerActor.visible = false;
+            bannerActor.opacity = 0;
+            bannerActor.translation_y = 0;
+            bannerActor.scale_x = 1.0;
+            bannerActor.scale_y = 1.0;
+            return;
+        }
+
+        const outFraction = clamp(outOpacity / 255, 0.25, 1.0);
+        const durOut = Math.max(40, Math.round(durOutBase * outFraction));
+        bannerActor.ease({
+            opacity: 0,
+            translation_y: -4,
+            scale_x: 0.97,
+            scale_y: 0.97,
+            duration: durOut,
+            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+            onComplete: () => {
+                if (this._disposed || !this._crossfadeGuards.isCurrent(bannerActor, token))
+                    return;
+                if (isStillTarget?.() && bannerActor) {
+                    bannerActor.visible = false;
+                    bannerActor.translation_y = 0;
+                    bannerActor.scale_x = 1.0;
+                    bannerActor.scale_y = 1.0;
+                }
+            },
+        });
+    }
+
     pressFeedback(pill) {
         if (this._disposed || !pill)
             return;

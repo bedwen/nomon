@@ -191,7 +191,6 @@ export default class DynamicIslandExtension extends Extension {
 
         const fullscreenService = new FullscreenService(this._tracker, this._settings, hidden => {
             shell.setFullscreenHidden(hidden);
-            notificationService.setFullscreen(hidden);
         });
 
         new KeybindingService(this._tracker, this._settings, {

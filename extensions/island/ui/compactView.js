@@ -32,8 +32,8 @@ export class CompactView {
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-compact',
             x_expand: true,
-            y_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
+            y_expand: false,
+            y_align: Clutter.ActorAlign.START,
         });
         this.actor.set_pivot_point(0.5, 0.5);
 

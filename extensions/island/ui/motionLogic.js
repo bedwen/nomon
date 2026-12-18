@@ -310,7 +310,8 @@ export function computeHorizontalScrollTarget({
  * Pure state evaluation for fullscreen visibility and top-edge barrier sensing.
  *
  * - Hides the island only when a fullscreen window is active on the primary
- *   monitor, Activities Overview is closed, and the user is not peeking.
+ *   monitor, Activities Overview is closed, and the island is neither being
+ *   peeked by the user nor temporarily revealed for an incoming notification.
  * - Enables the top-edge reveal barrier only while hidden for fullscreen,
  *   outside Overview, and when fullscreen hover-reveal is enabled.
  */
@@ -318,15 +319,18 @@ export function computeFullscreenVisibility({
     inFullscreen = false,
     inOverview = false,
     fullscreenPeek = false,
+    fullscreenNotificationReveal = false,
     hoverRevealEnabled = true,
 } = {}) {
-    const shouldHide = Boolean(inFullscreen && !inOverview && !fullscreenPeek);
+    const isRevealed = Boolean(fullscreenPeek || fullscreenNotificationReveal);
+    const shouldHide = Boolean(inFullscreen && !inOverview && !isRevealed);
     const shouldSenseEdge = Boolean(inFullscreen && !inOverview && shouldHide && hoverRevealEnabled);
     return {shouldHide, shouldSenseEdge};
 }
 
 /**
- * Pure guard for deciding whether a fullscreen hover-peek should tuck away.
+ * Pure guard for deciding whether a transient fullscreen reveal (edge hover
+ * peek or incoming push notification reveal) should tuck away.
  * Never rehides while the pointer hovers the pill, while the island is not in
  * compact mode, while a shell menu (Quick Settings / Calendar) is open, or
  * while Activities Overview is active.
@@ -335,6 +339,7 @@ export function shouldRehideFullscreenPeek({
     inFullscreen = false,
     inOverview = false,
     fullscreenPeekViaHover = false,
+    fullscreenNotificationReveal = false,
     pillHover = false,
     mode = 'compact',
     menuOpen = false,
@@ -342,9 +347,26 @@ export function shouldRehideFullscreenPeek({
     return Boolean(
         inFullscreen &&
         !inOverview &&
-        fullscreenPeekViaHover &&
+        (fullscreenPeekViaHover || fullscreenNotificationReveal) &&
         !pillHover &&
         mode === 'compact' &&
         !menuOpen
     );
+}
+
+/**
+ * Pure guard for deciding whether an incoming notification should trigger a
+ * live push banner (both in normal mode and fullscreen), respecting the
+ * show-notification-banners setting and Do Not Disturb (except critical).
+ */
+export function shouldDeliverPushNotification({
+    showNotificationBanners = true,
+    doNotDisturb = false,
+    isCritical = false,
+} = {}) {
+    if (!showNotificationBanners)
+        return false;
+    if (doNotDisturb && !isCritical)
+        return false;
+    return true;
 }
