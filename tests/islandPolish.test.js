@@ -391,6 +391,84 @@ describe('3. Dynamic Compact Pill Width & Symmetric Spacing', () => {
     });
 });
 
+describe('4. GNOME Shell 50 Shutdown Teardown & Disposed-Actor Safety', () => {
+    test('fullscreenService.js guards late in-fullscreen-changed during shutdown and after disable()', async () => {
+        const src = await readTextFile('extensions/island/services/fullscreenService.js');
+
+        assert(src.includes('isObjectDisposed(Main.layoutManager.uiGroup)'),
+            'FullscreenService must guard against disposed Main.layoutManager.uiGroup during shutdown');
+        assert(src.includes('isObjectDisposed(global.display)'),
+            'FullscreenService must guard against disposed global.display during shutdown');
+        assert(src.includes('isObjectDisposed(global.stage)'),
+            'FullscreenService must guard against disposed global.stage during shutdown');
+        assert(src.includes('tracker.addCleanup('),
+            'FullscreenService must register cleanup to mark itself disposed on disable()');
+    });
+
+    test('animator.js guards all transition methods, completion callbacks, and destroy() against disposed actors', async () => {
+        const src = await readTextFile('extensions/island/ui/animator.js');
+
+        assert(src.includes('isObjectDisposed(actor)'),
+            'IslandAnimator must detect disposed actors via isObjectDisposed');
+        assert(src.includes('!this._isActorAlive(pill)'),
+            'IslandAnimator must guard morphPill, pressFeedback, and slideFullscreen against disposed pill');
+        assert(src.includes('!this._isActorAlive(surface)'),
+            'IslandAnimator.morphPill must guard against disposed surface');
+        assert(src.includes('mode: Clutter.AnimationMode.EASE_OUT_QUINT'),
+            'IslandAnimator shrinking geometry ease must use non-overshooting EASE_OUT_QUINT');
+    });
+
+    test('topEdgeBarrier.js tracks hoverStrip destroy and guards removeChrome / properties against disposed actors', async () => {
+        const src = await readTextFile('extensions/island/services/topEdgeBarrier.js');
+
+        assert(src.includes("this._barrierScope.connect(strip, 'destroy'"),
+            'TopEdgeBarrier must connect to hoverStrip destroy signal to clear references on C-side disposal');
+        assert(src.includes('!isObjectDisposed(Main.layoutManager?.uiGroup) && strip.get_parent?.()'),
+            'TopEdgeBarrier._destroyHoverStrip must verify uiGroup is alive and strip is parented before removeChrome');
+        assert(src.includes('if (isObjectDisposed(strip))'),
+            'TopEdgeBarrier._destroyHoverStrip must bail before touching properties on a disposed strip');
+        assert(src.includes('if (this._destroyed)'),
+            'TopEdgeBarrier must guard setEnabled/syncGeometry/destroy after teardown');
+    });
+
+    test('islandShell.js tracks actor destroy signals and guards chrome/property access during shutdown', async () => {
+        const src = await readTextFile('extensions/island/ui/islandShell.js');
+
+        assert(src.includes('_bindActorDisposal()'),
+            'IslandShell must connect destroy signals on owned actors');
+        assert(src.includes("this._tracker.connect(pill, 'destroy'"),
+            'IslandShell must track _pill destroy signal to null references and cancel timers/scopes');
+        assert(src.includes("this._tracker.connect(surface, 'destroy'"),
+            'IslandShell must track _surface destroy signal');
+        assert(src.includes("this._tracker.connect(menuAnchor, 'destroy'"),
+            'IslandShell must track _menuAnchor destroy signal');
+        assert(src.includes('!isObjectDisposed(Main.layoutManager?.uiGroup) && pill.get_parent?.()'),
+            'IslandShell.destroy must guard Main.layoutManager.removeChrome against disposed uiGroup');
+        assert(src.includes('if (!this._hasLivePill() || isObjectDisposed(Main.layoutManager?.uiGroup))'),
+            'IslandShell._applyVisibility must bail out when pill or uiGroup is disposed');
+    });
+
+    test('compactView.js, workspaceSectionView.js, panelController.js, and shellMenuService.js guard disposed actors', async () => {
+        const [compactSrc, wsSrc, panelSrc, menuSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/workspaceSectionView.js'),
+            readTextFile('extensions/island/services/panelController.js'),
+            readTextFile('extensions/island/services/shellMenuService.js'),
+        ]);
+
+        assert(compactSrc.includes("tracker.connect(this.actor, 'destroy'"),
+            'CompactView must track actor destroy signal');
+        assert(compactSrc.includes('if (!this._isAlive())'),
+            'CompactView update methods must bail when actor is disposed');
+        assert(wsSrc.includes('if (isObjectDisposed(btn))'),
+            'WorkspaceSectionView._clearPills must skip already-disposed button actors');
+        assert(panelSrc.includes('isObjectDisposed(this._panelBox)'),
+            'PanelController must guard _panelBox against disposal on shutdown');
+        assert(menuSrc.includes('isObjectDisposed(actor)'),
+            'ShellMenuService must guard styled menu actors against disposal on shutdown');
+    });
+});
+
 // Allow running this file standalone via `gjs -m tests/islandPolish.test.js`
 if (System.programInvocationName?.endsWith('islandPolish.test.js')) {
     const loop = new GLib.MainLoop(null, false);

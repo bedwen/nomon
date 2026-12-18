@@ -27,6 +27,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     computeTopEdgeSegment,
     isPointerInTopEdgeSegment,
@@ -57,21 +58,39 @@ export class TopEdgeBarrier {
         this._hoverDwellTimer = 0;
         this._activeSegment = null;
         this._signature = '';
+        this._destroyed = false;
 
         tracker.connect(Main.layoutManager, 'monitors-changed', () => {
-            this._rebuild();
+            if (!this._destroyed)
+                this._rebuild();
         });
 
         tracker.addCleanup(() => this.destroy());
     }
 
+    _canUseChrome() {
+        return Boolean(
+            !this._destroyed &&
+            !this._tracker?.disposed &&
+            Main.layoutManager &&
+            !isObjectDisposed(Main.layoutManager.uiGroup) &&
+            !isObjectDisposed(global.stage)
+        );
+    }
+
     destroy() {
+        if (this._destroyed)
+            return;
+        this._destroyed = true;
         this._enabled = false;
         this._onTrigger = null;
         this._destroyBarrier();
     }
 
     setEnabled(enabled) {
+        if (this._destroyed)
+            return;
+
         const nextEnabled = Boolean(enabled);
         if (this._enabled === nextEnabled)
             return;
@@ -81,6 +100,9 @@ export class TopEdgeBarrier {
     }
 
     syncGeometry(compactWidth, scaleFactor = this._scaleFactor) {
+        if (this._destroyed)
+            return;
+
         const nextWidth = Number.isFinite(compactWidth) && compactWidth > 0
             ? Math.round(compactWidth)
             : 0;
@@ -185,9 +207,14 @@ export class TopEdgeBarrier {
     }
 
     _rebuild() {
-        if (!this._enabled) {
+        if (!this._enabled || !this._canUseChrome()) {
             this._destroyBarrier();
             return;
+        }
+
+        if (this._hoverStrip && isObjectDisposed(this._hoverStrip)) {
+            this._hoverStrip = null;
+            this._signature = '';
         }
 
         const segment = this._computeBarrierSegment();
@@ -197,7 +224,9 @@ export class TopEdgeBarrier {
         }
 
         const {x1, x2, y, height} = segment;
-        const signature = `${x1}:${x2}:${y}:${height}`;
+        const stripWidth = Math.max(1, Math.round(x2 - x1));
+        const stripHeight = Math.max(2, Math.round(height));
+        const signature = `${x1}:${x2}:${y}:${stripHeight}`;
         if ((this._hoverStrip || this._barrier) && signature === this._signature)
             return;
 
@@ -209,16 +238,17 @@ export class TopEdgeBarrier {
         //    at y = monitor.y; avoids opacity: 0 which Clutter/Wayland can skip
         //    during hit-testing).
         try {
-            this._hoverStrip = new St.Widget({
+            const strip = new St.Widget({
                 reactive: true,
                 opacity: 255,
                 style: 'background-color: transparent;',
                 x: x1,
                 y,
-                width: Math.max(1, x2 - x1),
-                height,
+                width: stripWidth,
+                height: stripHeight,
                 visible: true,
             });
+            this._hoverStrip = strip;
             Main.layoutManager.addChrome(this._hoverStrip, {
                 affectsStruts: false,
                 trackFullscreen: false,
@@ -227,17 +257,29 @@ export class TopEdgeBarrier {
             if (typeof stripParent?.set_child_above_sibling === 'function')
                 stripParent.set_child_above_sibling(this._hoverStrip, null);
 
-            this._barrierScope.connect(this._hoverStrip, 'enter-event', (_actor, event) => {
+            this._barrierScope.connect(strip, 'destroy', () => {
+                if (this._hoverStrip === strip)
+                    this._hoverStrip = null;
+                this._cancelHoverDwell();
+                const scope = this._barrierScope;
+                this._barrierScope = null;
+                scope?.dispose();
+                this._destroyMetaBarrier();
+                this._activeSegment = null;
+                this._signature = '';
+            });
+
+            this._barrierScope.connect(strip, 'enter-event', (_actor, event) => {
                 this._armHoverDwell(event);
                 return Clutter.EVENT_PROPAGATE;
             });
 
-            this._barrierScope.connect(this._hoverStrip, 'motion-event', (_actor, event) => {
+            this._barrierScope.connect(strip, 'motion-event', (_actor, event) => {
                 this._armHoverDwell(event);
                 return Clutter.EVENT_PROPAGATE;
             });
 
-            this._barrierScope.connect(this._hoverStrip, 'leave-event', () => {
+            this._barrierScope.connect(strip, 'leave-event', () => {
                 this._cancelHoverDwell();
                 return Clutter.EVENT_PROPAGATE;
             });
@@ -299,21 +341,28 @@ export class TopEdgeBarrier {
 
         const strip = this._hoverStrip;
         this._hoverStrip = null;
+        if (isObjectDisposed(strip))
+            return;
+
         try {
             strip.visible = false;
             strip.reactive = false;
         } catch {
             // Strip already destroyed
         }
-        try {
-            Main.layoutManager.removeChrome(strip);
-        } catch {
-            // Chrome already removed
+        if (!isObjectDisposed(Main.layoutManager?.uiGroup) && strip.get_parent?.()) {
+            try {
+                Main.layoutManager.removeChrome(strip);
+            } catch {
+                // Chrome already removed
+            }
         }
-        try {
-            strip.destroy();
-        } catch {
-            // Strip already destroyed
+        if (!isObjectDisposed(strip)) {
+            try {
+                strip.destroy();
+            } catch {
+                // Strip already destroyed
+            }
         }
     }
 
@@ -323,6 +372,9 @@ export class TopEdgeBarrier {
 
         const barrier = this._barrier;
         this._barrier = null;
+        if (isObjectDisposed(barrier))
+            return;
+
         try {
             barrier.destroy();
         } catch {

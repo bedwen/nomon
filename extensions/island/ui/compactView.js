@@ -15,6 +15,7 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     MAX_COMPACT_WORKSPACE_DOTS,
     WORKSPACE_INDICATOR_STYLES,
@@ -49,6 +50,7 @@ export class CompactView {
         this._workspaceLabelLength = 1;
         this._visibleDotCount = 0;
         this._workspaceDotWidgets = [];
+        this._destroyed = false;
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-compact',
@@ -58,10 +60,17 @@ export class CompactView {
             y_align: Clutter.ActorAlign.START,
         });
         this.actor.set_pivot_point(0.5, 0.5);
+        tracker.connect(this.actor, 'destroy', () => {
+            this._destroyed = true;
+        });
 
         this._buildWorkspaceBadge(tracker, onWorkspaceClick);
         this._buildLiveActivity(tracker, onStopRecording);
         this._buildInfoGroup();
+    }
+
+    _isAlive() {
+        return !this._destroyed && !isObjectDisposed(this.actor);
     }
 
     /**
@@ -371,6 +380,9 @@ export class CompactView {
      * Renders the stats group. Returns true when the required pill width changed.
      */
     updateStats({enabled, showTemperature, cpu, memory, temperature}) {
+        if (!this._isAlive())
+            return false;
+
         const previousWidth = this._statsExtraWidth;
         const previousSig = this._statsTextSignature;
 
@@ -415,6 +427,9 @@ export class CompactView {
     }
 
     updateClock({timeText}) {
+        if (!this._isAlive())
+            return false;
+
         const nextText = timeText ?? '';
         const prevLength = this._clockTextLength;
         this._clockLabel.text = nextText;
@@ -423,6 +438,9 @@ export class CompactView {
     }
 
     updateBattery({present, percentage, iconName}) {
+        if (!this._isAlive())
+            return false;
+
         const nextPresent = Boolean(present);
         const nextText = nextPresent ? `${percentage}%` : '';
         const changed =
@@ -440,11 +458,17 @@ export class CompactView {
     }
 
     updateNotifications({count}) {
+        if (!this._isAlive())
+            return;
+
         this._hasUnreadNotifs = count > 0;
         this._notifBadge.visible = this._hasUnreadNotifs;
     }
 
     updateRecording({recording, elapsedText}) {
+        if (!this._isAlive())
+            return false;
+
         const nextVisible = Boolean(recording);
         const nextText = nextVisible ? (elapsedText ?? '') : '';
         const changed =
@@ -460,11 +484,17 @@ export class CompactView {
     }
 
     setWorkspaceIndicatorVisible(visible) {
+        if (!this._isAlive())
+            return false;
+
         this._showWorkspaceIndicator = Boolean(visible);
         return this._syncWorkspaceBadgeVisibility();
     }
 
     setWorkspaceIndicatorStyle(style) {
+        if (!this._isAlive())
+            return false;
+
         const nextStyle = normalizeWorkspaceIndicatorStyle(style);
         if (this._workspaceStyle === nextStyle)
             return false;
@@ -475,6 +505,9 @@ export class CompactView {
     }
 
     updateWorkspace({activeIndex, displayIndex, count}) {
+        if (!this._isAlive())
+            return false;
+
         const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
         const safeDisplay = Number.isFinite(displayIndex) && displayIndex > 0
             ? Math.trunc(displayIndex)
@@ -503,6 +536,9 @@ export class CompactView {
     }
 
     updateMedia({hasPlayer, playing, title}) {
+        if (!this._isAlive())
+            return;
+
         this._activityDot.visible = Boolean(hasPlayer);
         if (playing)
             this._activityDot.remove_style_class_name('nomon-island-dot-paused');

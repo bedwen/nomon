@@ -4,6 +4,8 @@
  * Unit tests for shared/lifecycle.js (ResourceTracker).
  */
 
+import Gio from 'gi://Gio';
+
 import {
     assert,
     assertDeepEqual,
@@ -12,7 +14,7 @@ import {
     sleep,
     test,
 } from './harness.js';
-import {ResourceTracker} from '../shared/lifecycle.js';
+import {ResourceTracker, isObjectDisposed} from '../shared/lifecycle.js';
 
 /**
  * Minimal GObject-like signal emitter mock for deterministic unit testing.
@@ -340,5 +342,48 @@ describe('shared/lifecycle.js - ResourceTracker', () => {
         const emitter = new MockSignalEmitter();
         assertEqual(child.connect(emitter, 'ping', () => {}), 0);
         assertEqual(child.createCancellable().is_cancelled(), true);
+    });
+
+    test('isObjectDisposed() detects null, disposed GObjects, and mock finalized objects without criticals', () => {
+        assertEqual(isObjectDisposed(null), true);
+        assertEqual(isObjectDisposed(undefined), true);
+        assertEqual(isObjectDisposed({}), false);
+        assertEqual(isObjectDisposed({is_finalized: () => false}), false);
+        assertEqual(isObjectDisposed({is_finalized: () => true}), true);
+
+        const action = new Gio.SimpleAction({name: 'nomon-lifecycle-test'});
+        assertEqual(isObjectDisposed(action), false);
+        action.run_dispose();
+        assertEqual(isObjectDisposed(action), true);
+    });
+
+    test('connect(), disconnect(), and dispose() handle disposed GObjects and already-removed handlers cleanly', () => {
+        const tracker = new ResourceTracker();
+        const action = new Gio.SimpleAction({name: 'nomon-signal-test'});
+        let fired = 0;
+
+        const idA = tracker.connect(action, 'activate', () => {
+            fired++;
+        });
+        const idB = tracker.connect(action, 'activate', () => {
+            fired++;
+        });
+        assert(idA > 0 && idB > 0, 'connect() should register signals on live GObject');
+
+        // Manually disconnect idA first; tracker.disconnect() must skip without GLib-GObject-CRITICAL
+        action.disconnect(idA);
+        assertEqual(tracker.disconnect(action, idA), true);
+
+        // Dispose the GObject from C side before tracker.dispose()
+        action.run_dispose();
+        assertEqual(isObjectDisposed(action), true);
+
+        // Connecting to an already-disposed GObject returns 0
+        assertEqual(tracker.connect(action, 'activate', () => {}), 0);
+
+        // Disposing tracker with a remaining tracked signal on a disposed GObject must not throw or emit criticals
+        tracker.dispose();
+        assertEqual(tracker.disposed, true);
+        assertEqual(fired, 0);
     });
 });

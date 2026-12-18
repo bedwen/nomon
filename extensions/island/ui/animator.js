@@ -11,6 +11,8 @@
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+
 import {
     ActorGenerationMap,
     DEFAULT_COMPACT_HEIGHT,
@@ -41,7 +43,11 @@ export class IslandAnimator {
     }
 
     _animationsEnabled() {
-        return Boolean(St.Settings.get().enable_animations);
+        return Boolean(St.Settings?.get?.()?.enable_animations);
+    }
+
+    _isActorAlive(actor) {
+        return Boolean(actor) && !isObjectDisposed(actor);
     }
 
     duration(baseMs) {
@@ -87,7 +93,10 @@ export class IslandAnimator {
         surface = null,
         onShrinkingChanged = null,
     } = {}) {
-        if (this._disposed || !pill)
+        if (this._disposed || !this._isActorAlive(pill))
+            return;
+
+        if (surface && !this._isActorAlive(surface))
             return;
 
         const target = sanitizeGeometry(geometry);
@@ -213,9 +222,9 @@ export class IslandAnimator {
                 width: target.width,
                 height: target.height,
                 duration: dur,
-                mode,
+                mode: Clutter.AnimationMode.EASE_OUT_QUINT,
                 onComplete: () => {
-                    if (this._disposed || !this._morphGuard.isCurrent(token))
+                    if (this._disposed || !this._morphGuard.isCurrent(token) || !this._isActorAlive(pill))
                         return;
                     pill.set_position(target.x, target.y);
                     pill.set_size(target.width, target.height);
@@ -252,7 +261,8 @@ export class IslandAnimator {
     }
 
     crossfadeViews(compactActor, expandedActor, expanding, isStillTarget) {
-        if (this._disposed || !compactActor || !expandedActor || compactActor === expandedActor)
+        if (this._disposed || !this._isActorAlive(compactActor) ||
+            !this._isActorAlive(expandedActor) || compactActor === expandedActor)
             return;
 
         this._trackActor(compactActor);
@@ -308,7 +318,8 @@ export class IslandAnimator {
                 duration: durOut,
                 mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
                 onComplete: () => {
-                    if (this._disposed || !this._crossfadeGuards.isCurrent(outgoing, outgoingToken))
+                    if (this._disposed || !this._crossfadeGuards.isCurrent(outgoing, outgoingToken) ||
+                        !this._isActorAlive(outgoing))
                         return;
                     if (isStillTarget?.() && outgoing) {
                         outgoing.visible = false;
@@ -352,7 +363,7 @@ export class IslandAnimator {
      * the compact pill header while keeping the compact header visible.
      */
     animateBannerVisibility(bannerActor, visible, isStillTarget, {immediate = false} = {}) {
-        if (this._disposed || !bannerActor)
+        if (this._disposed || !this._isActorAlive(bannerActor))
             return;
 
         this._trackActor(bannerActor);
@@ -416,7 +427,8 @@ export class IslandAnimator {
             duration: durOut,
             mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
             onComplete: () => {
-                if (this._disposed || !this._crossfadeGuards.isCurrent(bannerActor, token))
+                if (this._disposed || !this._crossfadeGuards.isCurrent(bannerActor, token) ||
+                    !this._isActorAlive(bannerActor))
                     return;
                 if (isStillTarget?.() && bannerActor) {
                     bannerActor.visible = false;
@@ -429,7 +441,7 @@ export class IslandAnimator {
     }
 
     pressFeedback(pill) {
-        if (this._disposed || !pill)
+        if (this._disposed || !this._isActorAlive(pill))
             return;
 
         this._trackActor(pill);
@@ -446,7 +458,7 @@ export class IslandAnimator {
             duration: durDown,
             mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
             onComplete: () => {
-                if (this._disposed || !this._pillScaleGuard.isCurrent(token))
+                if (this._disposed || !this._pillScaleGuard.isCurrent(token) || !this._isActorAlive(pill))
                     return;
                 pill.ease({
                     scale_x: 1.0,
@@ -464,7 +476,7 @@ export class IslandAnimator {
      * curve because opacity must stay within 0..255.
      */
     slideFullscreen(pill, hidden, topMargin, {targetHeight = null} = {}) {
-        if (this._disposed || !pill)
+        if (this._disposed || !this._isActorAlive(pill))
             return;
 
         this._trackActor(pill);
@@ -510,7 +522,7 @@ export class IslandAnimator {
                 : Clutter.AnimationMode.EASE_OUT_BACK,
             onComplete: hidden
                 ? () => {
-                    if (this._disposed || !this._fullscreenGuard.isCurrent(token))
+                    if (this._disposed || !this._fullscreenGuard.isCurrent(token) || !this._isActorAlive(pill))
                         return;
                     pill.visible = false;
                 }
@@ -540,6 +552,8 @@ export class IslandAnimator {
         this._fullscreenGuard.dispose();
 
         for (const actor of this._trackedActors) {
+            if (!this._isActorAlive(actor))
+                continue;
             try {
                 actor.remove_all_transitions();
             } catch {

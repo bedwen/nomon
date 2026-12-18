@@ -12,6 +12,7 @@ import St from 'gi://St';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {shouldRestoreMenuAnchor} from '../ui/motionLogic.js';
 
 const OPEN_DELAY_MS = 50;
@@ -114,6 +115,8 @@ export class ShellMenuService {
         this._styledMenuActors.clear();
 
         for (const actor of actorsToClean) {
+            if (isObjectDisposed(actor))
+                continue;
             try {
                 actor.remove_style_class_name(THEMED_MENU_CLASS);
             } catch {
@@ -310,15 +313,18 @@ export class ShellMenuService {
             }
         }
         try {
-            saved.anchoredBoxPointer?.remove_style_class_name?.(ANCHORED_MENU_CLASS);
-            menu.sourceActor = saved.originalSourceActor;
-            menu.setSourceAlignment?.(0.5);
-            const boxPointer = this._getBoxPointer(menu);
-            if (boxPointer) {
-                boxPointer.remove_style_class_name?.(ANCHORED_MENU_CLASS);
-                boxPointer.setSourceAlignment?.(0.5);
-                if (saved.originalSourceActor)
-                    boxPointer.setPosition(saved.originalSourceActor, 0.5);
+            if (!isObjectDisposed(saved.anchoredBoxPointer))
+                saved.anchoredBoxPointer?.remove_style_class_name?.(ANCHORED_MENU_CLASS);
+            if (!isObjectDisposed(menu.actor)) {
+                menu.sourceActor = saved.originalSourceActor;
+                menu.setSourceAlignment?.(0.5);
+                const boxPointer = this._getBoxPointer(menu);
+                if (boxPointer && !isObjectDisposed(boxPointer)) {
+                    boxPointer.remove_style_class_name?.(ANCHORED_MENU_CLASS);
+                    boxPointer.setSourceAlignment?.(0.5);
+                    if (saved.originalSourceActor && !isObjectDisposed(saved.originalSourceActor))
+                        boxPointer.setPosition(saved.originalSourceActor, 0.5);
+                }
             }
         } catch {
             // Menu already destroyed
