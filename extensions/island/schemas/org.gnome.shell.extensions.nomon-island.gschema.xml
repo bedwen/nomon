@@ -21,6 +21,16 @@
       <summary>Reveal on top-edge hover in fullscreen</summary>
       <description>Slides the compact island down when moving the pointer to the top-center screen edge during fullscreen.</description>
     </key>
+    <key name="show-workspace-indicator" type="b">
+      <default>true</default>
+      <summary>Show workspace indicator in the pill</summary>
+      <description>Displays the active workspace number inside the compact pill. Clicking it toggles Activities Overview.</description>
+    </key>
+    <key name="workspace-scroll-switch" type="b">
+      <default>true</default>
+      <summary>Switch workspaces by scrolling on the pill</summary>
+      <description>Scroll the mouse wheel over the compact pill to switch to the previous or next workspace.</description>
+    </key>
     <key name="show-system-stats" type="b">
       <default>false</default>
       <summary>Show system stats in the pill</summary>

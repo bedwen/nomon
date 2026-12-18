@@ -25,6 +25,36 @@
     spacing: 10px;
 }
 
+/* Compact workspace indicator badge */
+.nomon-island-workspace-badge {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    transition-duration: 120ms;
+}
+
+.nomon-island-workspace-badge:hover {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+.nomon-island-workspace-badge:focus {
+    background-color: rgba(255, 255, 255, 0.22);
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-workspace-badge:active {
+    background-color: rgba(255, 255, 255, 0.28);
+}
+
+.nomon-island-workspace-badge-label {
+    font-size: 8.5pt;
+    font-weight: 700;
+    color: #ffffff;
+}
+
 /* System stats (CPU / RAM / temperature) */
 .nomon-island-stats {
     spacing: 8px;
@@ -488,6 +518,68 @@
 .nomon-island-notif-body {
     font-size: 8.5pt;
     color: rgba(245, 245, 247, 0.72);
+}
+
+/* Expanded workspace switcher row */
+.nomon-island-workspace-row {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    padding: 6px 10px;
+    spacing: 8px;
+}
+
+.nomon-island-workspace-heading {
+    font-size: 8.5pt;
+    font-weight: 700;
+    color: rgba(245, 245, 247, 0.68);
+}
+
+.nomon-island-workspace-pills {
+    spacing: 6px;
+}
+
+.nomon-island-workspace-pill {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.09);
+    color: rgba(245, 245, 247, 0.84);
+    font-size: 8.5pt;
+    font-weight: 700;
+    transition-duration: 120ms;
+}
+
+.nomon-island-workspace-pill:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.nomon-island-workspace-pill:focus {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-workspace-pill:active {
+    background-color: rgba(255, 255, 255, 0.26);
+}
+
+.nomon-island-workspace-pill-active {
+    background-color: #ffffff;
+    color: #0a0a0c;
+}
+
+.nomon-island-workspace-pill-active:hover {
+    background-color: rgba(255, 255, 255, 0.92);
+    color: #0a0a0c;
+}
+
+.nomon-island-workspace-pill-active:focus {
+    background-color: #ffffff;
+    color: #0a0a0c;
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
 /* Inline quick controls (volume slider + mute + screenshot) */

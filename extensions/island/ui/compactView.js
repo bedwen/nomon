@@ -2,11 +2,13 @@
  * ui/compactView.js
  *
  * Single responsibility: render the compact idle/activity pill contents:
- * live recording badge, media indicator, clock, unread-notification dot,
- * battery badge, and an optional system stats group (CPU / RAM / temperature).
+ * workspace indicator badge, live recording badge, media indicator, clock,
+ * unread-notification dot, battery badge, and an optional system stats group
+ * (CPU / RAM / temperature).
  *
  * Only the central info group is the click target for expanding the island, so
- * interactive children (the recording stop button) never compete with it.
+ * interactive children (the workspace badge and recording stop button) never
+ * compete with it.
  */
 
 import Clutter from 'gi://Clutter';
@@ -16,13 +18,16 @@ import St from 'gi://St';
 const STATS_BASE_EXTRA_WIDTH = 172;
 const STATS_TEMPERATURE_EXTRA_WIDTH = 52;
 const NOTIF_BADGE_EXTRA_WIDTH = 26;
+const WORKSPACE_BADGE_EXTRA_WIDTH = 28;
 const HOT_THRESHOLD_PERCENT = 85;
 const HOT_THRESHOLD_CELSIUS = 85;
 
 export class CompactView {
-    constructor(tracker, {onStopRecording} = {}) {
+    constructor(tracker, {onStopRecording, onWorkspaceClick} = {}) {
         this._statsExtraWidth = 0;
         this._hasUnreadNotifs = false;
+        this._showWorkspaceIndicator = false;
+        this._workspaceCount = 0;
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-compact',
@@ -32,6 +37,7 @@ export class CompactView {
         });
         this.actor.set_pivot_point(0.5, 0.5);
 
+        this._buildWorkspaceBadge(tracker, onWorkspaceClick);
         this._buildLiveActivity(tracker, onStopRecording);
         this._buildInfoGroup();
     }
@@ -48,9 +54,40 @@ export class CompactView {
      */
     getExtraWidth(scaleFactor = 1) {
         const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+        const workspaceExtra = this._showWorkspaceIndicator && this._workspaceCount > 0
+            ? WORKSPACE_BADGE_EXTRA_WIDTH
+            : 0;
         const logicalExtra =
-            this._statsExtraWidth + (this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0);
+            this._statsExtraWidth +
+            workspaceExtra +
+            (this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0);
         return Math.round(logicalExtra * safeScale);
+    }
+
+    _buildWorkspaceBadge(tracker, onWorkspaceClick) {
+        this._workspaceLabel = new St.Label({
+            style_class: 'nomon-island-workspace-badge-label',
+            text: '1',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._workspaceBtn = new St.Button({
+            style_class: 'nomon-island-workspace-badge',
+            accessible_name: 'Workspace 1, toggle Activities Overview',
+            child: this._workspaceLabel,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        tracker.connect(this._workspaceBtn, 'clicked', () => onWorkspaceClick?.());
+        this.actor.add_child(this._workspaceBtn);
+    }
+
+    _syncWorkspaceBadgeVisibility() {
+        const nextVisible = Boolean(this._showWorkspaceIndicator && this._workspaceCount > 0);
+        const changed = this._workspaceBtn.visible !== nextVisible;
+        this._workspaceBtn.visible = nextVisible;
+        return changed;
     }
 
     _buildLiveActivity(tracker, onStopRecording) {
@@ -278,6 +315,24 @@ export class CompactView {
         this._recBtn.visible = Boolean(recording);
         if (recording)
             this._recLabel.text = elapsedText;
+    }
+
+    setWorkspaceIndicatorVisible(visible) {
+        this._showWorkspaceIndicator = Boolean(visible);
+        return this._syncWorkspaceBadgeVisibility();
+    }
+
+    updateWorkspace({displayIndex, count}) {
+        const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+        const safeDisplay = Number.isFinite(displayIndex) && displayIndex > 0
+            ? Math.trunc(displayIndex)
+            : 1;
+        this._workspaceCount = safeCount;
+        this._workspaceLabel.text = String(safeDisplay);
+        this._workspaceBtn.accessible_name = safeCount > 0
+            ? `Workspace ${safeDisplay} of ${safeCount}, toggle Activities Overview`
+            : `Workspace ${safeDisplay}, toggle Activities Overview`;
+        return this._syncWorkspaceBadgeVisibility();
     }
 
     updateMedia({hasPlayer, playing, title}) {

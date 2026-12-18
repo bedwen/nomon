@@ -24,6 +24,7 @@ import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
 import {TopEdgeBarrier} from './services/topEdgeBarrier.js';
 import {VolumeService} from './services/volumeService.js';
+import {WorkspaceService} from './services/workspaceService.js';
 
 import {IslandAnimator} from './ui/animator.js';
 import {CompactView} from './ui/compactView.js';
@@ -33,6 +34,7 @@ import {MediaCardView} from './ui/mediaCardView.js';
 import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
+import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
 
 export default class DynamicIslandExtension extends Extension {
     enable() {
@@ -49,6 +51,7 @@ export default class DynamicIslandExtension extends Extension {
         let recordingService = null;
         let volumeService = null;
         let statsService = null;
+        let workspaceService = null;
         let shell = null;
 
         const openCalendarTray = () => {
@@ -70,6 +73,12 @@ export default class DynamicIslandExtension extends Extension {
 
         const compactView = new CompactView(this._tracker, {
             onStopRecording: () => recordingService?.stop(),
+            onWorkspaceClick: toggleOverview,
+        });
+        compactView.setWorkspaceIndicatorVisible(this._settings.get_boolean('show-workspace-indicator'));
+
+        const workspaceSection = new WorkspaceSectionView(this._tracker, {
+            onSelectWorkspace: index => workspaceService?.activateWorkspace(index),
         });
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
@@ -102,7 +111,7 @@ export default class DynamicIslandExtension extends Extension {
         });
 
         const expandedView = new ExpandedView(this._tracker, {
-            sections: [quickControlsSection, mediaCardView, notificationsSection],
+            sections: [workspaceSection, quickControlsSection, mediaCardView, notificationsSection],
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
             onOpenQuickSettings: openQuickSettings,
@@ -120,7 +129,15 @@ export default class DynamicIslandExtension extends Extension {
             pushBannerView,
             edgeBarrier,
             onVolumeStep: delta => volumeService?.step(delta),
+            onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
             onVisibilityChanged: visible => statsService?.setSuspended(!visible),
+        });
+
+        workspaceService = new WorkspaceService(this._tracker, workspaceState => {
+            const compactChanged = compactView.updateWorkspace(workspaceState);
+            const expandedChanged = workspaceSection.updateWorkspace(workspaceState);
+            if (compactChanged || expandedChanged)
+                shell.relayout(true, 'resize');
         });
 
         statsService = new SystemStatsService(this._tracker, this._settings, statsState => {
@@ -219,8 +236,13 @@ export default class DynamicIslandExtension extends Extension {
         watchSettings(
             this._tracker,
             this._settings,
-            ['top-margin', 'compact-width', 'expanded-width'],
-            () => shell.relayout(true, 'resize'),
+            ['top-margin', 'compact-width', 'expanded-width', 'show-workspace-indicator'],
+            () => {
+                compactView.setWorkspaceIndicatorVisible(
+                    this._settings.get_boolean('show-workspace-indicator')
+                );
+                shell.relayout(true, 'resize');
+            },
             {immediate: false}
         );
     }
