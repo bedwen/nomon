@@ -224,7 +224,7 @@ if [[ -n "${OUTSIDE_COLLAPSE_ROW:-}" ]]; then
     exit 1
 fi
 
-# 5d. Interactive pill customization (Edit Mode toggle, add item, exit cleanly, verify customized pill)
+# 5d. Interactive pill customization (Edit Mode toggle, reorder, add quick icon, exit cleanly, verify customized pill)
 set_pref "set_boolean('show-system-stats', false)" || true
 sleep 0.4
 pointer_move "$SPX" "$SPY"
@@ -253,7 +253,32 @@ if [[ -z "${EDITOR_POS:-}" ]]; then
 fi
 shot 06d-edit-mode || exit 1
 
-PICKER_ITEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-picker-item') && (a.accessible_name === 'Add Mute Toggle to compact pill' || a.get_accessible_name?.() === 'Add Mute Toggle to compact pill')")"
+# Test reordering the selected first item via the Move Right nudge button
+MOVE_RIGHT_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-nudge-btn') && (a.accessible_name === 'Move selected item right' || a.get_accessible_name?.() === 'Move selected item right')")"
+echo "[scenario] Move right button center: ${MOVE_RIGHT_POS:-not-found}"
+if [[ -z "${MOVE_RIGHT_POS:-}" ]]; then
+    echo "[scenario] ERROR: Move right reorder button (.nomon-island-editor-nudge-btn) not found in Edit Mode." >&2
+    exit 1
+fi
+
+read -r MRX MRY <<<"$MOVE_RIGHT_POS"
+pointer_move "$MRX" "$MRY"
+sleep 0.2
+pointer_click
+sleep 0.4
+
+REORDERED_LABEL="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-selected-label') && (a.text ?? a.get_text?.() ?? '').includes('(2 of ')")"
+echo "[scenario] Reordered selected label center: ${REORDERED_LABEL:-not-found}"
+if [[ -z "${REORDERED_LABEL:-}" ]]; then
+    echo "[scenario] ERROR: Expected selected item to move to position 2 after clicking Move Right." >&2
+    exit 1
+fi
+
+# Add a universally functional quick icon from the picker (Do Not Disturb, with Quick Settings fallback)
+PICKER_ITEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-picker-item') && (a.accessible_name === 'Add Do Not Disturb to compact pill' || a.get_accessible_name?.() === 'Add Do Not Disturb to compact pill')")"
+if [[ -z "${PICKER_ITEM_POS:-}" ]]; then
+    PICKER_ITEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-picker-item') && (a.accessible_name === 'Add Quick Settings to compact pill' || a.get_accessible_name?.() === 'Add Quick Settings to compact pill')")"
+fi
 if [[ -z "${PICKER_ITEM_POS:-}" ]]; then
     PICKER_ITEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor-picker-item')")"
 fi

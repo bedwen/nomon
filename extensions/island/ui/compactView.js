@@ -122,7 +122,7 @@ export class CompactView {
             return false;
 
         for (const btn of this._interactiveButtons) {
-            if (isObjectDisposed(btn) || !btn.visible)
+            if (isObjectDisposed(btn) || !btn.visible || !btn.reactive)
                 continue;
             if (actor === btn || btn.contains(actor))
                 return true;
@@ -481,7 +481,7 @@ export class CompactView {
         setVisible(this._notifBadge, this._pillItemSet.has('notifications') && this._hasUnreadNotifs);
         setVisible(this._batteryBox, this._pillItemSet.has('battery') && this._batteryPresent);
         setVisible(this._statsGroup, this._pillItemSet.has('stats') && this._statsEnabled);
-        setVisible(this._volumeBtn, this._pillItemSet.has('volume') && this._volumeAvailable);
+        setVisible(this._volumeBtn, this._pillItemSet.has('volume'));
         setVisible(this._dndBtn, this._pillItemSet.has('dnd') && this._dndAvailable);
         setVisible(this._settingsBtn, this._pillItemSet.has('settings'));
         setVisible(this._screenshotBtn, this._pillItemSet.has('screenshot'));
@@ -698,17 +698,27 @@ export class CompactView {
         const prevVisible = this._volumeBtn.visible;
         this._volumeAvailable = nextAvailable;
         this._volumeMuted = Boolean(muted);
+        this._volumeBtn.reactive = nextAvailable;
+        this._volumeBtn.can_focus = nextAvailable;
 
-        this._volumeIcon.icon_name = iconName || 'audio-volume-high-symbolic';
-        this._volumeBtn.accessible_name = this._volumeMuted
-            ? 'Unmute audio'
-            : `Mute audio (${percentage}%)`;
-        if (this._volumeMuted)
-            this._volumeBtn.add_style_class_name('nomon-island-pill-quick-btn-muted');
-        else
+        if (!nextAvailable) {
+            this._volumeIcon.icon_name = 'audio-volume-muted-symbolic';
+            this._volumeBtn.accessible_name = 'Audio output unavailable';
+            this._volumeBtn.add_style_class_name('nomon-island-pill-quick-btn-unavailable');
             this._volumeBtn.remove_style_class_name('nomon-island-pill-quick-btn-muted');
+        } else {
+            this._volumeIcon.icon_name = iconName || 'audio-volume-high-symbolic';
+            this._volumeBtn.accessible_name = this._volumeMuted
+                ? 'Unmute audio'
+                : `Mute audio (${percentage}%)`;
+            this._volumeBtn.remove_style_class_name('nomon-island-pill-quick-btn-unavailable');
+            if (this._volumeMuted)
+                this._volumeBtn.add_style_class_name('nomon-island-pill-quick-btn-muted');
+            else
+                this._volumeBtn.remove_style_class_name('nomon-island-pill-quick-btn-muted');
+        }
 
-        const nextVisible = nextAvailable && this._pillItemSet.has('volume');
+        const nextVisible = this._pillItemSet.has('volume');
         this._volumeBtn.visible = nextVisible;
         return prevVisible !== nextVisible;
     }

@@ -141,12 +141,20 @@ export class PillEditorView {
         this._hintLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this.actor.add_child(this._hintLabel);
 
-        // Active pill preview strip
+        // Active pill preview strip (centered inside ScrollView; ScrollView acts as narrow-width fallback)
+        this._stripTrack = new St.BoxLayout({
+            style_class: 'nomon-island-editor-strip-track',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
         this._stripBox = new St.BoxLayout({
             style_class: 'nomon-island-editor-strip',
+            x_expand: true,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._stripTrack.add_child(this._stripBox);
 
         this._dropIndicator = new St.Widget({
             style_class: 'nomon-island-editor-drop-indicator',
@@ -162,7 +170,7 @@ export class PillEditorView {
             x_expand: true,
             y_expand: false,
         });
-        this._stripScroll.set_child(this._stripBox);
+        this._stripScroll.set_child(this._stripTrack);
         this.actor.add_child(this._stripScroll);
 
         // Accessible click/keyboard reorder bar for the selected chip
@@ -353,27 +361,16 @@ export class PillEditorView {
             const selectBtn = new St.Button({
                 style_class: 'nomon-island-editor-chip-main',
                 accessible_name: `${def.label}, drag or click to reorder`,
+                child: new St.Icon({
+                    style_class: 'nomon-island-editor-chip-icon',
+                    icon_name: def.iconName,
+                    x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
+                }),
                 reactive: true,
                 can_focus: true,
                 y_align: Clutter.ActorAlign.CENTER,
             });
-            const selectContent = new St.BoxLayout({
-                style_class: 'nomon-island-editor-chip-content',
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            selectContent.add_child(new St.Icon({
-                style_class: 'nomon-island-editor-chip-icon',
-                icon_name: def.iconName,
-                y_align: Clutter.ActorAlign.CENTER,
-            }));
-            const chipLabel = new St.Label({
-                style_class: 'nomon-island-editor-chip-label',
-                text: def.shortLabel,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            chipLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-            selectContent.add_child(chipLabel);
-            selectBtn.set_child(selectContent);
 
             this._contentScope.connect(selectBtn, 'clicked', () => {
                 this._selectedId = id;

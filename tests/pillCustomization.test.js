@@ -293,7 +293,7 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
         assert(expandedSrc.includes('setEditMode(enabled)'),
             'ExpandedView must expose setEditMode()');
 
-        // PillEditorView: drag-and-drop, ResourceTracker scopes, disposed-actor guards, no event.get_source()
+        // PillEditorView: drag-and-drop, ResourceTracker scopes, disposed-actor guards, no event.get_source(), compact icon-first strip chips
         assert(editorSrc.includes('this._tracker.createScope()'),
             'PillEditorView must use ResourceTracker child scopes for dynamic widgets and drag sessions');
         assert(editorSrc.includes('isObjectDisposed('),
@@ -306,14 +306,26 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'PillEditorView must expose cancelDrag() for clean exit and teardown');
         assert(!editorSrc.includes('event.get_source('),
             'PillEditorView must not rely on event.get_source() which is NULL on Mutter 50');
+        assert(editorSrc.includes('nomon-island-editor-strip-track'),
+            'PillEditorView must center the active chip strip inside the ScrollView fallback');
+        assert(!editorSrc.includes('nomon-island-editor-chip-content'),
+            'PillEditorView must render active strip chips as compact icon-first pills without inline text labels');
 
-        // CompactView: ordered pill items, quick icon buttons, interactive actor detection
+        // CompactView: ordered pill items, quick icon buttons, interactive actor detection, volume fallback when no sink
         assert(compactSrc.includes('setPillItems(rawItems)'),
             'CompactView must expose setPillItems()');
         assert(compactSrc.includes('isInteractiveActor(actor)'),
             'CompactView must expose isInteractiveActor() for compact quick buttons');
+        assert(compactSrc.includes('!btn.reactive'),
+            'CompactView.isInteractiveActor() must ignore non-reactive unavailable buttons');
         assert(compactSrc.includes('updateVolume('),
             'CompactView must expose updateVolume()');
+        assert(compactSrc.includes('nomon-island-pill-quick-btn-unavailable'),
+            'CompactView must style unavailable volume quick button instead of hiding it');
+        assert(compactSrc.includes("setVisible(this._volumeBtn, this._pillItemSet.has('volume'))"),
+            'CompactView must keep user-added volume quick button visible even when no audio sink is available');
+        assert(compactSrc.includes('this._volumeBtn.reactive = nextAvailable;'),
+            'CompactView must disable reactivity on volume quick button when no audio sink is available');
         assert(compactSrc.includes('updateDnd('),
             'CompactView must expose updateDnd()');
         assert(!compactSrc.includes('destroy_all_children'),
@@ -343,6 +355,7 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
         for (const cls of [
             '.nomon-island-icon-btn-active',
             '.nomon-island-pill-quick-btn',
+            '.nomon-island-pill-quick-btn-unavailable',
             '.nomon-island-editor',
             '.nomon-island-editor-chip',
             '.nomon-island-editor-drop-indicator',
@@ -358,6 +371,10 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'test-visual-scenario.sh must capture customized compact pill screenshot');
         assert(visualSrc.includes('nomon-island-edit-btn'),
             'test-visual-scenario.sh must exercise the Edit Mode pencil button');
+        assert(visualSrc.includes('nomon-island-editor-nudge-btn'),
+            'test-visual-scenario.sh must exercise the Edit Mode reorder button');
+        assert(visualSrc.includes('Add Do Not Disturb to compact pill'),
+            'test-visual-scenario.sh must select a universally functional quick icon from the picker');
     });
 });
 
