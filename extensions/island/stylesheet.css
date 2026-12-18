@@ -1,0 +1,440 @@
+/* Nomon Island styles — strictly prefixed to prevent conflicts */
+
+.nomon-island-pill {
+    background-color: #0a0a0c;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    border-radius: 20px;
+    box-shadow: none;
+    color: #f5f5f7;
+    padding: 0;
+}
+
+.nomon-island-pill-expanded {
+    border-radius: 24px;
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: none;
+}
+
+.nomon-island-compact {
+    padding: 6px 16px;
+    spacing: 10px;
+}
+
+.nomon-island-info {
+    spacing: 10px;
+}
+
+/* System stats (CPU / RAM / temperature) */
+.nomon-island-stats {
+    spacing: 8px;
+}
+
+.nomon-island-stats-separator {
+    width: 1px;
+    height: 14px;
+    margin: 0 2px;
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.nomon-island-stat-chip {
+    spacing: 4px;
+}
+
+.nomon-island-stat-caption {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    color: rgba(245, 245, 247, 0.46);
+}
+
+.nomon-island-stat-value {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(245, 245, 247, 0.92);
+    min-width: 28px;
+    text-align: left;
+}
+
+.nomon-island-stat-hot {
+    color: #ff9f0a;
+}
+
+.nomon-island-rec-btn {
+    background-color: #ff3b30;
+    border-radius: 999px;
+    padding: 2px 8px;
+    transition-duration: 120ms;
+}
+
+.nomon-island-rec-btn:hover {
+    background-color: #ff544a;
+}
+
+.nomon-island-rec-box {
+    spacing: 4px;
+}
+
+.nomon-island-rec-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.nomon-island-rec-icon {
+    icon-size: 12px;
+    color: #ffffff;
+}
+
+.nomon-island-clock {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+    letter-spacing: 0.2px;
+}
+
+.nomon-island-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background-color: #30d158;
+}
+
+.nomon-island-dot-paused {
+    background-color: #ffd60a;
+}
+
+.nomon-island-compact-track {
+    font-size: 12px;
+    font-weight: 500;
+    color: rgba(245, 245, 247, 0.84);
+    max-width: 130px;
+}
+
+.nomon-island-notif-badge {
+    width: 18px;
+    height: 18px;
+}
+
+.nomon-island-notif-badge-icon {
+    icon-size: 13px;
+    color: rgba(255, 255, 255, 0.92);
+}
+
+.nomon-island-notif-badge-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background-color: #ffffff;
+}
+
+.nomon-island-battery-box {
+    spacing: 4px;
+}
+
+.nomon-island-battery-icon {
+    icon-size: 14px;
+    color: rgba(245, 245, 247, 0.88);
+}
+
+.nomon-island-battery-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.84);
+}
+
+/* Live push notification banner */
+.nomon-island-push {
+    padding: 10px 14px;
+    border-radius: 20px;
+    background-color: transparent;
+}
+
+.nomon-island-push:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.nomon-island-push-row {
+    spacing: 12px;
+}
+
+.nomon-island-push-icon-box {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+.nomon-island-push-icon {
+    icon-size: 20px;
+    color: #ffffff;
+}
+
+.nomon-island-push-text {
+    spacing: 2px;
+}
+
+.nomon-island-push-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.nomon-island-push-body {
+    font-size: 11px;
+    color: rgba(245, 245, 247, 0.74);
+}
+
+/* Expanded card layout */
+.nomon-island-expanded {
+    padding: 14px 16px;
+    spacing: 10px;
+}
+
+.nomon-island-header {
+    spacing: 8px;
+}
+
+.nomon-island-header-date {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.nomon-island-header-actions {
+    spacing: 6px;
+}
+
+.nomon-island-icon-btn {
+    background-color: rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 6px 8px;
+    color: #f5f5f7;
+    transition-duration: 140ms;
+}
+
+.nomon-island-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.nomon-island-action-btn {
+    background-color: rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 5px 10px;
+    color: #f5f5f7;
+    font-size: 11px;
+    font-weight: 600;
+    transition-duration: 140ms;
+}
+
+.nomon-island-action-btn-box {
+    spacing: 5px;
+}
+
+.nomon-island-action-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.nomon-island-action-btn:active {
+    background-color: rgba(255, 255, 255, 0.26);
+}
+
+.nomon-island-action-icon {
+    icon-size: 14px;
+}
+
+/* Media card section */
+.nomon-island-media-card {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 16px;
+    padding: 10px 12px;
+    spacing: 12px;
+}
+
+.nomon-island-art {
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
+    background-color: rgba(255, 255, 255, 0.10);
+    background-size: cover;
+    background-position: center;
+}
+
+.nomon-island-art-icon {
+    icon-size: 20px;
+    color: rgba(245, 245, 247, 0.78);
+}
+
+.nomon-island-media-meta {
+    spacing: 2px;
+}
+
+.nomon-island-media-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.nomon-island-media-artist {
+    font-size: 11px;
+    font-weight: 500;
+    color: rgba(245, 245, 247, 0.68);
+}
+
+.nomon-island-media-controls {
+    spacing: 4px;
+}
+
+.nomon-island-ctrl-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    background-color: transparent;
+    color: #f5f5f7;
+    transition-duration: 120ms;
+}
+
+.nomon-island-ctrl-btn:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.nomon-island-ctrl-btn-primary {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.nomon-island-ctrl-btn-primary:hover {
+    background-color: rgba(255, 255, 255, 0.24);
+}
+
+.nomon-island-ctrl-icon {
+    icon-size: 15px;
+}
+
+.nomon-island-idle-note {
+    font-size: 12px;
+    color: rgba(245, 245, 247, 0.56);
+    padding: 4px 2px;
+}
+
+/* Expanded notifications section */
+.nomon-island-notif-section {
+    spacing: 6px;
+}
+
+.nomon-island-notif-header {
+    padding: 0 2px;
+}
+
+.nomon-island-notif-heading {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(245, 245, 247, 0.62);
+}
+
+.nomon-island-notif-clear {
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.72);
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.nomon-island-notif-clear:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.nomon-island-notif-list {
+    spacing: 4px;
+}
+
+.nomon-island-notif-row {
+    background-color: rgba(255, 255, 255, 0.06);
+    border-radius: 12px;
+    padding: 6px 10px;
+}
+
+.nomon-island-notif-row:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+.nomon-island-notif-row-box {
+    spacing: 8px;
+}
+
+.nomon-island-notif-icon {
+    icon-size: 16px;
+    color: rgba(245, 245, 247, 0.88);
+}
+
+.nomon-island-notif-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #ffffff;
+}
+
+.nomon-island-notif-body {
+    font-size: 11px;
+    color: rgba(245, 245, 247, 0.68);
+}
+
+/* Inline quick controls (volume slider + mute + screenshot) */
+.nomon-island-quick-row {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    padding: 4px 8px;
+    spacing: 8px;
+}
+
+.nomon-island-quick-icon {
+    icon-size: 15px;
+    color: rgba(245, 245, 247, 0.90);
+}
+
+.nomon-island-quick-pct {
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.78);
+    min-width: 32px;
+    text-align: right;
+}
+
+.nomon-island-slider {
+    height: 16px;
+    -barlevel-height: 4px;
+    -barlevel-background-color: rgba(255, 255, 255, 0.16);
+    -barlevel-active-background-color: #ffffff;
+    -slider-handle-radius: 6px;
+}
+
+/* Scoped obsidian theme matching Quick Settings & Calendar popups to Nomon Island */
+.nomon-island-themed-menu {
+    -arrow-background-color: rgba(11, 11, 13, 0.97);
+    -arrow-border-color: rgba(255, 255, 255, 0.15);
+    -arrow-border-width: 1px;
+    -arrow-border-radius: 24px;
+    box-shadow: none;
+}
+
+.nomon-island-themed-menu .popup-menu-content {
+    background-color: rgba(11, 11, 13, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 24px;
+    box-shadow: none;
+}
+
+.nomon-island-themed-menu .quick-toggle,
+.nomon-island-themed-menu .icon-button {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.nomon-island-themed-menu .quick-toggle:hover,
+.nomon-island-themed-menu .icon-button:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+}
+
+.nomon-island-themed-menu .quick-toggle-menu {
+    background-color: rgba(22, 22, 26, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.nomon-island" path="/org/gnome/shell/extensions/nomon-island/">
+    <key name="hide-top-panel" type="b">
+      <default>true</default>
+      <summary>Hide GNOME top panel</summary>
+      <description>Hides the default GNOME top bar while Nomon Island is enabled.</description>
+    </key>
+    <key name="show-panel-in-overview" type="b">
+      <default>false</default>
+      <summary>Show top panel in Overview</summary>
+      <description>Temporarily reveals the default top bar when the Activities Overview is open.</description>
+    </key>
+    <key name="hide-in-fullscreen" type="b">
+      <default>true</default>
+      <summary>Auto-hide in fullscreen</summary>
+      <description>Automatically slides the island out of view when a fullscreen window is active on the primary monitor.</description>
+    </key>
+    <key name="fullscreen-hover-reveal" type="b">
+      <default>true</default>
+      <summary>Reveal on top-edge hover in fullscreen</summary>
+      <description>Slides the compact island down when moving the pointer to the top-center screen edge during fullscreen.</description>
+    </key>
+    <key name="show-system-stats" type="b">
+      <default>false</default>
+      <summary>Show system stats in the pill</summary>
+      <description>Shows live CPU and memory usage inside the compact pill. Sampling only runs while the island is visible.</description>
+    </key>
+    <key name="stats-show-temperature" type="b">
+      <default>false</default>
+      <summary>Show CPU temperature</summary>
+      <description>Adds the CPU temperature next to the system stats when a supported sensor is available.</description>
+    </key>
+    <key name="stats-update-interval" type="i">
+      <default>2</default>
+      <range min="1" max="10"/>
+      <summary>System stats update interval</summary>
+      <description>Seconds between system stats samples (higher values use less CPU).</description>
+    </key>
+    <key name="expand-on-hover" type="b">
+      <default>true</default>
+      <summary>Expand on hover</summary>
+      <description>Smoothly expands the island when hovering over it with the pointer.</description>
+    </key>
+    <key name="show-notification-banners" type="b">
+      <default>true</default>
+      <summary>Show live push notifications in island</summary>
+      <description>Temporarily morphs the island to preview incoming notifications.</description>
+    </key>
+    <key name="theme-shell-menus" type="b">
+      <default>true</default>
+      <summary>Match Quick Settings &amp; Calendar theme</summary>
+      <description>Styles Quick Settings and Calendar popups with Nomon Island's dark obsidian palette.</description>
+    </key>
+    <key name="toggle-island-shortcut" type="as">
+      <default>['&lt;Super&gt;quotedbl', '&lt;Super&gt;grave']</default>
+      <summary>Toggle Nomon Island shortcut</summary>
+      <description>Global shortcut to reveal the compact pill in fullscreen or toggle the island.</description>
+    </key>
+    <key name="top-margin" type="i">
+      <default>8</default>
+      <range min="0" max="32"/>
+      <summary>Top margin</summary>
+      <description>Vertical distance in pixels between the top screen edge and the island.</description>
+    </key>
+    <key name="compact-width" type="i">
+      <default>150</default>
+      <range min="100" max="320"/>
+      <summary>Compact pill width</summary>
+      <description>Width of the island in pixels when idle.</description>
+    </key>
+    <key name="expanded-width" type="i">
+      <default>384</default>
+      <range min="300" max="540"/>
+      <summary>Expanded card width</summary>
+      <description>Width of the island in pixels when expanded.</description>
+    </key>
+    <key name="animation-speed" type="d">
+      <default>1.0</default>
+      <range min="0.5" max="2.0"/>
+      <summary>Animation speed multiplier</summary>
+      <description>Controls the duration multiplier for morph and spring transitions (lower is faster).</description>
+    </key>
+  </schema>
+</schemalist>

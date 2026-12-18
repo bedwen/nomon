@@ -1,0 +1,206 @@
+/**
+ * extension.js
+ *
+ * Thin composition root for Nomon Island.
+ * Wires isolated services, views, animator, edge trigger, and shell container
+ * via dependency injection and guarantees deterministic teardown in disable().
+ */
+
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {watchSettings} from './lib/shared/settings.js';
+
+import {BatteryService} from './services/batteryService.js';
+import {ClockService} from './services/clockService.js';
+import {FullscreenService} from './services/fullscreenService.js';
+import {KeybindingService} from './services/keybindingService.js';
+import {MprisService} from './services/mprisService.js';
+import {NotificationService} from './services/notificationService.js';
+import {PanelController} from './services/panelController.js';
+import {ScreenRecordingService} from './services/screenRecordingService.js';
+import {ShellMenuService} from './services/shellMenuService.js';
+import {SystemStatsService} from './services/systemStatsService.js';
+import {TopEdgeBarrier} from './services/topEdgeBarrier.js';
+import {VolumeService} from './services/volumeService.js';
+
+import {IslandAnimator} from './ui/animator.js';
+import {CompactView} from './ui/compactView.js';
+import {ExpandedView} from './ui/expandedView.js';
+import {IslandShell} from './ui/islandShell.js';
+import {MediaCardView} from './ui/mediaCardView.js';
+import {NotificationBannerView} from './ui/notificationBannerView.js';
+import {NotificationsSectionView} from './ui/notificationsSectionView.js';
+import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
+
+export default class DynamicIslandExtension extends Extension {
+    enable() {
+        this._tracker = new ResourceTracker();
+        this._settings = this.getSettings();
+
+        const panelController = new PanelController(this._tracker, this._settings);
+        const shellMenus = new ShellMenuService(this._tracker, this._settings, {
+            isPanelHidden: () => panelController.isHidden(),
+        });
+
+        let mprisService = null;
+        let notificationService = null;
+        let recordingService = null;
+        let volumeService = null;
+        let statsService = null;
+        let shell = null;
+
+        const openCalendarTray = () => {
+            shell?.setExpanded(false);
+            shellMenus.toggleCalendar(shell?.anchorActor);
+        };
+        const openQuickSettings = () => {
+            shell?.setExpanded(false);
+            shellMenus.toggleQuickSettings(shell?.anchorActor);
+        };
+        const toggleOverview = () => {
+            shell?.setExpanded(false);
+            shellMenus.toggleOverview();
+        };
+        const openScreenshot = () => {
+            shell?.setExpanded(false);
+            shellMenus.openScreenshot();
+        };
+
+        const compactView = new CompactView(this._tracker, {
+            onStopRecording: () => recordingService?.stop(),
+        });
+
+        const quickControlsSection = new QuickControlsSectionView(this._tracker, {
+            onVolumeChange: level => volumeService?.setLevel(level),
+            onToggleMute: () => volumeService?.toggleMute(),
+            onScreenshot: openScreenshot,
+        });
+        const mediaCardView = new MediaCardView(this._tracker, {
+            onPlayPause: () => mprisService?.playPause(),
+            onNext: () => mprisService?.next(),
+            onPrevious: () => mprisService?.previous(),
+        });
+        const notificationsSection = new NotificationsSectionView(this._tracker, {
+            onClearAll: () => notificationService?.clearAll(),
+            onOpenNotifications: openCalendarTray,
+        });
+        const pushBannerView = new NotificationBannerView(this._tracker, {
+            onClick: () => openCalendarTray(),
+        });
+
+        const expandedView = new ExpandedView(this._tracker, {
+            sections: [quickControlsSection, mediaCardView, notificationsSection],
+            onToggleOverview: toggleOverview,
+            onOpenCalendar: openCalendarTray,
+            onOpenQuickSettings: openQuickSettings,
+        });
+
+        const edgeBarrier = new TopEdgeBarrier(this._tracker, {
+            onTrigger: () => shell?.revealFromEdgeHover(),
+        });
+
+        const animator = new IslandAnimator(() => this._settings.get_double('animation-speed'));
+        shell = new IslandShell(this._tracker, this._settings, {
+            animator,
+            compactView,
+            expandedView,
+            pushBannerView,
+            edgeBarrier,
+            onVolumeStep: delta => volumeService?.step(delta),
+            onVisibilityChanged: visible => statsService?.setSuspended(!visible),
+        });
+
+        statsService = new SystemStatsService(this._tracker, this._settings, statsState => {
+            if (compactView.updateStats(statsState))
+                shell.relayout(true, 'resize');
+        });
+
+        volumeService = new VolumeService(this._tracker, volumeState => {
+            quickControlsSection.updateVolume(volumeState);
+        });
+
+        mprisService = new MprisService(this._tracker, mediaState => {
+            compactView.updateMedia(mediaState);
+            mediaCardView.updateMedia(mediaState);
+            shell.setActivityActive(Boolean(mediaState.hasPlayer && mediaState.playing));
+            shell.relayout(true, 'resize');
+        });
+
+        recordingService = new ScreenRecordingService(this._tracker, recState => {
+            compactView.updateRecording(recState);
+            shell.setRecordingActive(recState.recording);
+        });
+
+        notificationService = new NotificationService(this._tracker, this._settings, {
+            onListChanged: notifState => {
+                compactView.updateNotifications(notifState);
+                notificationsSection.updateNotifications(notifState);
+                shell.relayout(true, 'resize');
+            },
+            onPush: item => {
+                shell.showPushNotification(item);
+            },
+        });
+
+        new BatteryService(this._tracker, batteryState => {
+            compactView.updateBattery(batteryState);
+        });
+
+        new ClockService(this._tracker, clockState => {
+            compactView.updateClock(clockState);
+            expandedView.updateClock(clockState);
+        });
+
+        const fullscreenService = new FullscreenService(this._tracker, this._settings, hidden => {
+            shell.setFullscreenHidden(hidden);
+        });
+
+        new KeybindingService(this._tracker, this._settings, {
+            onToggle: () => shell.toggleFromShortcut(),
+        });
+
+        this._tracker.connect(Main.layoutManager, 'monitors-changed', () => {
+            shell.relayout(false);
+        });
+        this._tracker.connect(Main.overview, 'showing', () => {
+            shell.setOverviewActive(true);
+        });
+        this._tracker.connect(Main.overview, 'hiding', () => {
+            shell.setOverviewActive(false);
+        });
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            [
+                'hide-top-panel',
+                'show-panel-in-overview',
+                'hide-in-fullscreen',
+                'fullscreen-hover-reveal',
+                'show-system-stats',
+                'stats-show-temperature',
+                'stats-update-interval',
+                'theme-shell-menus',
+                'top-margin',
+                'compact-width',
+                'expanded-width',
+            ],
+            () => {
+                panelController.sync();
+                fullscreenService.sync();
+                shellMenus.syncMenuTheme();
+                statsService.sync();
+                shell.relayout(true, 'resize');
+            },
+            {immediate: true}
+        );
+    }
+
+    disable() {
+        this._tracker?.dispose();
+        this._tracker = null;
+        this._settings = null;
+    }
+}

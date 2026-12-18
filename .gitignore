@@ -1,0 +1,33 @@
+# Build, bundle, and packaging artifacts
+dist/
+*.shell-extension.zip
+extensions/*/lib/
+
+# Compiled GSettings schemas and translation binaries
+gschemas.compiled
+*.mo
+
+# Logs and temporary test outputs
+*.log
+*.tmp
+*.bak
+
+# Local environment variables and secrets
+.env
+
+# Documentation & local agent rules (only README.md is tracked)
+*.md
+!README.md
+
+# IDE, agent, and OS files
+.vscode/
+.idea/
+.zed/
+.agents/
+.agent/
+.gemini/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
