@@ -30,7 +30,7 @@ import {
     computeMorphTiming,
     isSameGeometry,
     sanitizeGeometry,
-} from '../extensions/island/ui/motionLogic.js';
+} from '../extensions/island/logic/motionMath.js';
 
 describe('ui/motionLogic.js - RelayoutCache & Geometry Equality', () => {
     test('first valid layout always applies with animate: false and caches target', () => {

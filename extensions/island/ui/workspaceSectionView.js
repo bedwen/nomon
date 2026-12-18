@@ -11,17 +11,10 @@ import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-
-import {computeHorizontalScrollTarget} from './motionLogic.js';
+import {computeHorizontalScrollTarget} from '../logic/motionMath.js';
+import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ROW_HEIGHT = 40;
-
-function getScaleFactor() {
-    if (isObjectDisposed(global.stage))
-        return 1;
-    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-    return Number.isFinite(factor) && factor > 0 ? factor : 1;
-}
 
 export class WorkspaceSectionView {
     constructor(tracker, {onSelectWorkspace} = {}) {
@@ -73,7 +66,7 @@ export class WorkspaceSectionView {
     }
 
     _isAlive() {
-        return !this._destroyed && !isObjectDisposed(this.actor);
+        return !this._destroyed && isActorAlive(this.actor);
     }
 
     _clearPills() {
@@ -219,16 +212,6 @@ export class WorkspaceSectionView {
         if (!this._isAlive() || !this.actor.visible)
             return 0;
 
-        if (this.actor.get_stage?.()) {
-            try {
-                const [, natHeight] = this.actor.get_preferred_height(forWidth);
-                if (Number.isFinite(natHeight) && natHeight > 0)
-                    return Math.ceil(natHeight);
-            } catch {
-                // Fall back to scale-aware estimate below
-            }
-        }
-
-        return Math.round(FALLBACK_ROW_HEIGHT * getScaleFactor());
+        return measurePreferredHeight(this.actor, FALLBACK_ROW_HEIGHT, {forWidth});
     }
 }

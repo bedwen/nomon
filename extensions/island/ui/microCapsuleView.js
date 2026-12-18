@@ -13,11 +13,12 @@ import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {resolveMicroCapsuleStatus} from '../logic/pillStyleLogic.js';
 import {
     MAX_COMPACT_WORKSPACE_DOTS,
     computeCompactDotWindow,
-} from '../services/workspaceService.js';
-import {resolveMicroCapsuleStatus} from './motionLogic.js';
+} from '../logic/workspaceLogic.js';
+import {isActorAlive} from './viewUtils.js';
 
 const STATUS_STYLE_CLASSES = Object.freeze({
     recording: 'nomon-island-micro-status-recording',
@@ -81,7 +82,7 @@ export class MicroCapsuleView {
     }
 
     _isAlive() {
-        return !this._destroyed && !isObjectDisposed(this.actor);
+        return !this._destroyed && isActorAlive(this.actor);
     }
 
     getDotCount() {

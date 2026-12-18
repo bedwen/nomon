@@ -9,6 +9,10 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {classifyArtUrl, sanitizeCssUrl} from '../logic/artUrlLogic.js';
+
+export {classifyArtUrl, sanitizeCssUrl};
+
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB
 const DEFAULT_MAX_ENTRIES = 16;
 const DEFAULT_TIMEOUT_MS = 10_000; // 10 seconds
@@ -34,37 +38,6 @@ function disconnectCancellableHandler(cancellable, handlerId, defer) {
     } else {
         disconnect();
     }
-}
-
-/**
- * Classifies an MPRIS artUrl into 'file', 'remote', or 'unsupported'.
- */
-export function classifyArtUrl(artUrl) {
-    if (typeof artUrl !== 'string')
-        return 'unsupported';
-
-    const trimmed = artUrl.trim();
-    if (!trimmed || /[\r\n]/.test(trimmed))
-        return 'unsupported';
-
-    if (trimmed.startsWith('file://'))
-        return 'file';
-
-    if (trimmed.startsWith('https://') || trimmed.startsWith('http://'))
-        return 'remote';
-
-    return 'unsupported';
-}
-
-/**
- * Escapes characters that could break a CSS url('...') declaration.
- */
-export function sanitizeCssUrl(uri) {
-    return String(uri ?? '')
-        .trim()
-        .replace(/[\r\n]/g, '')
-        .replace(/'/g, '%27')
-        .replace(/\)/g, '%29');
 }
 
 function readStreamWithLimit(inputStream, maxBytes, cancellable) {

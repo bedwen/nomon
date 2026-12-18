@@ -24,6 +24,7 @@ import './islandPolish.test.js';
 import './pillCustomization.test.js';
 import './audioSwitcherAndQuickActions.test.js';
 import './microCapsule.test.js';
+import './waveAArchitecture.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

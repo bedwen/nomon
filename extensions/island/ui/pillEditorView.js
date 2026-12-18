@@ -31,17 +31,11 @@ import {
     removePillItem,
     sanitizePillItems,
 } from './pillCustomizationLogic.js';
+import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const DRAG_THRESHOLD_PX = 6;
 const STRIP_DROP_VERTICAL_MARGIN_PX = 28;
 const EDITOR_FALLBACK_HEIGHT = 276;
-
-function getScaleFactor() {
-    if (isObjectDisposed(global.stage))
-        return 1;
-    const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
-    return Number.isFinite(factor) && factor > 0 ? factor : 1;
-}
 
 export class PillEditorView {
     constructor(tracker, {onChangeItems, onResetItems} = {}) {
@@ -75,7 +69,7 @@ export class PillEditorView {
     }
 
     _isAlive() {
-        return !this._destroyed && !isObjectDisposed(this.actor);
+        return !this._destroyed && isActorAlive(this.actor);
     }
 
     _handleDestroy() {
@@ -725,16 +719,6 @@ export class PillEditorView {
         if (!this._isAlive() || !this.actor.visible)
             return 0;
 
-        if (this.actor.get_stage?.()) {
-            try {
-                const [, natHeight] = this.actor.get_preferred_height(forWidth);
-                if (Number.isFinite(natHeight) && natHeight > 0)
-                    return Math.ceil(natHeight);
-            } catch {
-                // Fall back to scale-aware estimate below
-            }
-        }
-
-        return Math.round(EDITOR_FALLBACK_HEIGHT * getScaleFactor());
+        return measurePreferredHeight(this.actor, EDITOR_FALLBACK_HEIGHT, {forWidth});
     }
 }

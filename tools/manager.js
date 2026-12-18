@@ -13,7 +13,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {execCommand, readTextFile} from '../shared/async.js';
+import {createDbusProxy, execCommand, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 
 Gio._promisify(Gio.DBusProxy.prototype, 'call', 'call_finish');
@@ -41,30 +41,6 @@ const INSTALL_BASE = GLib.build_filenamev([
     'gnome-shell',
     'extensions',
 ]);
-
-/**
- * Creates a Gio.DBusProxy asynchronously without blocking the GTK main loop.
- */
-function createBusProxyAsync(busType, flags, busName, objectPath, ifaceName, cancellable) {
-    return new Promise((resolve, reject) => {
-        Gio.DBusProxy.new_for_bus(
-            busType,
-            flags,
-            null,
-            busName,
-            objectPath,
-            ifaceName,
-            cancellable,
-            (_source, res) => {
-                try {
-                    resolve(Gio.DBusProxy.new_for_bus_finish(res));
-                } catch (err) {
-                    reject(err);
-                }
-            }
-        );
-    });
-}
 
 /**
  * Checks asynchronously whether a path exists and is a directory.
@@ -116,13 +92,15 @@ class ShellDbusClient {
         const cancellable = this._proxyScope.createCancellable();
 
         try {
-            const proxy = await createBusProxyAsync(
-                Gio.BusType.SESSION,
-                Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+            const proxy = await createDbusProxy(
                 SHELL_BUS_NAME,
                 SHELL_OBJECT_PATH,
                 SHELL_INTERFACE,
-                cancellable
+                {
+                    busType: Gio.BusType.SESSION,
+                    flags: Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+                    cancellable,
+                }
             );
 
             if (this._proxyScope.disposed)

@@ -136,6 +136,33 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
             cat "$TMP_MATCHES"
             WARNINGS=$((WARNINGS + 1))
         fi
+
+        # Enforce unidirectional layering: services/ must not import from ui/
+        if [[ "$rel" == extensions/*/services/*.js ]]; then
+            if grep -E "from[[:space:]]+['\"]\.\./ui/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Architectural violation: services/ must not import from ui/ ($rel):"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        fi
+
+        # Enforce unidirectional layering: ui/ must not import from services/
+        if [[ "$rel" == extensions/*/ui/*.js ]]; then
+            if grep -E "from[[:space:]]+['\"]\.\./services/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Architectural violation: ui/ must not import from services/ ($rel):"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        fi
+
+        # Enforce pure neutral logic/ layer: zero gi://, ui/, or services/ imports
+        if [[ "$rel" == extensions/*/logic/*.js ]]; then
+            if grep -E "from[[:space:]]+['\"](gi://|\.\./ui/|\.\./services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Architectural violation: logic/ must remain pure (no gi://, ui/, or services/ imports) ($rel):"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        fi
     done < <(find "${SCAN_DIRS[@]}" -type f -name '*.js' -print0 2>/dev/null)
 fi
 

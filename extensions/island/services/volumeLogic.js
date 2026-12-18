@@ -16,8 +16,8 @@
  * in standalone GJS.
  */
 
-export const QUICK_SETTINGS_POLL_INTERVAL_MS = 50;
-export const QUICK_SETTINGS_MAX_WAIT_ATTEMPTS = 60;
+const QUICK_SETTINGS_POLL_INTERVAL_MS = 50;
+const QUICK_SETTINGS_MAX_WAIT_ATTEMPTS = 60;
 
 /**
  * Traverses a public Clutter actor subtree (e.g., QuickSettingsMenu.box) to

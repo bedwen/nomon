@@ -15,7 +15,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dbusCall} from '../lib/shared/async.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-import {shouldRestoreMenuAnchor} from '../ui/motionLogic.js';
+import {shouldRestoreMenuAnchor} from '../logic/fullscreenPolicy.js';
 
 const OPEN_DELAY_MS = 50;
 const THEMED_MENU_CLASS = 'nomon-island-themed-menu';

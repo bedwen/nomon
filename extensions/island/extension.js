@@ -12,6 +12,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {watchSetting, watchSettings} from './lib/shared/settings.js';
 
+import {ArtLoader} from './services/artLoader.js';
 import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
 import {DndService} from './services/dndService.js';
@@ -164,6 +165,7 @@ export default class DynamicIslandExtension extends Extension {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
         });
+        const artLoader = new ArtLoader(this._tracker);
         const mediaCardView = new MediaCardView(this._tracker, {
             onPlayPause: () => mprisService?.playPause(),
             onNext: () => mprisService?.next(),
@@ -171,6 +173,7 @@ export default class DynamicIslandExtension extends Extension {
             onSelectPlayer: busName => mprisService?.selectPlayer(busName),
             onCyclePlayer: () => mprisService?.cyclePlayer(),
             onRaisePlayer: () => mprisService?.raisePlayer(),
+            artLoader,
         });
         const activateNotification = item => {
             shell?.setExpanded(false);
@@ -356,6 +359,8 @@ export default class DynamicIslandExtension extends Extension {
                         compactView.setPillItems(next.items);
                         pillEditorView.setItems(next.items);
                     }
+                    // SystemStatsService owns changed::show-system-stats -> sync() directly.
+                    return;
                 }
                 statsService.sync();
             },
