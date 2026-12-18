@@ -1,0 +1,247 @@
+/**
+ * ui/motionLogic.js
+ *
+ * Single responsibility: pure, Clutter/St-free transition timing math,
+ * interrupted-crossfade state preservation, generation-counter guards, and
+ * relayout geometry equality caching for Nomon Island.
+ */
+
+export const MIN_DIMENSION = 1;
+export const MIN_SCALE = 0.05;
+export const MAX_SCALE = 10.0;
+
+const MIN_ANIMATION_DURATION_MS = 40;
+const SMALL_DELTA_THRESHOLD_PX = 48;
+const DEFAULT_REF_DISTANCE_PX = 240;
+const OVERVIEW_REF_DISTANCE_PX = 400;
+const MIN_DISTANCE_FACTOR = 0.45;
+const MIN_REMAINING_OPACITY_FACTOR = 0.25;
+
+const BASE_MORPH_MS = Object.freeze({
+    expand: 380,
+    collapse: 280,
+    overview: 400,
+    resize: 280,
+});
+
+export function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+}
+
+export function finiteOr(value, fallback) {
+    return Number.isFinite(value) ? value : fallback;
+}
+
+export function sanitizeGeometry(geometry) {
+    if (!geometry)
+        return null;
+
+    const {x, y, width, height} = geometry;
+    if (!Number.isFinite(x) || !Number.isFinite(y) ||
+        !Number.isFinite(width) || !Number.isFinite(height))
+        return null;
+
+    return {
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.max(MIN_DIMENSION, Math.round(width)),
+        height: Math.max(MIN_DIMENSION, Math.round(height)),
+    };
+}
+
+export function isSameGeometry(a, b) {
+    return Boolean(
+        a && b &&
+        a.x === b.x &&
+        a.y === b.y &&
+        a.width === b.width &&
+        a.height === b.height
+    );
+}
+
+/**
+ * Caches the last applied island target geometry so animated relayouts can
+ * skip redundant morphs while non-animated relayouts (monitors-changed,
+ * initial placement) always apply and refresh the cache.
+ */
+export class RelayoutCache {
+    constructor(initialGeometry = null) {
+        const sanitized = sanitizeGeometry(initialGeometry);
+        this._hasValidLayout = Boolean(sanitized);
+        this._lastGeometry = sanitized;
+    }
+
+    get hasValidLayout() {
+        return this._hasValidLayout;
+    }
+
+    get lastGeometry() {
+        return this._lastGeometry ? {...this._lastGeometry} : null;
+    }
+
+    /**
+     * Evaluates whether a target geometry should be applied via morphPill().
+     * Returns {shouldApply, animate, geometry}.
+     */
+    evaluate(geometry, animate = true) {
+        const target = sanitizeGeometry(geometry);
+        if (!target)
+            return {shouldApply: false, animate: false, geometry: null};
+
+        if (!this._hasValidLayout) {
+            this._hasValidLayout = true;
+            this._lastGeometry = target;
+            return {shouldApply: true, animate: false, geometry: target};
+        }
+
+        if (animate && isSameGeometry(this._lastGeometry, target))
+            return {shouldApply: false, animate: false, geometry: this._lastGeometry};
+
+        this._lastGeometry = target;
+        return {shouldApply: true, animate: Boolean(animate), geometry: target};
+    }
+
+    reset() {
+        this._hasValidLayout = false;
+        this._lastGeometry = null;
+    }
+}
+
+/**
+ * Computes distance-aware morph duration and easing mode.
+ *
+ * - Returns duration 0 when animations are disabled (reduced motion) or when
+ *   the visual delta is sub-pixel (< 1 px), so callers snap immediately.
+ * - Scales duration proportionally to visual travel distance so small
+ *   adjustments finish crisply instead of dragging.
+ * - Avoids EASE_OUT_BACK overshoot for small geometry changes (< 48 px).
+ */
+export function computeMorphTiming({
+    kind = 'resize',
+    distance = 0,
+    speedMultiplier = 1.0,
+    animationsEnabled = true,
+    modes = {EASE_OUT_QUINT: 'EASE_OUT_QUINT', EASE_OUT_BACK: 'EASE_OUT_BACK'},
+} = {}) {
+    const fallbackMode = modes.EASE_OUT_QUINT;
+    if (!animationsEnabled)
+        return {duration: 0, mode: fallbackMode};
+
+    const safeDistance = Math.max(0, finiteOr(distance, 0));
+    if (safeDistance < 1)
+        return {duration: 0, mode: fallbackMode};
+
+    const baseMs = BASE_MORPH_MS[kind] ?? BASE_MORPH_MS.resize;
+    const refDistance = kind === 'overview' ? OVERVIEW_REF_DISTANCE_PX : DEFAULT_REF_DISTANCE_PX;
+    const distanceFactor = clamp(
+        MIN_DISTANCE_FACTOR + (1 - MIN_DISTANCE_FACTOR) * Math.min(1, safeDistance / refDistance),
+        MIN_DISTANCE_FACTOR,
+        1.0
+    );
+    const multiplier = Math.max(0, finiteOr(speedMultiplier, 1.0));
+    if (multiplier === 0)
+        return {duration: 0, mode: fallbackMode};
+
+    const duration = Math.max(
+        MIN_ANIMATION_DURATION_MS,
+        Math.round(baseMs * distanceFactor * multiplier)
+    );
+    const mode = kind === 'expand' && safeDistance >= SMALL_DELTA_THRESHOLD_PX
+        ? modes.EASE_OUT_BACK
+        : modes.EASE_OUT_QUINT;
+
+    return {duration, mode};
+}
+
+/**
+ * Computes the starting visual state for an incoming crossfade actor.
+ *
+ * When interrupting an in-flight fade-out (actor is still visible with
+ * opacity > 0), preserves its current visual opacity, scale, and vertical
+ * translation instead of snapping to opacity 0.
+ */
+export function computeCrossfadeIncomingState(actor, {defaultOffsetY = 0, defaultScale = 0.97} = {}) {
+    const curOpacity = clamp(finiteOr(actor?.opacity, 0), 0, 255);
+    const isInFlight = Boolean(actor?.visible) && curOpacity > 0;
+
+    if (isInFlight) {
+        return {
+            interrupted: true,
+            opacity: curOpacity,
+            scaleX: clamp(finiteOr(actor?.scale_x, 1.0), MIN_SCALE, MAX_SCALE),
+            scaleY: clamp(finiteOr(actor?.scale_y, 1.0), MIN_SCALE, MAX_SCALE),
+            translationY: finiteOr(actor?.translation_y, 0),
+            remainingFraction: clamp((255 - curOpacity) / 255, MIN_REMAINING_OPACITY_FACTOR, 1.0),
+        };
+    }
+
+    return {
+        interrupted: false,
+        opacity: 0,
+        scaleX: defaultScale,
+        scaleY: defaultScale,
+        translationY: defaultOffsetY,
+        remainingFraction: 1.0,
+    };
+}
+
+/**
+ * Monotonic generation guard for mutually exclusive actor animations
+ * (e.g., morphPill shrinking completion, or pressFeedback vs. slideFullscreen).
+ */
+export class GenerationGuard {
+    constructor() {
+        this._generation = 0;
+        this._disposed = false;
+    }
+
+    next() {
+        if (this._disposed)
+            return -1;
+        this._generation += 1;
+        return this._generation;
+    }
+
+    invalidate() {
+        this._generation += 1;
+    }
+
+    isCurrent(token) {
+        return !this._disposed && token > 0 && token === this._generation;
+    }
+
+    dispose() {
+        this._disposed = true;
+        this._generation += 1;
+    }
+}
+
+/**
+ * Per-actor generation guard so an interrupted outgoing actor's fade-out
+ * completion callback can never hide the actor after it becomes incoming again.
+ */
+export class ActorGenerationMap {
+    constructor() {
+        this._generation = 0;
+        this._tokens = new Map();
+        this._disposed = false;
+    }
+
+    nextFor(actor) {
+        if (this._disposed || !actor)
+            return -1;
+        this._generation += 1;
+        this._tokens.set(actor, this._generation);
+        return this._generation;
+    }
+
+    isCurrent(actor, token) {
+        return !this._disposed && Boolean(actor) && token > 0 && this._tokens.get(actor) === token;
+    }
+
+    dispose() {
+        this._disposed = true;
+        this._generation += 1;
+        this._tokens.clear();
+    }
+}
