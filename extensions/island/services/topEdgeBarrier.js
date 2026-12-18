@@ -31,13 +31,14 @@ const PRESSURE_TIMEOUT_MS = 1000;
 
 export class TopEdgeBarrier {
     constructor(tracker, {onTrigger}) {
+        this._tracker = tracker;
         this._onTrigger = onTrigger;
         this._enabled = false;
         this._compactWidth = 0;
 
         this._barrier = null;
         this._pressureBarrier = null;
-        this._triggerId = 0;
+        this._barrierScope = null;
         this._signature = '';
 
         tracker.connect(Main.layoutManager, 'monitors-changed', () => {
@@ -179,7 +180,8 @@ export class TopEdgeBarrier {
                 PRESSURE_TIMEOUT_MS,
                 Shell.ActionMode.NORMAL
             );
-            this._triggerId = this._pressureBarrier.connect('trigger', () => {
+            this._barrierScope = this._tracker.createScope();
+            this._barrierScope.connect(this._pressureBarrier, 'trigger', () => {
                 this._onTrigger?.();
             });
             this._pressureBarrier.addBarrier(this._barrier);
@@ -190,16 +192,10 @@ export class TopEdgeBarrier {
     }
 
     _destroyBarrier() {
-        if (this._pressureBarrier) {
-            if (this._triggerId) {
-                try {
-                    this._pressureBarrier.disconnect(this._triggerId);
-                } catch {
-                    // PressureBarrier already disconnected
-                }
-                this._triggerId = 0;
-            }
+        this._barrierScope?.dispose();
+        this._barrierScope = null;
 
+        if (this._pressureBarrier) {
             if (this._barrier) {
                 try {
                     this._pressureBarrier.removeBarrier(this._barrier);

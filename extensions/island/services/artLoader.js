@@ -11,7 +11,30 @@ import GLib from 'gi://GLib';
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB
 const DEFAULT_MAX_ENTRIES = 16;
+const DEFAULT_TIMEOUT_MS = 10_000; // 10 seconds
 const READ_CHUNK_SIZE = 64 * 1024; // 64 KiB
+
+function disconnectCancellableHandler(cancellable, handlerId, defer) {
+    if (!cancellable || !handlerId)
+        return;
+
+    const disconnect = () => {
+        try {
+            cancellable.disconnect(handlerId);
+        } catch {
+            // Handler already disconnected
+        }
+    };
+
+    if (defer) {
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            disconnect();
+            return GLib.SOURCE_REMOVE;
+        });
+    } else {
+        disconnect();
+    }
+}
 
 /**
  * Classifies an MPRIS artUrl into 'file', 'remote', or 'unsupported'.
@@ -48,6 +71,8 @@ function readStreamWithLimit(inputStream, maxBytes, cancellable) {
     return new Promise((resolve, reject) => {
         const chunks = [];
         let totalBytes = 0;
+        let settled = false;
+        let cancelHandlerId = 0;
 
         const closeQuietly = () => {
             try {
@@ -63,10 +88,41 @@ function readStreamWithLimit(inputStream, maxBytes, cancellable) {
             }
         };
 
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                disconnectCancellableHandler(cancellable, id, inCancelCallback);
+            }
+
+            closeQuietly();
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            finish(true, new Error('Artwork download cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Artwork download cancelled'), true);
+            });
+        }
+
         const readNext = () => {
+            if (settled)
+                return;
+
             if (cancellable?.is_cancelled()) {
-                closeQuietly();
-                reject(new Error('Artwork download cancelled'));
+                finish(true, new Error('Artwork download cancelled'));
                 return;
             }
 
@@ -79,16 +135,17 @@ function readStreamWithLimit(inputStream, maxBytes, cancellable) {
                     try {
                         bytes = stream.read_bytes_finish(res);
                     } catch (err) {
-                        closeQuietly();
-                        reject(err);
+                        finish(true, err);
                         return;
                     }
 
+                    if (settled)
+                        return;
+
                     const size = bytes ? bytes.get_size() : 0;
                     if (size === 0) {
-                        closeQuietly();
                         if (totalBytes === 0) {
-                            reject(new Error('Empty artwork response'));
+                            finish(true, new Error('Empty artwork response'));
                             return;
                         }
                         const merged = new Uint8Array(totalBytes);
@@ -97,14 +154,13 @@ function readStreamWithLimit(inputStream, maxBytes, cancellable) {
                             merged.set(chunk, offset);
                             offset += chunk.byteLength;
                         }
-                        resolve(merged);
+                        finish(false, merged);
                         return;
                     }
 
                     totalBytes += size;
                     if (totalBytes > maxBytes) {
-                        closeQuietly();
-                        reject(new Error(`Artwork exceeds ${maxBytes} byte limit`));
+                        finish(true, new Error(`Artwork exceeds ${maxBytes} byte limit`));
                         return;
                     }
 
@@ -120,14 +176,60 @@ function readStreamWithLimit(inputStream, maxBytes, cancellable) {
 
 function openRemoteStream(remoteFile, cancellable) {
     return new Promise((resolve, reject) => {
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                disconnectCancellableHandler(cancellable, id, inCancelCallback);
+            }
+
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            finish(true, new Error('Artwork download cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Artwork download cancelled'), true);
+            });
+        }
+
         remoteFile.read_async(
             GLib.PRIORITY_DEFAULT,
             cancellable ?? null,
             (file, res) => {
                 try {
-                    resolve(file.read_finish(res));
+                    const stream = file.read_finish(res);
+                    if (settled) {
+                        try {
+                            stream?.close_async(GLib.PRIORITY_DEFAULT, null, (s, closeRes) => {
+                                try {
+                                    s.close_finish(closeRes);
+                                } catch {
+                                    // Ignore close errors
+                                }
+                            });
+                        } catch {
+                            // Ignore close errors
+                        }
+                        return;
+                    }
+                    finish(false, stream);
                 } catch (err) {
-                    reject(err);
+                    finish(true, err);
                 }
             }
         );
@@ -173,16 +275,20 @@ export class ArtLoader {
     constructor(tracker, {
         maxBytes = DEFAULT_MAX_BYTES,
         maxEntries = DEFAULT_MAX_ENTRIES,
+        timeoutMs = DEFAULT_TIMEOUT_MS,
         cacheDir = GLib.get_tmp_dir(),
         fileFactory = uri => Gio.File.new_for_uri(uri),
     } = {}) {
         this._tracker = tracker;
         this._maxBytes = maxBytes;
         this._maxEntries = Math.max(1, maxEntries);
+        this._timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+            ? Math.ceil(timeoutMs)
+            : DEFAULT_TIMEOUT_MS;
         this._cacheDir = cacheDir;
         this._fileFactory = fileFactory;
         this._cache = new Map(); // remoteUrl -> {file, uri}
-        this._inFlight = new Map(); // remoteUrl -> Promise<string|null>
+        this._inFlight = new Map(); // remoteUrl -> {scope, cancellable, waiters, settled, promise}
         this._seq = 0;
 
         this._tracker.addCleanup(() => {
@@ -192,7 +298,7 @@ export class ArtLoader {
 
     /**
      * Resolves an artUrl to a local file:// URI asynchronously, or null on
-     * unsupported scheme, error, oversize payload, or cancellation.
+     * unsupported scheme, error, oversize payload, timeout, or cancellation.
      */
     async resolve(artUrl, cancellable = null) {
         if (this._tracker.disposed || cancellable?.is_cancelled())
@@ -214,17 +320,88 @@ export class ArtLoader {
             return cached.uri;
         }
 
-        if (this._inFlight.has(trimmed))
-            return this._inFlight.get(trimmed);
+        let flight = this._inFlight.get(trimmed);
+        if (!flight || flight.cancellable.is_cancelled())
+            flight = this._startFlight(trimmed);
 
-        const promise = this._downloadRemote(trimmed, cancellable)
+        return this._awaitFlight(flight, cancellable);
+    }
+
+    _startFlight(url) {
+        const scope = this._tracker.createScope();
+        const internalCancellable = scope.createCancellable();
+
+        const flight = {
+            url,
+            scope,
+            cancellable: internalCancellable,
+            waiters: 0,
+            settled: false,
+            promise: null,
+        };
+
+        scope.timeout(this._timeoutMs, () => {
+            internalCancellable.cancel();
+            return false;
+        });
+
+        flight.promise = this._downloadRemote(url, internalCancellable)
             .finally(() => {
-                if (this._inFlight.get(trimmed) === promise)
-                    this._inFlight.delete(trimmed);
+                flight.settled = true;
+                if (this._inFlight.get(url) === flight)
+                    this._inFlight.delete(url);
+                scope.dispose();
             });
 
-        this._inFlight.set(trimmed, promise);
-        return promise;
+        this._inFlight.set(url, flight);
+        return flight;
+    }
+
+    _awaitFlight(flight, cancellable) {
+        flight.waiters += 1;
+
+        if (!cancellable) {
+            return flight.promise.finally(() => {
+                flight.waiters = Math.max(0, flight.waiters - 1);
+            });
+        }
+
+        return new Promise(resolve => {
+            let done = false;
+            let cancelHandlerId = 0;
+
+            const finish = (value, inCancelCallback = false) => {
+                if (done)
+                    return;
+                done = true;
+
+                if (cancelHandlerId) {
+                    const id = cancelHandlerId;
+                    cancelHandlerId = 0;
+                    disconnectCancellableHandler(cancellable, id, inCancelCallback);
+                }
+
+                flight.waiters = Math.max(0, flight.waiters - 1);
+                if (inCancelCallback && flight.waiters === 0 && !flight.settled)
+                    flight.cancellable.cancel();
+
+                resolve(value);
+            };
+
+            if (cancellable.is_cancelled()) {
+                finish(null, true);
+                return;
+            }
+
+            cancelHandlerId = cancellable.connect(() => {
+                finish(null, true);
+            });
+
+            flight.promise.then(
+                uri => finish(cancellable.is_cancelled() ? null : uri, false),
+                () => finish(null, false)
+            );
+        });
     }
 
     async _downloadRemote(url, cancellable) {

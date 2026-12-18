@@ -376,6 +376,119 @@ describe('services/mprisService.js - Multi-Player Selection, Capabilities & Life
 
         tracker.dispose();
     });
+
+    test('ignores no-op PlaybackStatus and Metadata updates without bumping updatedAt or emitting', async () => {
+        const tracker = new ResourceTracker();
+        const bus = new MockDBusConnection();
+        const states = [];
+
+        const playerData = {
+            'org.mpris.MediaPlayer2.alpha': {
+                root: {Identity: GLib.Variant.new_string('Alpha')},
+                player: {
+                    PlaybackStatus: GLib.Variant.new_string('Playing'),
+                    Metadata: new GLib.Variant('a{sv}', {
+                        'xesam:title': GLib.Variant.new_string('Song A'),
+                        'xesam:artist': GLib.Variant.new_strv(['Artist A']),
+                        'mpris:artUrl': GLib.Variant.new_string('https://cdn.example.com/a.png'),
+                        'mpris:length': GLib.Variant.new_int64(180000000),
+                    }),
+                },
+            },
+            'org.mpris.MediaPlayer2.beta': {
+                root: {Identity: GLib.Variant.new_string('Beta')},
+                player: {
+                    PlaybackStatus: GLib.Variant.new_string('Playing'),
+                    Metadata: new GLib.Variant('a{sv}', {
+                        'xesam:title': GLib.Variant.new_string('Song B'),
+                        'xesam:artist': GLib.Variant.new_strv(['Artist B']),
+                        'mpris:artUrl': GLib.Variant.new_string('https://cdn.example.com/b.png'),
+                        'mpris:length': GLib.Variant.new_int64(200000000),
+                    }),
+                },
+            },
+        };
+
+        bus.setCallResponder(call => {
+            if (call.methodName === 'ListNames') {
+                return new GLib.Variant('(as)', [[
+                    'org.mpris.MediaPlayer2.alpha',
+                    'org.mpris.MediaPlayer2.beta',
+                ]]);
+            }
+            const iface = getAllInterfaceArg(call);
+            const data = playerData[call.busName];
+            if (iface === 'org.mpris.MediaPlayer2.Player' && data)
+                return new GLib.Variant('(a{sv})', [data.player]);
+            if (iface === 'org.mpris.MediaPlayer2' && data)
+                return new GLib.Variant('(a{sv})', [data.root]);
+            return null;
+        });
+
+        const service = new MprisService(tracker, s => states.push(s), {bus});
+
+        // Give beta a newer real update so beta becomes the active playing player
+        await sleep(5);
+        const betaSub = bus.findSubscription(
+            s => s.member === 'PropertiesChanged' && s.sender === 'org.mpris.MediaPlayer2.beta'
+        );
+        bus.emitSignal(betaSub.id, new GLib.Variant('(sa{sv}as)', [
+            'org.mpris.MediaPlayer2.Player',
+            {
+                Metadata: new GLib.Variant('a{sv}', {
+                    'xesam:title': GLib.Variant.new_string('Song B2'),
+                    'xesam:artist': GLib.Variant.new_strv(['Artist B']),
+                    'mpris:artUrl': GLib.Variant.new_string('https://cdn.example.com/b.png'),
+                    'mpris:length': GLib.Variant.new_int64(200000000),
+                }),
+            },
+            [],
+        ]));
+        assertEqual(service.getState().activeBusName, 'org.mpris.MediaPlayer2.beta');
+
+        // Emit identical PlaybackStatus + Metadata on alpha; should NOT emit or bump updatedAt
+        await sleep(5);
+        const emitCountBefore = states.length;
+        const alphaSub = bus.findSubscription(
+            s => s.member === 'PropertiesChanged' && s.sender === 'org.mpris.MediaPlayer2.alpha'
+        );
+        bus.emitSignal(alphaSub.id, new GLib.Variant('(sa{sv}as)', [
+            'org.mpris.MediaPlayer2.Player',
+            {
+                PlaybackStatus: GLib.Variant.new_string('Playing'),
+                Metadata: new GLib.Variant('a{sv}', {
+                    'xesam:title': GLib.Variant.new_string('Song A'),
+                    'xesam:artist': GLib.Variant.new_strv(['Artist A']),
+                    'mpris:artUrl': GLib.Variant.new_string('https://cdn.example.com/a.png'),
+                    'mpris:length': GLib.Variant.new_int64(180000000),
+                }),
+            },
+            [],
+        ]));
+
+        assertEqual(states.length, emitCountBefore);
+        assertEqual(service.getState().activeBusName, 'org.mpris.MediaPlayer2.beta');
+
+        // A genuine Metadata change on alpha DOES emit and bump updatedAt
+        bus.emitSignal(alphaSub.id, new GLib.Variant('(sa{sv}as)', [
+            'org.mpris.MediaPlayer2.Player',
+            {
+                Metadata: new GLib.Variant('a{sv}', {
+                    'xesam:title': GLib.Variant.new_string('Song A2'),
+                    'xesam:artist': GLib.Variant.new_strv(['Artist A']),
+                    'mpris:artUrl': GLib.Variant.new_string('https://cdn.example.com/a.png'),
+                    'mpris:length': GLib.Variant.new_int64(180000000),
+                }),
+            },
+            [],
+        ]));
+
+        assertEqual(states.length, emitCountBefore + 1);
+        assertEqual(service.getState().activeBusName, 'org.mpris.MediaPlayer2.alpha');
+        assertEqual(service.getState().title, 'Song A2');
+
+        tracker.dispose();
+    });
 });
 
 describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () => {
@@ -488,5 +601,109 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
         await sleep(30);
         assertEqual(GLib.file_test(pathB, GLib.FileTest.EXISTS), false);
         assertEqual(GLib.file_test(pathC, GLib.FileTest.EXISTS), false);
+    });
+
+    test('cancelling first caller on a shared in-flight download does not abort other waiters', async () => {
+        const tracker = new ResourceTracker();
+        const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+        let readCalls = 0;
+        let finishRead = null;
+        let capturedInternalCancellable = null;
+
+        const loader = new ArtLoader(tracker, {
+            fileFactory: () => ({
+                read_async(_priority, cancellable, callback) {
+                    readCalls += 1;
+                    capturedInternalCancellable = cancellable;
+                    finishRead = () => callback(this, {cancellable});
+                },
+                read_finish(res) {
+                    if (res.cancellable?.is_cancelled())
+                        throw new Gio.IOErrorEnum({code: Gio.IOErrorEnum.CANCELLED, message: 'Cancelled'});
+                    return Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(payload));
+                },
+            }),
+        });
+
+        const c1 = new Gio.Cancellable();
+        const c2 = new Gio.Cancellable();
+
+        const p1 = loader.resolve('https://cdn.example.com/shared.png', c1);
+        const p2 = loader.resolve('https://cdn.example.com/shared.png', c2);
+
+        assertEqual(readCalls, 1);
+
+        // Cancel first caller while download is still in-flight
+        c1.cancel();
+        assertEqual(await p1, null);
+        assertEqual(capturedInternalCancellable.is_cancelled(), false);
+
+        // Complete the underlying download; second caller still gets the resolved file URI
+        finishRead();
+        const uri2 = await p2;
+        assert(uri2 !== null && uri2.startsWith('file://'), 'Second waiter should receive downloaded art URI');
+
+        const path2 = Gio.File.new_for_uri(uri2).get_path();
+        assert(GLib.file_test(path2, GLib.FileTest.EXISTS), 'Downloaded temp file should exist');
+
+        tracker.dispose();
+        await sleep(30);
+        assertEqual(GLib.file_test(path2, GLib.FileTest.EXISTS), false);
+    });
+
+    test('cancelling all waiters on a shared in-flight download cancels the underlying fetch', async () => {
+        const tracker = new ResourceTracker();
+        let capturedInternalCancellable = null;
+
+        const loader = new ArtLoader(tracker, {
+            fileFactory: () => ({
+                read_async(_priority, cancellable, _callback) {
+                    capturedInternalCancellable = cancellable;
+                },
+                read_finish() {
+                    throw new Error('Should not finish');
+                },
+            }),
+        });
+
+        const c1 = new Gio.Cancellable();
+        const c2 = new Gio.Cancellable();
+
+        const p1 = loader.resolve('https://cdn.example.com/all-cancel.png', c1);
+        const p2 = loader.resolve('https://cdn.example.com/all-cancel.png', c2);
+
+        c1.cancel();
+        assertEqual(await p1, null);
+        assertEqual(capturedInternalCancellable.is_cancelled(), false);
+
+        c2.cancel();
+        assertEqual(await p2, null);
+        assertEqual(capturedInternalCancellable.is_cancelled(), true);
+
+        tracker.dispose();
+    });
+
+    test('stalled remote artwork fetch times out cleanly after timeoutMs', async () => {
+        const tracker = new ResourceTracker();
+        let capturedInternalCancellable = null;
+
+        const loader = new ArtLoader(tracker, {
+            timeoutMs: 40,
+            fileFactory: () => ({
+                read_async(_priority, cancellable, _callback) {
+                    capturedInternalCancellable = cancellable;
+                    // Intentionally never invoke callback to simulate hung network request
+                },
+                read_finish() {
+                    throw new Error('Should not finish');
+                },
+            }),
+        });
+
+        const result = await loader.resolve('https://cdn.example.com/stalled.png');
+        assertEqual(result, null);
+        assertEqual(capturedInternalCancellable.is_cancelled(), true);
+
+        tracker.dispose();
     });
 });

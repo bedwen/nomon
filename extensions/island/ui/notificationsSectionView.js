@@ -122,6 +122,7 @@ export class NotificationsSectionView {
 
             const rowBtn = new St.Button({
                 style_class: 'nomon-island-notif-row',
+                accessible_name: 'Open notification',
                 child: rowContent,
                 x_expand: true,
                 reactive: true,
@@ -139,6 +140,7 @@ export class NotificationsSectionView {
 
             const dismissBtn = new St.Button({
                 style_class: 'nomon-island-ctrl-btn',
+                accessible_name: 'Dismiss notification',
                 child: new St.Icon({
                     style_class: 'nomon-island-ctrl-icon',
                     icon_name: 'window-close-symbolic',
@@ -170,6 +172,7 @@ export class NotificationsSectionView {
         this._overflowBtn = new St.Button({
             style_class: 'nomon-island-notif-clear',
             label: '',
+            accessible_name: 'Open more notifications',
             x_align: Clutter.ActorAlign.CENTER,
             reactive: true,
             can_focus: true,
