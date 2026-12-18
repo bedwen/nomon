@@ -168,8 +168,10 @@ export default class DynamicIslandExtension extends Extension {
         });
 
         recordingService = new ScreenRecordingService(this._tracker, recState => {
-            compactView.updateRecording(recState);
-            shell.setRecordingActive(recState.recording);
+            const recChanged = compactView.updateRecording(recState);
+            const relaidOut = shell.setRecordingActive(recState.recording);
+            if (recChanged && !relaidOut)
+                shell.relayout(true, 'resize');
         });
 
         notificationService = new NotificationService(this._tracker, this._settings, {

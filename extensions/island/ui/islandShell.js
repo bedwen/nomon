@@ -24,7 +24,9 @@ import {
     canHoverExpand,
     classifyExpandedDismissEvent,
     computeCompactPillStyle,
+    computeCompactWidth,
     computeFullscreenVisibility,
+    computeSurfaceBorderRadius,
     isPointerInTopRevealZone,
     resolveCompactHeight,
     shouldRehideFullscreenPeek,
@@ -85,6 +87,7 @@ export class IslandShell {
         this._hiddenForFullscreen = false;
         this._menuOpen = false;
         this._isShrinking = false;
+        this._shrinkingFromExpanded = false;
         this._hoverOpenTimer = 0;
         this._hoverCloseTimer = 0;
         this._fullscreenHideTimer = 0;
@@ -222,8 +225,14 @@ export class IslandShell {
             const logicalHeight = geometry?.height > 0
                 ? Math.round(geometry.height / scaleFactor)
                 : this._getCompactHeight();
-            const radius = Math.round(logicalHeight / 2);
-            nextStyle = `border-radius: ${radius}px;`;
+            const compactRadius = Math.round(logicalHeight / 2);
+            const radius = computeSurfaceBorderRadius({
+                mode: this._mode,
+                compactRadius,
+                isShrinkingFromExpanded: this._shrinkingFromExpanded,
+            });
+            if (radius !== null)
+                nextStyle = `border-radius: ${radius}px;`;
         }
 
         if (this._lastSurfaceStyle === nextStyle)
@@ -363,6 +372,7 @@ export class IslandShell {
         this._contentBox = null;
         this._compactStack = null;
         this._isShrinking = false;
+        this._shrinkingFromExpanded = false;
         this._relayoutCache.reset();
     }
 
@@ -614,10 +624,13 @@ export class IslandShell {
 
     setRecordingActive(recording) {
         if (this._isRecording === recording)
-            return;
+            return false;
         this._isRecording = recording;
-        if (this._mode === 'compact')
+        if (this._mode === 'compact') {
             this.relayout(true, 'resize');
+            return true;
+        }
+        return false;
     }
 
     setOverviewActive(inOverview) {
@@ -926,6 +939,7 @@ export class IslandShell {
             this._cancelPushTimer();
 
         if (nextMode === 'expanded') {
+            this._shrinkingFromExpanded = false;
             this._expandSource = source;
             this._surface.add_style_class_name('nomon-island-pill-expanded');
             this._previousKeyFocus = global.stage?.get_key_focus?.() ?? null;
@@ -938,6 +952,7 @@ export class IslandShell {
                 });
             }
         } else {
+            this._shrinkingFromExpanded = nextMode === 'compact' && prevMode === 'expanded';
             this._expandSource = null;
             this._surface.remove_style_class_name('nomon-island-pill-expanded');
             this._exitExpandedDismissScope();
@@ -1009,16 +1024,17 @@ export class IslandShell {
     _computeCompactDimensions(scaleFactor, compactBase, scaledCompactHeight) {
         const rawExtra = this._compactView.getExtraWidth(scaleFactor);
         const extraWidth = Number.isFinite(rawExtra) ? Math.max(0, rawExtra) : 0;
-        const estimatedWidth =
-            compactBase +
-            extraWidth +
-            (this._hasActiveActivity ? Math.round(ACTIVITY_EXTRA_WIDTH * scaleFactor) : 0) +
-            (this._isRecording ? Math.round(RECORDING_EXTRA_WIDTH * scaleFactor) : 0);
         const chromeAllowance = Math.round(4 * scaleFactor);
         const verticalChromeAllowance = Math.round(2 * scaleFactor);
         const natCompactWidth = this._measureNaturalWidth(this._compactView.actor);
-        const requiredCompactWidth = natCompactWidth > 0 ? natCompactWidth + chromeAllowance : 0;
-        const width = Math.max(estimatedWidth, requiredCompactWidth);
+        const width = computeCompactWidth({
+            compactBase,
+            measuredNaturalWidth: natCompactWidth,
+            chromeAllowance,
+            fallbackExtraWidth: extraWidth,
+            activityExtraWidth: this._hasActiveActivity ? Math.round(ACTIVITY_EXTRA_WIDTH * scaleFactor) : 0,
+            recordingExtraWidth: this._isRecording ? Math.round(RECORDING_EXTRA_WIDTH * scaleFactor) : 0,
+        });
         const natCompactHeight = this._measureNaturalHeight(this._compactView.actor, width);
         const requiredCompactHeight = natCompactHeight > 0 ? natCompactHeight + verticalChromeAllowance : 0;
         const height = Math.max(scaledCompactHeight, requiredCompactHeight);
@@ -1129,11 +1145,14 @@ export class IslandShell {
 
         const hadValidLayout = this._relayoutCache.hasValidLayout;
         const decision = this._relayoutCache.evaluate(geometry, animate);
-        this._syncSurfaceRadius(decision.geometry ?? geometry);
         if (!decision.shouldApply) {
+            if (this._shrinkingFromExpanded)
+                this._shrinkingFromExpanded = false;
+            this._syncSurfaceRadius(decision.geometry ?? geometry);
             this._syncEdgeSensor();
             return;
         }
+        this._syncSurfaceRadius(decision.geometry ?? geometry);
 
         if (!hadValidLayout && !this._hiddenForFullscreen)
             this._pill.visible = true;
@@ -1145,7 +1164,13 @@ export class IslandShell {
             animate: decision.animate && !this._hiddenForFullscreen,
             surface: this._surface,
             onShrinkingChanged: shrinking => {
-                if (this._destroyed || this._isShrinking === shrinking)
+                if (this._destroyed)
+                    return;
+                if (!shrinking && this._shrinkingFromExpanded) {
+                    this._shrinkingFromExpanded = false;
+                    this._syncSurfaceRadius(this._relayoutCache.lastGeometry);
+                }
+                if (this._isShrinking === shrinking)
                     return;
                 this._isShrinking = shrinking;
                 this._syncPillReactivity();

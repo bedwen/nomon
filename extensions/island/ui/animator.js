@@ -21,6 +21,7 @@ import {
     clamp,
     computeCrossfadeIncomingState,
     computeMorphTiming,
+    computeShrinkTransitionStart,
     finiteOr,
     sanitizeGeometry,
 } from './motionLogic.js';
@@ -110,11 +111,10 @@ export class IslandAnimator {
         const curSx = clamp(finiteOr(morphActor.scale_x, 1.0), MIN_SCALE, MAX_SCALE);
         const curSy = clamp(finiteOr(morphActor.scale_y, 1.0), MIN_SCALE, MAX_SCALE);
 
-        // When snapping (e.g. monitors-changed or initial placement), explicitly
-        // cancel any active geometry or transform transitions on both pill and
-        // surface so an in-flight animation cannot clobber the new geometry.
-        if (!animate)
-            this._cancelGeometryTransitions(pill);
+        // Cancel any in-flight geometry transitions on pill and transform
+        // transitions on surface so an interrupted morph cannot clobber the
+        // new target geometry.
+        this._cancelGeometryTransitions(pill);
         morphActor.remove_all_transitions();
 
         const animationsEnabled = this._animationsEnabled();
@@ -177,9 +177,9 @@ export class IslandAnimator {
             return;
         }
 
-        // Shrinking: keep the larger layout bounds during the transition so
-        // outgoing content is not clipped or upscaled, then commit target size
-        // once on completion.
+        // Shrinking: animate the pill's geometry directly with 1:1 surface
+        // scale so rounded capsule corners and incoming compact content are
+        // never vertically squashed or snapped on completion.
         const isShrinking =
             target.width <= curW &&
             target.height <= curH &&
@@ -188,30 +188,35 @@ export class IslandAnimator {
             (target.width < curW || target.height < curH);
 
         if (isShrinking) {
-            const curCenterX = curX + curW / 2;
-            const endTx = targetCenterX - curCenterX;
-            const endTy = target.y - curY;
-            const endSx = clamp(target.width / curW, MIN_SCALE, 1.0);
-            const endSy = clamp(target.height / curH, MIN_SCALE, 1.0);
+            const start = computeShrinkTransitionStart({
+                curX,
+                curY,
+                curW,
+                curH,
+                curTx,
+                curTy,
+                curSx,
+                curSy,
+            });
+
+            this._resetSurfaceTransform(morphActor);
+            if (start.needsSnap) {
+                pill.set_position(start.x, start.y);
+                pill.set_size(start.width, start.height);
+            }
 
             onShrinkingChanged?.(true);
 
-            morphActor.translation_x = curTx;
-            morphActor.translation_y = curTy;
-            morphActor.scale_x = curSx;
-            morphActor.scale_y = curSy;
-
-            morphActor.ease({
-                translation_x: endTx,
-                translation_y: endTy,
-                scale_x: endSx,
-                scale_y: endSy,
+            pill.ease({
+                x: target.x,
+                y: target.y,
+                width: target.width,
+                height: target.height,
                 duration: dur,
                 mode,
                 onComplete: () => {
                     if (this._disposed || !this._morphGuard.isCurrent(token))
                         return;
-                    this._resetSurfaceTransform(morphActor);
                     pill.set_position(target.x, target.y);
                     pill.set_size(target.width, target.height);
                     onShrinkingChanged?.(false);

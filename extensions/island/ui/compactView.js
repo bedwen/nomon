@@ -35,20 +35,25 @@ const HOT_THRESHOLD_CELSIUS = 85;
 export class CompactView {
     constructor(tracker, {onStopRecording, onWorkspaceClick} = {}) {
         this._statsExtraWidth = 0;
+        this._statsTextSignature = '';
         this._hasUnreadNotifs = false;
         this._batteryPresent = false;
         this._batteryTextLength = 0;
         this._clockTextLength = 0;
+        this._recVisible = false;
+        this._recTextLength = 0;
         this._showWorkspaceIndicator = false;
         this._workspaceStyle = WORKSPACE_INDICATOR_STYLES.NUMBERS;
         this._workspaceActiveIndex = 0;
         this._workspaceCount = 0;
+        this._workspaceLabelLength = 1;
         this._visibleDotCount = 0;
         this._workspaceDotWidgets = [];
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-compact',
             x_expand: true,
+            x_align: Clutter.ActorAlign.CENTER,
             y_expand: false,
             y_align: Clutter.ActorAlign.START,
         });
@@ -222,7 +227,7 @@ export class CompactView {
     _buildInfoGroup() {
         this._infoGroup = new St.Widget({
             layout_manager: new Clutter.BinLayout(),
-            x_expand: true,
+            x_expand: false,
             y_expand: true,
             reactive: true,
         });
@@ -367,26 +372,33 @@ export class CompactView {
      */
     updateStats({enabled, showTemperature, cpu, memory, temperature}) {
         const previousWidth = this._statsExtraWidth;
+        const previousSig = this._statsTextSignature;
 
         this._statsGroup.visible = Boolean(enabled);
         const tempVisible = Boolean(enabled && showTemperature && temperature !== null);
         this._tempChip.box.visible = tempVisible;
 
+        let cpuText = '';
+        let memText = '';
+        let tempText = '';
         if (enabled) {
+            cpuText = cpu === null ? '--' : `${Math.round(cpu)}%`;
+            memText = memory === null ? '--' : `${Math.round(memory)}%`;
             this._setStat(
                 this._cpuChip,
-                cpu === null ? '--' : `${Math.round(cpu)}%`,
+                cpuText,
                 cpu !== null && cpu >= HOT_THRESHOLD_PERCENT
             );
             this._setStat(
                 this._memChip,
-                memory === null ? '--' : `${Math.round(memory)}%`,
+                memText,
                 memory !== null && memory >= HOT_THRESHOLD_PERCENT
             );
             if (tempVisible) {
+                tempText = `${Math.round(temperature)}°`;
                 this._setStat(
                     this._tempChip,
-                    `${Math.round(temperature)}°`,
+                    tempText,
                     temperature >= HOT_THRESHOLD_CELSIUS
                 );
             }
@@ -395,8 +407,11 @@ export class CompactView {
         this._statsExtraWidth = enabled
             ? STATS_BASE_EXTRA_WIDTH + (tempVisible ? STATS_TEMPERATURE_EXTRA_WIDTH : 0)
             : 0;
+        this._statsTextSignature = enabled
+            ? `${cpuText.length}:${memText.length}:${tempVisible ? tempText.length : 0}`
+            : '';
 
-        return this._statsExtraWidth !== previousWidth;
+        return this._statsExtraWidth !== previousWidth || this._statsTextSignature !== previousSig;
     }
 
     updateClock({timeText}) {
@@ -430,9 +445,18 @@ export class CompactView {
     }
 
     updateRecording({recording, elapsedText}) {
-        this._recBtn.visible = Boolean(recording);
-        if (recording)
-            this._recLabel.text = elapsedText;
+        const nextVisible = Boolean(recording);
+        const nextText = nextVisible ? (elapsedText ?? '') : '';
+        const changed =
+            this._recVisible !== nextVisible ||
+            this._recTextLength !== nextText.length;
+
+        this._recVisible = nextVisible;
+        this._recTextLength = nextText.length;
+        this._recBtn.visible = nextVisible;
+        if (nextVisible)
+            this._recLabel.text = nextText;
+        return changed;
     }
 
     setWorkspaceIndicatorVisible(visible) {
@@ -459,18 +483,22 @@ export class CompactView {
             ? Math.max(0, Math.trunc(activeIndex))
             : Math.max(0, safeDisplay - 1);
         const prevDotCount = this._visibleDotCount;
+        const prevLabelLength = this._workspaceLabelLength;
+        const nextLabelText = String(safeDisplay);
 
         this._workspaceCount = safeCount;
         this._workspaceActiveIndex = safeActive;
-        this._workspaceLabel.text = String(safeDisplay);
+        this._workspaceLabelLength = nextLabelText.length;
+        this._workspaceLabel.text = nextLabelText;
         this._workspaceBtn.accessible_name = safeCount > 0
             ? `Workspace ${safeDisplay} of ${safeCount}, toggle Activities Overview`
             : `Workspace ${safeDisplay}, toggle Activities Overview`;
         this._syncWorkspaceBadgeContent();
         const visibilityChanged = this._syncWorkspaceBadgeVisibility();
         return visibilityChanged || (
-            this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS &&
-            prevDotCount !== this._visibleDotCount
+            this._workspaceStyle === WORKSPACE_INDICATOR_STYLES.DOTS
+                ? prevDotCount !== this._visibleDotCount
+                : prevLabelLength !== this._workspaceLabelLength
         );
     }
 
