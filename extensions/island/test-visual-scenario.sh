@@ -204,7 +204,22 @@ metrics_stop || exit 1
 
 metrics_write_report || exit 1
 
-# 6. Fullscreen: island tucks away, pushing the pointer to the top edge drops it in
+# 5c. Outside-click collapse verification: open expanded view, click outside, assert collapsed
+pointer_move "$SPX" "$SPY"
+sleep 0.1
+pointer_click
+sleep 0.7
+pointer_move 640 600
+sleep 0.1
+pointer_click
+sleep 0.7
+OUTSIDE_COLLAPSE_ROW="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
+if [[ -n "${OUTSIDE_COLLAPSE_ROW:-}" ]]; then
+    echo "[scenario] ERROR: Expanded island failed to collapse on outside click." >&2
+    exit 1
+fi
+
+# 6. Fullscreen: island tucks away, hovering at top edge (y = 0) or pushing drops it in
 cat >"$FULLSCREEN_APP" <<'EOF'
 import Gtk from 'gi://Gtk?version=4.0';
 const app = new Gtk.Application({application_id: 'local.nomon.TestFullscreen'});
@@ -228,8 +243,8 @@ shot 08-fullscreen-hidden || true
 
 pointer_move 640 300
 sleep 0.3
-pointer_move 640 2
-sleep 0.2
+pointer_move 640 0
+sleep 0.3
 pointer_push_up
 sleep 0.9
 shot 09-fullscreen-edge-reveal || true

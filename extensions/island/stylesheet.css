@@ -18,12 +18,12 @@
 
 .nomon-island-compact {
     min-height: 36px;
-    padding: 6px 16px;
-    spacing: 10px;
+    padding: 6px 14px;
+    spacing: 8px;
 }
 
 .nomon-island-info {
-    spacing: 10px;
+    spacing: 8px;
 }
 
 /* Compact workspace indicator badge */
@@ -54,6 +54,35 @@
     font-size: 8.5pt;
     font-weight: 700;
     color: #ffffff;
+}
+
+.nomon-island-workspace-badge-dots {
+    padding: 4px 8px;
+}
+
+.nomon-island-workspace-dots {
+    spacing: 4px;
+}
+
+.nomon-island-workspace-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.42);
+    transition-duration: 140ms;
+}
+
+.nomon-island-workspace-dot-edge {
+    width: 4px;
+    height: 4px;
+    background-color: rgba(255, 255, 255, 0.28);
+}
+
+.nomon-island-workspace-dot-active {
+    width: 18px;
+    height: 6px;
+    border-radius: 999px;
+    background-color: #ffffff;
 }
 
 /* System stats (CPU / RAM / temperature) */
@@ -127,6 +156,7 @@
     font-weight: 700;
     color: #ffffff;
     letter-spacing: 0.2px;
+    font-feature-settings: "tnum";
 }
 
 .nomon-island-dot {
@@ -597,6 +627,42 @@
     background-color: #ffffff;
     color: #0a0a0c;
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-workspace-dot-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 4px 5px;
+    border-radius: 999px;
+    background-color: transparent;
+    transition-duration: 120ms;
+}
+
+.nomon-island-workspace-dot-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.nomon-island-workspace-dot-btn:focus {
+    background-color: rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-workspace-dot-btn:active {
+    background-color: rgba(255, 255, 255, 0.24);
+}
+
+.nomon-island-workspace-dot-indicator {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.42);
+    transition-duration: 140ms;
+}
+
+.nomon-island-workspace-dot-indicator.nomon-island-workspace-dot-active {
+    width: 20px;
+    height: 7px;
+    background-color: #ffffff;
 }
 
 /* Inline quick controls (volume slider + mute + screenshot) */

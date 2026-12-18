@@ -82,11 +82,14 @@ export default class DynamicIslandExtension extends Extension {
                 toggleOverview();
             },
         });
+        const initialWorkspaceStyle = this._settings.get_string('workspace-indicator-style');
         compactView.setWorkspaceIndicatorVisible(this._settings.get_boolean('show-workspace-indicator'));
+        compactView.setWorkspaceIndicatorStyle(initialWorkspaceStyle);
 
         const workspaceSection = new WorkspaceSectionView(this._tracker, {
             onSelectWorkspace: index => workspaceService?.activateWorkspace(index),
         });
+        workspaceSection.setIndicatorStyle(initialWorkspaceStyle);
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
@@ -181,12 +184,15 @@ export default class DynamicIslandExtension extends Extension {
         });
 
         new BatteryService(this._tracker, batteryState => {
-            compactView.updateBattery(batteryState);
+            if (compactView.updateBattery(batteryState))
+                shell.relayout(true, 'resize');
         });
 
         new ClockService(this._tracker, clockState => {
-            compactView.updateClock(clockState);
+            const compactChanged = compactView.updateClock(clockState);
             expandedView.updateClock(clockState);
+            if (compactChanged)
+                shell.relayout(true, 'resize');
         });
 
         const fullscreenService = new FullscreenService(this._tracker, this._settings, hidden => {
@@ -242,11 +248,20 @@ export default class DynamicIslandExtension extends Extension {
         watchSettings(
             this._tracker,
             this._settings,
-            ['top-margin', 'compact-width', 'expanded-width', 'show-workspace-indicator'],
+            [
+                'top-margin',
+                'compact-width',
+                'expanded-width',
+                'show-workspace-indicator',
+                'workspace-indicator-style',
+            ],
             () => {
+                const workspaceStyle = this._settings.get_string('workspace-indicator-style');
                 compactView.setWorkspaceIndicatorVisible(
                     this._settings.get_boolean('show-workspace-indicator')
                 );
+                compactView.setWorkspaceIndicatorStyle(workspaceStyle);
+                workspaceSection.setIndicatorStyle(workspaceStyle);
                 shell.relayout(true, 'resize');
             },
             {immediate: false}

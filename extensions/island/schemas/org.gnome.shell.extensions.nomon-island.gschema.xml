@@ -24,7 +24,16 @@
     <key name="show-workspace-indicator" type="b">
       <default>true</default>
       <summary>Show workspace indicator in the pill</summary>
-      <description>Displays the active workspace number inside the compact pill. Clicking it toggles Activities Overview.</description>
+      <description>Displays the active workspace indicator inside the compact pill. Clicking it toggles Activities Overview.</description>
+    </key>
+    <key name="workspace-indicator-style" type="s">
+      <choices>
+        <choice value="dots"/>
+        <choice value="numbers"/>
+      </choices>
+      <default>'numbers'</default>
+      <summary>Workspace indicator style</summary>
+      <description>Display workspaces as GNOME-style dots with an active dash ('dots') or numbered pills ('numbers').</description>
     </key>
     <key name="workspace-scroll-switch" type="b">
       <default>true</default>

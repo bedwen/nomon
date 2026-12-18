@@ -1,33 +1,42 @@
 /**
  * services/topEdgeBarrier.js
  *
- * Single responsibility: detect the pointer pushing against the top-center
- * primary monitor edge using a Meta.Barrier managed by Layout.PressureBarrier
- * (the same mechanism GNOME's own hot corner uses). Unlike actor enter-events,
- * barrier hits are delivered even while a fullscreen client owns pointer focus,
- * with zero polling.
+ * Single responsibility: detect pointer arrival at the top-center primary
+ * monitor edge during fullscreen using a dual-trigger architecture:
+ * 1. Primary Hover Hotzone: a transparent reactive St.Widget strip at y = monitor.y
+ *    with a brief dwell timer (handles gentle approaches, diagonal motion, and
+ *    absolute pointing devices such as VMs/tablets).
+ * 2. Co-Primary Instant Push Trigger: a Meta.Barrier connected directly to its
+ *    'hit' signal (fires immediately on upward push with 0ms dwell and cancels
+ *    any pending hover dwell timer so both paths never double-fire).
  *
- * Multi-monitor safety:
- * - Always keeps safe horizontal margins from the left/right edges of the
- *   primary monitor so horizontally adjacent monitors and the top-left hot
- *   corner are never obstructed.
+ * Multi-monitor & HiDPI safety:
+ * - Scales all horizontal margins, padding, minimum widths, and strip height
+ *   by the active display scale factor.
+ * - Keeps safe horizontal margins from left/right primary monitor edges so
+ *   horizontally adjacent monitors and the top-left hot corner are untouched.
  * - Subtracts any horizontal span covered by a monitor positioned directly
  *   above the primary monitor so vertical pointer travel between stacked
  *   monitors is never blocked.
  */
 
+import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 
-import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const SENSOR_PADDING_X = 90;
 const EDGE_MARGIN_X = 64;
 const ADJACENT_MONITOR_MARGIN_X = 16;
 const MIN_BARRIER_WIDTH = 48;
-const PRESSURE_THRESHOLD = 30;
-const PRESSURE_TIMEOUT_MS = 1000;
+const HOVER_STRIP_HEIGHT = 2;
+const HOVER_DWELL_MS = 80;
+const MOUSE_BUTTON_MASK =
+    Clutter.ModifierType.BUTTON1_MASK |
+    Clutter.ModifierType.BUTTON2_MASK |
+    Clutter.ModifierType.BUTTON3_MASK;
 
 export class TopEdgeBarrier {
     constructor(tracker, {onTrigger}) {
@@ -35,21 +44,25 @@ export class TopEdgeBarrier {
         this._onTrigger = onTrigger;
         this._enabled = false;
         this._compactWidth = 0;
+        this._scaleFactor = 1;
 
         this._barrier = null;
-        this._pressureBarrier = null;
+        this._hoverStrip = null;
         this._barrierScope = null;
+        this._hoverDwellTimer = 0;
         this._signature = '';
 
         tracker.connect(Main.layoutManager, 'monitors-changed', () => {
             this._rebuild();
         });
 
-        tracker.addCleanup(() => {
-            this._enabled = false;
-            this._onTrigger = null;
-            this._destroyBarrier();
-        });
+        tracker.addCleanup(() => this.destroy());
+    }
+
+    destroy() {
+        this._enabled = false;
+        this._onTrigger = null;
+        this._destroyBarrier();
     }
 
     setEnabled(enabled) {
@@ -61,13 +74,50 @@ export class TopEdgeBarrier {
         this._rebuild();
     }
 
-    syncGeometry(compactWidth) {
-        if (this._compactWidth === compactWidth)
+    syncGeometry(compactWidth, scaleFactor = this._scaleFactor) {
+        const nextWidth = Number.isFinite(compactWidth) && compactWidth > 0
+            ? Math.round(compactWidth)
+            : 0;
+        const nextScale = Number.isFinite(scaleFactor) && scaleFactor > 0
+            ? scaleFactor
+            : 1;
+
+        if (this._compactWidth === nextWidth && this._scaleFactor === nextScale)
             return;
 
-        this._compactWidth = compactWidth;
+        this._compactWidth = nextWidth;
+        this._scaleFactor = nextScale;
         if (this._enabled)
             this._rebuild();
+    }
+
+    _isNormalActionMode() {
+        return (Main.actionMode & Shell.ActionMode.NORMAL) !== 0;
+    }
+
+    _isMouseButtonHeld(event = null) {
+        let state = 0;
+        if (typeof event?.get_state === 'function') {
+            state = event.get_state();
+        } else if (typeof global.get_pointer === 'function') {
+            const [, , mods] = global.get_pointer();
+            state = mods ?? 0;
+        }
+        return (state & MOUSE_BUTTON_MASK) !== 0;
+    }
+
+    _cancelHoverDwell() {
+        if (this._hoverDwellTimer) {
+            this._tracker?.removeSource(this._hoverDwellTimer);
+            this._hoverDwellTimer = 0;
+        }
+    }
+
+    _trigger() {
+        this._cancelHoverDwell();
+        if (!this._enabled)
+            return;
+        this._onTrigger?.();
     }
 
     _computeBarrierSegment() {
@@ -75,11 +125,18 @@ export class TopEdgeBarrier {
         if (!monitor || monitor.width <= 0)
             return null;
 
-        const maxSafeWidth = monitor.width - EDGE_MARGIN_X * 2;
-        if (maxSafeWidth < MIN_BARRIER_WIDTH)
+        const scale = this._scaleFactor;
+        const sensorPaddingX = Math.round(SENSOR_PADDING_X * scale);
+        const edgeMarginX = Math.round(EDGE_MARGIN_X * scale);
+        const adjacentMarginX = Math.round(ADJACENT_MONITOR_MARGIN_X * scale);
+        const minBarrierWidth = Math.round(MIN_BARRIER_WIDTH * scale);
+        const stripHeight = Math.max(2, Math.round(HOVER_STRIP_HEIGHT * scale));
+
+        const maxSafeWidth = monitor.width - edgeMarginX * 2;
+        if (maxSafeWidth < minBarrierWidth)
             return null;
 
-        const desiredWidth = Math.max(this._compactWidth + SENSOR_PADDING_X * 2, MIN_BARRIER_WIDTH);
+        const desiredWidth = Math.max(this._compactWidth + sensorPaddingX * 2, minBarrierWidth);
         const width = Math.min(desiredWidth, maxSafeWidth);
         const initialX1 = monitor.x + Math.round((monitor.width - width) / 2);
         const initialX2 = initialX1 + width;
@@ -96,8 +153,8 @@ export class TopEdgeBarrier {
             if (other.y >= y || other.y + other.height < y)
                 continue;
 
-            const blockStart = other.x - ADJACENT_MONITOR_MARGIN_X;
-            const blockEnd = other.x + other.width + ADJACENT_MONITOR_MARGIN_X;
+            const blockStart = other.x - adjacentMarginX;
+            const blockEnd = other.x + other.width + adjacentMarginX;
             const nextSegments = [];
 
             for (const seg of segments) {
@@ -120,7 +177,7 @@ export class TopEdgeBarrier {
         let best = null;
         for (const seg of segments) {
             const segWidth = seg.x2 - seg.x1;
-            if (segWidth < MIN_BARRIER_WIDTH)
+            if (segWidth < minBarrierWidth)
                 continue;
 
             if (!best) {
@@ -142,7 +199,7 @@ export class TopEdgeBarrier {
         if (!best)
             return null;
 
-        return {x1: best.x1, x2: best.x2, y};
+        return {x1: best.x1, x2: best.x2, y, height: stripHeight};
     }
 
     _rebuild() {
@@ -157,13 +214,54 @@ export class TopEdgeBarrier {
             return;
         }
 
-        const {x1, x2, y} = segment;
-        const signature = `${x1}:${x2}:${y}`;
-        if (this._barrier && this._pressureBarrier && signature === this._signature)
+        const {x1, x2, y, height} = segment;
+        const signature = `${x1}:${x2}:${y}:${height}`;
+        if ((this._hoverStrip || this._barrier) && signature === this._signature)
             return;
 
         this._destroyBarrier();
+        this._barrierScope = this._tracker.createScope();
 
+        // 1. Primary Hover Hotzone (transparent reactive strip at y = monitor.y)
+        try {
+            this._hoverStrip = new St.Widget({
+                reactive: true,
+                opacity: 0,
+                x: x1,
+                y,
+                width: Math.max(1, x2 - x1),
+                height,
+                visible: true,
+            });
+            Main.layoutManager.addChrome(this._hoverStrip, {
+                affectsStruts: false,
+                trackFullscreen: false,
+            });
+
+            this._barrierScope.connect(this._hoverStrip, 'enter-event', (_actor, event) => {
+                if (!this._enabled || !this._isNormalActionMode() || this._isMouseButtonHeld(event))
+                    return Clutter.EVENT_PROPAGATE;
+
+                this._cancelHoverDwell();
+                this._hoverDwellTimer = this._tracker.timeout(HOVER_DWELL_MS, () => {
+                    this._hoverDwellTimer = 0;
+                    if (!this._enabled || !this._isNormalActionMode() || this._isMouseButtonHeld())
+                        return false;
+                    this._trigger();
+                    return false;
+                });
+                return Clutter.EVENT_PROPAGATE;
+            });
+
+            this._barrierScope.connect(this._hoverStrip, 'leave-event', () => {
+                this._cancelHoverDwell();
+                return Clutter.EVENT_PROPAGATE;
+            });
+        } catch {
+            this._destroyHoverStrip();
+        }
+
+        // 2. Co-Primary Instant Push Trigger (Meta.Barrier::hit with 0ms dwell)
         try {
             this._barrier = new Meta.Barrier({
                 backend: global.backend,
@@ -174,53 +272,66 @@ export class TopEdgeBarrier {
                 // POSITIVE_Y allows downward motion and triggers on upward (-Y) push into y
                 directions: Meta.BarrierDirection.POSITIVE_Y,
             });
-
-            this._pressureBarrier = new Layout.PressureBarrier(
-                PRESSURE_THRESHOLD,
-                PRESSURE_TIMEOUT_MS,
-                Shell.ActionMode.NORMAL
-            );
-            this._barrierScope = this._tracker.createScope();
-            this._barrierScope.connect(this._pressureBarrier, 'trigger', () => {
-                this._onTrigger?.();
+            this._barrierScope.connect(this._barrier, 'hit', () => {
+                if (!this._enabled || !this._isNormalActionMode() || this._isMouseButtonHeld())
+                    return;
+                this._trigger();
             });
-            this._pressureBarrier.addBarrier(this._barrier);
-            this._signature = signature;
         } catch {
+            this._destroyMetaBarrier();
+        }
+
+        if (!this._hoverStrip && !this._barrier) {
             this._destroyBarrier();
+            return;
+        }
+
+        this._signature = signature;
+    }
+
+    _destroyHoverStrip() {
+        if (!this._hoverStrip)
+            return;
+
+        const strip = this._hoverStrip;
+        this._hoverStrip = null;
+        try {
+            strip.visible = false;
+            strip.reactive = false;
+        } catch {
+            // Strip already destroyed
+        }
+        try {
+            Main.layoutManager.removeChrome(strip);
+        } catch {
+            // Chrome already removed
+        }
+        try {
+            strip.destroy();
+        } catch {
+            // Strip already destroyed
+        }
+    }
+
+    _destroyMetaBarrier() {
+        if (!this._barrier)
+            return;
+
+        const barrier = this._barrier;
+        this._barrier = null;
+        try {
+            barrier.destroy();
+        } catch {
+            // Barrier already released with the display
         }
     }
 
     _destroyBarrier() {
+        this._cancelHoverDwell();
         this._barrierScope?.dispose();
         this._barrierScope = null;
-
-        if (this._pressureBarrier) {
-            if (this._barrier) {
-                try {
-                    this._pressureBarrier.removeBarrier(this._barrier);
-                } catch {
-                    // Barrier already removed
-                }
-            }
-
-            try {
-                this._pressureBarrier.destroy();
-            } catch {
-                // PressureBarrier already destroyed
-            }
-            this._pressureBarrier = null;
-        }
-
-        if (this._barrier) {
-            try {
-                this._barrier.destroy();
-            } catch {
-                // Barrier already released with the display
-            }
-            this._barrier = null;
-        }
-
+        this._destroyHoverStrip();
+        this._destroyMetaBarrier();
         this._signature = '';
     }
 }
