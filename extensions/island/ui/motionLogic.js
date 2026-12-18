@@ -12,6 +12,8 @@ export const MAX_SCALE = 10.0;
 export const MIN_COMPACT_HEIGHT = 26;
 export const MAX_COMPACT_HEIGHT = 44;
 export const DEFAULT_COMPACT_HEIGHT = 32;
+export const TOP_HUGGING_COMPACT_HEIGHT = 24;
+export const DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18;
 
 const MIN_ANIMATION_DURATION_MS = 40;
 const SMALL_DELTA_THRESHOLD_PX = 48;
@@ -457,12 +459,55 @@ export function resolveCompactHeight(rawHeight) {
 }
 
 /**
- * Computes compact pill styling metrics derived from compact-height:
- * - borderRadius: Math.round(height / 2) for a true capsule silhouette
- * - verticalPadding: scaled smoothly from 2px (at 26px) to 6px (at 44px)
- * - innerMinHeight: logical height minus the 2px outer surface border
+ * Resolves the effective top margin (px) for the island pill.
+ * Returns 0 in slim top-hugging mode so the pill attaches flush to the top
+ * screen edge without reserving workspace struts.
  */
-export function computeCompactPillStyle(height) {
+export function computeEffectiveTopMargin(rawTopMargin, topHuggingMode = false) {
+    if (topHuggingMode)
+        return 0;
+
+    if (!Number.isFinite(rawTopMargin))
+        return 0;
+
+    return Math.max(0, Math.round(rawTopMargin));
+}
+
+/**
+ * Resolves the effective compact pill height (px).
+ * Uses the slimmer TOP_HUGGING_COMPACT_HEIGHT (24px) when top-hugging mode is
+ * active; otherwise resolves compact-height within [26, 44] px.
+ */
+export function computeEffectiveCompactHeight(rawHeight, topHuggingMode = false) {
+    if (topHuggingMode)
+        return TOP_HUGGING_COMPACT_HEIGHT;
+
+    return resolveCompactHeight(rawHeight);
+}
+
+/**
+ * Computes compact pill styling metrics derived from compact-height:
+ * - In floating mode (topHuggingMode = false):
+ *   - borderRadius: Math.round(height / 2) for a true capsule silhouette
+ *   - verticalPadding: scaled smoothly from 2px (at 26px) to 6px (at 44px)
+ *   - innerMinHeight: logical height minus the 2px outer surface border
+ * - In slim top-hugging mode (topHuggingMode = true):
+ *   - height: TOP_HUGGING_COMPACT_HEIGHT (24px)
+ *   - borderRadius: 12px (applied to bottom corners only)
+ *   - verticalPadding: 1px to keep compact icons and labels unclipped
+ *   - innerMinHeight: logical height minus the 1px bottom border (top border is 0)
+ */
+export function computeCompactPillStyle(height, {topHuggingMode = false} = {}) {
+    if (topHuggingMode) {
+        const safeHeight = TOP_HUGGING_COMPACT_HEIGHT;
+        return {
+            height: safeHeight,
+            borderRadius: Math.round(safeHeight / 2),
+            verticalPadding: 1,
+            innerMinHeight: Math.max(0, safeHeight - 1),
+        };
+    }
+
     const safeHeight = resolveCompactHeight(height);
     const borderRadius = Math.round(safeHeight / 2);
     const verticalPadding = clamp(Math.round((safeHeight - 20) / 4), 2, 6);
@@ -549,11 +594,31 @@ export function computeSurfaceBorderRadius({
 }
 
 /**
+ * Formats the inline surface style string for a resolved compact border radius.
+ * - Returns null when radius is null (non-compact modes defer to stylesheet).
+ * - In top-hugging mode, flattens top corners (`0 0 <r>px <r>px`) and removes
+ *   the top border (`border-top-width: 0`) for a clean top-edge notch.
+ */
+export function formatCompactSurfaceStyle(radius, {topHuggingMode = false} = {}) {
+    if (radius === null || radius === undefined || !Number.isFinite(radius))
+        return null;
+
+    const safeRadius = Math.max(1, Math.round(radius));
+    if (topHuggingMode)
+        return `border-radius: 0 0 ${safeRadius}px ${safeRadius}px; border-top-width: 0;`;
+
+    return `border-radius: ${safeRadius}px;`;
+}
+
+/**
  * Computes the safe top-edge fullscreen reveal segment on the primary monitor:
- * - Scoped tightly to the compact pill's centered horizontal region
- *   (`compactWidth + sensorPaddingX * 2`, clamped by `minBarrierWidth` and
- *   left/right `edgeMarginX` so browser tabs, window controls, the top-left
- *   GNOME Hot Corner, and adjacent side monitors stay untouched).
+ * - Spans a generous central portion of the primary monitor's top edge (~64%
+ *   by default via `edgeMarginRatio = 0.18` on each side) so natural upward
+ *   mouse flicks/bumps reliably trigger without needing a dead-center bullseye,
+ *   while keeping the top-left GNOME Hot Corner, left browser tabs (e.g. x=180
+ *   on 1280px), and top-right window controls safely excluded.
+ * - Still honors `compactWidth + sensorPaddingX * 2` on narrower screens,
+ *   clamped to `[scaledEdgeMarginX, primaryMonitor.width - scaledEdgeMarginX]`.
  * - Subtracts any horizontal span covered by a monitor positioned directly
  *   above the primary monitor so vertical pointer travel is never blocked.
  */
@@ -564,6 +629,7 @@ export function computeTopEdgeSegment({
     scaleFactor = 1,
     sensorPaddingX = 24,
     edgeMarginX = 64,
+    edgeMarginRatio = DEFAULT_TOP_EDGE_MARGIN_RATIO,
     adjacentMarginX = 16,
     minBarrierWidth = 48,
     hoverStripHeight = 6,
@@ -578,18 +644,28 @@ export function computeTopEdgeSegment({
     const scaledMinWidth = Math.round(minBarrierWidth * scale);
     const stripHeight = Math.max(2, Math.round(hoverStripHeight * scale));
 
-    const maxSafeWidth = primaryMonitor.width - scaledEdgeMarginX * 2;
-    if (maxSafeWidth < scaledMinWidth)
+    const hardMaxWidth = primaryMonitor.width - scaledEdgeMarginX * 2;
+    if (hardMaxWidth < scaledMinWidth)
         return null;
+
+    const safeMarginRatio = Number.isFinite(edgeMarginRatio)
+        ? clamp(edgeMarginRatio, 0, 0.45)
+        : DEFAULT_TOP_EDGE_MARGIN_RATIO;
+    const safeEdgeMarginX = Math.max(
+        scaledEdgeMarginX,
+        Math.round(primaryMonitor.width * safeMarginRatio)
+    );
+    const centralSpanWidth = Math.max(0, primaryMonitor.width - safeEdgeMarginX * 2);
 
     const safeCompactWidth = Number.isFinite(compactWidth) && compactWidth > 0
         ? Math.round(compactWidth)
         : 0;
     const desiredWidth = Math.max(
+        centralSpanWidth,
         safeCompactWidth + scaledPaddingX * 2,
         scaledMinWidth
     );
-    const width = Math.min(desiredWidth, maxSafeWidth);
+    const width = Math.min(desiredWidth, hardMaxWidth);
     const initialX1 = primaryMonitor.x + Math.round((primaryMonitor.width - width) / 2);
     const initialX2 = initialX1 + width;
     const y = primaryMonitor.y;

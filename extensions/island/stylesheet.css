@@ -15,9 +15,42 @@
     box-shadow: none;
 }
 
+.nomon-island-pill-top-hugging {
+    border-top-width: 0;
+    border-radius: 0 0 16px 16px;
+}
+
+.nomon-island-pill-top-hugging.nomon-island-pill-expanded {
+    border-top-width: 0;
+    border-radius: 0 0 24px 24px;
+}
+
 .nomon-island-compact {
     padding: 3px 14px;
     spacing: 8px;
+}
+
+.nomon-island-compact-top-hugging {
+    spacing: 6px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-pill-quick-btn {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-workspace-badge {
+    min-height: 16px;
+    padding: 0 6px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-workspace-badge-dots {
+    padding: 2px 7px;
+}
+
+.nomon-island-compact-top-hugging .nomon-island-rec-btn {
+    padding: 0 7px;
 }
 
 .nomon-island-info {

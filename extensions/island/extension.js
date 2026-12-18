@@ -358,6 +358,7 @@ export default class DynamicIslandExtension extends Extension {
             this._tracker,
             this._settings,
             [
+                'top-hugging-mode',
                 'top-margin',
                 'compact-width',
                 'compact-height',

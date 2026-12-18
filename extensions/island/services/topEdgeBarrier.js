@@ -249,13 +249,18 @@ export class TopEdgeBarrier {
                 visible: true,
             });
             this._hoverStrip = strip;
-            Main.layoutManager.addChrome(this._hoverStrip, {
+            const chromeOptions = {
                 affectsStruts: false,
                 trackFullscreen: false,
-            });
-            const stripParent = this._hoverStrip.get_parent?.();
-            if (typeof stripParent?.set_child_above_sibling === 'function')
-                stripParent.set_child_above_sibling(this._hoverStrip, null);
+            };
+            if (typeof Main.layoutManager.addTopChrome === 'function') {
+                Main.layoutManager.addTopChrome(this._hoverStrip, chromeOptions);
+            } else {
+                Main.layoutManager.addChrome(this._hoverStrip, chromeOptions);
+                const stripParent = this._hoverStrip.get_parent?.();
+                if (typeof stripParent?.set_child_above_sibling === 'function')
+                    stripParent.set_child_above_sibling(this._hoverStrip, null);
+            }
 
             this._barrierScope.connect(strip, 'destroy', () => {
                 if (this._hoverStrip === strip)

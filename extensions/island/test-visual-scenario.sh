@@ -358,7 +358,27 @@ if [[ -n "${FS_HOVER_EXPANDED:-}" ]]; then
 fi
 shot 09-fullscreen-edge-reveal || exit 1
 
-# 6b. Off-center top-edge safety check (near browser tabs / left controls at x = 180 must NOT reveal)
+# 6b. Off-dead-center upward bump reveal (x = 380 on 1280px must trigger without a dead-center bullseye)
+pointer_move 640 400
+sleep 2.2
+pointer_move 380 300
+sleep 0.2
+pointer_move 380 0
+pointer_push_up
+sleep 0.4
+FS_BUMP_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
+echo "[scenario] Fullscreen off-dead-center bump (x=380) pill center: ${FS_BUMP_PILL_POS:-not-found}"
+if [[ -z "${FS_BUMP_PILL_POS:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen off-dead-center top-edge bump (x=380) failed to reveal compact pill." >&2
+    exit 1
+fi
+FS_BUMP_EXPANDED="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
+if [[ -n "${FS_BUMP_EXPANDED:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen top-edge bump auto-expanded instead of showing compact pill only." >&2
+    exit 1
+fi
+
+# 6c. Off-center top-edge safety check (near browser tabs / left controls at x = 180 must NOT reveal)
 pointer_move 640 400
 sleep 2.2
 pointer_move 180 300

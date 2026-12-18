@@ -26,8 +26,11 @@ import {
     classifyExpandedDismissEvent,
     computeCompactPillStyle,
     computeCompactWidth,
+    computeEffectiveCompactHeight,
+    computeEffectiveTopMargin,
     computeFullscreenVisibility,
     computeSurfaceBorderRadius,
+    formatCompactSurfaceStyle,
     isPointerInTopRevealZone,
     resolveCompactHeight,
     shouldRehideFullscreenPeek,
@@ -97,6 +100,7 @@ export class IslandShell {
         this._pushDismissTimer = 0;
         this._lastCompactViewStyle = null;
         this._lastSurfaceStyle = null;
+        this._lastTopHuggingMode = null;
         this._destroyed = false;
 
         this._syncCompactViewStyle();
@@ -275,16 +279,38 @@ export class IslandShell {
         return Number.isFinite(factor) && factor > 0 ? factor : 1;
     }
 
+    _isTopHuggingMode() {
+        return Boolean(this._settings.get_boolean('top-hugging-mode'));
+    }
+
+    _getEffectiveTopMargin() {
+        return computeEffectiveTopMargin(
+            this._settings.get_int('top-margin'),
+            this._isTopHuggingMode()
+        );
+    }
+
     _getCompactHeight() {
-        return resolveCompactHeight(this._settings.get_int('compact-height'));
+        const rawHeight = resolveCompactHeight(this._settings.get_int('compact-height'));
+        return computeEffectiveCompactHeight(rawHeight, this._isTopHuggingMode());
     }
 
     _syncCompactViewStyle() {
         if (!this._isActorAlive(this._compactView?.actor))
             return;
 
-        const {innerMinHeight, verticalPadding} = computeCompactPillStyle(this._getCompactHeight());
-        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px 14px;`;
+        const topHuggingMode = this._isTopHuggingMode();
+        if (topHuggingMode)
+            this._compactView.actor.add_style_class_name?.('nomon-island-compact-top-hugging');
+        else
+            this._compactView.actor.remove_style_class_name?.('nomon-island-compact-top-hugging');
+
+        const {innerMinHeight, verticalPadding} = computeCompactPillStyle(
+            this._getCompactHeight(),
+            {topHuggingMode}
+        );
+        const horizontalPadding = topHuggingMode ? 12 : 14;
+        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px ${horizontalPadding}px;`;
         if (this._lastCompactViewStyle === nextStyle)
             return;
 
@@ -295,6 +321,15 @@ export class IslandShell {
     _syncSurfaceRadius(geometry = null) {
         if (!this._isActorAlive(this._surface))
             return;
+
+        const topHuggingMode = this._isTopHuggingMode();
+        if (this._lastTopHuggingMode !== topHuggingMode) {
+            this._lastTopHuggingMode = topHuggingMode;
+            if (topHuggingMode)
+                this._surface.add_style_class_name?.('nomon-island-pill-top-hugging');
+            else
+                this._surface.remove_style_class_name?.('nomon-island-pill-top-hugging');
+        }
 
         let nextStyle = null;
         if (this._mode === 'compact') {
@@ -308,8 +343,7 @@ export class IslandShell {
                 compactRadius,
                 isShrinkingFromExpanded: this._shrinkingFromExpanded,
             });
-            if (radius !== null)
-                nextStyle = `border-radius: ${radius}px;`;
+            nextStyle = formatCompactSurfaceStyle(radius, {topHuggingMode});
         }
 
         if (this._lastSurfaceStyle === nextStyle)
@@ -1014,7 +1048,7 @@ export class IslandShell {
 
             const scaleFactor = this._getScaleFactor();
             const topMargin = Math.round(
-                this._settings.get_int('top-margin') * scaleFactor
+                this._getEffectiveTopMargin() * scaleFactor
             );
             const targetHeight =
                 this._relayoutCache.lastGeometry?.height ??
@@ -1188,7 +1222,7 @@ export class IslandShell {
         const rawExtra = this._compactView.getExtraWidth(scaleFactor);
         const extraWidth = Number.isFinite(rawExtra) ? Math.max(0, rawExtra) : 0;
         const chromeAllowance = Math.round(4 * scaleFactor);
-        const verticalChromeAllowance = Math.round(2 * scaleFactor);
+        const verticalChromeAllowance = Math.round((this._isTopHuggingMode() ? 1 : 2) * scaleFactor);
         const natCompactWidth = this._measureNaturalWidth(this._compactView.actor);
         const width = computeCompactWidth({
             compactBase,
@@ -1220,10 +1254,10 @@ export class IslandShell {
         );
         const edgeMargin = Math.round(16 * scaleFactor);
 
-        const rawTopMargin = this._settings.get_int('top-margin');
-        const topMargin = Number.isFinite(rawTopMargin)
-            ? Math.max(0, Math.round(rawTopMargin * scaleFactor))
-            : 0;
+        const topMargin = Math.max(
+            0,
+            Math.round(this._getEffectiveTopMargin() * scaleFactor)
+        );
 
         const rawCompact = this._settings.get_int('compact-width');
         const compactBase = Math.max(

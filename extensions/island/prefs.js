@@ -121,14 +121,14 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             settings,
             'hide-in-fullscreen',
             'Auto-hide in fullscreen',
-            'Slide the island away while watching videos or running fullscreen apps.'
+            'Slide the island away in fullscreen. Disable to keep it always visible above fullscreen windows without reserving workspace space.'
         );
         const fullscreenHoverRevealRow = this._addSwitch(
             behaviorGroup,
             settings,
             'fullscreen-hover-reveal',
             'Reveal on top-edge hover in fullscreen',
-            'Move the pointer to the top-center screen edge to slide the island down during fullscreen.'
+            'Move the pointer to the top screen edge to slide the island down during fullscreen.'
         );
         settings.bind('hide-in-fullscreen', fullscreenHoverRevealRow, 'sensitive', Gio.SettingsBindFlags.GET);
 
@@ -227,7 +227,14 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         });
         page.add(layoutGroup);
 
-        this._addIntSpin(
+        this._addSwitch(
+            layoutGroup,
+            settings,
+            'top-hugging-mode',
+            'Slim top-hugging mode',
+            'Attach a slimmer pill flush against the top screen edge without reserving workspace space.'
+        );
+        const topMarginRow = this._addIntSpin(
             layoutGroup,
             settings,
             'top-margin',
@@ -236,6 +243,12 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             0,
             32,
             1
+        );
+        settings.bind(
+            'top-hugging-mode',
+            topMarginRow,
+            'sensitive',
+            Gio.SettingsBindFlags.GET | Gio.SettingsBindFlags.INVERT_BOOLEAN
         );
         this._addIntSpin(
             layoutGroup,

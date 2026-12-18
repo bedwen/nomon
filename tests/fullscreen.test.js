@@ -26,8 +26,13 @@ import {
     WorkspaceService,
 } from '../extensions/island/services/workspaceService.js';
 import {
+    TOP_HUGGING_COMPACT_HEIGHT,
     canHoverExpand,
+    computeCompactPillStyle,
+    computeEffectiveCompactHeight,
+    computeEffectiveTopMargin,
     computeFullscreenVisibility,
+    formatCompactSurfaceStyle,
     shouldDeliverPushNotification,
     shouldRehideFullscreenPeek,
 } from '../extensions/island/ui/motionLogic.js';
@@ -126,6 +131,79 @@ describe('ui/motionLogic.js - Fullscreen Visibility & Edge Barrier Transitions',
             }),
             {shouldHide: false, shouldSenseEdge: false}
         );
+    });
+
+    test('stays always visible and disables edge barrier when hide-in-fullscreen is false (inFullscreen reported as false)', () => {
+        // When hide-in-fullscreen is false, FullscreenService reports false so the pill stays visible
+        // above fullscreen windows and TopEdgeBarrier remains disabled.
+        assertDeepEqual(
+            computeFullscreenVisibility({
+                inFullscreen: false,
+                inOverview: false,
+                fullscreenPeek: false,
+                hoverRevealEnabled: true,
+            }),
+            {shouldHide: false, shouldSenseEdge: false}
+        );
+        assertDeepEqual(
+            computeFullscreenVisibility({
+                inFullscreen: false,
+                inOverview: false,
+                fullscreenPeek: false,
+                hoverRevealEnabled: false,
+            }),
+            {shouldHide: false, shouldSenseEdge: false}
+        );
+    });
+});
+
+describe('ui/motionLogic.js - Slim Top-Hugging Mode Helpers', () => {
+    test('computeEffectiveTopMargin() returns 0 in top-hugging mode and preserves clamped margin in floating mode', () => {
+        assertEqual(computeEffectiveTopMargin(8, true), 0);
+        assertEqual(computeEffectiveTopMargin(32, true), 0);
+        assertEqual(computeEffectiveTopMargin(8, false), 8);
+        assertEqual(computeEffectiveTopMargin(0, false), 0);
+        assertEqual(computeEffectiveTopMargin(-4, false), 0);
+        assertEqual(computeEffectiveTopMargin(NaN, false), 0);
+    });
+
+    test('computeEffectiveCompactHeight() and computeCompactPillStyle() provide slim 24px geometry when top-hugging is enabled', () => {
+        assertEqual(TOP_HUGGING_COMPACT_HEIGHT, 24);
+        assertEqual(computeEffectiveCompactHeight(32, true), 24);
+        assertEqual(computeEffectiveCompactHeight(44, true), 24);
+        assertEqual(computeEffectiveCompactHeight(32, false), 32);
+        assertEqual(computeEffectiveCompactHeight(26, false), 26);
+
+        assertDeepEqual(computeCompactPillStyle(32, {topHuggingMode: true}), {
+            height: 24,
+            borderRadius: 12,
+            verticalPadding: 1,
+            innerMinHeight: 23,
+        });
+        // Floating mode remains unchanged when topHuggingMode is false
+        assertDeepEqual(computeCompactPillStyle(32, {topHuggingMode: false}), {
+            height: 32,
+            borderRadius: 16,
+            verticalPadding: 3,
+            innerMinHeight: 30,
+        });
+    });
+
+    test('formatCompactSurfaceStyle() flattens top corners and removes top border in top-hugging mode', () => {
+        assertEqual(
+            formatCompactSurfaceStyle(12, {topHuggingMode: true}),
+            'border-radius: 0 0 12px 12px; border-top-width: 0;'
+        );
+        assertEqual(
+            formatCompactSurfaceStyle(24, {topHuggingMode: true}),
+            'border-radius: 0 0 24px 24px; border-top-width: 0;'
+        );
+        assertEqual(
+            formatCompactSurfaceStyle(16, {topHuggingMode: false}),
+            'border-radius: 16px;'
+        );
+        assertEqual(formatCompactSurfaceStyle(null, {topHuggingMode: true}), null);
+        assertEqual(formatCompactSurfaceStyle(null, {topHuggingMode: false}), null);
     });
 });
 
@@ -429,6 +507,63 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'IslandAnimator must expose animateBannerVisibility for below-pill push transitions');
         assert(bannerSrc.includes('y_expand: false'),
             'NotificationBannerView.actor must use y_expand: false to sit cleanly below the compact pill');
+    });
+
+    test('always-visible fullscreen clarity, slim top-hugging mode, and zero-struts contracts are wired end-to-end', async () => {
+        const [schemaSrc, prefsSrc, extSrc, shellSrc, barrierSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
+            readTextFile('extensions/island/prefs.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/services/topEdgeBarrier.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        // Schema defaults & keys
+        assert(
+            /<key name="hide-in-fullscreen" type="b">\s*<default>true<\/default>/.test(schemaSrc),
+            'hide-in-fullscreen must default to true in gschema.xml'
+        );
+        assert(
+            /<key name="top-hugging-mode" type="b">\s*<default>false<\/default>/.test(schemaSrc),
+            'top-hugging-mode must default to false in gschema.xml'
+        );
+
+        // Prefs clarity & top-margin dimming
+        assert(prefsSrc.includes("'top-hugging-mode'"),
+            'prefs.js must expose top-hugging-mode switch row');
+        assert(prefsSrc.includes('Gio.SettingsBindFlags.INVERT_BOOLEAN'),
+            'prefs.js must dim top-margin spin row when top-hugging-mode is enabled');
+        assert(prefsSrc.includes('always visible above fullscreen windows without reserving workspace space'),
+            'prefs.js must clarify always-visible fullscreen behavior without reserving workspace space');
+
+        // Extension watcher & IslandShell wiring
+        assert(extSrc.includes("'top-hugging-mode'"),
+            'extension.js must watch top-hugging-mode for live relayout');
+        assert(shellSrc.includes('computeEffectiveTopMargin('),
+            'IslandShell must compute effective top margin via computeEffectiveTopMargin');
+        assert(shellSrc.includes('computeEffectiveCompactHeight('),
+            'IslandShell must compute effective compact height via computeEffectiveCompactHeight');
+        assert(shellSrc.includes('formatCompactSurfaceStyle('),
+            'IslandShell must format compact surface styles via formatCompactSurfaceStyle');
+        assert(shellSrc.includes('nomon-island-pill-top-hugging'),
+            'IslandShell must toggle .nomon-island-pill-top-hugging on surface');
+
+        // Zero workspace struts preserved everywhere
+        assert(!shellSrc.includes('affectsStruts: true'),
+            'IslandShell must never reserve workspace struts');
+        assert(!barrierSrc.includes('affectsStruts: true'),
+            'TopEdgeBarrier must never reserve workspace struts');
+        assert(shellSrc.includes('affectsStruts: false'),
+            'IslandShell must explicitly set affectsStruts: false');
+
+        // Stylesheet top-hugging rules
+        assert(cssSrc.includes('.nomon-island-pill-top-hugging'),
+            'stylesheet.css must define .nomon-island-pill-top-hugging');
+        assert(cssSrc.includes('.nomon-island-pill-top-hugging.nomon-island-pill-expanded'),
+            'stylesheet.css must define expanded top-hugging corner styling');
+        assert(cssSrc.includes('border-top-width: 0;'),
+            'stylesheet.css must remove top border in top-hugging mode');
     });
 });
 
