@@ -14,6 +14,7 @@ export class FullscreenService {
         this._tracker = tracker;
         this._settings = settings;
         this._onChange = onChange;
+        this._lastState = null;
         this._disposed = false;
 
         tracker.connect(global.display, 'in-fullscreen-changed', () => this.sync());
@@ -23,6 +24,7 @@ export class FullscreenService {
 
         tracker.addCleanup(() => {
             this._disposed = true;
+            this._lastState = null;
             this._onChange = null;
             this._settings = null;
             this._tracker = null;
@@ -41,11 +43,8 @@ export class FullscreenService {
         );
     }
 
-    isHiddenForFullscreen() {
+    isPrimaryMonitorFullscreen() {
         if (!this._isShellAlive())
-            return false;
-
-        if (!this._settings.get_boolean('hide-in-fullscreen'))
             return false;
 
         const primaryIndex = Main.layoutManager.primaryIndex;
@@ -63,9 +62,36 @@ export class FullscreenService {
         }
     }
 
+    getState() {
+        if (!this._isShellAlive()) {
+            return {
+                monitorInFullscreen: false,
+                hideInFullscreen: false,
+            };
+        }
+
+        return {
+            monitorInFullscreen: this.isPrimaryMonitorFullscreen(),
+            hideInFullscreen: Boolean(this._settings.get_boolean('hide-in-fullscreen')),
+        };
+    }
+
+    isHiddenForFullscreen() {
+        const {monitorInFullscreen, hideInFullscreen} = this.getState();
+        return Boolean(monitorInFullscreen && hideInFullscreen);
+    }
+
     sync() {
         if (!this._isShellAlive())
             return;
-        this._onChange?.(this.isHiddenForFullscreen());
+
+        const next = this.getState();
+        if (this._lastState &&
+            this._lastState.monitorInFullscreen === next.monitorInFullscreen &&
+            this._lastState.hideInFullscreen === next.hideInFullscreen)
+            return;
+
+        this._lastState = next;
+        this._onChange?.(next);
     }
 }

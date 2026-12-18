@@ -406,6 +406,18 @@ if [[ -n "${FS_BUMP_EXPANDED:-}" ]]; then
     exit 1
 fi
 
+# 6b-slide. Horizontal slide from off-center trigger point (x = 380, y = 0) to pill center must NOT flicker/hide
+pointer_move 500 2
+sleep 0.3
+pointer_move 640 16
+sleep 0.9
+FS_SLIDE_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
+echo "[scenario] Fullscreen horizontal slide to pill center: ${FS_SLIDE_PILL_POS:-not-found}"
+if [[ -z "${FS_SLIDE_PILL_POS:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen revealed pill vanished while sliding horizontally from trigger point to pill." >&2
+    exit 1
+fi
+
 # 6c. Off-center top-edge safety check (near browser tabs / left controls at x = 180 must NOT reveal)
 pointer_move 640 400
 sleep 2.2
@@ -420,5 +432,35 @@ if [[ -n "${FS_OFFCENTER_PILL_POS:-}" ]]; then
     echo "[scenario] ERROR: Fullscreen off-center top-edge push (x=180) unexpectedly revealed the pill." >&2
     exit 1
 fi
+
+# 6d. Fullscreen reveal stability with micro-pill-mode = true (must reveal full compact pill, not micro-capsule)
+set_pref "set_boolean('micro-pill-mode', true)" || exit 1
+sleep 0.4
+pointer_move 640 300
+sleep 0.2
+pointer_move 640 0
+sleep 0.7
+FS_MICRO_INFO_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
+echo "[scenario] Fullscreen reveal with micro-pill-mode=true compact info center: ${FS_MICRO_INFO_POS:-not-found}"
+if [[ -z "${FS_MICRO_INFO_POS:-}" ]]; then
+    echo "[scenario] ERROR: Fullscreen reveal with micro-pill-mode=true failed to show full compact pill." >&2
+    exit 1
+fi
+pointer_move 640 400
+sleep 1.2
+set_pref "set_boolean('micro-pill-mode', false)" || exit 1
+sleep 0.3
+
+# 6e. Fullscreen always-visible stability with hide-in-fullscreen = false
+set_pref "set_boolean('hide-in-fullscreen', false)" || exit 1
+sleep 0.7
+FS_ALWAYS_VISIBLE_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
+echo "[scenario] Fullscreen always-visible (hide-in-fullscreen=false) pill center: ${FS_ALWAYS_VISIBLE_POS:-not-found}"
+if [[ -z "${FS_ALWAYS_VISIBLE_POS:-}" ]]; then
+    echo "[scenario] ERROR: Island not visible in fullscreen when hide-in-fullscreen=false." >&2
+    exit 1
+fi
+set_pref "set_boolean('hide-in-fullscreen', true)" || exit 1
+sleep 0.4
 
 gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true

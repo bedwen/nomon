@@ -301,8 +301,8 @@ export default class DynamicIslandExtension extends Extension {
                 shell.relayout(true, 'resize');
         });
 
-        const fullscreenService = new FullscreenService(this._tracker, this._settings, hidden => {
-            shell.setFullscreenHidden(hidden);
+        const fullscreenService = new FullscreenService(this._tracker, this._settings, state => {
+            shell.setFullscreenState(state);
         });
 
         new KeybindingService(this._tracker, this._settings, {
@@ -331,7 +331,12 @@ export default class DynamicIslandExtension extends Extension {
             this._tracker,
             this._settings,
             ['hide-in-fullscreen', 'fullscreen-hover-reveal'],
-            () => fullscreenService.sync(),
+            changedKey => {
+                if (changedKey === 'fullscreen-hover-reveal')
+                    shell.syncFullscreenHoverReveal();
+                else
+                    fullscreenService.sync();
+            },
             {immediate: true}
         );
 

@@ -119,6 +119,12 @@ export class TopEdgeBarrier {
             this._rebuild();
     }
 
+    getSegment() {
+        if (this._destroyed)
+            return null;
+        return this._activeSegment ?? this._computeBarrierSegment();
+    }
+
     _isNormalActionMode() {
         return (Main.actionMode & Shell.ActionMode.NORMAL) !== 0;
     }
