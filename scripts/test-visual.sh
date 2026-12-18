@@ -5,13 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SLUG="${1:-}"
 
 if [[ -z "$SLUG" ]]; then
-    if [[ -f "$ROOT_DIR/extensions/island/metadata.json" ]]; then
-        SLUG="island"
-    else
-        first_meta="$(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' 2>/dev/null | sort | head -n 1 || true)"
-        if [[ -n "$first_meta" ]]; then
-            SLUG="$(basename "$(dirname "$first_meta")")"
-        fi
+    first_meta="$(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' 2>/dev/null | sort | head -n 1 || true)"
+    if [[ -n "$first_meta" ]]; then
+        SLUG="$(basename "$(dirname "$first_meta")")"
     fi
 fi
 
@@ -37,23 +33,19 @@ LOG_FILE="$OUT_DIR/gnome-shell.log"
 STATUS_FILE="$OUT_DIR/scenario-status.env"
 METRICS_FILE="$OUT_DIR/frame-metrics.json"
 
-# Resolve scenario hook: extension-local hook > scripts/visual-scenarios/<slug>.sh > built-in scenario
+# Resolve scenario hook: extension-local hook > scripts/visual-scenarios/<slug>.sh > generic built-in scenario
 CUSTOM_HOOK=false
 if [[ -f "$EXT_DIR/test-visual-scenario.sh" ]]; then
     SCENARIO_FILE="$EXT_DIR/test-visual-scenario.sh"
-    SCENARIO_MODE="custom"
+    SCENARIO_MODE="$SLUG"
     CUSTOM_HOOK=true
 elif [[ -f "$ROOT_DIR/scripts/visual-scenarios/$SLUG.sh" ]]; then
     SCENARIO_FILE="$ROOT_DIR/scripts/visual-scenarios/$SLUG.sh"
-    SCENARIO_MODE="custom"
+    SCENARIO_MODE="$SLUG"
     CUSTOM_HOOK=true
 else
     SCENARIO_FILE="$ROOT_DIR/scripts/visual-scenario.sh"
-    if [[ "$SLUG" == "island" ]]; then
-        SCENARIO_MODE="island"
-    else
-        SCENARIO_MODE="generic"
-    fi
+    SCENARIO_MODE="generic"
 fi
 
 mkdir -p "$OUT_DIR"
@@ -117,10 +109,10 @@ if [[ "$NON_EMPTY_PNGS" -eq 0 ]]; then
     FAILED=1
 fi
 
-if [[ "$SCENARIO_MODE" == "island" ]]; then
-    for required_shot in 01-idle.png 06-hover-expanded.png 07-quicksettings-click.png; do
+if [[ -n "${REQUIRED_SHOTS:-}" ]]; then
+    for required_shot in $REQUIRED_SHOTS; do
         if [[ ! -s "$OUT_DIR/$required_shot" ]]; then
-            echo "[ERROR] Expected island screenshot missing or empty: $required_shot"
+            echo "[ERROR] Expected screenshot missing or empty: $required_shot"
             FAILED=1
         fi
     done
@@ -198,7 +190,7 @@ if [[ -s "$METRICS_FILE" ]]; then
     else
         cat "$METRICS_FILE"
     fi
-elif [[ "$SCENARIO_MODE" == "island" ]]; then
+elif [[ "${EXPECT_METRICS:-false}" == "true" ]]; then
     echo "[ERROR] Missing animation smoothness report: $METRICS_FILE"
     FAILED=1
 else

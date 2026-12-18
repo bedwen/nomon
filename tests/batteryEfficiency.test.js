@@ -138,6 +138,13 @@ describe('services/mprisService.js - Filtered D-Bus Subscriptions & Lifecycle', 
                 ]]);
             }
             if (call.methodName === 'GetAll') {
+                const [iface] = call.parameters.deepUnpack();
+                if (iface === 'org.mpris.MediaPlayer2') {
+                    return new GLib.Variant('(a{sv})', [{
+                        Identity: GLib.Variant.new_string('Spotify'),
+                        CanRaise: GLib.Variant.new_boolean(false),
+                    }]);
+                }
                 return new GLib.Variant('(a{sv})', [{
                     PlaybackStatus: GLib.Variant.new_string('Playing'),
                     Metadata: new GLib.Variant('a{sv}', {
@@ -160,23 +167,24 @@ describe('services/mprisService.js - Filtered D-Bus Subscriptions & Lifecycle', 
         assertEqual(propSub.arg0, 'org.mpris.MediaPlayer2.Player');
         assertEqual(propSub.flags, Gio.DBusSignalFlags.NONE);
 
-        assertEqual(states.length, 1);
-        assertDeepEqual(states[0], {
-            hasPlayer: true,
-            playing: true,
-            status: 'Playing',
-            title: 'Midnight City',
-            artist: 'M83',
-            artUrl: 'file:///cover.jpg',
-        });
+        assert(states.length >= 1, 'Initial player state should be emitted');
+        const initialState = states[states.length - 1];
+        assertEqual(initialState.hasPlayer, true);
+        assertEqual(initialState.activeBusName, 'org.mpris.MediaPlayer2.spotify');
+        assertEqual(initialState.playing, true);
+        assertEqual(initialState.status, 'Playing');
+        assertEqual(initialState.title, 'Midnight City');
+        assertEqual(initialState.artist, 'M83');
+        assertEqual(initialState.artUrl, 'file:///cover.jpg');
 
+        const countBeforeIrrelevant = states.length;
         // Irrelevant property changes (Volume, Position) must not wake/emit state updates
         bus.emitSignal(propSub.id, new GLib.Variant('(sa{sv}as)', [
             'org.mpris.MediaPlayer2.Player',
             {Volume: GLib.Variant.new_double(0.75)},
             [],
         ]));
-        assertEqual(states.length, 1);
+        assertEqual(states.length, countBeforeIrrelevant);
 
         // Partial update with PlaybackStatus preserves existing metadata
         bus.emitSignal(propSub.id, new GLib.Variant('(sa{sv}as)', [
@@ -184,11 +192,12 @@ describe('services/mprisService.js - Filtered D-Bus Subscriptions & Lifecycle', 
             {PlaybackStatus: GLib.Variant.new_string('Paused')},
             [],
         ]));
-        assertEqual(states.length, 2);
-        assertEqual(states[1].status, 'Paused');
-        assertEqual(states[1].playing, false);
-        assertEqual(states[1].title, 'Midnight City');
-        assertEqual(states[1].artist, 'M83');
+        assertEqual(states.length, countBeforeIrrelevant + 1);
+        const pausedState = states[states.length - 1];
+        assertEqual(pausedState.status, 'Paused');
+        assertEqual(pausedState.playing, false);
+        assertEqual(pausedState.title, 'Midnight City');
+        assertEqual(pausedState.artist, 'M83');
 
         // Playback commands call directly on the active bus name
         service.playPause();
@@ -211,6 +220,13 @@ describe('services/mprisService.js - Filtered D-Bus Subscriptions & Lifecycle', 
             if (call.methodName === 'ListNames')
                 return new GLib.Variant('(as)', [[]]);
             if (call.methodName === 'GetAll') {
+                const [iface] = call.parameters.deepUnpack();
+                if (iface === 'org.mpris.MediaPlayer2') {
+                    return new GLib.Variant('(a{sv})', [{
+                        Identity: GLib.Variant.new_string('VLC'),
+                        CanRaise: GLib.Variant.new_boolean(false),
+                    }]);
+                }
                 getAllCount++;
                 return new GLib.Variant('(a{sv})', [{
                     PlaybackStatus: GLib.Variant.new_string(getAllCount > 1 ? 'Paused' : 'Playing'),

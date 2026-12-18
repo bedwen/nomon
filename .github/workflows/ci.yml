@@ -15,13 +15,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install GJS and GLib tooling
+      - name: Install GJS, GLib, and extension packaging tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y gjs gir1.2-glib-2.0 libglib2.0-bin jq make
+          sudo apt-get install -y --no-install-recommends \
+            gjs gir1.2-glib-2.0 libglib2.0-bin jq make zip gnome-shell
 
       - name: Run static quality checks
         run: make check
 
       - name: Run unit tests
         run: make test
+
+      - name: Build extensions and verify compiled schemas
+        run: |
+          make build
+          test -s dist/island@nomon.local/schemas/gschemas.compiled
+
+      - name: Package extensions and verify zip archives
+        run: |
+          make pack
+          test -s dist/island@nomon.local.shell-extension.zip
