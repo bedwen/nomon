@@ -5,14 +5,71 @@
  */
 
 import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
+const ANIMATION_SPEED_KEY = 'animation-speed';
+const MIN_SPEED_FACTOR = 0.5;
+const MAX_SPEED_FACTOR = 2.0;
+
+const MODIFIER_KEYVALS = new Set([
+    Gdk.KEY_Shift_L,
+    Gdk.KEY_Shift_R,
+    Gdk.KEY_Control_L,
+    Gdk.KEY_Control_R,
+    Gdk.KEY_Alt_L,
+    Gdk.KEY_Alt_R,
+    Gdk.KEY_Meta_L,
+    Gdk.KEY_Meta_R,
+    Gdk.KEY_Super_L,
+    Gdk.KEY_Super_R,
+    Gdk.KEY_Hyper_L,
+    Gdk.KEY_Hyper_R,
+    Gdk.KEY_ISO_Level3_Shift,
+    Gdk.KEY_ISO_Level5_Shift,
+    Gdk.KEY_Caps_Lock,
+    Gdk.KEY_Num_Lock,
+    Gdk.KEY_Scroll_Lock,
+]);
+
+function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+}
+
+function durationScaleToSpeed(durationScale) {
+    const safeScale = Number.isFinite(durationScale) && durationScale > 0 ? durationScale : 1.0;
+    return clamp(Math.round((1.0 / safeScale) * 10) / 10, MIN_SPEED_FACTOR, MAX_SPEED_FACTOR);
+}
+
+function speedToDurationScale(speed) {
+    const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+    return clamp(Math.round((1.0 / safeSpeed) * 100) / 100, MIN_SPEED_FACTOR, MAX_SPEED_FACTOR);
+}
+
+function isFunctionKey(keyval) {
+    return keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
+}
+
 export default class DynamicIslandPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
+        const signalIds = [];
+
+        const cleanupSignals = () => {
+            while (signalIds.length > 0) {
+                const id = signalIds.pop();
+                try {
+                    settings.disconnect(id);
+                } catch {
+                    // Settings or handler already disconnected
+                }
+            }
+        };
+        window.connect('destroy', cleanupSignals);
 
         const page = new Adw.PreferencesPage({
             title: 'General',
@@ -34,13 +91,15 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'Hide GNOME top panel',
             'Replaces the default top bar with the Nomon Island.'
         );
-        this._addSwitch(
+        const showPanelInOverviewRow = this._addSwitch(
             behaviorGroup,
             settings,
             'show-panel-in-overview',
             'Show top panel in Overview',
             'Temporarily reveal the default top bar inside Activities Overview.'
         );
+        settings.bind('hide-top-panel', showPanelInOverviewRow, 'sensitive', Gio.SettingsBindFlags.GET);
+
         this._addSwitch(
             behaviorGroup,
             settings,
@@ -48,13 +107,15 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'Auto-hide in fullscreen',
             'Slide the island away while watching videos or running fullscreen apps.'
         );
-        this._addSwitch(
+        const fullscreenHoverRevealRow = this._addSwitch(
             behaviorGroup,
             settings,
             'fullscreen-hover-reveal',
             'Reveal on top-edge hover in fullscreen',
             'Move the pointer to the top-center screen edge to slide the island down during fullscreen.'
         );
+        settings.bind('hide-in-fullscreen', fullscreenHoverRevealRow, 'sensitive', Gio.SettingsBindFlags.GET);
+
         this._addSwitch(
             behaviorGroup,
             settings,
@@ -77,6 +138,15 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'Style Quick Settings and Calendar popups with the Nomon Island obsidian palette.'
         );
 
+        // Shortcuts group
+        const shortcutsGroup = new Adw.PreferencesGroup({
+            title: 'Shortcuts',
+            description: 'Configure global keyboard shortcuts for toggling the island.',
+        });
+        page.add(shortcutsGroup);
+
+        this._addShortcutRow(shortcutsGroup, window, settings, signalIds);
+
         // System stats group
         const statsGroup = new Adw.PreferencesGroup({
             title: 'System Stats',
@@ -91,14 +161,14 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'Show CPU and memory usage',
             'Reads /proc asynchronously. Sampling pauses while the island is hidden.'
         );
-        this._addSwitch(
+        const statsTempRow = this._addSwitch(
             statsGroup,
             settings,
             'stats-show-temperature',
             'Show CPU temperature',
             'Adds the temperature when a supported hardware sensor is found.'
         );
-        this._addIntSpin(
+        const statsIntervalRow = this._addIntSpin(
             statsGroup,
             settings,
             'stats-update-interval',
@@ -108,6 +178,8 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             10,
             1
         );
+        settings.bind('show-system-stats', statsTempRow, 'sensitive', Gio.SettingsBindFlags.GET);
+        settings.bind('show-system-stats', statsIntervalRow, 'sensitive', Gio.SettingsBindFlags.GET);
 
         // Layout & Animation group
         const layoutGroup = new Adw.PreferencesGroup({
@@ -146,22 +218,22 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             540,
             8
         );
-        this._addDoubleSpin(
-            layoutGroup,
-            settings,
-            'animation-speed',
-            'Animation duration multiplier',
-            'Lower values feel snappier (0.5x – 2.0x).',
-            0.5,
-            2.0,
-            0.1
-        );
+        this._addAnimationSpeedRow(layoutGroup, settings, signalIds);
+
+        // Reset group
+        const resetGroup = new Adw.PreferencesGroup({
+            title: 'Reset',
+        });
+        page.add(resetGroup);
+
+        this._addResetRow(resetGroup, window, settings);
     }
 
     _addSwitch(group, settings, key, title, subtitle) {
         const row = new Adw.SwitchRow({title, subtitle});
         group.add(row);
         settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
+        return row;
     }
 
     _addIntSpin(group, settings, key, title, subtitle, min, max, step) {
@@ -177,21 +249,237 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         });
         group.add(row);
         settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+        return row;
     }
 
-    _addDoubleSpin(group, settings, key, title, subtitle, min, max, step) {
+    _addAnimationSpeedRow(group, settings, signalIds) {
+        let syncing = false;
+
         const row = new Adw.SpinRow({
-            title,
-            subtitle,
+            title: 'Animation speed',
+            subtitle: 'Higher values play transitions faster (0.5x slower – 2.0x faster).',
             digits: 1,
             adjustment: new Gtk.Adjustment({
-                lower: min,
-                upper: max,
-                step_increment: step,
-                value: settings.get_double(key),
+                lower: MIN_SPEED_FACTOR,
+                upper: MAX_SPEED_FACTOR,
+                step_increment: 0.1,
+                value: durationScaleToSpeed(settings.get_double(ANIMATION_SPEED_KEY)),
             }),
         });
         group.add(row);
-        settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+
+        row.connect('notify::value', () => {
+            if (syncing)
+                return;
+
+            syncing = true;
+            try {
+                const nextScale = speedToDurationScale(row.value);
+                if (Math.abs(settings.get_double(ANIMATION_SPEED_KEY) - nextScale) > 0.001)
+                    settings.set_double(ANIMATION_SPEED_KEY, nextScale);
+            } finally {
+                syncing = false;
+            }
+        });
+
+        const changedId = settings.connect(`changed::${ANIMATION_SPEED_KEY}`, () => {
+            if (syncing)
+                return;
+
+            syncing = true;
+            try {
+                row.value = durationScaleToSpeed(settings.get_double(ANIMATION_SPEED_KEY));
+            } finally {
+                syncing = false;
+            }
+        });
+        signalIds.push(changedId);
+
+        return row;
+    }
+
+    _addShortcutRow(group, window, settings, signalIds) {
+        const row = new Adw.ActionRow({
+            title: 'Toggle Nomon Island',
+            subtitle: 'Reveal the pill in fullscreen or toggle the expanded island.',
+            activatable: true,
+        });
+
+        const shortcutLabel = new Gtk.ShortcutLabel({
+            disabled_text: 'Disabled',
+            valign: Gtk.Align.CENTER,
+        });
+
+        const editBtn = new Gtk.Button({
+            label: 'Set',
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Capture a new keyboard shortcut',
+        });
+
+        const clearBtn = new Gtk.Button({
+            icon_name: 'edit-clear-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: 'Disable shortcut',
+        });
+
+        const syncShortcutUi = () => {
+            const shortcuts = settings.get_strv(TOGGLE_SHORTCUT_KEY);
+            const activeAccel = shortcuts.find(entry => entry && entry.trim().length > 0) ?? '';
+            shortcutLabel.accelerator = activeAccel;
+            clearBtn.sensitive = activeAccel.length > 0;
+        };
+
+        const openCaptureDialog = () => {
+            this._openShortcutCaptureDialog(window, settings);
+        };
+
+        row.add_suffix(shortcutLabel);
+        row.add_suffix(editBtn);
+        row.add_suffix(clearBtn);
+        row.set_activatable_widget(editBtn);
+
+        editBtn.connect('clicked', openCaptureDialog);
+        clearBtn.connect('clicked', () => {
+            settings.set_strv(TOGGLE_SHORTCUT_KEY, []);
+        });
+
+        const changedId = settings.connect(`changed::${TOGGLE_SHORTCUT_KEY}`, syncShortcutUi);
+        signalIds.push(changedId);
+
+        syncShortcutUi();
+        group.add(row);
+        return row;
+    }
+
+    _openShortcutCaptureDialog(parentWindow, settings) {
+        const dialog = new Gtk.Window({
+            title: 'Set Shortcut',
+            modal: true,
+            transient_for: parentWindow,
+            resizable: false,
+            default_width: 380,
+            default_height: 200,
+        });
+
+        const box = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 12,
+            margin_top: 24,
+            margin_bottom: 24,
+            margin_start: 24,
+            margin_end: 24,
+            valign: Gtk.Align.CENTER,
+            halign: Gtk.Align.CENTER,
+        });
+
+        const promptLabel = new Gtk.Label({
+            label: 'Press a new shortcut combination',
+            css_classes: ['title-3'],
+        });
+        const hintLabel = new Gtk.Label({
+            label: 'Press Escape to cancel, or Backspace to disable.',
+            css_classes: ['dim-label'],
+            wrap: true,
+            justify: Gtk.Justification.CENTER,
+        });
+        const errorLabel = new Gtk.Label({
+            label: '',
+            css_classes: ['error'],
+            visible: false,
+            wrap: true,
+            justify: Gtk.Justification.CENTER,
+        });
+
+        box.append(promptLabel);
+        box.append(hintLabel);
+        box.append(errorLabel);
+        dialog.set_child(box);
+
+        const keyController = new Gtk.EventControllerKey();
+        keyController.connect('key-pressed', (_controller, keyval, _keycode, state) => {
+            const mods = state & Gtk.accelerator_get_default_mod_mask();
+
+            if (keyval === Gdk.KEY_Escape && mods === 0) {
+                dialog.close();
+                return Gdk.EVENT_STOP;
+            }
+
+            if (keyval === Gdk.KEY_BackSpace && mods === 0) {
+                settings.set_strv(TOGGLE_SHORTCUT_KEY, []);
+                dialog.close();
+                return Gdk.EVENT_STOP;
+            }
+
+            if (MODIFIER_KEYVALS.has(keyval))
+                return Gdk.EVENT_STOP;
+
+            const nonShiftMask =
+                Gdk.ModifierType.CONTROL_MASK |
+                Gdk.ModifierType.ALT_MASK |
+                Gdk.ModifierType.SUPER_MASK |
+                Gdk.ModifierType.META_MASK |
+                Gdk.ModifierType.HYPER_MASK;
+
+            const hasPrimaryModifier = (mods & nonShiftMask) !== 0;
+            if ((!hasPrimaryModifier && !isFunctionKey(keyval)) || !Gtk.accelerator_valid(keyval, mods)) {
+                errorLabel.label = 'Include Ctrl, Alt, or Super with a key, or press a function key.';
+                errorLabel.visible = true;
+                return Gdk.EVENT_STOP;
+            }
+
+            const accelerator = Gtk.accelerator_name(keyval, mods);
+            if (!accelerator)
+                return Gdk.EVENT_STOP;
+
+            settings.set_strv(TOGGLE_SHORTCUT_KEY, [accelerator]);
+            dialog.close();
+            return Gdk.EVENT_STOP;
+        });
+
+        dialog.add_controller(keyController);
+        dialog.present();
+    }
+
+    _addResetRow(group, window, settings) {
+        const row = new Adw.ActionRow({
+            title: 'Reset all settings',
+            subtitle: 'Restore every Nomon Island preference and shortcut to its default value.',
+        });
+
+        const resetBtn = new Gtk.Button({
+            label: 'Reset to Defaults',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['destructive-action'],
+        });
+
+        resetBtn.connect('clicked', () => {
+            const confirmDialog = new Adw.AlertDialog({
+                heading: 'Reset All Settings?',
+                body: 'This will restore all Nomon Island preferences and keybindings to their default values.',
+            });
+            confirmDialog.add_response('cancel', 'Cancel');
+            confirmDialog.add_response('reset', 'Reset');
+            confirmDialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+            confirmDialog.set_default_response('cancel');
+            confirmDialog.set_close_response('cancel');
+
+            confirmDialog.connect('response', (_dialog, response) => {
+                if (response !== 'reset')
+                    return;
+
+                for (const key of settings.settings_schema.list_keys())
+                    settings.reset(key);
+
+                if (typeof window.add_toast === 'function')
+                    window.add_toast(new Adw.Toast({title: 'Settings reset to defaults'}));
+            });
+
+            confirmDialog.present(window);
+        });
+
+        row.add_suffix(resetBtn);
+        group.add(row);
+        return row;
     }
 }

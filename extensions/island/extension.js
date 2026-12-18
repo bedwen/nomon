@@ -82,12 +82,20 @@ export default class DynamicIslandExtension extends Extension {
             onNext: () => mprisService?.next(),
             onPrevious: () => mprisService?.previous(),
         });
+        const activateNotification = item => {
+            shell?.setExpanded(false);
+            if (!notificationService?.activate(item))
+                openCalendarTray();
+        };
+
         const notificationsSection = new NotificationsSectionView(this._tracker, {
             onClearAll: () => notificationService?.clearAll(),
             onOpenNotifications: openCalendarTray,
+            onActivateNotification: activateNotification,
+            onDismissNotification: item => notificationService?.dismiss(item),
         });
         const pushBannerView = new NotificationBannerView(this._tracker, {
-            onClick: () => openCalendarTray(),
+            onClick: item => activateNotification(item),
         });
 
         const expandedView = new ExpandedView(this._tracker, {

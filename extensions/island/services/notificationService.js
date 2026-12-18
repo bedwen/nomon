@@ -287,6 +287,8 @@ export class NotificationService {
             gicon: latest.gicon,
             iconName: latest.iconName || 'preferences-system-notifications-symbolic',
             notification: latest.notification,
+            source: latest.source,
+            isSummary: true,
         });
     }
 
@@ -304,6 +306,7 @@ export class NotificationService {
             gicon,
             iconName,
             notification,
+            source,
         };
     }
 
@@ -321,6 +324,67 @@ export class NotificationService {
             count: all.length,
             items: all.slice(0, MAX_RECENT_ITEMS),
         });
+    }
+
+    activate(item) {
+        if (!item || item.isSummary)
+            return false;
+
+        const notification = item.notification;
+        const source = item.source ?? notification?.source ?? null;
+
+        if (notification) {
+            this._removeQueuedNotification(notification);
+            if (typeof notification.activate === 'function') {
+                try {
+                    notification.activate();
+                    this._rebuildList();
+                    return true;
+                } catch {
+                    // Fall through to source/app activation
+                }
+            }
+        }
+
+        if (source) {
+            if (typeof source.open === 'function') {
+                try {
+                    source.open();
+                    return true;
+                } catch {
+                    // Fall through to app activation
+                }
+            }
+            if (typeof source.app?.activate === 'function') {
+                try {
+                    source.app.activate();
+                    return true;
+                } catch {
+                    // Activation unavailable
+                }
+            }
+        }
+
+        return false;
+    }
+
+    dismiss(item) {
+        const notification = item?.notification;
+        if (!notification)
+            return false;
+
+        this._removeQueuedNotification(notification);
+
+        const dismissedReason = MessageTray.NotificationDestroyedReason?.DISMISSED ?? 2;
+        try {
+            if (typeof notification.destroy === 'function')
+                notification.destroy(dismissedReason);
+        } catch {
+            // Notification already destroyed
+        }
+
+        this._rebuildList();
+        return true;
     }
 
     clearAll() {
