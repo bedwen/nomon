@@ -12,6 +12,7 @@ import GLib from 'gi://GLib';
 const DEFAULT_SMOOTH_THRESHOLD = 1.0;
 const DEFAULT_SMOOTH_COOLDOWN_MS = 180;
 const DEFAULT_SMOOTH_RESET_GAP_MS = 250;
+export const DEFAULT_VOLUME_SCROLL_STEP = 0.05;
 
 export const DEFAULT_SCROLL_DIRECTIONS = Object.freeze({
     UP: 0,
@@ -30,6 +31,7 @@ export class WorkspaceScrollController {
         threshold = DEFAULT_SMOOTH_THRESHOLD,
         cooldownMs = DEFAULT_SMOOTH_COOLDOWN_MS,
         resetGapMs = DEFAULT_SMOOTH_RESET_GAP_MS,
+        allowHorizontal = true,
         getNowMs = () => GLib.get_monotonic_time() / 1000,
     } = {}) {
         this._threshold = Number.isFinite(threshold) && threshold > 0
@@ -41,6 +43,7 @@ export class WorkspaceScrollController {
         this._resetGapMs = Number.isFinite(resetGapMs) && resetGapMs >= 0
             ? resetGapMs
             : DEFAULT_SMOOTH_RESET_GAP_MS;
+        this._allowHorizontal = Boolean(allowHorizontal);
         this._getNowMs = getNowMs;
 
         this._smoothAccum = 0;
@@ -67,13 +70,13 @@ export class WorkspaceScrollController {
 
         const dir = event.get_scroll_direction();
 
-        if (dir === directions.UP || dir === directions.LEFT) {
+        if (dir === directions.UP || (this._allowHorizontal && dir === directions.LEFT)) {
             this._smoothAccum = 0;
             this._lastSwitchMs = nowMs;
             return -1;
         }
 
-        if (dir === directions.DOWN || dir === directions.RIGHT) {
+        if (dir === directions.DOWN || (this._allowHorizontal && dir === directions.RIGHT)) {
             this._smoothAccum = 0;
             this._lastSwitchMs = nowMs;
             return 1;
@@ -101,7 +104,7 @@ export class WorkspaceScrollController {
             this._smoothAccum = 0;
         this._lastSmoothMs = nowMs;
 
-        const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+        const delta = this._allowHorizontal && Math.abs(dx) > Math.abs(dy) ? dx : dy;
         if (!Number.isFinite(delta) || delta === 0) {
             this._smoothAccum = 0;
             return 0;
@@ -127,6 +130,28 @@ export class WorkspaceScrollController {
     }
 }
 
+/**
+ * Translates a discrete or smooth Clutter scroll event into a signed volume
+ * delta (+stepSize for UP / SMOOTH dy < 0, -stepSize for DOWN / SMOOTH dy > 0,
+ * or 0 for ignored/emulated/sub-threshold events).
+ */
+export function resolveVolumeScrollDelta(
+    controller,
+    event,
+    directions = DEFAULT_SCROLL_DIRECTIONS,
+    stepSize = DEFAULT_VOLUME_SCROLL_STEP,
+    nowMs = undefined
+) {
+    if (!controller || !Number.isFinite(stepSize) || stepSize <= 0)
+        return 0;
+
+    const step = controller.handleScrollEvent(event, directions, nowMs);
+    if (step === 0)
+        return 0;
+
+    return -step * stepSize;
+}
+
 export class WorkspaceService {
     constructor(tracker, onChange, {
         workspaceManager = globalThis.global?.workspace_manager ?? null,
@@ -146,6 +171,7 @@ export class WorkspaceService {
             this._scope.connect(this._workspaceManager, 'notify::n-workspaces', onUpdate);
             this._scope.connect(this._workspaceManager, 'workspace-added', onUpdate);
             this._scope.connect(this._workspaceManager, 'workspace-removed', onUpdate);
+            this._scope.connect(this._workspaceManager, 'workspaces-reordered', onUpdate);
         }
 
         this._tracker.addCleanup(() => this.destroy());

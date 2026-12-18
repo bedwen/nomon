@@ -72,8 +72,14 @@ export default class DynamicIslandExtension extends Extension {
         };
 
         const compactView = new CompactView(this._tracker, {
-            onStopRecording: () => recordingService?.stop(),
-            onWorkspaceClick: toggleOverview,
+            onStopRecording: () => {
+                shell?.cancelHoverTimers();
+                recordingService?.stop();
+            },
+            onWorkspaceClick: () => {
+                shell?.cancelHoverTimers();
+                toggleOverview();
+            },
         });
         compactView.setWorkspaceIndicatorVisible(this._settings.get_boolean('show-workspace-indicator'));
 

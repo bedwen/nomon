@@ -23,9 +23,15 @@ import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     DEFAULT_SCROLL_DIRECTIONS,
+    DEFAULT_VOLUME_SCROLL_STEP,
     WorkspaceScrollController,
     WorkspaceService,
+    resolveVolumeScrollDelta,
 } from '../extensions/island/services/workspaceService.js';
+import {
+    canHoverExpand,
+    computeHorizontalScrollTarget,
+} from '../extensions/island/ui/motionLogic.js';
 
 /**
  * Deterministic mock Meta.WorkspaceManager for pure GJS testing.
@@ -111,6 +117,11 @@ class MockWorkspaceManager {
         this._rebuildWorkspaces(this._workspaces.length - 1);
         this.emit('workspace-removed');
         this.emit('notify::n-workspaces');
+    }
+
+    reorderActiveTo(index) {
+        this._activeIndex = index;
+        this.emit('workspaces-reordered');
     }
 
     get activeHandlerCount() {
@@ -281,6 +292,61 @@ describe('services/workspaceService.js - WorkspaceService', () => {
 
         tracker.dispose();
     });
+
+    test('emits updated state on workspaces-reordered and disconnects cleanly on destroy()', () => {
+        const tracker = new ResourceTracker();
+        const wm = new MockWorkspaceManager(4, 0);
+        const states = [];
+
+        const service = new WorkspaceService(tracker, state => states.push(state), {
+            workspaceManager: wm,
+        });
+        assertEqual(states.length, 1);
+        assertDeepEqual(states[0], {activeIndex: 0, displayIndex: 1, count: 4});
+
+        // Reordering workspaces shifts the active workspace index
+        wm.reorderActiveTo(2);
+        assertEqual(states.length, 2);
+        assertDeepEqual(states[1], {activeIndex: 2, displayIndex: 3, count: 4});
+
+        // Duplicate reorder without index change is deduplicated
+        wm.reorderActiveTo(2);
+        assertEqual(states.length, 2);
+
+        // destroy() must disconnect workspaces-reordered
+        service.destroy();
+        assertEqual(wm.activeHandlerCount, 0, 'destroy() must disconnect workspaces-reordered');
+        wm.reorderActiveTo(1);
+        assertEqual(states.length, 2, 'No updates should emit after destroy()');
+
+        tracker.dispose();
+    });
+
+    test('handles many-workspace state transitions cleanly (12 workspaces)', () => {
+        const tracker = new ResourceTracker();
+        const wm = new MockWorkspaceManager(12, 0);
+        const states = [];
+
+        const service = new WorkspaceService(tracker, state => states.push(state), {
+            workspaceManager: wm,
+            getCurrentTime: () => 4200,
+        });
+        assertDeepEqual(states[0], {activeIndex: 0, displayIndex: 1, count: 12});
+
+        // Jump to workspace 12 (index 11) and verify bounds clamping
+        assertEqual(service.activateWorkspace(11), true);
+        assertDeepEqual(states[states.length - 1], {activeIndex: 11, displayIndex: 12, count: 12});
+        assertEqual(service.switchRelative(1), false);
+        assertEqual(service.activateWorkspace(12), false);
+
+        // Step backward into middle of 12-workspace strip and back to first
+        assertEqual(service.switchRelative(-4), true);
+        assertDeepEqual(states[states.length - 1], {activeIndex: 7, displayIndex: 8, count: 12});
+        assertEqual(service.activateWorkspace(0), true);
+        assertDeepEqual(states[states.length - 1], {activeIndex: 0, displayIndex: 1, count: 12});
+
+        tracker.dispose();
+    });
 });
 
 describe('services/workspaceService.js - WorkspaceScrollController', () => {
@@ -361,6 +427,153 @@ describe('services/workspaceService.js - WorkspaceScrollController', () => {
         now += 16;
         assertEqual(controller.handleScrollEvent(createScrollEvent({direction: D.SMOOTH, dx: 0.5, dy: 0}), D), 1);
     });
+
+    test('volume fallback mode handles discrete, emulated, and smooth touchpad scroll events', () => {
+        let now = 3000;
+        const volumeScroll = new WorkspaceScrollController({
+            allowHorizontal: false,
+            threshold: 1.0,
+            cooldownMs: 40,
+            resetGapMs: 250,
+            getNowMs: () => now,
+        });
+        const D = DEFAULT_SCROLL_DIRECTIONS;
+
+        // Discrete UP -> +0.05, DOWN -> -0.05
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.UP}), D, DEFAULT_VOLUME_SCROLL_STEP),
+            0.05
+        );
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.DOWN}), D, DEFAULT_VOLUME_SCROLL_STEP),
+            -0.05
+        );
+
+        // Horizontal discrete & smooth events do not alter volume
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.LEFT}), D, DEFAULT_VOLUME_SCROLL_STEP),
+            0
+        );
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.RIGHT}), D, DEFAULT_VOLUME_SCROLL_STEP),
+            0
+        );
+        now += 100;
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.SMOOTH, dx: 2.0, dy: 0}), D),
+            0
+        );
+
+        // Emulated discrete events are ignored
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.UP, emulated: true}), D),
+            0
+        );
+
+        // Smooth touchpad dy < 0 maps to +0.05, dy > 0 maps to -0.05
+        now += 100;
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.SMOOTH, dy: -0.6}), D),
+            0
+        );
+        now += 16;
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.SMOOTH, dy: -0.5}), D),
+            0.05
+        );
+
+        // Cooldown suppresses rapid momentum burst
+        now += 10;
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.SMOOTH, dy: 1.5}), D),
+            0
+        );
+
+        // After cooldown elapses, smooth downward scroll maps to -0.05
+        now += 50;
+        assertEqual(
+            resolveVolumeScrollDelta(volumeScroll, createScrollEvent({direction: D.SMOOTH, dy: 1.2}), D),
+            -0.05
+        );
+    });
+});
+
+describe('Island Hover Guard & Horizontal Workspace Scroll Math', () => {
+    test('canHoverExpand() only permits expansion while alive, visible, outside overview, and compact', () => {
+        assertEqual(canHoverExpand({
+            destroyed: false,
+            hiddenForFullscreen: false,
+            inOverview: false,
+            mode: 'compact',
+        }), true);
+
+        assertEqual(canHoverExpand({destroyed: true, mode: 'compact'}), false);
+        assertEqual(canHoverExpand({hiddenForFullscreen: true, mode: 'compact'}), false);
+        assertEqual(canHoverExpand({inOverview: true, mode: 'compact'}), false);
+        assertEqual(canHoverExpand({mode: 'expanded'}), false);
+        assertEqual(canHoverExpand({mode: 'push'}), false);
+    });
+
+    test('computeHorizontalScrollTarget() scrolls active pill into view across 12 workspaces and guards unallocated states', () => {
+        // 12 pills * 30px each = 360px total width inside 220px viewport
+        // Pill 10 at [270, 294] is right of viewport [0, 220] -> scrolls to 74
+        assertEqual(computeHorizontalScrollTarget({
+            current: 0,
+            lower: 0,
+            upper: 360,
+            pageSize: 220,
+            actorLeft: 270,
+            actorRight: 294,
+        }), 74);
+
+        // Pill 2 at [30, 54] is left of viewport [100, 320] -> scrolls left to 30
+        assertEqual(computeHorizontalScrollTarget({
+            current: 100,
+            lower: 0,
+            upper: 360,
+            pageSize: 220,
+            actorLeft: 30,
+            actorRight: 54,
+        }), 30);
+
+        // Pill already fully visible inside [100, 320] -> no scroll needed (null)
+        assertEqual(computeHorizontalScrollTarget({
+            current: 100,
+            lower: 0,
+            upper: 360,
+            pageSize: 220,
+            actorLeft: 150,
+            actorRight: 174,
+        }), null);
+
+        // Fits without scrolling (1-6 workspaces: upper <= pageSize) -> null
+        assertEqual(computeHorizontalScrollTarget({
+            current: 0,
+            lower: 0,
+            upper: 180,
+            pageSize: 220,
+            actorLeft: 120,
+            actorRight: 144,
+        }), null);
+
+        // Headless / unallocated states (zero pageSize or NaN) -> safe null
+        assertEqual(computeHorizontalScrollTarget({
+            current: 0,
+            lower: 0,
+            upper: 360,
+            pageSize: 0,
+            actorLeft: 0,
+            actorRight: 24,
+        }), null);
+        assertEqual(computeHorizontalScrollTarget({
+            current: Number.NaN,
+            lower: 0,
+            upper: 360,
+            pageSize: 220,
+            actorLeft: 0,
+            actorRight: 24,
+        }), null);
+    });
 });
 
 describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts', () => {
@@ -374,7 +587,7 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
         assert(src.includes('tracker.connect(this._workspaceBtn'), 'Badge click must be tracked via ResourceTracker');
     });
 
-    test('workspaceSectionView.js manages dynamic pills with createScope() and accessibility', async () => {
+    test('workspaceSectionView.js manages dynamic pills with createScope(), horizontal ScrollView, and accessibility', async () => {
         const src = await readTextFile('extensions/island/ui/workspaceSectionView.js');
 
         assert(src.includes('this._tracker.createScope()'), 'Dynamic pills must use ResourceTracker.createScope()');
@@ -382,28 +595,57 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
         assert(src.includes('accessible_name: `Switch to workspace ${displayIndex}`'),
             'Every workspace pill St.Button must set accessible_name at construction');
         assert(src.includes('nomon-island-workspace-pill-active'), 'Must highlight active workspace pill');
+        assert(src.includes('new St.ScrollView('), 'Workspace pills must be wrapped in an St.ScrollView');
+        assert(src.includes("style_class: 'nomon-island-workspace-scroll'"), 'ScrollView must use nomon-island-workspace-scroll style class');
+        assert(src.includes('this._pillsScroll.set_child(this._pillsBox)'), 'ScrollView must attach pillsBox via GNOME Shell 50 set_child() API');
+        assert(src.includes('computeHorizontalScrollTarget('), 'WorkspaceSectionView must keep active pill scrolled into view');
     });
 
-    test('islandShell.js, extension.js, schema, and prefs wire all 3 workspace layers', async () => {
-        const [shellSrc, extSrc, schemaSrc, prefsSrc, cssSrc] = await Promise.all([
+    test('islandShell.js, extension.js, schema, and prefs wire all 3 workspace layers and Wave 5 fixes', async () => {
+        const [shellSrc, extSrc, schemaSrc, prefsSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
             readTextFile('extensions/island/stylesheet.css'),
+            readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
         assert(shellSrc.includes('workspace-scroll-switch'), 'IslandShell must check workspace-scroll-switch setting');
         assert(shellSrc.includes('WorkspaceScrollController'), 'IslandShell must use WorkspaceScrollController');
+        assert(shellSrc.includes('resolveVolumeScrollDelta('), 'IslandShell must support smooth touchpad scrolling for volume');
+        assert(
+            shellSrc.includes("if (this._mode !== 'compact')\n                return Clutter.EVENT_PROPAGATE;"),
+            'IslandShell scroll-event must propagate immediately outside compact mode'
+        );
+        assert(shellSrc.includes('canHoverExpand('), 'IslandShell _hoverOpenTimer callback must guard hover expansion');
+        assert(shellSrc.includes('cancelHoverTimers()'), 'IslandShell must expose cancelHoverTimers() for compact control callbacks');
+        assert(
+            shellSrc.includes('setExpanded(expanded) {\n        this._cancelHoverTimers();'),
+            'IslandShell.setExpanded() must cancel hover timers at entry'
+        );
+        assert(
+            shellSrc.includes('setMode(nextMode, {source = \'manual\', focus = false} = {}) {\n        this._cancelHoverTimers();'),
+            'IslandShell.setMode() must cancel hover timers at entry'
+        );
+        assert(
+            shellSrc.includes('if (shouldHide)\n            this._cancelHoverTimers();'),
+            'IslandShell._applyVisibility() must cancel hover timers on fullscreen hide'
+        );
         assert(extSrc.includes('WorkspaceService'), 'extension.js must wire WorkspaceService');
         assert(extSrc.includes('WorkspaceSectionView'), 'extension.js must wire WorkspaceSectionView');
         assert(extSrc.includes("'show-workspace-indicator'"), 'extension.js must watch show-workspace-indicator');
+        assert(extSrc.includes('shell?.cancelHoverTimers()'), 'extension.js must cancel hover timers before compact control callbacks');
         assert(schemaSrc.includes('name="show-workspace-indicator"'), 'Schema must define show-workspace-indicator');
         assert(schemaSrc.includes('name="workspace-scroll-switch"'), 'Schema must define workspace-scroll-switch');
         assert(prefsSrc.includes("'show-workspace-indicator'"), 'prefs.js must expose show-workspace-indicator toggle');
         assert(prefsSrc.includes("'workspace-scroll-switch'"), 'prefs.js must expose workspace-scroll-switch toggle');
         assert(cssSrc.includes('.nomon-island-workspace-badge'), 'stylesheet.css must style compact workspace badge');
+        assert(cssSrc.includes('.nomon-island-workspace-scroll'), 'stylesheet.css must style workspace horizontal ScrollView');
         assert(cssSrc.includes('.nomon-island-workspace-pill-active'), 'stylesheet.css must style active workspace pill');
+        assert(visualSrc.includes('nomon-island-workspace-badge'), 'Visual test scenario must verify compact workspace badge');
+        assert(visualSrc.includes('nomon-island-workspace-row'), 'Visual test scenario must verify expanded workspace row');
+        assert(visualSrc.includes('06b-workspace-switch'), 'Visual test scenario must capture workspace switch screenshot');
     });
 });
 

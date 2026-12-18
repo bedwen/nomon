@@ -13,8 +13,12 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {WorkspaceScrollController} from '../services/workspaceService.js';
-import {RelayoutCache} from './motionLogic.js';
+import {
+    DEFAULT_VOLUME_SCROLL_STEP,
+    WorkspaceScrollController,
+    resolveVolumeScrollDelta,
+} from '../services/workspaceService.js';
+import {RelayoutCache, canHoverExpand} from './motionLogic.js';
 
 const MIN_PILL_DIMENSION = 1;
 const DEFAULT_COMPACT_WIDTH = 150;
@@ -28,6 +32,7 @@ const HOVER_CLOSE_DELAY_MS = 320;
 const FULLSCREEN_PEEK_GRACE_MS = 1800;
 const FULLSCREEN_REHIDE_DELAY_MS = 500;
 const PUSH_AUTO_DISMISS_MS = 4500;
+const VOLUME_SMOOTH_COOLDOWN_MS = 40;
 
 export class IslandShell {
     constructor(tracker, settings, {
@@ -51,6 +56,10 @@ export class IslandShell {
         this._onWorkspaceStep = onWorkspaceStep;
         this._onVisibilityChanged = onVisibilityChanged;
         this._workspaceScroll = new WorkspaceScrollController();
+        this._volumeScroll = new WorkspaceScrollController({
+            allowHorizontal: false,
+            cooldownMs: VOLUME_SMOOTH_COOLDOWN_MS,
+        });
 
         this._mode = 'compact';
         this._expandSource = null;
@@ -299,7 +308,13 @@ export class IslandShell {
 
             this._hoverOpenTimer = this._tracker.timeout(HOVER_OPEN_DELAY_MS, () => {
                 this._hoverOpenTimer = 0;
-                this.setMode('expanded', {source: 'hover'});
+                if (canHoverExpand({
+                    destroyed: this._destroyed,
+                    hiddenForFullscreen: this._hiddenForFullscreen,
+                    inOverview: this._inOverview,
+                    mode: this._mode,
+                }))
+                    this.setMode('expanded', {source: 'hover'});
                 return false;
             });
             return Clutter.EVENT_PROPAGATE;
@@ -351,27 +366,45 @@ export class IslandShell {
         });
         this._compactView.clickActor.add_action(compactClick);
 
-        // Mouse wheel over the compact pill switches workspaces when enabled;
-        // otherwise it adjusts system volume directly.
+        // Mouse wheel or touchpad scroll over the compact pill switches
+        // workspaces when enabled; otherwise it adjusts system volume directly.
+        // Expanded and push modes always propagate so child controls scroll cleanly.
         this._tracker.connect(this._pill, 'scroll-event', (_actor, event) => {
-            if (this._mode === 'compact' && this._settings.get_boolean('workspace-scroll-switch')) {
+            if (this._mode !== 'compact')
+                return Clutter.EVENT_PROPAGATE;
+
+            if (this._settings.get_boolean('workspace-scroll-switch')) {
+                this._cancelHoverTimers();
                 const step = this._workspaceScroll.handleScrollEvent(event, Clutter.ScrollDirection);
                 if (step !== 0)
                     this._onWorkspaceStep?.(step);
                 return Clutter.EVENT_STOP;
             }
 
+            if (typeof event.is_pointer_emulated === 'function' && event.is_pointer_emulated())
+                return Clutter.EVENT_STOP;
+
             const dir = event.get_scroll_direction();
-            if (dir === Clutter.ScrollDirection.UP) {
-                this._onVolumeStep?.(0.05);
-                return Clutter.EVENT_STOP;
-            }
-            if (dir === Clutter.ScrollDirection.DOWN) {
-                this._onVolumeStep?.(-0.05);
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
+            if (dir !== Clutter.ScrollDirection.UP &&
+                dir !== Clutter.ScrollDirection.DOWN &&
+                dir !== Clutter.ScrollDirection.SMOOTH)
+                return Clutter.EVENT_PROPAGATE;
+
+            this._cancelHoverTimers();
+            const delta = resolveVolumeScrollDelta(
+                this._volumeScroll,
+                event,
+                Clutter.ScrollDirection,
+                DEFAULT_VOLUME_SCROLL_STEP
+            );
+            if (delta !== 0)
+                this._onVolumeStep?.(delta);
+            return Clutter.EVENT_STOP;
         });
+    }
+
+    cancelHoverTimers() {
+        this._cancelHoverTimers();
     }
 
     _cancelHoverTimers() {
@@ -443,6 +476,8 @@ export class IslandShell {
     }
 
     setOverviewActive(inOverview) {
+        if (inOverview)
+            this._cancelHoverTimers();
         if (this._inOverview === inOverview)
             return;
         this._inOverview = inOverview;
@@ -579,6 +614,8 @@ export class IslandShell {
             return;
 
         const shouldHide = this._inFullscreen && !this._fullscreenPeek;
+        if (shouldHide)
+            this._cancelHoverTimers();
         if (this._hiddenForFullscreen !== shouldHide) {
             this._hiddenForFullscreen = shouldHide;
             if (shouldHide && this._mode !== 'compact')
@@ -597,6 +634,7 @@ export class IslandShell {
     }
 
     setExpanded(expanded) {
+        this._cancelHoverTimers();
         this.setMode(expanded ? 'expanded' : 'compact', {source: 'manual'});
     }
 
@@ -628,12 +666,14 @@ export class IslandShell {
     }
 
     setMode(nextMode, {source = 'manual', focus = false} = {}) {
+        this._cancelHoverTimers();
         if (this._destroyed || this._mode === nextMode || !this._pill || !this._surface)
             return;
 
         const prevMode = this._mode;
         this._mode = nextMode;
         this._workspaceScroll.reset();
+        this._volumeScroll.reset();
 
         if (nextMode !== 'push')
             this._cancelPushTimer();

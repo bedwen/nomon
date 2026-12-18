@@ -9,6 +9,8 @@
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
+import {computeHorizontalScrollTarget} from './motionLogic.js';
+
 const FALLBACK_ROW_HEIGHT = 40;
 
 function getScaleFactor() {
@@ -38,13 +40,23 @@ export class WorkspaceSectionView {
         });
         this.actor.add_child(this._headingLabel);
 
+        this._pillsScroll = new St.ScrollView({
+            style_class: 'nomon-island-workspace-scroll',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            hscrollbar_policy: St.PolicyType.AUTOMATIC,
+            vscrollbar_policy: St.PolicyType.NEVER,
+            overlay_scrollbars: true,
+        });
+
         this._pillsBox = new St.BoxLayout({
             style_class: 'nomon-island-workspace-pills',
             x_expand: true,
             x_align: Clutter.ActorAlign.END,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this.actor.add_child(this._pillsBox);
+        this._pillsScroll.set_child(this._pillsBox);
+        this.actor.add_child(this._pillsScroll);
 
         this._tracker.addCleanup(() => this._clearPills());
     }
@@ -107,22 +119,68 @@ export class WorkspaceSectionView {
         if (safeCount !== this._renderedCount)
             this._rebuildPills(safeCount);
 
+        let activeButton = null;
         for (let i = 0; i < this._pillButtons.length; i++) {
             const btn = this._pillButtons[i];
             const isActive = i === activeIndex;
             const displayIndex = i + 1;
 
-            if (isActive)
+            if (isActive) {
                 btn.add_style_class_name('nomon-island-workspace-pill-active');
-            else
+                activeButton = btn;
+            } else {
                 btn.remove_style_class_name('nomon-island-workspace-pill-active');
+            }
 
             btn.accessible_name = isActive
                 ? `Workspace ${displayIndex} (active)`
                 : `Switch to workspace ${displayIndex}`;
         }
 
+        if (activeButton) {
+            if (!this._ensurePillVisible(activeButton)) {
+                this._pillScope?.idle(() => {
+                    this._ensurePillVisible(activeButton);
+                    return false;
+                });
+            }
+        }
+
         return visibilityChanged || safeCount !== previousCount;
+    }
+
+    _ensurePillVisible(button) {
+        if (!button || !this._pillsScroll)
+            return false;
+
+        try {
+            if (typeof button.has_allocation === 'function' && !button.has_allocation())
+                return false;
+
+            const adjustment = this._pillsScroll.hadjustment ?? this._pillsScroll.get_hadjustment?.();
+            if (!adjustment)
+                return false;
+
+            const box = button.get_allocation_box?.();
+            if (!box)
+                return false;
+
+            const target = computeHorizontalScrollTarget({
+                current: adjustment.value,
+                lower: adjustment.lower ?? 0,
+                upper: adjustment.upper,
+                pageSize: adjustment.page_size,
+                actorLeft: box.x1,
+                actorRight: box.x2,
+            });
+            if (target !== null)
+                adjustment.value = target;
+
+            return Number.isFinite(adjustment.page_size) && adjustment.page_size > 0;
+        } catch {
+            // Safe no-op in headless or unallocated states
+            return false;
+        }
     }
 
     getPreferredHeight(forWidth = -1) {

@@ -535,6 +535,11 @@
     color: rgba(245, 245, 247, 0.68);
 }
 
+.nomon-island-workspace-scroll {
+    margin: 0;
+    padding: 0;
+}
+
 .nomon-island-workspace-pills {
     spacing: 6px;
 }

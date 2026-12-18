@@ -24,10 +24,17 @@ island_cleanup() {
 visual_register_cleanup island_cleanup
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 06-hover-expanded.png 07-quicksettings-click.png" "true" || exit 1
+    "01-idle.png 06-hover-expanded.png 06b-workspace-switch.png 07-quicksettings-click.png" "true" || exit 1
 
-# 1. Idle compact pill
+# 1. Idle compact pill and workspace badge verification
 shot 01-idle || exit 1
+
+BADGE_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-badge')")"
+echo "[scenario] Compact workspace badge center: ${BADGE_POS:-not-found}"
+if [[ -z "${BADGE_POS:-}" ]]; then
+    echo "[scenario] ERROR: Compact workspace badge (.nomon-island-workspace-badge) not visible in idle state." >&2
+    exit 1
+fi
 
 # 2. Live push notification (single banner)
 notify-send "Dynamic Island" "Live push notification verified!" 2>/dev/null || true
@@ -64,6 +71,52 @@ else
 fi
 sleep 1.0
 shot 06-hover-expanded || exit 1
+
+# 5a. Expanded workspace switcher verification: assert row/pills, switch to workspace 2, restore workspace 1
+shell_eval_checked "ensure_two_workspaces" "
+    (() => {
+        const wm = global.workspace_manager;
+        while (wm.get_n_workspaces() < 2)
+            wm.append_new_workspace(false, global.get_current_time());
+        return String(wm.get_n_workspaces());
+    })();" >/dev/null || exit 1
+sleep 0.3
+
+WS_ROW_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
+echo "[scenario] Expanded workspace row center: ${WS_ROW_POS:-not-found}"
+if [[ -z "${WS_ROW_POS:-}" ]]; then
+    echo "[scenario] ERROR: Expanded workspace row (.nomon-island-workspace-row) not rendered." >&2
+    exit 1
+fi
+
+WS_PILL2_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-pill') && (a.label === '2' || a.get_label?.() === '2')")"
+echo "[scenario] Workspace pill 2 center: ${WS_PILL2_POS:-not-found}"
+if [[ -z "${WS_PILL2_POS:-}" ]]; then
+    echo "[scenario] ERROR: Workspace pill 2 (.nomon-island-workspace-pill) not rendered." >&2
+    exit 1
+fi
+
+read -r W2X W2Y <<<"$WS_PILL2_POS"
+pointer_move "$W2X" "$W2Y"
+sleep 0.2
+pointer_click
+sleep 0.5
+
+ACTIVE_WS_OUT="$(shell_eval_checked "verify_workspace_index_1" "String(global.workspace_manager.get_active_workspace_index());")" || exit 1
+if [[ "$ACTIVE_WS_OUT" != *"'1'"* && "$ACTIVE_WS_OUT" != *'"1"'* ]]; then
+    echo "[scenario] ERROR: Expected active workspace index 1 after clicking pill 2, got: $ACTIVE_WS_OUT" >&2
+    exit 1
+fi
+shot 06b-workspace-switch || exit 1
+
+shell_eval_checked "restore_workspace_0" "
+    (() => {
+        const ws = global.workspace_manager.get_workspace_by_index(0);
+        if (ws)
+            ws.activate(global.get_current_time());
+        return String(global.workspace_manager.get_active_workspace_index());
+    })();" >/dev/null || exit 1
+sleep 0.4
 
 # Locate the Quick Settings / System action button reliably on GNOME Shell 50
 SYSTEM_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-action-btn') && find(a, c => c.text === 'System' || c.get_text?.() === 'System' || c.icon_name === 'emblem-system-symbolic' || c.get_icon_name?.() === 'emblem-system-symbolic')")"
