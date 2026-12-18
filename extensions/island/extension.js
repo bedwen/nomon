@@ -14,6 +14,7 @@ import {watchSetting, watchSettings} from './lib/shared/settings.js';
 
 import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
+import {DndService} from './services/dndService.js';
 import {FullscreenService} from './services/fullscreenService.js';
 import {KeybindingService} from './services/keybindingService.js';
 import {MprisService} from './services/mprisService.js';
@@ -33,6 +34,13 @@ import {IslandShell} from './ui/islandShell.js';
 import {MediaCardView} from './ui/mediaCardView.js';
 import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
+import {
+    DEFAULT_PILL_ITEMS,
+    applyLegacyToggleToPillItems,
+    arePillItemListsEqual,
+    sanitizePillItems,
+} from './ui/pillCustomizationLogic.js';
+import {PillEditorView} from './ui/pillEditorView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
 import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
 
@@ -52,6 +60,7 @@ export default class DynamicIslandExtension extends Extension {
         let notificationService = null;
         let recordingService = null;
         let volumeService = null;
+        let dndService = null;
         let statsService = null;
         let workspaceService = null;
 
@@ -81,9 +90,49 @@ export default class DynamicIslandExtension extends Extension {
                 shell?.cancelHoverTimers();
                 toggleOverview();
             },
+            onToggleMute: () => {
+                shell?.cancelHoverTimers();
+                volumeService?.toggleMute();
+            },
+            onToggleDnd: () => {
+                shell?.cancelHoverTimers();
+                dndService?.toggle();
+            },
+            onOpenQuickSettings: () => {
+                shell?.cancelHoverTimers();
+                openQuickSettings();
+            },
+            onScreenshot: () => {
+                shell?.cancelHoverTimers();
+                openScreenshot();
+            },
         });
+
+        const readSanitizedPillItems = () => sanitizePillItems(this._settings.get_strv('pill-items'));
+        const persistPillItems = nextItems => {
+            const sanitized = sanitizePillItems(nextItems);
+            const current = this._settings.get_strv('pill-items');
+            if (!arePillItemListsEqual(current, sanitized))
+                this._settings.set_strv('pill-items', sanitized);
+
+            const wantWorkspace = sanitized.includes('workspace');
+            if (this._settings.get_boolean('show-workspace-indicator') !== wantWorkspace)
+                this._settings.set_boolean('show-workspace-indicator', wantWorkspace);
+
+            const wantStats = sanitized.includes('stats');
+            if (this._settings.get_boolean('show-system-stats') !== wantStats)
+                this._settings.set_boolean('show-system-stats', wantStats);
+
+            return sanitized;
+        };
+
+        const initialPillItems = readSanitizedPillItems();
         const initialWorkspaceStyle = this._settings.get_string('workspace-indicator-style');
-        compactView.setWorkspaceIndicatorVisible(this._settings.get_boolean('show-workspace-indicator'));
+        compactView.setPillItems(initialPillItems);
+        compactView.setWorkspaceIndicatorVisible(
+            initialPillItems.includes('workspace') &&
+            this._settings.get_boolean('show-workspace-indicator')
+        );
         compactView.setWorkspaceIndicatorStyle(initialWorkspaceStyle);
 
         const workspaceSection = new WorkspaceSectionView(this._tracker, {
@@ -120,10 +169,27 @@ export default class DynamicIslandExtension extends Extension {
             onClick: item => activateNotification(item),
         });
 
+        const pillEditorView = new PillEditorView(this._tracker, {
+            onChangeItems: nextItems => {
+                const sanitized = persistPillItems(nextItems);
+                compactView.setPillItems(sanitized);
+                shell?.relayout(true, 'resize');
+            },
+            onResetItems: () => {
+                const defaults = persistPillItems(DEFAULT_PILL_ITEMS);
+                compactView.setPillItems(defaults);
+                pillEditorView.setItems(defaults);
+                shell?.relayout(true, 'resize');
+            },
+        });
+        pillEditorView.setItems(initialPillItems);
+
         const expandedView = new ExpandedView(this._tracker, {
             sections: [workspaceSection, quickControlsSection, mediaCardView, notificationsSection],
+            editorSection: pillEditorView,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
+            onToggleEditMode: () => shell?.toggleEditMode(),
             onOpenQuickSettings: openQuickSettings,
         });
 
@@ -157,6 +223,13 @@ export default class DynamicIslandExtension extends Extension {
 
         volumeService = new VolumeService(this._tracker, volumeState => {
             quickControlsSection.updateVolume(volumeState);
+            if (compactView.updateVolume(volumeState))
+                shell.relayout(true, 'resize');
+        });
+
+        dndService = new DndService(this._tracker, dndState => {
+            if (compactView.updateDnd(dndState))
+                shell.relayout(true, 'resize');
         });
 
         mprisService = new MprisService(this._tracker, mediaState => {
@@ -243,7 +316,18 @@ export default class DynamicIslandExtension extends Extension {
             this._tracker,
             this._settings,
             ['show-system-stats', 'stats-show-temperature', 'stats-update-interval'],
-            () => statsService.sync(),
+            changedKey => {
+                if (changedKey === 'show-system-stats') {
+                    const showStats = this._settings.get_boolean('show-system-stats');
+                    const next = applyLegacyToggleToPillItems(readSanitizedPillItems(), 'stats', showStats);
+                    if (next.changed) {
+                        this._settings.set_strv('pill-items', next.items);
+                        compactView.setPillItems(next.items);
+                        pillEditorView.setItems(next.items);
+                    }
+                }
+                statsService.sync();
+            },
             {immediate: true}
         );
 
@@ -257,10 +341,31 @@ export default class DynamicIslandExtension extends Extension {
                 'expanded-width',
                 'show-workspace-indicator',
                 'workspace-indicator-style',
+                'pill-items',
             ],
-            () => {
+            changedKey => {
+                let activeItems = readSanitizedPillItems();
+                if (changedKey === 'show-workspace-indicator') {
+                    const showWs = this._settings.get_boolean('show-workspace-indicator');
+                    const next = applyLegacyToggleToPillItems(activeItems, 'workspace', showWs, 0);
+                    if (next.changed) {
+                        activeItems = next.items;
+                        this._settings.set_strv('pill-items', activeItems);
+                    }
+                } else if (changedKey === 'pill-items') {
+                    const wantWorkspace = activeItems.includes('workspace');
+                    if (this._settings.get_boolean('show-workspace-indicator') !== wantWorkspace)
+                        this._settings.set_boolean('show-workspace-indicator', wantWorkspace);
+                    const wantStats = activeItems.includes('stats');
+                    if (this._settings.get_boolean('show-system-stats') !== wantStats)
+                        this._settings.set_boolean('show-system-stats', wantStats);
+                }
+
                 const workspaceStyle = this._settings.get_string('workspace-indicator-style');
+                compactView.setPillItems(activeItems);
+                pillEditorView.setItems(activeItems);
                 compactView.setWorkspaceIndicatorVisible(
+                    activeItems.includes('workspace') &&
                     this._settings.get_boolean('show-workspace-indicator')
                 );
                 compactView.setWorkspaceIndicatorStyle(workspaceStyle);

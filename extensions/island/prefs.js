@@ -14,6 +14,19 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
 const ANIMATION_SPEED_KEY = 'animation-speed';
 const WORKSPACE_INDICATOR_STYLE_KEY = 'workspace-indicator-style';
+const PILL_ITEMS_KEY = 'pill-items';
+const PILL_ITEM_LABELS = Object.freeze({
+    workspace: 'Workspaces',
+    media: 'Media',
+    clock: 'Clock',
+    notifications: 'Notifications',
+    battery: 'Battery',
+    stats: 'System Stats',
+    volume: 'Mute Toggle',
+    dnd: 'Do Not Disturb',
+    settings: 'Quick Settings',
+    screenshot: 'Screenshot',
+});
 const WORKSPACE_STYLE_LABELS = ['GNOME Dots', 'Numbers'];
 const WORKSPACE_STYLE_VALUES = ['dots', 'numbers'];
 const MIN_SPEED_FACTOR = 0.5;
@@ -256,6 +269,14 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             8
         );
         this._addAnimationSpeedRow(layoutGroup, settings, signalIds);
+
+        // Compact Pill customization group
+        const pillGroup = new Adw.PreferencesGroup({
+            title: 'Compact Pill Layout',
+            description: 'Click the Edit (pencil) button in the expanded Island header to add, remove, or drag-reorder compact pill modules.',
+        });
+        page.add(pillGroup);
+        this._addPillLayoutRow(pillGroup, window, settings, signalIds);
 
         // Reset group
         const resetGroup = new Adw.PreferencesGroup({
@@ -522,6 +543,44 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
         dialog.add_controller(keyController);
         dialog.present();
+    }
+
+    _addPillLayoutRow(group, window, settings, signalIds) {
+        const formatSummary = () => {
+            const raw = settings.get_strv(PILL_ITEMS_KEY);
+            const names = raw
+                .map(id => PILL_ITEM_LABELS[id])
+                .filter(Boolean);
+            return names.length > 0 ? names.join(' · ') : 'Default layout';
+        };
+
+        const row = new Adw.ActionRow({
+            title: 'Active pill items',
+            subtitle: formatSummary(),
+        });
+
+        const resetBtn = new Gtk.Button({
+            label: 'Reset Pill Layout',
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Restore default compact pill modules and order',
+        });
+
+        resetBtn.connect('clicked', () => {
+            settings.reset(PILL_ITEMS_KEY);
+            settings.reset('show-workspace-indicator');
+            settings.reset('show-system-stats');
+            if (typeof window.add_toast === 'function')
+                window.add_toast(new Adw.Toast({title: 'Compact pill layout reset to defaults'}));
+        });
+
+        const changedId = settings.connect(`changed::${PILL_ITEMS_KEY}`, () => {
+            row.subtitle = formatSummary();
+        });
+        signalIds.push(changedId);
+
+        row.add_suffix(resetBtn);
+        group.add(row);
+        return row;
     }
 
     _addResetRow(group, window, settings) {

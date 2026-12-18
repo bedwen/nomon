@@ -21,6 +21,7 @@ import './workspaceService.test.js';
 import './fullscreen.test.js';
 import './gnome50Fixes.test.js';
 import './islandPolish.test.js';
+import './pillCustomization.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

@@ -2,26 +2,41 @@
  * ui/expandedView.js
  *
  * Single responsibility: compose the expanded Nomon Island card header
- * (date + Activities / Calendar / Quick Settings triggers) and host pluggable
- * content sections (OCP).
+ * (date + Activities / Calendar / Edit / Quick Settings triggers) and host
+ * pluggable content sections alongside the optional in-Island pill editor
+ * section (OCP).
  */
 
 import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+
 const HEADER_BASE_HEIGHT = 64;
 const SECTION_SPACING = 10;
 
 function getScaleFactor() {
+    if (isObjectDisposed(global.stage))
+        return 1;
     const factor = St.ThemeContext.get_for_stage(global.stage)?.scale_factor;
     return Number.isFinite(factor) && factor > 0 ? factor : 1;
 }
 
 export class ExpandedView {
-    constructor(tracker, {onToggleOverview, onOpenCalendar, onOpenQuickSettings, sections = []}) {
+    constructor(tracker, {
+        onToggleOverview,
+        onOpenCalendar,
+        onToggleEditMode,
+        onOpenQuickSettings,
+        sections = [],
+        editorSection = null,
+    }) {
         this._tracker = tracker;
         this._sections = [];
+        this._editorSection = editorSection;
+        this._editMode = false;
+        this._destroyed = false;
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-expanded',
@@ -32,6 +47,9 @@ export class ExpandedView {
             opacity: 0,
         });
         this.actor.set_pivot_point(0.5, 0.0);
+        this._tracker.connect(this.actor, 'destroy', () => {
+            this._destroyed = true;
+        });
 
         const headerRow = new St.BoxLayout({
             style_class: 'nomon-island-header',
@@ -63,6 +81,23 @@ export class ExpandedView {
             'Open Calendar and Notifications',
             onOpenCalendar
         ));
+
+        this._editIcon = new St.Icon({
+            style_class: 'nomon-island-action-icon',
+            icon_name: 'document-edit-symbolic',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._editBtn = new St.Button({
+            style_class: 'nomon-island-icon-btn nomon-island-edit-btn',
+            accessible_name: 'Customize compact pill',
+            child: this._editIcon,
+            reactive: true,
+            can_focus: true,
+        });
+        this._tracker.connect(this._editBtn, 'clicked', () => onToggleEditMode?.());
+        actionsBox.add_child(this._editBtn);
+
         actionsBox.add_child(this._createIconActionButton(
             'emblem-system-symbolic',
             'Open Quick Settings',
@@ -72,8 +107,24 @@ export class ExpandedView {
 
         this.actor.add_child(headerRow);
 
+        this._normalSectionsBox = new St.BoxLayout({
+            style_class: 'nomon-island-sections',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+        this.actor.add_child(this._normalSectionsBox);
+
         for (const section of sections)
             this.addSection(section);
+
+        if (this._editorSection?.actor) {
+            this._editorSection.actor.visible = false;
+            this.actor.add_child(this._editorSection.actor);
+        }
+    }
+
+    _isAlive() {
+        return !this._destroyed && !isObjectDisposed(this.actor);
     }
 
     _createIconActionButton(iconName, accessibleName, onClick) {
@@ -95,14 +146,57 @@ export class ExpandedView {
 
     addSection(section) {
         this._sections.push(section);
-        this.actor.add_child(section.actor);
+        this._normalSectionsBox.add_child(section.actor);
+    }
+
+    isEditMode() {
+        return this._editMode;
+    }
+
+    setEditMode(enabled) {
+        const nextMode = Boolean(enabled && this._editorSection?.actor);
+        if (this._editMode === nextMode)
+            return false;
+
+        this._editMode = nextMode;
+        if (!nextMode)
+            this._editorSection?.cancelDrag?.();
+
+        if (!this._isAlive())
+            return true;
+
+        if (!isObjectDisposed(this._editIcon)) {
+            this._editIcon.icon_name = nextMode
+                ? 'object-select-symbolic'
+                : 'document-edit-symbolic';
+        }
+        if (!isObjectDisposed(this._editBtn)) {
+            this._editBtn.accessible_name = nextMode
+                ? 'Finish customizing compact pill'
+                : 'Customize compact pill';
+            if (nextMode)
+                this._editBtn.add_style_class_name('nomon-island-icon-btn-active');
+            else
+                this._editBtn.remove_style_class_name('nomon-island-icon-btn-active');
+        }
+
+        if (!isObjectDisposed(this._normalSectionsBox))
+            this._normalSectionsBox.visible = !nextMode;
+        if (this._editorSection?.actor && !isObjectDisposed(this._editorSection.actor))
+            this._editorSection.actor.visible = nextMode;
+
+        return true;
     }
 
     updateClock({dateText, timeText}) {
+        if (!this._isAlive() || isObjectDisposed(this._dateLabel))
+            return;
         this._dateLabel.text = dateText || timeText;
     }
 
     focusDefault() {
+        if (!this._isAlive())
+            return false;
         if (this._firstFocusActor?.can_focus && this._firstFocusActor.visible) {
             this._firstFocusActor.grab_key_focus();
             return true;
@@ -113,6 +207,9 @@ export class ExpandedView {
     }
 
     getPreferredHeight(forWidth = -1) {
+        if (!this._isAlive())
+            return 0;
+
         if (this.actor?.get_stage?.()) {
             try {
                 const [, natHeight] = this.actor.get_preferred_height(forWidth);
@@ -125,6 +222,14 @@ export class ExpandedView {
 
         const scaleFactor = getScaleFactor();
         let total = Math.round(HEADER_BASE_HEIGHT * scaleFactor);
+
+        if (this._editMode && this._editorSection) {
+            const editorHeight = this._editorSection.getPreferredHeight?.(forWidth) ?? 0;
+            if (Number.isFinite(editorHeight) && editorHeight > 0)
+                total += editorHeight;
+            return total;
+        }
+
         let visibleSections = 0;
         for (const section of this._sections) {
             const h = section.getPreferredHeight?.(forWidth) ?? 0;

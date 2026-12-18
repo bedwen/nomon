@@ -106,5 +106,10 @@
       <summary>Animation duration scale</summary>
       <description>Duration multiplier for morph and spring transitions (0.5 = 2x faster, 1.0 = normal, 2.0 = 2x slower).</description>
     </key>
+    <key name="pill-items" type="as">
+      <default>['workspace', 'media', 'clock', 'notifications', 'battery']</default>
+      <summary>Compact pill items and order</summary>
+      <description>Ordered list of compact pill modules and quick icons shown in the Nomon Island pill.</description>
+    </key>
   </schema>
 </schemalist>

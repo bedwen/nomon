@@ -74,6 +74,8 @@ export class IslandShell {
         });
 
         this._mode = 'compact';
+        this._editMode = false;
+        this._suppressCompactClick = false;
         this._expandSource = null;
         this._expandedScope = null;
         this._modalGrab = null;
@@ -238,6 +240,9 @@ export class IslandShell {
             return;
 
         this._destroyed = true;
+        this._editMode = false;
+        this._suppressCompactClick = false;
+        this._expandedView?.setEditMode?.(false);
         this._expandSource = null;
         this._previousKeyFocus = null;
         this._exitExpandedDismissScope();
@@ -394,6 +399,9 @@ export class IslandShell {
             return;
 
         this._destroyed = true;
+        this._editMode = false;
+        this._suppressCompactClick = false;
+        this._expandedView?.setEditMode?.(false);
         this._expandSource = null;
         this._previousKeyFocus = null;
         this._exitExpandedDismissScope();
@@ -510,6 +518,7 @@ export class IslandShell {
 
             if (this._mode === 'expanded') {
                 const shouldAutoCollapse =
+                    !this._editMode &&
                     this._expandSource === 'hover' &&
                     this._settings.get_boolean('expand-on-hover');
                 if (shouldAutoCollapse) {
@@ -517,6 +526,7 @@ export class IslandShell {
                         this._hoverCloseTimer = 0;
                         if (this._hasLivePill() &&
                             !this._pill.hover &&
+                            !this._editMode &&
                             this._mode === 'expanded' &&
                             this._expandSource === 'hover' &&
                             this._settings.get_boolean('expand-on-hover')) {
@@ -538,10 +548,33 @@ export class IslandShell {
             return Clutter.EVENT_PROPAGATE;
         });
 
-        // Only the central info group handles "tap to expand"; interactive children
-        // (e.g. the recording stop button) therefore never compete with it.
+        // Track pointer presses on compact interactive buttons via public
+        // stage.get_event_actor() so clicking quick icons (workspace, mute,
+        // DND, settings, screenshot) never competes with tap-to-expand.
+        this._tracker.connect(this._compactView.clickActor, 'captured-event', (_actor, event) => {
+            if (this._mode !== 'compact')
+                return Clutter.EVENT_PROPAGATE;
+            const eventType = event.type();
+            if (eventType === Clutter.EventType.BUTTON_PRESS ||
+                eventType === Clutter.EventType.TOUCH_BEGIN) {
+                const target = typeof global.stage?.get_event_actor === 'function'
+                    ? global.stage.get_event_actor(event)
+                    : (event.get_source?.() ?? null);
+                this._suppressCompactClick = Boolean(
+                    this._compactView.isInteractiveActor?.(target)
+                );
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+
+        // Only passive info items and pill background handle "tap to expand";
+        // interactive children therefore never compete with it.
         const compactClick = new Clutter.ClickGesture();
         this._tracker.connect(compactClick, 'recognize', () => {
+            if (this._suppressCompactClick) {
+                this._suppressCompactClick = false;
+                return;
+            }
             if (this._mode !== 'compact')
                 return;
             this._cancelHoverTimers();
@@ -999,6 +1032,29 @@ export class IslandShell {
         this.setMode(expanded ? 'expanded' : 'compact', {source: 'manual'});
     }
 
+    setEditMode(enabled) {
+        if (!this._hasLivePill())
+            return false;
+
+        const nextEdit = Boolean(enabled && this._mode === 'expanded');
+        if (this._editMode === nextEdit)
+            return false;
+
+        this._editMode = nextEdit;
+        this._cancelHoverTimers();
+        this._expandedView?.setEditMode?.(nextEdit);
+        this.relayout(true, 'resize');
+        return true;
+    }
+
+    toggleEditMode() {
+        if (!this._hasLivePill())
+            return false;
+        if (this._mode !== 'expanded')
+            this.setMode('expanded', {source: 'manual'});
+        return this.setEditMode(!this._editMode);
+    }
+
     showPushNotification(item) {
         if (!this._pushBannerView || !this._hasLivePill())
             return;
@@ -1055,6 +1111,10 @@ export class IslandShell {
                 });
             }
         } else {
+            if (this._editMode) {
+                this._editMode = false;
+                this._expandedView?.setEditMode?.(false);
+            }
             this._shrinkingFromExpanded = nextMode === 'compact' && prevMode === 'expanded';
             this._expandSource = null;
             this._surface.remove_style_class_name('nomon-island-pill-expanded');
