@@ -11,22 +11,12 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+import {getPillItemDefinition} from './logic/pillCustomizationLogic.js';
+
 const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
 const ANIMATION_SPEED_KEY = 'animation-speed';
 const WORKSPACE_INDICATOR_STYLE_KEY = 'workspace-indicator-style';
 const PILL_ITEMS_KEY = 'pill-items';
-const PILL_ITEM_LABELS = Object.freeze({
-    workspace: 'Workspaces',
-    media: 'Media',
-    clock: 'Clock',
-    notifications: 'Notifications',
-    battery: 'Battery',
-    stats: 'System Stats',
-    volume: 'Mute Toggle',
-    dnd: 'Do Not Disturb',
-    settings: 'Quick Settings',
-    screenshot: 'Screenshot',
-});
 const WORKSPACE_STYLE_LABELS = ['GNOME Dots', 'Numbers'];
 const WORKSPACE_STYLE_VALUES = ['dots', 'numbers'];
 const MIN_SPEED_FACTOR = 0.5;
@@ -569,7 +559,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         const formatSummary = () => {
             const raw = settings.get_strv(PILL_ITEMS_KEY);
             const names = raw
-                .map(id => PILL_ITEM_LABELS[id])
+                .map(id => getPillItemDefinition(id)?.label)
                 .filter(Boolean);
             return names.length > 0 ? names.join(' · ') : 'Default layout';
         };

@@ -14,11 +14,9 @@ import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {resolveMicroCapsuleStatus} from '../logic/pillStyleLogic.js';
-import {
-    MAX_COMPACT_WORKSPACE_DOTS,
-    computeCompactDotWindow,
-} from '../logic/workspaceLogic.js';
+import {WORKSPACE_INDICATOR_STYLES} from '../logic/workspaceLogic.js';
 import {isActorAlive} from './viewUtils.js';
+import {WorkspaceIndicatorWidget} from './workspaceIndicatorWidget.js';
 
 const STATUS_STYLE_CLASSES = Object.freeze({
     recording: 'nomon-island-micro-status-recording',
@@ -29,14 +27,10 @@ const STATUS_STYLE_CLASSES = Object.freeze({
 export class MicroCapsuleView {
     constructor(tracker) {
         this._destroyed = false;
-        this._workspaceActiveIndex = 0;
-        this._workspaceCount = 1;
-        this._visibleDotCount = 1;
         this._isRecording = false;
         this._hasUnreadNotifications = false;
         this._mediaPlaying = false;
         this._statusKind = 'none';
-        this._dotWidgets = [];
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-micro-capsule',
@@ -53,20 +47,15 @@ export class MicroCapsuleView {
             this._destroyed = true;
         });
 
-        this._dotsBox = new St.BoxLayout({
-            style_class: 'nomon-island-micro-dots',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
+        this._workspaceIndicator = new WorkspaceIndicatorWidget(tracker, {
+            style: WORKSPACE_INDICATOR_STYLES.DOTS,
+            allowNumbers: false,
+            minCount: 1,
+            dotsBoxClass: 'nomon-island-micro-dots',
+            dotClass: 'nomon-island-micro-dot',
+            activeDotClass: 'nomon-island-micro-dot-active',
+            edgeDotClass: 'nomon-island-micro-dot-edge',
         });
-        for (let i = 0; i < MAX_COMPACT_WORKSPACE_DOTS; i++) {
-            const dot = new St.Widget({
-                style_class: 'nomon-island-micro-dot',
-                y_align: Clutter.ActorAlign.CENTER,
-                visible: false,
-            });
-            this._dotsBox.add_child(dot);
-            this._dotWidgets.push(dot);
-        }
 
         this._statusDot = new St.Widget({
             style_class: 'nomon-island-micro-status-dot',
@@ -74,10 +63,9 @@ export class MicroCapsuleView {
             visible: false,
         });
 
-        this.actor.add_child(this._dotsBox);
+        this.actor.add_child(this._workspaceIndicator.actor);
         this.actor.add_child(this._statusDot);
 
-        this._syncDots();
         this._syncStatusDot();
     }
 
@@ -86,59 +74,11 @@ export class MicroCapsuleView {
     }
 
     getDotCount() {
-        return Math.max(1, this._visibleDotCount);
+        return Math.max(1, this._workspaceIndicator?.visibleDotCount ?? 1);
     }
 
     hasStatusDot() {
         return this._statusKind !== 'none';
-    }
-
-    _syncDots() {
-        if (!this._isAlive())
-            return false;
-
-        const prevCount = this._visibleDotCount;
-        const effectiveCount = Math.max(1, this._workspaceCount);
-        const effectiveActive = Math.min(Math.max(0, this._workspaceActiveIndex), effectiveCount - 1);
-        const win = computeCompactDotWindow(
-            effectiveActive,
-            effectiveCount,
-            MAX_COMPACT_WORKSPACE_DOTS
-        );
-        this._visibleDotCount = Math.max(1, win.indices.length);
-
-        for (let i = 0; i < this._dotWidgets.length; i++) {
-            const dot = this._dotWidgets[i];
-            if (isObjectDisposed(dot))
-                continue;
-
-            if (i >= win.indices.length) {
-                dot.visible = false;
-                dot.remove_style_class_name('nomon-island-micro-dot-active');
-                dot.remove_style_class_name('nomon-island-micro-dot-edge');
-                continue;
-            }
-
-            const wsIndex = win.indices[i];
-            const isActive = wsIndex === win.activeIndex;
-            const isEdge = !isActive && (
-                (i === 0 && win.hasMoreLeft) ||
-                (i === win.indices.length - 1 && win.hasMoreRight)
-            );
-
-            dot.visible = true;
-            if (isActive)
-                dot.add_style_class_name('nomon-island-micro-dot-active');
-            else
-                dot.remove_style_class_name('nomon-island-micro-dot-active');
-
-            if (isEdge)
-                dot.add_style_class_name('nomon-island-micro-dot-edge');
-            else
-                dot.remove_style_class_name('nomon-island-micro-dot-edge');
-        }
-
-        return prevCount !== this._visibleDotCount;
     }
 
     _syncStatusDot() {
@@ -169,21 +109,12 @@ export class MicroCapsuleView {
         if (!this._isAlive())
             return false;
 
-        const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
-        const safeDisplay = Number.isFinite(displayIndex) && displayIndex > 0
-            ? Math.trunc(displayIndex)
-            : 1;
-        const safeActive = Number.isFinite(activeIndex)
-            ? Math.max(0, Math.trunc(activeIndex))
-            : Math.max(0, safeDisplay - 1);
-
-        this._workspaceCount = safeCount > 0 ? safeCount : 1;
-        this._workspaceActiveIndex = safeActive;
-        this.actor.accessible_name = safeCount > 0
-            ? `Nomon Island micro-capsule, workspace ${safeDisplay} of ${safeCount}`
+        const updateResult = this._workspaceIndicator.update({activeIndex, displayIndex, count});
+        this.actor.accessible_name = updateResult.count > 0
+            ? `Nomon Island micro-capsule, workspace ${updateResult.displayIndex} of ${updateResult.count}`
             : 'Nomon Island micro-capsule';
 
-        return this._syncDots();
+        return updateResult.dotCountChanged;
     }
 
     updateNotifications({count} = {}) {

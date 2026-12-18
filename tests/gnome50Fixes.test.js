@@ -229,8 +229,9 @@ describe('2. Outside-Click Collapse of Expanded Island', () => {
 
 describe('3. Compact Pill Clock Truncation Fix', () => {
     test('CompactView prevents ellipsizing on clock/battery/rec/workspace labels and removes spacer widgets', async () => {
-        const [compactSrc, shellSrc, extSrc, cssSrc] = await Promise.all([
+        const [compactSrc, wsWidgetSrc, shellSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
@@ -242,7 +243,7 @@ describe('3. Compact Pill Clock Truncation Fix', () => {
             'Battery label must disable Pango ellipsization');
         assert(compactSrc.includes('this._recLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE'),
             'Recording label must disable Pango ellipsization');
-        assert(compactSrc.includes('this._workspaceLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE'),
+        assert(wsWidgetSrc.includes('this._workspaceLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE'),
             'Workspace badge label must disable Pango ellipsization');
         assert(compactSrc.includes('this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END'),
             'Track label must retain END ellipsization');
@@ -376,10 +377,11 @@ describe('4. Workspace Indicator Style Preference (GNOME Dots vs Numbers)', () =
     });
 
     test('schema, prefs, views, extension, and CSS wire workspace-indicator-style cleanly', async () => {
-        const [schemaSrc, prefsSrc, compactSrc, wsSecSrc, extSrc, cssSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, compactSrc, wsWidgetSrc, wsSecSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
             readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/workspaceSectionView.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
@@ -398,7 +400,8 @@ describe('4. Workspace Indicator Style Preference (GNOME Dots vs Numbers)', () =
             'Workspace style row must remain sensitive independently of show-workspace-indicator');
 
         assert(compactSrc.includes('setWorkspaceIndicatorStyle(style)'), 'CompactView must expose setWorkspaceIndicatorStyle()');
-        assert(compactSrc.includes('computeCompactDotWindow('), 'CompactView must use computeCompactDotWindow()');
+        assert(compactSrc.includes('WorkspaceIndicatorWidget') && wsWidgetSrc.includes('computeCompactDotWindow('),
+            'CompactView and WorkspaceIndicatorWidget must use computeCompactDotWindow()');
         assert(!wsSecSrc.includes('nomon-island-workspace-dot-btn'), 'WorkspaceSectionView must render numbers-only pills in expanded view');
         assert(!wsSecSrc.includes("text: 'Workspaces'"), 'WorkspaceSectionView must omit the Workspaces text label');
 

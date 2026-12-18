@@ -1,5 +1,5 @@
 /**
- * ui/pillCustomizationLogic.js
+ * logic/pillCustomizationLogic.js
  *
  * Single responsibility: pure, Clutter/St-free compact pill item registry,
  * slot-limit enforcement, GSettings list sanitization, reorder/insert/remove
@@ -297,6 +297,41 @@ export function computeDropInsertionIndex(pointerX, slotRects) {
     }
 
     return slotRects.length;
+}
+
+/**
+ * Evaluates whether a drag pointer position falls inside the active chip strip
+ * drop band (yielding an insertion slot index) or below it (indicating removal).
+ */
+export function evaluateStripDropTarget({
+    pointerX,
+    pointerY,
+    stripY,
+    stripH,
+    slotRects,
+    verticalMargin = 0,
+} = {}) {
+    if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY) ||
+        !Number.isFinite(stripY) || !Number.isFinite(stripH)) {
+        return {inStripBand: false, dropSlot: -1, dropOutsideStrip: false};
+    }
+
+    const safeMargin = Number.isFinite(verticalMargin) && verticalMargin >= 0 ? verticalMargin : 0;
+    const minY = stripY - safeMargin;
+    const maxY = stripY + stripH + safeMargin;
+    if (pointerY >= minY && pointerY <= maxY) {
+        return {
+            inStripBand: true,
+            dropSlot: computeDropInsertionIndex(pointerX, slotRects),
+            dropOutsideStrip: false,
+        };
+    }
+
+    return {
+        inStripBand: false,
+        dropSlot: -1,
+        dropOutsideStrip: pointerY > maxY,
+    };
 }
 
 /**

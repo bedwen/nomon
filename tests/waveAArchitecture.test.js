@@ -24,7 +24,7 @@ import {listDirectory, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {watchSettings} from '../shared/settings.js';
 import * as volumeLogic from '../extensions/island/services/volumeLogic.js';
-import * as pillCustomizationLogic from '../extensions/island/ui/pillCustomizationLogic.js';
+import * as pillCustomizationLogic from '../extensions/island/logic/pillCustomizationLogic.js';
 
 class MockSettings {
     constructor(initial = {}) {
@@ -200,8 +200,10 @@ describe('Wave A - Unidirectional Layering, DRY ViewUtils, D-Bus Proxy & Dead Ex
             'miniQuickActionsView.js',
             'notificationBannerView.js',
             'notificationsSectionView.js',
+            'pillDragController.js',
             'pillEditorView.js',
             'quickControlsSectionView.js',
+            'workspaceIndicatorWidget.js',
             'workspaceSectionView.js',
         ];
 
