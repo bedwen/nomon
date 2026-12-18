@@ -179,12 +179,14 @@ describe('ui/motionLogic.js - Micro-Capsule Geometry, Margins & Status Dot', () 
 
 describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
     test('schema, prefs, MicroCapsuleView, IslandShell, extension, CSS, and visual scenario wire micro-pill-mode cleanly', async () => {
-        const [schemaSrc, prefsSrc, microSrc, wsWidgetSrc, shellSrc, extSrc, cssSrc, visualSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, microSrc, wsWidgetSrc, shellSrc, geomSrc, revealSrc, extSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
             readTextFile('extensions/island/ui/microCapsuleView.js'),
             readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
+            readTextFile('extensions/island/ui/islandRevealController.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
@@ -210,23 +212,24 @@ describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
         assert(microSrc.includes('accessible_name:'),
             'MicroCapsuleView must set a meaningful accessible_name');
 
-        // IslandShell wires 3-tier hover/click/collapse, preserves affectsStruts: false, and cleans up timers
-        assert(shellSrc.includes('shouldRestInMicroCapsule('),
-            'IslandShell must evaluate resting state via shouldRestInMicroCapsule()');
-        assert(shellSrc.includes('computeMicroCapsuleStyle('),
-            'IslandShell must compute micro-capsule styling via computeMicroCapsuleStyle()');
-        assert(shellSrc.includes('computeMicroCapsuleWidth('),
-            'IslandShell must compute micro-capsule width via computeMicroCapsuleWidth()');
-        assert(shellSrc.includes('_scheduleMicroCollapse('),
-            'IslandShell must collapse back to micro-capsule after a short leave delay');
-        assert(shellSrc.includes('_cancelMicroCollapseTimer()'),
-            'IslandShell must cancel pending micro-collapse timers cleanly');
-        assert(shellSrc.includes('_isPointerInPillOrTopMargin('),
-            'IslandShell must hold micro-capsule open while pointer is in the top-margin dead zone above the pill');
-        assert(shellSrc.includes('!this._fullscreenState.isRevealed'),
-            'IslandShell must never collapse to micro-capsule while revealed in fullscreen');
-        assert(shellSrc.includes('affectsStruts: false') && !shellSrc.includes('affectsStruts: true'),
-            'IslandShell must strictly preserve affectsStruts: false');
+        // Extracted controllers + IslandShell wire 3-tier hover/click/collapse, preserve affectsStruts: false, and clean up timers
+        assert(revealSrc.includes('shouldRestInMicroCapsule('),
+            'IslandRevealController must evaluate resting state via shouldRestInMicroCapsule()');
+        assert(geomSrc.includes('computeMicroCapsuleStyle('),
+            'IslandGeometryCalculator must compute micro-capsule styling via computeMicroCapsuleStyle()');
+        assert(geomSrc.includes('computeMicroCapsuleWidth('),
+            'IslandGeometryCalculator must compute micro-capsule width via computeMicroCapsuleWidth()');
+        assert(revealSrc.includes('scheduleMicroCollapse('),
+            'IslandRevealController must collapse back to micro-capsule after a short leave delay');
+        assert(revealSrc.includes('cancelMicroCollapseTimer()'),
+            'IslandRevealController must cancel pending micro-collapse timers cleanly');
+        assert(revealSrc.includes('isPointerInPillOrTopMargin('),
+            'IslandRevealController must hold micro-capsule open while pointer is in the top-margin dead zone above the pill');
+        assert(revealSrc.includes('!this._fullscreenState.isRevealed'),
+            'IslandRevealController must never collapse to micro-capsule while revealed in fullscreen');
+        assert(geomSrc.includes('affectsStruts: false') && !geomSrc.includes('affectsStruts: true') &&
+            shellSrc.includes('CHROME_OPTIONS') && !shellSrc.includes('affectsStruts: true'),
+            'IslandGeometryCalculator and IslandShell must strictly preserve affectsStruts: false');
 
         // extension.js instantiates MicroCapsuleView, forwards updates, and watches micro-pill-mode
         assert(extSrc.includes('new MicroCapsuleView('),

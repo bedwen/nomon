@@ -72,9 +72,10 @@ describe('1. Fullscreen Top-Edge Pointer Reveal & Top Reveal Zone', () => {
     });
 
     test('TopEdgeBarrier uses dual-trigger hover strip + Meta.Barrier::hit with HiDPI scaling', async () => {
-        const [barrierSrc, shellSrc] = await Promise.all([
+        const [barrierSrc, shellSrc, geomSrc] = await Promise.all([
             readTextFile('extensions/island/services/topEdgeBarrier.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
         ]);
 
         assert(!barrierSrc.includes('PressureBarrier'), 'TopEdgeBarrier must not rely on Layout.PressureBarrier');
@@ -95,8 +96,8 @@ describe('1. Fullscreen Top-Edge Pointer Reveal & Top Reveal Zone', () => {
 
         assert(shellSrc.includes('this._edgeBarrier.syncGeometry(actualCompactWidth, scaleFactor)'),
             'IslandShell._syncEdgeSensor must pass actual compact width and scaleFactor');
-        assert(shellSrc.includes('isPointerInTopRevealZone('),
-            'IslandShell must check isPointerInTopRevealZone when fullscreen rehide timer fires');
+        assert(geomSrc.includes('isPointerInTopRevealZone('),
+            'IslandGeometryCalculator must check isPointerInTopRevealZone when fullscreen rehide timer fires');
         assert(shellSrc.includes('global.get_pointer()'),
             'IslandShell must sample global.get_pointer() once on rehide timer fire');
     });
@@ -200,24 +201,31 @@ describe('2. Outside-Click Collapse of Expanded Island', () => {
     });
 
     test('IslandShell uses Main.pushModal/popModal, stage.get_event_actor, and KeybindingService enables ActionMode.POPUP', async () => {
-        const [shellSrc, keySrc] = await Promise.all([
+        const [shellSrc, interactSrc, keySrc] = await Promise.all([
             readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandInteractionController.js'),
             readTextFile('extensions/island/services/keybindingService.js'),
         ]);
 
         assert(shellSrc.includes("import Shell from 'gi://Shell'"), 'IslandShell must import Shell');
-        assert(shellSrc.includes('this._modalGrab = Main.pushModal(this._pill'), 'IslandShell must acquire modal grab on expand');
-        assert(shellSrc.includes('actionMode: Shell.ActionMode.POPUP'), 'Modal grab must use Shell.ActionMode.POPUP');
-        assert(shellSrc.includes('Main.popModal(grab)'), 'IslandShell must pop modal grab on collapse/destroy');
-        assert(shellSrc.includes('global.stage.get_event_actor(event)'), 'IslandShell must resolve target actor via global.stage.get_event_actor');
-        assert(shellSrc.includes('_isActorInsidePill(actor)'), 'IslandShell must guard null actors before calling _pill.contains()');
-        assert(shellSrc.includes('classifyExpandedDismissEvent('), 'IslandShell must delegate event classification to classifyExpandedDismissEvent');
+        assert(shellSrc.includes('Main.pushModal(actor, params)') && interactSrc.includes('this._modalGrab = this._pushModal(pill'),
+            'IslandShell and IslandInteractionController must acquire modal grab on expand');
+        assert(shellSrc.includes('popupActionMode: Shell.ActionMode.POPUP') && interactSrc.includes('actionMode: this._popupActionMode'),
+            'Modal grab must use Shell.ActionMode.POPUP');
+        assert(shellSrc.includes('Main.popModal(grab)') && interactSrc.includes('this._popModal(grab)'),
+            'IslandShell and IslandInteractionController must pop modal grab on collapse/destroy');
+        assert(interactSrc.includes('currentStage.get_event_actor(event)'),
+            'IslandInteractionController must resolve target actor via stage.get_event_actor');
+        assert(interactSrc.includes('isActorInsidePill(actor)'),
+            'IslandInteractionController must guard null actors before calling pill.contains()');
+        assert(interactSrc.includes('classifyExpandedDismissEvent('),
+            'IslandInteractionController must delegate event classification to classifyExpandedDismissEvent');
 
-        const focusCaptureIdx = shellSrc.indexOf('this._previousKeyFocus = global.stage?.get_key_focus?.() ?? null;');
-        const enterScopeIdx = shellSrc.indexOf('this._enterExpandedDismissScope();');
+        const focusCaptureIdx = shellSrc.indexOf('this._interactions?.capturePreviousFocus();');
+        const enterScopeIdx = shellSrc.indexOf('this._interactions?.enterExpandedDismissScope(');
         assert(
             focusCaptureIdx > 0 && enterScopeIdx > 0 && focusCaptureIdx < enterScopeIdx,
-            'IslandShell.setMode must capture _previousKeyFocus before calling _enterExpandedDismissScope()'
+            'IslandShell._handleModeChanged must capture previous key focus before calling enterExpandedDismissScope()'
         );
 
         assert(
@@ -229,10 +237,10 @@ describe('2. Outside-Click Collapse of Expanded Island', () => {
 
 describe('3. Compact Pill Clock Truncation Fix', () => {
     test('CompactView prevents ellipsizing on clock/battery/rec/workspace labels and removes spacer widgets', async () => {
-        const [compactSrc, wsWidgetSrc, shellSrc, extSrc, cssSrc] = await Promise.all([
+        const [compactSrc, wsWidgetSrc, geomSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/ui/compactView.js'),
             readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
-            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
         ]);
@@ -254,8 +262,8 @@ describe('3. Compact Pill Clock Truncation Fix', () => {
         assert(compactSrc.includes('this._batteryPresent'),
             'CompactView must track _batteryPresent for width calculation and relayout signaling');
 
-        assert(shellSrc.includes('chromeAllowance'),
-            'IslandShell._computeCompactDimensions must include surface border/chrome allowance');
+        assert(geomSrc.includes('chromeAllowance'),
+            'IslandGeometryCalculator.computeCompactDimensions must include surface border/chrome allowance');
         assert(extSrc.includes('if (compactView.updateBattery(batteryState))\n                shell.relayout(true, \'resize\')'),
             'extension.js must trigger shell.relayout when async BatteryService updates compact pill width');
         assert(extSrc.includes('const compactChanged = compactView.updateClock(clockState);'),
@@ -601,10 +609,10 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
     });
 
     test('schema, prefs, IslandShell, animator, extension, and CSS wire compact-height and 80px compact-width min', async () => {
-        const [schemaSrc, prefsSrc, shellSrc, animatorSrc, extSrc, cssSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, geomSrc, animatorSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('extensions/island/prefs.js'),
-            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/ui/animator.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
@@ -634,17 +642,17 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
         assert(prefsSrc.includes('settings.settings_schema.list_keys()') && prefsSrc.includes('settings.reset(key)'),
             'prefs.js Reset to Defaults must dynamically reset all schema keys including compact-height');
 
-        // IslandShell, IslandAnimator, extension.js wiring
-        assert(!shellSrc.includes('const COMPACT_HEIGHT = 36'),
-            'IslandShell must not hardcode COMPACT_HEIGHT = 36');
-        assert(shellSrc.includes("this._settings.get_int('compact-height')"),
-            'IslandShell must read compact-height from GSettings');
-        assert(shellSrc.includes('resolveCompactHeight('),
-            'IslandShell must clamp/fallback compact-height safely via resolveCompactHeight');
-        assert(shellSrc.includes('computeCompactPillStyle('),
-            'IslandShell must scale compact vertical padding and min-height from compact-height');
-        assert(shellSrc.includes('Math.round(logicalHeight / 2)'),
-            'IslandShell must derive compact pill border-radius from Math.round(height / 2)');
+        // IslandGeometryCalculator, IslandAnimator, extension.js wiring
+        assert(!geomSrc.includes('const COMPACT_HEIGHT = 36'),
+            'IslandGeometryCalculator must not hardcode COMPACT_HEIGHT = 36');
+        assert(geomSrc.includes("this._settings.get_int('compact-height')"),
+            'IslandGeometryCalculator must read compact-height from GSettings');
+        assert(geomSrc.includes('resolveCompactHeight('),
+            'IslandGeometryCalculator must clamp/fallback compact-height safely via resolveCompactHeight');
+        assert(geomSrc.includes('computeCompactPillStyle('),
+            'IslandGeometryCalculator must scale compact vertical padding and min-height from compact-height');
+        assert(geomSrc.includes('Math.round(logicalHeight / 2)'),
+            'IslandGeometryCalculator must derive compact pill border-radius from Math.round(height / 2)');
         assert(animatorSrc.includes('const FALLBACK_PILL_HEIGHT = DEFAULT_COMPACT_HEIGHT;'),
             'IslandAnimator must use DEFAULT_COMPACT_HEIGHT as FALLBACK_PILL_HEIGHT');
         assert(extSrc.includes("'compact-height'"),
