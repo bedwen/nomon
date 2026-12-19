@@ -196,17 +196,17 @@ export class FullscreenStateMachine {
     }
 
     /**
-     * Inhibit Mutter fullscreen unredirect ONLY while a fullscreen window is
-     * active on the primary monitor AND the island is visibly displayed over it
-     * outside Overview. Keeps unredirect enabled while tucked away so games and
-     * fullscreen video retain direct scanout.
+     * Inhibit Mutter direct scanout (unredirect) whenever Nomon Island is
+     * visibly displayed on screen. Because Nomon Island hides GNOME Shell's
+     * top panel without reserving struts (affectsStruts: false), maximized
+     * windows match the full monitor stage-view layout and become eligible for
+     * Mutter Wayland direct scanout even when monitorInFullscreen is false.
+     * Releases unredirect whenever shouldHide is true (fullscreen windows
+     * tucked away with hide-in-fullscreen = true) so games and fullscreen
+     * video retain zero-copy direct scanout.
      */
     get shouldInhibitUnredirect() {
-        return Boolean(
-            this._monitorInFullscreen &&
-            !this._inOverview &&
-            !this.shouldHide
-        );
+        return Boolean(!this.shouldHide);
     }
 
     /**

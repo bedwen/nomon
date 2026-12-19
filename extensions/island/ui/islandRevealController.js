@@ -40,6 +40,7 @@ export class IslandRevealController {
     constructor(tracker, settings, {
         geometry,
         unredirectInhibitor = null,
+        initialInOverview = false,
         hasMicroCapsuleView = false,
         hasPushBannerView = false,
         getPill = () => null,
@@ -89,10 +90,12 @@ export class IslandRevealController {
         this._onSyncSurfaceRadius = onSyncSurfaceRadius;
         this._onSyncPillReactivity = onSyncPillReactivity;
 
+        const startInOverview = Boolean(initialInOverview);
+
         this._fullscreenState = new FullscreenStateMachine({
             monitorInFullscreen: false,
             hideInFullscreen: Boolean(this._settings.get_boolean('hide-in-fullscreen')),
-            inOverview: false,
+            inOverview: startInOverview,
             hoverRevealEnabled: Boolean(this._settings.get_boolean('fullscreen-hover-reveal')),
         });
 
@@ -102,7 +105,7 @@ export class IslandRevealController {
             expandSource: null,
             hasActiveActivity: false,
             isRecording: false,
-            inOverview: false,
+            inOverview: startInOverview,
             hiddenForFullscreen: false,
             menuOpen: false,
             isShrinking: false,

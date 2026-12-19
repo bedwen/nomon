@@ -386,7 +386,7 @@ describe('Wave B - IslandGeometryCalculator', () => {
 });
 
 describe('Wave B - IslandRevealController', () => {
-    function createRevealHarness(settingOverrides = {}) {
+    function createRevealHarness(settingOverrides = {}, revealOverrides = {}) {
         const tracker = new ResourceTracker();
         const settings = new MockSettings(settingOverrides);
         const pill = new MockActor();
@@ -468,6 +468,7 @@ describe('Wave B - IslandRevealController', () => {
             onSyncPillReactivity: () => {
                 events.reactivitySyncs += 1;
             },
+            ...revealOverrides,
         });
 
         return {
@@ -529,11 +530,21 @@ describe('Wave B - IslandRevealController', () => {
             'fullscreen-hover-reveal': true,
         });
 
-        // Enter fullscreen -> hidden, unredirect stays enabled (direct scanout)
+        // Initial enable() sync on normal desktop / maximized window inhibits direct scanout
+        reveal.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(reveal.fullscreenState.phase, FULLSCREEN_PHASES.NORMAL);
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(compositor.disableCalls, 1);
+        assertEqual(compositor.enableCalls, 0);
+
+        // Enter fullscreen -> hidden, unredirect restored (zero-copy direct scanout for games/video)
         reveal.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
         assertEqual(reveal.hiddenForFullscreen, true);
         assertEqual(reveal.fullscreenState.phase, FULLSCREEN_PHASES.HIDDEN);
-        assertEqual(compositor.disableCalls, 0);
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(compositor.disableCalls, 1);
+        assertEqual(compositor.enableCalls, 1);
         assertEqual(stage.activeHandlerCount, 0);
 
         // Edge hover reveals pill, inhibits unredirect, and attaches scoped stage monitor
@@ -541,7 +552,7 @@ describe('Wave B - IslandRevealController', () => {
         assertEqual(reveal.hiddenForFullscreen, false);
         assertEqual(reveal.fullscreenState.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
         assertEqual(inhibitor.inhibited, true);
-        assertEqual(compositor.disableCalls, 1);
+        assertEqual(compositor.disableCalls, 2);
         assertEqual(stage.activeHandlerCount, 1);
 
         // Simulating G_SIGNAL_RUN_LAST leave-event: pill.hover is STILL true,
@@ -566,7 +577,7 @@ describe('Wave B - IslandRevealController', () => {
         assertEqual(reveal.hiddenForFullscreen, true);
         assertEqual(reveal.fullscreenState.phase, FULLSCREEN_PHASES.HIDDEN);
         assertEqual(inhibitor.inhibited, false);
-        assertEqual(compositor.enableCalls, 1);
+        assertEqual(compositor.enableCalls, 2);
         assertEqual(stage.activeHandlerCount, 0, 'Stage pointer monitor must be disposed after rehide');
 
         // Push notification in fullscreen reveals transiently and restores unredirect on destroy
@@ -575,12 +586,51 @@ describe('Wave B - IslandRevealController', () => {
         assertEqual(reveal.hiddenForFullscreen, false);
         assertEqual(events.pushItems.length, 1);
         assertEqual(inhibitor.inhibited, true);
+        assertEqual(compositor.disableCalls, 3);
+
+        // Exiting fullscreen keeps unredirect inhibited (idempotent, no duplicate call)
+        reveal.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(compositor.disableCalls, 3);
 
         // destroy() balances unredirect and disposes stage monitor + timers
         reveal.destroy();
         assertEqual(inhibitor.inhibited, false);
-        assertEqual(compositor.enableCalls, 2);
+        assertEqual(compositor.enableCalls, 3);
         assertEqual(stage.activeHandlerCount, 0);
+        tracker.dispose();
+    });
+
+    test('initializes inOverview from initialInOverview option to avoid startup desync in Activities Overview', () => {
+        const {tracker, compositor, inhibitor, reveal} = createRevealHarness(
+            {
+                'hide-in-fullscreen': true,
+                'micro-pill-mode': true,
+            },
+            {initialInOverview: true}
+        );
+
+        assertEqual(reveal.inOverview, true);
+        assertEqual(reveal.fullscreenState.inOverview, true);
+        assertEqual(reveal.isMicroCapsule, false, 'Micro-capsule should not rest while starting in Overview');
+
+        // Initial fullscreen sync while Overview is open keeps pill visible and unredirect inhibited
+        reveal.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(compositor.disableCalls, 1);
+        assertEqual(compositor.enableCalls, 0);
+
+        // Leaving Overview into fullscreen hides pill and restores direct scanout
+        reveal.setOverviewActive(false);
+        assertEqual(reveal.inOverview, false);
+        assertEqual(reveal.fullscreenState.inOverview, false);
+        assertEqual(reveal.hiddenForFullscreen, true);
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(compositor.enableCalls, 1);
+
+        reveal.destroy();
         tracker.dispose();
     });
 
