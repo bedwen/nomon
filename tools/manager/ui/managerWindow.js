@@ -11,19 +11,22 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
-import {resolvePrefsAvailability} from '../logic/extensionModel.js';
+import {resolvePrefsAvailability, shouldShowStatusPill} from '../logic/extensionModel.js';
 import {PreviewCard} from './previewCard.js';
 import {buildManagerCss} from './styles.js';
 
 const PILL_TONE_CLASSES = [
-    'nomon-manager-pill-enabled',
-    'nomon-manager-pill-disabled',
     'nomon-manager-pill-error',
     'nomon-manager-pill-warning',
     'nomon-manager-pill-neutral',
 ];
 
 function applyStatusPill(label, status) {
+    const visible = shouldShowStatusPill(status);
+    label.visible = visible;
+    if (!visible)
+        return;
+
     label.set_label(status.label);
     for (const cls of PILL_TONE_CLASSES)
         label.remove_css_class(cls);
@@ -284,6 +287,7 @@ export class NomonManagerWindow {
             min_sidebar_width: 280,
             max_sidebar_width: 340,
             sidebar_width_fraction: 0.34,
+            css_classes: ['nomon-manager-split-view'],
         });
         this._toastOverlay.set_child(this._splitView);
 
@@ -308,6 +312,7 @@ export class NomonManagerWindow {
 
     _buildSidebarPage() {
         const toolbarView = new Adw.ToolbarView({
+            top_bar_style: Adw.ToolbarStyle.FLAT,
             css_classes: ['nomon-manager-sidebar-pane'],
         });
 
@@ -399,17 +404,14 @@ export class NomonManagerWindow {
 
     _buildDetailPage(previewRegistry) {
         const toolbarView = new Adw.ToolbarView({
+            top_bar_style: Adw.ToolbarStyle.FLAT,
             css_classes: ['nomon-manager-detail-pane'],
         });
 
         const header = new Adw.HeaderBar({
+            show_title: false,
             css_classes: ['nomon-manager-headerbar'],
         });
-        this._detailTitle = new Adw.WindowTitle({
-            title: 'Extension Details',
-            subtitle: '',
-        });
-        header.set_title_widget(this._detailTitle);
         toolbarView.add_top_bar(header);
 
         this._offlineBanner = new Adw.Banner({
@@ -477,9 +479,9 @@ export class NomonManagerWindow {
             css_classes: ['nomon-manager-version-pill'],
         });
         this._heroStatusPill = new Gtk.Label({
-            label: 'Disabled',
+            visible: false,
             valign: Gtk.Align.CENTER,
-            css_classes: ['nomon-manager-pill', 'nomon-manager-pill-disabled'],
+            css_classes: ['nomon-manager-pill'],
         });
         heroHeader.append(this._heroName);
         heroHeader.append(this._heroVersionPill);
@@ -678,7 +680,7 @@ export class NomonManagerWindow {
 
         const textCol = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
-            spacing: 5,
+            spacing: 4,
             hexpand: true,
             valign: Gtk.Align.CENTER,
         });
@@ -696,11 +698,13 @@ export class NomonManagerWindow {
             spacing: 6,
         });
 
-        const statusPill = new Gtk.Label({
-            css_classes: ['nomon-manager-pill'],
-        });
-        applyStatusPill(statusPill, ext.status);
-        metaRow.append(statusPill);
+        if (shouldShowStatusPill(ext.status)) {
+            const statusPill = new Gtk.Label({
+                css_classes: ['nomon-manager-pill'],
+            });
+            applyStatusPill(statusPill, ext.status);
+            metaRow.append(statusPill);
+        }
 
         const versionLabel = new Gtk.Label({
             label: ext.versionLabel,
@@ -751,8 +755,6 @@ export class NomonManagerWindow {
     _syncSelectedDetail() {
         const ext = this._getSelectedExtension();
         if (!ext) {
-            this._detailTitle.title = 'Nomon Manager';
-            this._detailTitle.subtitle = this._shellConnected ? '' : 'Offline';
             this._emptyDetailPage.description = this._shellConnected
                 ? 'Install a @nomon.local extension or run "make new NAME=sample" to scaffold one.'
                 : 'GNOME Shell D-Bus is unavailable and no local repository extensions were found.';
@@ -761,8 +763,6 @@ export class NomonManagerWindow {
         }
 
         this._detailStack.set_visible_child_name('detail');
-        this._detailTitle.title = ext.name;
-        this._detailTitle.subtitle = ext.uuid;
 
         this._previewCard.setExtension(ext);
 

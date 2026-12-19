@@ -15,31 +15,52 @@ import {NOMON_DESIGN_TOKENS} from '../../../shared/designTokens.js';
  */
 export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
     const {colors, radii, spacing, motion} = tokens;
+    const windowRadius = 20;
+    const uiFontFamily = "'Adwaita Sans', 'Ubuntu Sans', 'Inter', sans-serif";
 
     return `
-.nomon-manager-window {
+window.nomon-manager-window {
     background-color: ${colors.surfaceBase};
     color: ${colors.inkPrimary};
+    border-radius: ${windowRadius}px;
+    font-family: ${uiFontFamily};
 }
 
-.nomon-manager-sidebar-pane {
-    background-color: #0e0e11;
-    border-right: 1px solid ${colors.borderCard};
+window.nomon-manager-window label,
+window.nomon-manager-window .boxed-list row,
+window.nomon-manager-window .boxed-list row label {
+    font-family: ${uiFontFamily};
 }
 
+window.nomon-manager-window.maximized,
+window.nomon-manager-window.fullscreen,
+window.nomon-manager-window.tiled,
+window.nomon-manager-window.tiled-top,
+window.nomon-manager-window.tiled-right,
+window.nomon-manager-window.tiled-bottom,
+window.nomon-manager-window.tiled-left {
+    border-radius: 0px;
+}
+
+.nomon-manager-split-view,
+.nomon-manager-window .sidebar-pane,
+.nomon-manager-sidebar-pane,
 .nomon-manager-detail-pane {
     background-color: ${colors.surfaceBase};
+    border: none;
+    border-right: none;
+    box-shadow: none;
 }
 
 .nomon-manager-headerbar {
     background-color: transparent;
     box-shadow: none;
-    border-bottom: 1px solid ${colors.borderSubtle};
+    border-bottom: none;
 }
 
 .nomon-manager-sidebar-list {
     background-color: transparent;
-    padding: ${spacing.splitRowGap}px;
+    padding: ${spacing.splitRowGap}px 10px 12px 12px;
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row {
@@ -57,8 +78,13 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected {
-    background-color: ${colors.surfaceControl};
-    border-color: ${colors.borderExpanded};
+    background-color: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:focus-visible {
@@ -67,14 +93,20 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
 }
 
 .nomon-manager-row-title {
-    color: ${colors.inkPrimary};
+    color: ${colors.inkSecondary};
+    font-weight: 500;
+    font-size: 10pt;
+}
+
+.nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected .nomon-manager-row-title {
+    color: ${colors.inkHighlight};
     font-weight: 600;
-    font-size: 10.5pt;
 }
 
 .nomon-manager-row-meta {
     color: ${colors.inkMuted};
     font-size: 8.5pt;
+    font-weight: 400;
 }
 
 .nomon-manager-pill {
@@ -82,18 +114,6 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
     padding: 2px 9px;
     font-size: 8pt;
     font-weight: 600;
-    letter-spacing: 0.2px;
-}
-
-.nomon-manager-pill-enabled {
-    background-color: ${colors.activeBg};
-    color: ${colors.inkOnActive};
-}
-
-.nomon-manager-pill-disabled {
-    background-color: ${colors.surfaceControl};
-    color: ${colors.inkSecondary};
-    border: 1px solid ${colors.borderCard};
 }
 
 .nomon-manager-pill-error {
@@ -118,7 +138,7 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
     border-radius: ${radii.pill}px;
     padding: 2px 8px;
     font-size: 8pt;
-    font-weight: 600;
+    font-weight: 500;
     background-color: ${colors.surfaceCard};
     color: ${colors.inkSecondary};
     border: 1px solid ${colors.borderCard};
@@ -134,25 +154,43 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
 .nomon-manager-hero-card {
     background-color: ${colors.surfaceCard};
     border: 1px solid ${colors.borderCard};
-    border-radius: ${radii.card}px;
+    border-radius: ${radii.compact}px;
     padding: 16px 18px;
+}
+
+.nomon-manager-window .boxed-list {
+    border-radius: ${radii.compact}px;
+    background-color: ${colors.surfaceCard};
+    border: 1px solid ${colors.borderCard};
+    box-shadow: none;
+}
+
+.nomon-manager-window .boxed-list > row:first-child {
+    border-top-left-radius: ${radii.compact}px;
+    border-top-right-radius: ${radii.compact}px;
+}
+
+.nomon-manager-window .boxed-list > row:last-child {
+    border-bottom-left-radius: ${radii.compact}px;
+    border-bottom-right-radius: ${radii.compact}px;
 }
 
 .nomon-manager-hero-title {
     color: ${colors.inkHighlight};
-    font-size: 16pt;
-    font-weight: 700;
+    font-size: 15.5pt;
+    font-weight: 600;
 }
 
-.nomon-manager-hero-uuid {
+window.nomon-manager-window .nomon-manager-hero-uuid {
     color: ${colors.inkMuted};
     font-family: monospace;
-    font-size: 9pt;
+    font-size: 8.5pt;
 }
 
 .nomon-manager-hero-description {
     color: ${colors.inkSecondary};
-    font-size: 10pt;
+    font-size: 9.5pt;
+    font-weight: 400;
 }
 
 .nomon-manager-error-card {
@@ -164,11 +202,11 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
 
 .nomon-manager-error-title {
     color: ${colors.semanticDanger};
-    font-weight: 700;
+    font-weight: 600;
     font-size: 9.5pt;
 }
 
-.nomon-manager-error-body {
+window.nomon-manager-window .nomon-manager-error-body {
     color: ${colors.inkPrimary};
     font-family: monospace;
     font-size: 8.5pt;
@@ -178,7 +216,6 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
     color: ${colors.inkMuted};
     font-size: 8.5pt;
     font-weight: 600;
-    letter-spacing: 0.4px;
     margin-left: 4px;
 }
 
