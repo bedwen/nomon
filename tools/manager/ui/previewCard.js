@@ -7,6 +7,8 @@
 
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {formatManagerDisplayName} from '../logic/extensionModel.js';
+
 export class PreviewCard {
     /**
      * @param {import('../logic/previewRegistry.js').PreviewRegistry} registry
@@ -48,8 +50,11 @@ export class PreviewCard {
     setExtension(extension) {
         this._extension = extension ?? null;
         if (this._extension) {
+            const displayName = this._extension.displayName ||
+                formatManagerDisplayName(this._extension.name) ||
+                this._extension.name;
             this._drawingArea.set_tooltip_text(
-                `Desktop preview for ${this._extension.name}`
+                `Desktop preview for ${displayName}`
             );
         } else {
             this._drawingArea.set_tooltip_text('Desktop preview');

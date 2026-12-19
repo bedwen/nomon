@@ -14,7 +14,11 @@ import System from 'system';
 
 import {createDbusProxy, execCommand} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
-import {mergeAndSortExtensions, resolveSelection} from './manager/logic/extensionModel.js';
+import {
+    formatManagerDisplayName,
+    mergeAndSortExtensions,
+    resolveSelection,
+} from './manager/logic/extensionModel.js';
 import {createNomonPreviewRegistry} from './manager/previews/desktopPreviews.js';
 import {
     RepoExtensionScanner,
@@ -99,26 +103,30 @@ export class NomonManagerApp {
                     this._enableUserExtensions();
                 },
                 onToggleExtension: (ext, desired) => {
+                    const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
                     this._handleToggleExtension(ext, desired).catch(err =>
                         this._handleActionError(
-                            `${desired ? 'enable' : 'disable'} ${ext.name}`,
+                            `${desired ? 'enable' : 'disable'} ${label}`,
                             err
                         ));
                 },
                 onOpenPrefs: ext => {
+                    const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
                     this._handleOpenPrefs(ext).catch(err =>
-                        this._handleActionError(`open preferences for ${ext.name}`, err));
+                        this._handleActionError(`open preferences for ${label}`, err));
                 },
                 onInstallExtension: ext => {
+                    const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
                     this._handleInstallExtension(ext).catch(err =>
                         this._handleActionError(
-                            `${ext.installedOnDisk ? 'update' : 'install'} ${ext.name}`,
+                            `${ext.installedOnDisk ? 'update' : 'install'} ${label}`,
                             err
                         ));
                 },
                 onUninstallExtension: ext => {
+                    const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
                     this._handleUninstallExtension(ext).catch(err =>
-                        this._handleActionError(`uninstall ${ext.name}`, err));
+                        this._handleActionError(`uninstall ${label}`, err));
                 },
                 onInstallAll: () => {
                     this._runInstallAll().catch(err =>
@@ -298,8 +306,9 @@ export class NomonManagerApp {
                     [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--install', ext.slug],
                     {cwd: this._rootDir}
                 );
+                const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
                 this._window?.showToast(
-                    res.ok ? `Installed ${ext.name}` : `Install failed: ${res.stderr.trim()}`
+                    res.ok ? `Installed ${displayName}` : `Install failed: ${res.stderr.trim()}`
                 );
                 await this._refresh();
             },
@@ -311,7 +320,8 @@ export class NomonManagerApp {
         if (!ext.slug)
             return;
 
-        const confirmed = await this._window.confirmUninstall(ext.name, ext.uuid);
+        const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
+        const confirmed = await this._window.confirmUninstall(displayName, ext.uuid);
         if (!confirmed)
             return;
 
@@ -330,7 +340,7 @@ export class NomonManagerApp {
                     {cwd: this._rootDir}
                 );
                 this._window?.showToast(
-                    res.ok ? `Uninstalled ${ext.name}` : `Uninstall failed: ${res.stderr.trim()}`
+                    res.ok ? `Uninstalled ${displayName}` : `Uninstall failed: ${res.stderr.trim()}`
                 );
                 await this._refresh();
             },

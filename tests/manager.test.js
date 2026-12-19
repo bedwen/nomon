@@ -27,6 +27,7 @@ import {NOMON_COLORS, NOMON_DESIGN_TOKENS} from '../shared/designTokens.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     EXT_STATE,
+    formatManagerDisplayName,
     formatVersion,
     isNomonUuid,
     mergeAndSortExtensions,
@@ -75,6 +76,33 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         assertEqual(unpackVariant(new GLib.Variant('b', true)), true);
         assertEqual(unpackVariant('plain'), 'plain');
         assertEqual(unpackVariant(null), null);
+    });
+
+    test('formatManagerDisplayName() strips leading "Nomon " prefix cleanly with safe fallbacks', () => {
+        assertEqual(formatManagerDisplayName('Nomon Island'), 'Island');
+        assertEqual(formatManagerDisplayName('Nomon Inset'), 'Inset');
+        assertEqual(formatManagerDisplayName('nomon dock'), 'dock');
+        assertEqual(formatManagerDisplayName('NOMON HUD'), 'HUD');
+        assertEqual(formatManagerDisplayName('  Nomon   Floating Bar  '), 'Floating Bar');
+        assertEqual(formatManagerDisplayName('Nomon\tPanel'), 'Panel');
+
+        // Exact "Nomon" fallback when no remainder exists
+        assertEqual(formatManagerDisplayName('Nomon'), 'Nomon');
+        assertEqual(formatManagerDisplayName('  Nomon  '), 'Nomon');
+        assertEqual(formatManagerDisplayName('nomon'), 'nomon');
+
+        // Non-prefixed or partial-word names stay unchanged (trimmed)
+        assertEqual(formatManagerDisplayName('Custom Tool'), 'Custom Tool');
+        assertEqual(formatManagerDisplayName('My Nomon Tool'), 'My Nomon Tool');
+        assertEqual(formatManagerDisplayName('Nomonize'), 'Nomonize');
+        assertEqual(formatManagerDisplayName('Nomon-Bar'), 'Nomon-Bar');
+
+        // Empty / null / non-string inputs return empty string
+        assertEqual(formatManagerDisplayName(''), '');
+        assertEqual(formatManagerDisplayName('   '), '');
+        assertEqual(formatManagerDisplayName(null), '');
+        assertEqual(formatManagerDisplayName(undefined), '');
+        assertEqual(formatManagerDisplayName(42), '');
     });
 
     test('formatVersion() formats numeric versions and version names cleanly', () => {
@@ -248,23 +276,77 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         );
 
         const dock = merged[0];
+        assertEqual(dock.name, 'Nomon Dock');
+        assertEqual(dock.displayName, 'Dock');
         assertEqual(dock.inRepo, false);
         assertEqual(dock.inShell, true);
         assertEqual(dock.versionLabel, 'v3');
         assertEqual(dock.hasPrefs, false);
 
         const inset = merged[1];
+        assertEqual(inset.name, 'Nomon Inset');
+        assertEqual(inset.displayName, 'Inset');
         assertEqual(inset.status.key, 'not-installed');
         assertEqual(inset.inRepo, true);
         assertEqual(inset.inShell, false);
 
         const island = merged[2];
+        assertEqual(island.name, 'Nomon Island');
+        assertEqual(island.displayName, 'Island');
         assertEqual(island.status.key, 'enabled');
         assertEqual(island.hasPrefs, true);
 
         assertEqual(resolveSelection(merged, 'island@nomon.local'), 'island@nomon.local');
         assertEqual(resolveSelection(merged, 'missing@nomon.local'), 'dock@nomon.local');
         assertEqual(resolveSelection([], 'island@nomon.local'), null);
+    });
+
+    test('mergeAndSortExtensions() sorts deterministically by displayName with UUID tie-breaker', () => {
+        const repoExts = [
+            {
+                slug: 'beta',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'beta@nomon.local',
+                    name: 'Beta Tool',
+                },
+            },
+            {
+                slug: 'alpha',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'alpha@nomon.local',
+                    name: 'Nomon Alpha',
+                },
+            },
+            {
+                slug: 'alpha-b',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'alpha-b@nomon.local',
+                    name: 'Alpha',
+                },
+            },
+            {
+                slug: 'nomon',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'core@nomon.local',
+                    name: 'Nomon',
+                },
+            },
+        ];
+
+        const merged = mergeAndSortExtensions(repoExts, {}, {shellConnected: false});
+        assertDeepEqual(
+            merged.map(ext => [ext.uuid, ext.name, ext.displayName]),
+            [
+                ['alpha-b@nomon.local', 'Alpha', 'Alpha'],
+                ['alpha@nomon.local', 'Nomon Alpha', 'Alpha'],
+                ['beta@nomon.local', 'Beta Tool', 'Beta Tool'],
+                ['core@nomon.local', 'Nomon', 'Nomon'],
+            ]
+        );
     });
 
     test('resolvePrefsAvailability() returns accurate sensitivity and helpful subtitles', () => {
