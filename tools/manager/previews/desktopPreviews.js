@@ -1,0 +1,269 @@
+/**
+ * tools/manager/previews/desktopPreviews.js
+ *
+ * Built-in pure Cairo mini GNOME desktop vector preview renderers for the
+ * Nomon extension ecosystem, wired into an Open/Closed PreviewRegistry.
+ */
+
+import {NOMON_COLORS} from '../../../shared/designTokens.js';
+import {PreviewRegistry} from '../logic/previewRegistry.js';
+import {
+    drawDesktopBackdrop,
+    drawMiniWindow,
+    roundedRectPath,
+    setTokenColor,
+} from './cairoHelpers.js';
+
+/**
+ * Renders the mini GNOME desktop preview for Nomon Island (island@nomon.local):
+ * dark obsidian desktop, miniature floating window, bottom dock, and the
+ * floating Dynamic Island dark-glass capsule centered at the top.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawIslandPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+
+    // Miniature floating background and foreground windows
+    const winAreaTop = Math.max(36, height * 0.24);
+    const winAreaBottom = height - Math.max(32, height * 0.18);
+    const winAreaH = Math.max(30, winAreaBottom - winAreaTop);
+
+    drawMiniWindow(
+        cr,
+        width * 0.11,
+        winAreaTop + winAreaH * 0.08,
+        width * 0.44,
+        winAreaH * 0.78,
+        {focused: false, radius: 9}
+    );
+
+    drawMiniWindow(
+        cr,
+        width * 0.36,
+        winAreaTop,
+        width * 0.52,
+        winAreaH * 0.88,
+        {focused: true, radius: 10}
+    );
+
+    // Floating Dynamic Island dark-glass capsule centered at the top
+    const pillH = Math.max(18, Math.min(26, height * 0.115));
+    const pillW = Math.min(width * 0.48, Math.max(118, pillH * 6.2));
+    const pillX = (width - pillW) / 2;
+    const pillY = Math.max(8, height * 0.048);
+
+    // Subtle ambient halo behind the capsule
+    roundedRectPath(cr, pillX - 2, pillY - 2, pillW + 4, pillH + 4, (pillH + 4) / 2);
+    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.14 : 0.05);
+    cr.fill();
+
+    // Capsule obsidian surface & hairline
+    roundedRectPath(cr, pillX, pillY, pillW, pillH, pillH / 2);
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.26 : 0.12);
+    cr.setLineWidth(1.1);
+    cr.stroke();
+
+    // Left: active workspace micro-pills (high-contrast monochrome)
+    const centerY = pillY + pillH / 2;
+    const wsActiveW = Math.max(10, pillH * 0.58);
+    const wsH = Math.max(3.5, pillH * 0.22);
+    const leftX = pillX + pillH * 0.45;
+
+    roundedRectPath(cr, leftX, centerY - wsH / 2, wsActiveW, wsH, wsH / 2);
+    setTokenColor(cr, NOMON_COLORS.activeBg, isActive ? 0.96 : 0.45);
+    cr.fill();
+
+    cr.arc(leftX + wsActiveW + 6, centerY, wsH * 0.48, 0, Math.PI * 2);
+    setTokenColor(cr, NOMON_COLORS.inkPrimary, 0.36);
+    cr.fill();
+
+    // Center: clock motif pill
+    const clockW = Math.max(24, pillW * 0.22);
+    const clockH = Math.max(4, pillH * 0.24);
+    roundedRectPath(cr, pillX + (pillW - clockW) / 2, centerY - clockH / 2, clockW, clockH, clockH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.92 : 0.55);
+    cr.fill();
+
+    // Right: media equalizer bars + semantic status dot
+    const rightAnchor = pillX + pillW - pillH * 0.45;
+    const dotR = Math.max(2.3, pillH * 0.13);
+    cr.arc(rightAnchor - dotR, centerY, dotR, 0, Math.PI * 2);
+    setTokenColor(cr, isActive ? NOMON_COLORS.focusAccent : NOMON_COLORS.inkMuted, 0.95);
+    cr.fill();
+
+    // Mini media equalizer motif next to status dot
+    const barHeights = [0.30, 0.50, 0.36];
+    const barW = Math.max(1.8, pillH * 0.09);
+    const barGap = barW * 1.4;
+    for (let i = 0; i < barHeights.length; i++) {
+        const bh = Math.max(3, pillH * barHeights[i]);
+        const bx = rightAnchor - dotR * 2 - 7 - (barHeights.length - 1 - i) * (barW + barGap);
+        roundedRectPath(cr, bx, centerY - bh / 2, barW, bh, barW / 2);
+        setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.78 : 0.35);
+        cr.fill();
+    }
+
+    cr.restore();
+}
+
+/**
+ * Renders the mini GNOME desktop preview for Nomon Inset (inset@nomon.local):
+ * uniform outer and inner inset margins, gap-aware BSP tiling cards, subtle
+ * top clearance for Nomon Island, and a crisp active tile highlight.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawInsetPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+
+    // Subtle miniature Island capsule at top to illustrate top clearance
+    const capH = Math.max(10, Math.min(14, height * 0.065));
+    const capW = Math.min(width * 0.28, 86);
+    const capX = (width - capW) / 2;
+    const capY = Math.max(6, height * 0.032);
+    roundedRectPath(cr, capX, capY, capW, capH, capH / 2);
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.90);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.18);
+    cr.setLineWidth(0.9);
+    cr.stroke();
+
+    // Uniform outer & inner inset layout metrics
+    const outerX = Math.max(12, Math.round(width * 0.055));
+    const topClearance = capY + capH + Math.max(8, Math.round(height * 0.045));
+    const dockClearance = Math.max(30, Math.round(height * 0.17));
+    const innerGap = Math.max(7, Math.round(Math.min(width, height) * 0.036));
+
+    const availW = Math.max(40, width - outerX * 2);
+    const availH = Math.max(36, height - topClearance - dockClearance);
+
+    const leftW = Math.round((availW - innerGap) * 0.54);
+    const rightW = availW - innerGap - leftW;
+    const rightX = outerX + leftW + innerGap;
+    const topRightH = Math.round((availH - innerGap) * 0.52);
+    const bottomRightH = availH - innerGap - topRightH;
+    const bottomRightY = topClearance + topRightH + innerGap;
+
+    // Subtle dashed outer inset boundary guide
+    cr.save();
+    roundedRectPath(cr, outerX - 3, topClearance - 3, availW + 6, availH + 6, 12);
+    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.22 : 0.08);
+    cr.setLineWidth(0.9);
+    cr.setDash([3, 3], 0);
+    cr.stroke();
+    cr.restore();
+
+    // Primary focused left tile (with crisp focus accent ring)
+    drawMiniWindow(cr, outerX, topClearance, leftW, availH, {
+        focused: true,
+        accentOutline: isActive,
+        radius: 10,
+    });
+
+    // Top-right secondary tile
+    drawMiniWindow(cr, rightX, topClearance, rightW, topRightH, {
+        focused: false,
+        radius: 9,
+    });
+
+    // Bottom-right secondary tile
+    drawMiniWindow(cr, rightX, bottomRightY, rightW, bottomRightH, {
+        focused: false,
+        radius: 9,
+    });
+
+    cr.restore();
+}
+
+/**
+ * Generic fallback mini GNOME desktop preview for any future or unknown
+ * @nomon.local extension.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawGenericNomonPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? false;
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true});
+
+    // Centered single floating desktop window
+    const winW = width * 0.62;
+    const winH = height * 0.52;
+    const winX = (width - winW) / 2;
+    const winY = (height - winH) / 2 - height * 0.02;
+
+    drawMiniWindow(cr, winX, winY, winW, winH, {
+        focused: true,
+        accentOutline: isActive,
+        radius: 10,
+    });
+
+    // Subtle Nomon accent badge pill centered on the window
+    const badgeW = Math.min(76, winW * 0.42);
+    const badgeH = Math.max(16, Math.min(22, height * 0.095));
+    const badgeX = (width - badgeW) / 2;
+    const badgeY = winY + winH * 0.56;
+
+    roundedRectPath(cr, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
+    setTokenColor(cr, isActive ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl, isActive ? 0.94 : 0.22);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.20);
+    cr.setLineWidth(1);
+    cr.stroke();
+
+    // Inner dot + bar motif inside badge
+    const dotR = Math.max(2.2, badgeH * 0.14);
+    const cy = badgeY + badgeH / 2;
+    cr.arc(badgeX + badgeH * 0.45, cy, dotR, 0, Math.PI * 2);
+    setTokenColor(cr, isActive ? NOMON_COLORS.inkOnActive : NOMON_COLORS.focusAccent, 0.92);
+    cr.fill();
+
+    const barX = badgeX + badgeH * 0.45 + dotR + 6;
+    const barW = Math.max(12, badgeW - (barX - badgeX) - badgeH * 0.40);
+    const barH = Math.max(3, badgeH * 0.20);
+    roundedRectPath(cr, barX, cy - barH / 2, barW, barH, barH / 2);
+    setTokenColor(cr, isActive ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkPrimary, 0.78);
+    cr.fill();
+
+    cr.restore();
+}
+
+/**
+ * Factory creating the default Nomon Manager PreviewRegistry pre-populated
+ * with built-in ecosystem renderers.
+ *
+ * @returns {PreviewRegistry}
+ */
+export function createNomonPreviewRegistry() {
+    return new PreviewRegistry(drawGenericNomonPreview)
+        .register('island@nomon.local', drawIslandPreview)
+        .register('inset@nomon.local', drawInsetPreview);
+}
