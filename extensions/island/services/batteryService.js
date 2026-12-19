@@ -20,14 +20,19 @@ const UPOWER_STATE = {
 };
 
 export class BatteryService {
-    constructor(tracker, onChange) {
+    constructor(tracker, onChange, {proxyFactory = null} = {}) {
         this._tracker = tracker;
         this._onChange = onChange;
+        this._proxyFactory = typeof proxyFactory === 'function' ? proxyFactory : null;
         this._cancellable = tracker.createCancellable();
         this._proxy = null;
+        this._lastSnapshot = null;
 
         this._tracker.addCleanup(() => {
             this._proxy = null;
+            this._lastSnapshot = null;
+            this._proxyFactory = null;
+            this._onChange = null;
         });
 
         this._init();
@@ -36,16 +41,24 @@ export class BatteryService {
     async _init() {
         let proxy;
         try {
-            proxy = await createDbusProxy(
-                UPOWER_BUS,
-                UPOWER_DISPLAY_PATH,
-                UPOWER_DEVICE_IFACE,
-                {
-                    busType: Gio.BusType.SYSTEM,
-                    flags: Gio.DBusProxyFlags.NONE,
-                    cancellable: this._cancellable,
-                }
-            );
+            const options = {
+                busType: Gio.BusType.SYSTEM,
+                flags: Gio.DBusProxyFlags.NONE,
+                cancellable: this._cancellable,
+            };
+            proxy = this._proxyFactory
+                ? await this._proxyFactory(
+                    UPOWER_BUS,
+                    UPOWER_DISPLAY_PATH,
+                    UPOWER_DEVICE_IFACE,
+                    options
+                )
+                : await createDbusProxy(
+                    UPOWER_BUS,
+                    UPOWER_DISPLAY_PATH,
+                    UPOWER_DEVICE_IFACE,
+                    options
+                );
         } catch {
             return;
         }
@@ -76,6 +89,15 @@ export class BatteryService {
             state === UPOWER_STATE.FULLY_CHARGED ||
             state === UPOWER_STATE.PENDING_CHARGE;
 
-        this._onChange?.({present, percentage, charging, iconName});
+        const snapshot = {present, percentage, charging, iconName};
+        if (this._lastSnapshot &&
+            this._lastSnapshot.present === snapshot.present &&
+            this._lastSnapshot.percentage === snapshot.percentage &&
+            this._lastSnapshot.charging === snapshot.charging &&
+            this._lastSnapshot.iconName === snapshot.iconName)
+            return;
+
+        this._lastSnapshot = snapshot;
+        this._onChange?.(snapshot);
     }
 }

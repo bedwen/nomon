@@ -21,17 +21,22 @@ const PREFERRED_HWMON_NAMES = ['k10temp', 'coretemp', 'zenpower', 'cpu_thermal']
 const PREFERRED_THERMAL_TYPES = ['x86_pkg_temp', 'cpu-thermal', 'cpu_thermal', 'acpitz'];
 
 export class SystemStatsService {
-    constructor(tracker, settings, onChange) {
+    constructor(tracker, settings, onChange, {now = null} = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._onChange = onChange;
+        this._now = typeof now === 'function'
+            ? now
+            : () => Math.floor(GLib.get_monotonic_time() / 1000);
 
         this._pollScope = null;
         this._intervalSeconds = 0;
+        this._visible = true;
         this._suspended = false;
         this._locked = Boolean(Main.sessionMode?.isLocked);
         this._busy = false;
         this._active = false;
+        this._lastSampleTimeMs = null;
 
         this._previousCpu = null;
         this._temperaturePath = null;
@@ -65,7 +70,7 @@ export class SystemStatsService {
         const interval = this._settings.get_int('stats-update-interval');
         this._locked = Boolean(Main.sessionMode?.isLocked);
 
-        if (!enabled || this._suspended || this._locked) {
+        if (!enabled || !this._visible || this._suspended || this._locked) {
             this._stop();
             this._emit();
             return;
@@ -76,21 +81,41 @@ export class SystemStatsService {
             return;
         }
 
-        this._start(interval);
+        this._start(interval, {immediate: this._isSnapshotStale(interval)});
+    }
+
+    /**
+     * Pauses periodic polling when compact stats are not visible (e.g.
+     * micro-capsule, fullscreen-hidden, or expanded mode) and resumes cleanly
+     * with an immediate refresh if the cached snapshot is stale, while
+     * respecting the user's show-system-stats setting.
+     */
+    setVisible(visible) {
+        const nextVisible = Boolean(visible);
+        if (this._visible === nextVisible && this._suspended === !nextVisible)
+            return;
+
+        this._visible = nextVisible;
+        this._suspended = !nextVisible;
+        this.sync();
     }
 
     /**
      * Pauses all sampling while the island is not visible (e.g. fullscreen).
      */
     setSuspended(suspended) {
-        if (this._suspended === suspended)
-            return;
-
-        this._suspended = suspended;
-        this.sync();
+        this.setVisible(!suspended);
     }
 
-    _start(intervalSeconds) {
+    _isSnapshotStale(intervalSeconds) {
+        if (this._lastSampleTimeMs === null)
+            return true;
+
+        const intervalMs = Math.max(1, Math.round(intervalSeconds)) * 1000;
+        return (this._now() - this._lastSampleTimeMs) >= intervalMs;
+    }
+
+    _start(intervalSeconds, {immediate = true} = {}) {
         this._stop();
 
         if (this._tracker.disposed)
@@ -103,16 +128,20 @@ export class SystemStatsService {
         this._pollScope = scope;
         this._active = true;
         this._intervalSeconds = intervalSeconds;
-        this._previousCpu = null;
         this._busy = false;
 
-        this._sample(scope, cancellable);
-
-        // A second early sample provides the first CPU delta without a long "--" phase.
-        scope.timeout(WARMUP_DELAY_MS, () => {
+        if (immediate) {
+            this._previousCpu = null;
             this._sample(scope, cancellable);
-            return false;
-        });
+
+            // A second early sample provides the first CPU delta without a long "--" phase.
+            scope.timeout(WARMUP_DELAY_MS, () => {
+                this._sample(scope, cancellable);
+                return false;
+            });
+        } else {
+            this._emit();
+        }
 
         let timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
             if (scope.disposed || !this._active) {
@@ -168,6 +197,7 @@ export class SystemStatsService {
                 memory: this._computeMemoryUsage(memText),
                 temperature,
             };
+            this._lastSampleTimeMs = this._now();
             this._emit();
         } catch (err) {
             if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))

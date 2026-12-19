@@ -28,6 +28,7 @@ export class NotificationService {
         this._onPush = onPush;
         this._sources = new Map();
         this._notifications = new Map();
+        this._arrivalSeq = 0;
         this._items = [];
         this._suppressRebuild = false;
         this._rebuildCount = 0;
@@ -172,12 +173,20 @@ export class NotificationService {
         scope.dispose();
     }
 
-    _trackNotification(notification) {
-        if (!notification || this._notifications.has(notification))
+    _trackNotification(notification, {bumpArrival = false} = {}) {
+        if (!notification)
             return;
 
+        const existing = this._notifications.get(notification);
+        if (existing) {
+            if (bumpArrival)
+                existing.arrivalSeq = ++this._arrivalSeq;
+            return;
+        }
+
         const scope = this._tracker.createScope();
-        this._notifications.set(notification, scope);
+        const arrivalSeq = ++this._arrivalSeq;
+        this._notifications.set(notification, {scope, arrivalSeq});
 
         scope.connect(notification, 'destroy', () => {
             this._untrackNotification(notification);
@@ -186,19 +195,19 @@ export class NotificationService {
     }
 
     _untrackNotification(notification) {
-        const scope = this._notifications.get(notification);
-        if (!scope)
+        const entry = this._notifications.get(notification);
+        if (!entry)
             return;
 
         this._notifications.delete(notification);
-        scope.dispose();
+        entry.scope.dispose();
     }
 
     _onNotificationAdded(source, notification, isLivePush) {
         if (!notification)
             return;
 
-        this._trackNotification(notification);
+        this._trackNotification(notification, {bumpArrival: Boolean(isLivePush)});
 
         const item = this._serialize(source, notification);
         this._rebuildList();
@@ -233,14 +242,22 @@ export class NotificationService {
 
         this._rebuildCount += 1;
 
-        const all = [];
+        const entries = [];
         for (const source of this._sources.keys()) {
-            for (const notification of source.notifications ?? [])
-                all.push(this._serialize(source, notification));
+            for (const notification of source.notifications ?? []) {
+                if (!this._notifications.has(notification))
+                    this._trackNotification(notification);
+                const arrivalSeq = this._notifications.get(notification)?.arrivalSeq ?? 0;
+                entries.push({
+                    arrivalSeq,
+                    item: this._serialize(source, notification),
+                });
+            }
         }
 
-        // Most recent first
-        all.reverse();
+        // Most recent first by monotonic arrival order
+        entries.sort((a, b) => b.arrivalSeq - a.arrivalSeq);
+        const all = entries.map(entry => entry.item);
         this._items = all;
         this._onListChanged?.({
             count: all.length,
@@ -337,6 +354,7 @@ export class NotificationService {
         this._sources.clear();
 
         this._desktopNotificationsSettings = null;
+        this._arrivalSeq = 0;
         this._items = [];
     }
 }
