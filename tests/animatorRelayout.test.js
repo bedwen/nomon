@@ -27,8 +27,12 @@ import {
     ActorGenerationMap,
     GenerationGuard,
     RelayoutCache,
+    SHRINK_MAX_ASPECT_RATIO,
+    SHRINK_MAX_SCALE,
+    SHRINK_MIN_OPACITY,
     computeCrossfadeIncomingState,
     computeMorphTiming,
+    computeShrinkCompositorTransform,
     isSameGeometry,
     sanitizeGeometry,
 } from '../extensions/island/logic/motionMath.js';
@@ -269,6 +273,134 @@ describe('ui/motionLogic.js - Interrupted Crossfade & Generation Guards', () => 
     });
 });
 
+describe('logic/motionMath.js - GPU-Composited Shrink Transform', () => {
+    test('expanded-to-compact shrink clamps scale and aspect ratio to prevent border-radius squashing', () => {
+        const t = computeShrinkCompositorTransform({
+            curX: 768,
+            curY: 8,
+            curW: 384,
+            curH: 300,
+            curTx: 0,
+            curTy: 0,
+            curSx: 1.0,
+            curSy: 1.0,
+            targetX: 880,
+            targetY: 8,
+            targetW: 160,
+            targetH: 32,
+        });
+
+        assertEqual(t.translationX, 0);
+        assertEqual(t.translationY, 0);
+        assert(t.scaleX >= 1.0 && t.scaleX <= SHRINK_MAX_SCALE,
+            `Expected scaleX within [1.0, ${SHRINK_MAX_SCALE}], got ${t.scaleX}`);
+        assert(t.scaleY >= 1.0 && t.scaleY <= SHRINK_MAX_SCALE,
+            `Expected scaleY within [1.0, ${SHRINK_MAX_SCALE}], got ${t.scaleY}`);
+        const aspect = Math.max(t.scaleX / t.scaleY, t.scaleY / t.scaleX);
+        assert(aspect <= SHRINK_MAX_ASPECT_RATIO + 1e-6,
+            `Expected aspect ratio <= ${SHRINK_MAX_ASPECT_RATIO}, got ${aspect}`);
+        assertEqual(t.clamped, true);
+        assert(t.opacity >= SHRINK_MIN_OPACITY && t.opacity < 255,
+            `Expected clamped shrink opacity in [${SHRINK_MIN_OPACITY}, 254], got ${t.opacity}`);
+    });
+
+    test('small width-only shrink uses exact unclamped FLIP scale with full opacity', () => {
+        const t = computeShrinkCompositorTransform({
+            curX: 870,
+            curY: 8,
+            curW: 180,
+            curH: 32,
+            targetX: 885,
+            targetY: 8,
+            targetW: 150,
+            targetH: 32,
+        });
+
+        assertEqual(t.translationX, 0);
+        assertEqual(t.translationY, 0);
+        assert(Math.abs(t.scaleX - 1.2) < 1e-6, `Expected scaleX 1.2, got ${t.scaleX}`);
+        assertEqual(t.scaleY, 1.0);
+        assertEqual(t.clamped, false);
+        assertEqual(t.opacity, 255);
+    });
+
+    test('large width-only shrink bounds X/Y aspect ratio to SHRINK_MAX_ASPECT_RATIO', () => {
+        const t = computeShrinkCompositorTransform({
+            curX: 840,
+            curY: 8,
+            curW: 240,
+            curH: 32,
+            targetX: 885,
+            targetY: 8,
+            targetW: 150,
+            targetH: 32,
+        });
+
+        assertEqual(t.scaleY, 1.0);
+        assert(Math.abs(t.scaleX - SHRINK_MAX_ASPECT_RATIO) < 1e-6,
+            `Expected scaleX clamped to ${SHRINK_MAX_ASPECT_RATIO}, got ${t.scaleX}`);
+        assertEqual(t.clamped, true);
+        assert(t.opacity >= SHRINK_MIN_OPACITY && t.opacity <= 255,
+            `Expected valid opacity, got ${t.opacity}`);
+    });
+
+    test('compact-to-micro-capsule and interrupted mid-expand shrinks produce continuous finite transforms', () => {
+        const micro = computeShrinkCompositorTransform({
+            curX: 880,
+            curY: 8,
+            curW: 160,
+            curH: 32,
+            targetX: 926,
+            targetY: 4,
+            targetW: 68,
+            targetH: 18,
+        });
+
+        assertEqual(micro.translationX, 0);
+        assertEqual(micro.translationY, 4);
+        assert(micro.scaleX <= SHRINK_MAX_SCALE && micro.scaleY <= SHRINK_MAX_SCALE);
+        assert(Math.max(micro.scaleX / micro.scaleY, micro.scaleY / micro.scaleX) <= SHRINK_MAX_ASPECT_RATIO + 1e-6);
+
+        // Interrupted mid-expand (50% scale, offset x/y) collapsing to compact
+        const interrupted = computeShrinkCompositorTransform({
+            curX: 448,
+            curY: 8,
+            curW: 384,
+            curH: 300,
+            curTx: 10,
+            curTy: 4,
+            curSx: 0.5,
+            curSy: 0.5,
+            targetX: 565,
+            targetY: 8,
+            targetW: 150,
+            targetH: 32,
+        });
+
+        assertEqual(interrupted.translationX, 10);
+        assertEqual(interrupted.translationY, 4);
+        assert(interrupted.scaleX >= 1.0 && interrupted.scaleX <= SHRINK_MAX_SCALE);
+        assert(interrupted.scaleY >= 1.0 && interrupted.scaleY <= SHRINK_MAX_SCALE);
+        assert(Math.max(interrupted.scaleX / interrupted.scaleY, interrupted.scaleY / interrupted.scaleX) <=
+            SHRINK_MAX_ASPECT_RATIO + 1e-6);
+
+        // Invalid / NaN inputs fail safely to finite values
+        const invalid = computeShrinkCompositorTransform({
+            curX: NaN,
+            curY: Infinity,
+            curW: 0,
+            curH: -5,
+            targetX: NaN,
+            targetY: undefined,
+            targetW: 0,
+            targetH: NaN,
+        });
+        assert(Number.isFinite(invalid.translationX) && Number.isFinite(invalid.translationY));
+        assert(Number.isFinite(invalid.scaleX) && Number.isFinite(invalid.scaleY));
+        assert(invalid.opacity >= SHRINK_MIN_OPACITY && invalid.opacity <= 255);
+    });
+});
+
 describe('Island UI & Extension Integration Contracts', () => {
     test('animator.js uses motionLogic guards, cancels geometry transitions on snap, and preserves interrupted opacity', async () => {
         const src = await readTextFile('extensions/island/ui/animator.js');
@@ -284,6 +416,49 @@ describe('Island UI & Extension Integration Contracts', () => {
         assert(src.includes('{targetHeight = null}'), 'slideFullscreen should accept targetHeight to avoid stale shrinking pill height');
         assert(src.includes('pill.visible = true'), 'slideFullscreen should restore pill visibility before revealing');
         assert(src.includes('pill.visible = false'), 'slideFullscreen should unmap pill when hide completes');
+        assert(src.includes('computeShrinkCompositorTransform('), 'morphPill shrink branch should use GPU-composited shrink transform');
+        assert(src.includes('surface.remove_clip()'), '_resetSurfaceTransform should clear any active clip on reset');
+        assert(src.includes('if (resetOpacity)\n            surface.opacity = 255;'),
+            '_resetSurfaceTransform should restore surface opacity cleanly on completion and snap');
+    });
+
+    test('zero layout-triggering .ease() calls (x/y/width/height) across extensions/island/', async () => {
+        const src = await readTextFile('extensions/island/ui/animator.js');
+        const checkSh = await readTextFile('scripts/check.sh');
+
+        // Strip comments before scanning .ease({ ... }) top-level option keys
+        const stripped = src
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/[^\n]*/g, '');
+
+        const easeRegex = /\.ease\s*\(\s*\{/g;
+        let match;
+        let easeCount = 0;
+        while ((match = easeRegex.exec(stripped)) !== null) {
+            easeCount += 1;
+            let depth = 1;
+            let i = match.index + match[0].length;
+            let topLevel = '';
+            while (i < stripped.length && depth > 0) {
+                const ch = stripped[i];
+                if (ch === '{') {
+                    depth += 1;
+                } else if (ch === '}') {
+                    depth -= 1;
+                } else if (depth === 1) {
+                    topLevel += ch;
+                }
+                i += 1;
+            }
+            assert(
+                !/(^|,)\s*(x|y|width|height)\s*([:,}]|$)/.test(topLevel),
+                `Layout-triggering geometry property found in .ease(): {${topLevel.trim()}}`
+            );
+        }
+
+        assert(easeCount > 0, 'animator.js should contain GPU-composited .ease() calls');
+        assert(checkSh.includes('find_layout_ease_calls'),
+            'scripts/check.sh must enforce the layout-triggering .ease() regression guard');
     });
 
     test('islandShell.js removes pressFeedback from compact click handler and delegates relayout caching', async () => {
