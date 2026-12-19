@@ -1,0 +1,406 @@
+/**
+ * tools/manager/logic/extensionModel.js
+ *
+ * Pure, GTK-free domain logic for Nomon Manager:
+ * - Filtering @nomon.local ecosystem extensions
+ * - Merging repository metadata with GNOME Shell D-Bus state
+ * - Resolving status pills, toggle eligibility, preferences availability, and sorting
+ */
+
+export const NOMON_UUID_SUFFIX = '@nomon.local';
+
+export const EXT_STATE = Object.freeze({
+    ACTIVE: 1,
+    INACTIVE: 2,
+    ERROR: 3,
+    OUT_OF_DATE: 4,
+    DOWNLOADING: 5,
+    INITIALIZED: 6,
+    DEACTIVATING: 7,
+    ACTIVATING: 8,
+    UNINSTALLED: 99,
+});
+
+/**
+ * Safely unwraps a GLib.Variant-like object or returns plain JS values as-is.
+ *
+ * @param {any} value
+ * @returns {any}
+ */
+export function unpackVariant(value) {
+    if (value === null || value === undefined)
+        return value;
+
+    if (typeof value.recursiveUnpack === 'function')
+        return value.recursiveUnpack();
+
+    if (typeof value.deepUnpack === 'function')
+        return value.deepUnpack();
+
+    if (typeof value.unpack === 'function')
+        return value.unpack();
+
+    return value;
+}
+
+/**
+ * Returns true if the given UUID belongs to the Nomon ecosystem (@nomon.local).
+ *
+ * @param {string|null|undefined} uuid
+ * @returns {boolean}
+ */
+export function isNomonUuid(uuid) {
+    if (typeof uuid !== 'string')
+        return false;
+
+    const trimmed = uuid.trim();
+    return trimmed.length > NOMON_UUID_SUFFIX.length &&
+        trimmed.toLowerCase().endsWith(NOMON_UUID_SUFFIX);
+}
+
+/**
+ * Formats a version value from metadata.json or GNOME Shell info into a display string.
+ *
+ * @param {number|string|null|undefined} version
+ * @param {string|null|undefined} versionName
+ * @returns {string}
+ */
+export function formatVersion(version, versionName = null) {
+    const cleanName = typeof versionName === 'string' ? versionName.trim() : '';
+    if (cleanName)
+        return cleanName.startsWith('v') ? cleanName : `v${cleanName}`;
+
+    if (version !== null && version !== undefined && version !== '') {
+        const text = String(version).trim();
+        if (text)
+            return text.startsWith('v') ? text : `v${text}`;
+    }
+
+    return 'v1';
+}
+
+/**
+ * Resolves the UI status pill, detail message, and toggle eligibility for an extension.
+ *
+ * @param {object} params
+ * @param {boolean} [params.installedOnDisk=false]
+ * @param {object|null} [params.shellInfo=null]
+ * @param {boolean} [params.shellConnected=false]
+ * @param {boolean} [params.userExtensionsDisabled=false]
+ * @returns {{
+ *   key: string,
+ *   label: string,
+ *   tone: 'enabled'|'disabled'|'error'|'warning'|'neutral',
+ *   detail: string,
+ *   errorText: string,
+ *   state: number|null,
+ *   isActive: boolean,
+ *   isInstalled: boolean,
+ *   canToggle: boolean,
+ *   hasError: boolean,
+ * }}
+ */
+export function resolveExtensionStatus({
+    installedOnDisk = false,
+    shellInfo = null,
+    shellConnected = false,
+    userExtensionsDisabled = false,
+} = {}) {
+    const rawState = shellInfo ? unpackVariant(shellInfo.state) : null;
+    const state = typeof rawState === 'number' ? rawState : null;
+    const rawError = shellInfo ? unpackVariant(shellInfo.error) : '';
+    const errorText = typeof rawError === 'string' ? rawError.trim() : '';
+    const isInstalled = Boolean(installedOnDisk || (shellInfo && state !== EXT_STATE.UNINSTALLED));
+
+    if (!installedOnDisk && !shellInfo) {
+        return {
+            key: 'not-installed',
+            label: 'Not Installed',
+            tone: 'neutral',
+            detail: 'Build and install this extension to enable it in GNOME Shell.',
+            errorText: '',
+            state: null,
+            isActive: false,
+            isInstalled: false,
+            canToggle: false,
+            hasError: false,
+        };
+    }
+
+    if (installedOnDisk && !shellInfo) {
+        if (!shellConnected) {
+            return {
+                key: 'offline',
+                label: 'Offline',
+                tone: 'neutral',
+                detail: 'Installed on disk. Connect to GNOME Shell to manage live state.',
+                errorText: '',
+                state: null,
+                isActive: false,
+                isInstalled: true,
+                canToggle: false,
+                hasError: false,
+            };
+        }
+
+        return {
+            key: 'restart-required',
+            label: 'Restart Required',
+            tone: 'warning',
+            detail: 'Installed on disk. Restart your GNOME Shell session so Shell discovers it.',
+            errorText: '',
+            state: null,
+            isActive: false,
+            isInstalled: true,
+            canToggle: false,
+            hasError: false,
+        };
+    }
+
+    if (state === EXT_STATE.ERROR) {
+        return {
+            key: 'error',
+            label: 'Error',
+            tone: 'error',
+            detail: errorText || 'GNOME Shell reported an error loading this extension.',
+            errorText: errorText || 'GNOME Shell reported an error loading this extension.',
+            state,
+            isActive: false,
+            isInstalled: true,
+            canToggle: Boolean(shellConnected && !userExtensionsDisabled),
+            hasError: true,
+        };
+    }
+
+    if (state === EXT_STATE.OUT_OF_DATE) {
+        return {
+            key: 'out-of-date',
+            label: 'Out of Date',
+            tone: 'warning',
+            detail: 'This extension does not declare support for the running GNOME Shell version.',
+            errorText: '',
+            state,
+            isActive: false,
+            isInstalled: true,
+            canToggle: false,
+            hasError: false,
+        };
+    }
+
+    if (state === EXT_STATE.ACTIVE || state === EXT_STATE.ACTIVATING) {
+        return {
+            key: 'enabled',
+            label: 'Enabled',
+            tone: 'enabled',
+            detail: userExtensionsDisabled
+                ? 'Active state will pause while user extensions are globally disabled.'
+                : 'Active and running in GNOME Shell.',
+            errorText: '',
+            state,
+            isActive: true,
+            isInstalled: true,
+            canToggle: Boolean(shellConnected && !userExtensionsDisabled),
+            hasError: false,
+        };
+    }
+
+    if (userExtensionsDisabled) {
+        return {
+            key: 'paused',
+            label: 'Disabled',
+            tone: 'warning',
+            detail: 'User extensions are globally disabled in GNOME Shell settings.',
+            errorText: '',
+            state,
+            isActive: false,
+            isInstalled: true,
+            canToggle: false,
+            hasError: false,
+        };
+    }
+
+    return {
+        key: 'disabled',
+        label: 'Disabled',
+        tone: 'disabled',
+        detail: shellConnected
+            ? 'Installed in GNOME Shell and currently turned off.'
+            : 'GNOME Shell is unavailable.',
+        errorText: '',
+        state,
+        isActive: false,
+        isInstalled: true,
+        canToggle: Boolean(shellConnected),
+        hasError: false,
+    };
+}
+
+/**
+ * Computes preferences row sensitivity and helper subtitle for an extension.
+ *
+ * @param {object} extension Normalized extension model.
+ * @param {object} [options]
+ * @param {boolean} [options.shellConnected=false]
+ * @returns {{sensitive: boolean, subtitle: string}}
+ */
+export function resolvePrefsAvailability(extension, {shellConnected = false} = {}) {
+    if (!extension?.status?.isInstalled) {
+        return {
+            sensitive: false,
+            subtitle: 'Install this extension first to configure its preferences.',
+        };
+    }
+
+    if (!shellConnected) {
+        return {
+            sensitive: false,
+            subtitle: 'Unavailable while disconnected from GNOME Shell.',
+        };
+    }
+
+    if (!extension.inShell) {
+        return {
+            sensitive: false,
+            subtitle: 'Restart GNOME Shell so preferences can be opened.',
+        };
+    }
+
+    if (!extension.hasPrefs) {
+        return {
+            sensitive: false,
+            subtitle: 'This extension does not provide a preferences dialog.',
+        };
+    }
+
+    return {
+        sensitive: true,
+        subtitle: 'Open the native GTK 4 preferences window via GNOME Shell.',
+    };
+}
+
+/**
+ * Merges repository extensions and GNOME Shell ListExtensions dictionary,
+ * keeping only @nomon.local extensions and sorting them deterministically.
+ *
+ * @param {Array<{slug: string, meta: object, installedOnDisk: boolean}>} repoExtensions
+ * @param {Record<string, object>} shellExtensions
+ * @param {object} [options]
+ * @param {boolean} [options.shellConnected=false]
+ * @param {boolean} [options.userExtensionsDisabled=false]
+ * @returns {Array<object>}
+ */
+export function mergeAndSortExtensions(
+    repoExtensions = [],
+    shellExtensions = {},
+    {shellConnected = false, userExtensionsDisabled = false} = {}
+) {
+    const byUuid = new Map();
+
+    for (const item of repoExtensions) {
+        const meta = item?.meta ?? {};
+        const uuid = typeof meta.uuid === 'string' ? meta.uuid.trim() : '';
+        if (!isNomonUuid(uuid))
+            continue;
+
+        byUuid.set(uuid, {
+            uuid,
+            slug: item.slug ?? null,
+            repoMeta: meta,
+            installedOnDisk: Boolean(item.installedOnDisk),
+            shellInfo: null,
+        });
+    }
+
+    if (shellExtensions && typeof shellExtensions === 'object') {
+        for (const [rawUuid, info] of Object.entries(shellExtensions)) {
+            const uuid = typeof rawUuid === 'string' ? rawUuid.trim() : '';
+            if (!isNomonUuid(uuid))
+                continue;
+
+            const existing = byUuid.get(uuid);
+            if (existing) {
+                existing.shellInfo = info;
+            } else {
+                byUuid.set(uuid, {
+                    uuid,
+                    slug: null,
+                    repoMeta: null,
+                    installedOnDisk: false,
+                    shellInfo: info,
+                });
+            }
+        }
+    }
+
+    const normalized = [];
+    for (const entry of byUuid.values()) {
+        const meta = entry.repoMeta ?? {};
+        const shellInfo = entry.shellInfo ?? null;
+
+        const shellName = shellInfo ? unpackVariant(shellInfo.name) : null;
+        const shellDesc = shellInfo ? unpackVariant(shellInfo.description) : null;
+        const shellVersion = shellInfo ? unpackVariant(shellInfo.version) : null;
+        const shellVersionName = shellInfo ? unpackVariant(shellInfo['version-name']) : null;
+        const hasPrefs = Boolean(shellInfo ? unpackVariant(shellInfo.hasPrefs) : false);
+
+        const name = (typeof meta.name === 'string' && meta.name.trim()) ||
+            (typeof shellName === 'string' && shellName.trim()) ||
+            entry.slug ||
+            entry.uuid;
+
+        const description = (typeof meta.description === 'string' && meta.description.trim()) ||
+            (typeof shellDesc === 'string' && shellDesc.trim()) ||
+            'Nomon GNOME Shell extension.';
+
+        const versionLabel = formatVersion(
+            meta.version ?? shellVersion,
+            meta['version-name'] ?? shellVersionName
+        );
+
+        const status = resolveExtensionStatus({
+            installedOnDisk: entry.installedOnDisk,
+            shellInfo,
+            shellConnected,
+            userExtensionsDisabled,
+        });
+
+        normalized.push({
+            uuid: entry.uuid,
+            slug: entry.slug,
+            name,
+            description,
+            versionLabel,
+            inRepo: Boolean(entry.repoMeta),
+            inShell: Boolean(shellInfo),
+            installedOnDisk: entry.installedOnDisk,
+            hasPrefs,
+            status,
+        });
+    }
+
+    normalized.sort((a, b) => {
+        const nameCmp = a.name.localeCompare(b.name, 'en', {sensitivity: 'base'});
+        if (nameCmp !== 0)
+            return nameCmp;
+        return a.uuid.localeCompare(b.uuid, 'en');
+    });
+
+    return normalized;
+}
+
+/**
+ * Resolves which extension UUID should be selected after a list refresh.
+ *
+ * @param {Array<{uuid: string}>} extensions
+ * @param {string|null|undefined} currentUuid
+ * @returns {string|null}
+ */
+export function resolveSelection(extensions, currentUuid = null) {
+    if (!Array.isArray(extensions) || extensions.length === 0)
+        return null;
+
+    if (currentUuid && extensions.some(ext => ext.uuid === currentUuid))
+        return currentUuid;
+
+    return extensions[0].uuid;
+}

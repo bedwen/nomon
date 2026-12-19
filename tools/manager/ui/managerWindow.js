@@ -1,0 +1,898 @@
+/**
+ * tools/manager/ui/managerWindow.js
+ *
+ * GTK 4 + Libadwaita (Adw) split-view window for Nomon Manager.
+ * Pure UI layer: receives view-model snapshots and dispatches user actions
+ * through injected callbacks, with zero direct D-Bus or filesystem imports.
+ */
+
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
+import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
+
+import {resolvePrefsAvailability} from '../logic/extensionModel.js';
+import {PreviewCard} from './previewCard.js';
+import {buildManagerCss} from './styles.js';
+
+const PILL_TONE_CLASSES = [
+    'nomon-manager-pill-enabled',
+    'nomon-manager-pill-disabled',
+    'nomon-manager-pill-error',
+    'nomon-manager-pill-warning',
+    'nomon-manager-pill-neutral',
+];
+
+function applyStatusPill(label, status) {
+    label.set_label(status.label);
+    for (const cls of PILL_TONE_CLASSES)
+        label.remove_css_class(cls);
+    label.add_css_class(`nomon-manager-pill-${status.tone}`);
+}
+
+export class NomonManagerWindow {
+    /**
+     * @param {object} options
+     * @param {Adw.Application} options.application
+     * @param {import('../../../shared/lifecycle.js').ResourceTracker} options.tracker
+     * @param {import('../logic/previewRegistry.js').PreviewRegistry} options.previewRegistry
+     * @param {object} options.callbacks
+     */
+    constructor({application, tracker, previewRegistry, callbacks}) {
+        this._app = application;
+        this._tracker = tracker;
+        this._callbacks = callbacks;
+        this._listScope = null;
+        this._buttonState = new WeakMap();
+        this._suppressSidebarSelect = false;
+        this._suppressDetailSwitch = false;
+        this._extensions = [];
+        this._selectedUuid = null;
+        this._pendingToggles = new Set();
+        this._shellConnected = false;
+        this._userExtensionsDisabled = false;
+        this._settingsAvailable = false;
+
+        this._installCss();
+        this._buildWindow(previewRegistry);
+    }
+
+    get widget() {
+        return this._window;
+    }
+
+    present() {
+        this._window.present();
+    }
+
+    showToast(message, timeout = 3) {
+        if (!this._toastOverlay || this._tracker.disposed)
+            return;
+        this._toastOverlay.add_toast(new Adw.Toast({title: message, timeout}));
+    }
+
+    setConnectionBanner(connected, errorMessage = null) {
+        this._shellConnected = Boolean(connected);
+        if (!this._offlineBanner)
+            return;
+
+        if (connected) {
+            this._offlineBanner.revealed = false;
+            this._offlineBanner.set_tooltip_text(null);
+            return;
+        }
+
+        this._offlineBanner.title = 'GNOME Shell is unavailable — live controls are disabled.';
+        this._offlineBanner.set_tooltip_text(errorMessage || null);
+        this._offlineBanner.revealed = true;
+    }
+
+    setUserExtensionsBanner(disabled, canModify = false) {
+        this._userExtensionsDisabled = Boolean(disabled);
+        this._settingsAvailable = Boolean(canModify);
+        if (!this._globalDisabledBanner)
+            return;
+
+        this._globalDisabledBanner.button_label = canModify ? 'Enable Extensions' : '';
+        this._globalDisabledBanner.revealed = Boolean(disabled);
+    }
+
+    setTogglePending(uuid, pending) {
+        if (pending)
+            this._pendingToggles.add(uuid);
+        else
+            this._pendingToggles.delete(uuid);
+
+        this._syncSelectedDetail();
+        this._syncSidebarRowSensitivity(uuid);
+    }
+
+    /**
+     * Renders the full extension list and updates the active detail view.
+     *
+     * @param {Array<object>} extensions
+     * @param {string|null} selectedUuid
+     * @param {object} [state]
+     */
+    renderState(extensions, selectedUuid, {shellConnected, userExtensionsDisabled} = {}) {
+        if (this._tracker.disposed)
+            return;
+
+        if (shellConnected !== undefined)
+            this._shellConnected = Boolean(shellConnected);
+        if (userExtensionsDisabled !== undefined)
+            this._userExtensionsDisabled = Boolean(userExtensionsDisabled);
+
+        this._extensions = extensions;
+        this._selectedUuid = selectedUuid;
+
+        const enabledCount = extensions.filter(ext => ext.status.isActive).length;
+        if (extensions.length === 0) {
+            this._sidebarTitle.subtitle = this._shellConnected ? 'No extensions found' : 'Offline';
+        } else {
+            this._sidebarTitle.subtitle = `${enabledCount} of ${extensions.length} active`;
+        }
+
+        this._rebuildSidebarRows();
+        this._syncSelectedDetail();
+    }
+
+    async withActionLoading(actionKey, fn, loadingLabel = null) {
+        const button = this._getActionButton(actionKey);
+        if (!button)
+            return fn();
+
+        this._setButtonLoading(button, true, loadingLabel);
+        try {
+            return await fn();
+        } finally {
+            if (this._isWidgetAttached(button))
+                this._setButtonLoading(button, false);
+            else
+                this._buttonState.delete(button);
+        }
+    }
+
+    confirmUninstall(displayName, uuid) {
+        return new Promise(resolve => {
+            const heading = `Uninstall "${displayName}"?`;
+            const body =
+                `This will remove ${uuid} from your local GNOME Shell extensions directory. ` +
+                'Source files in this repository will not be deleted.';
+
+            if (Adw.AlertDialog) {
+                const dialog = new Adw.AlertDialog({heading, body});
+                dialog.add_response('cancel', 'Cancel');
+                dialog.add_response('uninstall', 'Uninstall');
+                dialog.set_response_appearance('uninstall', Adw.ResponseAppearance.DESTRUCTIVE);
+                dialog.set_default_response('cancel');
+                dialog.set_close_response('cancel');
+                dialog.connect('response', (_dlg, response) => {
+                    resolve(response === 'uninstall');
+                });
+                dialog.present(this._window);
+                return;
+            }
+
+            const dialog = new Adw.MessageDialog({
+                transient_for: this._window,
+                modal: true,
+                heading,
+                body,
+            });
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('uninstall', 'Uninstall');
+            dialog.set_response_appearance('uninstall', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.set_default_response('cancel');
+            dialog.set_close_response('cancel');
+            dialog.connect('response', (_dlg, response) => {
+                resolve(response === 'uninstall');
+            });
+            dialog.present();
+        });
+    }
+
+    showCheckFailureDialog(output) {
+        const text = output.trim() || 'Quality checks exited with a non-zero status.';
+        const buffer = new Gtk.TextBuffer();
+        buffer.set_text(text, -1);
+
+        const textView = new Gtk.TextView({
+            buffer,
+            editable: false,
+            cursor_visible: false,
+            monospace: true,
+            wrap_mode: Gtk.WrapMode.WORD_CHAR,
+            top_margin: 8,
+            bottom_margin: 8,
+            left_margin: 8,
+            right_margin: 8,
+        });
+
+        const scrolled = new Gtk.ScrolledWindow({
+            min_content_width: 560,
+            min_content_height: 260,
+            hexpand: true,
+            vexpand: true,
+            has_frame: true,
+            child: textView,
+        });
+
+        if (Adw.AlertDialog) {
+            const dialog = new Adw.AlertDialog({
+                heading: 'Quality Checks Failed',
+                body: 'Review the output from scripts/check.sh below:',
+                extra_child: scrolled,
+            });
+            dialog.add_response('close', 'Close');
+            dialog.set_default_response('close');
+            dialog.set_close_response('close');
+            dialog.present(this._window);
+            return;
+        }
+
+        const dialog = new Adw.MessageDialog({
+            transient_for: this._window,
+            modal: true,
+            heading: 'Quality Checks Failed',
+            body: 'Review the output from scripts/check.sh below:',
+            extra_child: scrolled,
+        });
+        dialog.add_response('close', 'Close');
+        dialog.set_default_response('close');
+        dialog.set_close_response('close');
+        dialog.present();
+    }
+
+    _installCss() {
+        const display = Gdk.Display.get_default();
+        if (!display)
+            return;
+
+        const provider = new Gtk.CssProvider();
+        provider.load_from_string(buildManagerCss());
+        Gtk.StyleContext.add_provider_for_display(
+            display,
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        );
+
+        this._tracker.addCleanup(() => {
+            try {
+                Gtk.StyleContext.remove_provider_for_display(display, provider);
+            } catch {
+                // Display already closed
+            }
+        });
+    }
+
+    _buildWindow(previewRegistry) {
+        this._window = new Adw.ApplicationWindow({
+            application: this._app,
+            title: 'Nomon Manager',
+            default_width: 960,
+            default_height: 660,
+            width_request: 360,
+            height_request: 480,
+            css_classes: ['nomon-manager-window'],
+        });
+
+        this._toastOverlay = new Adw.ToastOverlay();
+        this._window.set_content(this._toastOverlay);
+
+        this._splitView = new Adw.NavigationSplitView({
+            min_sidebar_width: 280,
+            max_sidebar_width: 340,
+            sidebar_width_fraction: 0.34,
+        });
+        this._toastOverlay.set_child(this._splitView);
+
+        // Responsive collapse on narrow windows
+        if (Adw.Breakpoint && Adw.BreakpointCondition) {
+            const breakpoint = new Adw.Breakpoint({
+                condition: Adw.BreakpointCondition.parse('max-width: 680sp'),
+            });
+            breakpoint.add_setter(this._splitView, 'collapsed', true);
+            this._window.add_breakpoint(breakpoint);
+        }
+
+        this._splitView.set_sidebar(this._buildSidebarPage());
+        this._splitView.set_content(this._buildDetailPage(previewRegistry));
+
+        this._tracker.addCleanup(() => {
+            this._listScope?.dispose();
+            this._listScope = null;
+            this._previewCard?.dispose();
+        });
+    }
+
+    _buildSidebarPage() {
+        const toolbarView = new Adw.ToolbarView({
+            css_classes: ['nomon-manager-sidebar-pane'],
+        });
+
+        const header = new Adw.HeaderBar({
+            css_classes: ['nomon-manager-headerbar'],
+        });
+        this._sidebarTitle = new Adw.WindowTitle({
+            title: 'Nomon Manager',
+            subtitle: 'Loading…',
+        });
+        header.set_title_widget(this._sidebarTitle);
+
+        this._installAllBtn = new Gtk.Button({
+            icon_name: 'folder-download-symbolic',
+            tooltip_text: 'Build and install all repository extensions',
+            css_classes: ['flat', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._installAllBtn, 'clicked', () => {
+            this._callbacks.onInstallAll?.();
+        });
+        header.pack_start(this._installAllBtn);
+
+        this._checkBtn = new Gtk.Button({
+            icon_name: 'object-select-symbolic',
+            tooltip_text: 'Run quality and compatibility checks (make check)',
+            css_classes: ['flat', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._checkBtn, 'clicked', () => {
+            this._callbacks.onRunCheck?.();
+        });
+        header.pack_end(this._checkBtn);
+
+        this._refreshBtn = new Gtk.Button({
+            icon_name: 'view-refresh-symbolic',
+            tooltip_text: 'Refresh extensions',
+            css_classes: ['flat', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._refreshBtn, 'clicked', () => {
+            this._callbacks.onRefresh?.();
+        });
+        header.pack_end(this._refreshBtn);
+
+        toolbarView.add_top_bar(header);
+
+        this._sidebarStack = new Gtk.Stack({
+            transition_type: Gtk.StackTransitionType.CROSSFADE,
+            vexpand: true,
+        });
+
+        this._listBox = new Gtk.ListBox({
+            selection_mode: Gtk.SelectionMode.SINGLE,
+            css_classes: ['nomon-manager-sidebar-list'],
+        });
+        this._tracker.connect(this._listBox, 'row-selected', (_box, row) => {
+            if (this._suppressSidebarSelect || !row)
+                return;
+            const uuid = row._nomonUuid ?? null;
+            if (!uuid)
+                return;
+            this._selectedUuid = uuid;
+            this._callbacks.onSelectExtension?.(uuid);
+            this._syncSelectedDetail();
+            if (this._splitView.collapsed)
+                this._splitView.show_content = true;
+        });
+
+        const scrolled = new Gtk.ScrolledWindow({
+            hscrollbar_policy: Gtk.PolicyType.NEVER,
+            vexpand: true,
+            child: this._listBox,
+        });
+        this._sidebarStack.add_named(scrolled, 'list');
+
+        const sidebarEmpty = new Adw.StatusPage({
+            icon_name: 'application-x-addon-symbolic',
+            title: 'No Extensions',
+            description: 'No @nomon.local extensions discovered yet.',
+        });
+        this._sidebarStack.add_named(sidebarEmpty, 'empty');
+
+        toolbarView.set_content(this._sidebarStack);
+
+        return new Adw.NavigationPage({
+            title: 'Nomon Manager',
+            tag: 'sidebar',
+            child: toolbarView,
+        });
+    }
+
+    _buildDetailPage(previewRegistry) {
+        const toolbarView = new Adw.ToolbarView({
+            css_classes: ['nomon-manager-detail-pane'],
+        });
+
+        const header = new Adw.HeaderBar({
+            css_classes: ['nomon-manager-headerbar'],
+        });
+        this._detailTitle = new Adw.WindowTitle({
+            title: 'Extension Details',
+            subtitle: '',
+        });
+        header.set_title_widget(this._detailTitle);
+        toolbarView.add_top_bar(header);
+
+        this._offlineBanner = new Adw.Banner({
+            title: 'GNOME Shell is unavailable — live toggles and preferences are disabled.',
+            button_label: 'Retry',
+            revealed: false,
+        });
+        this._tracker.connect(this._offlineBanner, 'button-clicked', () => {
+            this._callbacks.onReconnect?.();
+        });
+        toolbarView.add_top_bar(this._offlineBanner);
+
+        this._globalDisabledBanner = new Adw.Banner({
+            title: 'User extensions are globally disabled in GNOME Shell settings.',
+            button_label: 'Enable Extensions',
+            revealed: false,
+        });
+        this._tracker.connect(this._globalDisabledBanner, 'button-clicked', () => {
+            this._callbacks.onEnableUserExtensions?.();
+        });
+        toolbarView.add_top_bar(this._globalDisabledBanner);
+
+        this._detailStack = new Gtk.Stack({
+            transition_type: Gtk.StackTransitionType.CROSSFADE,
+            vexpand: true,
+        });
+
+        this._emptyDetailPage = new Adw.StatusPage({
+            icon_name: 'application-x-addon-symbolic',
+            title: 'No Nomon Extensions Found',
+            description: 'Install a @nomon.local extension or run "make new NAME=sample" to scaffold one.',
+        });
+        this._detailStack.add_named(this._emptyDetailPage, 'empty');
+
+        const prefsPage = new Adw.PreferencesPage();
+
+        // 1. Mini GNOME Desktop Vector Preview Card
+        const previewGroup = new Adw.PreferencesGroup();
+        this._previewCard = new PreviewCard(previewRegistry);
+        previewGroup.add(this._previewCard.widget);
+        prefsPage.add(previewGroup);
+
+        // 2. Hero Metadata & Error Details Card
+        const heroGroup = new Adw.PreferencesGroup();
+        const heroBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+            css_classes: ['nomon-manager-hero-card'],
+        });
+
+        const heroHeader = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+        });
+        this._heroName = new Gtk.Label({
+            label: '',
+            xalign: 0,
+            hexpand: true,
+            ellipsize: Pango.EllipsizeMode.END,
+            css_classes: ['nomon-manager-hero-title'],
+        });
+        this._heroVersionPill = new Gtk.Label({
+            label: 'v1',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-manager-version-pill'],
+        });
+        this._heroStatusPill = new Gtk.Label({
+            label: 'Disabled',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-manager-pill', 'nomon-manager-pill-disabled'],
+        });
+        heroHeader.append(this._heroName);
+        heroHeader.append(this._heroVersionPill);
+        heroHeader.append(this._heroStatusPill);
+        heroBox.append(heroHeader);
+
+        this._heroUuid = new Gtk.Label({
+            label: '',
+            xalign: 0,
+            selectable: true,
+            css_classes: ['nomon-manager-hero-uuid'],
+        });
+        heroBox.append(this._heroUuid);
+
+        this._heroDescription = new Gtk.Label({
+            label: '',
+            xalign: 0,
+            wrap: true,
+            wrap_mode: Pango.WrapMode.WORD_CHAR,
+            css_classes: ['nomon-manager-hero-description'],
+        });
+        heroBox.append(this._heroDescription);
+
+        this._heroStatusDetail = new Gtk.Label({
+            label: '',
+            xalign: 0,
+            wrap: true,
+            css_classes: ['nomon-manager-row-meta'],
+        });
+        heroBox.append(this._heroStatusDetail);
+
+        // Error card shown when GNOME Shell reports an extension error
+        this._errorBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 4,
+            visible: false,
+            margin_top: 4,
+            css_classes: ['nomon-manager-error-card'],
+        });
+        this._errorBox.append(new Gtk.Label({
+            label: 'GNOME Shell Error Details',
+            xalign: 0,
+            css_classes: ['nomon-manager-error-title'],
+        }));
+        this._errorBody = new Gtk.Label({
+            label: '',
+            xalign: 0,
+            wrap: true,
+            selectable: true,
+            css_classes: ['nomon-manager-error-body'],
+        });
+        this._errorBox.append(this._errorBody);
+        heroBox.append(this._errorBox);
+
+        heroGroup.add(heroBox);
+        prefsPage.add(heroGroup);
+
+        // 3. Extension Controls Group (Enable/Disable + Open Preferences)
+        const controlsGroup = new Adw.PreferencesGroup({
+            title: 'Extension Controls',
+        });
+
+        this._enableSwitchRow = new Adw.SwitchRow({
+            title: 'Enable Extension',
+            subtitle: 'Synced live with GNOME Shell and GNOME Extension Manager.',
+        });
+        this._tracker.connect(this._enableSwitchRow, 'notify::active', () => {
+            if (this._suppressDetailSwitch)
+                return;
+            const ext = this._getSelectedExtension();
+            if (!ext)
+                return;
+            this._callbacks.onToggleExtension?.(ext, this._enableSwitchRow.active);
+        });
+        controlsGroup.add(this._enableSwitchRow);
+
+        this._prefsRow = new Adw.ActionRow({
+            title: 'Extension Preferences',
+            subtitle: 'Open the native GTK 4 preferences window via GNOME Shell.',
+        });
+        this._openPrefsBtn = new Gtk.Button({
+            label: 'Open Preferences',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._openPrefsBtn, 'clicked', () => {
+            const ext = this._getSelectedExtension();
+            if (ext)
+                this._callbacks.onOpenPrefs?.(ext);
+        });
+        this._prefsRow.add_suffix(this._openPrefsBtn);
+        this._prefsRow.set_activatable_widget(this._openPrefsBtn);
+        controlsGroup.add(this._prefsRow);
+
+        prefsPage.add(controlsGroup);
+
+        // 4. Repository Package Group (Install/Update + Uninstall when in repo)
+        this._repoGroup = new Adw.PreferencesGroup({
+            title: 'Repository Package',
+        });
+
+        this._installRow = new Adw.ActionRow({
+            title: 'Install from Repository',
+            subtitle: '',
+        });
+        this._installBtn = new Gtk.Button({
+            label: 'Install',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['suggested-action', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._installBtn, 'clicked', () => {
+            const ext = this._getSelectedExtension();
+            if (ext)
+                this._callbacks.onInstallExtension?.(ext);
+        });
+        this._installRow.add_suffix(this._installBtn);
+        this._repoGroup.add(this._installRow);
+
+        this._uninstallRow = new Adw.ActionRow({
+            title: 'Uninstall Extension',
+            subtitle: 'Removes installed files from your local GNOME Shell extensions folder.',
+        });
+        this._uninstallBtn = new Gtk.Button({
+            label: 'Uninstall',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['destructive-action', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._uninstallBtn, 'clicked', () => {
+            const ext = this._getSelectedExtension();
+            if (ext)
+                this._callbacks.onUninstallExtension?.(ext);
+        });
+        this._uninstallRow.add_suffix(this._uninstallBtn);
+        this._repoGroup.add(this._uninstallRow);
+
+        prefsPage.add(this._repoGroup);
+
+        this._detailStack.add_named(prefsPage, 'detail');
+        toolbarView.set_content(this._detailStack);
+
+        return new Adw.NavigationPage({
+            title: 'Details',
+            tag: 'detail',
+            child: toolbarView,
+        });
+    }
+
+    _rebuildSidebarRows() {
+        this._listScope?.dispose();
+        this._listScope = this._tracker.createScope();
+        this._rowMap = new Map();
+
+        this._suppressSidebarSelect = true;
+        try {
+            let child = this._listBox.get_first_child();
+            while (child) {
+                const next = child.get_next_sibling();
+                this._listBox.remove(child);
+                child = next;
+            }
+
+            if (this._extensions.length === 0) {
+                this._sidebarStack.set_visible_child_name('empty');
+                return;
+            }
+
+            this._sidebarStack.set_visible_child_name('list');
+
+            let rowToSelect = null;
+            for (const ext of this._extensions) {
+                const row = this._createSidebarRow(ext);
+                this._listBox.append(row);
+                this._rowMap.set(ext.uuid, row);
+                if (ext.uuid === this._selectedUuid)
+                    rowToSelect = row;
+            }
+
+            if (rowToSelect)
+                this._listBox.select_row(rowToSelect);
+        } finally {
+            this._suppressSidebarSelect = false;
+        }
+    }
+
+    _createSidebarRow(ext) {
+        const row = new Gtk.ListBoxRow({
+            css_classes: ['nomon-manager-ext-row'],
+        });
+        row._nomonUuid = ext.uuid;
+
+        const root = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 10,
+            hexpand: true,
+        });
+
+        const textCol = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 5,
+            hexpand: true,
+            valign: Gtk.Align.CENTER,
+        });
+
+        const titleLabel = new Gtk.Label({
+            label: ext.name,
+            xalign: 0,
+            ellipsize: Pango.EllipsizeMode.END,
+            css_classes: ['nomon-manager-row-title'],
+        });
+        textCol.append(titleLabel);
+
+        const metaRow = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+        });
+
+        const statusPill = new Gtk.Label({
+            css_classes: ['nomon-manager-pill'],
+        });
+        applyStatusPill(statusPill, ext.status);
+        metaRow.append(statusPill);
+
+        const versionLabel = new Gtk.Label({
+            label: ext.versionLabel,
+            css_classes: ['nomon-manager-row-meta'],
+        });
+        metaRow.append(versionLabel);
+
+        textCol.append(metaRow);
+        root.append(textCol);
+
+        const quickSwitch = new Gtk.Switch({
+            active: ext.status.isActive,
+            state: ext.status.isActive,
+            sensitive: ext.status.canToggle && !this._pendingToggles.has(ext.uuid),
+            valign: Gtk.Align.CENTER,
+            tooltip_text: ext.status.canToggle
+                ? `Toggle ${ext.name}`
+                : ext.status.detail,
+        });
+        row._quickSwitch = quickSwitch;
+
+        this._listScope.connect(quickSwitch, 'state-set', (_sw, desired) => {
+            this._callbacks.onToggleExtension?.(ext, desired);
+            // Return true so GTK waits for the async GNOME Shell state update
+            return true;
+        });
+
+        root.append(quickSwitch);
+        row.set_child(root);
+        return row;
+    }
+
+    _syncSidebarRowSensitivity(uuid) {
+        const row = this._rowMap?.get(uuid);
+        const ext = this._extensions.find(item => item.uuid === uuid);
+        if (!row?._quickSwitch || !ext)
+            return;
+
+        row._quickSwitch.sensitive = ext.status.canToggle && !this._pendingToggles.has(uuid);
+    }
+
+    _getSelectedExtension() {
+        if (!this._selectedUuid)
+            return null;
+        return this._extensions.find(ext => ext.uuid === this._selectedUuid) ?? null;
+    }
+
+    _syncSelectedDetail() {
+        const ext = this._getSelectedExtension();
+        if (!ext) {
+            this._detailTitle.title = 'Nomon Manager';
+            this._detailTitle.subtitle = this._shellConnected ? '' : 'Offline';
+            this._emptyDetailPage.description = this._shellConnected
+                ? 'Install a @nomon.local extension or run "make new NAME=sample" to scaffold one.'
+                : 'GNOME Shell D-Bus is unavailable and no local repository extensions were found.';
+            this._detailStack.set_visible_child_name('empty');
+            return;
+        }
+
+        this._detailStack.set_visible_child_name('detail');
+        this._detailTitle.title = ext.name;
+        this._detailTitle.subtitle = ext.uuid;
+
+        this._previewCard.setExtension(ext);
+
+        this._heroName.set_label(ext.name);
+        this._heroVersionPill.set_label(ext.versionLabel);
+        applyStatusPill(this._heroStatusPill, ext.status);
+        this._heroUuid.set_label(ext.uuid);
+        this._heroDescription.set_label(ext.description);
+        this._heroStatusDetail.set_label(ext.status.detail);
+
+        this._errorBox.visible = ext.status.hasError;
+        if (ext.status.hasError)
+            this._errorBody.set_label(ext.status.errorText);
+
+        const isPending = this._pendingToggles.has(ext.uuid);
+        this._suppressDetailSwitch = true;
+        try {
+            this._enableSwitchRow.active = ext.status.isActive;
+            this._enableSwitchRow.sensitive = ext.status.canToggle && !isPending;
+            this._enableSwitchRow.subtitle = ext.status.detail;
+        } finally {
+            this._suppressDetailSwitch = false;
+        }
+
+        const prefsState = resolvePrefsAvailability(ext, {
+            shellConnected: this._shellConnected,
+        });
+        this._prefsRow.subtitle = prefsState.subtitle;
+        this._prefsRow.sensitive = prefsState.sensitive;
+        this._openPrefsBtn.sensitive = prefsState.sensitive;
+
+        this._repoGroup.visible = ext.inRepo;
+        if (ext.inRepo) {
+            this._installRow.title = ext.installedOnDisk
+                ? 'Update from Repository'
+                : 'Install from Repository';
+            this._installRow.subtitle = `Source: extensions/${ext.slug}`;
+            this._installBtn.set_label(ext.installedOnDisk ? 'Update' : 'Install');
+            this._uninstallRow.visible = ext.installedOnDisk;
+        }
+    }
+
+    _getActionButton(actionKey) {
+        switch (actionKey) {
+        case 'refresh':
+            return this._refreshBtn;
+        case 'installAll':
+            return this._installAllBtn;
+        case 'check':
+            return this._checkBtn;
+        case 'prefs':
+            return this._openPrefsBtn;
+        case 'install':
+            return this._installBtn;
+        case 'uninstall':
+            return this._uninstallBtn;
+        default:
+            return null;
+        }
+    }
+
+    _isWidgetAttached(widget) {
+        if (!widget || this._tracker.disposed)
+            return false;
+
+        try {
+            if (typeof widget.get_parent === 'function' && !widget.get_parent())
+                return false;
+            if (typeof widget.get_root === 'function' && !widget.get_root())
+                return false;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    _setButtonLoading(button, loading, loadingLabel = null) {
+        if (!button)
+            return;
+
+        if (!loading) {
+            const saved = this._buttonState.get(button);
+            this._buttonState.delete(button);
+
+            if (!this._isWidgetAttached(button))
+                return;
+
+            try {
+                if (saved) {
+                    if (saved.iconName)
+                        button.set_icon_name(saved.iconName);
+                    else if (saved.label !== null && saved.label !== undefined)
+                        button.set_label(saved.label);
+                }
+                button.sensitive = true;
+            } catch (err) {
+                console.warn('[Nomon Manager] Skipping button restore for detached widget:', err);
+            }
+            return;
+        }
+
+        if (!this._isWidgetAttached(button))
+            return;
+
+        try {
+            if (!this._buttonState.has(button)) {
+                this._buttonState.set(button, {
+                    label: button.label,
+                    iconName: button.icon_name,
+                });
+            }
+
+            button.sensitive = false;
+
+            const spinner = new Gtk.Spinner({spinning: true});
+            if (loadingLabel) {
+                const box = new Gtk.Box({
+                    orientation: Gtk.Orientation.HORIZONTAL,
+                    spacing: 6,
+                    halign: Gtk.Align.CENTER,
+                });
+                box.append(spinner);
+                box.append(new Gtk.Label({label: loadingLabel}));
+                button.set_child(box);
+            } else {
+                button.set_child(spinner);
+            }
+        } catch (err) {
+            this._buttonState.delete(button);
+            console.warn('[Nomon Manager] Failed to set button loading state:', err);
+        }
+    }
+}

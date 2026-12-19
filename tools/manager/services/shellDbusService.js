@@ -1,0 +1,364 @@
+/**
+ * tools/manager/services/shellDbusService.js
+ *
+ * Asynchronous I/O services for Nomon Manager:
+ * - ShellDbusService: official org.gnome.Shell.Extensions D-Bus interface
+ * - ShellSettingsService: official org.gnome.shell disable-user-extensions GSettings
+ * - RepoExtensionScanner: async Gio scanner for repository extensions
+ */
+
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {createDbusProxy, readTextFile} from '../../../shared/async.js';
+
+Gio._promisify(Gio.DBusProxy.prototype, 'call', 'call_finish');
+Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
+
+export const SHELL_BUS_NAME = 'org.gnome.Shell.Extensions';
+export const SHELL_OBJECT_PATH = '/org/gnome/Shell/Extensions';
+export const SHELL_INTERFACE = 'org.gnome.Shell.Extensions';
+export const SHELL_SETTINGS_SCHEMA = 'org.gnome.shell';
+export const DISABLE_USER_EXTENSIONS_KEY = 'disable-user-extensions';
+
+const DBUS_TIMEOUT_MS = 5000;
+
+export const INSTALL_BASE = GLib.build_filenamev([
+    GLib.get_user_data_dir(),
+    'gnome-shell',
+    'extensions',
+]);
+
+/**
+ * Checks asynchronously whether a path exists and is a directory.
+ *
+ * @param {string} path
+ * @param {Gio.Cancellable|null} [cancellable=null]
+ * @returns {Promise<boolean>}
+ */
+async function isDirectoryAsync(path, cancellable = null) {
+    try {
+        const file = Gio.File.new_for_path(path);
+        const info = await file.query_info_async(
+            'standard::type',
+            Gio.FileQueryInfoFlags.NONE,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        return info.get_file_type() === Gio.FileType.DIRECTORY;
+    } catch (err) {
+        if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            throw err;
+        return false;
+    }
+}
+
+/**
+ * Single responsibility: asynchronous D-Bus client for org.gnome.Shell.Extensions.
+ */
+export class ShellDbusService {
+    constructor(tracker, {createProxy = createDbusProxy} = {}) {
+        this._tracker = tracker;
+        this._createProxy = createProxy;
+        this._proxyScope = null;
+        this._proxy = null;
+        this._lastError = null;
+        this._onStateChanged = null;
+        this._onConnectionChanged = null;
+    }
+
+    get isConnected() {
+        return Boolean(this._proxy && this._proxy.g_name_owner);
+    }
+
+    get lastError() {
+        return this._lastError;
+    }
+
+    async connect({onStateChanged = null, onConnectionChanged = null} = {}) {
+        this._onStateChanged = onStateChanged ?? this._onStateChanged;
+        this._onConnectionChanged = onConnectionChanged ?? this._onConnectionChanged;
+
+        this._resetProxy();
+        this._proxyScope = this._tracker.createScope();
+        const cancellable = this._proxyScope.createCancellable();
+
+        try {
+            const proxy = await this._createProxy(
+                SHELL_BUS_NAME,
+                SHELL_OBJECT_PATH,
+                SHELL_INTERFACE,
+                {
+                    busType: Gio.BusType.SESSION,
+                    flags: Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+                    cancellable,
+                }
+            );
+
+            if (this._proxyScope.disposed)
+                return false;
+
+            this._proxy = proxy;
+
+            this._proxyScope.connect(this._proxy, 'g-signal', (_p, _sender, signalName, params) => {
+                if (signalName === 'ExtensionStateChanged')
+                    this._onStateChanged?.(params);
+            });
+
+            this._proxyScope.connect(this._proxy, 'notify::g-name-owner', () => {
+                if (this.isConnected)
+                    this._lastError = null;
+                else
+                    this._lastError = 'GNOME Shell D-Bus service is not running.';
+                this._onConnectionChanged?.(this.isConnected, this._lastError);
+            });
+
+            if (this.isConnected)
+                this._lastError = null;
+            else
+                this._lastError = 'GNOME Shell D-Bus service is not running.';
+
+            this._onConnectionChanged?.(this.isConnected, this._lastError);
+            return this.isConnected;
+        } catch (err) {
+            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                return false;
+
+            this._proxy = null;
+            this._lastError = err.message || 'Unable to connect to GNOME Shell D-Bus.';
+            console.warn('[Nomon Manager] Could not connect to GNOME Shell D-Bus:', this._lastError);
+            this._onConnectionChanged?.(false, this._lastError);
+            return false;
+        }
+    }
+
+    async listExtensions(cancellable = null) {
+        if (!this.isConnected)
+            throw new Error(this._lastError || 'GNOME Shell is unavailable.');
+
+        try {
+            const res = await this._proxy.call(
+                'ListExtensions',
+                null,
+                Gio.DBusCallFlags.NONE,
+                DBUS_TIMEOUT_MS,
+                cancellable
+            );
+            this._lastError = null;
+            return res.deepUnpack()[0] ?? {};
+        } catch (err) {
+            if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                this._lastError = err.message || 'Failed to query GNOME Shell extensions.';
+            throw err;
+        }
+    }
+
+    async enableExtension(uuid, cancellable = null) {
+        if (!this.isConnected)
+            throw new Error(this._lastError || 'GNOME Shell is unavailable.');
+
+        const res = await this._proxy.call(
+            'EnableExtension',
+            new GLib.Variant('(s)', [uuid]),
+            Gio.DBusCallFlags.NONE,
+            DBUS_TIMEOUT_MS,
+            cancellable
+        );
+        return Boolean(res.deepUnpack()[0]);
+    }
+
+    async disableExtension(uuid, cancellable = null) {
+        if (!this.isConnected)
+            throw new Error(this._lastError || 'GNOME Shell is unavailable.');
+
+        const res = await this._proxy.call(
+            'DisableExtension',
+            new GLib.Variant('(s)', [uuid]),
+            Gio.DBusCallFlags.NONE,
+            DBUS_TIMEOUT_MS,
+            cancellable
+        );
+        return Boolean(res.deepUnpack()[0]);
+    }
+
+    async openPrefs(uuid, cancellable = null) {
+        if (!this.isConnected)
+            throw new Error(this._lastError || 'GNOME Shell is unavailable.');
+
+        await this._proxy.call(
+            'OpenExtensionPrefs',
+            new GLib.Variant('(ssa{sv})', [uuid, '', {}]),
+            Gio.DBusCallFlags.NONE,
+            DBUS_TIMEOUT_MS,
+            cancellable
+        );
+    }
+
+    _resetProxy() {
+        this._proxyScope?.dispose();
+        this._proxyScope = null;
+        this._proxy = null;
+    }
+
+    dispose() {
+        this._resetProxy();
+    }
+}
+
+/**
+ * Single responsibility: observes and updates org.gnome.shell disable-user-extensions.
+ * Gracefully degrades when the org.gnome.shell schema is not installed (e.g. headless CI).
+ */
+export class ShellSettingsService {
+    constructor(tracker, {settings = null} = {}) {
+        this._tracker = tracker;
+        this._settings = settings;
+        this._scope = null;
+
+        if (!this._settings) {
+            try {
+                const source = Gio.SettingsSchemaSource.get_default();
+                const schema = source?.lookup(SHELL_SETTINGS_SCHEMA, true);
+                if (schema && schema.has_key(DISABLE_USER_EXTENSIONS_KEY))
+                    this._settings = new Gio.Settings({settings_schema: schema});
+            } catch (err) {
+                console.warn('[Nomon Manager] org.gnome.shell schema unavailable:', err.message);
+                this._settings = null;
+            }
+        }
+    }
+
+    get isAvailable() {
+        return Boolean(this._settings);
+    }
+
+    get userExtensionsDisabled() {
+        if (!this._settings)
+            return false;
+        try {
+            return Boolean(this._settings.get_boolean(DISABLE_USER_EXTENSIONS_KEY));
+        } catch {
+            return false;
+        }
+    }
+
+    setUserExtensionsDisabled(disabled) {
+        if (!this._settings)
+            return false;
+        try {
+            return Boolean(this._settings.set_boolean(DISABLE_USER_EXTENSIONS_KEY, Boolean(disabled)));
+        } catch (err) {
+            console.warn('[Nomon Manager] Failed to update disable-user-extensions:', err.message);
+            return false;
+        }
+    }
+
+    watch(onChanged) {
+        this._scope?.dispose();
+        this._scope = this._tracker.createScope();
+
+        if (!this._settings || typeof onChanged !== 'function')
+            return;
+
+        this._scope.connect(
+            this._settings,
+            `changed::${DISABLE_USER_EXTENSIONS_KEY}`,
+            () => {
+                onChanged(this.userExtensionsDisabled);
+            }
+        );
+    }
+
+    dispose() {
+        this._scope?.dispose();
+        this._scope = null;
+        this._settings = null;
+    }
+}
+
+/**
+ * Single responsibility: scans the local Nomon repository's extensions/ directory
+ * asynchronously using Gio without blocking the GTK main thread.
+ */
+export class RepoExtensionScanner {
+    constructor(rootDir, {installBase = INSTALL_BASE} = {}) {
+        this._rootDir = rootDir;
+        this._installBase = installBase;
+    }
+
+    get extensionsDir() {
+        return GLib.build_filenamev([this._rootDir, 'extensions']);
+    }
+
+    async scan(cancellable = null) {
+        const extRoot = this.extensionsDir;
+        const dir = Gio.File.new_for_path(extRoot);
+
+        let enumerator;
+        try {
+            enumerator = await dir.enumerate_children_async(
+                'standard::name,standard::type',
+                Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+        } catch (err) {
+            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                return [];
+            throw err;
+        }
+
+        const slugs = [];
+        try {
+            for (;;) {
+                const infos = await enumerator.next_files_async(
+                    64,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable
+                );
+                if (infos.length === 0)
+                    break;
+                for (const info of infos) {
+                    if (info.get_file_type() === Gio.FileType.DIRECTORY)
+                        slugs.push(info.get_name());
+                }
+            }
+        } finally {
+            await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+        }
+
+        const results = [];
+        for (const slug of slugs) {
+            const metaPath = GLib.build_filenamev([extRoot, slug, 'metadata.json']);
+            let raw;
+            try {
+                raw = await readTextFile(metaPath, cancellable);
+            } catch (err) {
+                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                    continue;
+                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    throw err;
+                console.error(`[Nomon Manager] Failed to read metadata.json (${slug}):`, err);
+                continue;
+            }
+
+            try {
+                const meta = JSON.parse(raw);
+                const installedDir = GLib.build_filenamev([this._installBase, meta.uuid]);
+                const installedOnDisk = await isDirectoryAsync(installedDir, cancellable);
+                results.push({
+                    slug,
+                    meta,
+                    installedOnDisk,
+                });
+            } catch (err) {
+                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    throw err;
+                console.error(`[Nomon Manager] Failed to parse metadata.json (${slug}):`, err);
+            }
+        }
+
+        results.sort((a, b) => a.slug.localeCompare(b.slug));
+        return results;
+    }
+}
