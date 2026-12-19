@@ -284,6 +284,7 @@ export class NomonManagerWindow {
             min_sidebar_width: 280,
             max_sidebar_width: 340,
             sidebar_width_fraction: 0.34,
+            css_classes: ['nomon-manager-split-view'],
         });
         this._toastOverlay.set_child(this._splitView);
 
@@ -308,6 +309,7 @@ export class NomonManagerWindow {
 
     _buildSidebarPage() {
         const toolbarView = new Adw.ToolbarView({
+            top_bar_style: Adw.ToolbarStyle.FLAT,
             css_classes: ['nomon-manager-sidebar-pane'],
         });
 
@@ -399,17 +401,14 @@ export class NomonManagerWindow {
 
     _buildDetailPage(previewRegistry) {
         const toolbarView = new Adw.ToolbarView({
+            top_bar_style: Adw.ToolbarStyle.FLAT,
             css_classes: ['nomon-manager-detail-pane'],
         });
 
         const header = new Adw.HeaderBar({
+            show_title: false,
             css_classes: ['nomon-manager-headerbar'],
         });
-        this._detailTitle = new Adw.WindowTitle({
-            title: 'Extension Details',
-            subtitle: '',
-        });
-        header.set_title_widget(this._detailTitle);
         toolbarView.add_top_bar(header);
 
         this._offlineBanner = new Adw.Banner({
@@ -676,6 +675,12 @@ export class NomonManagerWindow {
             hexpand: true,
         });
 
+        const activeIndicator = new Gtk.Box({
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-manager-row-indicator'],
+        });
+        root.append(activeIndicator);
+
         const textCol = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 5,
@@ -751,8 +756,6 @@ export class NomonManagerWindow {
     _syncSelectedDetail() {
         const ext = this._getSelectedExtension();
         if (!ext) {
-            this._detailTitle.title = 'Nomon Manager';
-            this._detailTitle.subtitle = this._shellConnected ? '' : 'Offline';
             this._emptyDetailPage.description = this._shellConnected
                 ? 'Install a @nomon.local extension or run "make new NAME=sample" to scaffold one.'
                 : 'GNOME Shell D-Bus is unavailable and no local repository extensions were found.';
@@ -761,8 +764,6 @@ export class NomonManagerWindow {
         }
 
         this._detailStack.set_visible_child_name('detail');
-        this._detailTitle.title = ext.name;
-        this._detailTitle.subtitle = ext.uuid;
 
         this._previewCard.setExtension(ext);
 

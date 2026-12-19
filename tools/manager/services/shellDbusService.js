@@ -15,8 +15,12 @@ import {createDbusProxy, readTextFile} from '../../../shared/async.js';
 Gio._promisify(Gio.DBusProxy.prototype, 'call', 'call_finish');
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 
-export const SHELL_BUS_NAME = 'org.gnome.Shell.Extensions';
-export const SHELL_OBJECT_PATH = '/org/gnome/Shell/Extensions';
+// GNOME Shell owns 'org.gnome.Shell' and exports the 'org.gnome.Shell.Extensions'
+// interface at '/org/gnome/Shell' (whereas 'org.gnome.Shell.Extensions' at
+// '/org/gnome/Shell/Extensions' is a D-Bus-activatable helper daemon that is not
+// running by default when using DO_NOT_AUTO_START).
+export const SHELL_BUS_NAME = 'org.gnome.Shell';
+export const SHELL_OBJECT_PATH = '/org/gnome/Shell';
 export const SHELL_INTERFACE = 'org.gnome.Shell.Extensions';
 export const SHELL_SETTINGS_SCHEMA = 'org.gnome.shell';
 export const DISABLE_USER_EXTENSIONS_KEY = 'disable-user-extensions';
@@ -68,7 +72,10 @@ export class ShellDbusService {
     }
 
     get isConnected() {
-        return Boolean(this._proxy && this._proxy.g_name_owner);
+        return Boolean(
+            this._proxy &&
+            (this._proxy.g_name_owner || this._proxy.get_name_owner?.())
+        );
     }
 
     get lastError() {
@@ -90,7 +97,9 @@ export class ShellDbusService {
                 SHELL_INTERFACE,
                 {
                     busType: Gio.BusType.SESSION,
-                    flags: Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+                    flags:
+                        Gio.DBusProxyFlags.DO_NOT_AUTO_START |
+                        Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES,
                     cancellable,
                 }
             );

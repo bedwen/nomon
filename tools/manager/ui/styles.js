@@ -15,37 +15,50 @@ import {NOMON_DESIGN_TOKENS} from '../../../shared/designTokens.js';
  */
 export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
     const {colors, radii, spacing, motion} = tokens;
+    const windowRadius = 20;
 
     return `
-.nomon-manager-window {
+window.nomon-manager-window {
     background-color: ${colors.surfaceBase};
     color: ${colors.inkPrimary};
+    border-radius: ${windowRadius}px;
 }
 
-.nomon-manager-sidebar-pane {
-    background-color: #0e0e11;
-    border-right: 1px solid ${colors.borderCard};
+window.nomon-manager-window.maximized,
+window.nomon-manager-window.fullscreen,
+window.nomon-manager-window.tiled,
+window.nomon-manager-window.tiled-top,
+window.nomon-manager-window.tiled-right,
+window.nomon-manager-window.tiled-bottom,
+window.nomon-manager-window.tiled-left {
+    border-radius: 0px;
 }
 
+.nomon-manager-split-view,
+.nomon-manager-window .sidebar-pane,
+.nomon-manager-sidebar-pane,
 .nomon-manager-detail-pane {
     background-color: ${colors.surfaceBase};
+    border: none;
+    border-right: none;
+    box-shadow: none;
 }
 
 .nomon-manager-headerbar {
     background-color: transparent;
     box-shadow: none;
-    border-bottom: 1px solid ${colors.borderSubtle};
+    border-bottom: none;
 }
 
 .nomon-manager-sidebar-list {
     background-color: transparent;
-    padding: ${spacing.splitRowGap}px;
+    padding: ${spacing.splitRowGap}px 10px 12px 12px;
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row {
     border-radius: ${radii.card}px;
     margin-bottom: ${spacing.chipGap}px;
-    padding: 10px 12px;
+    padding: 10px 12px 10px 10px;
     background-color: transparent;
     border: 1px solid transparent;
     transition: background-color ${motion.stateMs}ms ease, border-color ${motion.stateMs}ms ease;
@@ -57,8 +70,13 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected {
-    background-color: ${colors.surfaceControl};
-    border-color: ${colors.borderExpanded};
+    background-color: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:focus-visible {
@@ -66,10 +84,27 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
     outline-offset: -2px;
 }
 
+.nomon-manager-row-indicator {
+    min-width: 3px;
+    min-height: 22px;
+    border-radius: ${radii.pill}px;
+    background-color: ${colors.inkHighlight};
+    opacity: 0;
+    transition: opacity ${motion.stateMs}ms ease;
+}
+
+.nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected .nomon-manager-row-indicator {
+    opacity: 1;
+}
+
 .nomon-manager-row-title {
-    color: ${colors.inkPrimary};
+    color: ${colors.inkSecondary};
     font-weight: 600;
     font-size: 10.5pt;
+}
+
+.nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected .nomon-manager-row-title {
+    color: ${colors.inkHighlight};
 }
 
 .nomon-manager-row-meta {
@@ -134,8 +169,25 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
 .nomon-manager-hero-card {
     background-color: ${colors.surfaceCard};
     border: 1px solid ${colors.borderCard};
-    border-radius: ${radii.card}px;
+    border-radius: ${radii.compact}px;
     padding: 16px 18px;
+}
+
+.nomon-manager-window .boxed-list {
+    border-radius: ${radii.compact}px;
+    background-color: ${colors.surfaceCard};
+    border: 1px solid ${colors.borderCard};
+    box-shadow: none;
+}
+
+.nomon-manager-window .boxed-list > row:first-child {
+    border-top-left-radius: ${radii.compact}px;
+    border-top-right-radius: ${radii.compact}px;
+}
+
+.nomon-manager-window .boxed-list > row:last-child {
+    border-bottom-left-radius: ${radii.compact}px;
+    border-bottom-right-radius: ${radii.compact}px;
 }
 
 .nomon-manager-hero-title {

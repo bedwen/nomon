@@ -10,6 +10,7 @@
  */
 
 import Cairo from 'cairo';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
@@ -44,6 +45,9 @@ import {
 } from '../tools/manager/previews/desktopPreviews.js';
 import {
     DISABLE_USER_EXTENSIONS_KEY,
+    SHELL_BUS_NAME,
+    SHELL_INTERFACE,
+    SHELL_OBJECT_PATH,
     ShellDbusService,
     ShellSettingsService,
 } from '../tools/manager/services/shellDbusService.js';
@@ -358,11 +362,15 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
 describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
     test('buildManagerCss() generates scoped .nomon-manager-* rules using shared design tokens', () => {
         const css = buildManagerCss(NOMON_DESIGN_TOKENS);
-        assert(css.includes('.nomon-manager-window'), 'CSS must scope window class');
+        assert(css.includes('window.nomon-manager-window'), 'CSS must scope window class');
+        assert(css.includes('border-radius: 20px'), 'CSS must apply soft rounded window corners');
         assert(css.includes('.nomon-manager-preview-card'), 'CSS must scope preview card class');
         assert(css.includes('.nomon-manager-pill-enabled'), 'CSS must include enabled pill class');
+        assert(css.includes('.nomon-manager-row-indicator'), 'CSS must include active row indicator class');
         assert(css.includes(NOMON_COLORS.surfaceBase), 'CSS must include surfaceBase token');
         assert(css.includes(NOMON_COLORS.focusRing), 'CSS must include focusRing token');
+        assert(!css.includes('#0e0e11'), 'Sidebar must use unified canvas color instead of split pane shade');
+        assert(!css.includes('border-right: 1px solid'), 'Sidebar must not render a harsh vertical split border');
     });
 
     test('ShellSettingsService observes and updates disable-user-extensions and disposes cleanly', () => {
@@ -412,10 +420,15 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
         assertEqual(handlers.size, 0);
     });
 
-    test('ShellDbusService subscribes to ExtensionStateChanged and forwards official D-Bus methods', async () => {
+    test('ShellDbusService targets org.gnome.Shell /org/gnome/Shell (org.gnome.Shell.Extensions), subscribes to ExtensionStateChanged, and forwards official D-Bus methods', async () => {
+        assertEqual(SHELL_BUS_NAME, 'org.gnome.Shell');
+        assertEqual(SHELL_OBJECT_PATH, '/org/gnome/Shell');
+        assertEqual(SHELL_INTERFACE, 'org.gnome.Shell.Extensions');
+
         const tracker = new ResourceTracker();
         const calls = [];
         const handlers = new Map();
+        const proxyArgs = [];
         let nextId = 1;
 
         const mockProxy = {
@@ -439,7 +452,10 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
         };
 
         const svc = new ShellDbusService(tracker, {
-            createProxy: async () => mockProxy,
+            createProxy: async (busName, objectPath, iface, options) => {
+                proxyArgs.push({busName, objectPath, iface, options});
+                return mockProxy;
+            },
         });
 
         let stateChangedCount = 0;
@@ -455,6 +471,15 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
 
         assertEqual(connected, true);
         assertEqual(lastConnected, true);
+        assertEqual(proxyArgs.length, 1);
+        assertEqual(proxyArgs[0].busName, 'org.gnome.Shell');
+        assertEqual(proxyArgs[0].objectPath, '/org/gnome/Shell');
+        assertEqual(proxyArgs[0].iface, 'org.gnome.Shell.Extensions');
+        assertEqual(proxyArgs[0].options.busType, Gio.BusType.SESSION);
+        assert(
+            Boolean(proxyArgs[0].options.flags & Gio.DBusProxyFlags.DO_NOT_AUTO_START),
+            'Proxy must use DO_NOT_AUTO_START'
+        );
 
         const listed = await svc.listExtensions();
         assert('island@nomon.local' in listed, 'ListExtensions should unpack extension map');
@@ -473,6 +498,23 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
                 entry.cb(mockProxy, ':1.42', 'ExtensionStateChanged', null);
         }
         assertEqual(stateChangedCount, 1);
+
+        // Simulate GNOME Shell bus owner vanishing and reappearing
+        mockProxy.g_name_owner = null;
+        for (const entry of handlers.values()) {
+            if (entry.signal === 'notify::g-name-owner')
+                entry.cb(mockProxy);
+        }
+        assertEqual(svc.isConnected, false);
+        assertEqual(lastConnected, false);
+
+        mockProxy.g_name_owner = ':1.99';
+        for (const entry of handlers.values()) {
+            if (entry.signal === 'notify::g-name-owner')
+                entry.cb(mockProxy);
+        }
+        assertEqual(svc.isConnected, true);
+        assertEqual(lastConnected, true);
 
         tracker.dispose();
         assertEqual(handlers.size, 0);
