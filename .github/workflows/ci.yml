@@ -30,9 +30,34 @@ jobs:
       - name: Build extensions and verify compiled schemas
         run: |
           make build
-          test -s dist/island@nomon.local/schemas/gschemas.compiled
+          found=0
+          for meta in extensions/*/metadata.json; do
+            test -f "$meta"
+            found=$((found + 1))
+            ext_dir="$(dirname "$meta")"
+            uuid="$(jq -r '.uuid' "$meta")"
+            test -n "$uuid"
+            test -d "dist/$uuid"
+            test ! -e "dist/$uuid/test-visual-scenario.sh"
+            if compgen -G "$ext_dir/schemas/*.xml" > /dev/null; then
+              test -s "dist/$uuid/schemas/gschemas.compiled"
+            fi
+          done
+          test "$found" -gt 0
 
       - name: Package extensions and verify zip archives
         run: |
           make pack
-          test -s dist/island@nomon.local.shell-extension.zip
+          found=0
+          for meta in extensions/*/metadata.json; do
+            test -f "$meta"
+            found=$((found + 1))
+            uuid="$(jq -r '.uuid' "$meta")"
+            test -n "$uuid"
+            zip_path="dist/${uuid}.shell-extension.zip"
+            test -s "$zip_path"
+            if command -v unzip >/dev/null 2>&1; then
+              ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'
+            fi
+          done
+          test "$found" -gt 0

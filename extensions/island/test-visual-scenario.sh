@@ -202,8 +202,7 @@ pointer_move 640 600
 sleep 0.9
 metrics_stop || exit 1
 
-# 5c. Outside-click collapse verification: open expanded view, click outside,
-#     capture mid-collapse screenshot (~120ms), measure expanded-to-compact smoothness, and assert collapsed
+# 5c. Outside-click collapse smoothness measurement (clean window with no synchronous screenshot stalls)
 pointer_move "$SPX" "$SPY"
 sleep 0.1
 pointer_click
@@ -212,9 +211,7 @@ pointer_move 640 600
 sleep 0.1
 metrics_start "expanded-to-compact" || exit 1
 pointer_click
-sleep 0.12
-shot 06c-mid-collapse || exit 1
-sleep 0.65
+sleep 0.8
 metrics_stop || exit 1
 metrics_write_report || exit 1
 
@@ -223,6 +220,18 @@ if [[ -n "${OUTSIDE_COLLAPSE_ROW:-}" ]]; then
     echo "[scenario] ERROR: Expanded island failed to collapse on outside click." >&2
     exit 1
 fi
+
+# 5c-shot. Capture mid-collapse screenshot (~120ms) outside the frame-time measurement window
+pointer_move "$SPX" "$SPY"
+sleep 0.1
+pointer_click
+sleep 0.7
+pointer_move 640 600
+sleep 0.1
+pointer_click
+sleep 0.12
+shot 06c-mid-collapse || exit 1
+sleep 0.65
 
 # 5d. Interactive pill customization (Edit Mode toggle, reorder, add quick icon, exit cleanly, verify customized pill)
 set_pref "set_boolean('show-system-stats', false)" || true

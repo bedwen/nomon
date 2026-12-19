@@ -266,13 +266,80 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
     done < <(find "${SCAN_DIRS[@]}" -type f -name '*.js' -print0 2>/dev/null)
 fi
 
-# 2. Validate metadata.json files (gjs -> jq -> python3 fallback)
+# 2. Validate JavaScript syntax across extensions/, shared/, and tools/
+if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
+    JS_FILES=()
+    while IFS= read -r -d '' file; do
+        JS_FILES+=("$file")
+    done < <(find "${SCAN_DIRS[@]}" -type f -name '*.js' -print0 2>/dev/null | sort -z)
+
+    if [[ "${#JS_FILES[@]}" -gt 0 ]]; then
+        if command -v gjs >/dev/null 2>&1 && gjs -c "if (typeof Reflect.parse !== 'function') imports.system.exit(1);" >/dev/null 2>&1; then
+            SYNTAX_RC=0
+            gjs -c "
+                const GLib = imports.gi.GLib;
+                const decoder = new TextDecoder('utf-8');
+                const rootPrefix = ARGV[0].endsWith('/') ? ARGV[0] : ARGV[0] + '/';
+                let failed = 0;
+                for (let i = 1; i < ARGV.length; i++) {
+                    const file = ARGV[i];
+                    const rel = file.startsWith(rootPrefix) ? file.slice(rootPrefix.length) : file;
+                    try {
+                        const [, bytes] = GLib.file_get_contents(file);
+                        Reflect.parse(decoder.decode(bytes), {target: 'module', source: rel});
+                    } catch (err) {
+                        print('[ERROR] JavaScript syntax error (' + rel + '): ' + (err?.message ?? err));
+                        failed += 1;
+                    }
+                }
+                if (failed > 0)
+                    imports.system.exit(1);
+            " "$ROOT_DIR" "${JS_FILES[@]}" || SYNTAX_RC=$?
+            if [[ "$SYNTAX_RC" -ne 0 ]]; then
+                ERRORS=$((ERRORS + 1))
+            fi
+        elif command -v node >/dev/null 2>&1; then
+            for file in "${JS_FILES[@]}"; do
+                rel="${file#"$ROOT_DIR"/}"
+                if ! node --check "$file" > "$TMP_MATCHES" 2>&1; then
+                    echo "[ERROR] JavaScript syntax error ($rel):"
+                    cat "$TMP_MATCHES"
+                    ERRORS=$((ERRORS + 1))
+                fi
+            done
+        else
+            echo "[WARN] Skipping JavaScript syntax validation (neither gjs nor node is installed)."
+            WARNINGS=$((WARNINGS + 1))
+        fi
+    fi
+fi
+
+# 3. Verify every tests/*.test.js file is registered in tests/runner.js
+if [[ -d "$ROOT_DIR/tests" ]]; then
+    RUNNER_FILE="$ROOT_DIR/tests/runner.js"
+    if [[ ! -f "$RUNNER_FILE" ]]; then
+        echo "[ERROR] Missing test runner: tests/runner.js"
+        ERRORS=$((ERRORS + 1))
+    else
+        strip_js_comments "$RUNNER_FILE" > "$TMP_STRIPPED"
+        while IFS= read -r -d '' test_file; do
+            test_base="$(basename "$test_file")"
+            escaped_base="${test_base//./\\.}"
+            if ! grep -Eq "import[[:space:]].*['\"]\./${escaped_base}['\"]" "$TMP_STRIPPED"; then
+                echo "[ERROR] Unregistered test suite: tests/$test_base is not imported in tests/runner.js"
+                ERRORS=$((ERRORS + 1))
+            fi
+        done < <(find "$ROOT_DIR/tests" -maxdepth 1 -type f -name '*.test.js' -print0 2>/dev/null | sort -z)
+    fi
+fi
+
+# 4. Validate metadata.json files (gjs -> jq -> python3 fallback)
 while IFS= read -r -d '' meta; do
     rel="${meta#"$ROOT_DIR"/}"
     validate_metadata_json "$meta" "$rel"
 done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' -print0 2>/dev/null)
 
-# 3. Validate GSettings XML schemas
+# 5. Validate GSettings XML schemas
 while IFS= read -r -d '' schema_dir; do
     if compgen -G "$schema_dir/*.xml" > /dev/null; then
         if command -v glib-compile-schemas >/dev/null 2>&1; then

@@ -11,34 +11,33 @@ import GLib from 'gi://GLib';
 
 import {classifyArtUrl, sanitizeCssUrl} from '../logic/artUrlLogic.js';
 
+// Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
+// repository-tree fallback for direct GJS unit tests (tests/mpris.test.js).
+let disconnectCancellableHandler = null;
+let disconnectLoaderPromise = null;
+
+function ensureDisconnectCancellableHandler() {
+    if (disconnectCancellableHandler)
+        return Promise.resolve(disconnectCancellableHandler);
+
+    if (!disconnectLoaderPromise) {
+        disconnectLoaderPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'))
+            .then(mod => {
+                disconnectCancellableHandler = mod.disconnectCancellableHandler;
+                return disconnectCancellableHandler;
+            });
+    }
+
+    return disconnectLoaderPromise;
+}
+
 export {classifyArtUrl, sanitizeCssUrl};
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB
 const DEFAULT_MAX_ENTRIES = 16;
 const DEFAULT_TIMEOUT_MS = 10_000; // 10 seconds
 const READ_CHUNK_SIZE = 64 * 1024; // 64 KiB
-
-function disconnectCancellableHandler(cancellable, handlerId, defer) {
-    if (!cancellable || !handlerId)
-        return;
-
-    const disconnect = () => {
-        try {
-            cancellable.disconnect(handlerId);
-        } catch {
-            // Handler already disconnected
-        }
-    };
-
-    if (defer) {
-        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-            disconnect();
-            return GLib.SOURCE_REMOVE;
-        });
-    } else {
-        disconnect();
-    }
-}
 
 function readStreamWithLimit(inputStream, maxBytes, cancellable) {
     return new Promise((resolve, reject) => {
@@ -291,6 +290,12 @@ export class ArtLoader {
             this._cache.delete(trimmed);
             this._cache.set(trimmed, cached);
             return cached.uri;
+        }
+
+        if (!disconnectCancellableHandler) {
+            await ensureDisconnectCancellableHandler();
+            if (this._tracker.disposed || cancellable?.is_cancelled())
+                return null;
         }
 
         let flight = this._inFlight.get(trimmed);
