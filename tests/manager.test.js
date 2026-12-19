@@ -33,6 +33,7 @@ import {
     resolveExtensionStatus,
     resolvePrefsAvailability,
     resolveSelection,
+    shouldShowStatusPill,
     unpackVariant,
 } from '../tools/manager/logic/extensionModel.js';
 import {PreviewRegistry} from '../tools/manager/logic/previewRegistry.js';
@@ -170,6 +171,20 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         assertEqual(outOfDate.label, 'Out of Date');
         assertEqual(outOfDate.tone, 'warning');
         assertEqual(outOfDate.canToggle, false);
+    });
+
+    test('shouldShowStatusPill() hides redundant enabled/disabled pills and keeps actionable states visible', () => {
+        assertEqual(shouldShowStatusPill({key: 'enabled'}), false);
+        assertEqual(shouldShowStatusPill({key: 'disabled'}), false);
+        assertEqual(shouldShowStatusPill(null), false);
+        assertEqual(shouldShowStatusPill({}), false);
+
+        assertEqual(shouldShowStatusPill({key: 'error'}), true);
+        assertEqual(shouldShowStatusPill({key: 'out-of-date'}), true);
+        assertEqual(shouldShowStatusPill({key: 'not-installed'}), true);
+        assertEqual(shouldShowStatusPill({key: 'restart-required'}), true);
+        assertEqual(shouldShowStatusPill({key: 'offline'}), true);
+        assertEqual(shouldShowStatusPill({key: 'paused'}), true);
     });
 
     test('mergeAndSortExtensions() filters non-@nomon.local extensions, merges sources, and sorts deterministically', () => {
@@ -364,9 +379,15 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
         const css = buildManagerCss(NOMON_DESIGN_TOKENS);
         assert(css.includes('window.nomon-manager-window'), 'CSS must scope window class');
         assert(css.includes('border-radius: 20px'), 'CSS must apply soft rounded window corners');
+        assert(css.includes("font-family: 'Inter'"), 'CSS must apply modern sans-serif font stack');
+        assert(css.includes('font-family: monospace'), 'CSS must keep monospace for UUID and error logs');
         assert(css.includes('.nomon-manager-preview-card'), 'CSS must scope preview card class');
-        assert(css.includes('.nomon-manager-pill-enabled'), 'CSS must include enabled pill class');
-        assert(css.includes('.nomon-manager-row-indicator'), 'CSS must include active row indicator class');
+        assert(css.includes('.nomon-manager-pill-error'), 'CSS must include error pill class');
+        assert(css.includes('.nomon-manager-pill-warning'), 'CSS must include warning pill class');
+        assert(css.includes('.nomon-manager-pill-neutral'), 'CSS must include neutral pill class');
+        assert(!css.includes('.nomon-manager-pill-enabled'), 'CSS must omit redundant enabled pill class');
+        assert(!css.includes('.nomon-manager-pill-disabled'), 'CSS must omit redundant disabled pill class');
+        assert(!css.includes('.nomon-manager-row-indicator'), 'CSS must omit left row indicator bar');
         assert(css.includes(NOMON_COLORS.surfaceBase), 'CSS must include surfaceBase token');
         assert(css.includes(NOMON_COLORS.focusRing), 'CSS must include focusRing token');
         assert(!css.includes('#0e0e11'), 'Sidebar must use unified canvas color instead of split pane shade');

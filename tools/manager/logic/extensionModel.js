@@ -236,6 +236,23 @@ export function resolveExtensionStatus({
 }
 
 /**
+ * Returns true when an extension's status warrants displaying a status pill.
+ * Standard enabled/disabled states are already conveyed by the toggle switch,
+ * so pills are reserved for non-trivial or actionable states (errors, warnings,
+ * paused, offline, restart required, or not installed).
+ *
+ * @param {{key?: string}|null|undefined} status
+ * @returns {boolean}
+ */
+export function shouldShowStatusPill(status) {
+    const key = status?.key;
+    if (!key)
+        return false;
+
+    return key !== 'enabled' && key !== 'disabled';
+}
+
+/**
  * Computes preferences row sensitivity and helper subtitle for an extension.
  *
  * @param {object} extension Normalized extension model.

@@ -22,6 +22,7 @@ window.nomon-manager-window {
     background-color: ${colors.surfaceBase};
     color: ${colors.inkPrimary};
     border-radius: ${windowRadius}px;
+    font-family: 'Inter', 'Plus Jakarta Sans', 'Adwaita Sans', 'Cantarell', sans-serif;
 }
 
 window.nomon-manager-window.maximized,
@@ -58,7 +59,7 @@ window.nomon-manager-window.tiled-left {
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row {
     border-radius: ${radii.card}px;
     margin-bottom: ${spacing.chipGap}px;
-    padding: 10px 12px 10px 10px;
+    padding: 10px 12px;
     background-color: transparent;
     border: 1px solid transparent;
     transition: background-color ${motion.stateMs}ms ease, border-color ${motion.stateMs}ms ease;
@@ -84,32 +85,23 @@ window.nomon-manager-window.tiled-left {
     outline-offset: -2px;
 }
 
-.nomon-manager-row-indicator {
-    min-width: 3px;
-    min-height: 22px;
-    border-radius: ${radii.pill}px;
-    background-color: ${colors.inkHighlight};
-    opacity: 0;
-    transition: opacity ${motion.stateMs}ms ease;
-}
-
-.nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected .nomon-manager-row-indicator {
-    opacity: 1;
-}
-
 .nomon-manager-row-title {
     color: ${colors.inkSecondary};
-    font-weight: 600;
-    font-size: 10.5pt;
+    font-weight: 500;
+    font-size: 10pt;
+    letter-spacing: 0.1px;
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected .nomon-manager-row-title {
     color: ${colors.inkHighlight};
+    font-weight: 600;
 }
 
 .nomon-manager-row-meta {
     color: ${colors.inkMuted};
     font-size: 8.5pt;
+    font-weight: 400;
+    letter-spacing: 0.15px;
 }
 
 .nomon-manager-pill {
@@ -117,18 +109,7 @@ window.nomon-manager-window.tiled-left {
     padding: 2px 9px;
     font-size: 8pt;
     font-weight: 600;
-    letter-spacing: 0.2px;
-}
-
-.nomon-manager-pill-enabled {
-    background-color: ${colors.activeBg};
-    color: ${colors.inkOnActive};
-}
-
-.nomon-manager-pill-disabled {
-    background-color: ${colors.surfaceControl};
-    color: ${colors.inkSecondary};
-    border: 1px solid ${colors.borderCard};
+    letter-spacing: 0.25px;
 }
 
 .nomon-manager-pill-error {
@@ -153,7 +134,8 @@ window.nomon-manager-window.tiled-left {
     border-radius: ${radii.pill}px;
     padding: 2px 8px;
     font-size: 8pt;
-    font-weight: 600;
+    font-weight: 500;
+    letter-spacing: 0.15px;
     background-color: ${colors.surfaceCard};
     color: ${colors.inkSecondary};
     border: 1px solid ${colors.borderCard};
@@ -192,19 +174,23 @@ window.nomon-manager-window.tiled-left {
 
 .nomon-manager-hero-title {
     color: ${colors.inkHighlight};
-    font-size: 16pt;
-    font-weight: 700;
+    font-size: 15.5pt;
+    font-weight: 600;
+    letter-spacing: -0.2px;
 }
 
 .nomon-manager-hero-uuid {
     color: ${colors.inkMuted};
     font-family: monospace;
-    font-size: 9pt;
+    font-size: 8.5pt;
+    letter-spacing: 0.1px;
 }
 
 .nomon-manager-hero-description {
     color: ${colors.inkSecondary};
-    font-size: 10pt;
+    font-size: 9.5pt;
+    font-weight: 400;
+    letter-spacing: 0.1px;
 }
 
 .nomon-manager-error-card {
@@ -216,8 +202,9 @@ window.nomon-manager-window.tiled-left {
 
 .nomon-manager-error-title {
     color: ${colors.semanticDanger};
-    font-weight: 700;
+    font-weight: 600;
     font-size: 9.5pt;
+    letter-spacing: 0.1px;
 }
 
 .nomon-manager-error-body {
