@@ -112,6 +112,7 @@ export class IslandRevealController {
             shrinkingFromExpanded: false,
             microRevealed: false,
             isMicroCapsule: false,
+            insetActive: false,
         };
 
         this._revealMonitorScope = null;
@@ -198,11 +199,29 @@ export class IslandRevealController {
     }
 
     isMicroPillMode() {
-        return Boolean(
+        const settingEnabled = Boolean(
             this._hasMicroCapsuleView &&
             typeof this._settings.get_boolean === 'function' &&
             this._settings.get_boolean('micro-pill-mode')
         );
+        if (!settingEnabled)
+            return false;
+
+        // While Nomon Inset is active outside fullscreen, show the full compact
+        // pill above inset windows without mutating the user's micro-pill-mode
+        // preference. In fullscreen (or when Inset is off), keep micro-capsule.
+        if (this._state.insetActive && !this._fullscreenState.monitorInFullscreen)
+            return false;
+
+        return true;
+    }
+
+    setInsetActive(active) {
+        const next = Boolean(active);
+        if (this._state.insetActive === next)
+            return;
+        this._state.insetActive = next;
+        this.syncMicroPillMode();
     }
 
     shouldBeMicroCapsule({ignoreReveal = false} = {}) {

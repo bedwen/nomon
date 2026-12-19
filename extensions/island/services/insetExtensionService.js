@@ -1,0 +1,201 @@
+/**
+ * services/insetExtensionService.js
+ *
+ * Single responsibility: detect whether the companion Nomon Inset extension
+ * (inset@nomon.local) is installed, toggle its enabled state via
+ * Main.extensionManager, and observe/toggle its `auto-tile` preference
+ * (100% event-driven, zero polling).
+ */
+
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+export const INSET_EXTENSION_UUID = 'inset@nomon.local';
+const INSET_SCHEMA_ID = 'org.gnome.shell.extensions.nomon-inset';
+const AUTO_TILE_KEY = 'auto-tile';
+
+// Matches GNOME Shell's ExtensionState.ACTIVE (1).
+const EXTENSION_STATE_ACTIVE = 1;
+
+function openInsetSettings() {
+    const defaultSource = Gio.SettingsSchemaSource.get_default();
+    if (defaultSource) {
+        const schema = defaultSource.lookup(INSET_SCHEMA_ID, true);
+        if (schema)
+            return new Gio.Settings({settings_schema: schema});
+    }
+
+    const candidateDirs = [
+        GLib.build_filenamev([
+            GLib.get_user_data_dir(),
+            'gnome-shell',
+            'extensions',
+            INSET_EXTENSION_UUID,
+            'schemas',
+        ]),
+        GLib.build_filenamev([
+            '/usr/share/gnome-shell/extensions',
+            INSET_EXTENSION_UUID,
+            'schemas',
+        ]),
+    ];
+
+    for (const dir of candidateDirs) {
+        try {
+            const source = Gio.SettingsSchemaSource.new_from_directory(
+                dir,
+                defaultSource,
+                false
+            );
+            const schema = source.lookup(INSET_SCHEMA_ID, true);
+            if (schema)
+                return new Gio.Settings({settings_schema: schema});
+        } catch {
+            // Schema directory unavailable
+        }
+    }
+
+    return null;
+}
+
+export class InsetExtensionService {
+    constructor(tracker, onChange, {extensionManager = Main.extensionManager} = {}) {
+        this._tracker = tracker;
+        this._onChange = onChange;
+        this._extensionManager = extensionManager;
+        this._insetSettings = openInsetSettings();
+        this._disposed = false;
+
+        if (this._extensionManager && typeof this._extensionManager.connect === 'function') {
+            this._tracker.connect(
+                this._extensionManager,
+                'extension-state-changed',
+                (_manager, extension) => {
+                    if (!extension || extension.uuid === INSET_EXTENSION_UUID) {
+                        if (!this._insetSettings)
+                            this._bindInsetSettings();
+                        this._emit();
+                    }
+                }
+            );
+        }
+
+        this._connectInsetSettingsSignal();
+
+        this._tracker.addCleanup(() => {
+            this._disposed = true;
+            this._onChange = null;
+            this._extensionManager = null;
+            this._insetSettings = null;
+        });
+
+        this._emit();
+    }
+
+    _bindInsetSettings() {
+        this._insetSettings = openInsetSettings();
+        this._connectInsetSettingsSignal();
+    }
+
+    _connectInsetSettingsSignal() {
+        if (!this._insetSettings)
+            return;
+
+        try {
+            if (this._insetSettings.settings_schema?.has_key(AUTO_TILE_KEY)) {
+                this._tracker.connect(this._insetSettings, `changed::${AUTO_TILE_KEY}`, () => {
+                    this._emit();
+                });
+            }
+        } catch {
+            // Schema key unavailable
+        }
+    }
+
+    getState() {
+        if (this._disposed || !this._extensionManager)
+            return {installed: false, enabled: false, autoTile: false};
+
+        let extension = null;
+        try {
+            extension = this._extensionManager.lookup?.(INSET_EXTENSION_UUID) ?? null;
+        } catch {
+            extension = null;
+        }
+
+        if (!extension)
+            return {installed: false, enabled: false, autoTile: false};
+
+        const enabled = extension.state === EXTENSION_STATE_ACTIVE;
+        let autoTile = false;
+        if (enabled && this._insetSettings) {
+            try {
+                if (this._insetSettings.settings_schema?.has_key(AUTO_TILE_KEY))
+                    autoTile = Boolean(this._insetSettings.get_boolean(AUTO_TILE_KEY));
+            } catch {
+                autoTile = false;
+            }
+        }
+
+        return {
+            installed: true,
+            enabled,
+            autoTile,
+        };
+    }
+
+    toggle() {
+        if (this._disposed || !this._extensionManager)
+            return false;
+
+        const {installed, enabled} = this.getState();
+        if (!installed)
+            return false;
+
+        try {
+            if (enabled)
+                this._extensionManager.disableExtension?.(INSET_EXTENSION_UUID);
+            else
+                this._extensionManager.enableExtension?.(INSET_EXTENSION_UUID);
+            this._emit();
+            return true;
+        } catch (err) {
+            console.error('[Nomon Island] Failed to toggle Nomon Inset:', err);
+            return false;
+        }
+    }
+
+    toggleAutoTile() {
+        if (this._disposed)
+            return false;
+
+        const {installed, enabled, autoTile} = this.getState();
+        if (!installed || !enabled)
+            return false;
+
+        if (!this._insetSettings)
+            this._bindInsetSettings();
+
+        if (!this._insetSettings)
+            return false;
+
+        try {
+            if (!this._insetSettings.settings_schema?.has_key(AUTO_TILE_KEY))
+                return false;
+            this._insetSettings.set_boolean(AUTO_TILE_KEY, !autoTile);
+            this._emit();
+            return true;
+        } catch (err) {
+            console.error('[Nomon Island] Failed to toggle Nomon Inset auto-tile:', err);
+            return false;
+        }
+    }
+
+    _emit() {
+        if (this._disposed)
+            return;
+        this._onChange?.(this.getState());
+    }
+}

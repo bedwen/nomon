@@ -2,13 +2,14 @@
  * services/panelController.js
  *
  * Single responsibility: safely hide and restore GNOME Shell's top panel
- * using supported public Clutter/LayoutManager APIs without forcing zero-height
- * Clutter allocations or mutating private LayoutManager internals.
+ * including its Mutter strut allocation without forcing zero-height Clutter
+ * allocations.
  *
- * Hiding panelBox unmaps it so LayoutManager's own notify::visible handler
- * automatically updates Mutter struts and skips unmapped chrome actors.
- * Guards against GNOME Shell's startup animation, monitor layout changes, and
- * Overview transitions re-showing panelBox behind the Nomon Island.
+ * Note on GNOME Shell 50 (layout.js _updateRegions): LayoutManager computes
+ * struts for every tracked actor with affectsStruts === true regardless of
+ * actor.visible. Toggling affectsStruts on the tracked entry and queueing
+ * _queueUpdateRegions() is therefore required so maximized windows reclaim
+ * the top work area cleanly.
  */
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -21,6 +22,7 @@ export class PanelController {
         this._settings = settings;
         this._panelBox = Main.layoutManager.panelBox;
         this._wasVisibleOnEnable = Boolean(this._panelBox?.visible);
+        this._originalAffectsStruts = this._getTrackedAffectsStruts();
         this._hidden = null;
         this._applying = false;
         this._restoring = false;
@@ -45,6 +47,24 @@ export class PanelController {
         }
 
         this._tracker.addCleanup(() => this._restore());
+    }
+
+    _getTrackedData() {
+        const index = Main.layoutManager._findActor?.(this._panelBox) ?? -1;
+        if (index < 0)
+            return null;
+        return Main.layoutManager._trackedActors?.[index] ?? null;
+    }
+
+    _getTrackedAffectsStruts() {
+        const data = this._getTrackedData();
+        return data ? Boolean(data.affectsStruts) : true;
+    }
+
+    _setAffectsStruts(enabled) {
+        const data = this._getTrackedData();
+        if (data)
+            data.affectsStruts = enabled;
     }
 
     isHidden() {
@@ -77,8 +97,10 @@ export class PanelController {
         this._applying = true;
         try {
             this._hidden = true;
+            this._setAffectsStruts(false);
             if (this._panelBox.visible)
                 this._panelBox.hide();
+            Main.layoutManager._queueUpdateRegions?.();
         } finally {
             this._applying = false;
         }
@@ -91,8 +113,10 @@ export class PanelController {
         this._applying = true;
         try {
             this._hidden = false;
+            this._setAffectsStruts(this._originalAffectsStruts);
             if (!this._panelBox.visible)
                 this._panelBox.show();
+            Main.layoutManager._queueUpdateRegions?.();
         } finally {
             this._applying = false;
         }
@@ -102,6 +126,7 @@ export class PanelController {
         this._restoring = true;
         this._hidden = false;
         try {
+            this._setAffectsStruts(this._originalAffectsStruts);
             if (!isObjectDisposed(this._panelBox)) {
                 if (this._wasVisibleOnEnable) {
                     if (!this._panelBox.visible)
@@ -110,6 +135,7 @@ export class PanelController {
                     this._panelBox.hide();
                 }
             }
+            Main.layoutManager._queueUpdateRegions?.();
         } finally {
             this._restoring = false;
             this._panelBox = null;
