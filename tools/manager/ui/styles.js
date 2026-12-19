@@ -16,13 +16,20 @@ import {NOMON_DESIGN_TOKENS} from '../../../shared/designTokens.js';
 export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
     const {colors, radii, spacing, motion} = tokens;
     const windowRadius = 20;
+    const uiFontFamily = "'Adwaita Sans', 'Ubuntu Sans', 'Inter', sans-serif";
 
     return `
 window.nomon-manager-window {
     background-color: ${colors.surfaceBase};
     color: ${colors.inkPrimary};
     border-radius: ${windowRadius}px;
-    font-family: 'Inter', 'Plus Jakarta Sans', 'Adwaita Sans', 'Cantarell', sans-serif;
+    font-family: ${uiFontFamily};
+}
+
+window.nomon-manager-window label,
+window.nomon-manager-window .boxed-list row,
+window.nomon-manager-window .boxed-list row label {
+    font-family: ${uiFontFamily};
 }
 
 window.nomon-manager-window.maximized,
@@ -89,7 +96,6 @@ window.nomon-manager-window.tiled-left {
     color: ${colors.inkSecondary};
     font-weight: 500;
     font-size: 10pt;
-    letter-spacing: 0.1px;
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected .nomon-manager-row-title {
@@ -101,7 +107,6 @@ window.nomon-manager-window.tiled-left {
     color: ${colors.inkMuted};
     font-size: 8.5pt;
     font-weight: 400;
-    letter-spacing: 0.15px;
 }
 
 .nomon-manager-pill {
@@ -109,7 +114,6 @@ window.nomon-manager-window.tiled-left {
     padding: 2px 9px;
     font-size: 8pt;
     font-weight: 600;
-    letter-spacing: 0.25px;
 }
 
 .nomon-manager-pill-error {
@@ -135,7 +139,6 @@ window.nomon-manager-window.tiled-left {
     padding: 2px 8px;
     font-size: 8pt;
     font-weight: 500;
-    letter-spacing: 0.15px;
     background-color: ${colors.surfaceCard};
     color: ${colors.inkSecondary};
     border: 1px solid ${colors.borderCard};
@@ -176,21 +179,18 @@ window.nomon-manager-window.tiled-left {
     color: ${colors.inkHighlight};
     font-size: 15.5pt;
     font-weight: 600;
-    letter-spacing: -0.2px;
 }
 
-.nomon-manager-hero-uuid {
+window.nomon-manager-window .nomon-manager-hero-uuid {
     color: ${colors.inkMuted};
     font-family: monospace;
     font-size: 8.5pt;
-    letter-spacing: 0.1px;
 }
 
 .nomon-manager-hero-description {
     color: ${colors.inkSecondary};
     font-size: 9.5pt;
     font-weight: 400;
-    letter-spacing: 0.1px;
 }
 
 .nomon-manager-error-card {
@@ -204,10 +204,9 @@ window.nomon-manager-window.tiled-left {
     color: ${colors.semanticDanger};
     font-weight: 600;
     font-size: 9.5pt;
-    letter-spacing: 0.1px;
 }
 
-.nomon-manager-error-body {
+window.nomon-manager-window .nomon-manager-error-body {
     color: ${colors.inkPrimary};
     font-family: monospace;
     font-size: 8.5pt;
@@ -217,7 +216,6 @@ window.nomon-manager-window.tiled-left {
     color: ${colors.inkMuted};
     font-size: 8.5pt;
     font-weight: 600;
-    letter-spacing: 0.4px;
     margin-left: 4px;
 }
 

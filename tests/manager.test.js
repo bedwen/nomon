@@ -379,8 +379,16 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
         const css = buildManagerCss(NOMON_DESIGN_TOKENS);
         assert(css.includes('window.nomon-manager-window'), 'CSS must scope window class');
         assert(css.includes('border-radius: 20px'), 'CSS must apply soft rounded window corners');
-        assert(css.includes("font-family: 'Inter'"), 'CSS must apply modern sans-serif font stack');
+        assert(
+            css.includes("font-family: 'Adwaita Sans', 'Ubuntu Sans', 'Inter', sans-serif"),
+            'CSS must apply native Adwaita Sans / Ubuntu Sans / Inter font stack'
+        );
+        assert(
+            css.includes('window.nomon-manager-window .boxed-list row'),
+            'CSS must apply the UI font stack cleanly to boxed-list rows'
+        );
         assert(css.includes('font-family: monospace'), 'CSS must keep monospace for UUID and error logs');
+        assert(!css.includes('letter-spacing'), 'CSS must not override natural Pango letter-spacing');
         assert(css.includes('.nomon-manager-preview-card'), 'CSS must scope preview card class');
         assert(css.includes('.nomon-manager-pill-error'), 'CSS must include error pill class');
         assert(css.includes('.nomon-manager-pill-warning'), 'CSS must include warning pill class');
