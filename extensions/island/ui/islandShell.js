@@ -498,6 +498,10 @@ export class IslandShell {
         this._reveal.syncMicroPillMode();
     }
 
+    setInsetActive(active) {
+        this._reveal.setInsetActive(active);
+    }
+
     setMenuOpen(open) {
         this._reveal.setMenuOpen(open);
     }

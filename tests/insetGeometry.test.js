@@ -1,0 +1,462 @@
+/**
+ * tests/insetGeometry.test.js
+ *
+ * Unit tests for extensions/inset/logic/insetGeometry.js covering padded
+ * maximize, gap-aware half/quarter/fill tiling, multi-monitor offsets,
+ * zero/oversized gap clamping, Nomon Island clearance, fractional-scale
+ * tolerance matching, and window eligibility filtering.
+ */
+
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    describe,
+    test,
+} from './harness.js';
+
+import {
+    DEFAULT_ISLAND_CLEARANCE_PX,
+    DOCK_EDGES,
+    MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
+    TILE_KEYBINDING_KEYS,
+    TILE_SLOTS,
+    VALID_TILE_SLOTS,
+    clamp,
+    clampGapsToWorkArea,
+    computeDockClearance,
+    computeFlipTransform,
+    computeIslandClearance,
+    computePaddedRect,
+    computeTiledRect,
+    isEligibleWindow,
+    isValidTileSlot,
+    normalizeGaps,
+    rectsMatch,
+} from '../extensions/inset/logic/insetGeometry.js';
+
+describe('insetGeometry: helpers & gap normalization', () => {
+    test('clamp constrains values and handles non-finite inputs', () => {
+        assertEqual(clamp(5, 0, 10), 5);
+        assertEqual(clamp(-3, 0, 10), 0);
+        assertEqual(clamp(42, 0, 10), 10);
+        assertEqual(clamp(NaN, 4, 10), 4);
+        assertEqual(clamp(Infinity, 2, 10), 2);
+    });
+
+    test('normalizeGaps adds island clearance only on primary monitor when enabled', () => {
+        const gaps = {
+            topGap: 12,
+            bottomGap: 14,
+            sideGap: 16,
+            innerGap: 10,
+            respectIslandTopGap: true,
+            islandTopClearance: 44,
+        };
+
+        const primary = normalizeGaps(gaps, {isPrimaryMonitor: true});
+        assertEqual(primary.topGap, 56);
+        assertEqual(primary.bottomGap, 14);
+        assertEqual(primary.leftGap, 16);
+        assertEqual(primary.rightGap, 16);
+        assertEqual(primary.innerGap, 10);
+
+        const secondary = normalizeGaps(gaps, {isPrimaryMonitor: false});
+        assertEqual(secondary.topGap, 12);
+
+        const disabled = normalizeGaps({...gaps, respectIslandTopGap: false}, {isPrimaryMonitor: true});
+        assertEqual(disabled.topGap, 12);
+    });
+
+    test('normalizeGaps sanitizes negative and non-finite gaps to safe non-negative integers', () => {
+        const normalized = normalizeGaps({
+            topGap: -10,
+            bottomGap: NaN,
+            sideGap: 12.6,
+            innerGap: 999,
+            respectIslandTopGap: true,
+            islandTopClearance: -5,
+        }, {isPrimaryMonitor: true, detectedIslandClearance: 0});
+
+        assertEqual(normalized.topGap, 0);
+        assertEqual(normalized.bottomGap, 0);
+        assertEqual(normalized.sideGap, 13);
+        assertEqual(normalized.innerGap, 256);
+    });
+
+    test('computeIslandClearance and computeDockClearance calculate accurate clearances', () => {
+        assertEqual(computeIslandClearance({topHuggingMode: false, topMargin: 8, compactHeight: 32}), 40);
+        assertEqual(computeIslandClearance({topHuggingMode: true, topMargin: 8, compactHeight: 32}), 32);
+
+        assertEqual(computeDockClearance({dockFixed: false, dashMaxIconSize: 44}), 64);
+        assertEqual(computeDockClearance({dockFixed: true, dashMaxIconSize: 44}), 0);
+    });
+
+    test('normalizeGaps applies floating dock clearance on the matching edge and auto-detects Island clearance when 0', () => {
+        const gaps = {
+            topGap: 12,
+            bottomGap: 12,
+            sideGap: 12,
+            innerGap: 10,
+            respectIslandTopGap: true,
+            islandTopClearance: 0,
+            respectDockGap: true,
+            dockClearance: 0,
+        };
+
+        const bottomDock = normalizeGaps(gaps, {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: 40,
+            dockEdge: DOCK_EDGES.BOTTOM,
+            detectedDockClearance: 78,
+        });
+        assertEqual(bottomDock.topGap, 52);
+        assertEqual(bottomDock.bottomGap, 90);
+        assertEqual(bottomDock.leftGap, 12);
+        assertEqual(bottomDock.rightGap, 12);
+
+        const leftDock = normalizeGaps(gaps, {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: DEFAULT_ISLAND_CLEARANCE_PX,
+            dockEdge: DOCK_EDGES.LEFT,
+            detectedDockClearance: 70,
+        });
+        assertEqual(leftDock.leftGap, 82);
+        assertEqual(leftDock.rightGap, 12);
+        assertEqual(leftDock.bottomGap, 12);
+
+        const disabledDock = normalizeGaps({...gaps, respectDockGap: false}, {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: 40,
+            dockEdge: DOCK_EDGES.BOTTOM,
+            detectedDockClearance: 78,
+        });
+        assertEqual(disabledDock.bottomGap, 12);
+    });
+
+    test('isValidTileSlot and keybinding definitions stay consistent', () => {
+        for (const slot of VALID_TILE_SLOTS)
+            assert(isValidTileSlot(slot), `Expected ${slot} to be valid`);
+
+        assertEqual(isValidTileSlot('unknown'), false);
+        assertEqual(isValidTileSlot(null), false);
+        assertEqual(isValidTileSlot(42), false);
+        assertEqual(TILE_KEYBINDING_KEYS.length, VALID_TILE_SLOTS.length);
+
+        const boundSlots = new Set(TILE_KEYBINDING_KEYS.map(entry => entry.slot));
+        for (const slot of VALID_TILE_SLOTS)
+            assert(boundSlots.has(slot), `Missing keybinding definition for slot ${slot}`);
+    });
+});
+
+describe('insetGeometry: computePaddedRect', () => {
+    const primaryWorkArea = {x: 70, y: 0, width: 1850, height: 1080};
+
+    test('insets maximize rect cleanly inside work area with outer gaps', () => {
+        const rect = computePaddedRect(primaryWorkArea, {
+            topGap: 12,
+            bottomGap: 12,
+            sideGap: 12,
+            respectIslandTopGap: false,
+        });
+
+        assertDeepEqual(rect, {
+            x: 82,
+            y: 12,
+            width: 1826,
+            height: 1056,
+        });
+    });
+
+    test('applies Nomon Island top clearance on primary monitor only', () => {
+        const gaps = {
+            topGap: 12,
+            bottomGap: 12,
+            sideGap: 12,
+            respectIslandTopGap: true,
+            islandTopClearance: 44,
+        };
+
+        const primary = computePaddedRect(primaryWorkArea, gaps, {isPrimaryMonitor: true});
+        assertDeepEqual(primary, {
+            x: 82,
+            y: 56,
+            width: 1826,
+            height: 1012,
+        });
+
+        const secondaryArea = {x: 1920, y: 0, width: 2560, height: 1440};
+        const secondary = computePaddedRect(secondaryArea, gaps, {isPrimaryMonitor: false});
+        assertDeepEqual(secondary, {
+            x: 1932,
+            y: 12,
+            width: 2536,
+            height: 1416,
+        });
+    });
+
+    test('supports zero gaps filling the entire work area exactly', () => {
+        const rect = computePaddedRect({x: 0, y: 32, width: 1920, height: 1048}, {
+            topGap: 0,
+            bottomGap: 0,
+            sideGap: 0,
+            respectIslandTopGap: false,
+        });
+
+        assertDeepEqual(rect, {x: 0, y: 32, width: 1920, height: 1048});
+    });
+
+    test('clamps oversized gaps to preserve minimum window dimensions', () => {
+        const smallArea = {x: 0, y: 0, width: 200, height: 150};
+        const rect = computePaddedRect(smallArea, {
+            topGap: 128,
+            bottomGap: 128,
+            sideGap: 128,
+            respectIslandTopGap: false,
+        });
+
+        assert(rect !== null);
+        assert(rect.width >= MIN_WINDOW_WIDTH);
+        assert(rect.height >= MIN_WINDOW_HEIGHT);
+        assert(rect.x >= smallArea.x);
+        assert(rect.y >= smallArea.y);
+        assert(rect.x + rect.width <= smallArea.x + smallArea.width);
+        assert(rect.y + rect.height <= smallArea.y + smallArea.height);
+    });
+
+    test('handles monitors smaller than minimum window size without overflowing', () => {
+        const tinyArea = {x: 10, y: 20, width: 40, height: 30};
+        const rect = computePaddedRect(tinyArea, {
+            topGap: 12,
+            bottomGap: 12,
+            sideGap: 12,
+        });
+
+        assertDeepEqual(rect, tinyArea);
+    });
+
+    test('rounds fractional-scaling work areas deterministically', () => {
+        const scaledArea = {x: 0.4, y: 28.6, width: 1536.2, height: 835.4};
+        const rect = computePaddedRect(scaledArea, {
+            topGap: 10,
+            bottomGap: 10,
+            sideGap: 10,
+            respectIslandTopGap: false,
+        });
+
+        assert(Number.isInteger(rect.x));
+        assert(Number.isInteger(rect.y));
+        assert(Number.isInteger(rect.width));
+        assert(Number.isInteger(rect.height));
+        assertDeepEqual(rect, {x: 10, y: 39, width: 1516, height: 815});
+    });
+
+    test('returns null for invalid work areas', () => {
+        assertEqual(computePaddedRect(null, {}), null);
+        assertEqual(computePaddedRect({x: 0, y: 0, width: 0, height: 100}, {}), null);
+        assertEqual(computePaddedRect({x: 0, y: 0, width: 100, height: -50}, {}), null);
+        assertEqual(computePaddedRect({x: NaN, y: 0, width: 100, height: 100}, {}), null);
+    });
+});
+
+describe('insetGeometry: computeTiledRect', () => {
+    const area = {x: 0, y: 0, width: 1000, height: 800};
+    const gaps = {topGap: 10, bottomGap: 10, sideGap: 10, innerGap: 20, respectIslandTopGap: false};
+
+    test('fill matches computePaddedRect', () => {
+        assertDeepEqual(
+            computeTiledRect(area, TILE_SLOTS.FILL, gaps),
+            computePaddedRect(area, gaps)
+        );
+    });
+
+    test('left and right halves sum with innerGap to exact inner width', () => {
+        const left = computeTiledRect(area, TILE_SLOTS.LEFT, gaps);
+        const right = computeTiledRect(area, TILE_SLOTS.RIGHT, gaps);
+
+        assertDeepEqual(left, {x: 10, y: 10, width: 480, height: 780});
+        assertDeepEqual(right, {x: 510, y: 10, width: 480, height: 780});
+        assertEqual(right.x - (left.x + left.width), gaps.innerGap);
+        assertEqual(right.x + right.width, area.x + area.width - gaps.sideGap);
+    });
+
+    test('top and bottom halves sum with innerGap to exact inner height', () => {
+        const top = computeTiledRect(area, TILE_SLOTS.TOP, gaps);
+        const bottom = computeTiledRect(area, TILE_SLOTS.BOTTOM, gaps);
+
+        assertDeepEqual(top, {x: 10, y: 10, width: 980, height: 380});
+        assertDeepEqual(bottom, {x: 10, y: 410, width: 980, height: 380});
+        assertEqual(bottom.y - (top.y + top.height), gaps.innerGap);
+        assertEqual(bottom.y + bottom.height, area.y + area.height - gaps.bottomGap);
+    });
+
+    test('quarter tiles preserve outer and inner gaps on odd dimensions without pixel drift', () => {
+        const oddArea = {x: 1920, y: 35, width: 1535, height: 863};
+        const oddGaps = {topGap: 11, bottomGap: 13, sideGap: 9, innerGap: 7, respectIslandTopGap: false};
+
+        const tl = computeTiledRect(oddArea, TILE_SLOTS.TOP_LEFT, oddGaps);
+        const tr = computeTiledRect(oddArea, TILE_SLOTS.TOP_RIGHT, oddGaps);
+        const bl = computeTiledRect(oddArea, TILE_SLOTS.BOTTOM_LEFT, oddGaps);
+        const br = computeTiledRect(oddArea, TILE_SLOTS.BOTTOM_RIGHT, oddGaps);
+
+        // Horizontal alignment and exact inner gap
+        assertEqual(tr.x - (tl.x + tl.width), oddGaps.innerGap);
+        assertEqual(br.x - (bl.x + bl.width), oddGaps.innerGap);
+        assertEqual(tl.x, oddArea.x + oddGaps.sideGap);
+        assertEqual(tr.x + tr.width, oddArea.x + oddArea.width - oddGaps.sideGap);
+
+        // Vertical alignment and exact inner gap
+        assertEqual(bl.y - (tl.y + tl.height), oddGaps.innerGap);
+        assertEqual(br.y - (tr.y + tr.height), oddGaps.innerGap);
+        assertEqual(tl.y, oddArea.y + oddGaps.topGap);
+        assertEqual(bl.y + bl.height, oddArea.y + oddArea.height - oddGaps.bottomGap);
+
+        // Matching sibling dimensions
+        assertEqual(tl.y, tr.y);
+        assertEqual(bl.y, br.y);
+        assertEqual(tl.width, bl.width);
+        assertEqual(tr.width, br.width);
+    });
+
+    test('negative multi-monitor coordinates compute valid positions', () => {
+        const leftMonitor = {x: -1920, y: -120, width: 1920, height: 1080};
+        const rightHalf = computeTiledRect(leftMonitor, TILE_SLOTS.RIGHT, {
+            topGap: 10,
+            bottomGap: 10,
+            sideGap: 10,
+            innerGap: 10,
+        });
+
+        assertEqual(rightHalf.x, -955);
+        assertEqual(rightHalf.y, -110);
+        assertEqual(rightHalf.width, 945);
+        assertEqual(rightHalf.height, 1060);
+        assertEqual(rightHalf.x + rightHalf.width, -10);
+    });
+
+    test('clamps inner gap when tiling on a tight work area', () => {
+        const tightArea = {x: 0, y: 0, width: 180, height: 180};
+        const clamped = clampGapsToWorkArea(tightArea, normalizeGaps({
+            topGap: 10,
+            bottomGap: 10,
+            sideGap: 10,
+            innerGap: 120,
+        }), {columns: 2, rows: 2});
+
+        assert(clamped !== null);
+        assert(clamped.innerX <= 32);
+        assert(clamped.innerY <= 32);
+
+        const tl = computeTiledRect(tightArea, TILE_SLOTS.TOP_LEFT, {
+            topGap: 10,
+            bottomGap: 10,
+            sideGap: 10,
+            innerGap: 120,
+        });
+        assert(tl.width >= MIN_WINDOW_WIDTH);
+        assert(tl.height >= MIN_WINDOW_HEIGHT);
+    });
+
+    test('returns null for invalid slot names or invalid work area', () => {
+        assertEqual(computeTiledRect(area, 'center', gaps), null);
+        assertEqual(computeTiledRect(null, TILE_SLOTS.LEFT, gaps), null);
+    });
+});
+
+describe('insetGeometry: rectsMatch & isEligibleWindow', () => {
+    test('rectsMatch compares within tolerance for fractional-scaling stability', () => {
+        const a = {x: 100, y: 56, width: 1200, height: 800};
+        const b = {x: 101, y: 55, width: 1198, height: 801};
+        const c = {x: 105, y: 56, width: 1200, height: 800};
+
+        assertEqual(rectsMatch(a, b, 2), true);
+        assertEqual(rectsMatch(a, b, 0), false);
+        assertEqual(rectsMatch(a, c, 2), false);
+        assertEqual(rectsMatch(null, a), false);
+    });
+
+    test('isEligibleWindow accepts normal resizable non-modal windows', () => {
+        assertEqual(isEligibleWindow({
+            windowType: 0,
+            isFullscreen: false,
+            isModal: false,
+            hasTransientFor: false,
+            allowsResize: true,
+            isOverrideRedirect: false,
+            isSkipTaskbar: false,
+            isMinimized: false,
+        }), true);
+    });
+
+    test('isEligibleWindow accepts maximized windows even when Mutter reports allowsResize=false', () => {
+        assertEqual(isEligibleWindow({
+            windowType: 0,
+            isFullscreen: false,
+            isMaximized: true,
+            isModal: false,
+            hasTransientFor: false,
+            allowsResize: false,
+            isOverrideRedirect: false,
+            isSkipTaskbar: false,
+            isMinimized: false,
+        }), true);
+    });
+
+    test('isEligibleWindow excludes fullscreen, modal, transient, unresizable, and special windows', () => {
+        const base = {
+            windowType: 0,
+            isFullscreen: false,
+            isModal: false,
+            hasTransientFor: false,
+            allowsResize: true,
+            isOverrideRedirect: false,
+            isSkipTaskbar: false,
+            isMinimized: false,
+        };
+
+        assertEqual(isEligibleWindow({...base, isFullscreen: true}), false);
+        assertEqual(isEligibleWindow({...base, isModal: true}), false);
+        assertEqual(isEligibleWindow({...base, hasTransientFor: true}), false);
+        assertEqual(isEligibleWindow({...base, allowsResize: false}), false);
+        assertEqual(isEligibleWindow({...base, isOverrideRedirect: true}), false);
+        assertEqual(isEligibleWindow({...base, isSkipTaskbar: true}), false);
+        assertEqual(isEligibleWindow({...base, isMinimized: true}), false);
+        assertEqual(isEligibleWindow({...base, windowType: 1}), false);
+        assertEqual(isEligibleWindow(null), false);
+    });
+
+    test('computeFlipTransform calculates GPU FLIP deltas and skips negligible motion', () => {
+        const flip = computeFlipTransform(
+            {x: 100, y: 80, width: 1000, height: 800},
+            {x: 12, y: 52, width: 500, height: 800}
+        );
+        assertDeepEqual(flip, {
+            translationX: 88,
+            translationY: 28,
+            scaleX: 2.0,
+            scaleY: 1.0,
+        });
+
+        // Negligible 1px jitter returns null (no animation)
+        assertEqual(
+            computeFlipTransform(
+                {x: 12, y: 52, width: 500, height: 800},
+                {x: 13, y: 52, width: 500, height: 800}
+            ),
+            null
+        );
+
+        // Extreme ratios are clamped safely
+        const extreme = computeFlipTransform(
+            {x: 0, y: 0, width: 50, height: 2000},
+            {x: 0, y: 0, width: 1000, height: 100}
+        );
+        assertEqual(extreme.scaleX, 0.25);
+        assertEqual(extreme.scaleY, 4.0);
+
+        // Invalid inputs return null
+        assertEqual(computeFlipTransform(null, {x: 0, y: 0, width: 100, height: 100}), null);
+        assertEqual(computeFlipTransform({x: 0, y: 0, width: 0, height: 100}, {x: 0, y: 0, width: 100, height: 100}), null);
+    });
+});

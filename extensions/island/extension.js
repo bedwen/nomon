@@ -17,6 +17,7 @@ import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
 import {DndService} from './services/dndService.js';
 import {FullscreenService} from './services/fullscreenService.js';
+import {InsetExtensionService} from './services/insetExtensionService.js';
 import {KeybindingService} from './services/keybindingService.js';
 import {MprisService} from './services/mprisService.js';
 import {NightLightService} from './services/nightLightService.js';
@@ -34,6 +35,7 @@ import {WorkspaceService} from './services/workspaceService.js';
 import {IslandAnimator} from './ui/animator.js';
 import {CompactView} from './ui/compactView.js';
 import {ExpandedSplitRow, ExpandedView} from './ui/expandedView.js';
+import {InsetControlsView} from './ui/insetControlsView.js';
 import {IslandShell} from './ui/islandShell.js';
 import {MediaCardView} from './ui/mediaCardView.js';
 import {MicroCapsuleView} from './ui/microCapsuleView.js';
@@ -63,6 +65,7 @@ export default class DynamicIslandExtension extends Extension {
         let volumeService = null;
         let dndService = null;
         let nightLightService = null;
+        let insetService = null;
         let statsService = null;
         let workspaceService = null;
 
@@ -150,6 +153,11 @@ export default class DynamicIslandExtension extends Extension {
             miniQuickActionsView
         );
 
+        const insetControlsView = new InsetControlsView(this._tracker, {
+            onToggleInset: () => insetService?.toggle(),
+            onToggleAutoTile: () => insetService?.toggleAutoTile(),
+        });
+
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
@@ -191,7 +199,7 @@ export default class DynamicIslandExtension extends Extension {
         pillEditorView.setItems(initialPillItems);
 
         const expandedView = new ExpandedView(this._tracker, {
-            sections: [topActionsRow, quickControlsSection, mediaCardView, notificationsSection],
+            sections: [topActionsRow, insetControlsView, quickControlsSection, mediaCardView, notificationsSection],
             editorSection: pillEditorView,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
@@ -250,6 +258,13 @@ export default class DynamicIslandExtension extends Extension {
 
         nightLightService = new NightLightService(this._tracker, nightLightState => {
             miniQuickActionsView.updateNightLight(nightLightState);
+        });
+
+        insetService = new InsetExtensionService(this._tracker, insetState => {
+            const visibilityChanged = insetControlsView.updateState(insetState);
+            shell.setInsetActive(Boolean(insetState.installed && insetState.enabled));
+            if (visibilityChanged)
+                shell.relayout(true, 'resize');
         });
 
         mprisService = new MprisService(this._tracker, mediaState => {

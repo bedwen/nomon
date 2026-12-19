@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 ROOT_DIR := $(CURDIR)
 
-.PHONY: help new build install uninstall pack check test ui dev test-visual logs clean
+.PHONY: help new build install uninstall pack check test ui dev test-visual logs stitch-dry-run stitch-sync clean
 
 help:
 	@echo "Nomon — Zero-Dependency GNOME Shell Extension Infrastructure"
@@ -18,6 +18,8 @@ help:
 	@echo "  make dev                           Start an isolated nested GNOME Shell session"
 	@echo "  make test-visual [EXT=slug]        Run isolated headless visual screenshot test"
 	@echo "  make logs                          Tail GNOME Shell logs for extensions"
+	@echo "  make stitch-dry-run                Validate Stitch Loop sync payload without sending"
+	@echo "  make stitch-sync                   Sync Git-tracked files to Stitch Loop workspace"
 	@echo "  make clean                         Remove dist/ build artifacts"
 
 new:
@@ -54,6 +56,12 @@ test-visual:
 
 logs:
 	@journalctl -f -o cat /usr/bin/gnome-shell | grep --line-buffered -iE 'nomon|error|warning|gjs'
+
+stitch-dry-run:
+	@./scripts/stitch-sync.sh --dry-run
+
+stitch-sync:
+	@./scripts/stitch-sync.sh
 
 clean:
 	@rm -rf "$(ROOT_DIR)/dist"

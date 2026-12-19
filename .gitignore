@@ -11,6 +11,7 @@ gschemas.compiled
 *.log
 *.tmp
 *.bak
+.sentry-native/
 
 # Local environment variables and secrets
 .env
@@ -26,6 +27,7 @@ gschemas.compiled
 .agents/
 .agent/
 .gemini/
+.stitch/
 .DS_Store
 Thumbs.db
 *.swp

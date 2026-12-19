@@ -1,0 +1,466 @@
+/**
+ * logic/bspLayout.js
+ *
+ * Pure, dependency-free Binary Space Partitioning (BSP) auto-tiling layout
+ * engine for Nomon Inset.
+ *
+ * Architectural contract:
+ * - Zero imports from gi://, ../services/, or ../ui/.
+ * - Deterministic integer pixel partitioning with zero drift between siblings.
+ * - Immutable tree transforms so state transitions are predictable and testable.
+ */
+
+import {
+    MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
+    clamp,
+} from './insetGeometry.js';
+
+export const SPLIT_ORIENTATIONS = Object.freeze({
+    HORIZONTAL: 'horizontal',
+    VERTICAL: 'vertical',
+});
+
+export const SWAP_DIRECTIONS = Object.freeze({
+    LEFT: 'left',
+    RIGHT: 'right',
+    UP: 'up',
+    DOWN: 'down',
+});
+
+export const AUTO_TILE_KEYBINDING_KEYS = Object.freeze([
+    Object.freeze({action: 'toggle-auto-tile', key: 'toggle-auto-tile', label: 'Toggle Auto-Tiling'}),
+    Object.freeze({action: 'toggle-floating', key: 'toggle-floating', label: 'Toggle Window Floating'}),
+    Object.freeze({action: 'rotate-split', key: 'rotate-split', label: 'Rotate Split Orientation'}),
+    Object.freeze({action: 'swap-left', key: 'swap-left', label: 'Swap Window Left'}),
+    Object.freeze({action: 'swap-right', key: 'swap-right', label: 'Swap Window Right'}),
+    Object.freeze({action: 'swap-up', key: 'swap-up', label: 'Swap Window Up'}),
+    Object.freeze({action: 'swap-down', key: 'swap-down', label: 'Swap Window Down'}),
+]);
+
+const DEFAULT_SPLIT_RATIO = 0.5;
+const MIN_SPLIT_RATIO = 0.15;
+const MAX_SPLIT_RATIO = 0.85;
+
+/**
+ * Creates a BSP leaf node representing a single managed window identifier.
+ */
+export function createLeaf(id) {
+    return {type: 'leaf', id};
+}
+
+/**
+ * Creates a BSP internal split node dividing space between `first` and `second`.
+ */
+export function createSplit(orientation, first, second, ratio = DEFAULT_SPLIT_RATIO) {
+    const safeOrientation = orientation === SPLIT_ORIENTATIONS.VERTICAL
+        ? SPLIT_ORIENTATIONS.VERTICAL
+        : SPLIT_ORIENTATIONS.HORIZONTAL;
+    const safeRatio = clamp(
+        Number.isFinite(ratio) ? ratio : DEFAULT_SPLIT_RATIO,
+        MIN_SPLIT_RATIO,
+        MAX_SPLIT_RATIO
+    );
+
+    return {
+        type: 'split',
+        orientation: safeOrientation,
+        ratio: safeRatio,
+        first,
+        second,
+    };
+}
+
+/**
+ * Chooses the natural split orientation for a rectangle:
+ * splits horizontally (side-by-side) when wider than tall, vertically otherwise.
+ */
+export function chooseSplitOrientation(rect) {
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height))
+        return SPLIT_ORIENTATIONS.HORIZONTAL;
+
+    return rect.width >= rect.height
+        ? SPLIT_ORIENTATIONS.HORIZONTAL
+        : SPLIT_ORIENTATIONS.VERTICAL;
+}
+
+/**
+ * Returns all leaf IDs in left-to-right tree order.
+ */
+export function listLeafIds(root, out = []) {
+    if (!root)
+        return out;
+
+    if (root.type === 'leaf') {
+        out.push(root.id);
+        return out;
+    }
+
+    listLeafIds(root.first, out);
+    listLeafIds(root.second, out);
+    return out;
+}
+
+/**
+ * Returns true if `root` contains a leaf with `id`.
+ */
+export function containsLeaf(root, id) {
+    if (!root)
+        return false;
+    if (root.type === 'leaf')
+        return root.id === id;
+    return containsLeaf(root.first, id) || containsLeaf(root.second, id);
+}
+
+/**
+ * Splits a 1D span into two balanced segments separated by `gap`, preserving:
+ * firstSize + effectiveGap + secondSize === totalSpan.
+ */
+function splitDimension(start, totalSpan, gap, ratio, minSegment) {
+    const safeSpan = Math.max(1, Math.round(totalSpan));
+    const safeGap = Math.max(0, Math.round(Number.isFinite(gap) ? gap : 0));
+    const minEach = Math.min(Math.max(1, Math.round(minSegment)), Math.floor(safeSpan / 2));
+    const maxGap = Math.max(0, safeSpan - 2 * minEach);
+    const effectiveGap = Math.min(safeGap, maxGap);
+    const usable = Math.max(2, safeSpan - effectiveGap);
+
+    const rawFirst = Math.round(usable * clamp(ratio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO));
+    const firstSize = clamp(rawFirst, minEach, Math.max(minEach, usable - minEach));
+    const secondSize = Math.max(1, safeSpan - effectiveGap - firstSize);
+
+    return {
+        first: {start, size: firstSize},
+        second: {start: start + firstSize + effectiveGap, size: secondSize},
+    };
+}
+
+/**
+ * Computes exact integer frame rectangles for every leaf in `root` within
+ * `innerRect`, separating sibling panes by `innerGap`.
+ *
+ * Returns a Map<id, {x, y, width, height}>.
+ */
+export function computeBspRects(
+    root,
+    innerRect,
+    innerGap = 0,
+    {
+        minWidth = MIN_WINDOW_WIDTH,
+        minHeight = MIN_WINDOW_HEIGHT,
+    } = {}
+) {
+    const rects = new Map();
+    if (!root || !innerRect || innerRect.width <= 0 || innerRect.height <= 0)
+        return rects;
+
+    const safeRootRect = {
+        x: Math.round(innerRect.x),
+        y: Math.round(innerRect.y),
+        width: Math.round(innerRect.width),
+        height: Math.round(innerRect.height),
+    };
+
+    const visit = (node, rect) => {
+        if (!node)
+            return;
+
+        if (node.type === 'leaf') {
+            rects.set(node.id, rect);
+            return;
+        }
+
+        if (node.orientation === SPLIT_ORIENTATIONS.VERTICAL) {
+            const split = splitDimension(rect.y, rect.height, innerGap, node.ratio, minHeight);
+            visit(node.first, {
+                x: rect.x,
+                y: split.first.start,
+                width: rect.width,
+                height: split.first.size,
+            });
+            visit(node.second, {
+                x: rect.x,
+                y: split.second.start,
+                width: rect.width,
+                height: split.second.size,
+            });
+        } else {
+            const split = splitDimension(rect.x, rect.width, innerGap, node.ratio, minWidth);
+            visit(node.first, {
+                x: split.first.start,
+                y: rect.y,
+                width: split.first.size,
+                height: rect.height,
+            });
+            visit(node.second, {
+                x: split.second.start,
+                y: rect.y,
+                width: split.second.size,
+                height: rect.height,
+            });
+        }
+    };
+
+    visit(root, safeRootRect);
+    return rects;
+}
+
+function findLargestLeafId(rects) {
+    let bestId = null;
+    let bestArea = -1;
+    for (const [id, rect] of rects.entries()) {
+        const area = rect.width * rect.height;
+        if (area > bestArea) {
+            bestArea = area;
+            bestId = id;
+        }
+    }
+    return bestId;
+}
+
+function replaceLeafWithSplit(node, targetId, newId, orientation) {
+    if (!node)
+        return null;
+
+    if (node.type === 'leaf') {
+        if (node.id !== targetId)
+            return node;
+        return createSplit(orientation, node, createLeaf(newId), DEFAULT_SPLIT_RATIO);
+    }
+
+    const nextFirst = replaceLeafWithSplit(node.first, targetId, newId, orientation);
+    if (nextFirst !== node.first)
+        return createSplit(node.orientation, nextFirst, node.second, node.ratio);
+
+    const nextSecond = replaceLeafWithSplit(node.second, targetId, newId, orientation);
+    if (nextSecond !== node.second)
+        return createSplit(node.orientation, node.first, nextSecond, node.ratio);
+
+    return node;
+}
+
+/**
+ * Inserts `newId` into `root` by splitting `targetId` (or the largest leaf if
+ * `targetId` is omitted or absent) along its longest axis.
+ */
+export function insertLeaf(root, newId, {targetId = null, innerRect = null, innerGap = 0} = {}) {
+    if (newId === null || newId === undefined)
+        return root;
+
+    if (!root)
+        return createLeaf(newId);
+
+    if (containsLeaf(root, newId))
+        return root;
+
+    const referenceRect = innerRect && innerRect.width > 0 && innerRect.height > 0
+        ? innerRect
+        : {x: 0, y: 0, width: 1920, height: 1080};
+
+    const rects = computeBspRects(root, referenceRect, innerGap);
+    const chosenTarget = targetId !== null && targetId !== undefined && rects.has(targetId)
+        ? targetId
+        : findLargestLeafId(rects);
+
+    if (chosenTarget === null || chosenTarget === undefined)
+        return root;
+
+    const orientation = chooseSplitOrientation(rects.get(chosenTarget));
+    return replaceLeafWithSplit(root, chosenTarget, newId, orientation);
+}
+
+/**
+ * Removes `targetId` from `root` and collapses its parent split into the
+ * surviving sibling. Returns `null` if `root` becomes empty.
+ */
+export function removeLeaf(root, targetId) {
+    if (!root)
+        return null;
+
+    if (root.type === 'leaf')
+        return root.id === targetId ? null : root;
+
+    if (root.first.type === 'leaf' && root.first.id === targetId)
+        return root.second;
+
+    if (root.second.type === 'leaf' && root.second.id === targetId)
+        return root.first;
+
+    const nextFirst = removeLeaf(root.first, targetId);
+    if (nextFirst !== root.first) {
+        if (!nextFirst)
+            return root.second;
+        return createSplit(root.orientation, nextFirst, root.second, root.ratio);
+    }
+
+    const nextSecond = removeLeaf(root.second, targetId);
+    if (nextSecond !== root.second) {
+        if (!nextSecond)
+            return root.first;
+        return createSplit(root.orientation, root.first, nextSecond, root.ratio);
+    }
+
+    return root;
+}
+
+/**
+ * Swaps two leaf IDs in place while preserving tree structure and split ratios.
+ */
+export function swapLeaves(root, idA, idB) {
+    if (!root || idA === idB || !containsLeaf(root, idA) || !containsLeaf(root, idB))
+        return root;
+
+    const visit = node => {
+        if (node.type === 'leaf') {
+            if (node.id === idA)
+                return createLeaf(idB);
+            if (node.id === idB)
+                return createLeaf(idA);
+            return node;
+        }
+
+        const nextFirst = visit(node.first);
+        const nextSecond = visit(node.second);
+        if (nextFirst === node.first && nextSecond === node.second)
+            return node;
+        return createSplit(node.orientation, nextFirst, nextSecond, node.ratio);
+    };
+
+    return visit(root);
+}
+
+/**
+ * Flips the split orientation (horizontal <-> vertical) of the immediate
+ * parent split containing `targetId`.
+ */
+export function rotateSplitForLeaf(root, targetId) {
+    if (!root || root.type === 'leaf')
+        return root;
+
+    const isDirectChild =
+        (root.first.type === 'leaf' && root.first.id === targetId) ||
+        (root.second.type === 'leaf' && root.second.id === targetId);
+
+    if (isDirectChild) {
+        const flipped = root.orientation === SPLIT_ORIENTATIONS.HORIZONTAL
+            ? SPLIT_ORIENTATIONS.VERTICAL
+            : SPLIT_ORIENTATIONS.HORIZONTAL;
+        return createSplit(flipped, root.first, root.second, root.ratio);
+    }
+
+    const nextFirst = rotateSplitForLeaf(root.first, targetId);
+    if (nextFirst !== root.first)
+        return createSplit(root.orientation, nextFirst, root.second, root.ratio);
+
+    const nextSecond = rotateSplitForLeaf(root.second, targetId);
+    if (nextSecond !== root.second)
+        return createSplit(root.orientation, root.first, nextSecond, root.ratio);
+
+    return root;
+}
+
+/**
+ * Finds the nearest geometric neighbor leaf to `sourceId` in `direction`
+ * ('left' | 'right' | 'up' | 'down'). Returns `null` if none exists.
+ */
+export function findNeighborLeaf(rects, sourceId, direction) {
+    if (!rects || !rects.has(sourceId))
+        return null;
+
+    const src = rects.get(sourceId);
+    const srcCx = src.x + src.width / 2;
+    const srcCy = src.y + src.height / 2;
+
+    let bestId = null;
+    let bestScore = Infinity;
+
+    for (const [candidateId, rect] of rects.entries()) {
+        if (candidateId === sourceId)
+            continue;
+
+        const candCx = rect.x + rect.width / 2;
+        const candCy = rect.y + rect.height / 2;
+
+        let primaryGap = 0;
+        let perpOverlap = 0;
+        let perpDistance = 0;
+
+        switch (direction) {
+        case SWAP_DIRECTIONS.LEFT:
+            if (candCx >= srcCx)
+                continue;
+            primaryGap = Math.max(0, src.x - (rect.x + rect.width));
+            perpOverlap = Math.min(src.y + src.height, rect.y + rect.height) - Math.max(src.y, rect.y);
+            perpDistance = Math.abs(candCy - srcCy);
+            break;
+        case SWAP_DIRECTIONS.RIGHT:
+            if (candCx <= srcCx)
+                continue;
+            primaryGap = Math.max(0, rect.x - (src.x + src.width));
+            perpOverlap = Math.min(src.y + src.height, rect.y + rect.height) - Math.max(src.y, rect.y);
+            perpDistance = Math.abs(candCy - srcCy);
+            break;
+        case SWAP_DIRECTIONS.UP:
+            if (candCy >= srcCy)
+                continue;
+            primaryGap = Math.max(0, src.y - (rect.y + rect.height));
+            perpOverlap = Math.min(src.x + src.width, rect.x + rect.width) - Math.max(src.x, rect.x);
+            perpDistance = Math.abs(candCx - srcCx);
+            break;
+        case SWAP_DIRECTIONS.DOWN:
+            if (candCy <= srcCy)
+                continue;
+            primaryGap = Math.max(0, rect.y - (src.y + src.height));
+            perpOverlap = Math.min(src.x + src.width, rect.x + rect.width) - Math.max(src.x, rect.x);
+            perpDistance = Math.abs(candCx - srcCx);
+            break;
+        default:
+            return null;
+        }
+
+        // Strongly prefer directly adjacent panes sharing an edge over diagonal panes.
+        const overlapPenalty = perpOverlap > 0 ? 0 : 10000;
+        const score = overlapPenalty + primaryGap * 10 + perpDistance;
+
+        if (score < bestScore) {
+            bestScore = score;
+            bestId = candidateId;
+        }
+    }
+
+    return bestId;
+}
+
+/**
+ * Reconciles a BSP tree against the current ordered list of active eligible
+ * window IDs: removes stale leaves and inserts new ones cleanly.
+ */
+export function reconcileTree(
+    root,
+    activeIds = [],
+    {focusedId = null, innerRect = null, innerGap = 0} = {}
+) {
+    const activeSet = new Set(activeIds);
+    let nextTree = root;
+
+    // 1. Prune leaves that are no longer active
+    for (const existingId of listLeafIds(nextTree)) {
+        if (!activeSet.has(existingId))
+            nextTree = removeLeaf(nextTree, existingId);
+    }
+
+    // 2. Insert newly arrived windows
+    for (const id of activeIds) {
+        if (!containsLeaf(nextTree, id)) {
+            const splitTarget = focusedId !== null && focusedId !== id && containsLeaf(nextTree, focusedId)
+                ? focusedId
+                : null;
+            nextTree = insertLeaf(nextTree, id, {
+                targetId: splitTarget,
+                innerRect,
+                innerGap,
+            });
+        }
+    }
+
+    return nextTree;
+}
