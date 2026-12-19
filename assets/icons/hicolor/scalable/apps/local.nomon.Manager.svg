@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Nomon">
+  <defs>
+    <!-- Pure geometric lowercase "n" silhouette with a uniform thick negative-space seam
+         between the left vertical stem and the right arch, with a rightward-facing tab. -->
+    <mask id="nomon-n-mask">
+      <rect x="0" y="0" width="512" height="512" fill="black"/>
+      <!-- Unbroken lowercase "n" silhouette (left stem + smooth rounded arch + right leg) -->
+      <rect x="136" y="128" width="78" height="256" rx="14" fill="white"/>
+      <path d="M 206 164
+               C 232 132, 276 124, 314 136
+               C 356 150, 380 186, 380 236
+               L 380 370
+               A 14 14 0 0 1 366 384
+               L 318 384
+               A 14 14 0 0 1 304 370
+               L 304 238
+               C 304 206, 286 190, 260 190
+               C 236 190, 214 206, 214 238
+               L 214 164 Z"
+            fill="white"/>
+      <!-- Bridge fill joining the tab base smoothly to the left stem -->
+      <path d="M 190 218 L 222 218 C 234 218, 244 210, 256 210
+               A 31 31 0 1 1 256 272
+               C 244 272, 234 264, 222 264 L 190 264 Z"
+            fill="white"/>
+      <!-- Thick uniform negative-space interlocking cut (rightward-facing tab) -->
+      <path d="M 218 118
+               L 218 206
+               C 218 214, 224 216, 232 214
+               C 240 211, 247 207, 256 207
+               A 34 34 0 1 1 256 275
+               C 247 275, 240 271, 232 268
+               C 224 266, 218 268, 218 276
+               L 218 394"
+            fill="none" stroke="black" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+
+  <!-- Nomon Obsidian squircle container (DESIGN.md tokens) -->
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112"
+        fill="#0a0a0c" stroke="rgba(255,255,255,0.08)" stroke-width="3"/>
+
+  <!-- Pure crisp white lowercase "n" interlocking puzzle mark -->
+  <rect x="0" y="0" width="512" height="512" fill="#ffffff" mask="url(#nomon-n-mask)"/>
+</svg>

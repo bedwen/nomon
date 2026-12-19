@@ -19,6 +19,9 @@ import {
 import {PreviewCard} from './previewCard.js';
 import {buildManagerCss} from './styles.js';
 
+const WORDMARK_PIXEL_SIZE = 62;
+const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
+
 const PILL_TONE_CLASSES = [
     'nomon-manager-pill-error',
     'nomon-manager-pill-warning',
@@ -49,12 +52,16 @@ export class NomonManagerWindow {
      * @param {Adw.Application} options.application
      * @param {import('../../../shared/lifecycle.js').ResourceTracker} options.tracker
      * @param {import('../logic/previewRegistry.js').PreviewRegistry} options.previewRegistry
+     * @param {string|null} [options.iconSearchPath]
+     * @param {string|null} [options.wordmarkPath]
      * @param {object} options.callbacks
      */
-    constructor({application, tracker, previewRegistry, callbacks}) {
+    constructor({application, tracker, previewRegistry, iconSearchPath = null, wordmarkPath = null, callbacks}) {
         this._app = application;
         this._tracker = tracker;
         this._callbacks = callbacks;
+        this._iconSearchPath = iconSearchPath;
+        this._wordmarkPath = wordmarkPath;
         this._listScope = null;
         this._buttonState = new WeakMap();
         this._suppressSidebarSelect = false;
@@ -66,8 +73,59 @@ export class NomonManagerWindow {
         this._userExtensionsDisabled = false;
         this._settingsAvailable = false;
 
+        this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
+        this._registerAppIcon();
         this._installCss();
         this._buildWindow(previewRegistry);
+    }
+
+    _registerAppIcon() {
+        if (!this._iconSearchPath)
+            return;
+
+        try {
+            const display = Gdk.Display.get_default();
+            if (!display || !Gtk.IconTheme?.get_for_display)
+                return;
+            const theme = Gtk.IconTheme.get_for_display(display);
+            theme.add_search_path(this._iconSearchPath);
+            Gtk.Window.set_default_icon_name(this._iconName);
+        } catch {
+            // Optional icon path unavailable in headless environments
+        }
+    }
+
+    _createBrandHeaderWidget() {
+        const brandBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            halign: Gtk.Align.START,
+            valign: Gtk.Align.CENTER,
+            spacing: 5,
+            margin_start: 10,
+        });
+
+        if (this._wordmarkPath) {
+            const wordmark = Gtk.Image.new_from_file(this._wordmarkPath);
+            wordmark.pixel_size = WORDMARK_PIXEL_SIZE;
+            wordmark.halign = Gtk.Align.CENTER;
+            wordmark.valign = Gtk.Align.CENTER;
+            wordmark.margin_top = 1;
+            brandBox.append(wordmark);
+        } else {
+            brandBox.append(new Gtk.Label({
+                label: 'nomon',
+                css_classes: ['nomon-manager-brand-suffix'],
+                valign: Gtk.Align.CENTER,
+            }));
+        }
+
+        brandBox.append(new Gtk.Label({
+            label: 'manager',
+            css_classes: ['nomon-manager-brand-suffix'],
+            valign: Gtk.Align.CENTER,
+        }));
+
+        return brandBox;
     }
 
     get widget() {
@@ -138,13 +196,6 @@ export class NomonManagerWindow {
 
         this._extensions = extensions;
         this._selectedUuid = selectedUuid;
-
-        const enabledCount = extensions.filter(ext => ext.status.isActive).length;
-        if (extensions.length === 0) {
-            this._sidebarTitle.subtitle = this._shellConnected ? 'No extensions found' : 'Offline';
-        } else {
-            this._sidebarTitle.subtitle = `${enabledCount} of ${extensions.length} active`;
-        }
 
         this._rebuildSidebarRows();
         this._syncSelectedDetail();
@@ -283,6 +334,7 @@ export class NomonManagerWindow {
         this._window = new Adw.ApplicationWindow({
             application: this._app,
             title: 'Nomon Manager',
+            icon_name: this._iconName,
             default_width: 960,
             default_height: 660,
             width_request: 360,
@@ -329,31 +381,8 @@ export class NomonManagerWindow {
         const header = new Adw.HeaderBar({
             css_classes: ['nomon-manager-headerbar'],
         });
-        this._sidebarTitle = new Adw.WindowTitle({
-            title: 'Nomon Manager',
-            subtitle: 'Loading…',
-        });
-        header.set_title_widget(this._sidebarTitle);
-
-        this._installAllBtn = new Gtk.Button({
-            icon_name: 'folder-download-symbolic',
-            tooltip_text: 'Build and install all repository extensions',
-            css_classes: ['flat', 'nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._installAllBtn, 'clicked', () => {
-            this._callbacks.onInstallAll?.();
-        });
-        header.pack_start(this._installAllBtn);
-
-        this._checkBtn = new Gtk.Button({
-            icon_name: 'object-select-symbolic',
-            tooltip_text: 'Run quality and compatibility checks (make check)',
-            css_classes: ['flat', 'nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._checkBtn, 'clicked', () => {
-            this._callbacks.onRunCheck?.();
-        });
-        header.pack_end(this._checkBtn);
+        header.pack_start(this._createBrandHeaderWidget());
+        header.set_title_widget(new Gtk.Box());
 
         this._refreshBtn = new Gtk.Button({
             icon_name: 'view-refresh-symbolic',
@@ -364,6 +393,26 @@ export class NomonManagerWindow {
             this._callbacks.onRefresh?.();
         });
         header.pack_end(this._refreshBtn);
+
+        this._checkBtn = new Gtk.Button({
+            icon_name: 'object-select-symbolic',
+            tooltip_text: 'Run quality checks',
+            css_classes: ['flat', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._checkBtn, 'clicked', () => {
+            this._callbacks.onRunCheck?.();
+        });
+        header.pack_end(this._checkBtn);
+
+        this._installAllBtn = new Gtk.Button({
+            icon_name: 'folder-download-symbolic',
+            tooltip_text: 'Install all extensions',
+            css_classes: ['flat', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._installAllBtn, 'clicked', () => {
+            this._callbacks.onInstallAll?.();
+        });
+        header.pack_end(this._installAllBtn);
 
         toolbarView.add_top_bar(header);
 
@@ -550,13 +599,10 @@ export class NomonManagerWindow {
         prefsPage.add(heroGroup);
 
         // 3. Extension Controls Group (Enable/Disable + Open Preferences)
-        const controlsGroup = new Adw.PreferencesGroup({
-            title: 'Extension Controls',
-        });
+        const controlsGroup = new Adw.PreferencesGroup();
 
         this._enableSwitchRow = new Adw.SwitchRow({
-            title: 'Enable Extension',
-            subtitle: 'Synced live with GNOME Shell and GNOME Extension Manager.',
+            title: 'Enabled',
         });
         this._tracker.connect(this._enableSwitchRow, 'notify::active', () => {
             if (this._suppressDetailSwitch)
@@ -569,11 +615,10 @@ export class NomonManagerWindow {
         controlsGroup.add(this._enableSwitchRow);
 
         this._prefsRow = new Adw.ActionRow({
-            title: 'Extension Preferences',
-            subtitle: 'Open the native GTK 4 preferences window via GNOME Shell.',
+            title: 'Preferences',
         });
         this._openPrefsBtn = new Gtk.Button({
-            label: 'Open Preferences',
+            label: 'Open',
             valign: Gtk.Align.CENTER,
             css_classes: ['nomon-manager-action-btn'],
         });

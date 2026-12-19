@@ -228,5 +228,11 @@ window.nomon-manager-window .nomon-manager-error-body {
     outline: 2px solid ${colors.focusRing};
     outline-offset: 1px;
 }
+
+.nomon-manager-brand-suffix {
+    color: ${colors.inkPrimary};
+    font-size: 15px;
+    font-weight: 500;
+}
 `;
 }

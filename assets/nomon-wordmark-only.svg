@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 248 48" width="62" height="12" role="img" aria-label="nomon">
+  <defs>
+    <style>
+      .wordmark {
+        stroke: #f5f5f7;
+      }
+      @media (prefers-color-scheme: light) {
+        .wordmark {
+          stroke: #0a0a0c;
+        }
+      }
+    </style>
+  </defs>
+
+  <!-- Soft rounded lowercase "nomon" wordmark only (no icon mark) -->
+  <g class="wordmark" transform="translate(1, 2)" fill="none" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- n -->
+    <path d="M 4 38 L 4 8 M 4 20 A 14 14 0 0 1 32 20 L 32 38"/>
+    <!-- o -->
+    <circle cx="63" cy="22" r="15.5"/>
+    <!-- m (center axis x = 123) -->
+    <path d="M 95 38 L 95 8 M 95 20 A 14 14 0 0 1 123 20 L 123 38 M 123 20 A 14 14 0 0 1 151 20 L 151 38"/>
+    <!-- o -->
+    <circle cx="182" cy="22" r="15.5"/>
+    <!-- n -->
+    <path d="M 213 38 L 213 8 M 213 20 A 14 14 0 0 1 241 20 L 241 38"/>
+  </g>
+</svg>

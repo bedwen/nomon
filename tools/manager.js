@@ -87,6 +87,8 @@ export class NomonManagerApp {
             application: this._app,
             tracker: this._tracker,
             previewRegistry: this._previewRegistry,
+            iconSearchPath: GLib.build_filenamev([this._rootDir, 'assets', 'icons']),
+            wordmarkPath: GLib.build_filenamev([this._rootDir, 'assets', 'nomon-wordmark-only.svg']),
             callbacks: {
                 onSelectExtension: uuid => {
                     this._selectedUuid = uuid;

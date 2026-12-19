@@ -1,4 +1,6 @@
-# Nomon
+<p align="left">
+  <img src="assets/nomon-wordmark.svg" alt="nomon" width="300" />
+</p>
 
 Zero-dependency monorepo infrastructure for building lightweight, performant, and conflict-free GNOME Shell extensions.
 
