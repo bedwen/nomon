@@ -414,11 +414,11 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
             hoverRevealEnabled: true,
         });
 
-        // Initial normal state outside fullscreen
+        // Initial normal state outside fullscreen (covers maximized strutless windows -> inhibits unredirect)
         assertEqual(fsm.phase, FULLSCREEN_PHASES.NORMAL);
         assertEqual(fsm.shouldHide, false);
         assertEqual(fsm.shouldSenseEdge, false);
-        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
         assertEqual(fsm.shouldMonitorPointer, false);
 
         // Enter fullscreen with hide-in-fullscreen = true -> hidden (unredirect stays enabled!)
@@ -479,13 +479,13 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
         assertEqual(fsm.rehide({mode: 'compact', menuOpen: false, pointerHolding: false}), true);
         assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
 
-        // Exiting fullscreen resets to normal and restores unredirect
+        // Exiting fullscreen resets to normal and keeps unredirect inhibited while island is visible
         fsm.revealFromEdgeHover();
         assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
         fsm.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
         assertEqual(fsm.phase, FULLSCREEN_PHASES.NORMAL);
         assertEqual(fsm.shouldHide, false);
-        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
         assertEqual(fsm.shouldMonitorPointer, false);
     });
 
@@ -505,10 +505,10 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
         assertEqual(fsm.shouldMonitorPointer, false);
         assertDeepEqual(fsm.toggleShortcut(), {handled: false, revealed: false});
 
-        // Overview during fullscreen + hide-in-fullscreen = false releases unredirect to Overview
+        // Overview during fullscreen + hide-in-fullscreen = false keeps unredirect inhibited (no unnecessary toggle)
         fsm.setOverview(true);
         assertEqual(fsm.shouldHide, false);
-        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
         fsm.setOverview(false);
         assertEqual(fsm.shouldInhibitUnredirect, true);
 
@@ -518,16 +518,18 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
         assertEqual(fsm.shouldHide, true);
         assertEqual(fsm.shouldInhibitUnredirect, false);
 
-        // Opening Overview during transient hover reveal clears transient reveal so closing Overview rehides
+        // Opening Overview during transient hover reveal clears transient reveal; island stays visible in Overview
+        // (unredirect inhibited), then closing Overview rehides and restores direct scanout
         fsm.revealFromEdgeHover();
         assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
         fsm.setOverview(true);
         assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
         assertEqual(fsm.shouldHide, false);
-        assertEqual(fsm.shouldInhibitUnredirect, false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
         fsm.setOverview(false);
         assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
         assertEqual(fsm.shouldHide, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
 
         // Disabling fullscreen-hover-reveal while in revealed-hover tucks away immediately
         fsm.revealFromEdgeHover();
@@ -678,6 +680,72 @@ describe('services/unredirectInhibitor.js - Balanced Unredirect Lifecycle', () =
         assertEqual(inhibitor.inhibited, false);
         assertEqual(enableCount, 0);
     });
+
+    test('balances FullscreenStateMachine enable, fullscreen hide, reveal, exit, and ResourceTracker.dispose()', () => {
+        let disableCount = 0;
+        let enableCount = 0;
+        const mockCompositor = {
+            disable_unredirect: () => {
+                disableCount += 1;
+            },
+            enable_unredirect: () => {
+                enableCount += 1;
+            },
+        };
+
+        const tracker = new ResourceTracker();
+        const inhibitor = new UnredirectInhibitor(tracker, {
+            getCompositor: () => mockCompositor,
+            isDisposed: () => false,
+        });
+        const fsm = new FullscreenStateMachine({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            inOverview: false,
+            hoverRevealEnabled: true,
+        });
+        const sync = () => inhibitor.setInhibited(fsm.shouldInhibitUnredirect);
+
+        // Initial enable on desktop / maximized window -> disable_unredirect()
+        sync();
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(disableCount, 1);
+        assertEqual(enableCount, 0);
+
+        // Enter fullscreen with hide-in-fullscreen = true -> enable_unredirect()
+        fsm.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        sync();
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(disableCount, 1);
+        assertEqual(enableCount, 1);
+
+        // Transient hover reveal -> disable_unredirect()
+        fsm.revealFromEdgeHover();
+        sync();
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(disableCount, 2);
+        assertEqual(enableCount, 1);
+
+        // Rehide -> enable_unredirect()
+        fsm.rehide({mode: 'compact', menuOpen: false, pointerHolding: false});
+        sync();
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(disableCount, 2);
+        assertEqual(enableCount, 2);
+
+        // Exit fullscreen -> back to visible desktop -> disable_unredirect()
+        fsm.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
+        sync();
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(disableCount, 3);
+        assertEqual(enableCount, 2);
+
+        // Extension disable() via ResourceTracker.dispose() -> balanced enable_unredirect()
+        tracker.dispose();
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(disableCount, 3);
+        assertEqual(enableCount, 3);
+    });
 });
 
 describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', () => {
@@ -705,6 +773,10 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         assert(revealSrc.includes('new FullscreenStateMachine('), 'IslandRevealController must own a single-source-of-truth FullscreenStateMachine');
         assert(src.includes('unredirectInhibitor = null') && revealSrc.includes('unredirectInhibitor = null'),
             'IslandShell and IslandRevealController must accept UnredirectInhibitor via constructor DI');
+        assert(src.includes('initialInOverview: Boolean(Main.overview?.visible)'),
+            'IslandShell must pass initialInOverview from Main.overview.visible to prevent startup desync');
+        assert(revealSrc.includes('initialInOverview = false'),
+            'IslandRevealController must accept initialInOverview via constructor options');
         assert(!src.includes("from '../services/") && !revealSrc.includes("from '../services/"),
             'UI layer must not import from ../services/ directly');
         assert(revealSrc.includes('this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect)'),

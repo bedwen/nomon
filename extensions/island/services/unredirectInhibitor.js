@@ -35,6 +35,7 @@ export class UnredirectInhibitor {
         this._getCompositor = getCompositor;
         this._isDisposed = isDisposed;
         this._inhibited = false;
+        this._disposing = false;
         this._disposed = false;
 
         tracker?.addCleanup?.(() => this.dispose());
@@ -69,16 +70,18 @@ export class UnredirectInhibitor {
             try {
                 compositor.disable_unredirect();
                 this._inhibited = true;
-            } catch {
-                // Compositor unavailable during teardown
+            } catch (err) {
+                if (!this._disposing && !this._isDisposed?.(compositor))
+                    console.warn(`[nomon-island] Failed to disable unredirect: ${err?.message ?? err}`);
             }
         } else {
             this._inhibited = false;
             if (typeof compositor.enable_unredirect === 'function') {
                 try {
                     compositor.enable_unredirect();
-                } catch {
-                    // Compositor unavailable during teardown
+                } catch (err) {
+                    if (!this._disposing && !this._isDisposed?.(compositor))
+                        console.warn(`[nomon-island] Failed to enable unredirect: ${err?.message ?? err}`);
                 }
             }
         }
@@ -90,11 +93,15 @@ export class UnredirectInhibitor {
         if (this._disposed)
             return;
 
-        if (this._inhibited)
-            this.setInhibited(false);
-
-        this._disposed = true;
-        this._getCompositor = null;
-        this._isDisposed = null;
+        this._disposing = true;
+        try {
+            if (this._inhibited)
+                this.setInhibited(false);
+        } finally {
+            this._disposing = false;
+            this._disposed = true;
+            this._getCompositor = null;
+            this._isDisposed = null;
+        }
     }
 }

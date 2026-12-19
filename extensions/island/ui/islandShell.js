@@ -70,6 +70,7 @@ export class IslandShell {
         this._reveal = new IslandRevealController(tracker, settings, {
             geometry: this._geometry,
             unredirectInhibitor,
+            initialInOverview: Boolean(Main.overview?.visible),
             hasMicroCapsuleView: Boolean(microCapsuleView),
             hasPushBannerView: Boolean(pushBannerView),
             getPill: () => this._pill,
