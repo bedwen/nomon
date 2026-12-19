@@ -27,6 +27,7 @@ import './microCapsule.test.js';
 import './waveAArchitecture.test.js';
 import './waveBIslandShell.test.js';
 import './waveCPillSettings.test.js';
+import './frame.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

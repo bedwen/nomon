@@ -255,10 +255,10 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
             fi
         fi
 
-        # Enforce pure neutral logic/ layer: zero gi://, ui/, or services/ imports
+        # Enforce pure neutral logic/ layer: zero gi://, resource:///, ui/, or services/ imports
         if [[ "$rel" == extensions/*/logic/*.js ]]; then
-            if grep -E "from[[:space:]]+['\"](gi://|\.\./ui/|\.\./services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
-                echo "[ERROR] Architectural violation: logic/ must remain pure (no gi://, ui/, or services/ imports) ($rel):"
+            if grep -E "from[[:space:]]+['\"](gi://|resource:///|\.\./ui/|\.\./services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Architectural violation: logic/ must remain pure (no gi://, resource:///, ui/, or services/ imports) ($rel):"
                 cat "$TMP_MATCHES"
                 ERRORS=$((ERRORS + 1))
             fi

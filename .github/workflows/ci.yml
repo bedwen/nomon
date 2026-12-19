@@ -31,8 +31,10 @@ jobs:
         run: |
           make build
           test -s dist/island@nomon.local/schemas/gschemas.compiled
+          test -s dist/frame@nomon.local/schemas/gschemas.compiled
 
       - name: Package extensions and verify zip archives
         run: |
           make pack
           test -s dist/island@nomon.local.shell-extension.zip
+          test -s dist/frame@nomon.local.shell-extension.zip

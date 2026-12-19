@@ -1,0 +1,8 @@
+{
+  "uuid": "frame@nomon.local",
+  "name": "Nomon Frame",
+  "description": "macOS-style padded maximize and gap-aware window tiling for GNOME Shell 50 and Wayland.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.nomon-frame",
+  "version": 1
+}
