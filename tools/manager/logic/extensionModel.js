@@ -59,6 +59,29 @@ export function isNomonUuid(uuid) {
 }
 
 /**
+ * Formats an extension name for display inside Nomon Manager by stripping a
+ * redundant leading "Nomon " prefix (case-insensitive) when non-empty
+ * remainder text exists.
+ *
+ * External metadata (metadata.json) keeps the full extension name for GNOME
+ * Extension Manager and other surfaces.
+ *
+ * @param {string|null|undefined} name
+ * @returns {string}
+ */
+export function formatManagerDisplayName(name) {
+    if (typeof name !== 'string')
+        return '';
+
+    const trimmed = name.trim();
+    if (!trimmed)
+        return '';
+
+    const stripped = trimmed.replace(/^nomon\s+/i, '').trim();
+    return stripped || trimmed;
+}
+
+/**
  * Formats a version value from metadata.json or GNOME Shell info into a display string.
  *
  * @param {number|string|null|undefined} version
@@ -364,6 +387,7 @@ export function mergeAndSortExtensions(
             (typeof shellName === 'string' && shellName.trim()) ||
             entry.slug ||
             entry.uuid;
+        const displayName = formatManagerDisplayName(name) || name;
 
         const description = (typeof meta.description === 'string' && meta.description.trim()) ||
             (typeof shellDesc === 'string' && shellDesc.trim()) ||
@@ -385,6 +409,7 @@ export function mergeAndSortExtensions(
             uuid: entry.uuid,
             slug: entry.slug,
             name,
+            displayName,
             description,
             versionLabel,
             inRepo: Boolean(entry.repoMeta),
@@ -396,7 +421,7 @@ export function mergeAndSortExtensions(
     }
 
     normalized.sort((a, b) => {
-        const nameCmp = a.name.localeCompare(b.name, 'en', {sensitivity: 'base'});
+        const nameCmp = a.displayName.localeCompare(b.displayName, 'en', {sensitivity: 'base'});
         if (nameCmp !== 0)
             return nameCmp;
         return a.uuid.localeCompare(b.uuid, 'en');

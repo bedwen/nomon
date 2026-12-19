@@ -11,7 +11,11 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
-import {resolvePrefsAvailability, shouldShowStatusPill} from '../logic/extensionModel.js';
+import {
+    formatManagerDisplayName,
+    resolvePrefsAvailability,
+    shouldShowStatusPill,
+} from '../logic/extensionModel.js';
 import {PreviewCard} from './previewCard.js';
 import {buildManagerCss} from './styles.js';
 
@@ -20,6 +24,12 @@ const PILL_TONE_CLASSES = [
     'nomon-manager-pill-warning',
     'nomon-manager-pill-neutral',
 ];
+
+function getExtensionDisplayName(ext) {
+    if (!ext)
+        return '';
+    return ext.displayName || formatManagerDisplayName(ext.name) || ext.name || '';
+}
 
 function applyStatusPill(label, status) {
     const visible = shouldShowStatusPill(status);
@@ -685,8 +695,10 @@ export class NomonManagerWindow {
             valign: Gtk.Align.CENTER,
         });
 
+        const displayName = getExtensionDisplayName(ext);
+
         const titleLabel = new Gtk.Label({
-            label: ext.name,
+            label: displayName,
             xalign: 0,
             ellipsize: Pango.EllipsizeMode.END,
             css_classes: ['nomon-manager-row-title'],
@@ -721,7 +733,7 @@ export class NomonManagerWindow {
             sensitive: ext.status.canToggle && !this._pendingToggles.has(ext.uuid),
             valign: Gtk.Align.CENTER,
             tooltip_text: ext.status.canToggle
-                ? `Toggle ${ext.name}`
+                ? `Toggle ${displayName}`
                 : ext.status.detail,
         });
         row._quickSwitch = quickSwitch;
@@ -766,7 +778,7 @@ export class NomonManagerWindow {
 
         this._previewCard.setExtension(ext);
 
-        this._heroName.set_label(ext.name);
+        this._heroName.set_label(getExtensionDisplayName(ext));
         this._heroVersionPill.set_label(ext.versionLabel);
         applyStatusPill(this._heroStatusPill, ext.status);
         this._heroUuid.set_label(ext.uuid);
