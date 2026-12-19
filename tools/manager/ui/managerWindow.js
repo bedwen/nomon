@@ -62,7 +62,8 @@ export class NomonManagerWindow {
         this._callbacks = callbacks;
         this._iconSearchPath = iconSearchPath;
         this._wordmarkPath = wordmarkPath;
-        this._listScope = null;
+        this._listScope = this._tracker.createScope();
+        this._rowMap = new Map();
         this._buttonState = new WeakMap();
         this._suppressSidebarSelect = false;
         this._suppressDetailSwitch = false;
@@ -197,7 +198,7 @@ export class NomonManagerWindow {
         this._extensions = extensions;
         this._selectedUuid = selectedUuid;
 
-        this._rebuildSidebarRows();
+        this._reconcileSidebarRows();
         this._syncSelectedDetail();
     }
 
@@ -366,6 +367,7 @@ export class NomonManagerWindow {
         this._splitView.set_content(this._buildDetailPage(previewRegistry));
 
         this._tracker.addCleanup(() => {
+            this._rowMap?.clear();
             this._listScope?.dispose();
             this._listScope = null;
             this._previewCard?.dispose();
@@ -684,44 +686,179 @@ export class NomonManagerWindow {
         });
     }
 
-    _rebuildSidebarRows() {
-        this._listScope?.dispose();
-        this._listScope = this._tracker.createScope();
-        this._rowMap = new Map();
+    _isDescendantOf(widget, ancestor) {
+        let cursor = widget;
+        while (cursor) {
+            if (cursor === ancestor)
+                return true;
+            cursor = cursor.get_parent?.() ?? null;
+        }
+        return false;
+    }
+
+    _captureSidebarFocus() {
+        const focusWidget = this._window?.get_focus?.() ?? null;
+        if (!focusWidget || !this._listBox)
+            return null;
+
+        let cursor = focusWidget;
+        let focusedUuid = null;
+        let insideListBox = false;
+        while (cursor) {
+            if (cursor === this._listBox) {
+                insideListBox = true;
+                break;
+            }
+            if (!focusedUuid && cursor._nomonUuid)
+                focusedUuid = cursor._nomonUuid;
+            cursor = cursor.get_parent?.() ?? null;
+        }
+
+        if (!insideListBox)
+            return null;
+
+        const entry = focusedUuid ? this._rowMap?.get(focusedUuid) : null;
+        const isSwitch = Boolean(
+            entry?.quickSwitch && this._isDescendantOf(focusWidget, entry.quickSwitch)
+        );
+        return {uuid: focusedUuid, isSwitch};
+    }
+
+    _restoreSidebarFocus(focusState, fallbackRow) {
+        if (!focusState)
+            return;
+
+        const currentFocus = this._window?.get_focus?.() ?? null;
+        const entry = focusState.uuid ? this._rowMap?.get(focusState.uuid) : null;
+
+        let target = null;
+        if (entry) {
+            if (focusState.isSwitch && entry.quickSwitch?.sensitive)
+                target = entry.quickSwitch;
+            else
+                target = entry.row;
+        } else {
+            target = fallbackRow ?? null;
+        }
+
+        if (target && currentFocus !== target)
+            target.grab_focus?.();
+    }
+
+    _removeSidebarRow(uuid) {
+        const entry = this._rowMap.get(uuid);
+        if (!entry)
+            return;
+
+        entry.scope?.dispose();
+        if (entry.row?.get_parent?.() === this._listBox)
+            this._listBox.remove(entry.row);
+        this._rowMap.delete(uuid);
+    }
+
+    _reconcileSidebarRows() {
+        if (!this._listScope || this._listScope.disposed)
+            this._listScope = this._tracker.createScope();
+        if (!this._rowMap)
+            this._rowMap = new Map();
+
+        const focusState = this._captureSidebarFocus();
+        let rowToSelect = null;
 
         this._suppressSidebarSelect = true;
         try {
-            let child = this._listBox.get_first_child();
-            while (child) {
-                const next = child.get_next_sibling();
-                this._listBox.remove(child);
-                child = next;
-            }
-
             if (this._extensions.length === 0) {
+                for (const uuid of Array.from(this._rowMap.keys()))
+                    this._removeSidebarRow(uuid);
                 this._sidebarStack.set_visible_child_name('empty');
                 return;
             }
 
             this._sidebarStack.set_visible_child_name('list');
 
-            let rowToSelect = null;
-            for (const ext of this._extensions) {
-                const row = this._createSidebarRow(ext);
-                this._listBox.append(row);
-                this._rowMap.set(ext.uuid, row);
-                if (ext.uuid === this._selectedUuid)
-                    rowToSelect = row;
+            const nextUuids = new Set(this._extensions.map(ext => ext.uuid));
+            for (const uuid of Array.from(this._rowMap.keys())) {
+                if (!nextUuids.has(uuid))
+                    this._removeSidebarRow(uuid);
             }
 
-            if (rowToSelect)
+            for (const ext of this._extensions) {
+                const existing = this._rowMap.get(ext.uuid);
+                if (existing) {
+                    this._updateSidebarRow(existing, ext);
+                } else {
+                    const entry = this._createSidebarRow(ext);
+                    this._rowMap.set(ext.uuid, entry);
+                }
+            }
+
+            // Reconcile ListBox child order with minimal widget tree mutations
+            let currentChild = this._listBox.get_first_child?.() ?? null;
+            for (let i = 0; i < this._extensions.length; i++) {
+                const ext = this._extensions[i];
+                const entry = this._rowMap.get(ext.uuid);
+                const desiredRow = entry.row;
+
+                if (currentChild === desiredRow) {
+                    currentChild = currentChild.get_next_sibling?.() ?? null;
+                } else {
+                    if (desiredRow.get_parent?.() === this._listBox)
+                        this._listBox.remove(desiredRow);
+                    this._listBox.insert(desiredRow, i);
+                }
+
+                if (ext.uuid === this._selectedUuid)
+                    rowToSelect = desiredRow;
+            }
+
+            const currentSelected = this._listBox.get_selected_row?.() ?? null;
+            if (rowToSelect && currentSelected !== rowToSelect)
                 this._listBox.select_row(rowToSelect);
+            else if (!rowToSelect && currentSelected)
+                this._listBox.select_row(null);
         } finally {
             this._suppressSidebarSelect = false;
         }
+
+        this._restoreSidebarFocus(focusState, rowToSelect);
+    }
+
+    _updateSidebarRow(entry, ext) {
+        entry.ext = ext;
+        const displayName = getExtensionDisplayName(ext);
+
+        if (entry.titleLabel.get_label?.() !== displayName)
+            entry.titleLabel.set_label(displayName);
+
+        applyStatusPill(entry.statusPill, ext.status);
+
+        if (entry.versionLabel.get_label?.() !== ext.versionLabel)
+            entry.versionLabel.set_label(ext.versionLabel);
+
+        const nextSensitive = ext.status.canToggle && !this._pendingToggles.has(ext.uuid);
+        const nextTooltip = ext.status.canToggle
+            ? `Toggle ${displayName}`
+            : ext.status.detail;
+
+        entry.suppressSwitch = true;
+        try {
+            if (entry.quickSwitch.active !== ext.status.isActive)
+                entry.quickSwitch.active = ext.status.isActive;
+            if (entry.quickSwitch.state !== ext.status.isActive)
+                entry.quickSwitch.state = ext.status.isActive;
+        } finally {
+            entry.suppressSwitch = false;
+        }
+
+        entry.quickSwitch.sensitive = nextSensitive;
+        if (typeof entry.quickSwitch.set_tooltip_text === 'function')
+            entry.quickSwitch.set_tooltip_text(nextTooltip);
+        else
+            entry.quickSwitch.tooltip_text = nextTooltip;
     }
 
     _createSidebarRow(ext) {
+        const rowScope = this._listScope.createScope();
         const row = new Gtk.ListBoxRow({
             css_classes: ['nomon-manager-ext-row'],
         });
@@ -755,13 +892,12 @@ export class NomonManagerWindow {
             spacing: 6,
         });
 
-        if (shouldShowStatusPill(ext.status)) {
-            const statusPill = new Gtk.Label({
-                css_classes: ['nomon-manager-pill'],
-            });
-            applyStatusPill(statusPill, ext.status);
-            metaRow.append(statusPill);
-        }
+        const statusPill = new Gtk.Label({
+            visible: false,
+            css_classes: ['nomon-manager-pill'],
+        });
+        applyStatusPill(statusPill, ext.status);
+        metaRow.append(statusPill);
 
         const versionLabel = new Gtk.Label({
             label: ext.versionLabel,
@@ -781,26 +917,39 @@ export class NomonManagerWindow {
                 ? `Toggle ${displayName}`
                 : ext.status.detail,
         });
-        row._quickSwitch = quickSwitch;
 
-        this._listScope.connect(quickSwitch, 'state-set', (_sw, desired) => {
-            this._callbacks.onToggleExtension?.(ext, desired);
+        const entry = {
+            uuid: ext.uuid,
+            row,
+            scope: rowScope,
+            titleLabel,
+            statusPill,
+            versionLabel,
+            quickSwitch,
+            ext,
+            suppressSwitch: false,
+        };
+
+        rowScope.connect(quickSwitch, 'state-set', (_sw, desired) => {
+            if (entry.suppressSwitch)
+                return false;
+            this._callbacks.onToggleExtension?.(entry.ext, desired);
             // Return true so GTK waits for the async GNOME Shell state update
             return true;
         });
 
         root.append(quickSwitch);
         row.set_child(root);
-        return row;
+        return entry;
     }
 
     _syncSidebarRowSensitivity(uuid) {
-        const row = this._rowMap?.get(uuid);
+        const entry = this._rowMap?.get(uuid);
         const ext = this._extensions.find(item => item.uuid === uuid);
-        if (!row?._quickSwitch || !ext)
+        if (!entry?.quickSwitch || !ext)
             return;
 
-        row._quickSwitch.sensitive = ext.status.canToggle && !this._pendingToggles.has(uuid);
+        entry.quickSwitch.sensitive = ext.status.canToggle && !this._pendingToggles.has(uuid);
     }
 
     _getSelectedExtension() {

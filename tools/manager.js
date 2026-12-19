@@ -27,6 +27,9 @@ import {
 } from './manager/services/shellDbusService.js';
 import {NomonManagerWindow} from './manager/ui/managerWindow.js';
 
+export const COMMAND_TIMEOUT_MS = 60_000;
+export const STATE_CHANGE_DEBOUNCE_MS = 120;
+
 /**
  * Application orchestrator wiring services, pure logic, preview registry, and UI.
  */
@@ -34,10 +37,16 @@ export class NomonManagerApp {
     constructor(rootDir, {
         previewRegistry = createNomonPreviewRegistry(),
         createProxy = createDbusProxy,
+        exec = execCommand,
+        commandTimeoutMs = COMMAND_TIMEOUT_MS,
+        stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
         this._rootDir = rootDir;
         this._tracker = new ResourceTracker();
         this._previewRegistry = previewRegistry;
+        this._exec = exec;
+        this._commandTimeoutMs = commandTimeoutMs;
+        this._stateChangeDebounceMs = stateChangeDebounceMs;
         this._shell = new ShellDbusService(this._tracker, {createProxy});
         this._shellSettings = new ShellSettingsService(this._tracker);
         this._scanner = new RepoExtensionScanner(rootDir);
@@ -45,6 +54,8 @@ export class NomonManagerApp {
         this._selectedUuid = null;
         this._refreshSeq = 0;
         this._refreshScope = null;
+        this._stateChangeTimerId = 0;
+        this._commandScopes = new Set();
 
         this._app = new Adw.Application({
             application_id: 'local.nomon.Manager',
@@ -64,8 +75,57 @@ export class NomonManagerApp {
         this._refreshScope = null;
     }
 
+    _clearStateChangeTimer() {
+        if (this._stateChangeTimerId) {
+            this._tracker.removeSource(this._stateChangeTimerId);
+            this._stateChangeTimerId = 0;
+        }
+    }
+
+    _scheduleStateChangeRefresh() {
+        if (this._tracker.disposed || !this._window)
+            return;
+
+        this._clearStateChangeTimer();
+        this._stateChangeTimerId = this._tracker.timeout(this._stateChangeDebounceMs, () => {
+            this._stateChangeTimerId = 0;
+            this._refresh().catch(err =>
+                this._handleActionError('refresh extensions', err));
+            return false;
+        });
+    }
+
+    _disposeCommandScopes() {
+        if (this._commandScopes.size === 0)
+            return;
+
+        const scopes = Array.from(this._commandScopes);
+        this._commandScopes.clear();
+        for (const scope of scopes)
+            scope.dispose();
+    }
+
+    async _runCommand(argv, {timeoutMs = this._commandTimeoutMs} = {}) {
+        const commandScope = this._tracker.createScope();
+        this._commandScopes.add(commandScope);
+        const cancellable = commandScope.createCancellable();
+
+        try {
+            return await this._exec(argv, {
+                cwd: this._rootDir,
+                cancellable,
+                timeoutMs,
+            });
+        } finally {
+            this._commandScopes.delete(commandScope);
+            commandScope.dispose();
+        }
+    }
+
     _onShutdown() {
+        this._clearStateChangeTimer();
         this._disposeRefreshScope();
+        this._disposeCommandScopes();
         this._shellSettings.dispose();
         this._shell.dispose();
         this._tracker.dispose();
@@ -159,8 +219,7 @@ export class NomonManagerApp {
 
     async _initializeConnection() {
         await this._shell.connect({
-            onStateChanged: () => this._refresh().catch(err =>
-                this._handleActionError('refresh extensions', err)),
+            onStateChanged: () => this._scheduleStateChangeRefresh(),
             onConnectionChanged: (connected, errorMessage) => {
                 this._window?.setConnectionBanner(connected, errorMessage);
             },
@@ -203,6 +262,7 @@ export class NomonManagerApp {
         if (this._tracker.disposed || !this._window)
             return;
 
+        this._clearStateChangeTimer();
         const seq = ++this._refreshSeq;
         this._disposeRefreshScope();
 
@@ -304,10 +364,13 @@ export class NomonManagerApp {
         await this._window.withActionLoading(
             'install',
             async () => {
-                const res = await execCommand(
-                    [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--install', ext.slug],
-                    {cwd: this._rootDir}
-                );
+                const res = await this._runCommand([
+                    GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
+                    '--install',
+                    ext.slug,
+                ]);
+                if (this._tracker.disposed)
+                    return;
                 const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
                 this._window?.showToast(
                     res.ok ? `Installed ${displayName}` : `Install failed: ${res.stderr.trim()}`
@@ -324,7 +387,7 @@ export class NomonManagerApp {
 
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
         const confirmed = await this._window.confirmUninstall(displayName, ext.uuid);
-        if (!confirmed)
+        if (!confirmed || this._tracker.disposed)
             return;
 
         await this._window.withActionLoading(
@@ -337,10 +400,13 @@ export class NomonManagerApp {
                         // Still remove installed files if disable fails
                     }
                 }
-                const res = await execCommand(
-                    [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--uninstall', ext.slug],
-                    {cwd: this._rootDir}
-                );
+                const res = await this._runCommand([
+                    GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
+                    '--uninstall',
+                    ext.slug,
+                ]);
+                if (this._tracker.disposed)
+                    return;
                 this._window?.showToast(
                     res.ok ? `Uninstalled ${displayName}` : `Uninstall failed: ${res.stderr.trim()}`
                 );
@@ -352,10 +418,12 @@ export class NomonManagerApp {
 
     async _runInstallAll() {
         await this._window.withActionLoading('installAll', async () => {
-            const res = await execCommand(
-                [GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']), '--install'],
-                {cwd: this._rootDir}
-            );
+            const res = await this._runCommand([
+                GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
+                '--install',
+            ]);
+            if (this._tracker.disposed)
+                return;
             this._window?.showToast(
                 res.ok ? 'All extensions installed' : `Error: ${res.stderr.trim()}`
             );
@@ -365,10 +433,11 @@ export class NomonManagerApp {
 
     async _runCheck() {
         await this._window.withActionLoading('check', async () => {
-            const res = await execCommand(
-                [GLib.build_filenamev([this._rootDir, 'scripts', 'check.sh'])],
-                {cwd: this._rootDir}
-            );
+            const res = await this._runCommand([
+                GLib.build_filenamev([this._rootDir, 'scripts', 'check.sh']),
+            ]);
+            if (this._tracker.disposed)
+                return;
             if (res.ok) {
                 this._window?.showToast('All quality checks passed!');
             } else {
@@ -389,6 +458,12 @@ export class NomonManagerApp {
 
         if (this._tracker.disposed)
             return;
+
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.TIMED_OUT)) {
+            const seconds = Math.max(1, Math.round(this._commandTimeoutMs / 1000));
+            this._window?.showToast(`Timed out trying to ${action} after ${seconds}s`);
+            return;
+        }
 
         this._window?.showToast(`Failed to ${action}: ${message}`);
         if (!this._shell.isConnected)
