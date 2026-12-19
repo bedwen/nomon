@@ -16,9 +16,10 @@ gschemas.compiled
 # Local environment variables and secrets
 .env
 
-# Documentation & local agent rules (only README.md is tracked)
+# Documentation & local agent rules (only README.md and DESIGN.md are tracked)
 *.md
 !README.md
+!DESIGN.md
 
 # IDE, agent, and OS files
 .vscode/
