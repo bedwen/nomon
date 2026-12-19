@@ -30,6 +30,11 @@ const DEFAULT_CLUTTER = Object.freeze({
     EVENT_PROPAGATE: false,
     EVENT_STOP: true,
     KEY_Escape: 65307,
+    KEY_Tab: 65289,
+    KEY_ISO_Left_Tab: 65056,
+    ModifierType: Object.freeze({
+        SHIFT_MASK: 1,
+    }),
     EventType: Object.freeze({
         KEY_PRESS: 1,
         BUTTON_PRESS: 2,
@@ -67,6 +72,8 @@ export class IslandInteractionController {
         microCapsuleActor = null,
         onVolumeStep = null,
         onWorkspaceStep = null,
+        getFocusContainer = null,
+        tabDirections = {forward: 0, backward: 1},
         getStage = () => globalThis.global?.stage ?? null,
         pushModal = null,
         popModal = null,
@@ -84,6 +91,8 @@ export class IslandInteractionController {
         this._microCapsuleActor = microCapsuleActor;
         this._onVolumeStep = onVolumeStep;
         this._onWorkspaceStep = onWorkspaceStep;
+        this._getFocusContainer = getFocusContainer;
+        this._tabDirections = tabDirections;
         this._getStage = getStage;
         this._pushModal = pushModal;
         this._popModal = popModal;
@@ -100,6 +109,7 @@ export class IslandInteractionController {
 
         this._suppressCompactClick = false;
         this._expandedScope = null;
+        this._pushScope = null;
         this._modalGrab = null;
         this._previousKeyFocus = null;
         this._hoverOpenTimer = 0;
@@ -366,6 +376,37 @@ export class IslandInteractionController {
                 const keySymbol = eventType === this._clutter.EventType.KEY_PRESS
                     ? event.get_key_symbol()
                     : null;
+
+                if (eventType === this._clutter.EventType.KEY_PRESS &&
+                    (keySymbol === this._clutter.KEY_Tab || keySymbol === this._clutter.KEY_ISO_Left_Tab)) {
+                    const container = this._getFocusContainer?.() ?? this._getPill?.();
+                    if (this._isActorAlive(container) && typeof container.navigate_focus === 'function') {
+                        const shiftMask = this._clutter.ModifierType?.SHIFT_MASK ?? 1;
+                        const backward = keySymbol === this._clutter.KEY_ISO_Left_Tab ||
+                            Boolean((event.get_state?.() ?? 0) & shiftMask);
+                        const direction = backward
+                            ? this._tabDirections.backward
+                            : this._tabDirections.forward;
+                        const currentStage = this._getStage?.();
+                        const currentFocus = !this._isObjectDisposed(currentStage)
+                            ? (currentStage.get_key_focus?.() ?? null)
+                            : null;
+                        const from = this._isActorAlive(currentFocus) &&
+                            (currentFocus === container || container.contains?.(currentFocus))
+                            ? currentFocus
+                            : null;
+                        container.navigate_focus(from, direction, true);
+                        return this._clutter.EVENT_STOP;
+                    }
+                }
+
+                if (eventType === this._clutter.EventType.KEY_PRESS &&
+                    keySymbol === this._clutter.KEY_Escape &&
+                    this._reveal.editMode) {
+                    this._reveal.setEditMode(false);
+                    return this._clutter.EVENT_STOP;
+                }
+
                 let targetInsidePill = false;
                 if (eventType === this._clutter.EventType.BUTTON_PRESS ||
                     eventType === this._clutter.EventType.TOUCH_BEGIN) {
@@ -453,6 +494,33 @@ export class IslandInteractionController {
         }
     }
 
+    enterPushDismissScope() {
+        this.exitPushDismissScope();
+        const stage = this._getStage?.();
+        if (!this._isActorAlive(stage))
+            return;
+
+        this._pushScope = this._scope.createScope();
+        this._pushScope.connect(stage, 'captured-event', (_actor, event) => {
+            if (this._destroyed || this._reveal.mode !== 'push' || !this._hasLivePill())
+                return this._clutter.EVENT_PROPAGATE;
+
+            if (event.type() === this._clutter.EventType.KEY_PRESS &&
+                event.get_key_symbol() === this._clutter.KEY_Escape) {
+                this._reveal.dismissPushNotification?.();
+                return this._clutter.EVENT_STOP;
+            }
+            return this._clutter.EVENT_PROPAGATE;
+        });
+    }
+
+    exitPushDismissScope() {
+        if (this._pushScope) {
+            this._pushScope.dispose();
+            this._pushScope = null;
+        }
+    }
+
     destroy() {
         if (this._destroyed)
             return;
@@ -461,6 +529,7 @@ export class IslandInteractionController {
         this._suppressCompactClick = false;
         this._previousKeyFocus = null;
         this.exitExpandedDismissScope();
+        this.exitPushDismissScope();
         this.cancelHoverTimers();
         this._scope.dispose();
     }

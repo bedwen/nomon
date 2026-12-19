@@ -42,6 +42,8 @@ export class PillEditorView {
         this._selectedId = this._items[0] ?? null;
         this._contentScope = null;
         this._activeChipRecords = [];
+        this._pickerButtonRecords = [];
+        this._dropIndicatorSlot = -1;
         this._destroyed = false;
 
         this._dragController = new PillDragController(this._tracker, {
@@ -93,7 +95,20 @@ export class PillEditorView {
             this._contentScope.dispose();
             this._contentScope = null;
         }
+        if (this._dropIndicator) {
+            const indicator = this._dropIndicator;
+            this._dropIndicator = null;
+            this._dropIndicatorSlot = -1;
+            if (!isObjectDisposed(indicator)) {
+                try {
+                    indicator.destroy();
+                } catch {
+                    // Drop indicator already destroyed
+                }
+            }
+        }
         this._activeChipRecords = [];
+        this._pickerButtonRecords = [];
     }
 
     _buildSkeleton() {
@@ -176,6 +191,9 @@ export class PillEditorView {
             y_expand: false,
         });
         this._stripScroll.set_child(this._stripTrack);
+        this._tracker.connect(this._stripScroll, 'notify::allocation', () => {
+            this._dragController?.invalidateStripMetrics?.();
+        });
         this.actor.add_child(this._stripScroll);
 
         // Accessible click/keyboard reorder bar for the selected chip
@@ -324,9 +342,115 @@ export class PillEditorView {
         }
     }
 
+    _captureLogicalFocus() {
+        const stage = globalThis.global?.stage ?? null;
+        if (!stage || isObjectDisposed(stage) || typeof stage.get_key_focus !== 'function')
+            return null;
+
+        const focused = stage.get_key_focus();
+        if (!isActorAlive(focused))
+            return null;
+
+        if (focused === this._resetBtn)
+            return {kind: 'reset'};
+        if (focused === this._moveLeftBtn)
+            return {kind: 'move-left'};
+        if (focused === this._moveRightBtn)
+            return {kind: 'move-right'};
+        if (focused === this._removeSelectedBtn)
+            return {kind: 'remove-selected'};
+
+        for (let i = 0; i < this._activeChipRecords.length; i++) {
+            const rec = this._activeChipRecords[i];
+            if (focused === rec.selectBtn)
+                return {kind: 'chip-select', id: rec.id, index: i};
+            if (rec.removeBtn && focused === rec.removeBtn)
+                return {kind: 'chip-remove', id: rec.id, index: i};
+        }
+
+        for (let i = 0; i < this._pickerButtonRecords.length; i++) {
+            const rec = this._pickerButtonRecords[i];
+            if (focused === rec.actor)
+                return {kind: 'picker-item', id: rec.id, index: i};
+        }
+
+        return null;
+    }
+
+    _restoreLogicalFocus(focusState) {
+        if (!focusState || !this._isAlive() || !this.actor.visible)
+            return;
+
+        const tryFocus = actor => {
+            if (!isActorAlive(actor) || !actor.visible || !actor.can_focus)
+                return false;
+            try {
+                actor.grab_key_focus();
+                return true;
+            } catch {
+                return false;
+            }
+        };
+
+        const findChip = id => this._activeChipRecords.find(r => r.id === id) ?? null;
+        const fallbackSelectedChip = () =>
+            findChip(this._selectedId)?.selectBtn ??
+            this._activeChipRecords[0]?.selectBtn ??
+            this._resetBtn;
+
+        if (focusState.kind === 'reset') {
+            tryFocus(this._resetBtn);
+            return;
+        }
+        if (focusState.kind === 'move-left') {
+            if (!tryFocus(this._moveLeftBtn) && !tryFocus(this._moveRightBtn))
+                tryFocus(fallbackSelectedChip());
+            return;
+        }
+        if (focusState.kind === 'move-right') {
+            if (!tryFocus(this._moveRightBtn) && !tryFocus(this._moveLeftBtn))
+                tryFocus(fallbackSelectedChip());
+            return;
+        }
+        if (focusState.kind === 'remove-selected') {
+            if (!tryFocus(this._removeSelectedBtn))
+                tryFocus(fallbackSelectedChip());
+            return;
+        }
+        if (focusState.kind === 'chip-select') {
+            const rec = findChip(focusState.id) ??
+                this._activeChipRecords[Math.min(focusState.index, this._activeChipRecords.length - 1)];
+            if (!tryFocus(rec?.selectBtn))
+                tryFocus(fallbackSelectedChip());
+            return;
+        }
+        if (focusState.kind === 'chip-remove') {
+            const rec = findChip(focusState.id) ??
+                this._activeChipRecords[Math.min(focusState.index, this._activeChipRecords.length - 1)];
+            if (!tryFocus(rec?.removeBtn) && !tryFocus(rec?.selectBtn))
+                tryFocus(fallbackSelectedChip());
+            return;
+        }
+        if (focusState.kind === 'picker-item') {
+            const samePicker = this._pickerButtonRecords.find(r => r.id === focusState.id);
+            if (tryFocus(samePicker?.actor))
+                return;
+            const nextPicker = this._pickerButtonRecords[
+                Math.min(focusState.index, this._pickerButtonRecords.length - 1)
+            ];
+            if (tryFocus(nextPicker?.actor))
+                return;
+            const addedChip = findChip(focusState.id);
+            if (!tryFocus(addedChip?.selectBtn))
+                tryFocus(fallbackSelectedChip());
+        }
+    }
+
     _rebuildContent() {
         if (!this._isAlive())
             return;
+
+        const savedFocus = this._captureLogicalFocus();
 
         if (this._contentScope) {
             this._contentScope.dispose();
@@ -334,6 +458,8 @@ export class PillEditorView {
         }
         this._contentScope = this._tracker.createScope();
         this._activeChipRecords = [];
+        this._pickerButtonRecords = [];
+        this._dragController?.invalidateStripMetrics?.();
 
         this._hideDropIndicator();
         this._clearDynamicChildren(this._stripBox, this._dropIndicator);
@@ -386,8 +512,9 @@ export class PillEditorView {
             });
             chip.add_child(selectBtn);
 
+            let removeBtn = null;
             if (!atMin) {
-                const removeBtn = new St.Button({
+                removeBtn = new St.Button({
                     style_class: 'nomon-island-editor-chip-remove',
                     accessible_name: `Remove ${def.label} from compact pill`,
                     child: new St.Icon({
@@ -407,7 +534,7 @@ export class PillEditorView {
             }
 
             this._stripBox.add_child(chip);
-            this._activeChipRecords.push({id, actor: chip});
+            this._activeChipRecords.push({id, actor: chip, selectBtn, removeBtn});
         }
 
         // Sync accessible reorder bar state
@@ -496,10 +623,13 @@ export class PillEditorView {
                 }
 
                 row.add_child(btn);
+                this._pickerButtonRecords.push({id: def.id, actor: btn});
             }
 
             this._pickerGrid.add_child(row);
         }
+
+        this._restoreLogicalFocus(savedFocus);
     }
 
     _setButtonEnabled(btn, enabled) {
@@ -535,6 +665,12 @@ export class PillEditorView {
             return;
 
         const clamped = Math.max(0, Math.min(this._activeChipRecords.length, slotIndex));
+        if (this._dropIndicatorSlot === clamped &&
+            this._dropIndicator.visible &&
+            this._dropIndicator.get_parent() === this._stripBox)
+            return;
+
+        this._dropIndicatorSlot = clamped;
         if (this._dropIndicator.get_parent() === this._stripBox)
             this._stripBox.remove_child(this._dropIndicator);
 
@@ -543,6 +679,7 @@ export class PillEditorView {
     }
 
     _hideDropIndicator() {
+        this._dropIndicatorSlot = -1;
         if (isObjectDisposed(this._dropIndicator))
             return;
         this._dropIndicator.visible = false;

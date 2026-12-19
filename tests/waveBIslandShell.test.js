@@ -42,6 +42,11 @@ const MOCK_CLUTTER = {
     EVENT_PROPAGATE: false,
     EVENT_STOP: true,
     KEY_Escape: 65307,
+    KEY_Tab: 65289,
+    KEY_ISO_Left_Tab: 65056,
+    ModifierType: {
+        SHIFT_MASK: 1,
+    },
     EventType: {
         KEY_PRESS: 1,
         BUTTON_PRESS: 2,
@@ -152,6 +157,8 @@ class MockActor extends MockSignalObject {
         this.actions = [];
         this.children = new Set();
         this.grabbedFocusCount = 0;
+        this.preferredWidthCalls = 0;
+        this.navigateFocusCalls = [];
     }
 
     get_stage() {
@@ -159,6 +166,7 @@ class MockActor extends MockSignalObject {
     }
 
     get_preferred_width(_forHeight) {
+        this.preferredWidthCalls += 1;
         return [this._minWidth, this._natWidth];
     }
 
@@ -199,6 +207,11 @@ class MockActor extends MockSignalObject {
 
     grab_key_focus() {
         this.grabbedFocusCount += 1;
+    }
+
+    navigate_focus(from, direction, wrapAround) {
+        this.navigateFocusCalls.push({from, direction, wrapAround});
+        return true;
     }
 }
 
@@ -382,6 +395,39 @@ describe('Wave B - IslandGeometryCalculator', () => {
             includeEdgeCorridor: true,
             edgeSegment: {x1: 400, x2: 1500, y: 0, height: 6},
         }), false);
+    });
+
+    test('caches full compact width for edge sensor across micro-capsule and expanded modes', () => {
+        const settings = new MockSettings({'top-margin': 8, 'compact-width': 150, 'compact-height': 32});
+        let scaleFactor = 1;
+        const compactActor = new MockActor({natWidth: 180, natHeight: 28});
+        const microActor = new MockActor({natWidth: 68, natHeight: 18});
+        const expandedActor = new MockActor({minWidth: 384, natHeight: 300});
+
+        const calc = new IslandGeometryCalculator(settings, {
+            compactView: {actor: compactActor, getExtraWidth: () => 0},
+            microCapsuleView: {actor: microActor, getDotCount: () => 2, hasStatusDot: () => false},
+            expandedView: {actor: expandedActor, getPreferredHeight: () => 300},
+            getPrimaryMonitor: () => ({x: 0, y: 0, width: 1920, height: 1080}),
+            getScaleFactor: () => scaleFactor,
+            isActorAlive: a => Boolean(a) && !isObjectDisposed(a),
+        });
+
+        const compactGeom = calc.computeTargetGeometry('compact');
+        assertEqual(compactGeom.width, 184);
+        const callsAfterCompact = compactActor.preferredWidthCalls;
+
+        // Edge sensor width while in micro-capsule or expanded mode reuses cached compact width
+        assertEqual(calc.getCompactWidthForEdgeSensor({mode: 'compact', isMicroCapsule: true}), 184);
+        assertEqual(calc.getCompactWidthForEdgeSensor({mode: 'expanded', isMicroCapsule: false}), 184);
+        assertEqual(compactActor.preferredWidthCalls, callsAfterCompact,
+            'Cached compact width should avoid redundant get_preferred_width measurements');
+
+        // Scale change invalidates cached width and re-measures cleanly
+        scaleFactor = 2;
+        assertEqual(calc.getCompactWidthForEdgeSensor({mode: 'compact', isMicroCapsule: true}), 300);
+        assert(compactActor.preferredWidthCalls > callsAfterCompact,
+            'Scale factor change must invalidate cached compact width');
     });
 });
 
@@ -666,6 +712,63 @@ describe('Wave B - IslandRevealController', () => {
         reveal.destroy();
         tracker.dispose();
     });
+
+    test('defers unredirect release until fullscreen hide animation completes and clears shrinkingFromExpanded', () => {
+        let pendingHideComplete = null;
+        const {tracker, compositor, inhibitor, reveal} = createRevealHarness(
+            {'hide-in-fullscreen': true, 'fullscreen-hover-reveal': true},
+            {
+                onFullscreenVisibilityChanged: info => {
+                    if (info.shouldHide) {
+                        pendingHideComplete = info.onHideComplete;
+                        return true;
+                    }
+                    return false;
+                },
+            }
+        );
+
+        // Start visible on normal desktop
+        reveal.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
+        assertEqual(inhibitor.inhibited, true);
+        assertEqual(compositor.disableCalls, 1);
+
+        // Expand then collapse so shrinkingFromExpanded is true, then enter fullscreen
+        reveal.setMode('expanded');
+        reveal.setMode('compact');
+        assertEqual(reveal.shrinkingFromExpanded, true);
+
+        reveal.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        assertEqual(reveal.hiddenForFullscreen, true);
+        assertEqual(reveal.shrinkingFromExpanded, false,
+            'Fullscreen hide must clear shrinkingFromExpanded');
+        assertEqual(inhibitor.inhibited, true,
+            'Unredirect release must be deferred until fullscreen hide slide finishes');
+        assertEqual(compositor.enableCalls, 0);
+        assert(typeof pendingHideComplete === 'function', 'onHideComplete callback must be provided');
+
+        // Completing the hide animation releases unredirect
+        pendingHideComplete();
+        assertEqual(inhibitor.inhibited, false);
+        assertEqual(compositor.enableCalls, 1);
+
+        // Stale hide completion after reveal must NOT release unredirect
+        reveal.revealFromEdgeHover();
+        assertEqual(inhibitor.inhibited, true);
+        pendingHideComplete();
+        assertEqual(inhibitor.inhibited, true,
+            'Stale onHideComplete must not release unredirect while revealed');
+
+        // Push notification dismiss transitions cleanly to compact
+        reveal.showPushNotification({title: 'Ping'});
+        assertEqual(reveal.mode, 'push');
+        assertEqual(reveal.dismissPushNotification(), true);
+        assertEqual(reveal.mode, 'compact');
+        assertEqual(reveal.dismissPushNotification(), false);
+
+        reveal.destroy();
+        tracker.dispose();
+    });
 });
 
 describe('Wave B - IslandInteractionController', () => {
@@ -705,6 +808,8 @@ describe('Wave B - IslandInteractionController', () => {
             eventPropagate: MOCK_CLUTTER.EVENT_PROPAGATE,
         });
 
+        const focusContainer = new MockActor();
+
         const controller = new IslandInteractionController(tracker, settings, {
             reveal,
             getPill: () => pill,
@@ -713,6 +818,8 @@ describe('Wave B - IslandInteractionController', () => {
             microCapsuleActor,
             onVolumeStep: delta => volumeSteps.push(delta),
             onWorkspaceStep: step => workspaceSteps.push(step),
+            getFocusContainer: () => focusContainer,
+            tabDirections: {forward: 10, backward: 20},
             getStage: () => stage,
             pushModal: (actor, params) => {
                 const grab = {actor, params};
@@ -741,6 +848,7 @@ describe('Wave B - IslandInteractionController', () => {
             stage,
             reveal,
             controller,
+            focusContainer,
             modalCalls,
             volumeSteps,
             workspaceSteps,
@@ -859,6 +967,79 @@ describe('Wave B - IslandInteractionController', () => {
         assertEqual(controller.destroyed, true);
         assertEqual(pill.activeHandlerCount, 0);
         assertEqual(modalCalls.popped.length, 2);
+    });
+
+    test('handles Tab/Shift+Tab focus traversal, Edit Mode Escape-first exit, and push banner Escape dismissal', () => {
+        const {tracker, pill, stage, reveal, controller, focusContainer} = createInteractionHarness();
+
+        const innerBtn = new MockActor();
+        focusContainer.children.add(innerBtn);
+        stage._keyFocus = innerBtn;
+
+        reveal.setMode('expanded', {source: 'shortcut'});
+        controller.enterExpandedDismissScope();
+
+        // Tab moves focus forward inside focusContainer
+        const tabRes = pill.emit('captured-event', {
+            type: () => MOCK_CLUTTER.EventType.KEY_PRESS,
+            get_key_symbol: () => MOCK_CLUTTER.KEY_Tab,
+            get_state: () => 0,
+        });
+        assertEqual(tabRes, MOCK_CLUTTER.EVENT_STOP);
+        assertEqual(focusContainer.navigateFocusCalls.length, 1);
+        assertDeepEqual(focusContainer.navigateFocusCalls[0], {
+            from: innerBtn,
+            direction: 10,
+            wrapAround: true,
+        });
+
+        // Shift+Tab (via KEY_ISO_Left_Tab or SHIFT_MASK) moves focus backward
+        const shiftTabRes = pill.emit('captured-event', {
+            type: () => MOCK_CLUTTER.EventType.KEY_PRESS,
+            get_key_symbol: () => MOCK_CLUTTER.KEY_ISO_Left_Tab,
+            get_state: () => MOCK_CLUTTER.ModifierType.SHIFT_MASK,
+        });
+        assertEqual(shiftTabRes, MOCK_CLUTTER.EVENT_STOP);
+        assertEqual(focusContainer.navigateFocusCalls.length, 2);
+        assertDeepEqual(focusContainer.navigateFocusCalls[1], {
+            from: innerBtn,
+            direction: 20,
+            wrapAround: true,
+        });
+
+        // First Escape in Edit Mode exits Edit Mode back to Expanded view
+        reveal.setEditMode(true);
+        assertEqual(reveal.editMode, true);
+        const escEditRes = pill.emit('captured-event', {
+            type: () => MOCK_CLUTTER.EventType.KEY_PRESS,
+            get_key_symbol: () => MOCK_CLUTTER.KEY_Escape,
+        });
+        assertEqual(escEditRes, MOCK_CLUTTER.EVENT_STOP);
+        assertEqual(reveal.editMode, false);
+        assertEqual(reveal.mode, 'expanded');
+
+        // Second Escape collapses the island
+        const escCollapseRes = pill.emit('captured-event', {
+            type: () => MOCK_CLUTTER.EventType.KEY_PRESS,
+            get_key_symbol: () => MOCK_CLUTTER.KEY_Escape,
+        });
+        assertEqual(escCollapseRes, MOCK_CLUTTER.EVENT_STOP);
+        assertEqual(reveal.mode, 'compact');
+        controller.exitExpandedDismissScope();
+
+        // Escape dismisses an active push banner cleanly
+        reveal.setMode('push');
+        controller.enterPushDismissScope();
+        const escPushRes = stage.emit('captured-event', {
+            type: () => MOCK_CLUTTER.EventType.KEY_PRESS,
+            get_key_symbol: () => MOCK_CLUTTER.KEY_Escape,
+        });
+        assertEqual(escPushRes, MOCK_CLUTTER.EVENT_STOP);
+        assertEqual(reveal.mode, 'compact');
+
+        controller.destroy();
+        tracker.dispose();
+        assertEqual(stage.activeHandlerCount, 0);
     });
 });
 

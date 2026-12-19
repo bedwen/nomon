@@ -97,6 +97,8 @@ export class IslandGeometryCalculator {
         this._lastSurfaceStyle = null;
         this._lastTopHuggingMode = null;
         this._lastMicroCapsuleClass = null;
+        this._lastCompactWidth = null;
+        this._lastCompactWidthScale = null;
     }
 
     get hasValidLayout() {
@@ -117,6 +119,8 @@ export class IslandGeometryCalculator {
 
     resetCache() {
         this._relayoutCache.reset();
+        this._lastCompactWidth = null;
+        this._lastCompactWidthScale = null;
     }
 
     getScaleFactor() {
@@ -405,6 +409,10 @@ export class IslandGeometryCalculator {
 
         const maxWidth = monitorWidth > edgeMargin * 2 ? monitorWidth - edgeMargin * 2 : monitorWidth;
         width = Math.max(MIN_PILL_DIMENSION, Math.round(Math.min(width, maxWidth)));
+        if (mode === 'compact' && !useMicroCapsule) {
+            this._lastCompactWidth = width;
+            this._lastCompactWidthScale = scaleFactor;
+        }
 
         const maxHeight = Math.max(MIN_PILL_DIMENSION, monitorHeight - topMargin);
         height = Math.max(MIN_PILL_DIMENSION, Math.round(Math.min(height, maxHeight)));
@@ -459,7 +467,7 @@ export class IslandGeometryCalculator {
         const scaleFactor = this.getScaleFactor();
         const cachedCompactWidth = mode === 'compact' && !isMicroCapsule
             ? this._relayoutCache.lastGeometry?.width
-            : null;
+            : (this._lastCompactWidthScale === scaleFactor ? this._lastCompactWidth : null);
         return (
             cachedCompactWidth ??
             this.computeTargetGeometry('compact', {
