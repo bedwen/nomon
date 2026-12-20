@@ -3,7 +3,7 @@
  *
  * Main Libadwaita window for the standalone Nomon Focus application.
  * Two views managed via Adw.ViewStack:
- * - Timer: live countdown ring, phase selector, controls, tag chips, ambient sound.
+ * - Timer: live countdown ring, phase selector, controls, tag dropdown, ambient sound.
  * - Statistics: KPI cards, daily/weekly Cairo chart, tag breakdown, recent sessions.
  */
 
@@ -31,7 +31,8 @@ export class NomonFocusWindow {
         this._sessions = [];
         this._chartGranularity = 'daily';
         this._phaseButtons = new Map();
-        this._tagButtons = new Map();
+        this._tags = [...QUICK_TAGS];
+        this._selectedTag = QUICK_TAGS[0];
         this._presetButtons = new Map();
         this._lastState = null;
 
@@ -55,28 +56,38 @@ export class NomonFocusWindow {
 
         this._stack = new Adw.ViewStack();
         const headerBar = new Adw.HeaderBar();
-        const viewSwitcher = new Adw.ViewSwitcherTitle({
-            stack: this._stack,
-            title: 'Nomon Focus',
+        const navBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 10,
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.CENTER,
         });
-        headerBar.set_title_widget(viewSwitcher);
+        this._timerNavBtn = new Gtk.Button({
+            label: 'Timer',
+            css_classes: ['nomon-focus-nav-btn', 'nomon-focus-nav-btn-active'],
+        });
+        this._statsNavBtn = new Gtk.Button({
+            label: 'Statistics',
+            css_classes: ['nomon-focus-nav-btn'],
+        });
+        this._timerNavBtn.connect('clicked', () => this._setActiveTab('timer'));
+        this._statsNavBtn.connect('clicked', () => this._setActiveTab('stats'));
+        navBox.append(this._timerNavBtn);
+        navBox.append(new Gtk.Label({
+            label: '|',
+            css_classes: ['nomon-focus-nav-sep'],
+        }));
+        navBox.append(this._statsNavBtn);
+        headerBar.set_title_widget(navBox);
         toolbarView.add_top_bar(headerBar);
 
         const timerPage = this._buildTimerPage();
         const statsPage = this._buildStatsPage();
 
-        const p1 = this._stack.add_titled(timerPage, 'timer', 'Timer');
-        p1.set_icon_name('preferences-system-time-symbolic');
-        const p2 = this._stack.add_titled(statsPage, 'stats', 'Statistics');
-        p2.set_icon_name('utilities-system-monitor-symbolic');
+        this._stack.add_named(timerPage, 'timer');
+        this._stack.add_named(statsPage, 'stats');
 
         toolbarView.set_content(this._stack);
-
-        const switcherBar = new Adw.ViewSwitcherBar({stack: this._stack});
-        viewSwitcher.connect('notify::title-visible', () => {
-            switcherBar.set_reveal(viewSwitcher.get_title_visible());
-        });
-        toolbarView.add_bottom_bar(switcherBar);
 
         this.setSyncedMode(false);
     }
@@ -147,8 +158,7 @@ export class NomonFocusWindow {
             css_classes: ['nomon-focus-primary-btn'],
         });
         this._toggleBtn.connect('clicked', () => {
-            const tag = this._tagEntry.get_text().trim();
-            this._callbacks.onToggle?.(tag);
+            this._callbacks.onToggle?.(this._selectedTag);
         });
         controlsRow.append(this._toggleBtn);
 
@@ -162,7 +172,7 @@ export class NomonFocusWindow {
 
         root.append(controlsRow);
 
-        // Session Tag section (open hairline layout, no heavy outer box)
+        // Session Tag section (dropdown showing only the selected tag, with optional custom tag add)
         root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
         const tagCard = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
@@ -173,35 +183,75 @@ export class NomonFocusWindow {
             xalign: 0,
             css_classes: ['nomon-focus-section-title'],
         }));
-        this._tagEntry = new Gtk.Entry({
-            text: 'Deep Work',
-            placeholder_text: 'What are you focusing on?',
-        });
-        this._tagEntry.connect('activate', () => {
-            this._callbacks.onSetTag?.(this._tagEntry.get_text().trim());
-        });
-        tagCard.append(this._tagEntry);
 
-        const tagRow = new Gtk.FlowBox({
-            selection_mode: Gtk.SelectionMode.NONE,
-            column_spacing: 6,
-            row_spacing: 6,
-            max_children_per_line: 6,
-            homogeneous: false,
+        const triggerBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
         });
-        for (const tag of QUICK_TAGS) {
-            const btn = new Gtk.Button({
-                label: tag,
-                css_classes: ['nomon-focus-tag-chip'],
-            });
-            btn.connect('clicked', () => {
-                this._tagEntry.set_text(tag);
-                this._callbacks.onSetTag?.(tag);
-            });
-            this._tagButtons.set(tag, btn);
-            tagRow.append(btn);
-        }
-        tagCard.append(tagRow);
+        this._tagMenuLabel = new Gtk.Label({
+            label: this._selectedTag,
+            xalign: 0,
+            hexpand: true,
+        });
+        triggerBox.append(this._tagMenuLabel);
+        triggerBox.append(new Gtk.Image({
+            icon_name: 'pan-down-symbolic',
+            css_classes: ['nomon-focus-dropdown-chevron'],
+        }));
+
+        this._tagPopover = new Gtk.Popover({
+            has_arrow: false,
+            position: Gtk.PositionType.BOTTOM,
+            css_classes: ['nomon-focus-popover'],
+        });
+        const popoverBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 6,
+            margin_top: 8,
+            margin_bottom: 8,
+            margin_start: 8,
+            margin_end: 8,
+            width_request: 260,
+        });
+        this._tagListBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 2,
+        });
+        popoverBox.append(this._tagListBox);
+        popoverBox.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
+
+        const addRow = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+        });
+        this._newTagEntry = new Gtk.Entry({
+            placeholder_text: 'New tag…',
+            hexpand: true,
+            max_length: 32,
+            css_classes: ['nomon-focus-dropdown-entry'],
+        });
+        this._newTagEntry.connect('activate', () => this._addCustomTag());
+        const addBtn = new Gtk.Button({
+            icon_name: 'list-add-symbolic',
+            tooltip_text: 'Add tag',
+            css_classes: ['nomon-focus-dropdown-add-btn'],
+        });
+        addBtn.connect('clicked', () => this._addCustomTag());
+        addRow.append(this._newTagEntry);
+        addRow.append(addBtn);
+        popoverBox.append(addRow);
+
+        this._tagPopover.set_child(popoverBox);
+
+        this._tagMenuBtn = new Gtk.MenuButton({
+            popover: this._tagPopover,
+            child: triggerBox,
+            hexpand: true,
+            halign: Gtk.Align.FILL,
+            css_classes: ['nomon-focus-dropdown-btn'],
+        });
+        tagCard.append(this._tagMenuBtn);
+        this._rebuildTagMenu();
         root.append(tagCard);
 
         // Ambient Sound section (native GStreamer, open hairline layout)
@@ -403,6 +453,83 @@ export class NomonFocusWindow {
         return {box, value};
     }
 
+    _setActiveTab(tab) {
+        this._stack.set_visible_child_name(tab);
+        if (tab === 'timer') {
+            this._timerNavBtn.add_css_class('nomon-focus-nav-btn-active');
+            this._statsNavBtn.remove_css_class('nomon-focus-nav-btn-active');
+        } else {
+            this._statsNavBtn.add_css_class('nomon-focus-nav-btn-active');
+            this._timerNavBtn.remove_css_class('nomon-focus-nav-btn-active');
+            this._tagPopover?.popdown();
+        }
+    }
+
+    _findExistingTag(tag) {
+        const needle = tag.toLowerCase();
+        return this._tags.find(item => item.toLowerCase() === needle) || null;
+    }
+
+    _selectTag(tag, emit = false) {
+        const clean = (tag || '').trim();
+        if (!clean)
+            return;
+        const existing = this._findExistingTag(clean);
+        const resolved = existing || clean;
+        if (!existing)
+            this._tags.push(resolved);
+        this._selectedTag = resolved;
+        if (this._tagMenuLabel)
+            this._tagMenuLabel.set_label(resolved);
+        this._rebuildTagMenu();
+        if (emit)
+            this._callbacks.onSetTag?.(resolved);
+    }
+
+    _addCustomTag() {
+        const raw = this._newTagEntry?.get_text().trim() || '';
+        if (!raw)
+            return;
+        this._newTagEntry.set_text('');
+        this._selectTag(raw, true);
+        this._tagPopover?.popdown();
+    }
+
+    _rebuildTagMenu() {
+        if (!this._tagListBox)
+            return;
+        this._clearBox(this._tagListBox);
+        for (const tag of this._tags) {
+            const isActive = tag === this._selectedTag;
+            const row = new Gtk.Box({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                spacing: 8,
+            });
+            row.append(new Gtk.Label({
+                label: tag,
+                xalign: 0,
+                hexpand: true,
+            }));
+            if (isActive) {
+                row.append(new Gtk.Image({
+                    icon_name: 'object-select-symbolic',
+                    css_classes: ['nomon-focus-dropdown-check'],
+                }));
+            }
+            const btn = new Gtk.Button({
+                child: row,
+                css_classes: isActive
+                    ? ['nomon-focus-dropdown-item', 'nomon-focus-dropdown-item-active']
+                    : ['nomon-focus-dropdown-item'],
+            });
+            btn.connect('clicked', () => {
+                this._selectTag(tag, true);
+                this._tagPopover?.popdown();
+            });
+            this._tagListBox.append(btn);
+        }
+    }
+
     _setChartGranularity(granularity) {
         this._chartGranularity = granularity;
         if (granularity === 'daily') {
@@ -452,16 +579,9 @@ export class NomonFocusWindow {
                 btn.remove_css_class('nomon-focus-chip-active');
         }
 
-        const activeTag = state.tag || 'Deep Work';
-        if (!this._tagEntry.has_focus && this._tagEntry.get_text() !== activeTag)
-            this._tagEntry.set_text(activeTag);
-
-        for (const [tag, btn] of this._tagButtons.entries()) {
-            if (tag === activeTag)
-                btn.add_css_class('nomon-focus-tag-chip-active');
-            else
-                btn.remove_css_class('nomon-focus-tag-chip-active');
-        }
+        const activeTag = (state.tag || 'Deep Work').trim() || 'Deep Work';
+        if (activeTag !== this._selectedTag || !this._findExistingTag(activeTag))
+            this._selectTag(activeTag, false);
     }
 
     _clearBox(box) {

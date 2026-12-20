@@ -83,6 +83,8 @@ const state = {
     focusRemaining: FOCUS_SEC,
     focusTotal: FOCUS_SEC,
     focusTag: 'Deep Work',
+    focusTags: ['Deep Work', 'Coding', 'Reading', 'Design'],
+    focusTagMenuOpen: false,
     focusAudio: 'Brown Noise',
     focusAppOpen: false,
     focusAppTab: 'timer', // 'timer' | 'stats'
@@ -156,7 +158,13 @@ const fappResetBtn = document.getElementById('fappResetBtn');
 const fappToggleBtn = document.getElementById('fappToggleBtn');
 const fappSkipBtn = document.getElementById('fappSkipBtn');
 const fappPhaseBtns = Array.from(document.querySelectorAll('.fapp-phase-btn'));
-const fappTagBtns = Array.from(document.querySelectorAll('[data-ftag]'));
+const fappTagDropdown = document.getElementById('fappTagDropdown');
+const fappTagTrigger = document.getElementById('fappTagTrigger');
+const fappTagSelected = document.getElementById('fappTagSelected');
+const fappTagMenu = document.getElementById('fappTagMenu');
+const fappTagList = document.getElementById('fappTagList');
+const fappTagNewInput = document.getElementById('fappTagNewInput');
+const fappTagAddBtn = document.getElementById('fappTagAddBtn');
 const fappAudioBtns = Array.from(document.querySelectorAll('[data-faudio]'));
 
 const managerOverlay = document.getElementById('managerOverlay');
@@ -671,11 +679,68 @@ function renderManager() {
     mgrPreviewBox.innerHTML = buildManagerPreviewSvg(active.preview, active.enabled);
 }
 
+function renderFocusTagDropdown() {
+    fappTagSelected.textContent = state.focusTag;
+    fappTagDropdown.classList.toggle('is-open', state.focusTagMenuOpen);
+    fappTagTrigger.setAttribute('aria-expanded', String(state.focusTagMenuOpen));
+    fappTagMenu.hidden = !state.focusTagMenuOpen;
+    if (!state.focusTagMenuOpen)
+        return;
+
+    fappTagList.textContent = '';
+    for (const tag of state.focusTags) {
+        const isActive = tag === state.focusTag;
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.role = 'option';
+        item.className = `fapp-dropdown-item${isActive ? ' is-active' : ''}`;
+        item.setAttribute('aria-selected', String(isActive));
+
+        const label = document.createElement('span');
+        label.textContent = tag;
+        item.appendChild(label);
+
+        if (isActive) {
+            const check = document.createElement('span');
+            check.className = 'fapp-dropdown-check';
+            check.setAttribute('aria-hidden', 'true');
+            check.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+            item.appendChild(check);
+        }
+
+        item.addEventListener('click', event => {
+            event.stopPropagation();
+            state.focusTag = tag;
+            state.focusTagMenuOpen = false;
+            render();
+        });
+        fappTagList.appendChild(item);
+    }
+}
+
+function addCustomFocusTag() {
+    const raw = fappTagNewInput.value.trim();
+    if (!raw)
+        return;
+    const existing = state.focusTags.find(t => t.toLowerCase() === raw.toLowerCase());
+    if (existing) {
+        state.focusTag = existing;
+    } else {
+        state.focusTags.push(raw);
+        state.focusTag = raw;
+        showToast(`Added tag "${raw}"`);
+    }
+    fappTagNewInput.value = '';
+    state.focusTagMenuOpen = false;
+    render();
+}
+
 function applyScene(id, options = {}) {
     state.scene = id;
     state.expanded = false;
     state.editPillOpen = false;
     state.focusAppOpen = false;
+    state.focusTagMenuOpen = false;
     state.micro = false;
     state.fullscreen = false;
     state.inset = false;
@@ -790,8 +855,7 @@ function render() {
 
     for (const btn of fappPhaseBtns)
         btn.classList.toggle('is-active', btn.dataset.fphase === state.focusPhase);
-    for (const btn of fappTagBtns)
-        btn.classList.toggle('is-active', btn.dataset.ftag === state.focusTag);
+    renderFocusTagDropdown();
     for (const btn of fappAudioBtns)
         btn.classList.toggle('is-active', btn.dataset.faudio === state.focusAudio);
 
@@ -932,11 +996,18 @@ expPillResetBtn.addEventListener('click', () => {
     render();
 });
 stage.addEventListener('click', event => {
+    let dirty = false;
+    if (state.focusTagMenuOpen && !fappTagDropdown.contains(event.target)) {
+        state.focusTagMenuOpen = false;
+        dirty = true;
+    }
     if (state.expanded && !islandShell.contains(event.target)) {
         state.expanded = false;
         state.editPillOpen = false;
-        render();
+        dirty = true;
     }
+    if (dirty)
+        render();
 });
 mgrDetailSwitch.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
@@ -987,6 +1058,7 @@ expandedOpenFocusAppBtn.addEventListener('click', openFocusApp);
 dockFocusItem.addEventListener('click', openFocusApp);
 fappCloseBtn.addEventListener('click', () => {
     state.focusAppOpen = false;
+    state.focusTagMenuOpen = false;
     render();
 });
 fappTabTimer.addEventListener('click', () => {
@@ -995,6 +1067,7 @@ fappTabTimer.addEventListener('click', () => {
 });
 fappTabStats.addEventListener('click', () => {
     state.focusAppTab = 'stats';
+    state.focusTagMenuOpen = false;
     render();
 });
 fappToggleBtn.addEventListener('click', toggleFocus);
@@ -1002,12 +1075,24 @@ fappResetBtn.addEventListener('click', resetFocus);
 fappSkipBtn.addEventListener('click', skipPhase);
 for (const btn of fappPhaseBtns)
     btn.addEventListener('click', () => setFocusPhase(btn.dataset.fphase));
-for (const btn of fappTagBtns) {
-    btn.addEventListener('click', () => {
-        state.focusTag = btn.dataset.ftag;
-        render();
-    });
-}
+fappTagTrigger.addEventListener('click', event => {
+    event.stopPropagation();
+    state.focusTagMenuOpen = !state.focusTagMenuOpen;
+    render();
+});
+fappTagMenu.addEventListener('click', event => {
+    event.stopPropagation();
+});
+fappTagAddBtn.addEventListener('click', event => {
+    event.stopPropagation();
+    addCustomFocusTag();
+});
+fappTagNewInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        addCustomFocusTag();
+    }
+});
 for (const btn of fappAudioBtns) {
     btn.addEventListener('click', () => {
         state.focusAudio = btn.dataset.faudio;
@@ -1067,7 +1152,10 @@ for (const tab of sceneTabs)
 document.addEventListener('keydown', event => {
     if (event.key !== 'Escape')
         return;
-    if (state.focusAppOpen) {
+    if (state.focusTagMenuOpen) {
+        state.focusTagMenuOpen = false;
+        render();
+    } else if (state.focusAppOpen) {
         state.focusAppOpen = false;
         render();
     } else if (state.expanded) {

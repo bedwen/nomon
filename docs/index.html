@@ -419,6 +419,7 @@
                 <span aria-hidden="true"></span>
                 <div class="fapp-switcher" role="tablist" aria-label="Focus app views">
                   <button type="button" role="tab" class="fapp-switch-btn is-active" id="fappTabTimer" aria-selected="true">Timer</button>
+                  <span class="fapp-sep" aria-hidden="true">|</span>
                   <button type="button" role="tab" class="fapp-switch-btn" id="fappTabStats" aria-selected="false">Statistics</button>
                 </div>
                 <button class="mgr-close-btn" type="button" id="fappCloseBtn" aria-label="Close Nomon Focus app">×</button>
@@ -455,11 +456,18 @@
 
                 <div class="fapp-section">
                   <span class="fapp-card-label">Session Tag</span>
-                  <div class="fapp-chip-row" id="fappTagRow">
-                    <button type="button" class="fapp-chip is-active" data-ftag="Deep Work">Deep Work</button>
-                    <button type="button" class="fapp-chip" data-ftag="Coding">Coding</button>
-                    <button type="button" class="fapp-chip" data-ftag="Reading">Reading</button>
-                    <button type="button" class="fapp-chip" data-ftag="Design">Design</button>
+                  <div class="fapp-dropdown" id="fappTagDropdown">
+                    <button type="button" class="fapp-dropdown-trigger" id="fappTagTrigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="fappTagMenu">
+                      <span id="fappTagSelected">Deep Work</span>
+                      <svg class="fapp-dropdown-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                    </button>
+                    <div class="fapp-dropdown-menu" id="fappTagMenu" hidden>
+                      <div class="fapp-dropdown-list" id="fappTagList" role="listbox" aria-label="Session tags"></div>
+                      <div class="fapp-dropdown-add">
+                        <input type="text" class="fapp-dropdown-input" id="fappTagNewInput" placeholder="New tag…" maxlength="32" aria-label="New session tag">
+                        <button type="button" class="fapp-dropdown-add-btn" id="fappTagAddBtn" aria-label="Add tag">+</button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
