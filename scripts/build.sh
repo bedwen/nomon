@@ -65,6 +65,9 @@ build_one() {
 
     cp -a "$ext_dir/." "$out_dir/"
 
+    # Exclude development/test-only files from build and packaged artifacts
+    rm -f "$out_dir/test-visual-scenario.sh"
+
     # Bundle shared core modules independently into the extension
     if [[ -d "$SHARED_DIR" ]]; then
         mkdir -p "$out_dir/lib/shared"

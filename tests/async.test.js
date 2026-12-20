@@ -21,6 +21,7 @@ import {
     dbusCall,
     dbusCallJson,
     dbusGetProperty,
+    disconnectCancellableHandler,
     execCommand,
     listDirectory,
     readTextFile,
@@ -282,6 +283,45 @@ describe('shared/async.js - Async I/O & Subprocess Helpers', () => {
 
         const nanErr = await assertRejects(() => execCommand(['/bin/true'], {timeoutMs: Number.NaN}));
         assert(nanErr instanceof RangeError, `Expected RangeError, got ${nanErr}`);
+    });
+
+    test('disconnectCancellableHandler() disconnects immediately, defers safely inside cancel callback, and ignores invalid inputs', async () => {
+        // Safe no-ops on null/zero inputs
+        disconnectCancellableHandler(null, 1, false);
+        disconnectCancellableHandler(new Gio.Cancellable(), 0, false);
+
+        // Immediate disconnect prevents callback from firing on cancel()
+        const immediateCancellable = new Gio.Cancellable();
+        let immediateFired = 0;
+        const immediateId = immediateCancellable.connect(() => {
+            immediateFired++;
+        });
+        disconnectCancellableHandler(immediateCancellable, immediateId, false);
+        immediateCancellable.cancel();
+        assertEqual(immediateFired, 0);
+
+        // Errors thrown by disconnect() (e.g. already disconnected) are swallowed cleanly
+        const throwingMock = {
+            disconnect() {
+                throw new Error('Handler already disconnected');
+            },
+        };
+        disconnectCancellableHandler(throwingMock, 42, false);
+
+        // Deferred disconnect from inside cancelled callback completes via GLib.idle_add without deadlock
+        const deferredCancellable = new Gio.Cancellable();
+        let deferredFired = 0;
+        let deferredId = 0;
+        deferredId = deferredCancellable.connect(() => {
+            deferredFired++;
+            disconnectCancellableHandler(deferredCancellable, deferredId, true);
+        });
+        deferredCancellable.cancel();
+        assertEqual(deferredFired, 1);
+
+        // Wait for the deferred idle callback to flush cleanly
+        await sleep(30);
+        assertEqual(deferredFired, 1);
     });
 });
 

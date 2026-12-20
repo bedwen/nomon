@@ -151,6 +151,71 @@ describe('shared/lifecycle.js - ResourceTracker', () => {
         tracker.dispose();
     });
 
+    test('timeoutSeconds() fires once/repeats, tracks sources, and works on child scopes', async () => {
+        const parent = new ResourceTracker();
+        const child = parent.createScope();
+        let onceCount = 0;
+        let repeatCount = 0;
+        let cancelledFired = false;
+        let childDisposedFired = false;
+
+        let resolveDone;
+        const donePromise = new Promise(resolve => {
+            resolveDone = resolve;
+        });
+
+        const onceId = parent.timeoutSeconds(0, () => {
+            onceCount++;
+            if (onceCount >= 1 && repeatCount >= 2)
+                resolveDone();
+            return false;
+        });
+        assert(onceId > 0, 'timeoutSeconds() should return a positive source id');
+
+        const repeatId = parent.timeoutSeconds(0, () => {
+            repeatCount++;
+            const keep = repeatCount < 2;
+            if (!keep && onceCount >= 1)
+                resolveDone();
+            return keep;
+        });
+        assert(repeatId > 0, 'repeating timeoutSeconds() should return a positive source id');
+
+        const removableId = parent.timeoutSeconds(10, () => {
+            cancelledFired = true;
+            return false;
+        });
+        assert(removableId > 0, 'removable timeoutSeconds() should return a positive source id');
+        assertEqual(parent.removeSource(removableId), true);
+        assertEqual(parent.removeSource(removableId), false);
+
+        const childId = child.timeoutSeconds(10, () => {
+            childDisposedFired = true;
+            return false;
+        });
+        assert(childId > 0, 'child scope timeoutSeconds() should return a positive source id');
+        assertEqual(child._sources.has(childId), true);
+
+        child.dispose();
+        assertEqual(child._sources.size, 0);
+        assertEqual(child.timeoutSeconds(1, () => false), 0);
+
+        await Promise.race([
+            donePromise,
+            sleep(2500),
+        ]);
+        // Allow one extra tick to verify onceId does not repeat and sources are untracked
+        await sleep(20);
+        assertEqual(onceCount, 1);
+        assertEqual(repeatCount, 2);
+        assertEqual(cancelledFired, false);
+        assertEqual(childDisposedFired, false);
+        assertEqual(parent._sources.size, 0);
+
+        parent.dispose();
+        assertEqual(parent.timeoutSeconds(1, () => false), 0);
+    });
+
     test('idle() executes callback and cleans up automatically', async () => {
         const tracker = new ResourceTracker();
         let ran = false;

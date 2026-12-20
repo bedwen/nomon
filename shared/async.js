@@ -100,9 +100,9 @@ function normalizeVariantType(replyType) {
  *
  * @param {Gio.Cancellable|null} cancellable
  * @param {number} handlerId
- * @param {boolean} defer
+ * @param {boolean} [defer=false]
  */
-function disconnectCancellableHandler(cancellable, handlerId, defer) {
+export function disconnectCancellableHandler(cancellable, handlerId, defer = false) {
     if (!cancellable || !handlerId)
         return;
 

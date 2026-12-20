@@ -155,6 +155,26 @@ export class ResourceTracker {
     }
 
     /**
+     * Wrapper around GLib.timeout_add_seconds for power-efficient second-granularity
+     * timers. Automatically removes the source when the callback returns false
+     * or when dispose() is called.
+     */
+    timeoutSeconds(seconds, callback, priority = GLib.PRIORITY_DEFAULT) {
+        if (this._disposed)
+            return 0;
+
+        const id = GLib.timeout_add_seconds(priority, seconds, () => {
+            const keep = Boolean(callback()) && !this._disposed;
+            if (!keep)
+                this._sources.delete(id);
+            return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
+        });
+
+        this._sources.add(id);
+        return id;
+    }
+
+    /**
      * Wrapper around GLib.idle_add.
      */
     idle(callback, priority = GLib.PRIORITY_DEFAULT_IDLE) {
