@@ -21,6 +21,8 @@ Gio._promisify(
 );
 
 Gio._promisify(Gio.File.prototype, 'enumerate_children_async', 'enumerate_children_finish');
+Gio._promisify(Gio.File.prototype, 'make_directory_async', 'make_directory_finish');
+Gio._promisify(Gio.File.prototype, 'set_attributes_async', 'set_attributes_finish');
 Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async', 'next_files_finish');
 Gio._promisify(Gio.FileEnumerator.prototype, 'close_async', 'close_finish');
 
@@ -235,6 +237,79 @@ function runWithCancellableAndTimeout(
             }
         );
     });
+}
+
+/**
+ * Ensures a directory and any missing parent directories exist asynchronously
+ * without blocking the main loop. Optionally applies POSIX mode bits to newly
+ * created directories (best effort).
+ *
+ * @param {string} dirPath Directory path to create.
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @param {number|null} [mode=null] Optional POSIX mode bits (e.g. 0o700).
+ * @returns {Promise<void>}
+ */
+export async function ensureDirectoryAsync(dirPath, cancellable = null, mode = null) {
+    if (typeof dirPath !== 'string' || !dirPath)
+        throw new TypeError('Directory path must be a non-empty string');
+
+    if (cancellable?.is_cancelled())
+        throw createCancelledError(`Directory creation cancelled: ${dirPath}`);
+
+    const applyMode = async file => {
+        if (typeof mode !== 'number')
+            return;
+        try {
+            const info = new Gio.FileInfo();
+            info.set_attribute_uint32('unix::mode', mode);
+            await file.set_attributes_async(
+                info,
+                Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
+            // Ignore on filesystems without POSIX mode support
+        }
+    };
+
+    const ensureFile = async file => {
+        if (cancellable?.is_cancelled())
+            throw createCancelledError(`Directory creation cancelled: ${file.get_path() ?? dirPath}`);
+
+        try {
+            await file.make_directory_async(GLib.PRIORITY_DEFAULT, cancellable);
+            await applyMode(file);
+            return;
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                return;
+
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) {
+                const parent = file.get_parent();
+                if (!parent || parent.equal(file))
+                    throw err;
+
+                await ensureFile(parent);
+
+                try {
+                    await file.make_directory_async(GLib.PRIORITY_DEFAULT, cancellable);
+                    await applyMode(file);
+                } catch (retryErr) {
+                    if (retryErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                        return;
+                    throw retryErr;
+                }
+                return;
+            }
+
+            throw err;
+        }
+    };
+
+    await ensureFile(Gio.File.new_for_path(dirPath));
 }
 
 /**

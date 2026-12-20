@@ -9,7 +9,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {readTextFile, writeTextFile} from '../lib/shared/async.js';
+import {ensureDirectoryAsync, readTextFile, writeTextFile} from '../lib/shared/async.js';
 import {deserializeHistory, serializeHistory} from '../logic/clipStore.js';
 
 Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
@@ -55,10 +55,10 @@ export class ClipStorageService {
         return this._imagesDir;
     }
 
-    _ensureDirs() {
+    async _ensureDirs(cancellable = null) {
         if (this._dirsReady)
             return;
-        GLib.mkdir_with_parents(this._imagesDir, OWNER_DIR_MODE);
+        await ensureDirectoryAsync(this._imagesDir, cancellable, OWNER_DIR_MODE);
         this._dirsReady = true;
     }
 
@@ -99,7 +99,7 @@ export class ClipStorageService {
      * @returns {Promise<void>}
      */
     async saveHistory(items, cancellable = null) {
-        this._ensureDirs();
+        await this._ensureDirs(cancellable);
         const json = serializeHistory(items);
         await writeTextFile(this._historyPath, json, cancellable);
         await setModeAsync(this._historyPath, OWNER_FILE_MODE);
@@ -118,7 +118,7 @@ export class ClipStorageService {
         if (!targetPath || !bytes)
             return null;
 
-        this._ensureDirs();
+        await this._ensureDirs(cancellable);
         const file = Gio.File.new_for_path(targetPath);
         await file.replace_contents_bytes_async(
             bytes,
