@@ -38,6 +38,7 @@ export class IslandShell {
         onWorkspaceStep,
         onVisibilityChanged,
         onCompactStatsVisibilityChanged = null,
+        onGeometryChanged = null,
     }) {
         this._tracker = tracker;
         this._settings = settings;
@@ -49,6 +50,7 @@ export class IslandShell {
         this._edgeBarrier = edgeBarrier;
         this._onVisibilityChanged = onVisibilityChanged;
         this._onCompactStatsVisibilityChanged = onCompactStatsVisibilityChanged;
+        this._onGeometryChanged = onGeometryChanged;
         this._lastCompactStatsVisible = null;
         this._destroyed = false;
 
@@ -424,6 +426,7 @@ export class IslandShell {
         this._syncPillReactivity();
         this._syncContentVisibility();
         this._onVisibilityChanged?.(!shouldHide);
+        this._emitGeometryChanged();
         return Boolean(shouldHide);
     }
 
@@ -524,68 +527,43 @@ export class IslandShell {
         this._reveal?.cancelMicroCollapseTimer();
     }
 
-    syncMicroPillMode() {
-        this._reveal.syncMicroPillMode();
+    syncMicroPillMode() { this._reveal.syncMicroPillMode(); }
+    setInsetActive(active) { this._reveal.setInsetActive(active); }
+    setMenuOpen(open) { this._reveal.setMenuOpen(open); }
+    setActivityActive(active) { return this._reveal.setActivityActive(active); }
+    setRecordingActive(recording) { return this._reveal.setRecordingActive(recording); }
+    setOverviewActive(inOverview) { this._reveal.setOverviewActive(inOverview); }
+    setFullscreenState(state) { this._reveal.setFullscreenState(state); }
+    syncFullscreenHoverReveal() { this._reveal.syncFullscreenHoverReveal(); }
+    revealFromEdgeHover() { this._reveal.revealFromEdgeHover(); }
+    toggleFromShortcut() { this._reveal.toggleFromShortcut(); }
+    setExpanded(expanded) { this._reveal.setExpanded(expanded); }
+    setEditMode(enabled) { return this._reveal.setEditMode(enabled); }
+    toggleEditMode() { return this._reveal.toggleEditMode(); }
+    showPushNotification(item) { this._reveal.showPushNotification(item); }
+    dismissPushNotification() { return this._reveal.dismissPushNotification(); }
+    setMode(nextMode, options) { this._reveal.setMode(nextMode, options); }
+
+    getHostAnchor() {
+        const g = this._geometry.lastGeometry;
+        if (!g)
+            return null;
+        return {
+            x: Math.round(g.x),
+            y: Math.round(g.y),
+            width: Math.round(g.width),
+            height: Math.round(g.height),
+            visible: Boolean(!this._reveal.hiddenForFullscreen && this._hasLivePill() && this._pill.visible),
+            expanded: this._reveal.mode === 'expanded',
+        };
     }
 
-    setInsetActive(active) {
-        this._reveal.setInsetActive(active);
-    }
-
-    setMenuOpen(open) {
-        this._reveal.setMenuOpen(open);
-    }
-
-    setActivityActive(active) {
-        return this._reveal.setActivityActive(active);
-    }
-
-    setRecordingActive(recording) {
-        return this._reveal.setRecordingActive(recording);
-    }
-
-    setOverviewActive(inOverview) {
-        this._reveal.setOverviewActive(inOverview);
-    }
-
-    setFullscreenState(state) {
-        this._reveal.setFullscreenState(state);
-    }
-
-    syncFullscreenHoverReveal() {
-        this._reveal.syncFullscreenHoverReveal();
-    }
-
-    revealFromEdgeHover() {
-        this._reveal.revealFromEdgeHover();
-    }
-
-    toggleFromShortcut() {
-        this._reveal.toggleFromShortcut();
-    }
-
-    setExpanded(expanded) {
-        this._reveal.setExpanded(expanded);
-    }
-
-    setEditMode(enabled) {
-        return this._reveal.setEditMode(enabled);
-    }
-
-    toggleEditMode() {
-        return this._reveal.toggleEditMode();
-    }
-
-    showPushNotification(item) {
-        this._reveal.showPushNotification(item);
-    }
-
-    dismissPushNotification() {
-        return this._reveal.dismissPushNotification();
-    }
-
-    setMode(nextMode, options) {
-        this._reveal.setMode(nextMode, options);
+    _emitGeometryChanged() {
+        if (this._destroyed || typeof this._onGeometryChanged !== 'function')
+            return;
+        const anchor = this.getHostAnchor();
+        if (anchor)
+            this._onGeometryChanged(anchor);
     }
 
     relayout(animate = true, kind = 'resize') {
@@ -602,6 +580,7 @@ export class IslandShell {
             this._reveal.clearShrinkingFromExpanded();
             this._syncSurfaceRadius(decision.geometry ?? geometry);
             this._syncEdgeSensor();
+            this._emitGeometryChanged();
             return;
         }
         this._syncSurfaceRadius(decision.geometry ?? geometry);
@@ -618,6 +597,7 @@ export class IslandShell {
             onShrinkingChanged: shrinking => this._reveal.handleShrinkingChanged(shrinking),
         });
         this._syncEdgeSensor();
+        this._emitGeometryChanged();
     }
 
     destroy() {

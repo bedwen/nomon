@@ -1,0 +1,411 @@
+/**
+ * extensions/focus/ui/focusCapsuleView.js
+ *
+ * Floating obsidian Focus Island capsule complying with DESIGN.md.
+ * - `companion` mode: sits alongside Nomon Island using GPU-only FLIP transforms.
+ * - `integrated` mode: hides completely so Nomon Island renders inline.
+ * - `standalone` fallback: centers cleanly below the top panel.
+ *
+ * Strictly animates only GPU-composited properties: translation_x, scale_x,
+ * scale_y, and opacity. Never animates x, y, width, or height.
+ */
+
+import Clutter from 'gi://Clutter';
+import Pango from 'gi://Pango';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+import {NOMON_MOTION} from '../lib/shared/designTokens.js';
+import {
+    FOCUS_PHASES,
+    FOCUS_STATUS,
+    formatTimeRemaining,
+} from '../lib/shared/focusTimerLogic.js';
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {
+    FOCUS_PRESENTATION_MODES,
+    computeCapsulePosition,
+    resolveCapsulePresentation,
+} from '../logic/focusGeometryLogic.js';
+
+const FALLBACK_WIDTH = 128;
+const FALLBACK_HEIGHT = 30;
+const ENTER_SLIDE_PX = 10;
+
+export class FocusCapsuleView {
+    constructor(tracker, settings, {
+        onToggle,
+        onSkip,
+        onOpenApp,
+    } = {}) {
+        this._tracker = tracker;
+        this._settings = settings;
+        this._onToggle = onToggle;
+        this._onSkip = onSkip;
+        this._onOpenApp = onOpenApp;
+        this._destroyed = false;
+        this._visible = false;
+        this._lastMode = FOCUS_PRESENTATION_MODES.STANDALONE;
+        this._lastX = null;
+        this._lastY = null;
+        this._timerState = {
+            status: FOCUS_STATUS.IDLE,
+            phase: FOCUS_PHASES.FOCUS,
+            remainingSec: 25 * 60,
+            displayMode: FOCUS_PRESENTATION_MODES.COMPANION,
+        };
+        this._hostState = {
+            islandActive: false,
+            anchor: null,
+        };
+
+        this._buildUi();
+
+        Main.layoutManager.addChrome(this._container, {
+            affectsStruts: false,
+            trackFullscreen: false,
+        });
+
+        this._tracker.connect(this._settings, 'changed::display-mode', () => this._syncPresentation());
+        this._tracker.connect(this._settings, 'changed::top-margin', () => this._syncPosition(true));
+
+        this._tracker.addCleanup(() => {
+            this._destroyed = true;
+            if (!isObjectDisposed(this._container)) {
+                this._container.remove_all_transitions();
+                this._container.translation_x = 0;
+                this._container.translation_y = 0;
+                this._container.scale_x = 1.0;
+                this._container.scale_y = 1.0;
+                this._container.opacity = 255;
+                try {
+                    Main.layoutManager.removeChrome(this._container);
+                } catch {
+                    // Already removed
+                }
+                this._container.destroy();
+            }
+            this._onToggle = null;
+            this._onSkip = null;
+            this._onOpenApp = null;
+        });
+    }
+
+    _buildUi() {
+        this._container = new St.BoxLayout({
+            style_class: 'nomon-focus-capsule',
+            y_align: Clutter.ActorAlign.CENTER,
+            reactive: true,
+            visible: false,
+            opacity: 0,
+        });
+        this._container.set_pivot_point(0.5, 0.5);
+
+        const openContent = new St.BoxLayout({
+            style_class: 'nomon-focus-open-content',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._dot = new St.Widget({
+            style_class: 'nomon-focus-dot',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        openContent.add_child(this._dot);
+
+        this._timeLabel = new St.Label({
+            style_class: 'nomon-focus-time',
+            text: '25:00',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._timeLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        openContent.add_child(this._timeLabel);
+
+        this._openBtn = new St.Button({
+            style_class: 'nomon-focus-open-btn',
+            accessible_name: 'Open Nomon Focus',
+            child: openContent,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._openBtn, 'clicked', () => {
+            if (!this._destroyed)
+                this._onOpenApp?.();
+        });
+        this._container.add_child(this._openBtn);
+
+        const actionsBox = new St.BoxLayout({
+            style_class: 'nomon-focus-actions',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._toggleIcon = new St.Icon({
+            style_class: 'nomon-focus-icon',
+            icon_name: 'media-playback-pause-symbolic',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._toggleBtn = new St.Button({
+            style_class: 'nomon-focus-icon-btn',
+            accessible_name: 'Pause focus timer',
+            child: this._toggleIcon,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._toggleBtn, 'clicked', () => {
+            if (!this._destroyed)
+                this._onToggle?.();
+        });
+        actionsBox.add_child(this._toggleBtn);
+
+        this._skipBtn = new St.Button({
+            style_class: 'nomon-focus-icon-btn',
+            accessible_name: 'Skip current phase',
+            child: new St.Icon({
+                style_class: 'nomon-focus-icon',
+                icon_name: 'media-skip-forward-symbolic',
+                x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER,
+            }),
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._skipBtn, 'clicked', () => {
+            if (!this._destroyed)
+                this._onSkip?.();
+        });
+        actionsBox.add_child(this._skipBtn);
+
+        this._container.add_child(actionsBox);
+    }
+
+    _animationsEnabled() {
+        try {
+            return Boolean(St.Settings.get().enable_animations);
+        } catch {
+            return false;
+        }
+    }
+
+    _getScaleFactor() {
+        try {
+            const themeContext = St.ThemeContext.get_for_stage(global.stage);
+            const factor = themeContext?.scale_factor ?? 1;
+            return Number.isFinite(factor) && factor > 0 ? factor : 1;
+        } catch {
+            return 1;
+        }
+    }
+
+    _measureSize() {
+        const scaleFactor = this._getScaleFactor();
+        let natWidth = Math.round(FALLBACK_WIDTH * scaleFactor);
+        let natHeight = Math.round(FALLBACK_HEIGHT * scaleFactor);
+        try {
+            const [, mw] = this._container.get_preferred_width(-1);
+            const [, mh] = this._container.get_preferred_height(-1);
+            if (Number.isFinite(mw) && mw > 0)
+                natWidth = Math.ceil(mw);
+            if (Number.isFinite(mh) && mh > 0)
+                natHeight = Math.ceil(mh);
+        } catch {
+            // Use fallback size before mapping
+        }
+        return {width: natWidth, height: natHeight, scaleFactor};
+    }
+
+    updateTimerState(timerState) {
+        if (this._destroyed || isObjectDisposed(this._container))
+            return;
+
+        this._timerState = {
+            ...this._timerState,
+            ...timerState,
+        };
+
+        const isRunning = this._timerState.status === FOCUS_STATUS.RUNNING;
+        const isPaused = this._timerState.status === FOCUS_STATUS.PAUSED;
+        const isBreak = this._timerState.phase !== FOCUS_PHASES.FOCUS;
+
+        this._timeLabel.text = formatTimeRemaining(this._timerState.remainingSec);
+
+        if (isPaused) {
+            this._container.add_style_class_name('nomon-focus-capsule-paused');
+            this._dot.add_style_class_name('nomon-focus-dot-paused');
+            this._timeLabel.add_style_class_name('nomon-focus-time-paused');
+        } else {
+            this._container.remove_style_class_name('nomon-focus-capsule-paused');
+            this._dot.remove_style_class_name('nomon-focus-dot-paused');
+            this._timeLabel.remove_style_class_name('nomon-focus-time-paused');
+        }
+
+        if (isBreak)
+            this._dot.add_style_class_name('nomon-focus-dot-break');
+        else
+            this._dot.remove_style_class_name('nomon-focus-dot-break');
+
+        this._toggleIcon.icon_name = isRunning
+            ? 'media-playback-pause-symbolic'
+            : 'media-playback-start-symbolic';
+        this._toggleBtn.accessible_name = isRunning
+            ? 'Pause focus timer'
+            : 'Resume focus timer';
+
+        this._syncPresentation();
+    }
+
+    updateHostState(hostState) {
+        if (this._destroyed || isObjectDisposed(this._container))
+            return;
+
+        this._hostState = {
+            islandActive: Boolean(hostState?.islandActive),
+            anchor: hostState?.anchor ?? null,
+        };
+
+        this._syncPresentation();
+    }
+
+    _syncPresentation() {
+        if (this._destroyed || isObjectDisposed(this._container))
+            return;
+
+        const displayMode = this._settings.get_string('display-mode');
+        const {visible, mode} = resolveCapsulePresentation({
+            displayMode,
+            islandActive: this._hostState.islandActive,
+            anchor: this._hostState.anchor,
+            timerStatus: this._timerState.status,
+        });
+
+        const modeChanged = mode !== this._lastMode;
+        this._lastMode = mode;
+
+        if (visible && !this._visible) {
+            this._visible = true;
+            this._showAnimated(mode);
+        } else if (!visible && this._visible) {
+            this._visible = false;
+            this._hideAnimated(mode);
+        } else if (visible) {
+            this._syncPosition(!modeChanged);
+        }
+    }
+
+    _syncPosition(animateFlip = true) {
+        if (this._destroyed || isObjectDisposed(this._container))
+            return;
+
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+
+        const {width, height, scaleFactor} = this._measureSize();
+        const panelHeight = Main.panel?.visible ? Math.round(Main.panel.height || 0) : 0;
+        const pos = computeCapsulePosition({
+            mode: this._lastMode,
+            monitor,
+            anchor: this._hostState.anchor,
+            capsuleWidth: width,
+            capsuleHeight: height,
+            topMargin: this._settings.get_int('top-margin'),
+            panelHeight,
+            scaleFactor,
+        });
+
+        const prevX = this._lastX;
+        const prevY = this._lastY;
+        this._lastX = pos.x;
+        this._lastY = pos.y;
+
+        this._container.set_position(pos.x, pos.y);
+
+        if (
+            animateFlip &&
+            this._visible &&
+            prevX !== null &&
+            prevY === pos.y &&
+            prevX !== pos.x &&
+            this._animationsEnabled()
+        ) {
+            this._container.remove_all_transitions();
+            this._container.translation_x = prevX - pos.x;
+            this._container.ease({
+                translation_x: 0,
+                duration: NOMON_MOTION.transitionMs,
+                mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+            });
+        }
+    }
+
+    _showAnimated(mode) {
+        this._container.remove_all_transitions();
+        this._container.visible = true;
+        this._lastX = null;
+        this._lastY = null;
+        this._syncPosition(false);
+
+        if (!this._animationsEnabled()) {
+            this._container.opacity = 255;
+            this._container.translation_x = 0;
+            this._container.scale_x = 1.0;
+            this._container.scale_y = 1.0;
+            return;
+        }
+
+        const startOffsetX = mode === FOCUS_PRESENTATION_MODES.COMPANION
+            ? -Math.round(ENTER_SLIDE_PX * this._getScaleFactor())
+            : 0;
+
+        this._container.opacity = 0;
+        this._container.translation_x = startOffsetX;
+        this._container.scale_x = 0.94;
+        this._container.scale_y = 0.94;
+
+        this._container.ease({
+            opacity: 255,
+            translation_x: 0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            duration: NOMON_MOTION.transitionMs,
+            mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+        });
+    }
+
+    _hideAnimated(mode) {
+        this._container.remove_all_transitions();
+
+        if (!this._animationsEnabled()) {
+            this._container.opacity = 0;
+            this._container.visible = false;
+            this._container.translation_x = 0;
+            this._container.scale_x = 1.0;
+            this._container.scale_y = 1.0;
+            return;
+        }
+
+        const endOffsetX = mode === FOCUS_PRESENTATION_MODES.COMPANION
+            ? -Math.round(ENTER_SLIDE_PX * this._getScaleFactor())
+            : 0;
+
+        this._container.ease({
+            opacity: 0,
+            translation_x: endOffsetX,
+            scale_x: 0.94,
+            scale_y: 0.94,
+            duration: NOMON_MOTION.stateMs,
+            mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+            onComplete: () => {
+                if (!this._destroyed && !this._visible && !isObjectDisposed(this._container)) {
+                    this._container.visible = false;
+                    this._container.translation_x = 0;
+                    this._container.scale_x = 1.0;
+                    this._container.scale_y = 1.0;
+                }
+            },
+        });
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "uuid": "focus@nomon.local",
+  "name": "Nomon Focus",
+  "description": "Decoupled Pomodoro focus timer with companion/integrated Nomon Island modes, automatic Do Not Disturb, and session tracking.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.nomon-focus",
+  "version": 1
+}

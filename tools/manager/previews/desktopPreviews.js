@@ -495,6 +495,107 @@ export function drawClipPreview(cr, width, height, context = {}) {
 }
 
 /**
+ * Renders the mini GNOME desktop preview for Nomon Focus (focus@nomon.local):
+ * obsidian desktop with Nomon Island and the companion Focus capsule beside it
+ * displaying a live progress ring dot, countdown pill, and subtle control dots.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawFocusPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+
+    // Calm central workspace window motif
+    const winTop = Math.max(40, height * 0.25);
+    const winH = Math.max(36, height - winTop - Math.max(32, height * 0.18));
+    drawMiniWindow(
+        cr,
+        width * 0.18,
+        winTop,
+        width * 0.64,
+        winH * 0.90,
+        {focused: true, radius: 10}
+    );
+
+    // Mini focus progress ring inside the window
+    const ringCx = width * 0.50;
+    const ringCy = winTop + winH * 0.45;
+    const ringR = Math.max(14, Math.min(width, height) * 0.13);
+    cr.setLineWidth(3.2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.10);
+    cr.arc(ringCx, ringCy, ringR, 0, Math.PI * 2);
+    cr.stroke();
+    setTokenColor(cr, isActive ? NOMON_COLORS.focusAccent : NOMON_COLORS.inkMuted, isActive ? 0.95 : 0.45);
+    cr.arc(ringCx, ringCy, ringR, -Math.PI / 2, Math.PI * 0.85);
+    cr.stroke();
+
+    // Top row: Nomon Island pill + Companion Focus capsule side by side
+    const pillH = Math.max(18, Math.min(25, height * 0.11));
+    const pillY = Math.max(8, height * 0.048);
+    const islandW = Math.min(width * 0.36, Math.max(92, pillH * 4.8));
+    const focusW = Math.min(width * 0.25, Math.max(66, pillH * 3.3));
+    const gap = 8;
+    const totalW = islandW + gap + focusW;
+    const islandX = (width - totalW) / 2;
+    const focusX = islandX + islandW + gap;
+    const centerY = pillY + pillH / 2;
+
+    // Island capsule
+    roundedRectPath(cr, islandX, pillY, islandW, pillH, pillH / 2);
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.20 : 0.10);
+    cr.setLineWidth(1.0);
+    cr.stroke();
+
+    const clockW = Math.max(22, islandW * 0.28);
+    const clockH = Math.max(3.8, pillH * 0.22);
+    roundedRectPath(cr, islandX + (islandW - clockW) / 2, centerY - clockH / 2, clockW, clockH, clockH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.82);
+    cr.fill();
+
+    // Companion Focus capsule halo
+    roundedRectPath(cr, focusX - 2, pillY - 2, focusW + 4, pillH + 4, (pillH + 4) / 2);
+    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.18 : 0.05);
+    cr.fill();
+
+    // Companion Focus capsule body
+    roundedRectPath(cr, focusX, pillY, focusW, pillH, pillH / 2);
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.28 : 0.12);
+    cr.setLineWidth(1.1);
+    cr.stroke();
+
+    // Active dot + countdown motif + mini pause/skip pills
+    const dotR = Math.max(2.4, pillH * 0.14);
+    const dotX = focusX + pillH * 0.42;
+    cr.arc(dotX, centerY, dotR, 0, Math.PI * 2);
+    setTokenColor(cr, isActive ? NOMON_COLORS.inkHighlight : NOMON_COLORS.inkMuted, 0.95);
+    cr.fill();
+
+    const timeW = Math.max(18, focusW * 0.34);
+    roundedRectPath(cr, dotX + dotR + 5, centerY - clockH / 2, timeW, clockH, clockH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.92 : 0.45);
+    cr.fill();
+
+    const btnR = Math.max(2.6, pillH * 0.16);
+    cr.arc(focusX + focusW - pillH * 0.40, centerY, btnR, 0, Math.PI * 2);
+    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.32 : 0.16);
+    cr.fill();
+
+    cr.restore();
+}
+
+/**
  * Factory creating the default Nomon Manager PreviewRegistry pre-populated
  * with built-in ecosystem renderers.
  *
@@ -505,5 +606,6 @@ export function createNomonPreviewRegistry() {
         .register('island@nomon.local', drawIslandPreview)
         .register('inset@nomon.local', drawInsetPreview)
         .register('file@nomon.local', drawFilePreview)
-        .register('clip@nomon.local', drawClipPreview);
+        .register('clip@nomon.local', drawClipPreview)
+        .register('focus@nomon.local', drawFocusPreview);
 }

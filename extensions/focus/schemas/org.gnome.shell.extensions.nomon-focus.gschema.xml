@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.gnome.shell.extensions.nomon-focus.DisplayMode">
+    <value nick="companion" value="0"/>
+    <value nick="integrated" value="1"/>
+  </enum>
+
+  <schema id="org.gnome.shell.extensions.nomon-focus"
+          path="/org/gnome/shell/extensions/nomon-focus/">
+    <key name="display-mode" enum="org.gnome.shell.extensions.nomon-focus.DisplayMode">
+      <default>'companion'</default>
+      <summary>Island Display Mode</summary>
+      <description>Display Focus as a separate companion capsule next to Nomon Island or integrated directly inside it.</description>
+    </key>
+
+    <key name="focus-duration-min" type="i">
+      <range min="1" max="120"/>
+      <default>25</default>
+      <summary>Focus Duration (minutes)</summary>
+      <description>Length of each focus session in minutes.</description>
+    </key>
+
+    <key name="short-break-min" type="i">
+      <range min="1" max="60"/>
+      <default>5</default>
+      <summary>Short Break Duration (minutes)</summary>
+      <description>Length of a short break between focus sessions in minutes.</description>
+    </key>
+
+    <key name="long-break-min" type="i">
+      <range min="1" max="60"/>
+      <default>15</default>
+      <summary>Long Break Duration (minutes)</summary>
+      <description>Length of a long break after a full cycle of focus sessions in minutes.</description>
+    </key>
+
+    <key name="sessions-before-long-break" type="i">
+      <range min="1" max="12"/>
+      <default>4</default>
+      <summary>Sessions Before Long Break</summary>
+      <description>Number of completed focus sessions before switching to a long break.</description>
+    </key>
+
+    <key name="auto-dnd" type="b">
+      <default>true</default>
+      <summary>Automatic Do Not Disturb</summary>
+      <description>Automatically enable Do Not Disturb during active focus sessions and restore the previous state afterwards.</description>
+    </key>
+
+    <key name="auto-start-breaks" type="b">
+      <default>false</default>
+      <summary>Auto-start Breaks</summary>
+      <description>Automatically begin the break timer when a focus session finishes.</description>
+    </key>
+
+    <key name="auto-start-focus" type="b">
+      <default>false</default>
+      <summary>Auto-start Focus</summary>
+      <description>Automatically begin the next focus session when a break finishes.</description>
+    </key>
+
+    <key name="sound-enabled" type="b">
+      <default>true</default>
+      <summary>Completion Sound</summary>
+      <description>Play a sound effect when a focus or break phase completes.</description>
+    </key>
+
+    <key name="notifications-enabled" type="b">
+      <default>true</default>
+      <summary>Phase Notifications</summary>
+      <description>Show a desktop notification when a focus or break phase completes.</description>
+    </key>
+
+    <key name="default-tag" type="s">
+      <default>'Deep Work'</default>
+      <summary>Default Session Tag</summary>
+      <description>Default label assigned to newly started focus sessions.</description>
+    </key>
+
+    <key name="top-margin" type="i">
+      <range min="0" max="48"/>
+      <default>6</default>
+      <summary>Standalone Top Margin</summary>
+      <description>Vertical gap below the top panel in standalone fallback mode (pixels).</description>
+    </key>
+
+    <key name="toggle-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;f']</default>
+      <summary>Toggle Focus Timer Shortcut</summary>
+      <description>Global keyboard shortcut to start or pause the active focus timer.</description>
+    </key>
+  </schema>
+</schemalist>

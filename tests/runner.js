@@ -33,6 +33,7 @@ import './fileExtension.test.js';
 import './clipExtension.test.js';
 import './packageUpdates.test.js';
 import './manager.test.js';
+import './focus.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

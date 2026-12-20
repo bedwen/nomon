@@ -17,6 +17,7 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {formatTimeRemaining} from '../lib/shared/focusTimerLogic.js';
 import {
     MAX_COMPACT_WORKSPACE_DOTS,
     WORKSPACE_INDICATOR_STYLES,
@@ -37,6 +38,7 @@ const WORKSPACE_BADGE_EXTRA_WIDTH = 32;
 const WORKSPACE_DOTS_BASE_EXTRA_WIDTH = 24;
 const WORKSPACE_DOT_STEP_WIDTH = 10;
 const QUICK_ICON_EXTRA_WIDTH = 26;
+const FOCUS_INTEGRATED_EXTRA_WIDTH = 66;
 const HOT_THRESHOLD_PERCENT = 85;
 const HOT_THRESHOLD_CELSIUS = 85;
 
@@ -48,6 +50,7 @@ export class CompactView {
         onToggleDnd,
         onOpenQuickSettings,
         onScreenshot,
+        onFocusToggle,
     } = {}) {
         this._pillItems = [...DEFAULT_PILL_ITEMS];
         this._pillItemSet = new Set(this._pillItems);
@@ -63,6 +66,8 @@ export class CompactView {
         this._clockTextLength = 0;
         this._recVisible = false;
         this._recTextLength = 0;
+        this._focusVisible = false;
+        this._focusTextLength = 0;
         this._mediaHasPlayer = false;
         this._mediaPlaying = false;
         this._showWorkspaceIndicator = true;
@@ -87,7 +92,7 @@ export class CompactView {
             this._destroyed = true;
         });
 
-        this._buildLiveActivity(tracker, onStopRecording);
+        this._buildLiveActivity(tracker, onStopRecording, onFocusToggle);
         this._buildInfoGroup(tracker, {
             onWorkspaceClick,
             onToggleMute,
@@ -179,11 +184,12 @@ export class CompactView {
             workspaceExtra +
             (this._pillItemSet.has('battery') && this._batteryPresent ? BATTERY_EXTRA_WIDTH : 0) +
             (this._pillItemSet.has('notifications') && this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0) +
+            (this._focusVisible ? FOCUS_INTEGRATED_EXTRA_WIDTH : 0) +
             quickIconsExtra;
         return Math.round(logicalExtra * safeScale);
     }
 
-    _buildLiveActivity(tracker, onStopRecording) {
+    _buildLiveActivity(tracker, onStopRecording, onFocusToggle) {
         // Live screen recording pill (always kept accessible outside clickActor)
         const recBox = new St.BoxLayout({
             style_class: 'nomon-island-rec-box',
@@ -212,6 +218,76 @@ export class CompactView {
         });
         tracker.connect(this._recBtn, 'clicked', () => onStopRecording?.());
         this.actor.add_child(this._recBtn);
+
+        // Optional integrated Focus countdown pill (shown only in integrated mode when active)
+        const focusBox = new St.BoxLayout({
+            style_class: 'nomon-island-focus-pill-content',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._focusDot = new St.Widget({
+            style_class: 'nomon-island-focus-pill-dot',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._focusLabel = new St.Label({
+            style_class: 'nomon-island-focus-pill-label',
+            text: '25:00',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._focusLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        focusBox.add_child(this._focusDot);
+        focusBox.add_child(this._focusLabel);
+        this._focusBtn = new St.Button({
+            style_class: 'nomon-island-focus-pill-btn',
+            accessible_name: 'Toggle focus timer',
+            child: focusBox,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        tracker.connect(this._focusBtn, 'clicked', () => onFocusToggle?.());
+        this._interactiveButtons.push(this._focusBtn);
+        this.actor.add_child(this._focusBtn);
+    }
+
+    updateFocus({
+        available = false,
+        displayMode = 'companion',
+        status = 'idle',
+        phase = 'focus',
+        remainingSec = 0,
+    } = {}) {
+        if (!this._isAlive() || isObjectDisposed(this._focusBtn))
+            return false;
+
+        const nextVisible = Boolean(
+            available &&
+            displayMode === 'integrated' &&
+            (status === 'running' || status === 'paused')
+        );
+        const visChanged = this._focusVisible !== nextVisible;
+        this._focusVisible = nextVisible;
+        this._focusBtn.visible = nextVisible;
+
+        if (!nextVisible)
+            return visChanged;
+
+        const text = formatTimeRemaining(remainingSec);
+        const lenChanged = text.length !== this._focusTextLength;
+        this._focusTextLength = text.length;
+        this._focusLabel.text = text;
+
+        if (status === 'paused')
+            this._focusBtn.add_style_class_name('nomon-island-focus-pill-paused');
+        else
+            this._focusBtn.remove_style_class_name('nomon-island-focus-pill-paused');
+
+        if (phase !== 'focus')
+            this._focusDot.add_style_class_name('nomon-island-focus-pill-dot-break');
+        else
+            this._focusDot.remove_style_class_name('nomon-island-focus-pill-dot-break');
+
+        return visChanged || lenChanged;
     }
 
     _buildWorkspaceBadge(tracker, onWorkspaceClick) {

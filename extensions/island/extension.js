@@ -16,6 +16,7 @@ import {ArtLoader} from './services/artLoader.js';
 import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
 import {DndService} from './services/dndService.js';
+import {FocusExtensionService} from './services/focusExtensionService.js';
 import {FullscreenService} from './services/fullscreenService.js';
 import {InsetExtensionService} from './services/insetExtensionService.js';
 import {KeybindingService} from './services/keybindingService.js';
@@ -35,6 +36,7 @@ import {WorkspaceService} from './services/workspaceService.js';
 import {IslandAnimator} from './ui/animator.js';
 import {CompactView} from './ui/compactView.js';
 import {ExpandedSplitRow, ExpandedView} from './ui/expandedView.js';
+import {FocusControlsView} from './ui/focusControlsView.js';
 import {InsetControlsView} from './ui/insetControlsView.js';
 import {IslandShell} from './ui/islandShell.js';
 import {MediaCardView} from './ui/mediaCardView.js';
@@ -66,6 +68,7 @@ export default class DynamicIslandExtension extends Extension {
         let dndService = null;
         let nightLightService = null;
         let insetService = null;
+        let focusService = null;
         let statsService = null;
         let workspaceService = null;
 
@@ -115,6 +118,10 @@ export default class DynamicIslandExtension extends Extension {
                 shell?.cancelHoverTimers();
                 openScreenshot();
             },
+            onFocusToggle: () => {
+                shell?.cancelHoverTimers();
+                focusService?.toggle();
+            },
         });
 
         let pillEditorView = null;
@@ -156,6 +163,15 @@ export default class DynamicIslandExtension extends Extension {
         const insetControlsView = new InsetControlsView(this._tracker, {
             onToggleInset: () => insetService?.toggle(),
             onToggleAutoTile: () => insetService?.toggleAutoTile(),
+        });
+
+        const focusControlsView = new FocusControlsView(this._tracker, {
+            onToggleFocus: () => focusService?.toggle(),
+            onSkipFocus: () => focusService?.skip(),
+            onOpenFocusApp: () => {
+                shell?.setExpanded(false);
+                focusService?.openApp();
+            },
         });
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
@@ -203,7 +219,7 @@ export default class DynamicIslandExtension extends Extension {
         pillEditorView.setItems(initialPillItems);
 
         const expandedView = new ExpandedView(this._tracker, {
-            sections: [topActionsRow, insetControlsView, quickControlsSection, mediaCardView, notificationsSection],
+            sections: [topActionsRow, insetControlsView, focusControlsView, quickControlsSection, mediaCardView, notificationsSection],
             editorSection: pillEditorView,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
@@ -234,6 +250,7 @@ export default class DynamicIslandExtension extends Extension {
             onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
             onVisibilityChanged: visible => statsService?.setSuspended(!visible),
             onCompactStatsVisibilityChanged: visible => statsService?.setVisible?.(visible),
+            onGeometryChanged: rect => focusService?.reportHostAnchor(rect),
         });
 
         workspaceService = new WorkspaceService(this._tracker, workspaceState => {
@@ -269,6 +286,15 @@ export default class DynamicIslandExtension extends Extension {
             const visibilityChanged = insetControlsView.updateState(insetState);
             shell.setInsetActive(Boolean(insetState.installed && insetState.enabled));
             if (visibilityChanged)
+                shell.relayout(true, 'resize');
+        });
+
+        focusService = new FocusExtensionService(this._tracker, focusState => {
+            const cardChanged = focusControlsView.updateState(focusState);
+            const pillChanged = compactView.updateFocus(focusState);
+            if (focusState.available)
+                focusService.reportHostAnchor(shell.getHostAnchor());
+            if (cardChanged || pillChanged)
                 shell.relayout(true, 'resize');
         });
 
