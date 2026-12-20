@@ -1264,6 +1264,232 @@ describe('Nomon Manager - In-Place Sidebar Row Reconciliation & Focus Preservati
     });
 });
 
+function createMockActionButton({label = null, iconName = null, sensitive = true} = {}) {
+    let currentLabel = label;
+    let currentIconName = iconName;
+    let currentChild = label !== null ? {type: 'label', text: label} : {type: 'icon', name: iconName};
+    const parent = {};
+    const root = {};
+
+    return {
+        sensitive,
+        get label() {
+            return currentLabel;
+        },
+        get icon_name() {
+            return currentIconName;
+        },
+        get_parent() {
+            return parent;
+        },
+        get_root() {
+            return root;
+        },
+        get_child() {
+            return currentChild;
+        },
+        set_child(child) {
+            currentChild = child;
+            currentLabel = null;
+            currentIconName = null;
+        },
+        set_label(nextLabel) {
+            currentLabel = nextLabel;
+            currentIconName = null;
+            currentChild = {type: 'label', text: nextLabel};
+        },
+        set_icon_name(nextIcon) {
+            currentIconName = nextIcon;
+            currentLabel = null;
+            currentChild = {type: 'icon', name: nextIcon};
+        },
+    };
+}
+
+function createMockWindowForDetailActions() {
+    const tracker = new ResourceTracker();
+    const win = Object.create(NomonManagerWindow.prototype);
+    win._tracker = tracker;
+    win._buttonState = new WeakMap();
+    win._pendingToggles = new Set();
+    win._extensions = [];
+    win._selectedUuid = null;
+    win._shellConnected = true;
+    win._suppressDetailSwitch = false;
+    win._detailStack = {
+        visibleChild: null,
+        set_visible_child_name(name) {
+            this.visibleChild = name;
+        },
+    };
+    win._emptyDetailPage = {description: ''};
+    win._previewCard = {setExtension() {}};
+    win._heroName = createMockLabel('');
+    win._heroVersionPill = createMockLabel('');
+    win._heroStatusPill = createMockLabel('');
+    win._heroUuid = createMockLabel('');
+    win._heroDescription = createMockLabel('');
+    win._heroStatusDetail = createMockLabel('');
+    win._errorBox = {visible: false};
+    win._errorBody = createMockLabel('');
+    win._enableSwitchRow = {active: false, sensitive: true, subtitle: ''};
+    win._prefsRow = {subtitle: '', sensitive: true};
+    win._openPrefsBtn = createMockActionButton({label: 'Open', sensitive: true});
+    win._repoGroup = {visible: true};
+    win._installRow = {title: '', subtitle: ''};
+    win._installBtn = createMockActionButton({label: 'Install', sensitive: true});
+    win._uninstallRow = {visible: false};
+    win._uninstallBtn = createMockActionButton({label: 'Uninstall', sensitive: true});
+    win._refreshBtn = createMockActionButton({iconName: 'view-refresh-symbolic', sensitive: true});
+    win._installAllBtn = createMockActionButton({iconName: 'folder-download-symbolic', sensitive: true});
+    win._checkBtn = createMockActionButton({iconName: 'object-select-symbolic', sensitive: true});
+    win._depsGroup = null;
+    win._createLoadingChild = loadingLabel => ({type: 'spinner', loadingLabel});
+
+    return {win, tracker};
+}
+
+describe('Nomon Manager - Action Button Loading & Sensitivity Restoration', () => {
+    test('Install and Update flows keep spinner during _refresh() and always re-enable button with updated label', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+
+        const notInstalled = createSampleExtension('inset@nomon.local', {
+            slug: 'inset',
+            displayName: 'Inset',
+            installedOnDisk: false,
+            statusKey: 'not-installed',
+            statusLabel: 'Not Installed',
+            tone: 'neutral',
+            isActive: false,
+            canToggle: false,
+        });
+        win._extensions = [notInstalled];
+        win._selectedUuid = notInstalled.uuid;
+        win._syncSelectedDetail();
+
+        assertEqual(win._installBtn.label, 'Install');
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._uninstallRow.visible, false);
+
+        // Simulate Install -> mid-operation _refresh() flips installedOnDisk to true
+        let spinnerChildDuringInstall = null;
+        await win.withActionLoading('install', async () => {
+            assertEqual(win._installBtn.sensitive, false);
+            spinnerChildDuringInstall = win._installBtn.get_child();
+            assertEqual(spinnerChildDuringInstall.type, 'spinner');
+            assertEqual(spinnerChildDuringInstall.loadingLabel, 'Installing…');
+
+            const installed = createSampleExtension('inset@nomon.local', {
+                slug: 'inset',
+                displayName: 'Inset',
+                installedOnDisk: true,
+            });
+            win._extensions = [installed];
+            win._syncSelectedDetail();
+
+            // Spinner child and insensitive state stay intact while operation is still in flight
+            assertEqual(win._installBtn.get_child(), spinnerChildDuringInstall);
+            assertEqual(win._installBtn.sensitive, false);
+        }, 'Installing…');
+
+        // After completion, button is re-enabled with the refreshed "Update" label
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._installBtn.label, 'Update');
+        assertEqual(win._installBtn.get_child().type, 'label');
+        assertEqual(win._uninstallRow.visible, true);
+
+        // Simulate Update -> _refresh() runs again while installedOnDisk stays true
+        await win.withActionLoading('install', async () => {
+            assertEqual(win._installBtn.sensitive, false);
+            win._syncSelectedDetail();
+            assertEqual(win._installBtn.sensitive, false);
+        }, 'Updating…');
+
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._installBtn.label, 'Update');
+
+        tracker.dispose();
+    });
+
+    test('failed Install/Update and Uninstall flows restore button sensitivity and label cleanly', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+
+        const notInstalled = createSampleExtension('clip@nomon.local', {
+            slug: 'clip',
+            displayName: 'Clip',
+            installedOnDisk: false,
+        });
+        win._extensions = [notInstalled];
+        win._selectedUuid = notInstalled.uuid;
+        win._syncSelectedDetail();
+
+        let caught = null;
+        try {
+            await win.withActionLoading('install', async () => {
+                assertEqual(win._installBtn.sensitive, false);
+                throw new Error('build.sh failed');
+            }, 'Installing…');
+        } catch (err) {
+            caught = err;
+        }
+        assert(caught && caught.message === 'build.sh failed', 'Expected error to propagate');
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._installBtn.label, 'Install');
+
+        // Simulate Uninstall transitioning installedOnDisk true -> false
+        const installed = createSampleExtension('clip@nomon.local', {
+            slug: 'clip',
+            displayName: 'Clip',
+            installedOnDisk: true,
+        });
+        win._extensions = [installed];
+        win._syncSelectedDetail();
+        assertEqual(win._uninstallRow.visible, true);
+        assertEqual(win._uninstallBtn.sensitive, true);
+
+        await win.withActionLoading('uninstall', async () => {
+            assertEqual(win._uninstallBtn.sensitive, false);
+            win._extensions = [notInstalled];
+            win._syncSelectedDetail();
+            assertEqual(win._uninstallBtn.sensitive, false);
+        }, 'Uninstalling…');
+
+        assertEqual(win._uninstallBtn.sensitive, true);
+        assertEqual(win._uninstallBtn.label, 'Uninstall');
+        assertEqual(win._uninstallRow.visible, false);
+        assertEqual(win._installBtn.label, 'Install');
+        assertEqual(win._installBtn.sensitive, true);
+
+        tracker.dispose();
+    });
+
+    test('restores sensitivity even if button child is mutated externally and handles overlapping loads', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+
+        // External child mutation during loading must never permanently lock sensitivity
+        await win.withActionLoading('install', async () => {
+            assertEqual(win._installBtn.sensitive, false);
+            win._installBtn.set_label('External');
+        }, 'Installing…');
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._installBtn.label, 'External');
+
+        // Overlapping loading calls keep button disabled until the last call completes
+        await win.withActionLoading('refresh', async () => {
+            assertEqual(win._refreshBtn.sensitive, false);
+            await win.withActionLoading('refresh', async () => {
+                assertEqual(win._refreshBtn.sensitive, false);
+            });
+            // Outer call is still active
+            assertEqual(win._refreshBtn.sensitive, false);
+        });
+        assertEqual(win._refreshBtn.sensitive, true);
+        assertEqual(win._refreshBtn.icon_name, 'view-refresh-symbolic');
+
+        tracker.dispose();
+    });
+});
+
 // Allow running this file standalone via `gjs -m tests/manager.test.js`
 if (System.programInvocationName?.endsWith('manager.test.js')) {
     const loop = new GLib.MainLoop(null, false);

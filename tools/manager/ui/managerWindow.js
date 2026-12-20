@@ -228,10 +228,7 @@ export class NomonManagerWindow {
         try {
             return await fn();
         } finally {
-            if (this._isWidgetAttached(button))
-                this._setButtonLoading(button, false);
-            else
-                this._buttonState.delete(button);
+            this._setButtonLoading(button, false);
         }
     }
 
@@ -1055,16 +1052,35 @@ export class NomonManagerWindow {
         });
         this._prefsRow.subtitle = prefsState.subtitle;
         this._prefsRow.sensitive = prefsState.sensitive;
-        this._openPrefsBtn.sensitive = prefsState.sensitive;
+        const prefsBtnState = this._buttonState?.get(this._openPrefsBtn);
+        if (prefsBtnState)
+            prefsBtnState.sensitive = prefsState.sensitive;
+        else
+            this._openPrefsBtn.sensitive = prefsState.sensitive;
 
         this._repoGroup.visible = ext.inRepo;
         if (ext.inRepo) {
+            const installLabel = ext.installedOnDisk ? 'Update' : 'Install';
             this._installRow.title = ext.installedOnDisk
                 ? 'Update from Repository'
                 : 'Install from Repository';
             this._installRow.subtitle = `Source: extensions/${ext.slug}`;
-            this._installBtn.set_label(ext.installedOnDisk ? 'Update' : 'Install');
+            const installBtnState = this._buttonState?.get(this._installBtn);
+            if (installBtnState) {
+                installBtnState.label = installLabel;
+                installBtnState.sensitive = true;
+            } else {
+                this._installBtn.set_label(installLabel);
+                this._installBtn.sensitive = true;
+            }
             this._uninstallRow.visible = ext.installedOnDisk;
+            if (this._uninstallBtn) {
+                const uninstallBtnState = this._buttonState?.get(this._uninstallBtn);
+                if (uninstallBtnState)
+                    uninstallBtnState.sensitive = true;
+                else
+                    this._uninstallBtn.sensitive = true;
+            }
         }
 
         this._syncDependencyGroup(ext);
@@ -1169,12 +1185,31 @@ export class NomonManagerWindow {
         }
     }
 
+    _createLoadingChild(loadingLabel = null) {
+        const spinner = new Gtk.Spinner({spinning: true});
+        if (!loadingLabel)
+            return spinner;
+
+        const box = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+            halign: Gtk.Align.CENTER,
+        });
+        box.append(spinner);
+        box.append(new Gtk.Label({label: loadingLabel}));
+        return box;
+    }
+
     _setButtonLoading(button, loading, loadingLabel = null) {
         if (!button)
             return;
 
         if (!loading) {
             const saved = this._buttonState.get(button);
+            if (saved && saved.count > 1) {
+                saved.count -= 1;
+                return;
+            }
             this._buttonState.delete(button);
 
             if (!this._isWidgetAttached(button))
@@ -1187,8 +1222,8 @@ export class NomonManagerWindow {
                             button.set_icon_name(saved.iconName);
                         else if (saved.label !== null && saved.label !== undefined)
                             button.set_label(saved.label);
-                        button.sensitive = saved.sensitive ?? true;
                     }
+                    button.sensitive = saved.sensitive ?? true;
                 } else {
                     button.sensitive = true;
                 }
@@ -1202,25 +1237,18 @@ export class NomonManagerWindow {
             return;
 
         try {
-            const spinner = new Gtk.Spinner({spinning: true});
-            let loadingChild = spinner;
-            if (loadingLabel) {
-                const box = new Gtk.Box({
-                    orientation: Gtk.Orientation.HORIZONTAL,
-                    spacing: 6,
-                    halign: Gtk.Align.CENTER,
-                });
-                box.append(spinner);
-                box.append(new Gtk.Label({label: loadingLabel}));
-                loadingChild = box;
-            }
-
-            if (!this._buttonState.has(button)) {
+            const loadingChild = this._createLoadingChild(loadingLabel);
+            const existing = this._buttonState.get(button);
+            if (existing) {
+                existing.count += 1;
+                existing.loadingChild = loadingChild;
+            } else {
                 this._buttonState.set(button, {
                     label: button.label,
                     iconName: button.icon_name,
                     sensitive: button.sensitive,
                     loadingChild,
+                    count: 1,
                 });
             }
 
