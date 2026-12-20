@@ -100,6 +100,7 @@ export class ExpandedView {
         this._sections = [];
         this._editorSection = editorSection;
         this._editMode = false;
+        this._visible = false;
         this._destroyed = false;
 
         this.actor = new St.BoxLayout({
@@ -217,17 +218,45 @@ export class ExpandedView {
         return this._editMode;
     }
 
+    setVisible(visible) {
+        const nextVisible = Boolean(visible);
+        if (this._visible === nextVisible)
+            return;
+        this._visible = nextVisible;
+        this._syncSectionVisibility();
+    }
+
+    _syncSectionVisibility() {
+        const sectionsVisible = Boolean(this._visible && !this._editMode);
+        for (const section of this._sections)
+            section.setVisible?.(sectionsVisible);
+    }
+
     setEditMode(enabled) {
         const nextMode = Boolean(enabled && this._editorSection?.actor);
         if (this._editMode === nextMode)
             return false;
 
+        let restoreFocusToEditBtn = false;
+        if (!nextMode && this._isAlive() && isActorAlive(this._editorSection?.actor)) {
+            const stage = globalThis.global?.stage ?? null;
+            const currentFocus = stage && !isObjectDisposed(stage)
+                ? (stage.get_key_focus?.() ?? null)
+                : null;
+            if (isActorAlive(currentFocus) &&
+                (currentFocus === this._editorSection.actor ||
+                    this._editorSection.actor.contains?.(currentFocus)))
+                restoreFocusToEditBtn = true;
+        }
+
         this._editMode = nextMode;
         if (!nextMode)
             this._editorSection?.cancelDrag?.();
 
-        if (!this._isAlive())
+        if (!this._isAlive()) {
+            this._syncSectionVisibility();
             return true;
+        }
 
         if (!isObjectDisposed(this._editIcon)) {
             this._editIcon.icon_name = nextMode
@@ -248,6 +277,11 @@ export class ExpandedView {
             this._normalSectionsBox.visible = !nextMode;
         if (this._editorSection?.actor && !isObjectDisposed(this._editorSection.actor))
             this._editorSection.actor.visible = nextMode;
+
+        this._syncSectionVisibility();
+
+        if (restoreFocusToEditBtn && isActorAlive(this._editBtn) && this._editBtn.can_focus)
+            this._editBtn.grab_key_focus();
 
         return true;
     }

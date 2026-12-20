@@ -56,7 +56,10 @@ export class CompactView {
         this._statsTextSignature = '';
         this._hasUnreadNotifs = false;
         this._batteryPresent = false;
+        this._batteryText = '';
+        this._batteryIconName = 'battery-good-symbolic';
         this._batteryTextLength = 0;
+        this._clockText = '--:--';
         this._clockTextLength = 0;
         this._recVisible = false;
         this._recTextLength = 0;
@@ -595,7 +598,10 @@ export class CompactView {
 
         const nextText = timeText ?? '';
         const prevLength = this._clockTextLength;
-        this._clockLabel.text = nextText;
+        if (this._clockText !== nextText) {
+            this._clockText = nextText;
+            this._clockLabel.text = nextText;
+        }
         this._clockTextLength = nextText.length;
         return this._pillItemSet.has('clock') && prevLength !== this._clockTextLength;
     }
@@ -614,8 +620,16 @@ export class CompactView {
         this._batteryTextLength = nextText.length;
         this._batteryBox.visible = nextPresent && this._pillItemSet.has('battery');
         if (nextPresent) {
-            this._batteryIcon.icon_name = iconName;
-            this._batteryLabel.text = nextText;
+            if (this._batteryIconName !== iconName) {
+                this._batteryIconName = iconName;
+                this._batteryIcon.icon_name = iconName;
+            }
+            if (this._batteryText !== nextText) {
+                this._batteryText = nextText;
+                this._batteryLabel.text = nextText;
+            }
+        } else {
+            this._batteryText = '';
         }
         return this._pillItemSet.has('battery') && changed;
     }

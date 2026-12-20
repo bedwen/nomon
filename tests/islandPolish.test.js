@@ -500,6 +500,56 @@ describe('4. GNOME Shell 50 Shutdown Teardown & Disposed-Actor Safety', () => {
         assert(menuSrc.includes('isObjectDisposed(actor)'),
             'ShellMenuService must guard styled menu actors against disposal on shutdown');
     });
+
+    test('mediaCardView.js, notificationBannerView.js, compactView.js, extension.js, and stylesheet.css satisfy UX, deferred-art, and hygiene contracts', async () => {
+        const [mediaSrc, bannerSrc, compactSrc, expandedSrc, shellSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/mediaCardView.js'),
+            readTextFile('extensions/island/ui/notificationBannerView.js'),
+            readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/expandedView.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        // Media card deferred cover art + onRaisePlayer collapse
+        assert(mediaSrc.includes('this._pendingArtUrl = null;'),
+            'MediaCardView must track pending deferred remote cover art URL');
+        assert(mediaSrc.includes('setVisible(visible)'),
+            'MediaCardView must expose setVisible() to trigger deferred cover art loading');
+        assert(mediaSrc.includes('if (!this._isVisible)'),
+            'MediaCardView must defer remote cover art fetching while hidden');
+        assert(expandedSrc.includes('section.setVisible?.(sectionsVisible)'),
+            'ExpandedView must forward visibility changes to hosted sections');
+        assert(extSrc.includes('onRaisePlayer: () => {\n                shell?.setExpanded(false);\n                mprisService?.raisePlayer();\n            }'),
+            'extension.js must collapse the island when raising the media player');
+
+        // Notification banner dismiss button, icon state reset, and reference cleanup
+        assert(bannerSrc.includes("style_class: 'nomon-island-push-dismiss'"),
+            'NotificationBannerView must render an accessible dismiss button');
+        assert(bannerSrc.includes("accessible_name: 'Dismiss notification'"),
+            'NotificationBannerView dismiss button must set accessible_name');
+        assert(bannerSrc.includes('clearNotification()'),
+            'NotificationBannerView must expose clearNotification() to drop stored notification references');
+        assert(bannerSrc.includes('this._icon.icon_name = null;') && bannerSrc.includes('this._icon.gicon = null;'),
+            'NotificationBannerView must reset stale icon state when switching between gicon and icon_name');
+        assert(cssSrc.includes('.nomon-island-push-dismiss') && cssSrc.includes('.nomon-island-push-main'),
+            'stylesheet.css must style .nomon-island-push-main and .nomon-island-push-dismiss');
+
+        // CompactView redundant label/icon write guards
+        assert(compactSrc.includes('if (this._clockText !== nextText)'),
+            'CompactView.updateClock must guard against redundant identical label writes');
+        assert(compactSrc.includes('if (this._batteryText !== nextText)'),
+            'CompactView.updateBattery must guard against redundant identical label writes');
+        assert(compactSrc.includes('if (this._batteryIconName !== iconName)'),
+            'CompactView.updateBattery must guard against redundant identical icon writes');
+
+        // Optional-chained statsService.setVisible wiring
+        assert(extSrc.includes('statsService?.setVisible?.(visible)'),
+            'extension.js must notify statsService.setVisible?.(...) when compact stats visibility changes');
+        assert(shellSrc.includes('_syncContentVisibility()'),
+            'IslandShell must synchronize expanded and compact stats visibility');
+    });
 });
 
 // Allow running this file standalone via `gjs -m tests/islandPolish.test.js`

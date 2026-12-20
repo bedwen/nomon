@@ -37,6 +37,7 @@ export class IslandShell {
         onVolumeStep,
         onWorkspaceStep,
         onVisibilityChanged,
+        onCompactStatsVisibilityChanged = null,
     }) {
         this._tracker = tracker;
         this._settings = settings;
@@ -47,6 +48,8 @@ export class IslandShell {
         this._pushBannerView = pushBannerView;
         this._edgeBarrier = edgeBarrier;
         this._onVisibilityChanged = onVisibilityChanged;
+        this._onCompactStatsVisibilityChanged = onCompactStatsVisibilityChanged;
+        this._lastCompactStatsVisible = null;
         this._destroyed = false;
 
         this._pill = null;
@@ -187,6 +190,11 @@ export class IslandShell {
             microCapsuleActor: this._microCapsuleView?.actor ?? null,
             onVolumeStep,
             onWorkspaceStep,
+            getFocusContainer: () => this._expandedView?.actor ?? this._pill,
+            tabDirections: {
+                forward: St.DirectionType.TAB_FORWARD,
+                backward: St.DirectionType.TAB_BACKWARD,
+            },
             getStage: () => global.stage,
             pushModal: typeof Main.pushModal === 'function'
                 ? (actor, params) => Main.pushModal(actor, params)
@@ -206,6 +214,7 @@ export class IslandShell {
             this._syncEdgeSensor();
             this._tracker.idle(() => {
                 this.relayout(false);
+                this._syncContentVisibility();
                 return false;
             });
         } else {
@@ -317,32 +326,53 @@ export class IslandShell {
         if (!this._hasLivePill() || !this._edgeBarrier || isObjectDisposed(Main.layoutManager?.uiGroup))
             return;
 
+        const shouldSenseEdge = this._reveal.fullscreenState.shouldSenseEdge;
+        if (!shouldSenseEdge) {
+            this._edgeBarrier.setEnabled(false);
+            return;
+        }
+
         const scaleFactor = this._geometry.getScaleFactor();
         const actualCompactWidth = this._geometry.getCompactWidthForEdgeSensor(
             this._reveal.getGeometryState()
         );
         this._edgeBarrier.syncGeometry(actualCompactWidth, scaleFactor);
-        this._edgeBarrier.setEnabled(this._reveal.fullscreenState.shouldSenseEdge);
+        this._edgeBarrier.setEnabled(true);
+    }
+
+    _syncContentVisibility() {
+        const expandedVisible = this._reveal.mode === 'expanded' && !this._reveal.hiddenForFullscreen;
+        this._expandedView?.setVisible?.(expandedVisible);
+
+        const compactStatsVisible = Boolean(
+            !this._reveal.hiddenForFullscreen &&
+            this._reveal.mode !== 'expanded' &&
+            !this._reveal.isMicroCapsule
+        );
+        if (this._lastCompactStatsVisible !== compactStatsVisible) {
+            this._lastCompactStatsVisible = compactStatsVisible;
+            this._onCompactStatsVisibilityChanged?.(compactStatsVisible);
+        }
+    }
+
+    _resetViewActor(actor, visible = false) {
+        if (!isActorAlive(actor))
+            return;
+        actor.remove_all_transitions();
+        actor.visible = visible;
+        actor.opacity = visible ? 255 : 0;
+        actor.translation_y = 0;
+        actor.scale_x = 1.0;
+        actor.scale_y = 1.0;
     }
 
     _snapViewsToCompact() {
-        const snap = (actor, visible) => {
-            if (!isActorAlive(actor))
-                return;
-            actor.remove_all_transitions();
-            actor.visible = visible;
-            actor.opacity = visible ? 255 : 0;
-            actor.translation_y = 0;
-            actor.scale_x = 1.0;
-            actor.scale_y = 1.0;
-        };
-
         const showMicro = Boolean(this._reveal.isMicroCapsule && isActorAlive(this._microCapsuleView?.actor));
-        snap(this._microCapsuleView?.actor, showMicro);
-        snap(this._compactStack, !showMicro);
-        snap(this._compactView?.actor, true);
-        snap(this._pushBannerView?.actor, false);
-        snap(this._expandedView?.actor, false);
+        this._resetViewActor(this._microCapsuleView?.actor, showMicro);
+        this._resetViewActor(this._compactStack, !showMicro);
+        this._resetViewActor(this._compactView?.actor, true);
+        this._resetViewActor(this._pushBannerView?.actor, false);
+        this._resetViewActor(this._expandedView?.actor, false);
     }
 
     _handleMicroCapsuleChanged({isMicroCapsule, animate, kind}) {
@@ -364,21 +394,37 @@ export class IslandShell {
             }
             this.relayout(animate, kind);
         }
+        this._syncContentVisibility();
     }
 
-    _handleFullscreenVisibilityChanged({shouldHide, collapsedOnHide, isMicroCapsule}) {
-        if (!this._hasLivePill())
-            return;
+    _handleFullscreenVisibilityChanged({shouldHide, collapsedOnHide, isMicroCapsule, onHideComplete}) {
+        if (!this._hasLivePill()) {
+            if (shouldHide)
+                onHideComplete?.();
+            return false;
+        }
 
         if (collapsedOnHide) {
             this._snapViewsToCompact();
             this.relayout(false);
+        } else if (shouldHide) {
+            this._syncSurfaceRadius(this._geometry.lastGeometry);
+        }
+        if (shouldHide) {
+            this._interactions?.exitPushDismissScope();
+            this._pushBannerView?.clearNotification?.();
         }
 
         const {topMargin, targetHeight} = this._geometry.getSlideFullscreenMetrics({isMicroCapsule});
-        this._animator.slideFullscreen(this._pill, shouldHide, topMargin, {targetHeight});
+        this._animator.slideFullscreen(this._pill, shouldHide, topMargin, {
+            targetHeight,
+            surface: this._surface,
+            onHideComplete,
+        });
         this._syncPillReactivity();
+        this._syncContentVisibility();
         this._onVisibilityChanged?.(!shouldHide);
+        return Boolean(shouldHide);
     }
 
     _handleModeChanged({prevMode, nextMode, prevMicro, isMicroCapsule, focus, exitedEditMode}) {
@@ -386,6 +432,14 @@ export class IslandShell {
 
         if (!isActorAlive(this._surface))
             return;
+
+        if (nextMode === 'push') {
+            this._interactions?.enterPushDismissScope();
+        } else {
+            this._interactions?.exitPushDismissScope();
+            if (prevMode === 'push')
+                this._pushBannerView?.clearNotification?.();
+        }
 
         if (nextMode === 'expanded') {
             this._surface.add_style_class_name('nomon-island-pill-expanded');
@@ -403,24 +457,13 @@ export class IslandShell {
                 this._interactions?.restoreFocusAfterCollapse();
         }
 
-        const hideActor = actor => {
-            if (!isActorAlive(actor))
-                return;
-            actor.remove_all_transitions();
-            actor.visible = false;
-            actor.opacity = 0;
-            actor.translation_y = 0;
-            actor.scale_x = 1.0;
-            actor.scale_y = 1.0;
-        };
-
         const expanding = nextMode !== 'compact';
         const isCompactPushTransition =
             (prevMode === 'compact' && nextMode === 'push') ||
             (prevMode === 'push' && nextMode === 'compact');
 
         if (isCompactPushTransition && this._pushBannerView) {
-            hideActor(this._expandedView?.actor);
+            this._resetViewActor(this._expandedView?.actor, false);
             if (nextMode === 'push' && prevMicro && isActorAlive(this._microCapsuleView?.actor)) {
                 this._animator.crossfadeViews(
                     this._microCapsuleView.actor,
@@ -437,15 +480,8 @@ export class IslandShell {
                     () => !this._destroyed && this._reveal.mode === 'compact' && this._reveal.isMicroCapsule
                 );
             } else {
-                hideActor(this._microCapsuleView?.actor);
-                if (this._compactStack) {
-                    this._compactStack.remove_all_transitions();
-                    this._compactStack.visible = true;
-                    this._compactStack.opacity = 255;
-                    this._compactStack.translation_y = 0;
-                    this._compactStack.scale_x = 1.0;
-                    this._compactStack.scale_y = 1.0;
-                }
+                this._resetViewActor(this._microCapsuleView?.actor, false);
+                this._resetViewActor(this._compactStack, true);
             }
             this._animator.animateBannerVisibility(
                 this._pushBannerView.actor,
@@ -454,15 +490,8 @@ export class IslandShell {
                 {immediate: this._reveal.hiddenForFullscreen}
             );
         } else {
-            if (this._pushBannerView?.actor && prevMode === 'expanded') {
-                const showBanner = nextMode === 'push';
-                this._pushBannerView.actor.remove_all_transitions();
-                this._pushBannerView.actor.visible = showBanner;
-                this._pushBannerView.actor.opacity = showBanner ? 255 : 0;
-                this._pushBannerView.actor.translation_y = 0;
-                this._pushBannerView.actor.scale_x = 1.0;
-                this._pushBannerView.actor.scale_y = 1.0;
-            }
+            if (this._pushBannerView?.actor && prevMode === 'expanded')
+                this._resetViewActor(this._pushBannerView.actor, nextMode === 'push');
             const toExpanded = nextMode === 'expanded';
             const compactActor = toExpanded
                 ? (prevMicro && isActorAlive(this._microCapsuleView?.actor)
@@ -474,7 +503,7 @@ export class IslandShell {
             const unusedCompactActor = compactActor === this._compactStack
                 ? this._microCapsuleView?.actor
                 : this._compactStack;
-            hideActor(unusedCompactActor);
+            this._resetViewActor(unusedCompactActor, false);
 
             this._animator.crossfadeViews(
                 compactActor,
@@ -485,6 +514,7 @@ export class IslandShell {
         }
 
         this.relayout(true, expanding ? 'expand' : 'collapse');
+        this._syncContentVisibility();
     }
 
     // --- Public API consumed by extension.js ---
@@ -548,6 +578,10 @@ export class IslandShell {
 
     showPushNotification(item) {
         this._reveal.showPushNotification(item);
+    }
+
+    dismissPushNotification() {
+        return this._reveal.dismissPushNotification();
     }
 
     setMode(nextMode, options) {

@@ -651,6 +651,15 @@ export class IslandRevealController {
             this.setMode('expanded', {source: 'shortcut', focus: true});
     }
 
+    _handleFullscreenHideComplete() {
+        if (this._destroyed)
+            return;
+
+        const {shouldHide, shouldInhibitUnredirect} = this._fullscreenState.getSnapshot();
+        if (shouldHide && !shouldInhibitUnredirect)
+            this._unredirectInhibitor?.setInhibited?.(false);
+    }
+
     applyVisibility() {
         if (!this._hasLivePill() || this._isUiGroupDisposed?.())
             return;
@@ -659,22 +668,45 @@ export class IslandRevealController {
         if (shouldHide)
             this._cancelAllHoverTimers();
 
+        let deferredUnredirectRelease = false;
         if (this._state.hiddenForFullscreen !== shouldHide) {
             this._state.hiddenForFullscreen = shouldHide;
             const collapsedOnHide = Boolean(shouldHide && this._state.mode !== 'compact');
             if (collapsedOnHide)
                 this.setMode('compact');
+            if (shouldHide) {
+                this.clearShrinkingFromExpanded();
+                this._state.isShrinking = false;
+            }
 
-            this._onFullscreenVisibilityChanged?.({
+            const onHideComplete = shouldHide
+                ? () => this._handleFullscreenHideComplete()
+                : null;
+            const handledDeferral = this._onFullscreenVisibilityChanged?.({
                 shouldHide,
                 collapsedOnHide,
                 isMicroCapsule: this._state.isMicroCapsule,
+                onHideComplete,
             });
+            deferredUnredirectRelease = Boolean(
+                shouldHide &&
+                !shouldInhibitUnredirect &&
+                handledDeferral === true
+            );
         }
 
-        this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect);
+        if (shouldInhibitUnredirect || !deferredUnredirectRelease)
+            this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect);
         this._syncFullscreenPointerMonitor();
         this._onSyncEdgeSensor?.();
+    }
+
+    dismissPushNotification() {
+        if (!this._hasLivePill() || this._state.mode !== 'push')
+            return false;
+
+        this.cancelPushTimer();
+        return this.setMode('compact');
     }
 
     setExpanded(expanded) {

@@ -169,7 +169,10 @@ export default class DynamicIslandExtension extends Extension {
             onPrevious: () => mprisService?.previous(),
             onSelectPlayer: busName => mprisService?.selectPlayer(busName),
             onCyclePlayer: () => mprisService?.cyclePlayer(),
-            onRaisePlayer: () => mprisService?.raisePlayer(),
+            onRaisePlayer: () => {
+                shell?.setExpanded(false);
+                mprisService?.raisePlayer();
+            },
             artLoader,
         });
         const activateNotification = item => {
@@ -186,6 +189,7 @@ export default class DynamicIslandExtension extends Extension {
         });
         const pushBannerView = new NotificationBannerView(this._tracker, {
             onClick: item => activateNotification(item),
+            onDismiss: () => shell?.dismissPushNotification?.(),
         });
 
         pillEditorView = new PillEditorView(this._tracker, {
@@ -229,6 +233,7 @@ export default class DynamicIslandExtension extends Extension {
             onVolumeStep: delta => volumeService?.step(delta),
             onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
             onVisibilityChanged: visible => statsService?.setSuspended(!visible),
+            onCompactStatsVisibilityChanged: visible => statsService?.setVisible?.(visible),
         });
 
         workspaceService = new WorkspaceService(this._tracker, workspaceState => {

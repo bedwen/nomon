@@ -413,7 +413,15 @@ describe('Island UI & Extension Integration Contracts', () => {
         assert(src.includes('this._fullscreenGuard = new GenerationGuard()'), 'animator should guard fullscreen hide completion callbacks');
         assert(src.includes('onShrinkingChanged?.(true)'), 'morphPill should notify when shrink starts');
         assert(src.includes('onShrinkingChanged?.(false)'), 'morphPill should notify when shrink finishes or is interrupted');
-        assert(src.includes('{targetHeight = null}'), 'slideFullscreen should accept targetHeight to avoid stale shrinking pill height');
+        assert(src.includes('targetHeight = null'), 'slideFullscreen should accept targetHeight to avoid stale shrinking pill height');
+        assert(src.includes('surface = null') && src.includes('onHideComplete = null'),
+            'slideFullscreen should accept surface and onHideComplete for fullscreen hide stability');
+        assert(src.includes('this._morphGuard.invalidate()'),
+            'slideFullscreen should cancel in-flight morphPill callbacks when hiding for fullscreen');
+        assert(src.includes('this._resetSurfaceTransform(surface, {resetOpacity: true})'),
+            'slideFullscreen should reset surface transforms and opacity when hiding for fullscreen');
+        assert(src.includes('onHideComplete?.()'),
+            'slideFullscreen should invoke onHideComplete when hide finishes or snaps immediately');
         assert(src.includes('pill.visible = true'), 'slideFullscreen should restore pill visibility before revealing');
         assert(src.includes('pill.visible = false'), 'slideFullscreen should unmap pill when hide completes');
         assert(src.includes('computeShrinkCompositorTransform('), 'morphPill shrink branch should use GPU-composited shrink transform');
@@ -487,7 +495,10 @@ describe('Island UI & Extension Integration Contracts', () => {
         assertEqual(canHoverExpand({expandOnHover: true, mode: 'compact', shrinkingFromExpanded: true}), false);
         assertEqual(canHoverExpand({expandOnHover: true, mode: 'compact', shrinkingFromExpanded: false}), true);
         assert(src.includes('onShrinkingChanged:'), 'IslandShell.relayout should wire morphPill shrink completion');
-        assert(src.includes('{targetHeight}'), 'IslandShell fullscreen visibility handler should pass target compact height to slideFullscreen');
+        assert(src.includes('targetHeight,') && src.includes('surface: this._surface') && src.includes('onHideComplete,'),
+            'IslandShell fullscreen visibility handler should pass targetHeight, surface, and onHideComplete to slideFullscreen');
+        assert(src.includes('if (!shouldSenseEdge) {\n            this._edgeBarrier.setEnabled(false);\n            return;\n        }'),
+            'IslandShell._syncEdgeSensor should skip compact width measurement when edge sensor is disabled');
         assert(
             revealSrc.includes("if (this._state.mode === 'push')\n            this._onRelayout?.(true, 'resize');"),
             'IslandRevealController.showPushNotification should relayout when already in push mode'

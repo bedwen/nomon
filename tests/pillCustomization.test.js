@@ -312,6 +312,24 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'PillEditorView must center the active chip strip inside the ScrollView fallback');
         assert(!editorSrc.includes('nomon-island-editor-chip-content'),
             'PillEditorView must render active strip chips as compact icon-first pills without inline text labels');
+        assert(editorSrc.includes('this._dropIndicatorSlot === clamped'),
+            'PillEditorView._showDropIndicatorAt must no-op when the drop slot has not changed');
+        assert(editorSrc.includes('indicator.destroy()'),
+            'PillEditorView._handleDestroy must explicitly destroy detached _dropIndicator');
+        assert(editorSrc.includes('_captureLogicalFocus()') && editorSrc.includes('_restoreLogicalFocus('),
+            'PillEditorView must preserve logical keyboard focus across content rebuilds');
+        assert(editorSrc.includes("'notify::allocation'"),
+            'PillEditorView must invalidate cached drag strip metrics on allocation change');
+
+        // PillDragController: cached ghost dimensions, GPU translation_x/y, cached strip metrics
+        assert(dragSrc.includes('ghost.set_position(0, 0)'),
+            'PillDragController must pin the drag ghost base position at (0, 0)');
+        assert(dragSrc.includes('ghost.translation_x =') && dragSrc.includes('ghost.translation_y ='),
+            'PillDragController must move the drag ghost via GPU-composited translation_x/translation_y');
+        assert(dragSrc.includes('state.ghostWidth =') && dragSrc.includes('state.ghostHeight ='),
+            'PillDragController must cache drag ghost dimensions once at drag start');
+        assert(dragSrc.includes('state.stripMetrics =') && dragSrc.includes('invalidateStripMetrics()'),
+            'PillDragController must cache strip chip metrics at drag start and expose invalidation');
 
         // CompactView: ordered pill items, quick icon buttons, interactive actor detection, volume fallback when no sink
         assert(compactSrc.includes('setPillItems(rawItems)'),

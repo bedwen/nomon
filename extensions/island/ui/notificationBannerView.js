@@ -9,22 +9,21 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_BANNER_HEIGHT = 66;
 
 export class NotificationBannerView {
-    constructor(tracker, {onClick}) {
+    constructor(tracker, {onClick, onDismiss} = {}) {
         this._tracker = tracker;
         this._currentItem = null;
 
-        this.actor = new St.Button({
+        this.actor = new St.BoxLayout({
             style_class: 'nomon-island-push',
-            accessible_name: 'Notification',
             x_expand: true,
             y_expand: false,
-            reactive: true,
-            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
             visible: false,
             opacity: 0,
         });
@@ -71,31 +70,85 @@ export class NotificationBannerView {
         textBox.add_child(this._bodyLabel);
         row.add_child(textBox);
 
-        this.actor.set_child(row);
+        this._mainBtn = new St.Button({
+            style_class: 'nomon-island-push-main',
+            accessible_name: 'Notification',
+            child: row,
+            x_expand: true,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._mainBtn, 'clicked', () => {
+            const item = this._currentItem;
+            if (item)
+                onClick?.(item);
+        });
+        this.actor.add_child(this._mainBtn);
 
-        this._tracker.connect(this.actor, 'clicked', () => {
-            onClick?.(this._currentItem);
+        this._dismissBtn = new St.Button({
+            style_class: 'nomon-island-push-dismiss',
+            accessible_name: 'Dismiss notification',
+            child: new St.Icon({
+                style_class: 'nomon-island-push-dismiss-icon',
+                icon_name: 'window-close-symbolic',
+            }),
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._dismissBtn, 'clicked', () => {
+            const item = this._currentItem;
+            this.clearNotification();
+            onDismiss?.(item);
+        });
+        this.actor.add_child(this._dismissBtn);
+
+        this._tracker.addCleanup(() => {
+            this._currentItem = null;
         });
     }
 
     setNotification(item) {
-        this._currentItem = item;
+        this._currentItem = item ?? null;
         if (!item) {
-            this.actor.accessible_name = 'Notification';
+            if (!isObjectDisposed(this._mainBtn))
+                this._mainBtn.accessible_name = 'Notification';
+            if (!isObjectDisposed(this._icon)) {
+                this._icon.gicon = null;
+                this._icon.icon_name = 'preferences-system-notifications-symbolic';
+            }
+            if (!isObjectDisposed(this._titleLabel))
+                this._titleLabel.text = '';
+            if (!isObjectDisposed(this._bodyLabel)) {
+                this._bodyLabel.text = '';
+                this._bodyLabel.visible = false;
+            }
             return;
         }
 
-        if (item.gicon)
-            this._icon.gicon = item.gicon;
-        else
-            this._icon.icon_name = item.iconName || 'preferences-system-notifications-symbolic';
+        if (!isObjectDisposed(this._icon)) {
+            if (item.gicon) {
+                this._icon.icon_name = null;
+                this._icon.gicon = item.gicon;
+            } else {
+                this._icon.gicon = null;
+                this._icon.icon_name = item.iconName || 'preferences-system-notifications-symbolic';
+            }
+        }
 
         const titleText = item.title || item.appName || 'Notification';
         const bodyText = item.body || item.appName || '';
         this._titleLabel.text = titleText;
         this._bodyLabel.text = bodyText;
         this._bodyLabel.visible = Boolean(bodyText);
-        this.actor.accessible_name = bodyText ? `${titleText}: ${bodyText}` : titleText;
+        this._mainBtn.accessible_name = bodyText ? `${titleText}: ${bodyText}` : titleText;
+    }
+
+    clearNotification() {
+        this._currentItem = null;
+        if (!isObjectDisposed(this._mainBtn))
+            this._mainBtn.accessible_name = 'Notification';
     }
 
     getPreferredHeight() {

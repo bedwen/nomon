@@ -33,6 +33,8 @@ export class MediaCardView {
         this._players = [];
         this._activeBusName = null;
         this._lastArtUrl = null;
+        this._pendingArtUrl = null;
+        this._isVisible = false;
         this._artRequestScope = null;
         this._artLoader = artLoader;
 
@@ -259,26 +261,57 @@ export class MediaCardView {
         this._artFallbackIcon.visible = false;
     }
 
+    setVisible(visible) {
+        const nextVisible = Boolean(visible);
+        if (this._isVisible === nextVisible)
+            return;
+
+        this._isVisible = nextVisible;
+        if (nextVisible && this._pendingArtUrl !== null) {
+            const pendingUrl = this._pendingArtUrl;
+            this._pendingArtUrl = null;
+            this._updateArtwork(pendingUrl);
+        }
+    }
+
     _updateArtwork(rawArtUrl) {
         const normalizedUrl = typeof rawArtUrl === 'string' ? rawArtUrl.trim() : '';
 
         // Cache hit: skip redundant set_style() and network fetches
-        if (normalizedUrl === this._lastArtUrl)
+        if (normalizedUrl === this._lastArtUrl && this._pendingArtUrl === null)
             return;
-
-        this._lastArtUrl = normalizedUrl;
-        this._cancelPendingArt();
 
         const kind = classifyArtUrl(normalizedUrl);
         if (kind === 'unsupported') {
+            this._lastArtUrl = normalizedUrl;
+            this._pendingArtUrl = null;
+            this._cancelPendingArt();
             this._clearArtDisplay();
             return;
         }
 
         if (kind === 'file') {
+            this._lastArtUrl = normalizedUrl;
+            this._pendingArtUrl = null;
+            this._cancelPendingArt();
             this._applyLocalArtUri(normalizedUrl);
             return;
         }
+
+        // Defer remote artwork fetches while the media card is hidden
+        if (!this._isVisible) {
+            if (this._pendingArtUrl === normalizedUrl)
+                return;
+            this._cancelPendingArt();
+            this._lastArtUrl = null;
+            this._pendingArtUrl = normalizedUrl;
+            this._clearArtDisplay();
+            return;
+        }
+
+        this._lastArtUrl = normalizedUrl;
+        this._pendingArtUrl = null;
+        this._cancelPendingArt();
 
         // Remote artwork: show fallback until async download completes
         this._clearArtDisplay();
@@ -346,6 +379,7 @@ export class MediaCardView {
         if (!this._hasPlayer) {
             this._playerRow.visible = false;
             this._cancelPendingArt();
+            this._pendingArtUrl = null;
             if (this._lastArtUrl !== null) {
                 this._lastArtUrl = null;
                 this._clearArtDisplay();

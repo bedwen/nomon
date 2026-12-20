@@ -493,9 +493,16 @@ export class IslandAnimator {
      * or tucks it away smoothly (hide). Opacity uses its own non-overshooting
      * curve because opacity must stay within 0..255.
      */
-    slideFullscreen(pill, hidden, topMargin, {targetHeight = null} = {}) {
-        if (this._disposed || !this._isActorAlive(pill))
+    slideFullscreen(pill, hidden, topMargin, {
+        targetHeight = null,
+        surface = null,
+        onHideComplete = null,
+    } = {}) {
+        if (this._disposed || !this._isActorAlive(pill)) {
+            if (hidden)
+                onHideComplete?.();
             return;
+        }
 
         this._trackActor(pill);
         // Cancel any pending pressFeedback release callback so it cannot
@@ -503,6 +510,16 @@ export class IslandAnimator {
         // fullscreen guard so an interrupted hide cannot unmap a reveal.
         this._pillScaleGuard.invalidate();
         const token = this._fullscreenGuard.next();
+
+        if (hidden) {
+            this._morphGuard.invalidate();
+            this._cancelGeometryTransitions(pill);
+            if (surface && surface !== pill && this._isActorAlive(surface)) {
+                this._trackActor(surface);
+                surface.remove_all_transitions();
+                this._resetSurfaceTransform(surface, {resetOpacity: true});
+            }
+        }
 
         const preferredHeight = finiteOr(targetHeight, 0) > 0
             ? targetHeight
@@ -527,6 +544,8 @@ export class IslandAnimator {
             pill.scale_y = hidden ? hiddenScale : 1.0;
             pill.opacity = hidden ? 0 : 255;
             pill.visible = !hidden;
+            if (hidden)
+                onHideComplete?.();
             return;
         }
 
@@ -543,6 +562,7 @@ export class IslandAnimator {
                     if (this._disposed || !this._fullscreenGuard.isCurrent(token) || !this._isActorAlive(pill))
                         return;
                     pill.visible = false;
+                    onHideComplete?.();
                 }
                 : undefined,
         });

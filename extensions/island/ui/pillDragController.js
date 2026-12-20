@@ -75,6 +75,10 @@ export class PillDragController {
             dropSlot: -1,
             dropOutsideStrip: false,
             ghost: null,
+            ghostWidth: 64,
+            ghostHeight: 26,
+            stripMetrics: null,
+            verticalMargin: STRIP_DROP_VERTICAL_MARGIN_PX,
         };
 
         this._dragScope.connect(global.stage, 'captured-event', (_stage, stageEvent) => {
@@ -102,6 +106,15 @@ export class PillDragController {
     }
 
     /**
+     * Invalidates cached strip chip metrics when the strip layout changes
+     * during an active drag session.
+     */
+    invalidateStripMetrics() {
+        if (this._dragState)
+            this._dragState.stripMetrics = null;
+    }
+
+    /**
      * Permanently tears down the controller and any active drag session.
      */
     destroy() {
@@ -121,6 +134,11 @@ export class PillDragController {
         if (isActorAlive(state.sourceActor))
             state.sourceActor.add_style_class_name('nomon-island-editor-chip-dragging');
 
+        state.verticalMargin = Math.round(
+            STRIP_DROP_VERTICAL_MARGIN_PX * getScaleFactor(state.sourceActor)
+        );
+        state.stripMetrics = this._getStripMetrics?.() ?? null;
+
         const def = getPillItemDefinition(state.itemId);
         if (def && isActorAlive(Main.layoutManager?.uiGroup)) {
             const ghost = new St.BoxLayout({
@@ -138,22 +156,26 @@ export class PillDragController {
                 text: def.shortLabel,
                 y_align: Clutter.ActorAlign.CENTER,
             }));
+            ghost.set_position(0, 0);
             Main.layoutManager.uiGroup.add_child(ghost);
+
+            const [, natW] = ghost.get_preferred_width(-1);
+            const [, natH] = ghost.get_preferred_height(-1);
+            state.ghostWidth = Number.isFinite(natW) && natW > 0 ? natW : 64;
+            state.ghostHeight = Number.isFinite(natH) && natH > 0 ? natH : 26;
             state.ghost = ghost;
             this._positionGhost(pointerX, pointerY);
         }
     }
 
     _positionGhost(pointerX, pointerY) {
-        const ghost = this._dragState?.ghost;
+        const state = this._dragState;
+        const ghost = state?.ghost;
         if (!isActorAlive(ghost))
             return;
 
-        const [, natW] = ghost.get_preferred_width(-1);
-        const [, natH] = ghost.get_preferred_height(-1);
-        const w = Number.isFinite(natW) && natW > 0 ? natW : 64;
-        const h = Number.isFinite(natH) && natH > 0 ? natH : 26;
-        ghost.set_position(Math.round(pointerX - w / 2), Math.round(pointerY - h / 2));
+        ghost.translation_x = Math.round(pointerX - state.ghostWidth / 2);
+        ghost.translation_y = Math.round(pointerY - state.ghostHeight / 2);
     }
 
     _handleStageEvent(event) {
@@ -181,16 +203,19 @@ export class PillDragController {
 
             this._positionGhost(px, py);
 
-            const metrics = this._getStripMetrics?.();
+            let metrics = state.stripMetrics;
+            if (!metrics) {
+                metrics = this._getStripMetrics?.() ?? null;
+                state.stripMetrics = metrics;
+            }
             if (metrics) {
-                const verticalMargin = Math.round(STRIP_DROP_VERTICAL_MARGIN_PX * getScaleFactor(state.sourceActor));
                 const target = evaluateStripDropTarget({
                     pointerX: px,
                     pointerY: py,
                     stripY: metrics.stripY,
                     stripH: metrics.stripH,
                     slotRects: metrics.slotRects,
-                    verticalMargin,
+                    verticalMargin: state.verticalMargin,
                 });
                 state.dropSlot = target.dropSlot;
                 state.dropOutsideStrip = target.dropOutsideStrip;
