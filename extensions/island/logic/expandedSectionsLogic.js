@@ -46,6 +46,7 @@ const EXPANDED_SECTION_MAP = new Map(
 export const DEFAULT_EXPANDED_SECTIONS = Object.freeze([
     'workspaces',
     'volume',
+    'inset',
 ]);
 
 /**

@@ -122,7 +122,7 @@
       <description>Ordered list of compact pill modules and quick icons shown in the Nomon Island pill.</description>
     </key>
     <key name="expanded-sections" type="as">
-      <default>['workspaces', 'volume']</default>
+      <default>['workspaces', 'volume', 'inset']</default>
       <summary>Expanded island sections</summary>
       <description>Optional sections shown inside the expanded Nomon Island view. Active media, unread notifications, and active Focus timers appear automatically.</description>
     </key>

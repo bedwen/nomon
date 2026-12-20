@@ -42,16 +42,16 @@ import {FullscreenRevealCoordinator} from '../extensions/island/ui/fullscreenRev
 import {ResourceTracker} from '../shared/lifecycle.js';
 
 describe('Island Simplification: Expanded Sections Logic', () => {
-    test('defaults to minimalist workspaces and volume cards', () => {
-        assertDeepEqual(DEFAULT_EXPANDED_SECTIONS, ['workspaces', 'volume']);
+    test('defaults to minimalist workspaces, volume, and inset cards', () => {
+        assertDeepEqual(DEFAULT_EXPANDED_SECTIONS, ['workspaces', 'volume', 'inset']);
         assert(EXPANDED_SECTION_DEFINITIONS.length === 6, 'Catalog should contain 6 configurable expanded sections');
     });
 
     test('sanitizeExpandedSections filters unknown IDs, deduplicates, and accepts empty arrays', () => {
         assertDeepEqual(sanitizeExpandedSections(['workspaces', 'invalid', 'volume', 'workspaces']), ['workspaces', 'volume']);
         assertDeepEqual(sanitizeExpandedSections([]), []);
-        assertDeepEqual(sanitizeExpandedSections(null), ['workspaces', 'volume']);
-        assertDeepEqual(sanitizeExpandedSections('not-an-array'), ['workspaces', 'volume']);
+        assertDeepEqual(sanitizeExpandedSections(null), ['workspaces', 'volume', 'inset']);
+        assertDeepEqual(sanitizeExpandedSections('not-an-array'), ['workspaces', 'volume', 'inset']);
     });
 
     test('isExpandedSectionEnabled and toggleExpandedSection maintain canonical order', () => {
@@ -280,8 +280,8 @@ describe('Island Simplification: Schema, Contextual UI, 3-Tab Prefs & Shared CSS
     test('schema defines expanded-sections with minimalist default', async () => {
         const schemaSrc = await readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml');
         assert(schemaSrc.includes('name="expanded-sections" type="as"'), 'Schema must define expanded-sections string array key');
-        assert(schemaSrc.includes("<default>['workspaces', 'volume']</default>"),
-            'expanded-sections default must be minimalist [workspaces, volume]');
+        assert(schemaSrc.includes("<default>['workspaces', 'volume', 'inset']</default>"),
+            'expanded-sections default must be minimalist [workspaces, volume, inset]');
     });
 
     test('contextual cards collapse cleanly when idle or disabled', async () => {
