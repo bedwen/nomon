@@ -10,7 +10,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {readTextFile, writeTextFile} from '../lib/shared/async.js';
+import {ensureDirectoryAsync, readTextFile, writeTextFile} from '../lib/shared/async.js';
 import {
     appendSession,
     deserializeSessions,
@@ -57,10 +57,10 @@ export class FocusStorageService {
         return this._sessionsPath;
     }
 
-    _ensureDir() {
+    async _ensureDir(cancellable = null) {
         if (this._dirReady)
             return;
-        GLib.mkdir_with_parents(this._baseDir, OWNER_DIR_MODE);
+        await ensureDirectoryAsync(this._baseDir, cancellable, OWNER_DIR_MODE);
         this._dirReady = true;
     }
 
@@ -81,7 +81,7 @@ export class FocusStorageService {
             if (this._disposed)
                 return;
             try {
-                this._ensureDir();
+                await this._ensureDir();
                 const current = await this.loadSessions();
                 const updated = appendSession(current, sessionRecord);
                 await writeTextFile(this._sessionsPath, serializeSessions(updated));

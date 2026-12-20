@@ -203,7 +203,7 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         strip_js_comments "$file" > "$TMP_STRIPPED"
 
         # Synchronous file/subprocess APIs block the GNOME Shell / GTK main thread
-        if grep -E '\b(spawn_command_line_sync|spawn_sync|load_contents|replace_contents|file_get_contents|file_set_contents|file_test|query_exists|query_info|enumerate_children|next_file|communicate_utf8)[[:space:]]*\(' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+        if grep -E '\b(spawn_command_line_sync|spawn_sync|load_contents|replace_contents|file_get_contents|file_set_contents|file_test|query_exists|query_info|enumerate_children|next_file|communicate_utf8|mkdir_with_parents|make_directory_with_parents)[[:space:]]*\(' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
             echo "[ERROR] Synchronous file/subprocess I/O detected ($rel):"
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
@@ -311,6 +311,36 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
             echo "[WARN] Skipping JavaScript syntax validation (neither gjs nor node is installed)."
             WARNINGS=$((WARNINGS + 1))
         fi
+    fi
+fi
+
+# 2b. Validate showcase script syntax (docs/app.js)
+if [[ -f "$ROOT_DIR/docs/app.js" ]]; then
+    if command -v node >/dev/null 2>&1; then
+        if ! node --check "$ROOT_DIR/docs/app.js" > "$TMP_MATCHES" 2>&1; then
+            echo "[ERROR] JavaScript syntax error (docs/app.js):"
+            cat "$TMP_MATCHES"
+            ERRORS=$((ERRORS + 1))
+        fi
+    elif command -v gjs >/dev/null 2>&1 && gjs -c "if (typeof Reflect.parse !== 'function') imports.system.exit(1);" >/dev/null 2>&1; then
+        SYNTAX_RC=0
+        gjs -c "
+            const GLib = imports.gi.GLib;
+            const decoder = new TextDecoder('utf-8');
+            try {
+                const [, bytes] = GLib.file_get_contents(ARGV[0]);
+                Reflect.parse(decoder.decode(bytes), {target: 'script', source: 'docs/app.js'});
+            } catch (err) {
+                print('[ERROR] JavaScript syntax error (docs/app.js): ' + (err?.message ?? err));
+                imports.system.exit(1);
+            }
+        " "$ROOT_DIR/docs/app.js" || SYNTAX_RC=$?
+        if [[ "$SYNTAX_RC" -ne 0 ]]; then
+            ERRORS=$((ERRORS + 1))
+        fi
+    else
+        echo "[WARN] Skipping docs/app.js syntax validation (neither node nor gjs is installed)."
+        WARNINGS=$((WARNINGS + 1))
     fi
 fi
 

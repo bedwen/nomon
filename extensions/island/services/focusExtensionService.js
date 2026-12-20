@@ -38,7 +38,7 @@ export class FocusExtensionService {
         this._extensionManager = extensionManager;
         this._state = {...UNAVAILABLE_STATE};
         this._proxy = null;
-        this._proxySignalIds = [];
+        this._proxyScope = null;
         this._watchId = 0;
         this._busAvailable = false;
         this._connectScope = null;
@@ -127,7 +127,8 @@ export class FocusExtensionService {
 
             this._clearProxy();
             this._proxy = proxy;
-            const sigId = proxy.connect('g-signal', (_p, _sender, signalName, params) => {
+            this._proxyScope = this._tracker.createScope();
+            this._proxyScope.connect(proxy, 'g-signal', (_p, _sender, signalName, params) => {
                 if (this._disposed || signalName !== 'StateChanged')
                     return;
                 try {
@@ -140,7 +141,6 @@ export class FocusExtensionService {
                     // Malformed signal payload
                 }
             });
-            this._proxySignalIds.push(sigId);
 
             this._busAvailable = true;
             this._lastAnchorKey = '';
@@ -163,17 +163,9 @@ export class FocusExtensionService {
     }
 
     _clearProxy() {
-        if (this._proxy) {
-            for (const id of this._proxySignalIds) {
-                try {
-                    this._proxy.disconnect(id);
-                } catch {
-                    // Already disconnected
-                }
-            }
-            this._proxySignalIds.length = 0;
-            this._proxy = null;
-        }
+        this._proxyScope?.dispose();
+        this._proxyScope = null;
+        this._proxy = null;
     }
 
     _setUnavailable() {

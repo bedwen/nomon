@@ -22,6 +22,7 @@ import {
     dbusCallJson,
     dbusGetProperty,
     disconnectCancellableHandler,
+    ensureDirectoryAsync,
     execCommand,
     listDirectory,
     readTextFile,
@@ -94,6 +95,40 @@ describe('shared/async.js - Async I/O & Subprocess Helpers', () => {
 
             await assertRejects(() => readTextFile(filePath, cancelled));
             await assertRejects(() => writeTextFile(filePath, 'new', cancelled));
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ensureDirectoryAsync() creates nested directories asynchronously, is idempotent, applies mode, and respects cancellation', async () => {
+        const tmpDir = createTempDir();
+        try {
+            const nestedDir = GLib.build_filenamev([tmpDir, 'level1', 'level2', 'images']);
+            await ensureDirectoryAsync(nestedDir, null, 0o700);
+
+            const dirFile = Gio.File.new_for_path(nestedDir);
+            assertEqual(dirFile.query_exists(null), true);
+            const info = dirFile.query_info('standard::type,unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+            assertEqual(info.get_file_type(), Gio.FileType.DIRECTORY);
+            assertEqual(info.get_attribute_uint32('unix::mode') & 0o777, 0o700);
+
+            // Idempotent when called again on existing directory
+            await ensureDirectoryAsync(nestedDir, null, 0o700);
+
+            // Pre-cancelled cancellable rejects without creating the target directory
+            const cancelledDir = GLib.build_filenamev([tmpDir, 'should-not-exist']);
+            const cancellable = new Gio.Cancellable();
+            cancellable.cancel();
+            const cancelErr = await assertRejects(() => ensureDirectoryAsync(cancelledDir, cancellable));
+            assert(
+                cancelErr.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED),
+                `Expected Gio.IOErrorEnum.CANCELLED, got: ${cancelErr}`
+            );
+            assertEqual(Gio.File.new_for_path(cancelledDir).query_exists(null), false);
+
+            // Invalid path rejects with TypeError
+            const typeErr = await assertRejects(() => ensureDirectoryAsync(''));
+            assert(typeErr instanceof TypeError, `Expected TypeError, got ${typeErr}`);
         } finally {
             removeDirRecursive(tmpDir);
         }
