@@ -148,7 +148,6 @@ export class SalahExtensionService {
                 SALAH_DBUS_PATH,
                 SALAH_DBUS_INTERFACE,
                 'GetState',
-                null,
                 {replyType: '(s)', cancellable}
             );
             if (this._disposed || scope.disposed)
@@ -213,7 +212,6 @@ export class SalahExtensionService {
             SALAH_DBUS_PATH,
             SALAH_DBUS_INTERFACE,
             'OpenPreferences',
-            null,
             {replyType: '(b)'}
         ).catch(() => {});
     }

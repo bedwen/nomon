@@ -506,4 +506,40 @@ describe('Nomon File - triggerPolicy & layering', () => {
             assert(!/from\s+['"]\.\.\/services\//.test(src), `ui/${f} must not import services/`);
         }
     });
+
+    test('fileMenuController and dropCapsuleView avoid stage signal leaks and use Mtk.Rectangle monitor lookup', async () => {
+        const menuSrc = await readTextFile('extensions/file/ui/fileMenuController.js');
+        const capsuleSrc = await readTextFile('extensions/file/ui/dropCapsuleView.js');
+
+        assert(
+            menuSrc.includes('this._tracker.disconnect(global.stage, this._stageCaptureId)'),
+            'fileMenuController must pass global.stage to ResourceTracker.disconnect'
+        );
+        assert(
+            !/this\._tracker\.disconnect\(\s*[^,)]+\s*\)/.test(menuSrc),
+            'fileMenuController must not call 1-arg ResourceTracker.disconnect(id)'
+        );
+
+        for (const [name, src] of [['fileMenuController', menuSrc], ['dropCapsuleView', capsuleSrc]]) {
+            assert(src.includes("import Mtk from 'gi://Mtk'"), `${name} must import gi://Mtk`);
+            assert(
+                src.includes('new Mtk.Rectangle(') && src.includes('get_monitor_index_for_rect'),
+                `${name} must use global.display.get_monitor_index_for_rect with Mtk.Rectangle`
+            );
+            assert(
+                !src.includes('findMonitorIndexForRect'),
+                `${name} must not call removed findMonitorIndexForRect`
+            );
+        }
+    });
+
+    test('fileProcessorService avoids forbidden gi://Gdk and gi://Gtk imports and uses Cairo.PDFSurface', async () => {
+        const src = await readTextFile('extensions/file/services/fileProcessorService.js');
+
+        assert(!/from\s+['"]gi:\/\/Gdk['"]/.test(src), 'fileProcessorService must not import gi://Gdk');
+        assert(!/from\s+['"]gi:\/\/Gtk['"]/.test(src), 'fileProcessorService must not import gi://Gtk');
+        assert(!src.includes('cairo_set_source_pixbuf'), 'fileProcessorService must not call removed Gdk.cairo_set_source_pixbuf');
+        assert(src.includes('new Cairo.PDFSurface('), 'fileProcessorService must use Cairo.PDFSurface');
+        assert(src.includes('Cairo.ImageSurface.createFromPNG('), 'fileProcessorService must load staged PNG into Cairo.ImageSurface');
+    });
 });

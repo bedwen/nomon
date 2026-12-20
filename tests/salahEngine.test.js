@@ -6,6 +6,7 @@
  */
 
 import {describe, test, assert, assertEqual} from './harness.js';
+import {readTextFile} from '../shared/async.js';
 import {
     interpolateAngles,
     julianDay,
@@ -820,5 +821,17 @@ describe('Prayer Engine: Hijri Calendar & Reminder Logic', () => {
         });
         assertEqual(beforeSunrise.length, 0, 'Sunrise must not emit prayer reminder');
         assertEqual(FIVE_SALAH.includes('sunrise'), false);
+    });
+
+    test('salahExtensionService invokes dbusCall with options object as 5th argument', async () => {
+        const src = await readTextFile('extensions/island/services/salahExtensionService.js');
+        assert(
+            !/dbusCall\([\s\S]*?'GetState'\s*,\s*null\s*,/.test(src),
+            'GetState dbusCall must not pass an extra null 5th argument'
+        );
+        assert(
+            !/dbusCall\([\s\S]*?'OpenPreferences'\s*,\s*null\s*,/.test(src),
+            'OpenPreferences dbusCall must not pass an extra null 5th argument'
+        );
     });
 });

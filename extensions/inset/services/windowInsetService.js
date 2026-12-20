@@ -387,7 +387,7 @@ export class WindowInsetService {
                 const deferred = this._pendingWindows.get(metaWindow);
                 if (deferred) {
                     this._pendingWindows.delete(metaWindow);
-                    this._scheduleWindowSlot(metaWindow, deferred.slot, {
+                    this._scheduleApply(metaWindow, deferred.slot, {
                         fromAutoMaximize: deferred.fromAutoMaximize,
                     });
                 }

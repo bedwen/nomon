@@ -243,4 +243,62 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
             assert(!/from\s+['"]\.\.\/services\//.test(src), `ui/${f} must not import services/`);
         }
     });
+
+    test('clipController disconnects global.stage with 2 args, supports TOUCH_BEGIN, uses Mtk.Rectangle, and aligns auto-paste delay', async () => {
+        const src = await readTextFile('extensions/clip/ui/clipController.js');
+
+        // Zero 1-argument ResourceTracker.disconnect(id) calls
+        assert(
+            src.includes('this._tracker.disconnect(global.stage, this._stageCaptureId)'),
+            'clipController must pass global.stage to ResourceTracker.disconnect'
+        );
+        assert(
+            !/this\._tracker\.disconnect\(\s*[^,)]+\s*\)/.test(src),
+            'clipController must not call 1-arg ResourceTracker.disconnect(id)'
+        );
+
+        // Touchscreen dismissal alongside pointer press
+        assert(
+            src.includes('Clutter.EventType.TOUCH_BEGIN'),
+            'clipController must dismiss palette on TOUCH_BEGIN outside taps'
+        );
+
+        // GNOME Shell 50/51 Mtk.Rectangle monitor lookup
+        assert(src.includes("import Mtk from 'gi://Mtk'"), 'clipController must import gi://Mtk');
+        assert(
+            src.includes('new Mtk.Rectangle(') && src.includes('get_monitor_index_for_rect'),
+            'clipController must use global.display.get_monitor_index_for_rect with Mtk.Rectangle'
+        );
+        assert(
+            !src.includes('findMonitorIndexForRect'),
+            'clipController must not call removed findMonitorIndexForRect'
+        );
+
+        // Auto-paste scheduling aligned past close animation (NOMON_MOTION.microMs = 120 ms)
+        assert(
+            src.includes('AUTO_PASTE_CLOSE_DELAY_MS = NOMON_MOTION.microMs + 20'),
+            'clipController must delay auto-paste past NOMON_MOTION.microMs'
+        );
+    });
+
+    test('clipboardMonitorService uses native GLib SHA-256, per-transfer cancellable timeout, and stale-capture guards', async () => {
+        const src = await readTextFile('extensions/clip/services/clipboardMonitorService.js');
+
+        assert(
+            src.includes('GLib.compute_checksum_for_bytes(GLib.ChecksumType.SHA256, bytes)'),
+            'clipboardMonitorService must hash image bytes natively via GLib.compute_checksum_for_bytes'
+        );
+        assert(
+            !src.includes('computeSimpleHash(rawData)'),
+            'clipboardMonitorService must not run JS FNV-1a loop on image bytes'
+        );
+        assert(
+            src.includes('TRANSFER_TIMEOUT_MS') && src.includes('this._cancelActiveTransfer()'),
+            'clipboardMonitorService must enforce per-transfer cancellable timeout and cancellation'
+        );
+        assert(
+            src.includes('this._tracker.disposed || seq !== this._captureSeq'),
+            'clipboardMonitorService must guard post-await continuations with disposed and _captureSeq'
+        );
+    });
 });
