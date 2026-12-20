@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nomon — Quiet tools for GNOME</title>
+  <meta name="description" content="Six small GNOME Shell extensions and native apps built to stay out of your way, sharing one calm obsidian design language.">
+  <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Nomon home">
+        <img class="brand-logo" src="./assets/nomon-logo.svg" alt="" aria-hidden="true">
+        <img class="brand-wordmark" src="./assets/nomon-wordmark-only.svg" alt="nomon">
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="#moments">Moments</a>
+        <a href="#suite">Suite</a>
+        <a href="#install" class="hide-sm">Install</a>
+        <a href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="container">
+        <div class="hero-intro">
+          <div class="hero-copy">
+            <h1>Quiet tools for GNOME.</h1>
+            <p>Six small extensions and native apps built to stay out of your way, sharing one calm obsidian visual language.</p>
+          </div>
+          <div class="hero-action">
+            <span>$ make install</span>
+            <button class="copy-btn" type="button" data-copy="make install">Copy</button>
+          </div>
+        </div>
+
+        <div class="stage-frame" id="stage" aria-label="Interactive Nomon desktop preview">
+          <div class="radial-toast" id="stageToast" role="status" aria-live="polite"></div>
+
+          <!-- Top Cluster: Real Nomon Island + Companion Focus Capsule -->
+          <div class="top-cluster">
+            <div class="island-shell" id="islandShell">
+              <button class="island-compact" id="islandCompactBtn" type="button" aria-expanded="false" aria-controls="islandExpanded" title="Click to expand Nomon Island">
+                <span class="ws-num-pill" id="compactWsNum">1</span>
+                <span class="island-inline-focus" id="islandInlineFocus">
+                  <span class="focus-dot" id="inlineFocusDot"></span>
+                  <span id="inlineFocusTime">25:00</span>
+                </span>
+                <span class="island-clock" id="islandClock">18:58</span>
+                <span class="island-notif-wrap" id="compactNotifWrap" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 11H3.5l1-1.5V6.5a3.5 3.5 0 1 1 7 0v3l1 1.5z"/><path d="M6.5 13a1.5 1.5 0 0 0 3 0"/></svg>
+                  <span class="island-notif-dot"></span>
+                </span>
+                <span class="island-dnd-icon" id="compactDndIcon" title="Do Not Disturb active" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2l12 12"/><path d="M5.5 4.2A3.5 3.5 0 0 1 11.5 6.5v2.2"/><path d="M12 11H3.5l1-1.5V6.5"/></svg>
+                </span>
+                <span class="island-battery">
+                  <svg width="14" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1" y="1.5" width="12" height="7" rx="1.5"/><rect x="2.6" y="3.1" width="8.8" height="3.8" rx="0.6" fill="currentColor" stroke="none"/><rect x="14" y="3.5" width="1.2" height="3" rx="0.4" fill="currentColor" stroke="none"/></svg>
+                  <span>100%</span>
+                </span>
+              </button>
+
+              <!-- Exact Micro-Capsule Replica -->
+              <button class="island-micro" id="islandMicroBtn" type="button" aria-label="Restore Island from micro-capsule" title="Restore top bar">
+                <span class="micro-active-pill"></span>
+                <span class="micro-dot"></span>
+                <span class="micro-edge-dot"></span>
+                <span class="micro-status-dot"></span>
+              </button>
+
+              <!-- Expanded Nomon Island Card -->
+              <div class="island-expanded" id="islandExpanded">
+                <div class="exp-header">
+                  <span class="exp-date" id="expandedDate">Sun, Dec 20 · 18:58</span>
+                  <div class="exp-header-actions">
+                    <button class="exp-icon-btn" type="button" title="Activities Overview" aria-label="Overview">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg>
+                    </button>
+                    <button class="exp-icon-btn" type="button" title="Calendar" aria-label="Calendar">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M5 1.5v3M11 1.5v3M2 6.5h12"/></svg>
+                    </button>
+                    <button class="exp-icon-btn" type="button" id="modeToggleIconBtn" title="Switch Focus Side / Inline mode" aria-label="Toggle Focus Display Mode">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M11.5 2.5l2 2L6 12l-3 1 1-3 7.5-7.5z"/></svg>
+                    </button>
+                    <button class="exp-icon-btn" id="islandCloseBtn" type="button" title="Collapse" aria-label="Collapse Island">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 50/50 Split Row: Workspaces | Mini Quick Actions -->
+                <div class="exp-split-row">
+                  <div class="exp-card">
+                    <div class="exp-ws-bar">
+                    <button class="exp-ws-btn is-active" type="button" data-ws="1" aria-pressed="true">1</button>
+                    <button class="exp-ws-btn" type="button" data-ws="2" aria-pressed="false">2</button>
+                    <button class="exp-ws-btn" type="button" data-ws="3" aria-pressed="false">3</button>
+                    </div>
+                  </div>
+                  <div class="exp-card">
+                    <div class="exp-mini-actions">
+                      <button class="exp-mini-btn" type="button" id="expDndBtn" title="Do Not Disturb" aria-label="Do Not Disturb" aria-pressed="false">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 2l12 12"/><path d="M5.5 4.2A3.5 3.5 0 0 1 11.5 6.5v2.2"/><path d="M12 11H3.5l1-1.5V6.5"/></svg>
+                      </button>
+                      <button class="exp-mini-btn" type="button" id="expNightBtn" title="Night Light" aria-label="Night Light" aria-pressed="false">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M12.5 10.5A5.5 5.5 0 0 1 5.5 3.5a5.5 5.5 0 1 0 7 7z"/></svg>
+                      </button>
+                      <button class="exp-mini-btn" type="button" title="Quick Tools" id="expQuickToolsBtn" aria-label="Open Quick Tools">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3.5" width="12" height="9" rx="2"/><circle cx="8" cy="8" r="2"/></svg>
+                      </button>
+                      <button class="exp-mini-btn" type="button" title="Lock" aria-label="Lock">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3.5" y="7" width="9" height="6.5" rx="1.6"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Inset Controls Bar -->
+                <div class="exp-card exp-chip-bar">
+                  <button class="exp-chip is-active" type="button" id="expInsetBtn" aria-pressed="true">Inset</button>
+                  <button class="exp-chip" type="button" id="expAutoTileBtn" aria-pressed="false">Auto-Tile</button>
+                </div>
+
+                <!-- Focus Controls Bar -->
+                <div class="exp-card exp-chip-bar">
+                  <button class="exp-chip" type="button" id="expandedFocusToggle">Focus · 25:00</button>
+                  <button class="exp-chip" type="button" id="expandedFocusSkip" style="flex:0 0 auto;">Skip</button>
+                  <button class="exp-chip" type="button" id="expandedFocusMode" style="flex:0 0 auto;">Side</button>
+                </div>
+
+                <!-- Volume Row -->
+                <div class="exp-card exp-volume-row">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/></svg>
+                  <input id="expVolumeRange" type="range" min="0" max="100" value="72" aria-label="Volume">
+                  <span id="expVolumeText">72%</span>
+                </div>
+
+                <!-- Media Card -->
+                <div class="exp-card exp-media-card">
+                  <div class="exp-art"></div>
+                  <div class="exp-media-meta">
+                    <div class="exp-media-title">Still Water</div>
+                    <div class="exp-media-artist">Ambient Tapes</div>
+                  </div>
+                  <button class="exp-mini-btn" type="button" id="expMediaPlayBtn" aria-label="Play or pause">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3" width="2.8" height="10" rx="0.8"/><rect x="9.2" y="3" width="2.8" height="10" rx="0.8"/></svg>
+                  </button>
+                </div>
+
+                <!-- Notifications Section -->
+                <div class="exp-card" id="expNotifCard">
+                  <div class="exp-notif-header">
+                    <span id="expNotifCount">Notifications (1)</span>
+                    <button class="exp-clear-btn" type="button" id="expClearNotifBtn">Clear</button>
+                  </div>
+                  <div class="exp-notif-row" id="expNotifRow">
+                    <span class="exp-notif-text">
+                      <strong>Nomon Focus</strong>
+                      <span>Ready for your afternoon sprint.</span>
+                    </span>
+                    <button class="exp-clear-btn" type="button" id="expDismissNotifBtn" aria-label="Dismiss notification">×</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Nomon Focus Companion Capsule -->
+            <div class="focus-capsule" id="focusCapsule" aria-label="Nomon Focus companion capsule">
+              <button class="focus-capsule-open" type="button" id="capsuleOpenBtn" title="Click to toggle Focus timer">
+                <span class="focus-dot" id="capsuleFocusDot"></span>
+                <span class="focus-capsule-time" id="capsuleFocusTime">25:00</span>
+              </button>
+              <div class="focus-cap-actions">
+                <button class="focus-cap-btn" id="capsuleToggleBtn" type="button" aria-label="Start or pause focus timer" title="Start or pause">
+                  <svg id="capsuleToggleIcon" width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 2.5l9 5.5-9 5.5V2.5z"/></svg>
+                </button>
+                <button class="focus-cap-btn" id="capsuleSkipBtn" type="button" aria-label="Skip current phase" title="Skip phase">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M2.5 3l6.5 5-6.5 5V3zm7 0h2v10h-2V3z"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Desktop Windows: authentic GNOME Libadwaita apps + Nomon Focus (obsidian) -->
+          <div class="stage-windows" aria-hidden="true">
+            <article class="win win-gnome win-notes">
+              <div class="gnome-headerbar">
+                <span class="gnome-hdr-btn" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg>
+                </span>
+                <span class="gnome-title">
+                  <strong>notes.md</strong>
+                  <span>~/Documents</span>
+                </span>
+                <span class="gnome-close-btn" aria-hidden="true">×</span>
+              </div>
+              <div class="gnome-editor-body">
+                <h3>Afternoon reading</h3>
+                <p>Keep the screen quiet until the timer ends. No banners, no stacked windows, nothing asking for attention.</p>
+                <ul class="gnome-checklist">
+                  <li class="is-done"><span class="gnome-check done"></span>Review chapter notes</li>
+                  <li><span class="gnome-check"></span>Sketch weekend route</li>
+                  <li><span class="gnome-check"></span>Export trip photos</li>
+                </ul>
+              </div>
+            </article>
+
+            <article class="win win-gnome win-music">
+              <div class="gnome-headerbar">
+                <span class="gnome-hdr-btn" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.2"/><path d="M10.5 10.5L13.5 13.5"/></svg>
+                </span>
+                <span class="gnome-title">
+                  <strong>Music</strong>
+                </span>
+                <span class="gnome-close-btn" aria-hidden="true">×</span>
+              </div>
+              <div class="gnome-music-body">
+                <div class="gnome-music-row">
+                  <div class="gnome-album-art">
+                    <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="1.3"><path d="M6.5 11.5V4l6-1.5v7.5"/><circle cx="4.8" cy="11.5" r="1.7"/><circle cx="10.8" cy="10" r="1.7"/></svg>
+                  </div>
+                  <div class="gnome-music-meta">
+                    <div class="gnome-music-title">Still Water</div>
+                    <div class="gnome-music-artist" id="gnomeMusicStatus">Ambient Tapes · Playing</div>
+                  </div>
+                </div>
+                <div class="gnome-playerbar">
+                  <span class="gnome-play-circle" id="gnomePlayCircle">
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3" width="2.8" height="10" rx="0.8"/><rect x="9.2" y="3" width="2.8" height="10" rx="0.8"/></svg>
+                  </span>
+                  <div class="gnome-progress-wrap">
+                    <div class="gnome-progress-track"><div class="gnome-progress-fill"></div></div>
+                    <div class="gnome-music-times"><span>1:42</span><span>4:06</span></div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="win win-nomon win-focus">
+              <div class="win-titlebar">
+                <span class="nomon-win-brand">Nomon Focus</span>
+                <span class="nomon-win-tag">Deep Work</span>
+              </div>
+              <div class="focus-pane-body">
+                <div class="focus-pane-left">
+                  <div class="mini-ring"></div>
+                  <div>
+                    <div class="focus-pane-label">Remaining</div>
+                    <div class="focus-pane-time" id="paneFocusTime">25:00</div>
+                  </div>
+                </div>
+                <div class="focus-pane-meta">
+                  <div>Brown Noise</div>
+                  <div>Auto DND on</div>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Real Nomon File Radial Wheel (exact 5-slice annular geometry + sub-arcs) -->
+          <div class="overlay-radial" id="radialOverlay" role="dialog" aria-label="Nomon File radial menu" aria-hidden="true" inert>
+            <div class="radial-wrap">
+              <svg class="radial-svg" id="radialSvg" viewBox="0 0 456 456" xmlns="http://www.w3.org/2000/svg"></svg>
+              <div class="radial-hub">
+                <strong id="radialHubTitle">sample-image.png</strong>
+                <span id="radialHubSub">Esc to cancel</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Nomon Clip Palette -->
+          <div class="overlay-clip" id="clipOverlay" role="dialog" aria-label="Nomon Clip clipboard palette" aria-hidden="true" inert>
+            <div class="clip-header">
+              <input class="clip-search" id="clipSearchInput" type="search" placeholder="Search clipboard &amp; snippets…" aria-label="Search clipboard">
+              <button class="clip-hdr-btn" id="clipIncognitoBtn" type="button" title="Incognito mode" aria-label="Toggle incognito mode" aria-pressed="false">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8l5 2v4c0 3.2-2.2 5.4-5 6.4-2.8-1-5-3.2-5-6.4v-4l5-2z"/></svg>
+              </button>
+              <button class="clip-hdr-btn" id="clipClearBtn" type="button" title="Clear unpinned" aria-label="Clear unpinned entries">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 9h5.6l.7-9"/></svg>
+              </button>
+            </div>
+            <div class="clip-incognito-banner" id="clipIncognitoBanner">Incognito active — new copies are paused</div>
+            <div class="clip-filters" role="group" aria-label="Filter clipboard">
+              <button class="clip-filter is-active" type="button" data-clip-filter="all">All</button>
+              <button class="clip-filter" type="button" data-clip-filter="pinned">Pinned</button>
+              <button class="clip-filter" type="button" data-clip-filter="image">Images</button>
+              <button class="clip-filter" type="button" data-clip-filter="link">Links</button>
+              <button class="clip-filter" type="button" data-clip-filter="color">Colors</button>
+            </div>
+            <div class="clip-list" id="clipList" role="listbox" aria-label="Clipboard entries"></div>
+            <div class="clip-footer">
+              <span>Enter Copy</span>
+              <span>Ctrl+P Pin</span>
+              <span>Ctrl+Del Remove</span>
+              <span>Esc Close</span>
+            </div>
+          </div>
+
+          <!-- Nomon Manager Split-View Window -->
+          <div class="overlay-manager" id="managerOverlay" role="dialog" aria-label="Nomon Manager preview" aria-hidden="true" inert>
+            <div class="manager-win">
+              <aside class="mgr-sidebar">
+                <div class="mgr-brand">
+                  <img class="mgr-logo" src="./assets/nomon-logo.svg" alt="" aria-hidden="true">
+                  <img class="mgr-wordmark" src="./assets/nomon-wordmark-only.svg" alt="nomon">
+                </div>
+                <div class="mgr-list" id="mgrList" role="listbox" aria-label="Nomon extensions"></div>
+              </aside>
+              <section class="mgr-detail">
+                <div class="mgr-detail-top">
+                  <div>
+                    <h3 id="mgrDetailTitle">Island</h3>
+                    <span class="mgr-detail-id" id="mgrDetailId">island@nomon.local</span>
+                  </div>
+                  <span class="mgr-status-pill" id="mgrDetailStatus">Active</span>
+                </div>
+                <div class="mgr-preview-box" id="mgrPreviewBox" aria-hidden="true"></div>
+                <p class="mgr-detail-desc" id="mgrDetailDesc">Floating obsidian top bar with workspaces, media, notifications, and micro-capsule mode.</p>
+                <div class="mgr-actions">
+                  <button class="mgr-btn is-primary" type="button" id="mgrToggleBtn">Disable</button>
+                  <button class="mgr-btn" type="button" id="mgrPrefsBtn">Preferences</button>
+                  <button class="mgr-btn" type="button" id="mgrCheckBtn">Run Check</button>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <!-- Quick Tools Switcher -->
+          <div class="quick-switcher" id="quickSwitcher" role="group" aria-label="Quick tools mode" inert>
+            <button type="button" id="quickRadialBtn" class="is-active" aria-pressed="true">File Radial</button>
+            <button type="button" id="quickClipBtn" aria-pressed="false">Clip Palette</button>
+          </div>
+
+          <!-- Floating GNOME Dock (distinct native GNOME app colors vs Nomon Focus) -->
+          <div class="stage-dock" id="stageDock" aria-hidden="true">
+            <span class="dock-item dock-editor is-running" title="Text Editor">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="3" y="2" width="10" height="12" rx="2"/><path d="M5.5 6h5M5.5 9h3.5"/></svg>
+            </span>
+            <span class="dock-item dock-music is-running" title="Music">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M6.5 11.5V4l6-1.5v7.5"/><circle cx="4.8" cy="11.5" r="1.7"/><circle cx="10.8" cy="10" r="1.7"/></svg>
+            </span>
+            <span class="dock-item dock-nomon-focus" id="dockFocusItem" title="Nomon Focus">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8.5" r="4.8"/><path d="M8 6v2.6l1.8 1.2"/></svg>
+            </span>
+            <span class="dock-item dock-files" title="Files">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7z"/></svg>
+            </span>
+            <span class="dock-item dock-terminal" title="Terminal">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5l2.2 1.8L5 10M8.5 10h2.5"/></svg>
+            </span>
+            <span class="dock-divider"></span>
+            <span class="dock-item dock-apps" title="Show Apps">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="3.5" r="1.2"/><circle cx="8" cy="3.5" r="1.2"/><circle cx="12.5" cy="3.5" r="1.2"/><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/><circle cx="3.5" cy="12.5" r="1.2"/><circle cx="8" cy="12.5" r="1.2"/><circle cx="12.5" cy="12.5" r="1.2"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="stage-bar">
+          <div class="scene-tabs" role="tablist" aria-label="Desktop scenes">
+            <button class="scene-tab" type="button" role="tab" aria-selected="true" data-scene="focus">Focus</button>
+            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="workspace">Workspace</button>
+            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="tools">Quick Tools</button>
+            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="manager">Manager</button>
+            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="fullscreen">Fullscreen</button>
+          </div>
+          <p class="scene-hint" id="sceneHint" role="status" aria-live="polite">Click the timer to start, or click the bar to expand all controls.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="moments">
+      <div class="container">
+        <div class="section-header">
+          <h2>Everyday moments</h2>
+          <p>Designed around what happens during a normal day on your desktop, not a checklist of settings.</p>
+        </div>
+
+        <div class="moments-grid">
+          <article class="moment">
+            <h3>Protect a deep-work sprint</h3>
+            <p>Start a 25-minute session in one click while Do Not Disturb turns on automatically and a compact timer sits beside the top bar.</p>
+            <button class="text-link" type="button" data-try="focus">Show in preview →</button>
+          </article>
+
+          <article class="moment">
+            <h3>Stop dragging overlapping windows</h3>
+            <p>Auto-tile windows per workspace with balanced gaps that clear Nomon Island and floating docks—without reserving screen edges.</p>
+            <button class="text-link" type="button" data-try="workspace">Show in preview →</button>
+          </article>
+
+          <article class="moment">
+            <h3>Convert files &amp; recall copies in place</h3>
+            <p>Open a radial menu with Super+Right-Click to convert, compress, archive, or strip metadata—and pull back text, links, colors, or images with Super+V.</p>
+            <button class="text-link" type="button" data-try="tools">Show in preview →</button>
+          </article>
+
+          <article class="moment">
+            <h3>Watch without a bar in your way</h3>
+            <p>Let the top bar rest as a quiet dot while you work, and hide the Focus capsule completely whenever a window enters fullscreen.</p>
+            <button class="text-link" type="button" data-try="fullscreen">Show in preview →</button>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="suite">
+      <div class="container">
+        <div class="section-header">
+          <h2>The suite</h2>
+          <p>Install all six together or use only the pieces you want. Every module runs independently.</p>
+        </div>
+
+        <div class="suite-list">
+          <article class="suite-row">
+            <h3>Island</h3>
+            <p>Floating obsidian top bar with reorderable modules, live media card, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.</p>
+            <button class="text-link" type="button" data-try="island">Preview →</button>
+          </article>
+          <article class="suite-row">
+            <h3>Inset</h3>
+            <p>Automatic BSP tiling and maximized window padding with custom gaps, split rotation, directional swapping, and smart dock clearance.</p>
+            <button class="text-link" type="button" data-try="workspace">Preview →</button>
+          </article>
+          <article class="suite-row">
+            <h3>File</h3>
+            <p>Cursor radial wheel for non-destructive Convert, Clean (metadata strip), Compress, Archive (ZIP / TAR.ZST), Merge PDF, and SHA-256 checksums.</p>
+            <button class="text-link" type="button" data-try="file">Preview →</button>
+          </article>
+          <article class="suite-row">
+            <h3>Clip</h3>
+            <p>Local clipboard palette with search, category filters, pinned snippets, incognito pause, color swatches, and password-manager exclusion.</p>
+            <button class="text-link" type="button" data-try="clip">Preview →</button>
+          </article>
+          <article class="suite-row">
+            <h3>Focus</h3>
+            <p>Pomodoro timer with companion capsule or integrated Island mode, automatic DND, plus a native GTK 4 app with stats charts and GStreamer ambient sound.</p>
+            <button class="text-link" type="button" data-try="focus">Preview →</button>
+          </article>
+          <article class="suite-row">
+            <h3>Manager</h3>
+            <p>Native Libadwaita control center with live extension toggles, Cairo desktop previews, quality checks, and offline CLI update checks.</p>
+            <button class="text-link" type="button" data-try="manager">Preview →</button>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-header">
+          <h2>Install</h2>
+          <p>Requires GNOME Shell 50 and standard system libraries only—no external package managers.</p>
+        </div>
+
+        <div class="install-line">
+          <pre><code>git clone https://github.com/bedwen/nomon.git &amp;&amp; cd nomon &amp;&amp; make install</code></pre>
+          <button class="copy-btn" type="button" data-copy="git clone https://github.com/bedwen/nomon.git && cd nomon && make install">Copy</button>
+        </div>
+        <p class="install-note">Then run <code>make ui</code> to open Nomon Manager, toggle the extensions you want, and log out and back in on Wayland.</p>
+
+        <details class="tech-details">
+          <summary>Technical reference &amp; architecture</summary>
+          <div class="tech-body">
+            <ul class="invariants">
+              <li><strong>Zero runtime dependencies</strong> — pure GJS, St, Clutter, GTK 4, Libadwaita, and GStreamer.</li>
+              <li><strong>Non-blocking main thread</strong> — async Gio/GLib I/O and D-Bus helpers enforced statically.</li>
+              <li><strong>Zero cross-extension imports</strong> — modules communicate only via D-Bus, GSettings, and JSON.</li>
+              <li><strong>GPU-composited motion</strong> — animates only translation, scale, and opacity.</li>
+            </ul>
+
+            <div class="table-scroll">
+              <table class="ref-table">
+                <thead>
+                  <tr>
+                    <th>Module</th>
+                    <th>Identifier</th>
+                    <th>Interface / Schema</th>
+                    <th>Shortcut</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>Island</td><td>island@nomon.local</td><td>nomon-island</td><td>&lt;Super&gt;&lt;Alt&gt;i</td></tr>
+                  <tr><td>Inset</td><td>inset@nomon.local</td><td>nomon-inset</td><td>&lt;Super&gt;&lt;Alt&gt;t</td></tr>
+                  <tr><td>File</td><td>file@nomon.local</td><td>org.nomon.File</td><td>Super + Right-Click</td></tr>
+                  <tr><td>Clip</td><td>clip@nomon.local</td><td>org.nomon.Clip</td><td>&lt;Super&gt;v</td></tr>
+                  <tr><td>Focus</td><td>focus@nomon.local</td><td>org.nomon.Focus</td><td>&lt;Super&gt;&lt;Alt&gt;f</td></tr>
+                  <tr><td>Manager</td><td>local.nomon.Manager</td><td>GTK 4 / Adw</td><td>make ui</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="diagram-wrap" aria-label="Decoupled communication diagram">
+              <svg viewBox="0 0 760 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Decoupled contract diagram">
+                <rect x="8" y="16" width="196" height="52" rx="10" fill="none" stroke="rgba(255,255,255,0.18)"/>
+                <text x="106" y="40" text-anchor="middle" fill="#f5f5f7" font-family="ui-monospace, monospace" font-size="12">island@nomon.local</text>
+                <text x="106" y="57" text-anchor="middle" fill="rgba(245,245,247,0.56)" font-family="ui-monospace, monospace" font-size="10">optional host anchor</text>
+
+                <rect x="282" y="16" width="196" height="52" rx="10" fill="none" stroke="rgba(120,174,237,0.55)"/>
+                <text x="380" y="40" text-anchor="middle" fill="#f5f5f7" font-family="ui-monospace, monospace" font-size="12">focus@nomon.local</text>
+                <text x="380" y="57" text-anchor="middle" fill="rgba(120,174,237,0.9)" font-family="ui-monospace, monospace" font-size="10">org.nomon.Focus</text>
+
+                <rect x="556" y="16" width="196" height="52" rx="10" fill="none" stroke="rgba(255,255,255,0.18)"/>
+                <text x="654" y="40" text-anchor="middle" fill="#f5f5f7" font-family="ui-monospace, monospace" font-size="12">local.nomon.Focus</text>
+                <text x="654" y="57" text-anchor="middle" fill="rgba(245,245,247,0.56)" font-family="ui-monospace, monospace" font-size="10">GTK 4 · GStreamer</text>
+
+                <rect x="190" y="98" width="380" height="36" rx="8" fill="none" stroke="rgba(255,255,255,0.12)"/>
+                <text x="380" y="120" text-anchor="middle" fill="rgba(245,245,247,0.72)" font-family="ui-monospace, monospace" font-size="11">GSettings · ~/.local/share/nomon-focus/sessions.json</text>
+
+                <line x1="204" y1="42" x2="282" y2="42" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
+                <line x1="478" y1="42" x2="556" y2="42" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
+                <line x1="380" y1="68" x2="380" y2="98" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
+                <line x1="654" y1="68" x2="510" y2="98" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
+              </svg>
+            </div>
+
+            <pre class="cmd-list"><code>make ui                    <span class="cmd-dim"># Open Nomon Manager</span>
+make focus                 <span class="cmd-dim"># Open standalone Focus app</span>
+make install-focus-app     <span class="cmd-dim"># Install launcher and .desktop entry</span>
+make check &amp;&amp; make test    <span class="cmd-dim"># Static checks and unit tests</span>
+make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual test</span></code></pre>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>nomon</span>
+      <span>Built natively for GNOME</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

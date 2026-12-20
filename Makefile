@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 ROOT_DIR := $(CURDIR)
 
-.PHONY: help new build install uninstall pack check test ui focus install-focus-app uninstall-focus-app dev test-visual logs stitch-dry-run stitch-sync clean
+.PHONY: help new build install uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs stitch-dry-run stitch-sync clean
 
 help:
 	@echo "Nomon — Zero-Dependency GNOME Shell Extension Infrastructure"
@@ -18,6 +18,7 @@ help:
 	@echo "  make focus                         Open standalone GTK 4 / Libadwaita Focus app"
 	@echo "  make install-focus-app             Install ~/.local/bin/nomon-focus and .desktop entry"
 	@echo "  make uninstall-focus-app           Remove Focus launcher and .desktop entry"
+	@echo "  make site                          Serve docs/ locally on http://localhost:8080"
 	@echo "  make dev                           Start an isolated nested GNOME Shell session"
 	@echo "  make test-visual [EXT=slug]        Run isolated headless visual screenshot test"
 	@echo "  make logs                          Tail GNOME Shell logs for extensions"
@@ -59,6 +60,9 @@ install-focus-app:
 
 uninstall-focus-app:
 	@./scripts/install-focus-app.sh --uninstall
+
+site:
+	@python3 -m http.server 8080 --directory "$(ROOT_DIR)/docs"
 
 dev:
 	@./scripts/dev.sh $(EXT)
