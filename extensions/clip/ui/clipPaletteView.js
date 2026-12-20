@@ -8,11 +8,13 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
+import {resolveItemPreviewModel} from '../logic/imagePreview.js';
 import {computePaletteRect} from '../logic/paletteGeometry.js';
 
 const CHROME_OPTIONS = {
@@ -28,14 +30,13 @@ const FILTER_TABS = [
     {id: 'colors', label: 'Colors'},
 ];
 
-const KIND_ICONS = {
-    text: 'text-x-generic-symbolic',
-    code: 'utilities-terminal-symbolic',
-    url: 'web-browser-symbolic',
-    color: 'color-select-symbolic',
-    files: 'folder-documents-symbolic',
-    image: 'image-x-generic-symbolic',
-};
+function safePathToFileUri(imagePath) {
+    try {
+        return Gio.File.new_for_path(imagePath).get_uri();
+    } catch {
+        return null;
+    }
+}
 
 function formatMeta(item) {
     const parts = [];
@@ -70,6 +71,7 @@ export class ClipPaletteView {
      * @param {(item: object) => void} callbacks.onTogglePin
      * @param {(item: object) => void} callbacks.onDeleteItem
      * @param {(item: object) => void} callbacks.onSendToNomonFile
+     * @param {(imageFile: string) => (string|null)} [callbacks.resolveImagePath]
      * @param {() => void} callbacks.onToggleIncognito
      * @param {() => void} callbacks.onClearUnpinned
      * @param {() => void} callbacks.onDismiss
@@ -417,17 +419,28 @@ export class ClipPaletteView {
             x_expand: true,
         });
 
-        // Leading swatch (colors) or symbolic icon
-        if (item.kind === 'color' && item.colorValue) {
+        // Leading swatch (colors), thumbnail (images), or symbolic icon
+        const preview = resolveItemPreviewModel(item, {
+            resolveImagePath: this._callbacks.resolveImagePath,
+            pathToFileUri: safePathToFileUri,
+        });
+        if (preview.type === 'color') {
             const swatch = new St.Widget({
                 style_class: 'nomon-clip-swatch',
                 y_align: Clutter.ActorAlign.CENTER,
-                style: `background-color: ${item.colorValue};`,
+                style: `background-color: ${preview.colorValue};`,
             });
             row.add_child(swatch);
+        } else if (preview.type === 'image') {
+            const thumb = new St.Widget({
+                style_class: 'nomon-clip-thumb',
+                y_align: Clutter.ActorAlign.CENTER,
+                style: preview.style,
+            });
+            row.add_child(thumb);
         } else {
             row.add_child(new St.Icon({
-                icon_name: KIND_ICONS[item.kind] ?? KIND_ICONS.text,
+                icon_name: preview.iconName,
                 style_class: 'nomon-clip-item-icon',
                 y_align: Clutter.ActorAlign.CENTER,
             }));
@@ -477,7 +490,7 @@ export class ClipPaletteView {
                 accessible_name: 'Open with Nomon File',
                 can_focus: false,
                 reactive: true,
-                child: new St.Icon({icon_name: 'document-export-symbolic', icon_size: 14}),
+                child: new St.Icon({icon_name: 'document-save-symbolic', icon_size: 14}),
             });
             this._rowScope.connect(sendBtn, 'clicked', () => {
                 this._callbacks.onSendToNomonFile?.(item);

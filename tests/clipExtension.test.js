@@ -45,6 +45,13 @@ import {
     isTerminalWmClass,
     shouldIgnoreCapture,
 } from '../extensions/clip/logic/privacyFilter.js';
+import {
+    KIND_ICONS,
+    buildImageThumbnailStyle,
+    isValidLocalImagePath,
+    resolveItemPreviewModel,
+    sanitizeCssUrl,
+} from '../extensions/clip/logic/imagePreview.js';
 
 describe('Nomon Clip - privacyFilter', () => {
     test('detects password-manager MIME hints and ignored WM_CLASS entries', () => {
@@ -299,6 +306,116 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
         assert(
             src.includes('this._tracker.disposed || seq !== this._captureSeq'),
             'clipboardMonitorService must guard post-await continuations with disposed and _captureSeq'
+        );
+    });
+
+    test('imagePreview validates local image paths, sanitizes file:// CSS URIs, and falls back safely', () => {
+        assertEqual(isValidLocalImagePath('/home/user/.local/share/nomon-clip/images/a.png'), true);
+        assertEqual(isValidLocalImagePath('/tmp/my screenshot (1).png'), true);
+        assertEqual(isValidLocalImagePath('relative/path.png'), false);
+        assertEqual(isValidLocalImagePath('/tmp/../etc/passwd'), false);
+        assertEqual(isValidLocalImagePath('/tmp/bad\npath.png'), false);
+        assertEqual(isValidLocalImagePath(''), false);
+        assertEqual(isValidLocalImagePath(null), false);
+
+        assertEqual(
+            sanitizeCssUrl('file:///tmp/shot%20(1)\'"\\.png'),
+            'file:///tmp/shot%20%281%29%27%22%5C.png'
+        );
+        assertEqual(sanitizeCssUrl('https://example.com/a.png'), null);
+        assertEqual(sanitizeCssUrl('file:///tmp/bad\n.png'), null);
+        assertEqual(
+            buildImageThumbnailStyle('file:///tmp/thumb.png'),
+            'background-image: url("file:///tmp/thumb.png");'
+        );
+        assertEqual(buildImageThumbnailStyle('javascript:alert(1)'), null);
+
+        const fakePathToUri = p => `file://${encodeURI(p)}`;
+
+        const directImage = resolveItemPreviewModel(
+            {kind: 'image', imagePath: '/tmp/clip/img (1).png'},
+            {pathToFileUri: fakePathToUri}
+        );
+        assertEqual(directImage.type, 'image');
+        assertEqual(directImage.style, 'background-image: url("file:///tmp/clip/img%20%281%29.png");');
+
+        const resolvedImage = resolveItemPreviewModel(
+            {kind: 'image', imageFile: 'abc123.png'},
+            {
+                resolveImagePath: f => `/home/user/.local/share/nomon-clip/images/${f}`,
+                pathToFileUri: fakePathToUri,
+            }
+        );
+        assertEqual(resolvedImage.type, 'image');
+        assertEqual(
+            resolvedImage.style,
+            'background-image: url("file:///home/user/.local/share/nomon-clip/images/abc123.png");'
+        );
+
+        const missingImage = resolveItemPreviewModel(
+            {kind: 'image', imagePath: null, imageFile: null},
+            {pathToFileUri: fakePathToUri}
+        );
+        assertDeepEqual(missingImage, {type: 'icon', iconName: KIND_ICONS.image});
+
+        const invalidTraversal = resolveItemPreviewModel(
+            {kind: 'image', imagePath: '/tmp/../secret.png'},
+            {pathToFileUri: fakePathToUri}
+        );
+        assertDeepEqual(invalidTraversal, {type: 'icon', iconName: KIND_ICONS.image});
+
+        const throwingUri = resolveItemPreviewModel(
+            {kind: 'image', imagePath: '/tmp/ok.png'},
+            {pathToFileUri: () => { throw new Error('boom'); }}
+        );
+        assertDeepEqual(throwingUri, {type: 'icon', iconName: KIND_ICONS.image});
+
+        assertDeepEqual(
+            resolveItemPreviewModel({kind: 'color', colorValue: '#78aeed'}),
+            {type: 'color', colorValue: '#78aeed'}
+        );
+        assertDeepEqual(
+            resolveItemPreviewModel({kind: 'url'}),
+            {type: 'icon', iconName: 'web-browser-symbolic'}
+        );
+        assertDeepEqual(
+            resolveItemPreviewModel({kind: 'unknown'}),
+            {type: 'icon', iconName: 'text-x-generic-symbolic'}
+        );
+    });
+
+    test('clipPaletteView uses document-save-symbolic, renders .nomon-clip-thumb via Gio.File.get_uri, and wires resolveImagePath', async () => {
+        const [viewSrc, cssSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/stylesheet.css'),
+            readTextFile('extensions/clip/extension.js'),
+        ]);
+
+        assert(
+            viewSrc.includes("icon_name: 'document-save-symbolic'"),
+            'clipPaletteView must use document-save-symbolic for the export/open button'
+        );
+        assert(
+            !viewSrc.includes('document-export-symbolic'),
+            'clipPaletteView must not reference missing GNOME 50 icon document-export-symbolic'
+        );
+        assert(
+            viewSrc.includes('Gio.File.new_for_path(imagePath).get_uri()'),
+            'clipPaletteView must build file:// URIs via Gio.File.new_for_path(...).get_uri()'
+        );
+        assert(
+            viewSrc.includes("style_class: 'nomon-clip-thumb'"),
+            'clipPaletteView must render image thumbnails with .nomon-clip-thumb'
+        );
+        assert(
+            cssSrc.includes('.nomon-clip-thumb') &&
+            cssSrc.includes('background-size: cover') &&
+            cssSrc.includes('border-radius: 6px'),
+            'stylesheet.css must style .nomon-clip-thumb with cover sizing and rounded corners'
+        );
+        assert(
+            extSrc.includes('resolveImagePath: imageFile => storage.getImagePath(imageFile)'),
+            'extension.js must inject resolveImagePath into ClipController'
         );
     });
 });

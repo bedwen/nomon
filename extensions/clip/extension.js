@@ -87,6 +87,7 @@ export default class NomonClipExtension extends Extension {
                 if (!sent)
                     Main.notify('Nomon Clip', 'Nomon File is not running or has no matching action.');
             },
+            resolveImagePath: imageFile => storage.getImagePath(imageFile),
             onToggleIncognito: () => {
                 const next = !this._settings.get_boolean('incognito-mode');
                 this._settings.set_boolean('incognito-mode', next);

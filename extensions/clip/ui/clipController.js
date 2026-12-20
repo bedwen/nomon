@@ -31,6 +31,7 @@ export class ClipController {
      * @param {(item: object) => void} deps.onTogglePin
      * @param {(item: object) => void} deps.onDeleteItem
      * @param {(item: object) => Promise<void>} deps.onSendToNomonFile
+     * @param {(imageFile: string) => (string|null)} [deps.resolveImagePath]
      * @param {() => void} deps.onToggleIncognito
      * @param {() => void} deps.onClearUnpinned
      */
@@ -82,6 +83,7 @@ export class ClipController {
                 this.close();
                 this._deps.onSendToNomonFile?.(item)?.catch?.(() => {});
             },
+            resolveImagePath: imageFile => this._deps.resolveImagePath?.(imageFile) ?? null,
             onToggleIncognito: () => {
                 this._deps.onToggleIncognito?.();
                 this._view.setIncognito(this._deps.isIncognito());
