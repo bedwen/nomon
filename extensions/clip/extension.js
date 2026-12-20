@@ -1,0 +1,139 @@
+/**
+ * extensions/clip/extension.js
+ *
+ * Thin composition root for Nomon Clip.
+ * Zero subprocesses, zero synchronous I/O, strict ResourceTracker lifecycle.
+ */
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {
+    addClipItem,
+    clearUnpinnedItems,
+    removeClipItem,
+    togglePinItem,
+} from './logic/clipStore.js';
+import {ClipDbusService} from './services/clipDbusService.js';
+import {ClipKeybindingService} from './services/clipKeybindingService.js';
+import {ClipStorageService} from './services/clipStorageService.js';
+import {ClipboardMonitorService} from './services/clipboardMonitorService.js';
+import {VirtualPasteService} from './services/virtualPasteService.js';
+import {ClipController} from './ui/clipController.js';
+
+export default class NomonClipExtension extends Extension {
+    enable() {
+        this._tracker = new ResourceTracker();
+        this._settings = this.getSettings();
+        this._items = [];
+
+        const storage = new ClipStorageService();
+        const virtualPaste = new VirtualPasteService(this._tracker);
+
+        const persistDebounced = this._tracker.debounce(250, () => {
+            if (!this._settings.get_boolean('persist-history'))
+                return;
+            storage.saveHistory(this._items).catch(() => {});
+        });
+
+        const deleteImagesIfUnused = filenames => {
+            if (!filenames || filenames.length === 0)
+                return;
+            const active = new Set(this._items.map(i => i.imageFile).filter(Boolean));
+            const stale = filenames.filter(name => !active.has(name));
+            if (stale.length > 0)
+                storage.deleteImages(stale).catch(() => {});
+        };
+
+        const monitor = new ClipboardMonitorService(this._tracker, this._settings, storage, {
+            onItemCaptured: candidate => {
+                const maxHistory = this._settings.get_int('max-history-items');
+                const {items, evictedImageFiles} = addClipItem(this._items, candidate, {maxHistory});
+                this._items = items;
+                deleteImagesIfUnused(evictedImageFiles);
+                persistDebounced();
+                this._controller?.refresh();
+            },
+        });
+
+        const controller = new ClipController(this._tracker, {
+            getItems: () => this._items,
+            isIncognito: () => this._settings.get_boolean('incognito-mode'),
+            isAutoPasteEnabled: () => this._settings.get_boolean('auto-paste'),
+            onSelectItem: async item => {
+                const stripTrailingNewline = this._settings.get_boolean('strip-trailing-newline');
+                const restored = await monitor.restoreToClipboard(item, {stripTrailingNewline});
+                if (!restored) {
+                    Main.notifyError('Nomon Clip', 'Failed to restore clipboard entry.');
+                    return;
+                }
+                if (this._settings.get_boolean('auto-paste'))
+                    virtualPaste.schedulePaste();
+            },
+            onTogglePin: item => {
+                this._items = togglePinItem(this._items, item.id);
+                persistDebounced();
+            },
+            onDeleteItem: item => {
+                const {items, removedImageFile} = removeClipItem(this._items, item.id);
+                this._items = items;
+                if (removedImageFile)
+                    deleteImagesIfUnused([removedImageFile]);
+                persistDebounced();
+            },
+            onSendToNomonFile: async item => {
+                const sent = await monitor.openInNomonFile(item);
+                if (!sent)
+                    Main.notify('Nomon Clip', 'Nomon File is not running or has no matching action.');
+            },
+            onToggleIncognito: () => {
+                const next = !this._settings.get_boolean('incognito-mode');
+                this._settings.set_boolean('incognito-mode', next);
+            },
+            onClearUnpinned: () => {
+                const {items, removedImageFiles} = clearUnpinnedItems(this._items);
+                this._items = items;
+                deleteImagesIfUnused(removedImageFiles);
+                persistDebounced();
+            },
+        });
+        this._controller = controller;
+
+        new ClipKeybindingService(this._tracker, this._settings, {
+            onToggle: () => controller.toggle(),
+        });
+
+        new ClipDbusService(this._tracker, {
+            onToggle: () => controller.toggle(),
+            onOpen: () => controller.open(),
+            onClose: () => controller.close(),
+        });
+
+        // Load persisted history asynchronously without blocking enable()
+        if (this._settings.get_boolean('persist-history')) {
+            const cancellable = this._tracker.createCancellable();
+            storage.loadHistory(cancellable).then(loaded => {
+                if (this._tracker.disposed || loaded.length === 0)
+                    return;
+                let merged = loaded;
+                for (const live of this._items) {
+                    merged = addClipItem(merged, live, {
+                        maxHistory: this._settings.get_int('max-history-items'),
+                    }).items;
+                }
+                this._items = merged;
+                controller.refresh();
+            }).catch(() => {});
+        }
+    }
+
+    disable() {
+        this._controller?.close();
+        this._controller = null;
+        this._tracker?.dispose();
+        this._tracker = null;
+        this._settings = null;
+        this._items = [];
+    }
+}

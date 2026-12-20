@@ -42,6 +42,7 @@ import {PreviewRegistry} from '../tools/manager/logic/previewRegistry.js';
 import {parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
 import {
     createNomonPreviewRegistry,
+    drawClipPreview,
     drawFilePreview,
     drawGenericNomonPreview,
     drawInsetPreview,
@@ -393,11 +394,13 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
         assertEqual(registry.has('island@nomon.local'), true);
         assertEqual(registry.has('inset@nomon.local'), true);
         assertEqual(registry.has('file@nomon.local'), true);
+        assertEqual(registry.has('clip@nomon.local'), true);
         assertEqual(registry.has('future@nomon.local'), false);
 
         assertEqual(registry.resolve('island@nomon.local'), drawIslandPreview);
         assertEqual(registry.resolve('inset@nomon.local'), drawInsetPreview);
         assertEqual(registry.resolve('file@nomon.local'), drawFilePreview);
+        assertEqual(registry.resolve('clip@nomon.local'), drawClipPreview);
         assertEqual(registry.resolve('future@nomon.local'), drawGenericNomonPreview);
         assertEqual(registry.resolve(null), drawGenericNomonPreview);
 
@@ -410,6 +413,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
             'island@nomon.local',
             'inset@nomon.local',
             'file@nomon.local',
+            'clip@nomon.local',
             'hud@nomon.local',
         ]);
 

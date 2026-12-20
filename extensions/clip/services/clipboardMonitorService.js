@@ -1,0 +1,329 @@
+/**
+ * extensions/clip/services/clipboardMonitorService.js
+ *
+ * Event-driven GNOME Shell clipboard monitor using `Meta.Selection` and
+ * `St.Clipboard`. Enforces password-manager MIME (`x-kde-passwordManagerHint`)
+ * and `WM_CLASS` filtering plus strict byte-size DoS caps.
+ * Zero subprocesses, zero synchronous I/O.
+ */
+
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import St from 'gi://St';
+
+import {dbusCall} from '../lib/shared/async.js';
+import {
+    classifyTextContent,
+    formatPreviewText,
+    preparePasteText,
+} from '../logic/clipClassifier.js';
+import {computeSimpleHash} from '../logic/clipStore.js';
+import {shouldIgnoreCapture} from '../logic/privacyFilter.js';
+
+const textDecoder = new TextDecoder('utf-8');
+const textEncoder = new TextEncoder();
+
+function generateItemId() {
+    return `${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffff).toString(16)}`;
+}
+
+export class ClipboardMonitorService {
+    /**
+     * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
+     * @param {import('gi://Gio').Settings} settings
+     * @param {import('./clipStorageService.js').ClipStorageService} storage
+     * @param {object} callbacks
+     * @param {(item: object) => void} callbacks.onItemCaptured
+     */
+    constructor(tracker, settings, storage, {onItemCaptured}) {
+        this._tracker = tracker;
+        this._settings = settings;
+        this._storage = storage;
+        this._onItemCaptured = onItemCaptured;
+        this._clipboard = St.Clipboard.get_default();
+        this._ignoreNextOwnerChange = false;
+        this._captureSeq = 0;
+
+        this._connectSelectionListener();
+    }
+
+    _connectSelectionListener() {
+        const selection = global.display?.get_selection?.();
+        if (!selection)
+            return;
+
+        this._tracker.connect(selection, 'owner-changed', (_sel, selectionType) => {
+            if (selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD)
+                return;
+
+            if (this._ignoreNextOwnerChange) {
+                this._ignoreNextOwnerChange = false;
+                return;
+            }
+
+            // Defer briefly so source application finishes publishing MIME targets
+            const seq = ++this._captureSeq;
+            this._tracker.timeout(40, () => {
+                if (seq === this._captureSeq && !this._tracker.disposed)
+                    this._captureCurrentClipboard().catch(() => {});
+                return false;
+            });
+        });
+    }
+
+    _getFocusedWmClass() {
+        try {
+            return global.display.focus_window?.get_wm_class?.() ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    _getMimeTypes() {
+        try {
+            if (typeof this._clipboard.get_mimetypes === 'function')
+                return this._clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD) ?? [];
+        } catch {
+            // Fall through
+        }
+        return [];
+    }
+
+    _getContentAsync(mimeType) {
+        return new Promise(resolve => {
+            if (!this._clipboard || typeof this._clipboard.get_content !== 'function') {
+                resolve(null);
+                return;
+            }
+            try {
+                this._clipboard.get_content(St.ClipboardType.CLIPBOARD, mimeType, (_cb, bytes) => {
+                    resolve(bytes ?? null);
+                });
+            } catch {
+                resolve(null);
+            }
+        });
+    }
+
+    _getTextAsync() {
+        return new Promise(resolve => {
+            if (!this._clipboard || typeof this._clipboard.get_text !== 'function') {
+                resolve(null);
+                return;
+            }
+            try {
+                this._clipboard.get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
+                    resolve(typeof text === 'string' ? text : null);
+                });
+            } catch {
+                resolve(null);
+            }
+        });
+    }
+
+    async _captureCurrentClipboard() {
+        const incognito = this._settings.get_boolean('incognito-mode');
+        const ignorePasswordManagers = this._settings.get_boolean('ignore-password-managers');
+        const ignoredWmClasses = this._settings.get_strv('ignored-wm-classes');
+        const maxTextBytes = this._settings.get_int('max-text-bytes');
+        const maxImageBytes = this._settings.get_int('max-image-bytes');
+
+        const mimeTypes = this._getMimeTypes();
+        const wmClass = this._getFocusedWmClass();
+
+        // Fast-path privacy rejection before reading clipboard payload bytes
+        if (shouldIgnoreCapture({
+            incognito,
+            ignorePasswordManagers,
+            mimeTypes,
+            wmClass,
+            ignoredWmClasses,
+            byteSize: 1,
+            maxBytes: Infinity,
+        })) {
+            return;
+        }
+
+        // 1. Prefer PNG image payload if advertised
+        if (mimeTypes.includes('image/png')) {
+            const bytes = await this._getContentAsync('image/png');
+            if (!bytes)
+                return;
+            const size = bytes.get_size();
+            if (shouldIgnoreCapture({
+                incognito,
+                ignorePasswordManagers,
+                mimeTypes,
+                wmClass,
+                ignoredWmClasses,
+                byteSize: size,
+                maxBytes: maxImageBytes,
+            })) {
+                return;
+            }
+
+            const rawData = bytes.get_data();
+            if (!rawData)
+                return;
+            const hash = computeSimpleHash(rawData);
+            const id = generateItemId();
+            const imageFile = `${hash}.png`;
+            if (this._settings.get_boolean('persist-history'))
+                await this._storage.saveImageBytes(imageFile, bytes);
+
+            this._onItemCaptured?.({
+                id,
+                kind: 'image',
+                text: '',
+                preview: `Image (${Math.max(1, Math.round(size / 1024))} KB)`,
+                colorValue: null,
+                host: null,
+                imageFile,
+                imageWidth: 0,
+                imageHeight: 0,
+                uris: [],
+                pinned: false,
+                byteSize: size,
+                hash,
+            });
+            return;
+        }
+
+        // 2. Check copied local file URI lists
+        for (const mime of ['x-special/gnome-copied-files', 'text/uri-list']) {
+            if (!mimeTypes.includes(mime))
+                continue;
+            const bytes = await this._getContentAsync(mime);
+            if (!bytes)
+                continue;
+            const size = bytes.get_size();
+            if (size <= 0 || size > maxTextBytes)
+                continue;
+            const raw = textDecoder.decode(bytes.get_data());
+            const classified = classifyTextContent(raw);
+            if (classified.kind === 'files' && classified.uris.length > 0) {
+                const label = classified.uris.length === 1
+                    ? decodeURIComponent(classified.uris[0].split('/').pop() || classified.uris[0])
+                    : `${classified.uris.length} files`;
+                this._onItemCaptured?.({
+                    id: generateItemId(),
+                    kind: 'files',
+                    text: classified.uris.join('\n'),
+                    preview: formatPreviewText(label),
+                    colorValue: null,
+                    host: null,
+                    imageFile: null,
+                    imageWidth: 0,
+                    imageHeight: 0,
+                    uris: classified.uris,
+                    pinned: false,
+                    byteSize: size,
+                    hash: computeSimpleHash(classified.uris.join('\n')),
+                });
+                return;
+            }
+        }
+
+        // 3. Standard UTF-8 text capture
+        const text = await this._getTextAsync();
+        if (typeof text !== 'string' || !text.trim())
+            return;
+
+        const byteSize = textEncoder.encode(text).length;
+        if (shouldIgnoreCapture({
+            incognito,
+            ignorePasswordManagers,
+            mimeTypes,
+            wmClass,
+            ignoredWmClasses,
+            byteSize,
+            maxBytes: maxTextBytes,
+        })) {
+            return;
+        }
+
+        const classified = classifyTextContent(text);
+        this._onItemCaptured?.({
+            id: generateItemId(),
+            kind: classified.kind,
+            text,
+            preview: formatPreviewText(text),
+            colorValue: classified.colorValue,
+            host: classified.host,
+            imageFile: null,
+            imageWidth: 0,
+            imageHeight: 0,
+            uris: classified.uris,
+            pinned: false,
+            byteSize,
+            hash: computeSimpleHash(text),
+        });
+    }
+
+    /**
+     * Restores a history item back to the clipboard without re-triggering capture.
+     *
+     * @param {object} item
+     * @param {object} [options]
+     * @param {boolean} [options.stripTrailingNewline=true]
+     * @returns {Promise<boolean>}
+     */
+    async restoreToClipboard(item, {stripTrailingNewline = true} = {}) {
+        if (!item || !this._clipboard)
+            return false;
+
+        if (item.kind === 'image' && item.imageFile) {
+            const bytes = await this._storage.loadImageBytes(item.imageFile);
+            if (!bytes)
+                return false;
+            this._ignoreNextOwnerChange = true;
+            this._clipboard.set_content(St.ClipboardType.CLIPBOARD, 'image/png', bytes);
+            return true;
+        }
+
+        const prepared = item.kind === 'files' && Array.isArray(item.uris) && item.uris.length > 0
+            ? item.uris.join('\n')
+            : preparePasteText(item.text ?? '', {stripTrailingNewline});
+
+        this._ignoreNextOwnerChange = true;
+        this._clipboard.set_text(St.ClipboardType.CLIPBOARD, prepared);
+        return true;
+    }
+
+    /**
+     * Sends file or image URIs directly to Nomon File over typed session D-Bus
+     * (zero shell execution).
+     *
+     * @param {object} item
+     * @returns {Promise<boolean>}
+     */
+    async openInNomonFile(item) {
+        let uris = [];
+        if (item.kind === 'files' && Array.isArray(item.uris) && item.uris.length > 0) {
+            uris = item.uris;
+        } else if (item.kind === 'image' && item.imageFile) {
+            const path = this._storage.getImagePath(item.imageFile);
+            if (path)
+                uris = [`file://${path}`];
+        }
+
+        if (uris.length === 0)
+            return false;
+
+        try {
+            await dbusCall(
+                'org.nomon.File',
+                '/org/nomon/File',
+                'org.nomon.File',
+                'OpenForUris',
+                {
+                    parameters: new GLib.Variant('(as)', [uris]),
+                    timeoutMs: 3000,
+                }
+            );
+            return true;
+        } catch {
+            return false;
+        }
+    }
+}

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.nomon-clip" path="/org/gnome/shell/extensions/nomon-clip/">
+    <key name="toggle-shortcut" type="as">
+      <default>['&lt;Super&gt;v']</default>
+      <summary>Toggle clipboard palette shortcut</summary>
+      <description>Global keyboard shortcut used to open or close the Nomon Clip palette.</description>
+    </key>
+    <key name="auto-paste" type="b">
+      <default>false</default>
+      <summary>Auto-paste selected item</summary>
+      <description>Automatically simulate paste into the previously focused window after selecting an item. Disabled by default for safety.</description>
+    </key>
+    <key name="strip-trailing-newline" type="b">
+      <default>true</default>
+      <summary>Strip trailing newline on paste</summary>
+      <description>Remove trailing newline characters when restoring text items to prevent unintended command execution in terminals.</description>
+    </key>
+    <key name="max-history-items" type="i">
+      <default>100</default>
+      <range min="10" max="500"/>
+      <summary>Maximum history items</summary>
+      <description>Maximum number of unpinned clipboard items retained in history. Pinned snippets are never evicted.</description>
+    </key>
+    <key name="max-text-bytes" type="i">
+      <default>262144</default>
+      <range min="4096" max="1048576"/>
+      <summary>Maximum text item size in bytes</summary>
+      <description>Safety limit preventing oversized text payloads from exhausting memory or disk storage.</description>
+    </key>
+    <key name="max-image-bytes" type="i">
+      <default>10485760</default>
+      <range min="262144" max="20971520"/>
+      <summary>Maximum image item size in bytes</summary>
+      <description>Safety limit preventing oversized clipboard images from exhausting memory or disk storage.</description>
+    </key>
+    <key name="persist-history" type="b">
+      <default>true</default>
+      <summary>Persist clipboard history locally</summary>
+      <description>Store unpinned history and pinned snippets locally with owner-only file permissions (0600).</description>
+    </key>
+    <key name="incognito-mode" type="b">
+      <default>false</default>
+      <summary>Incognito mode</summary>
+      <description>Temporarily pause capturing new clipboard entries without clearing existing history or pinned snippets.</description>
+    </key>
+    <key name="ignore-password-managers" type="b">
+      <default>true</default>
+      <summary>Ignore password managers</summary>
+      <description>Skip clipboard entries flagged with password-manager MIME hints or copied from ignored application classes.</description>
+    </key>
+    <key name="ignored-wm-classes" type="as">
+      <default>['org.keepassxc.KeePassXC', 'keepassxc', 'Bitwarden', 'bitwarden', '1Password', '1password', 'org.gnome.World.Secrets', 'secrets', 'enpass', 'lastpass']</default>
+      <summary>Ignored application window classes</summary>
+      <description>List of window class names whose clipboard copies are never recorded when password manager protection is enabled.</description>
+    </key>
+  </schema>
+</schemalist>

@@ -393,6 +393,108 @@ export function drawFilePreview(cr, width, height, context = {}) {
 }
 
 /**
+ * Renders the mini GNOME desktop preview for Nomon Clip (clip@nomon.local):
+ * obsidian desktop with a centered dark-glass clipboard palette card,
+ * search bar, filter chips, highlighted pure-white selected row, color
+ * swatch preview, and focus accent ring.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawClipPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true});
+
+    const cardW = Math.min(width * 0.48, 176);
+    const cardH = Math.min(height * 0.66, 148);
+    const cardX = (width - cardW) / 2;
+    const cardY = (height - cardH) / 2 - height * 0.02;
+
+    // Outer obsidian palette container
+    roundedRectPath(cr, cardX, cardY, cardW, cardH, 13);
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.96);
+    cr.fillPreserve();
+    setTokenColor(cr, isActive ? NOMON_COLORS.borderExpanded : NOMON_COLORS.borderSubtle, 0.20);
+    cr.setLineWidth(1.0);
+    cr.stroke();
+
+    const pad = Math.max(8, cardW * 0.06);
+    const innerW = cardW - pad * 2;
+    let curY = cardY + pad;
+
+    // Search input pill with focus accent border
+    const searchH = Math.max(12, cardH * 0.13);
+    roundedRectPath(cr, cardX + pad, curY, innerW - 18, searchH, 6);
+    setTokenColor(cr, NOMON_COLORS.surfaceCard, 0.14);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.85 : 0.25);
+    cr.setLineWidth(0.9);
+    cr.stroke();
+
+    // Mini incognito icon circle
+    const iconR = searchH * 0.44;
+    cr.newPath();
+    cr.arc(cardX + cardW - pad - iconR, curY + searchH / 2, iconR, 0, Math.PI * 2);
+    setTokenColor(cr, NOMON_COLORS.surfaceControl, 0.28);
+    cr.fill();
+    curY += searchH + 6;
+
+    // Filter chips row
+    const chipH = Math.max(7, cardH * 0.075);
+    let chipX = cardX + pad;
+    const chipWidths = [24, 30, 28];
+    for (let i = 0; i < chipWidths.length; i++) {
+        const cw = Math.min(chipWidths[i], innerW * 0.30);
+        roundedRectPath(cr, chipX, curY, cw, chipH, chipH / 2);
+        setTokenColor(cr, i === 0 && isActive ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceCard, i === 0 && isActive ? 0.96 : 0.16);
+        cr.fill();
+        chipX += cw + 4;
+    }
+    curY += chipH + 7;
+
+    // History item rows (row 0 selected in pure white, row 1 has color swatch)
+    const rowH = Math.max(14, (cardY + cardH - pad - curY - 12) / 3);
+    for (let r = 0; r < 3; r++) {
+        const ry = curY + r * (rowH + 5);
+        const selected = r === 0 && isActive;
+
+        roundedRectPath(cr, cardX + pad, ry, innerW, rowH, 6);
+        setTokenColor(cr, selected ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceCard, selected ? 0.98 : 0.11);
+        cr.fillPreserve();
+        setTokenColor(cr, selected ? NOMON_COLORS.focusAccent : NOMON_COLORS.borderCard, selected ? 0.85 : 0.14);
+        cr.setLineWidth(selected ? 0.9 : 0.7);
+        cr.stroke();
+
+        // Swatch/icon square
+        const sw = Math.max(6, rowH * 0.50);
+        roundedRectPath(cr, cardX + pad + 5, ry + (rowH - sw) / 2, sw, sw, 2.2);
+        if (r === 1)
+            setTokenColor(cr, NOMON_COLORS.focusAccent, 0.95);
+        else if (selected)
+            setTokenColor(cr, NOMON_COLORS.inkOnActive, 0.80);
+        else
+            setTokenColor(cr, NOMON_COLORS.inkMuted, 0.50);
+        cr.fill();
+
+        // Text line bars
+        const tx = cardX + pad + 5 + sw + 6;
+        const barW = Math.max(14, (innerW - (tx - (cardX + pad)) - 8) * (r === 2 ? 0.62 : 0.86));
+        roundedRectPath(cr, tx, ry + rowH * 0.34, barW, Math.max(2.6, rowH * 0.18), 1.5);
+        setTokenColor(cr, selected ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkPrimary, selected ? 0.88 : 0.72);
+        cr.fill();
+    }
+
+    cr.restore();
+}
+
+/**
  * Factory creating the default Nomon Manager PreviewRegistry pre-populated
  * with built-in ecosystem renderers.
  *
@@ -402,5 +504,6 @@ export function createNomonPreviewRegistry() {
     return new PreviewRegistry(drawGenericNomonPreview)
         .register('island@nomon.local', drawIslandPreview)
         .register('inset@nomon.local', drawInsetPreview)
-        .register('file@nomon.local', drawFilePreview);
+        .register('file@nomon.local', drawFilePreview)
+        .register('clip@nomon.local', drawClipPreview);
 }

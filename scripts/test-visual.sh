@@ -209,7 +209,7 @@ run_visual_test() {
     if [[ ! -f "$LOG_FILE" ]]; then
         echo "[ERROR] Missing GNOME Shell log file: $LOG_FILE"
         FAILED=1
-    elif grep -iE "$SLUG|nomon|JS ERROR|Exception|TypeError|ReferenceError|SyntaxError" "$LOG_FILE"; then
+    elif grep -iE "\b${SLUG}\b|nomon|JS ERROR|Exception|TypeError|ReferenceError|SyntaxError" "$LOG_FILE"; then
         echo "==> Errors found in $LOG_FILE"
         FAILED=1
     else

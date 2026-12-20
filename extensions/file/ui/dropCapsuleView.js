@@ -40,8 +40,8 @@ export class DropCapsuleView {
             reactive: true,
             visible: false,
             opacity: 0,
-            pivot_point: new Clutter.Point({x: 0.5, y: 0.5}),
         });
+        this._actor.set_pivot_point(0.5, 0.5);
         this._actor.set_scale(0.90, 0.90);
 
         const icon = new St.Icon({

@@ -88,6 +88,7 @@ function traceArcSlicePath(cr, cx, cy, innerR, outerR, startAngle, endAngle) {
  * Draws centered text at (x, y) using Cairo toy font API (no Pango layout overhead).
  */
 function drawCenteredText(cr, text, x, y, fontSize, bold = false) {
+    cr.newPath();
     cr.selectFontFace(
         'sans-serif',
         Cairo.FontSlant.NORMAL,
@@ -95,8 +96,10 @@ function drawCenteredText(cr, text, x, y, fontSize, bold = false) {
     );
     cr.setFontSize(fontSize);
     const ext = cr.textExtents(text);
-    const tx = x - ext.width / 2 - ext.x_bearing;
-    const ty = y - ext.height / 2 - ext.y_bearing;
+    const xBearing = ext.xBearing ?? ext.x_bearing ?? 0;
+    const yBearing = ext.yBearing ?? ext.y_bearing ?? 0;
+    const tx = x - ext.width / 2 - xBearing;
+    const ty = y - ext.height / 2 - yBearing;
     cr.moveTo(tx, ty);
     cr.showText(text);
 }
@@ -158,8 +161,8 @@ export class RadialMenuView {
             track_hover: true,
             visible: false,
             opacity: 0,
-            pivot_point: new Clutter.Point({x: 0.5, y: 0.5}),
         });
+        this._root.set_pivot_point(0.5, 0.5);
         this._root.set_scale(0.88, 0.88);
 
         this._canvas = new St.DrawingArea({
@@ -190,6 +193,11 @@ export class RadialMenuView {
         });
         this._centerPill.add_child(this._centerTitle);
         this._centerPill.add_child(this._centerSubtitle);
+        this._centerPill.add_constraint(new Clutter.AlignConstraint({
+            source: this._root,
+            align_axis: Clutter.AlignAxis.BOTH,
+            factor: 0.5,
+        }));
         this._root.add_child(this._centerPill);
 
         this._tooltip = new St.Label({
@@ -209,13 +217,7 @@ export class RadialMenuView {
     }
 
     _positionCenterPill() {
-        const size = WHEEL_CANVAS_SIZE;
-        const [, natW] = this._centerPill.get_preferred_width(-1);
-        const [, natH] = this._centerPill.get_preferred_height(-1);
-        this._centerPill.set_position(
-            Math.round((size - natW) / 2),
-            Math.round((size - natH) / 2)
-        );
+        // Centering is handled dynamically by Clutter.AlignConstraint on _centerPill.
     }
 
     _updateTooltip() {
@@ -578,13 +580,16 @@ export class RadialMenuView {
         cr.paint();
         cr.setOperator(Cairo.Operator.OVER);
 
-        // Obsidian wheel base plate
+        // Obsidian wheel base plate (separate sub-paths so no horizontal connector line is drawn)
         cr.newPath();
         cr.arc(cx, cy, WHEEL_RADIUS, 0, Math.PI * 2);
+        cr.newSubPath();
         cr.arcNegative(cx, cy, WHEEL_INNER_DEAD_ZONE, Math.PI * 2, 0);
         cr.closePath();
         setSourceToken(cr, NOMON_COLORS.surfaceBase, 0.94);
-        cr.fillPreserve();
+        cr.fill();
+        cr.newPath();
+        cr.arc(cx, cy, WHEEL_RADIUS, 0, Math.PI * 2);
         setSourceToken(cr, NOMON_COLORS.borderExpanded, 0.14);
         cr.setLineWidth(1.0);
         cr.stroke();

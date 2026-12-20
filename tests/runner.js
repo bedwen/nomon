@@ -30,6 +30,7 @@ import './waveCPillSettings.test.js';
 import './insetGeometry.test.js';
 import './bspLayout.test.js';
 import './fileExtension.test.js';
+import './clipExtension.test.js';
 import './packageUpdates.test.js';
 import './manager.test.js';
 

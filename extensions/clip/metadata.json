@@ -1,0 +1,8 @@
+{
+  "uuid": "clip@nomon.local",
+  "name": "Nomon Clip",
+  "description": "Native obsidian clipboard history and pinned snippet vault with password-manager protection, zero external daemons, and optional auto-paste.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.nomon-clip",
+  "version": 1
+}

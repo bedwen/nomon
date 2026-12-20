@@ -1,0 +1,196 @@
+/**
+ * tests/clipExtension.test.js
+ *
+ * Comprehensive unit tests for Nomon Clip pure logic modules and static
+ * architectural boundary enforcement under extensions/clip/.
+ */
+
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    describe,
+    test,
+} from './harness.js';
+
+import {listDirectory, readTextFile} from '../shared/async.js';
+import {
+    classifyTextContent,
+    extractLocalFileUris,
+    extractUrlHost,
+    formatPreviewText,
+    parseColorLiteral,
+    preparePasteText,
+} from '../extensions/clip/logic/clipClassifier.js';
+import {
+    addClipItem,
+    clearUnpinnedItems,
+    computeSimpleHash,
+    deserializeHistory,
+    filterClipItems,
+    removeClipItem,
+    serializeHistory,
+    togglePinItem,
+} from '../extensions/clip/logic/clipStore.js';
+import {computePaletteRect} from '../extensions/clip/logic/paletteGeometry.js';
+import {
+    DEFAULT_IGNORED_WM_CLASSES,
+    isIgnoredWmClass,
+    isSensitiveMimeList,
+    isTerminalWmClass,
+    shouldIgnoreCapture,
+} from '../extensions/clip/logic/privacyFilter.js';
+
+describe('Nomon Clip - privacyFilter', () => {
+    test('detects password-manager MIME hints and ignored WM_CLASS entries', () => {
+        assertEqual(isSensitiveMimeList(['text/plain', 'x-kde-passwordManagerHint']), true);
+        assertEqual(isSensitiveMimeList(['text/plain', 'text/html']), false);
+        assertEqual(isIgnoredWmClass('org.keepassxc.KeePassXC', DEFAULT_IGNORED_WM_CLASSES), true);
+        assertEqual(isIgnoredWmClass('bitwarden', DEFAULT_IGNORED_WM_CLASSES), true);
+        assertEqual(isIgnoredWmClass('firefox', DEFAULT_IGNORED_WM_CLASSES), false);
+    });
+
+    test('shouldIgnoreCapture enforces incognito, password managers, empty, and max byte caps', () => {
+        assertEqual(shouldIgnoreCapture({incognito: true, byteSize: 10}), true);
+        assertEqual(shouldIgnoreCapture({mimeTypes: ['x-kde-passwordManagerHint'], byteSize: 10}), true);
+        assertEqual(shouldIgnoreCapture({wmClass: 'Bitwarden', byteSize: 10}), true);
+        assertEqual(shouldIgnoreCapture({wmClass: 'Bitwarden', ignorePasswordManagers: false, byteSize: 10}), false);
+        assertEqual(shouldIgnoreCapture({byteSize: 0}), true);
+        assertEqual(shouldIgnoreCapture({byteSize: 500, maxBytes: 100}), true);
+        assertEqual(shouldIgnoreCapture({wmClass: 'gedit', byteSize: 42, maxBytes: 1024}), false);
+    });
+
+    test('detects common terminal emulator WM_CLASS names', () => {
+        assertEqual(isTerminalWmClass('Ptyxis'), true);
+        assertEqual(isTerminalWmClass('org.gnome.Terminal'), true);
+        assertEqual(isTerminalWmClass('alacritty'), true);
+        assertEqual(isTerminalWmClass('org.gnome.TextEditor'), false);
+    });
+});
+
+describe('Nomon Clip - clipClassifier', () => {
+    test('classifies colors, URLs, files, code, and plain text', () => {
+        assertEqual(parseColorLiteral('#78AEED'), '#78aeed');
+        assertEqual(parseColorLiteral('rgb(255, 0, 128)'), 'rgb(255, 0, 128)');
+        assertEqual(parseColorLiteral('rgb(999, 0, 0)'), null);
+
+        assertEqual(classifyTextContent('#78aeed').kind, 'color');
+        const url = classifyTextContent('https://github.com/bedwen/nomon');
+        assertEqual(url.kind, 'url');
+        assertEqual(url.host, 'github.com');
+        assertEqual(extractUrlHost('https://sub.example.org:8080/path'), 'sub.example.org');
+
+        const files = classifyTextContent('copy\nfile:///home/user/a.png\nfile:///home/user/b.pdf');
+        assertEqual(files.kind, 'files');
+        assertDeepEqual(extractLocalFileUris('copy\nfile:///a.png\nfile:///a.png'), ['file:///a.png']);
+
+        assertEqual(classifyTextContent('const x = () => {\n  return 42;\n};').kind, 'code');
+        assertEqual(classifyTextContent('Hello world note').kind, 'text');
+    });
+
+    test('formatPreviewText collapses whitespace and preparePasteText strips trailing newlines', () => {
+        assertEqual(formatPreviewText('  hello\n\n   world  '), 'hello world');
+        assert(formatPreviewText('a'.repeat(200), 20).endsWith('…'));
+        assertEqual(preparePasteText('ls -la\n', {stripTrailingNewline: true}), 'ls -la');
+        assertEqual(preparePasteText('ls -la\n', {stripTrailingNewline: false}), 'ls -la\n');
+    });
+});
+
+describe('Nomon Clip - clipStore & paletteGeometry', () => {
+    test('addClipItem deduplicates, protects pinned items from eviction, and filters cleanly', () => {
+        let state = [];
+        const make = (id, kind, text, updatedAt, extra = {}) => ({
+            id,
+            kind,
+            text,
+            preview: text,
+            hash: computeSimpleHash(text),
+            updatedAt,
+            ...extra,
+        });
+
+        state = addClipItem(state, make('1', 'text', 'secret-template', 100), {maxHistory: 2}).items;
+        state = togglePinItem(state, '1');
+        state = addClipItem(state, make('2', 'text', 'second', 200), {maxHistory: 2}).items;
+        state = addClipItem(state, make('3', 'url', 'https://gnome.org', 300, {host: 'gnome.org'}), {maxHistory: 2}).items;
+
+        const evicted = addClipItem(
+            state,
+            make('4', 'image', '', 400, {hash: 'img001', imageFile: 'old.png'}),
+            {maxHistory: 2}
+        );
+        state = evicted.items;
+
+        // Pinned item '1' must never be evicted
+        assert(state.some(i => i.id === '1' && i.pinned));
+        // Total unpinned capped at maxHistory (2)
+        assertEqual(state.filter(i => !i.pinned).length, 2);
+
+        // Deduplicating promotes existing item and preserves pinned status
+        const deduped = addClipItem(state, make('99', 'text', 'secret-template', 500), {maxHistory: 2}).items;
+        assertEqual(deduped.find(i => i.text === 'secret-template').id, '1');
+        assertEqual(deduped.find(i => i.text === 'secret-template').pinned, true);
+
+        assertEqual(filterClipItems(state, {tab: 'pinned'}).length, 1);
+        assertEqual(filterClipItems(state, {tab: 'links'}).length, 1);
+        assertEqual(filterClipItems(state, {query: 'gnome'}).length, 1);
+
+        const cleared = clearUnpinnedItems(state);
+        assertEqual(cleared.items.length, 1);
+        assertEqual(cleared.items[0].id, '1');
+        assertDeepEqual(cleared.removedImageFiles, ['old.png']);
+
+        const removed = removeClipItem(state, '4');
+        assertEqual(removed.removedImageFile, 'old.png');
+    });
+
+    test('serializeHistory / deserializeHistory round-trip safely and reject bad paths', () => {
+        const raw = serializeHistory([
+            {id: 'a', kind: 'color', text: '#ffffff', preview: '#ffffff', colorValue: '#ffffff', hash: 'h1', imageFile: '../evil.png', pinned: true, createdAt: 1, updatedAt: 2},
+            {bad: true},
+        ]);
+        const loaded = deserializeHistory(raw);
+        assertEqual(loaded.length, 1);
+        assertEqual(loaded[0].imageFile, null);
+        assertEqual(loaded[0].pinned, true);
+        assertDeepEqual(deserializeHistory('{corrupt json'), []);
+    });
+
+    test('computePaletteRect centers and clamps within small monitor work areas', () => {
+        const rect = computePaletteRect({x: 0, y: 28, width: 1920, height: 1052});
+        assertEqual(rect.width, 480);
+        assertEqual(rect.height, 540);
+        assertEqual(rect.x, 720);
+        assertEqual(rect.y, 284);
+
+        const small = computePaletteRect({x: 0, y: 0, width: 400, height: 320});
+        assert(small.width <= 400 - 32);
+        assert(small.height <= 320 - 32);
+    });
+
+    test('enforces strict unidirectional layering and zero subprocesses inside extensions/clip/', async () => {
+        const [logicFiles, serviceFiles, uiFiles] = await Promise.all([
+            listDirectory('extensions/clip/logic'),
+            listDirectory('extensions/clip/services'),
+            listDirectory('extensions/clip/ui'),
+        ]);
+
+        assert(logicFiles.length >= 4);
+        assert(serviceFiles.length >= 5);
+        assert(uiFiles.length >= 2);
+
+        for (const f of logicFiles.filter(n => n.endsWith('.js'))) {
+            const src = await readTextFile(`extensions/clip/logic/${f}`);
+            assert(!/from\s+['"](gi:\/\/|\.\.\/ui\/|\.\.\/services\/)/.test(src), `logic/${f} must remain pure`);
+        }
+        for (const f of serviceFiles.filter(n => n.endsWith('.js'))) {
+            const src = await readTextFile(`extensions/clip/services/${f}`);
+            assert(!/from\s+['"]\.\.\/ui\//.test(src), `services/${f} must not import ui/`);
+            assert(!/\bexecCommand\b|\bSubprocess\b/.test(src), `services/${f} must not spawn subprocesses`);
+        }
+        for (const f of uiFiles.filter(n => n.endsWith('.js'))) {
+            const src = await readTextFile(`extensions/clip/ui/${f}`);
+            assert(!/from\s+['"]\.\.\/services\//.test(src), `ui/${f} must not import services/`);
+        }
+    });
+});

@@ -1,0 +1,269 @@
+/**
+ * extensions/clip/logic/clipStore.js
+ *
+ * Pure clipboard history and pinned snippet store operations:
+ * deduplication, max-history eviction protecting pinned items, search/tab
+ * filtering, and safe JSON serialization. Zero GI/Shell dependencies.
+ */
+
+export const VALID_KINDS = new Set(['text', 'code', 'url', 'color', 'files', 'image']);
+export const VALID_TABS = new Set(['all', 'pinned', 'images', 'links', 'colors']);
+
+/**
+ * Deterministic 32-bit FNV-1a hex hash for fast local content deduplication.
+ *
+ * @param {string|Uint8Array} input
+ * @returns {string}
+ */
+export function computeSimpleHash(input) {
+    let hash = 0x811c9dc5;
+    if (input instanceof Uint8Array) {
+        for (let i = 0; i < input.length; i++) {
+            hash ^= input[i];
+            hash = Math.imul(hash, 0x01000193);
+        }
+    } else {
+        const str = String(input ?? '');
+        for (let i = 0; i < str.length; i++) {
+            hash ^= str.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+        }
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Adds or promotes a clipboard entry. Deduplicates by `kind + hash` while
+ * preserving `pinned` state and enforcing `maxHistory` strictly on unpinned
+ * items so pinned snippets are never evicted.
+ *
+ * @param {Array<object>} items
+ * @param {object} candidate
+ * @param {object} [options]
+ * @param {number} [options.maxHistory=100]
+ * @returns {{items: Array<object>, evictedImageFiles: string[]}}
+ */
+export function addClipItem(items = [], candidate, {maxHistory = 100} = {}) {
+    if (!candidate || !candidate.hash || !candidate.kind)
+        return {items: Array.isArray(items) ? [...items] : [], evictedImageFiles: []};
+
+    const current = Array.isArray(items) ? [...items] : [];
+    const limit = Number.isFinite(maxHistory) && maxHistory > 0 ? Math.floor(maxHistory) : 100;
+    const now = candidate.updatedAt ?? Date.now();
+
+    const existingIdx = current.findIndex(
+        entry => entry.kind === candidate.kind && entry.hash === candidate.hash
+    );
+
+    let next;
+    if (existingIdx !== -1) {
+        const existing = current[existingIdx];
+        current.splice(existingIdx, 1);
+        next = [{
+            ...existing,
+            ...candidate,
+            id: existing.id,
+            pinned: Boolean(existing.pinned),
+            createdAt: existing.createdAt,
+            updatedAt: now,
+        }, ...current];
+    } else {
+        next = [{
+            ...candidate,
+            pinned: Boolean(candidate.pinned),
+            createdAt: candidate.createdAt ?? now,
+            updatedAt: now,
+        }, ...current];
+    }
+
+    const evictedImageFiles = [];
+    const pinned = [];
+    const unpinned = [];
+
+    for (const item of next) {
+        if (item.pinned)
+            pinned.push(item);
+        else
+            unpinned.push(item);
+    }
+
+    if (unpinned.length > limit) {
+        const removed = unpinned.splice(limit);
+        for (const r of removed) {
+            if (r.imageFile)
+                evictedImageFiles.push(r.imageFile);
+        }
+    }
+
+    const merged = [...pinned, ...unpinned].sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned))
+            return a.pinned ? -1 : 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+
+    return {items: merged, evictedImageFiles};
+}
+
+/**
+ * Toggles the pinned status of an entry by id.
+ *
+ * @param {Array<object>} items
+ * @param {string} id
+ * @returns {Array<object>}
+ */
+export function togglePinItem(items = [], id) {
+    return items
+        .map(item => (item.id === id ? {...item, pinned: !item.pinned} : item))
+        .sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned))
+                return a.pinned ? -1 : 1;
+            return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+        });
+}
+
+/**
+ * Removes an entry by id and returns any associated image file to delete.
+ *
+ * @param {Array<object>} items
+ * @param {string} id
+ * @returns {{items: Array<object>, removedImageFile: string|null}}
+ */
+export function removeClipItem(items = [], id) {
+    let removedImageFile = null;
+    const next = [];
+    for (const item of items) {
+        if (item.id === id) {
+            removedImageFile = item.imageFile ?? null;
+            continue;
+        }
+        next.push(item);
+    }
+    return {items: next, removedImageFile};
+}
+
+/**
+ * Removes all unpinned items while preserving pinned snippets.
+ *
+ * @param {Array<object>} items
+ * @returns {{items: Array<object>, removedImageFiles: string[]}}
+ */
+export function clearUnpinnedItems(items = []) {
+    const kept = [];
+    const removedImageFiles = [];
+    for (const item of items) {
+        if (item.pinned) {
+            kept.push(item);
+        } else if (item.imageFile) {
+            removedImageFiles.push(item.imageFile);
+        }
+    }
+    return {items: kept, removedImageFiles};
+}
+
+/**
+ * Filters and sorts items by active tab and search query.
+ *
+ * @param {Array<object>} items
+ * @param {object} [options]
+ * @param {string} [options.query='']
+ * @param {'all'|'pinned'|'images'|'links'|'colors'} [options.tab='all']
+ * @returns {Array<object>}
+ */
+export function filterClipItems(items = [], {query = '', tab = 'all'} = {}) {
+    const safeTab = VALID_TABS.has(tab) ? tab : 'all';
+    const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+
+    return items.filter(item => {
+        if (safeTab === 'pinned' && !item.pinned)
+            return false;
+        if (safeTab === 'images' && item.kind !== 'image')
+            return false;
+        if (safeTab === 'links' && item.kind !== 'url')
+            return false;
+        if (safeTab === 'colors' && item.kind !== 'color')
+            return false;
+
+        if (!q)
+            return true;
+
+        const haystack = [
+            item.text,
+            item.preview,
+            item.host,
+            item.colorValue,
+            Array.isArray(item.uris) ? item.uris.join(' ') : '',
+        ].filter(Boolean).join(' ').toLowerCase();
+
+        return haystack.includes(q);
+    });
+}
+
+/**
+ * Serializes history entries to a versioned JSON string.
+ *
+ * @param {Array<object>} items
+ * @returns {string}
+ */
+export function serializeHistory(items = []) {
+    return JSON.stringify({
+        version: 1,
+        items: Array.isArray(items) ? items : [],
+    });
+}
+
+/**
+ * Safely parses and validates persisted history JSON. Returns an empty array
+ * on malformed or corrupted files.
+ *
+ * @param {string|null|undefined} rawJson
+ * @returns {Array<object>}
+ */
+export function deserializeHistory(rawJson) {
+    if (typeof rawJson !== 'string' || !rawJson.trim())
+        return [];
+
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJson);
+    } catch {
+        return [];
+    }
+
+    const list = Array.isArray(parsed) ? parsed : parsed?.items;
+    if (!Array.isArray(list))
+        return [];
+
+    const valid = [];
+    for (const entry of list) {
+        if (!entry || typeof entry !== 'object')
+            continue;
+        if (typeof entry.id !== 'string' || !entry.id)
+            continue;
+        if (!VALID_KINDS.has(entry.kind))
+            continue;
+        if (typeof entry.hash !== 'string' || !entry.hash)
+            continue;
+
+        valid.push({
+            id: entry.id,
+            kind: entry.kind,
+            text: typeof entry.text === 'string' ? entry.text : '',
+            preview: typeof entry.preview === 'string' ? entry.preview : '',
+            colorValue: typeof entry.colorValue === 'string' ? entry.colorValue : null,
+            host: typeof entry.host === 'string' ? entry.host : null,
+            imageFile: typeof entry.imageFile === 'string' && !entry.imageFile.includes('..') && !entry.imageFile.includes('/')
+                ? entry.imageFile
+                : null,
+            imageWidth: Number.isFinite(entry.imageWidth) ? entry.imageWidth : 0,
+            imageHeight: Number.isFinite(entry.imageHeight) ? entry.imageHeight : 0,
+            uris: Array.isArray(entry.uris) ? entry.uris.filter(u => typeof u === 'string') : [],
+            pinned: Boolean(entry.pinned),
+            createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : 0,
+            updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0,
+            byteSize: Number.isFinite(entry.byteSize) ? entry.byteSize : 0,
+            hash: entry.hash,
+        });
+    }
+
+    return valid;
+}
