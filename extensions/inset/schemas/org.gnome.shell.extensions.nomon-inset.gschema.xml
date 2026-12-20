@@ -38,24 +38,24 @@
     <key name="respect-island-top-gap" type="b">
       <default>true</default>
       <summary>Respect Nomon Island top clearance</summary>
-      <description>Keeps padded and tiled windows below Nomon Island on the primary monitor and temporarily disables Nomon Island micro-capsule mode while active.</description>
+      <description>Keeps padded and tiled windows below Nomon Island on the primary monitor when Nomon Island is active.</description>
     </key>
     <key name="island-top-clearance" type="i">
       <default>0</default>
       <range min="0" max="128"/>
       <summary>Nomon Island top clearance</summary>
-      <description>Extra top clearance in pixels added on the primary monitor when respecting Nomon Island. Set to 0 to auto-detect from Nomon Island.</description>
+      <description>Override top clearance in pixels on the primary monitor when Nomon Island is active. Set to 0 to auto-detect from Nomon Island.</description>
     </key>
     <key name="respect-dock-gap" type="b">
       <default>true</default>
       <summary>Respect floating dock clearance</summary>
-      <description>Keeps padded and tiled windows clear of an auto-hiding or intellihide dock so the dock remains visible without reserving workspace struts.</description>
+      <description>Keeps padded and tiled windows clear of an active auto-hiding or intellihide dock so the dock remains visible without reserving workspace struts.</description>
     </key>
     <key name="dock-clearance" type="i">
       <default>0</default>
       <range min="0" max="160"/>
       <summary>Dock clearance</summary>
-      <description>Extra clearance in pixels along the dock edge when respecting a floating dock. Set to 0 to auto-detect from dock icon size.</description>
+      <description>Override clearance in pixels along an active floating dock edge. Set to 0 to auto-detect from dock icon size (ignored when the dock is fixed or disabled).</description>
     </key>
     <key name="tile-fill" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;Return']</default>
@@ -63,22 +63,22 @@
       <description>Keyboard shortcut to fit the focused window inside the padded work area.</description>
     </key>
     <key name="tile-left" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;Left']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;Left']</default>
       <summary>Tile window left half</summary>
       <description>Keyboard shortcut to tile the focused window to the left half with gaps.</description>
     </key>
     <key name="tile-right" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;Right']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;Right']</default>
       <summary>Tile window right half</summary>
       <description>Keyboard shortcut to tile the focused window to the right half with gaps.</description>
     </key>
     <key name="tile-top" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;Up']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;Up']</default>
       <summary>Tile window top half</summary>
       <description>Keyboard shortcut to tile the focused window to the top half with gaps.</description>
     </key>
     <key name="tile-bottom" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;Down']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;Down']</default>
       <summary>Tile window bottom half</summary>
       <description>Keyboard shortcut to tile the focused window to the bottom half with gaps.</description>
     </key>
@@ -118,22 +118,22 @@
       <description>Flip the focused window's BSP split between horizontal and vertical.</description>
     </key>
     <key name="swap-left" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Left']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Left']</default>
       <summary>Swap tiled window left</summary>
       <description>Swap the focused tiled window with its neighbor to the left.</description>
     </key>
     <key name="swap-right" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Right']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Right']</default>
       <summary>Swap tiled window right</summary>
       <description>Swap the focused tiled window with its neighbor to the right.</description>
     </key>
     <key name="swap-up" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Up']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Up']</default>
       <summary>Swap tiled window up</summary>
       <description>Swap the focused tiled window with its neighbor above.</description>
     </key>
     <key name="swap-down" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;&lt;Shift&gt;Down']</default>
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Down']</default>
       <summary>Swap tiled window down</summary>
       <description>Swap the focused tiled window with its neighbor below.</description>
     </key>

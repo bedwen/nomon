@@ -13,7 +13,63 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {AUTO_TILE_KEYBINDING_KEYS} from './logic/bspLayout.js';
-import {TILE_KEYBINDING_KEYS} from './logic/insetGeometry.js';
+import {
+    TILE_KEYBINDING_KEYS,
+    findShortcutConflicts,
+    normalizeAccelerator,
+} from './logic/insetGeometry.js';
+
+const SYSTEM_KEYBINDING_SCHEMAS = [
+    {schemaId: 'org.gnome.desktop.wm.keybindings', source: 'GNOME WM'},
+    {schemaId: 'org.gnome.shell.keybindings', source: 'GNOME Shell'},
+    {schemaId: 'org.gnome.mutter.keybindings', source: 'GNOME Mutter'},
+];
+
+const AUTO_PAD_ACTIVE_SUBTITLE =
+    'Automatically inset newly maximized normal windows within the monitor work area.';
+const AUTO_PAD_PAUSED_SUBTITLE =
+    'Paused while Auto-tile windows is enabled (auto-tiling manages all normal windows).';
+
+function readSystemKeybindings() {
+    const bindings = [];
+    const defaultSource = Gio.SettingsSchemaSource.get_default();
+    if (!defaultSource)
+        return bindings;
+
+    for (const {schemaId, source} of SYSTEM_KEYBINDING_SCHEMAS) {
+        try {
+            const schema = defaultSource.lookup(schemaId, true);
+            if (!schema)
+                continue;
+
+            const sysSettings = new Gio.Settings({settings_schema: schema});
+            for (const key of schema.list_keys()) {
+                try {
+                    const keyObj = schema.get_key(key);
+                    if (keyObj.get_value_type().dup_string() !== 'as')
+                        continue;
+                    const accelerators = sysSettings.get_strv(key);
+                    if (accelerators.length > 0)
+                        bindings.push({source, label: key, accelerators});
+                } catch {
+                    // Skip unreadable key
+                }
+            }
+        } catch {
+            // Schema unavailable on this system
+        }
+    }
+
+    return bindings;
+}
+
+function acceleratorsEqual(a = [], b = []) {
+    const normA = a.map(normalizeAccelerator).filter(Boolean);
+    const normB = b.map(normalizeAccelerator).filter(Boolean);
+    if (normA.length !== normB.length)
+        return false;
+    return normA.every((val, idx) => val === normB[idx]);
+}
 
 const MODIFIER_KEYVALS = new Set([
     Gdk.KEY_Shift_L,
@@ -69,12 +125,12 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         });
         page.add(behaviorGroup);
 
-        this._addSwitch(
+        const autoPadRow = this._addSwitch(
             behaviorGroup,
             settings,
             'auto-pad-maximize',
             'Auto-pad maximized windows',
-            'Automatically inset newly maximized normal windows within the monitor work area.'
+            AUTO_PAD_ACTIVE_SUBTITLE
         );
         this._addSwitch(
             behaviorGroup,
@@ -83,19 +139,29 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             'Auto-tile windows',
             'Automatically split and arrange open windows on each workspace inside the inset area.'
         );
+        const syncAutoPadRow = () => {
+            const autoTileActive = settings.get_boolean('auto-tile');
+            autoPadRow.sensitive = !autoTileActive;
+            autoPadRow.subtitle = autoTileActive
+                ? AUTO_PAD_PAUSED_SUBTITLE
+                : AUTO_PAD_ACTIVE_SUBTITLE;
+        };
+        signalIds.push(settings.connect('changed::auto-tile', syncAutoPadRow));
+        syncAutoPadRow();
+
         this._addSwitch(
             behaviorGroup,
             settings,
             'respect-island-top-gap',
             'Respect Nomon Island top gap',
-            'Keep windows below Nomon Island on the primary monitor and disable micro-capsule mode while active.'
+            'Keep padded and tiled windows below Nomon Island on the primary monitor when Nomon Island is active.'
         );
         const islandClearanceRow = this._addIntSpin(
             behaviorGroup,
             settings,
             'island-top-clearance',
             'Island top clearance (px)',
-            'Extra top clearance on the primary monitor (0 = auto-detect from Nomon Island).',
+            'Override top clearance on the primary monitor when Nomon Island is active (0 = auto-detect).',
             0,
             128,
             2,
@@ -112,14 +178,14 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             settings,
             'respect-dock-gap',
             'Respect floating dock gap',
-            'Keep windows clear of Ubuntu Dock / Dash-to-Dock so an auto-hiding dock stays visible.'
+            'Keep windows clear of an active auto-hiding or intellihide Ubuntu Dock / Dash-to-Dock.'
         );
         const dockClearanceRow = this._addIntSpin(
             behaviorGroup,
             settings,
             'dock-clearance',
             'Dock clearance (px)',
-            'Extra clearance along the dock edge (0 = auto-detect from dock icon size).',
+            'Override clearance along an active floating dock edge (0 = auto-detect; ignored for fixed or disabled docks).',
             0,
             160,
             2,
@@ -184,6 +250,40 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             8
         );
 
+        const allShortcutSpecs = [
+            ...AUTO_TILE_KEYBINDING_KEYS,
+            ...TILE_KEYBINDING_KEYS,
+        ];
+        const systemBindings = readSystemKeybindings();
+        const shortcutRows = new Map();
+
+        const refreshAllShortcutConflicts = () => {
+            const insetBindings = allShortcutSpecs.map(({key, label}) => ({
+                key,
+                label,
+                accelerators: settings.get_strv(key),
+            }));
+            const conflicts = findShortcutConflicts(insetBindings, systemBindings);
+
+            for (const [key, entry] of shortcutRows.entries()) {
+                const keyConflicts = conflicts.get(key) ?? [];
+                if (keyConflicts.length > 0) {
+                    const summary = keyConflicts
+                        .map(item => (item.type === 'system'
+                            ? `${item.source} (${item.label})`
+                            : item.label))
+                        .join(', ');
+                    entry.row.subtitle = `Conflicts with ${summary}`;
+                    entry.conflictIcon.tooltip_text = `Conflicts with ${summary}`;
+                    entry.conflictIcon.visible = true;
+                } else {
+                    entry.row.subtitle = '';
+                    entry.conflictIcon.tooltip_text = '';
+                    entry.conflictIcon.visible = false;
+                }
+            }
+        };
+
         // Auto-Tiling Shortcuts group
         const autoTileShortcutsGroup = new Adw.PreferencesGroup({
             title: 'Auto-Tiling Shortcuts',
@@ -191,8 +291,18 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         });
         page.add(autoTileShortcutsGroup);
 
-        for (const {key, label} of AUTO_TILE_KEYBINDING_KEYS)
-            this._addShortcutRow(autoTileShortcutsGroup, window, settings, signalIds, key, label);
+        for (const {key, label} of AUTO_TILE_KEYBINDING_KEYS) {
+            const entry = this._addShortcutRow(
+                autoTileShortcutsGroup,
+                window,
+                settings,
+                signalIds,
+                key,
+                label,
+                refreshAllShortcutConflicts
+            );
+            shortcutRows.set(key, entry);
+        }
 
         // Shortcuts group
         const shortcutsGroup = new Adw.PreferencesGroup({
@@ -201,8 +311,20 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         });
         page.add(shortcutsGroup);
 
-        for (const {key, label} of TILE_KEYBINDING_KEYS)
-            this._addShortcutRow(shortcutsGroup, window, settings, signalIds, key, label);
+        for (const {key, label} of TILE_KEYBINDING_KEYS) {
+            const entry = this._addShortcutRow(
+                shortcutsGroup,
+                window,
+                settings,
+                signalIds,
+                key,
+                label,
+                refreshAllShortcutConflicts
+            );
+            shortcutRows.set(key, entry);
+        }
+
+        refreshAllShortcutConflicts();
 
         // Reset group
         const resetGroup = new Adw.PreferencesGroup({
@@ -237,10 +359,17 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         return row;
     }
 
-    _addShortcutRow(group, window, settings, signalIds, key, title) {
+    _addShortcutRow(group, window, settings, signalIds, key, title, onAnyShortcutChanged) {
         const row = new Adw.ActionRow({
             title,
             activatable: true,
+        });
+
+        const conflictIcon = new Gtk.Image({
+            icon_name: 'dialog-warning-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['warning'],
+            visible: false,
         });
 
         const shortcutLabel = new Gtk.ShortcutLabel({
@@ -254,6 +383,13 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             tooltip_text: 'Capture a new keyboard shortcut',
         });
 
+        const resetBtn = new Gtk.Button({
+            icon_name: 'edit-undo-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: 'Reset shortcut to default',
+        });
+
         const clearBtn = new Gtk.Button({
             icon_name: 'edit-clear-symbolic',
             valign: Gtk.Align.CENTER,
@@ -261,23 +397,39 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             tooltip_text: 'Disable shortcut',
         });
 
+        const readDefaultShortcuts = () => {
+            try {
+                const defaultVariant = settings.get_default_value(key);
+                return defaultVariant ? defaultVariant.deep_unpack() : [];
+            } catch {
+                return [];
+            }
+        };
+
         const syncShortcutUi = () => {
             const shortcuts = settings.get_strv(key);
             const activeAccel = shortcuts.find(entry => entry && entry.trim().length > 0) ?? '';
             shortcutLabel.accelerator = activeAccel;
             clearBtn.sensitive = activeAccel.length > 0;
+            resetBtn.sensitive = !acceleratorsEqual(shortcuts, readDefaultShortcuts());
+            onAnyShortcutChanged?.();
         };
 
         const openCaptureDialog = () => {
             this._openShortcutCaptureDialog(window, settings, key, title);
         };
 
+        row.add_suffix(conflictIcon);
         row.add_suffix(shortcutLabel);
         row.add_suffix(editBtn);
+        row.add_suffix(resetBtn);
         row.add_suffix(clearBtn);
         row.set_activatable_widget(editBtn);
 
         editBtn.connect('clicked', openCaptureDialog);
+        resetBtn.connect('clicked', () => {
+            settings.reset(key);
+        });
         clearBtn.connect('clicked', () => {
             settings.set_strv(key, []);
         });
@@ -287,7 +439,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
 
         syncShortcutUi();
         group.add(row);
-        return row;
+        return {row, conflictIcon};
     }
 
     _openShortcutCaptureDialog(parentWindow, settings, key, title) {

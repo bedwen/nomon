@@ -26,9 +26,39 @@ import {
     isEligibleWindow,
     isValidTileSlot,
     rectsMatch,
+    sanitizeScaleFactor,
+    shouldApplyDockClearance,
 } from '../logic/insetGeometry.js';
 
 const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
+
+function readFrameRect(metaWindow) {
+    try {
+        const frame = metaWindow.get_frame_rect();
+        if (!frame || frame.width <= 0 || frame.height <= 0)
+            return null;
+        return {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function isWindowMoveOrResizeGrab(grabOp) {
+    if (grabOp === undefined || grabOp === null)
+        return false;
+    if (Meta.GrabOp?.NONE !== undefined && grabOp === Meta.GrabOp.NONE)
+        return false;
+    if (Meta.GrabOp?.COMPOSITOR !== undefined && grabOp === Meta.GrabOp.COMPOSITOR)
+        return false;
+    if (Meta.GrabOp?.WAYLAND_POPUP !== undefined && grabOp === Meta.GrabOp.WAYLAND_POPUP)
+        return false;
+    return true;
+}
 
 function isWindowMaximized(metaWindow) {
     if (typeof metaWindow.is_maximized === 'function')
@@ -94,6 +124,7 @@ export class WindowInsetService {
         layoutManager = Main.layoutManager,
         getEnvironmentClearances = null,
         animateWindow = null,
+        onManualTile = null,
     } = {}) {
         this._tracker = tracker;
         this._settings = settings;
@@ -101,15 +132,48 @@ export class WindowInsetService {
         this._layoutManager = layoutManager;
         this._getEnvironmentClearances = getEnvironmentClearances;
         this._animateWindow = animateWindow;
+        this._onManualTile = onManualTile;
 
         this._windowScopes = new Map();
         this._managedSlots = new Map();
+        this._preMaximizeBounds = new Map();
+        this._paddedMaximized = new Set();
+        this._grabbedWindows = new Set();
         this._adjustingWindows = new Set();
         this._pendingWindows = new Map();
         this._flushIdleId = 0;
 
         this._tracker.connect(this._display, 'window-created', (_display, metaWindow) => {
             this._trackWindow(metaWindow);
+        });
+
+        this._tracker.connect(this._display, 'grab-op-begin', (_display, metaWindow, grabOp) => {
+            if (!metaWindow || isObjectDisposed(metaWindow))
+                return;
+            if (!isWindowMoveOrResizeGrab(grabOp))
+                return;
+            if (this._adjustingWindows.has(metaWindow))
+                return;
+
+            this._grabbedWindows.add(metaWindow);
+            this._pendingWindows.delete(metaWindow);
+            this._managedSlots.delete(metaWindow);
+            this._paddedMaximized.delete(metaWindow);
+        });
+
+        this._tracker.connect(this._display, 'grab-op-end', (_display, metaWindow) => {
+            if (!metaWindow)
+                return;
+
+            this._grabbedWindows.delete(metaWindow);
+            if (isObjectDisposed(metaWindow))
+                return;
+            if (
+                !this._adjustingWindows.has(metaWindow) &&
+                !this._managedSlots.has(metaWindow) &&
+                !isWindowMaximized(metaWindow)
+            )
+                this._recordPreMaximizeBounds(metaWindow);
         });
 
         this._tracker.connect(this._layoutManager, 'monitors-changed', () => {
@@ -125,6 +189,9 @@ export class WindowInsetService {
             this._pendingWindows.clear();
             this._adjustingWindows.clear();
             this._managedSlots.clear();
+            this._preMaximizeBounds.clear();
+            this._paddedMaximized.clear();
+            this._grabbedWindows.clear();
             this._windowScopes.clear();
         });
 
@@ -159,6 +226,36 @@ export class WindowInsetService {
         });
     }
 
+    _recordPreMaximizeBounds(metaWindow) {
+        if (isObjectDisposed(metaWindow))
+            return;
+        if (isWindowMaximized(metaWindow) || metaWindow.is_fullscreen?.())
+            return;
+
+        const rect = readFrameRect(metaWindow);
+        if (rect)
+            this._preMaximizeBounds.set(metaWindow, rect);
+    }
+
+    _getMonitorScale(monitorIndex) {
+        try {
+            const monitor = this._layoutManager.monitors?.[monitorIndex];
+            if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
+                return sanitizeScaleFactor(monitor.geometry_scale);
+        } catch {
+            // Fall through
+        }
+
+        try {
+            if (typeof this._display.get_monitor_scale === 'function')
+                return sanitizeScaleFactor(this._display.get_monitor_scale(monitorIndex));
+        } catch {
+            // Fall through
+        }
+
+        return 1;
+    }
+
     _getMonitorContext(metaWindow) {
         if (isObjectDisposed(metaWindow))
             return null;
@@ -183,9 +280,13 @@ export class WindowInsetService {
         if (!workArea)
             return null;
 
-        const isPrimaryMonitor = monitorIndex === this._layoutManager.primaryIndex;
+        const primaryIndex = this._layoutManager.primaryIndex;
+        const isPrimaryMonitor = monitorIndex === primaryIndex;
+        const scaleFactor = this._getMonitorScale(monitorIndex);
         return {
             monitorIndex,
+            primaryIndex,
+            scaleFactor,
             workArea: {
                 x: workArea.x,
                 y: workArea.y,
@@ -228,6 +329,23 @@ export class WindowInsetService {
         const scope = this._tracker.createScope();
         this._windowScopes.set(metaWindow, scope);
 
+        if (!isWindowMaximized(metaWindow))
+            this._recordPreMaximizeBounds(metaWindow);
+
+        const onNormalGeometryChanged = () => {
+            if (isObjectDisposed(metaWindow))
+                return;
+            if (
+                this._adjustingWindows.has(metaWindow) ||
+                this._grabbedWindows.has(metaWindow) ||
+                this._managedSlots.has(metaWindow) ||
+                isWindowMaximized(metaWindow)
+            )
+                return;
+
+            this._recordPreMaximizeBounds(metaWindow);
+        };
+
         const onMaximizeNotify = () => {
             if (!this._isAutoPadEnabled())
                 return;
@@ -238,9 +356,16 @@ export class WindowInsetService {
             if (!isWindowMaximized(metaWindow))
                 return;
 
+            if (this._paddedMaximized.has(metaWindow) && this._preMaximizeBounds.has(metaWindow)) {
+                this._scheduleRestore(metaWindow);
+                return;
+            }
+
             this._scheduleApply(metaWindow, TILE_SLOTS.FILL, {fromAutoMaximize: true});
         };
 
+        scope.connect(metaWindow, 'position-changed', onNormalGeometryChanged);
+        scope.connect(metaWindow, 'size-changed', onNormalGeometryChanged);
         scope.connect(metaWindow, 'notify::maximized-horizontally', onMaximizeNotify);
         scope.connect(metaWindow, 'notify::maximized-vertically', onMaximizeNotify);
 
@@ -250,6 +375,7 @@ export class WindowInsetService {
             if (metaWindow.is_fullscreen?.()) {
                 this._pendingWindows.delete(metaWindow);
                 this._managedSlots.delete(metaWindow);
+                this._paddedMaximized.delete(metaWindow);
             }
         });
 
@@ -262,12 +388,42 @@ export class WindowInsetService {
         this._pendingWindows.delete(metaWindow);
         this._adjustingWindows.delete(metaWindow);
         this._managedSlots.delete(metaWindow);
+        this._preMaximizeBounds.delete(metaWindow);
+        this._paddedMaximized.delete(metaWindow);
+        this._grabbedWindows.delete(metaWindow);
 
         const scope = this._windowScopes.get(metaWindow);
         if (scope) {
             this._windowScopes.delete(metaWindow);
             scope.dispose();
         }
+    }
+
+    /**
+     * Clears manual slot tracking for a window (e.g. when returning it to BSP auto-tiling).
+     */
+    clearManagedWindow(metaWindow) {
+        if (!metaWindow)
+            return;
+        this._pendingWindows.delete(metaWindow);
+        this._managedSlots.delete(metaWindow);
+        this._paddedMaximized.delete(metaWindow);
+    }
+
+    _scheduleRestore(metaWindow) {
+        if (this._tracker.disposed || isObjectDisposed(metaWindow))
+            return;
+
+        this._pendingWindows.set(metaWindow, {restore: true});
+
+        if (this._flushIdleId)
+            return;
+
+        this._flushIdleId = this._tracker.idle(() => {
+            this._flushIdleId = 0;
+            this._flushPending();
+            return false;
+        });
     }
 
     _scheduleApply(metaWindow, slot, {fromAutoMaximize = false} = {}) {
@@ -277,7 +433,7 @@ export class WindowInsetService {
         if (!isValidTileSlot(slot))
             return;
 
-        this._pendingWindows.set(metaWindow, {slot, fromAutoMaximize});
+        this._pendingWindows.set(metaWindow, {slot, fromAutoMaximize, restore: false});
 
         if (this._flushIdleId)
             return;
@@ -297,9 +453,96 @@ export class WindowInsetService {
         this._pendingWindows.clear();
 
         for (const [metaWindow, request] of batch) {
-            this._applySlotNow(metaWindow, request.slot, {
-                fromAutoMaximize: request.fromAutoMaximize,
-            });
+            if (request.restore) {
+                this._restorePreMaximizeBounds(metaWindow);
+            } else {
+                this._applySlotNow(metaWindow, request.slot, {
+                    fromAutoMaximize: request.fromAutoMaximize,
+                });
+            }
+        }
+    }
+
+    _restorePreMaximizeBounds(metaWindow) {
+        if (this._tracker.disposed || isObjectDisposed(metaWindow))
+            return false;
+
+        if (this._adjustingWindows.has(metaWindow)) {
+            this._pendingWindows.set(metaWindow, {restore: true});
+            return false;
+        }
+
+        const savedRect = this._preMaximizeBounds.get(metaWindow);
+        if (!savedRect)
+            return false;
+
+        this._adjustingWindows.add(metaWindow);
+        const wasMaximized = isWindowMaximized(metaWindow);
+
+        const moveToSaved = (animate = false) => {
+            if (this._tracker.disposed || isObjectDisposed(metaWindow))
+                return;
+
+            const currentRect = readFrameRect(metaWindow);
+            if (isWindowMaximized(metaWindow))
+                unmaximizeWindow(metaWindow);
+
+            if (!currentRect || !rectsMatch(currentRect, savedRect, DEFAULT_RECT_TOLERANCE_PX)) {
+                metaWindow.move_resize_frame(
+                    false,
+                    savedRect.x,
+                    savedRect.y,
+                    savedRect.width,
+                    savedRect.height
+                );
+                if (animate && currentRect)
+                    this._animateWindow?.(metaWindow, currentRect, savedRect);
+            }
+        };
+
+        try {
+            moveToSaved(true);
+            this._managedSlots.delete(metaWindow);
+            this._paddedMaximized.delete(metaWindow);
+
+            const releaseGuard = () => {
+                this._adjustingWindows.delete(metaWindow);
+                const deferred = this._pendingWindows.get(metaWindow);
+                if (deferred) {
+                    this._pendingWindows.delete(metaWindow);
+                    if (deferred.restore) {
+                        this._scheduleRestore(metaWindow);
+                    } else {
+                        this._scheduleApply(metaWindow, deferred.slot, {
+                            fromAutoMaximize: deferred.fromAutoMaximize,
+                        });
+                    }
+                }
+            };
+
+            if (wasMaximized) {
+                this._tracker.timeout(UNMAXIMIZE_CONFIRM_DELAY_MS, () => {
+                    try {
+                        moveToSaved(false);
+                    } catch (err) {
+                        console.error('[Nomon Inset] Failed to confirm restored window bounds:', err);
+                    } finally {
+                        releaseGuard();
+                    }
+                    return false;
+                });
+            } else {
+                this._tracker.idle(() => {
+                    releaseGuard();
+                    return false;
+                });
+            }
+
+            return true;
+        } catch (err) {
+            console.error('[Nomon Inset] Failed to restore window bounds:', err);
+            this._adjustingWindows.delete(metaWindow);
+            return false;
         }
     }
 
@@ -308,7 +551,7 @@ export class WindowInsetService {
             return false;
 
         if (this._adjustingWindows.has(metaWindow)) {
-            this._pendingWindows.set(metaWindow, {slot, fromAutoMaximize});
+            this._pendingWindows.set(metaWindow, {slot, fromAutoMaximize, restore: false});
             return false;
         }
 
@@ -325,13 +568,24 @@ export class WindowInsetService {
         if (!context)
             return false;
 
+        if (!this._managedSlots.has(metaWindow) && !isWindowMaximized(metaWindow))
+            this._recordPreMaximizeBounds(metaWindow);
+
         const gaps = this._readGapSettings();
         const envClearances = this._getEnvironmentClearances?.() ?? {};
+        const dockApplies = shouldApplyDockClearance({
+            isPrimaryMonitor: context.isPrimaryMonitor,
+            monitorIndex: context.monitorIndex,
+            primaryIndex: context.primaryIndex,
+            dockMultiMonitor: envClearances.dockMultiMonitor,
+            dockPreferredMonitor: envClearances.dockPreferredMonitor,
+        });
         const geometryOptions = {
             isPrimaryMonitor: context.isPrimaryMonitor,
             detectedIslandClearance: envClearances.detectedIslandClearance,
-            dockEdge: context.isPrimaryMonitor ? envClearances.dockEdge : undefined,
-            detectedDockClearance: context.isPrimaryMonitor ? envClearances.detectedDockClearance : 0,
+            dockEdge: dockApplies ? envClearances.dockEdge : undefined,
+            detectedDockClearance: dockApplies ? envClearances.detectedDockClearance : 0,
+            scaleFactor: context.scaleFactor,
         };
         const targetRect = slot === TILE_SLOTS.FILL
             ? computePaddedRect(context.workArea, gaps, geometryOptions)
@@ -347,20 +601,7 @@ export class WindowInsetService {
             if (this._tracker.disposed || isObjectDisposed(metaWindow))
                 return;
 
-            let currentRect = null;
-            try {
-                const frame = metaWindow.get_frame_rect();
-                if (frame) {
-                    currentRect = {
-                        x: frame.x,
-                        y: frame.y,
-                        width: frame.width,
-                        height: frame.height,
-                    };
-                }
-            } catch {
-                currentRect = null;
-            }
+            const currentRect = readFrameRect(metaWindow);
 
             if (isWindowMaximized(metaWindow))
                 unmaximizeWindow(metaWindow);
@@ -381,15 +622,23 @@ export class WindowInsetService {
         try {
             moveToTarget(true);
             this._managedSlots.set(metaWindow, slot);
+            if (fromAutoMaximize)
+                this._paddedMaximized.add(metaWindow);
+            else if (slot !== TILE_SLOTS.FILL)
+                this._paddedMaximized.delete(metaWindow);
 
             const releaseGuard = () => {
                 this._adjustingWindows.delete(metaWindow);
                 const deferred = this._pendingWindows.get(metaWindow);
                 if (deferred) {
                     this._pendingWindows.delete(metaWindow);
-                    this._scheduleApply(metaWindow, deferred.slot, {
-                        fromAutoMaximize: deferred.fromAutoMaximize,
-                    });
+                    if (deferred.restore) {
+                        this._scheduleRestore(metaWindow);
+                    } else {
+                        this._scheduleApply(metaWindow, deferred.slot, {
+                            fromAutoMaximize: deferred.fromAutoMaximize,
+                        });
+                    }
                 }
             };
 
@@ -443,6 +692,7 @@ export class WindowInsetService {
             return false;
 
         this._trackWindow(focused);
+        this._onManualTile?.(focused);
         this._scheduleApply(focused, slot, {fromAutoMaximize: false});
         return true;
     }
@@ -462,6 +712,7 @@ export class WindowInsetService {
             }
             if (!this._isWindowEligible(metaWindow)) {
                 this._managedSlots.delete(metaWindow);
+                this._paddedMaximized.delete(metaWindow);
                 continue;
             }
             this._scheduleApply(metaWindow, slot, {fromAutoMaximize: false});

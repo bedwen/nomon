@@ -26,7 +26,6 @@ const GAP_SETTING_KEYS = [
     'island-top-clearance',
     'respect-dock-gap',
     'dock-clearance',
-    'auto-tile',
 ];
 
 export default class NomonInsetExtension extends Extension {
@@ -56,11 +55,13 @@ export default class NomonInsetExtension extends Extension {
         windowInsetService = new WindowInsetService(this._tracker, this._settings, {
             getEnvironmentClearances,
             animateWindow,
+            onManualTile: metaWindow => autoTileService?.markWindowFloating(metaWindow),
         });
 
         autoTileService = new AutoTileService(this._tracker, this._settings, {
             getEnvironmentClearances,
             animateWindow,
+            onUnfloatWindow: metaWindow => windowInsetService?.clearManagedWindow(metaWindow),
         });
 
         new InsetKeybindingService(this._tracker, this._settings, {
@@ -73,6 +74,16 @@ export default class NomonInsetExtension extends Extension {
             this._settings,
             GAP_SETTING_KEYS,
             onLayoutChanged,
+            {immediate: false}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['auto-tile'],
+            () => {
+                autoTileService?.syncEnabledState();
+            },
             {immediate: false}
         );
     }
