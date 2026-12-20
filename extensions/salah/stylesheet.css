@@ -1,0 +1,11 @@
+/*
+ * extensions/salah/stylesheet.css
+ *
+ * Scoped stylesheet placeholder for Nomon Salah (salah@nomon.local).
+ * Shell presentation is rendered by the decoupled Nomon Island card over
+ * Session D-Bus; preferences use native GTK 4 / Libadwaita styling.
+ */
+
+.nomon-salah-hidden {
+    opacity: 0;
+}

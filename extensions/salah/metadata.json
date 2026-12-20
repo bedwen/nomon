@@ -1,0 +1,8 @@
+{
+  "uuid": "salah@nomon.local",
+  "name": "Nomon Salah (Experimental)",
+  "description": "Experimental offline prayer times with configurable pre-prayer reminders, Hijri calendar, and Nomon Island card. Uses the Jean Meeus astronomical ephemeris locally with zero network access or automatic geolocation. Calculated times may differ by 1-2 minutes (or more at high latitudes and with regional ihtiyat margins); verify against your local authority when exact official timetables are required.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.nomon-salah",
+  "version": 1
+}

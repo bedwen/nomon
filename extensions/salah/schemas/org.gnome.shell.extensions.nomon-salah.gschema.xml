@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.nomon-salah" path="/org/gnome/shell/extensions/nomon-salah/">
+    <key name="location-configured" type="b">
+      <default>false</default>
+      <summary>Location configured</summary>
+      <description>Whether the user has explicitly configured latitude and longitude coordinates for offline prayer time calculation.</description>
+    </key>
+    <key name="latitude" type="d">
+      <default>0.0</default>
+      <range min="-90.0" max="90.0"/>
+      <summary>Latitude</summary>
+      <description>Observer latitude in decimal degrees (positive North, negative South).</description>
+    </key>
+    <key name="longitude" type="d">
+      <default>0.0</default>
+      <range min="-180.0" max="180.0"/>
+      <summary>Longitude</summary>
+      <description>Observer longitude in decimal degrees (positive East, negative West).</description>
+    </key>
+    <key name="elevation-meters" type="i">
+      <default>0</default>
+      <range min="0" max="9000"/>
+      <summary>Elevation (meters)</summary>
+      <description>Observer elevation above sea level in meters, applied to sunrise and sunset horizon dip.</description>
+    </key>
+    <key name="calculation-method" type="s">
+      <default>'MWL'</default>
+      <summary>Calculation method</summary>
+      <description>Preset astronomical calculation method identifier.</description>
+    </key>
+    <key name="madhab" type="s">
+      <default>'STANDARD'</default>
+      <summary>Asr calculation rule</summary>
+      <description>Shadow ratio rule for Asr prayer: STANDARD (1x) or HANAFI (2x).</description>
+    </key>
+    <key name="high-latitude-rule" type="s">
+      <default>'AUTO'</default>
+      <summary>High-latitude adjustment rule</summary>
+      <description>Fallback rule used when astronomical twilight angles are not reached at high latitudes.</description>
+    </key>
+    <key name="rounding-mode" type="s">
+      <default>'NEAREST'</default>
+      <summary>Rounding mode</summary>
+      <description>Minute rounding mode applied to computed prayer times: NEAREST, UP, DOWN, or NONE.</description>
+    </key>
+    <key name="hijri-adjustment" type="i">
+      <default>0</default>
+      <range min="-2" max="2"/>
+      <summary>Hijri date adjustment</summary>
+      <description>Day offset applied to the tabular Hijri calendar date (-2 to +2 days).</description>
+    </key>
+    <key name="reminder-enabled" type="b">
+      <default>true</default>
+      <summary>Enable pre-prayer reminders</summary>
+      <description>Send a desktop notification before each of the five daily prayers.</description>
+    </key>
+    <key name="reminder-minutes" type="i">
+      <default>15</default>
+      <range min="1" max="60"/>
+      <summary>Reminder lead time (minutes)</summary>
+      <description>Number of minutes before a prayer starts to send the pre-prayer reminder notification.</description>
+    </key>
+    <key name="notify-at-time" type="b">
+      <default>true</default>
+      <summary>Notify at prayer time</summary>
+      <description>Send a desktop notification when each prayer time begins.</description>
+    </key>
+    <key name="sound-enabled" type="b">
+      <default>false</default>
+      <summary>Notification sound</summary>
+      <description>Play the system completion sound when a prayer reminder or prayer time notification fires.</description>
+    </key>
+    <key name="offset-fajr" type="i">
+      <default>0</default>
+      <range min="-30" max="30"/>
+      <summary>Fajr offset (minutes)</summary>
+      <description>User minute offset added to the calculated Fajr time.</description>
+    </key>
+    <key name="offset-sunrise" type="i">
+      <default>0</default>
+      <range min="-30" max="30"/>
+      <summary>Sunrise offset (minutes)</summary>
+      <description>User minute offset added to the calculated Sunrise time.</description>
+    </key>
+    <key name="offset-dhuhr" type="i">
+      <default>0</default>
+      <range min="-30" max="30"/>
+      <summary>Dhuhr offset (minutes)</summary>
+      <description>User minute offset added to the calculated Dhuhr time.</description>
+    </key>
+    <key name="offset-asr" type="i">
+      <default>0</default>
+      <range min="-30" max="30"/>
+      <summary>Asr offset (minutes)</summary>
+      <description>User minute offset added to the calculated Asr time.</description>
+    </key>
+    <key name="offset-maghrib" type="i">
+      <default>0</default>
+      <range min="-30" max="30"/>
+      <summary>Maghrib offset (minutes)</summary>
+      <description>User minute offset added to the calculated Maghrib time.</description>
+    </key>
+    <key name="offset-isha" type="i">
+      <default>0</default>
+      <range min="-30" max="30"/>
+      <summary>Isha offset (minutes)</summary>
+      <description>User minute offset added to the calculated Isha time.</description>
+    </key>
+  </schema>
+</schemalist>

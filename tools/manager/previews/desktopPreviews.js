@@ -527,7 +527,7 @@ export function drawFocusPreview(cr, width, height, context = {}) {
 
     // Mini focus progress ring inside the window
     const ringCx = width * 0.50;
-    const ringCy = winTop + winH * 0.45;
+    const ringCy = winTop + winH * 0.39;
     const ringR = Math.max(14, Math.min(width, height) * 0.13);
     cr.setLineWidth(3.2);
     setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.10);
@@ -536,6 +536,38 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     setTokenColor(cr, isActive ? NOMON_COLORS.focusAccent : NOMON_COLORS.inkMuted, isActive ? 0.95 : 0.45);
     cr.arc(ringCx, ringCy, ringR, -Math.PI / 2, Math.PI * 0.85);
     cr.stroke();
+
+    // Inner timer readout bars inside the progress ring
+    const timerW = Math.max(18, ringR * 1.15);
+    const timerH = Math.max(3.6, ringR * 0.22);
+    roundedRectPath(cr, ringCx - timerW / 2, ringCy - timerH * 0.95, timerW, timerH, timerH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.92 : 0.45);
+    cr.fill();
+    const phaseW = timerW * 0.56;
+    const phaseH = Math.max(2.2, timerH * 0.55);
+    roundedRectPath(cr, ringCx - phaseW / 2, ringCy + timerH * 0.45, phaseW, phaseH, phaseH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkMuted, isActive ? 0.65 : 0.32);
+    cr.fill();
+
+    // Subtle Start/Pause pill button bar below the ring
+    const ctaW = Math.max(38, ringR * 2.15);
+    const ctaH = Math.max(10, ringR * 0.52);
+    const ctaY = Math.min(winTop + winH * 0.90 - ctaH - 8, ringCy + ringR + 10);
+    roundedRectPath(cr, ringCx - ctaW / 2, ctaY, ctaW, ctaH, ctaH / 2);
+    setTokenColor(cr, isActive ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl, isActive ? 0.92 : 0.55);
+    cr.fill();
+    const ctaInnerW = ctaW * 0.46;
+    const ctaInnerH = Math.max(2.4, ctaH * 0.28);
+    roundedRectPath(
+        cr,
+        ringCx - ctaInnerW / 2,
+        ctaY + (ctaH - ctaInnerH) / 2,
+        ctaInnerW,
+        ctaInnerH,
+        ctaInnerH / 2
+    );
+    setTokenColor(cr, isActive ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkMuted, 0.85);
+    cr.fill();
 
     // Top row: Nomon Island pill + Companion Focus capsule side by side
     const pillH = Math.max(18, Math.min(25, height * 0.11));
@@ -596,6 +628,185 @@ export function drawFocusPreview(cr, width, height, context = {}) {
 }
 
 /**
+ * Renders the mini GNOME desktop preview for Nomon Salah (salah@nomon.local):
+ * obsidian desktop with an expanded Nomon Island card containing today's
+ * Gregorian/Hijri date header and the fixed 5-column prayer times row.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawSalahPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+
+    // Subtle background window motif beneath the expanded Island
+    const bgWinTop = Math.max(60, height * 0.42);
+    const bgWinH = Math.max(32, height - bgWinTop - Math.max(32, height * 0.18));
+    drawMiniWindow(
+        cr,
+        width * 0.14,
+        bgWinTop,
+        width * 0.72,
+        bgWinH,
+        {focused: false, radius: 10}
+    );
+
+    // Expanded Nomon Island container centered near the top
+    const islW = Math.min(width * 0.78, Math.max(176, width - 36));
+    const islH = Math.min(height * 0.62, Math.max(92, height * 0.56));
+    const islX = (width - islW) / 2;
+    const islY = Math.max(10, height * 0.055);
+    const islR = Math.min(16, islH * 0.18);
+
+    // Subtle halo around active expanded Island
+    roundedRectPath(cr, islX - 2, islY - 2, islW + 4, islH + 4, islR + 2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.07 : 0.02);
+    cr.fill();
+
+    // Expanded Island body
+    roundedRectPath(cr, islX, islY, islW, islH, islR);
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.borderExpanded, isActive ? 0.95 : 0.45);
+    cr.setLineWidth(1.0);
+    cr.stroke();
+
+    // Compact Island header row (clock bar + tiny circular action dots)
+    const padX = Math.max(10, islW * 0.042);
+    const headerY = islY + Math.max(9, islH * 0.11);
+    const hdrBarH = Math.max(4, islH * 0.045);
+    const hdrBarW = Math.max(32, islW * 0.22);
+    roundedRectPath(cr, islX + padX, headerY, hdrBarW, hdrBarH, hdrBarH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.85 : 0.42);
+    cr.fill();
+
+    const dotR = Math.max(3.0, islH * 0.038);
+    const dotCy = headerY + hdrBarH / 2;
+    for (let i = 0; i < 3; i++) {
+        const cx = islX + islW - padX - dotR - i * (dotR * 2 + 4);
+        cr.arc(cx, dotCy, dotR, 0, Math.PI * 2);
+        setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.95 : 0.45);
+        cr.fill();
+    }
+
+    // Fixed Prayer & Hijri card inside the expanded Island
+    const cardX = islX + padX;
+    const cardY = headerY + hdrBarH + Math.max(8, islH * 0.09);
+    const cardW = islW - padX * 2;
+    const cardH = Math.max(48, islH - (cardY - islY) - Math.max(10, islH * 0.10));
+    const cardR = Math.min(10, cardH * 0.20);
+
+    roundedRectPath(cr, cardX, cardY, cardW, cardH, cardR);
+    setTokenColor(cr, NOMON_COLORS.surfaceCard, isActive ? 1.0 : 0.48);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.borderCard, isActive ? 0.95 : 0.45);
+    cr.setLineWidth(1.0);
+    cr.stroke();
+
+    // Date row inside Prayer card: Gregorian + Hijri bars (left) & countdown pill (right)
+    const innerPad = Math.max(7, cardW * 0.032);
+    const gregW = Math.max(38, cardW * 0.34);
+    const gregH = Math.max(3.4, cardH * 0.068);
+    const gregY = cardY + innerPad;
+    roundedRectPath(cr, cardX + innerPad, gregY, gregW, gregH, gregH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.88 : 0.45);
+    cr.fill();
+
+    const hijriW = gregW * 0.78;
+    const hijriH = Math.max(2.6, gregH * 0.76);
+    const hijriY = gregY + gregH + Math.max(3, cardH * 0.045);
+    roundedRectPath(cr, cardX + innerPad, hijriY, hijriW, hijriH, hijriH / 2);
+    setTokenColor(cr, NOMON_COLORS.inkMuted, isActive ? 0.72 : 0.36);
+    cr.fill();
+
+    // Subtle countdown pill on right
+    const badgeW = Math.max(32, cardW * 0.22);
+    const badgeH = Math.max(10, gregH * 2.8);
+    const badgeX = cardX + cardW - innerPad - badgeW;
+    const badgeY = gregY;
+    roundedRectPath(cr, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
+    setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.95 : 0.48);
+    cr.fill();
+    const badgeBarW = badgeW * 0.62;
+    const badgeBarH = Math.max(2.4, badgeH * 0.26);
+    roundedRectPath(
+        cr,
+        badgeX + (badgeW - badgeBarW) / 2,
+        badgeY + (badgeH - badgeBarH) / 2,
+        badgeBarW,
+        badgeBarH,
+        badgeBarH / 2
+    );
+    setTokenColor(cr, NOMON_COLORS.inkSecondary, isActive ? 0.85 : 0.40);
+    cr.fill();
+
+    // 5-column homogeneous prayer time tiles (Fajr, Dhuhr, Asr [active], Maghrib, Isha)
+    const gridGap = Math.max(4, cardW * 0.018);
+    const gridTop = hijriY + hijriH + Math.max(6, cardH * 0.11);
+    const gridH = Math.max(22, cardY + cardH - gridTop - innerPad);
+    const gridW = cardW - innerPad * 2;
+    const slotW = (gridW - gridGap * 4) / 5;
+    const slotR = Math.min(8, gridH * 0.24);
+    const activeSlotIndex = 2; // Asr highlighted
+
+    for (let i = 0; i < 5; i++) {
+        const slotX = cardX + innerPad + i * (slotW + gridGap);
+        const isCurrent = isActive && i === activeSlotIndex;
+
+        roundedRectPath(cr, slotX, gridTop, slotW, gridH, slotR);
+        setTokenColor(
+            cr,
+            isCurrent ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl,
+            isCurrent ? 0.98 : (isActive ? 0.55 : 0.30)
+        );
+        cr.fill();
+
+        const nameW = slotW * 0.54;
+        const nameH = Math.max(2.2, gridH * 0.12);
+        roundedRectPath(
+            cr,
+            slotX + (slotW - nameW) / 2,
+            gridTop + gridH * 0.28 - nameH / 2,
+            nameW,
+            nameH,
+            nameH / 2
+        );
+        setTokenColor(
+            cr,
+            isCurrent ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkMuted,
+            isCurrent ? 0.72 : (isActive ? 0.65 : 0.35)
+        );
+        cr.fill();
+
+        const timeW = slotW * 0.68;
+        const timeH = Math.max(3.2, gridH * 0.16);
+        roundedRectPath(
+            cr,
+            slotX + (slotW - timeW) / 2,
+            gridTop + gridH * 0.66 - timeH / 2,
+            timeW,
+            timeH,
+            timeH / 2
+        );
+        setTokenColor(
+            cr,
+            isCurrent ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkPrimary,
+            isCurrent ? 0.96 : (isActive ? 0.88 : 0.42)
+        );
+        cr.fill();
+    }
+
+    cr.restore();
+}
+
+/**
  * Factory creating the default Nomon Manager PreviewRegistry pre-populated
  * with built-in ecosystem renderers.
  *
@@ -607,5 +818,6 @@ export function createNomonPreviewRegistry() {
         .register('inset@nomon.local', drawInsetPreview)
         .register('file@nomon.local', drawFilePreview)
         .register('clip@nomon.local', drawClipPreview)
-        .register('focus@nomon.local', drawFocusPreview);
+        .register('focus@nomon.local', drawFocusPreview)
+        .register('salah@nomon.local', drawSalahPreview);
 }

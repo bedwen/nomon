@@ -1309,6 +1309,99 @@
     font-feature-settings: "tnum";
 }
 
+/* Prayer Times & Hijri Calendar Card (decoupled salah@nomon.local bridge) */
+
+.nomon-island-salah-card {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    padding: 8px;
+    spacing: 8px;
+}
+
+.nomon-island-salah-header {
+    spacing: 8px;
+}
+
+.nomon-island-salah-dates {
+    spacing: 1px;
+}
+
+.nomon-island-salah-date {
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #f5f5f7;
+}
+
+.nomon-island-salah-hijri {
+    font-size: 8pt;
+    color: rgba(245, 245, 247, 0.56);
+}
+
+.nomon-island-salah-countdown {
+    font-size: 8pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.84);
+    background-color: rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-feature-settings: "tnum";
+}
+
+.nomon-island-salah-grid {
+    margin-top: 2px;
+}
+
+.nomon-island-salah-slot {
+    background-color: rgba(255, 255, 255, 0.05);
+    border-radius: 10px;
+    padding: 5px 4px;
+    spacing: 2px;
+}
+
+.nomon-island-salah-name {
+    font-size: 7.5pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.56);
+}
+
+.nomon-island-salah-time {
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #f5f5f7;
+    font-feature-settings: "tnum";
+}
+
+.nomon-island-salah-slot-active {
+    background-color: #ffffff;
+}
+
+.nomon-island-salah-slot-active .nomon-island-salah-name {
+    color: rgba(10, 10, 12, 0.68);
+}
+
+.nomon-island-salah-slot-active .nomon-island-salah-time {
+    color: #0a0a0c;
+}
+
+.nomon-island-salah-setup-btn {
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 8.5pt;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.09);
+    color: #f5f5f7;
+    transition-duration: 120ms;
+}
+
+.nomon-island-salah-setup-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.nomon-island-salah-setup-btn:focus {
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
 /* Inline quick controls (volume slider + mute) */
 .nomon-island-quick-row {
     background-color: rgba(255, 255, 255, 0.06);
@@ -1411,4 +1504,22 @@
     background-color: rgba(22, 22, 26, 0.98);
     border: 1px solid rgba(255, 255, 255, 0.10);
     color: #f5f5f7;
+}
+
+.nomon-island-themed-menu .quick-toggle:checked,
+.nomon-island-themed-menu .quick-menu-toggle .quick-toggle:checked,
+.nomon-island-themed-menu .quick-menu-toggle .quick-toggle-arrow:checked {
+    background-color: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+}
+
+.nomon-island-themed-menu .quick-toggle-separator {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.nomon-island-themed-menu .slider {
+    -barlevel-background-color: rgba(255, 255, 255, 0.16);
+    -barlevel-active-background-color: #ffffff;
+    -barlevel-active-border-color: transparent;
+    -barlevel-overdrive-color: #ff453a;
 }

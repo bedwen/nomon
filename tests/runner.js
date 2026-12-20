@@ -35,6 +35,7 @@ import './packageUpdates.test.js';
 import './packageUpdateService.test.js';
 import './manager.test.js';
 import './focus.test.js';
+import './salahEngine.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

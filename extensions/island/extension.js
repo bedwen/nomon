@@ -25,6 +25,7 @@ import {NightLightService} from './services/nightLightService.js';
 import {NotificationService} from './services/notificationService.js';
 import {PanelController} from './services/panelController.js';
 import {PillSettingsCoordinator} from './services/pillSettingsCoordinator.js';
+import {SalahExtensionService} from './services/salahExtensionService.js';
 import {ScreenRecordingService} from './services/screenRecordingService.js';
 import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
@@ -46,6 +47,7 @@ import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
 import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
 import {PillEditorView} from './ui/pillEditorView.js';
+import {SalahCardView} from './ui/salahCardView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
 import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
 
@@ -69,6 +71,7 @@ export default class DynamicIslandExtension extends Extension {
         let nightLightService = null;
         let insetService = null;
         let focusService = null;
+        let salahService = null;
         let statsService = null;
         let workspaceService = null;
 
@@ -174,6 +177,13 @@ export default class DynamicIslandExtension extends Extension {
             },
         });
 
+        const salahCardView = new SalahCardView(this._tracker, {
+            onOpenPreferences: () => {
+                shell?.setExpanded(false);
+                salahService?.openPreferences();
+            },
+        });
+
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
@@ -219,7 +229,7 @@ export default class DynamicIslandExtension extends Extension {
         pillEditorView.setItems(initialPillItems);
 
         const expandedView = new ExpandedView(this._tracker, {
-            sections: [topActionsRow, insetControlsView, focusControlsView, quickControlsSection, mediaCardView, notificationsSection],
+            sections: [topActionsRow, insetControlsView, focusControlsView, salahCardView, quickControlsSection, mediaCardView, notificationsSection],
             editorSection: pillEditorView,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
@@ -295,6 +305,11 @@ export default class DynamicIslandExtension extends Extension {
             if (focusState.available)
                 focusService.reportHostAnchor(shell.getHostAnchor());
             if (cardChanged || pillChanged)
+                shell.relayout(true, 'resize');
+        });
+
+        salahService = new SalahExtensionService(this._tracker, salahState => {
+            if (salahCardView.updateState(salahState))
                 shell.relayout(true, 'resize');
         });
 
