@@ -16,10 +16,11 @@ gschemas.compiled
 # Local environment variables and secrets
 .env
 
-# Documentation & local agent rules (only README.md and DESIGN.md are tracked)
+# Documentation & local agent rules (only README.md, DESIGN.md, and SECURITY.md are tracked)
 *.md
 !README.md
 !DESIGN.md
+!SECURITY.md
 
 # IDE, agent, and OS files
 .vscode/
@@ -29,6 +30,7 @@ gschemas.compiled
 .agent/
 .gemini/
 .stitch/
+.stitch.json
 .DS_Store
 Thumbs.db
 *.swp
