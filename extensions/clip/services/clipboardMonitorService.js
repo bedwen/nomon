@@ -8,6 +8,7 @@
  */
 
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
@@ -41,6 +42,7 @@ export class ClipboardMonitorService {
         this._storage = storage;
         this._onItemCaptured = onItemCaptured;
         this._clipboard = St.Clipboard.get_default();
+        this._cancellable = this._tracker.createCancellable();
         this._ignoreNextOwnerChange = false;
         this._captureSeq = 0;
 
@@ -89,15 +91,80 @@ export class ClipboardMonitorService {
         return [];
     }
 
-    _getContentAsync(mimeType) {
+    _getContentAsync(mimeType, maxBytes = -1) {
         return new Promise(resolve => {
+            if (this._tracker.disposed) {
+                resolve(null);
+                return;
+            }
+
+            const selection = global.display?.get_selection?.();
+            if (selection && typeof selection.transfer_async === 'function') {
+                let stream = null;
+                try {
+                    stream = Gio.MemoryOutputStream.new_resizable();
+                    const transferLimit = maxBytes > 0 && Number.isFinite(maxBytes)
+                        ? maxBytes + 1
+                        : -1;
+                    selection.transfer_async(
+                        Meta.SelectionType.SELECTION_CLIPBOARD,
+                        mimeType,
+                        transferLimit,
+                        stream,
+                        this._cancellable,
+                        (sourceSelection, res) => {
+                            try {
+                                sourceSelection.transfer_finish(res);
+                                if (this._tracker.disposed) {
+                                    resolve(null);
+                                    return;
+                                }
+                                stream.close(null);
+                                const bytes = stream.steal_as_bytes();
+                                resolve(bytes && bytes.get_size() > 0 ? bytes : null);
+                            } catch {
+                                resolve(null);
+                            } finally {
+                                try {
+                                    if (stream && !stream.is_closed())
+                                        stream.close(null);
+                                } catch {
+                                    // Stream already closed
+                                }
+                            }
+                        }
+                    );
+                    return;
+                } catch {
+                    try {
+                        if (stream && !stream.is_closed())
+                            stream.close(null);
+                    } catch {
+                        // Stream already closed
+                    }
+                    resolve(null);
+                    return;
+                }
+            }
+
             if (!this._clipboard || typeof this._clipboard.get_content !== 'function') {
                 resolve(null);
                 return;
             }
             try {
+                // Copy payload bytes synchronously inside the callback so GJS never
+                // accesses a potentially freed GBytes wrapper after an async yield.
                 this._clipboard.get_content(St.ClipboardType.CLIPBOARD, mimeType, (_cb, bytes) => {
-                    resolve(bytes ?? null);
+                    if (!bytes || this._tracker.disposed) {
+                        resolve(null);
+                        return;
+                    }
+                    try {
+                        const data = bytes.get_data();
+                        resolve(data ? GLib.Bytes.new(data) : null);
+                    } catch {
+                        resolve(null);
+                    }
                 });
             } catch {
                 resolve(null);
@@ -146,7 +213,7 @@ export class ClipboardMonitorService {
 
         // 1. Prefer PNG image payload if advertised
         if (mimeTypes.includes('image/png')) {
-            const bytes = await this._getContentAsync('image/png');
+            const bytes = await this._getContentAsync('image/png', maxImageBytes);
             if (!bytes)
                 return;
             const size = bytes.get_size();
@@ -193,7 +260,7 @@ export class ClipboardMonitorService {
         for (const mime of ['x-special/gnome-copied-files', 'text/uri-list']) {
             if (!mimeTypes.includes(mime))
                 continue;
-            const bytes = await this._getContentAsync(mime);
+            const bytes = await this._getContentAsync(mime, maxTextBytes);
             if (!bytes)
                 continue;
             const size = bytes.get_size();
