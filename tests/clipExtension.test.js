@@ -34,6 +34,11 @@ import {
 } from '../extensions/clip/logic/clipStore.js';
 import {computePaletteRect} from '../extensions/clip/logic/paletteGeometry.js';
 import {
+    normalizeAccelerator,
+    resolveKeybindingConflict,
+    restoreClaimedBindings,
+} from '../extensions/clip/logic/keybindingConflict.js';
+import {
     DEFAULT_IGNORED_WM_CLASSES,
     isIgnoredWmClass,
     isSensitiveMimeList,
@@ -176,6 +181,33 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
         const smallHidpi = computePaletteRect({x: 0, y: 0, width: 800, height: 640}, {scaleFactor: 2});
         assert(smallHidpi.width <= 800 - 64);
         assert(smallHidpi.height <= 640 - 64);
+    });
+
+    test('resolveKeybindingConflict claims colliding accelerators and restores cleanly without duplicates', () => {
+        assertEqual(normalizeAccelerator(' <Super>V '), '<super>v');
+
+        const {claimed, remaining} = resolveKeybindingConflict(
+            ['<Super>v'],
+            ['<Super>v', '<Super>m']
+        );
+        assertDeepEqual(claimed, ['<Super>v']);
+        assertDeepEqual(remaining, ['<Super>m']);
+
+        const noConflict = resolveKeybindingConflict(
+            ['<Super><Shift>v'],
+            ['<Super>v', '<Super>m']
+        );
+        assertDeepEqual(noConflict.claimed, []);
+        assertDeepEqual(noConflict.remaining, ['<Super>v', '<Super>m']);
+
+        assertDeepEqual(
+            restoreClaimedBindings(['<Super>m'], ['<Super>v']),
+            ['<Super>m', '<Super>v']
+        );
+        assertDeepEqual(
+            restoreClaimedBindings(['<Super>m', '<super>v'], ['<Super>v']),
+            ['<Super>m', '<super>v']
+        );
     });
 
     test('all St.Button instances in clipPaletteView define accessible_name', async () => {

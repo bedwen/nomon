@@ -88,7 +88,7 @@
       <description>Keyboard shortcut to tile the focused window to the top-left quarter with gaps.</description>
     </key>
     <key name="tile-top-right" type="as">
-      <default>['&lt;Super&gt;&lt;Alt&gt;i']</default>
+      <default>['&lt;Super&gt;&lt;Alt&gt;o']</default>
       <summary>Tile window top-right quarter</summary>
       <description>Keyboard shortcut to tile the focused window to the top-right quarter with gaps.</description>
     </key>

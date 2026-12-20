@@ -1182,12 +1182,16 @@ export class NomonManagerWindow {
 
             try {
                 if (saved) {
-                    if (saved.iconName)
-                        button.set_icon_name(saved.iconName);
-                    else if (saved.label !== null && saved.label !== undefined)
-                        button.set_label(saved.label);
+                    if (button.get_child?.() === saved.loadingChild) {
+                        if (saved.iconName)
+                            button.set_icon_name(saved.iconName);
+                        else if (saved.label !== null && saved.label !== undefined)
+                            button.set_label(saved.label);
+                        button.sensitive = saved.sensitive ?? true;
+                    }
+                } else {
+                    button.sensitive = true;
                 }
-                button.sensitive = true;
             } catch (err) {
                 console.warn('[Nomon Manager] Skipping button restore for detached widget:', err);
             }
@@ -1198,16 +1202,8 @@ export class NomonManagerWindow {
             return;
 
         try {
-            if (!this._buttonState.has(button)) {
-                this._buttonState.set(button, {
-                    label: button.label,
-                    iconName: button.icon_name,
-                });
-            }
-
-            button.sensitive = false;
-
             const spinner = new Gtk.Spinner({spinning: true});
+            let loadingChild = spinner;
             if (loadingLabel) {
                 const box = new Gtk.Box({
                     orientation: Gtk.Orientation.HORIZONTAL,
@@ -1216,10 +1212,20 @@ export class NomonManagerWindow {
                 });
                 box.append(spinner);
                 box.append(new Gtk.Label({label: loadingLabel}));
-                button.set_child(box);
-            } else {
-                button.set_child(spinner);
+                loadingChild = box;
             }
+
+            if (!this._buttonState.has(button)) {
+                this._buttonState.set(button, {
+                    label: button.label,
+                    iconName: button.icon_name,
+                    sensitive: button.sensitive,
+                    loadingChild,
+                });
+            }
+
+            button.sensitive = false;
+            button.set_child(loadingChild);
         } catch (err) {
             this._buttonState.delete(button);
             console.warn('[Nomon Manager] Failed to set button loading state:', err);

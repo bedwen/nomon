@@ -10,6 +10,9 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
+
 import {
     DEFAULT_ISLAND_CLEARANCE_PX,
     DOCK_EDGES,
@@ -117,6 +120,24 @@ export class EnvironmentSyncService {
                 });
             }
         }
+
+        if (Main.extensionManager) {
+            this._tracker.connect(Main.extensionManager, 'extension-state-changed', (_mgr, ext) => {
+                if (ext?.uuid === ISLAND_EXTENSION_UUID)
+                    this._onEnvironmentChanged?.();
+            });
+        }
+    }
+
+    _isIslandActive() {
+        try {
+            const ext = Main.extensionManager?.lookup(ISLAND_EXTENSION_UUID);
+            if (!ext)
+                return false;
+            return ext.state === ExtensionState.ACTIVE || ext.state === ExtensionState.ENABLED;
+        } catch {
+            return false;
+        }
     }
 
     _hasKey(settings, key) {
@@ -131,23 +152,26 @@ export class EnvironmentSyncService {
      * Returns live detected clearances for Nomon Island and Ubuntu Dock / Dash-to-Dock.
      */
     getDetectedClearances() {
-        let detectedIslandClearance = DEFAULT_ISLAND_CLEARANCE_PX;
-        if (this._islandSettings) {
-            const topHuggingMode = this._hasKey(this._islandSettings, 'top-hugging-mode')
-                ? Boolean(this._islandSettings.get_boolean('top-hugging-mode'))
-                : false;
-            const topMargin = this._hasKey(this._islandSettings, 'top-margin')
-                ? this._islandSettings.get_int('top-margin')
-                : 8;
-            const compactHeight = this._hasKey(this._islandSettings, 'compact-height')
-                ? this._islandSettings.get_int('compact-height')
-                : 32;
+        let detectedIslandClearance = 0;
+        if (this._isIslandActive()) {
+            detectedIslandClearance = DEFAULT_ISLAND_CLEARANCE_PX;
+            if (this._islandSettings) {
+                const topHuggingMode = this._hasKey(this._islandSettings, 'top-hugging-mode')
+                    ? Boolean(this._islandSettings.get_boolean('top-hugging-mode'))
+                    : false;
+                const topMargin = this._hasKey(this._islandSettings, 'top-margin')
+                    ? this._islandSettings.get_int('top-margin')
+                    : 8;
+                const compactHeight = this._hasKey(this._islandSettings, 'compact-height')
+                    ? this._islandSettings.get_int('compact-height')
+                    : 32;
 
-            detectedIslandClearance = computeIslandClearance({
-                topHuggingMode,
-                topMargin,
-                compactHeight,
-            });
+                detectedIslandClearance = computeIslandClearance({
+                    topHuggingMode,
+                    topMargin,
+                    compactHeight,
+                });
+            }
         }
 
         let dockEdge = DOCK_EDGES.NONE;

@@ -126,13 +126,13 @@
 }
 
 .nomon-clip-item-selected {
-    background-color: #ffffff;
-    border-color: #78aeed;
-    color: #0a0a0c;
+    background-color: rgba(255, 255, 255, 0.13);
+    border-color: rgba(120, 174, 237, 0.55);
+    color: #ffffff;
 }
 
 .nomon-clip-item-selected:hover {
-    background-color: rgba(255, 255, 255, 0.94);
+    background-color: rgba(255, 255, 255, 0.17);
 }
 
 .nomon-clip-item-icon {
@@ -141,7 +141,7 @@
 }
 
 .nomon-clip-item-selected .nomon-clip-item-icon {
-    color: #0a0a0c;
+    color: #ffffff;
 }
 
 .nomon-clip-swatch {
@@ -152,7 +152,7 @@
 }
 
 .nomon-clip-item-selected .nomon-clip-swatch {
-    border-color: rgba(10, 10, 12, 0.30);
+    border-color: rgba(255, 255, 255, 0.45);
 }
 
 .nomon-clip-item-text-col {
@@ -166,7 +166,8 @@
 }
 
 .nomon-clip-item-selected .nomon-clip-item-preview {
-    color: #0a0a0c;
+    color: #ffffff;
+    font-weight: 600;
 }
 
 .nomon-clip-item-meta {
@@ -176,7 +177,7 @@
 }
 
 .nomon-clip-item-selected .nomon-clip-item-meta {
-    color: rgba(10, 10, 12, 0.65);
+    color: rgba(245, 245, 247, 0.72);
 }
 
 .nomon-clip-row-actions {
@@ -187,11 +188,13 @@
     background-color: transparent;
     border: none;
     border-radius: 999px;
-    min-width: 24px;
-    min-height: 24px;
-    padding: 5px;
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
     color: rgba(245, 245, 247, 0.64);
-    icon-size: 13px;
+    icon-size: 14px;
 }
 
 .nomon-clip-row-btn:hover {
@@ -199,13 +202,23 @@
     color: #f5f5f7;
 }
 
+.nomon-clip-row-btn-delete:hover {
+    background-color: rgba(255, 69, 58, 0.22);
+    color: #ff453a;
+}
+
 .nomon-clip-item-selected .nomon-clip-row-btn {
-    color: rgba(10, 10, 12, 0.68);
+    color: rgba(245, 245, 247, 0.78);
 }
 
 .nomon-clip-item-selected .nomon-clip-row-btn:hover {
-    background-color: rgba(10, 10, 12, 0.12);
-    color: #0a0a0c;
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.nomon-clip-item-selected .nomon-clip-row-btn-delete:hover {
+    background-color: rgba(255, 69, 58, 0.24);
+    color: #ff453a;
 }
 
 .nomon-clip-row-btn-pinned {
@@ -213,7 +226,7 @@
 }
 
 .nomon-clip-item-selected .nomon-clip-row-btn-pinned {
-    color: #0a0a0c;
+    color: #78aeed;
 }
 
 .nomon-clip-empty {
@@ -239,7 +252,7 @@
 }
 
 .nomon-clip-hint {
-    color: rgba(245, 245, 247, 0.50);
+    color: rgba(245, 245, 247, 0.58);
     font-size: 7.5pt;
     font-weight: 600;
 }

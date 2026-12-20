@@ -55,7 +55,7 @@ export class NomonFocusApp {
 
         const styleManager = Adw.StyleManager.get_default();
         if (styleManager)
-            styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
+            styleManager.set_color_scheme(Adw.ColorScheme.PREFER_DARK);
 
         this._audio = new AmbientAudioService(this._tracker);
 
@@ -150,6 +150,7 @@ export class NomonFocusApp {
                     const ok = this._audio.setPreset(presetId);
                     if (!ok && presetId !== 'off')
                         this._window?.showToast('GStreamer ambient audio is unavailable');
+                    return ok;
                 },
                 onVolumeChanged: vol => {
                     this._audio.setVolume(vol);

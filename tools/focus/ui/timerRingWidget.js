@@ -106,11 +106,19 @@ export class TimerRingWidget {
         cr.moveTo(cx - timeExt.width / 2 - timeExt.x_bearing, cy + timeExt.height / 2);
         cr.showText(timeText);
 
-        // Status / tag caption
+        // Status / tag caption (ellipsized to stay inside the ring)
         cr.selectFontFace('Sans', 0, 0);
         cr.setFontSize(12);
-        const subText = isPaused ? 'Paused' : (this._state.tag || 'Deep Work');
-        const subExt = cr.textExtents(subText);
+        const rawSubText = isPaused ? 'Paused' : (this._state.tag || 'Deep Work');
+        const maxSubWidth = radius * 1.45;
+        let subText = rawSubText;
+        let subExt = cr.textExtents(subText);
+        if (subExt.width > maxSubWidth && subText.length > 4) {
+            while (subText.length > 4 && cr.textExtents(`${subText}…`).width > maxSubWidth)
+                subText = subText.slice(0, -1);
+            subText = `${subText.trimEnd()}…`;
+            subExt = cr.textExtents(subText);
+        }
         cr.setSourceRGBA(PRIMARY_RGB[0], PRIMARY_RGB[1], PRIMARY_RGB[2], 0.56);
         cr.moveTo(cx - subExt.width / 2 - subExt.x_bearing, cy + 44);
         cr.showText(subText);

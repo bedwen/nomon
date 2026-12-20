@@ -173,7 +173,10 @@ sleep 1.2
 
 # 5b. Animation smoothness measurement across compact -> expanded -> overview -> compact
 metrics_init "nomon-island-pill" || exit 1
-SMOOTH_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
+SMOOTH_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-clock')")"
+if [[ -z "${SMOOTH_PILL_POS:-}" ]]; then
+    SMOOTH_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
+fi
 if [[ -z "${SMOOTH_PILL_POS:-}" ]]; then
     SMOOTH_PILL_POS="$(actor_center "a.visible && a.has_style_class_name?.('nomon-island-pill')")"
 fi
@@ -235,7 +238,11 @@ sleep 0.65
 
 # 5d. Interactive pill customization (Edit Mode toggle, reorder, add quick icon, exit cleanly, verify customized pill)
 set_pref "set_boolean('show-system-stats', false)" || true
-sleep 0.4
+sleep 0.5
+EDIT_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-clock')")"
+if [[ -n "${EDIT_PILL_POS:-}" ]]; then
+    read -r SPX SPY <<<"$EDIT_PILL_POS"
+fi
 pointer_move "$SPX" "$SPY"
 sleep 0.1
 pointer_click

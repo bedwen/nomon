@@ -133,7 +133,7 @@ export class ClipPaletteView {
         this._incognitoBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
             accessible_name: 'Toggle incognito mode',
-            can_focus: true,
+            can_focus: false,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
             child: new St.Icon({icon_name: 'security-high-symbolic', icon_size: 14}),
@@ -143,7 +143,7 @@ export class ClipPaletteView {
         this._clearBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
             accessible_name: 'Clear unpinned items',
-            can_focus: true,
+            can_focus: false,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
             child: new St.Icon({icon_name: 'user-trash-symbolic', icon_size: 14}),
@@ -173,10 +173,11 @@ export class ClipPaletteView {
                 style_class: 'nomon-clip-chip',
                 accessible_name: `Filter by ${tab.label}`,
                 label: tab.label,
-                can_focus: true,
+                can_focus: false,
                 reactive: true,
             });
             this._tracker.connect(btn, 'clicked', () => {
+                this._selectedIndex = 0;
                 this._callbacks.onTabChanged?.(tab.id);
             });
             chipsRow.add_child(btn);
@@ -225,6 +226,7 @@ export class ClipPaletteView {
 
         // Wire signals
         this._tracker.connect(this._searchEntry.clutter_text, 'text-changed', () => {
+            this._selectedIndex = 0;
             this._callbacks.onQueryChanged?.(this._searchEntry.get_text());
         });
         this._tracker.connect(this._searchEntry.clutter_text, 'key-press-event', (_actor, event) =>
@@ -285,6 +287,7 @@ export class ClipPaletteView {
 
     open(workArea, {incognito = false, autoPaste = false} = {}) {
         this._lastWorkArea = workArea;
+        this._selectedIndex = 0;
         this._applyLayout(workArea);
         this._searchEntry.set_text('');
         this.setIncognito(incognito);
@@ -459,8 +462,9 @@ export class ClipPaletteView {
                 ? 'nomon-clip-row-btn nomon-clip-row-btn-pinned'
                 : 'nomon-clip-row-btn',
             accessible_name: item.pinned ? 'Unpin item' : 'Pin item',
+            can_focus: false,
             reactive: true,
-            child: new St.Icon({icon_name: 'view-pin-symbolic'}),
+            child: new St.Icon({icon_name: 'view-pin-symbolic', icon_size: 14}),
         });
         this._rowScope.connect(pinBtn, 'clicked', () => {
             this._callbacks.onTogglePin?.(item);
@@ -471,8 +475,9 @@ export class ClipPaletteView {
             const sendBtn = new St.Button({
                 style_class: 'nomon-clip-row-btn',
                 accessible_name: 'Open with Nomon File',
+                can_focus: false,
                 reactive: true,
-                child: new St.Icon({icon_name: 'document-export-symbolic'}),
+                child: new St.Icon({icon_name: 'document-export-symbolic', icon_size: 14}),
             });
             this._rowScope.connect(sendBtn, 'clicked', () => {
                 this._callbacks.onSendToNomonFile?.(item);
@@ -481,10 +486,11 @@ export class ClipPaletteView {
         }
 
         const delBtn = new St.Button({
-            style_class: 'nomon-clip-row-btn',
+            style_class: 'nomon-clip-row-btn nomon-clip-row-btn-delete',
             accessible_name: 'Delete item',
+            can_focus: false,
             reactive: true,
-            child: new St.Icon({icon_name: 'window-close-symbolic'}),
+            child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 14}),
         });
         this._rowScope.connect(delBtn, 'clicked', () => {
             this._callbacks.onDeleteItem?.(item);
@@ -494,16 +500,38 @@ export class ClipPaletteView {
         row.add_child(actions);
 
         this._rowScope.connect(row, 'button-press-event', (_actor, event) => {
-            if (event.get_button() === 1) {
-                this._selectedIndex = index;
-                this._syncSelectionClasses();
-                this._callbacks.onSelectItem?.(item);
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
+            if (event.get_button() !== 1)
+                return Clutter.EVENT_PROPAGATE;
+            const source = event.get_source?.();
+            if (source && (source === actions || actions.contains(source)))
+                return Clutter.EVENT_PROPAGATE;
+            this._selectedIndex = index;
+            this._syncSelectionClasses();
+            this._callbacks.onSelectItem?.(item);
+            return Clutter.EVENT_STOP;
         });
 
         return row;
+    }
+
+    _scrollSelectedIntoView() {
+        const row = this._rowActors[this._selectedIndex];
+        const vadj = this._scrollView?.vadjustment;
+        if (!row || !vadj)
+            return;
+        try {
+            const box = row.get_allocation_box();
+            const top = box.y1;
+            const bottom = box.y2;
+            const viewTop = vadj.value;
+            const viewBottom = viewTop + vadj.page_size;
+            if (top < viewTop)
+                vadj.value = top;
+            else if (bottom > viewBottom)
+                vadj.value = Math.max(0, bottom - vadj.page_size);
+        } catch {
+            // Unallocated actor safety
+        }
     }
 
     _syncSelectionClasses() {
@@ -514,6 +542,7 @@ export class ClipPaletteView {
             else
                 row.remove_style_class_name('nomon-clip-item-selected');
         }
+        this._scrollSelectedIntoView();
     }
 
     _onKeyPress(event) {

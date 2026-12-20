@@ -307,8 +307,10 @@ export class WindowInsetService {
         if (this._tracker.disposed || isObjectDisposed(metaWindow))
             return false;
 
-        if (this._adjustingWindows.has(metaWindow))
+        if (this._adjustingWindows.has(metaWindow)) {
+            this._pendingWindows.set(metaWindow, {slot, fromAutoMaximize});
             return false;
+        }
 
         if (fromAutoMaximize && !this._isAutoPadEnabled())
             return false;
@@ -380,6 +382,17 @@ export class WindowInsetService {
             moveToTarget(true);
             this._managedSlots.set(metaWindow, slot);
 
+            const releaseGuard = () => {
+                this._adjustingWindows.delete(metaWindow);
+                const deferred = this._pendingWindows.get(metaWindow);
+                if (deferred) {
+                    this._pendingWindows.delete(metaWindow);
+                    this._scheduleWindowSlot(metaWindow, deferred.slot, {
+                        fromAutoMaximize: deferred.fromAutoMaximize,
+                    });
+                }
+            };
+
             if (wasMaximized) {
                 // On Wayland, unmaximize() queues an async configure that can
                 // overwrite a same-tick move_resize_frame(). Confirm once the
@@ -390,7 +403,7 @@ export class WindowInsetService {
                     } catch (err) {
                         console.error('[Nomon Inset] Failed to confirm window bounds:', err);
                     } finally {
-                        this._adjustingWindows.delete(metaWindow);
+                        releaseGuard();
                     }
                     return false;
                 });
@@ -398,7 +411,7 @@ export class WindowInsetService {
                 // Release the re-entrancy guard on the next idle tick so async
                 // Wayland/Mutter notify echoes do not trigger a feedback loop.
                 this._tracker.idle(() => {
-                    this._adjustingWindows.delete(metaWindow);
+                    releaseGuard();
                     return false;
                 });
             }

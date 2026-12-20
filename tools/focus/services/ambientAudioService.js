@@ -86,14 +86,19 @@ export class AmbientAudioService {
             return false;
 
         const preset = getAmbientPreset(presetId);
-        this._presetId = preset.id;
         this._teardownPipeline();
 
-        if (!preset.wave)
+        if (!preset.wave) {
+            this._presetId = preset.id;
             return true;
+        }
 
-        if (!this._ensureGst())
+        if (!this._ensureGst()) {
+            this._presetId = 'off';
             return false;
+        }
+
+        this._presetId = preset.id;
 
         try {
             const pipeline = new Gst.Pipeline({name: `nomon-focus-${preset.id}`});

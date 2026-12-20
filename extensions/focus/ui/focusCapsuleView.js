@@ -70,6 +70,15 @@ export class FocusCapsuleView {
 
         this._tracker.connect(this._settings, 'changed::display-mode', () => this._syncPresentation());
         this._tracker.connect(this._settings, 'changed::top-margin', () => this._syncPosition(true));
+        if (Main.layoutManager)
+            this._tracker.connect(Main.layoutManager, 'monitors-changed', () => this._syncPosition(true));
+        try {
+            const themeContext = St.ThemeContext.get_for_stage(global.stage);
+            if (themeContext)
+                this._tracker.connect(themeContext, 'notify::scale-factor', () => this._syncPosition(true));
+        } catch {
+            // Headless safety
+        }
 
         this._tracker.addCleanup(() => {
             this._destroyed = true;

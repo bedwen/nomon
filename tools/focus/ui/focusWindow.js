@@ -279,8 +279,11 @@ export class NomonFocusWindow {
                 css_classes: ['nomon-focus-tag-chip'],
             });
             btn.connect('clicked', () => {
-                this._setActivePresetButton(preset.id);
-                this._callbacks.onSelectPreset?.(preset.id);
+                const ok = this._callbacks.onSelectPreset?.(preset.id);
+                if (ok !== false)
+                    this._setActivePresetButton(preset.id);
+                else
+                    this._setActivePresetButton('off');
             });
             this._presetButtons.set(preset.id, btn);
             presetRow.append(btn);
@@ -523,8 +526,8 @@ export class NomonFocusWindow {
                     : ['nomon-focus-dropdown-item'],
             });
             btn.connect('clicked', () => {
-                this._selectTag(tag, true);
                 this._tagPopover?.popdown();
+                this._selectTag(tag, true);
             });
             this._tagListBox.append(btn);
         }

@@ -234,8 +234,13 @@ export class AutoTileService {
         this._windowScopes.set(metaWindow, scope);
 
         const triggerRelayout = () => {
-            if (!this._applyingLayout && this.isEnabled())
-                this.scheduleRelayout();
+            if (!this.isEnabled())
+                return;
+            if (this._applyingLayout) {
+                this._relayoutPendingWhileApplying = true;
+                return;
+            }
+            this.scheduleRelayout();
         };
 
         scope.connect(metaWindow, 'notify::minimized', triggerRelayout);
@@ -427,19 +432,28 @@ export class AutoTileService {
                 }
             }
         } finally {
+            const finishApply = () => {
+                this._applyingLayout = false;
+                if (this._relayoutPendingWhileApplying) {
+                    this._relayoutPendingWhileApplying = false;
+                    if (this.isEnabled())
+                        this.scheduleRelayout();
+                }
+            };
+
             if (pendingConfirm.length > 0) {
                 this._tracker.timeout(UNMAXIMIZE_CONFIRM_DELAY_MS, () => {
                     try {
                         for (const {metaWindow, targetRect} of pendingConfirm)
                             this._applyFrameRect(metaWindow, targetRect, {animate: false});
                     } finally {
-                        this._applyingLayout = false;
+                        finishApply();
                     }
                     return false;
                 });
             } else {
                 this._tracker.idle(() => {
-                    this._applyingLayout = false;
+                    finishApply();
                     return false;
                 });
             }

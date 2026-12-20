@@ -6,6 +6,7 @@
  * Zero `../services/` imports.
  */
 
+import Clutter from 'gi://Clutter';
 import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -31,6 +32,7 @@ export class ClipController {
         this._tracker = tracker;
         this._deps = deps;
         this._grab = null;
+        this._stageCaptureId = 0;
         this._query = '';
         this._tab = 'all';
 
@@ -95,13 +97,42 @@ export class ClipController {
             this._grab = null;
         }
         try {
+            this._stageCaptureId = this._tracker.connect(
+                global.stage,
+                'captured-event',
+                (_stage, event) => this._onStageCapturedEvent(event)
+            );
+        } catch {
+            this._stageCaptureId = 0;
+        }
+        try {
             global.stage.set_key_focus(this._view.searchEntry);
         } catch {
             // Headless safety
         }
     }
 
+    _onStageCapturedEvent(event) {
+        if (!this._view.isVisible)
+            return Clutter.EVENT_PROPAGATE;
+        if (event.type() !== Clutter.EventType.BUTTON_PRESS)
+            return Clutter.EVENT_PROPAGATE;
+        const [ex, ey] = event.get_coords();
+        const [rx, ry] = this._view.actor.get_transformed_position();
+        const [rw, rh] = this._view.actor.get_transformed_size();
+        const inside = ex >= rx && ex <= rx + rw && ey >= ry && ey <= ry + rh;
+        if (!inside) {
+            this.close();
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
     _releaseGrab() {
+        if (this._stageCaptureId) {
+            this._tracker.disconnect(this._stageCaptureId);
+            this._stageCaptureId = 0;
+        }
         if (!this._grab)
             return;
         const grab = this._grab;

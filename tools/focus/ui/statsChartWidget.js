@@ -112,8 +112,8 @@ export class StatsChartWidget {
             // Value above non-empty bar
             if (bar.minutes > 0) {
                 const valLabel = formatDurationShort(bar.totalSec);
-                const valExt = cr.textExtents(valLabel);
                 cr.setFontSize(9.5);
+                const valExt = cr.textExtents(valLabel);
                 cr.setSourceRGBA(0.96, 0.96, 0.97, 0.72);
                 cr.moveTo(centerX - valExt.width / 2 - valExt.x_bearing, Math.max(11, barY - 6));
                 cr.showText(valLabel);
