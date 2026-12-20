@@ -200,6 +200,7 @@ summary:focus-visible {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  height: auto;
   max-width: 100%;
   margin-top: 8px;
   padding: 14px 14px 14px 18px;
@@ -214,6 +215,7 @@ summary:focus-visible {
 
 .hero-action pre {
   margin: 0;
+  min-width: 0;
   overflow-x: auto;
   font: inherit;
   color: inherit;
