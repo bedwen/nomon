@@ -16,6 +16,8 @@ export class PreviewCard {
     constructor(registry) {
         this._registry = registry;
         this._extension = null;
+        this._lastRenderKey = null;
+        this._lastTooltip = null;
 
         this._drawingArea = new Gtk.DrawingArea({
             hexpand: true,
@@ -49,17 +51,27 @@ export class PreviewCard {
 
     setExtension(extension) {
         this._extension = extension ?? null;
+        const uuid = this._extension?.uuid ?? null;
+        const isActive = Boolean(this._extension?.status?.isActive);
+        const nextRenderKey = `${uuid ?? ''}:${isActive ? '1' : '0'}`;
+
+        let nextTooltip = 'Desktop preview';
         if (this._extension) {
             const displayName = this._extension.displayName ||
                 formatManagerDisplayName(this._extension.name) ||
                 this._extension.name;
-            this._drawingArea.set_tooltip_text(
-                `Desktop preview for ${displayName}`
-            );
-        } else {
-            this._drawingArea.set_tooltip_text('Desktop preview');
+            nextTooltip = `Desktop preview for ${displayName}`;
         }
-        this._drawingArea.queue_draw();
+
+        if (nextTooltip !== this._lastTooltip) {
+            this._lastTooltip = nextTooltip;
+            this._drawingArea.set_tooltip_text(nextTooltip);
+        }
+
+        if (nextRenderKey !== this._lastRenderKey) {
+            this._lastRenderKey = nextRenderKey;
+            this._drawingArea.queue_draw();
+        }
     }
 
     dispose() {
@@ -69,5 +81,7 @@ export class PreviewCard {
             // Widget already finalized
         }
         this._extension = null;
+        this._lastRenderKey = null;
+        this._lastTooltip = null;
     }
 }

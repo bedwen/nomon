@@ -13,6 +13,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {buildMenuSlices} from '../logic/toolCapabilities.js';
+import {extractUrisFromDropSource} from '../logic/uriParser.js';
 import {DropCapsuleView} from './dropCapsuleView.js';
 import {RadialMenuView} from './radialMenuView.js';
 
@@ -40,9 +41,8 @@ export class FileMenuController {
         });
 
         this._dropCapsule = new DropCapsuleView(tracker, {
-            onDrop: (_source, x, y) => {
-                // Read clipboard URIs on drop as a Wayland-safe universal source
-                this.openFromClipboard(x, y);
+            onDrop: (source, x, y, actor) => {
+                this.openFromDrop(source, x, y, actor).catch(() => {});
             },
         });
 
@@ -126,6 +126,25 @@ export class FileMenuController {
         } catch {
             // Grab already popped
         }
+    }
+
+    async openFromDrop(source, pointerX = null, pointerY = null, actor = null) {
+        const [px, py] = pointerX !== null && pointerY !== null
+            ? [pointerX, pointerY]
+            : global.get_pointer();
+
+        const droppedUris = extractUrisFromDropSource(source, actor);
+        let filePaths = droppedUris.length > 0
+            ? await this._deps.resolveUris(droppedUris)
+            : [];
+
+        if (filePaths.length === 0 && typeof this._deps.readDndFiles === 'function')
+            filePaths = await this._deps.readDndFiles();
+
+        if (filePaths.length === 0)
+            filePaths = await this._deps.readClipboardFiles();
+
+        await this.openForFiles(filePaths, px, py);
     }
 
     async openFromClipboard(pointerX = null, pointerY = null) {

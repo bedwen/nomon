@@ -35,16 +35,36 @@ function getExtensionDisplayName(ext) {
     return ext.displayName || formatManagerDisplayName(ext.name) || ext.name || '';
 }
 
+function setLabelIfChanged(label, nextText) {
+    if (!label)
+        return;
+    if (typeof label.get_label === 'function' && label.get_label() === nextText)
+        return;
+    label.set_label(nextText);
+}
+
 function applyStatusPill(label, status) {
     const visible = shouldShowStatusPill(status);
-    label.visible = visible;
+    if (label.visible !== visible)
+        label.visible = visible;
     if (!visible)
         return;
 
-    label.set_label(status.label);
-    for (const cls of PILL_TONE_CLASSES)
-        label.remove_css_class(cls);
-    label.add_css_class(`nomon-manager-pill-${status.tone}`);
+    setLabelIfChanged(label, status.label);
+
+    const targetClass = `nomon-manager-pill-${status.tone}`;
+    if (label._nomonToneClass === targetClass)
+        return;
+
+    for (const cls of PILL_TONE_CLASSES) {
+        if (cls === targetClass)
+            continue;
+        if (typeof label.has_css_class !== 'function' || label.has_css_class(cls))
+            label.remove_css_class(cls);
+    }
+    if (typeof label.has_css_class !== 'function' || !label.has_css_class(targetClass))
+        label.add_css_class(targetClass);
+    label._nomonToneClass = targetClass;
 }
 
 export class NomonManagerWindow {
@@ -71,6 +91,7 @@ export class NomonManagerWindow {
         this._extensions = [];
         this._selectedUuid = null;
         this._pendingToggles = new Set();
+        this._pendingToggleTargets = new Map();
         this._shellConnected = false;
         this._userExtensionsDisabled = false;
         this._settingsAvailable = false;
@@ -161,19 +182,29 @@ export class NomonManagerWindow {
     }
 
     setConnectionBanner(connected, errorMessage = null) {
-        this._shellConnected = Boolean(connected);
-        if (!this._offlineBanner)
-            return;
+        const nextConnected = Boolean(connected);
+        const changed = this._shellConnected !== nextConnected;
+        this._shellConnected = nextConnected;
 
-        if (connected) {
-            this._offlineBanner.revealed = false;
-            this._offlineBanner.set_tooltip_text(null);
-            return;
+        if (this._offlineBanner) {
+            if (nextConnected) {
+                this._offlineBanner.revealed = false;
+                this._offlineBanner.set_tooltip_text(null);
+            } else {
+                this._offlineBanner.title = 'GNOME Shell is unavailable — live controls are disabled.';
+                this._offlineBanner.set_tooltip_text(errorMessage || null);
+                this._offlineBanner.revealed = true;
+            }
         }
 
-        this._offlineBanner.title = 'GNOME Shell is unavailable — live controls are disabled.';
-        this._offlineBanner.set_tooltip_text(errorMessage || null);
-        this._offlineBanner.revealed = true;
+        if (changed) {
+            if (this._rowMap) {
+                for (const uuid of this._rowMap.keys())
+                    this._syncSidebarRowSensitivity(uuid);
+            }
+            if (this._detailStack)
+                this._syncSelectedDetail();
+        }
     }
 
     setUserExtensionsBanner(disabled, canModify = false) {
@@ -186,11 +217,18 @@ export class NomonManagerWindow {
         this._globalDisabledBanner.revealed = Boolean(disabled);
     }
 
-    setTogglePending(uuid, pending) {
-        if (pending)
+    setTogglePending(uuid, pending, desired = null) {
+        if (!this._pendingToggleTargets)
+            this._pendingToggleTargets = new Map();
+
+        if (pending) {
             this._pendingToggles.add(uuid);
-        else
+            if (typeof desired === 'boolean')
+                this._pendingToggleTargets.set(uuid, desired);
+        } else {
             this._pendingToggles.delete(uuid);
+            this._pendingToggleTargets.delete(uuid);
+        }
 
         this._syncSelectedDetail();
         this._syncSidebarRowSensitivity(uuid);
@@ -439,19 +477,14 @@ export class NomonManagerWindow {
 
         this._listBox = new Gtk.ListBox({
             selection_mode: Gtk.SelectionMode.SINGLE,
+            activate_on_single_click: true,
             css_classes: ['nomon-manager-sidebar-list'],
         });
         this._tracker.connect(this._listBox, 'row-selected', (_box, row) => {
-            if (this._suppressSidebarSelect || !row)
-                return;
-            const uuid = row._nomonUuid ?? null;
-            if (!uuid)
-                return;
-            this._selectedUuid = uuid;
-            this._callbacks.onSelectExtension?.(uuid);
-            this._syncSelectedDetail();
-            if (this._splitView.collapsed)
-                this._splitView.show_content = true;
+            this._handleSidebarRowSelect(row);
+        });
+        this._tracker.connect(this._listBox, 'row-activated', (_box, row) => {
+            this._handleSidebarRowActivate(row);
         });
 
         const scrolled = new Gtk.ScrolledWindow({
@@ -740,6 +773,34 @@ export class NomonManagerWindow {
         });
     }
 
+    _handleSidebarRowSelect(row) {
+        if (this._suppressSidebarSelect || !row)
+            return;
+        const uuid = row._nomonUuid ?? null;
+        if (!uuid)
+            return;
+        this._selectedUuid = uuid;
+        this._callbacks.onSelectExtension?.(uuid);
+        this._syncSelectedDetail();
+        if (this._splitView?.collapsed)
+            this._splitView.show_content = true;
+    }
+
+    _handleSidebarRowActivate(row) {
+        if (this._suppressSidebarSelect || !row)
+            return;
+        const uuid = row._nomonUuid ?? null;
+        if (!uuid)
+            return;
+        if (this._selectedUuid !== uuid) {
+            this._selectedUuid = uuid;
+            this._callbacks.onSelectExtension?.(uuid);
+            this._syncSelectedDetail();
+        }
+        if (this._splitView?.collapsed)
+            this._splitView.show_content = true;
+    }
+
     _isDescendantOf(widget, ancestor) {
         let cursor = widget;
         while (cursor) {
@@ -889,26 +950,38 @@ export class NomonManagerWindow {
         if (entry.versionLabel.get_label?.() !== ext.versionLabel)
             entry.versionLabel.set_label(ext.versionLabel);
 
-        const nextSensitive = ext.status.canToggle && !this._pendingToggles.has(ext.uuid);
-        const nextTooltip = ext.status.canToggle
+        const isPending = this._pendingToggles.has(ext.uuid);
+        const hasPendingTarget = isPending && this._pendingToggleTargets?.has(ext.uuid);
+        const targetActive = hasPendingTarget
+            ? this._pendingToggleTargets.get(ext.uuid)
+            : ext.status.isActive;
+        const canInteract = this._shellConnected && ext.status.canToggle;
+        const nextSensitive = canInteract && !isPending;
+        const nextTooltip = canInteract
             ? `Toggle ${displayName}`
-            : ext.status.detail;
+            : (this._shellConnected ? ext.status.detail : 'GNOME Shell is unavailable.');
 
         entry.suppressSwitch = true;
         try {
-            if (entry.quickSwitch.active !== ext.status.isActive)
-                entry.quickSwitch.active = ext.status.isActive;
-            if (entry.quickSwitch.state !== ext.status.isActive)
-                entry.quickSwitch.state = ext.status.isActive;
+            if (!isPending || hasPendingTarget) {
+                if (entry.quickSwitch.active !== targetActive)
+                    entry.quickSwitch.active = targetActive;
+                if (entry.quickSwitch.state !== targetActive)
+                    entry.quickSwitch.state = targetActive;
+            }
         } finally {
             entry.suppressSwitch = false;
         }
 
-        entry.quickSwitch.sensitive = nextSensitive;
-        if (typeof entry.quickSwitch.set_tooltip_text === 'function')
-            entry.quickSwitch.set_tooltip_text(nextTooltip);
-        else
-            entry.quickSwitch.tooltip_text = nextTooltip;
+        if (entry.quickSwitch.sensitive !== nextSensitive)
+            entry.quickSwitch.sensitive = nextSensitive;
+        if (entry._lastSwitchTooltip !== nextTooltip) {
+            entry._lastSwitchTooltip = nextTooltip;
+            if (typeof entry.quickSwitch.set_tooltip_text === 'function')
+                entry.quickSwitch.set_tooltip_text(nextTooltip);
+            else
+                entry.quickSwitch.tooltip_text = nextTooltip;
+        }
     }
 
     _createSidebarRow(ext) {
@@ -1003,7 +1076,27 @@ export class NomonManagerWindow {
         if (!entry?.quickSwitch || !ext)
             return;
 
-        entry.quickSwitch.sensitive = ext.status.canToggle && !this._pendingToggles.has(uuid);
+        const isPending = this._pendingToggles.has(uuid);
+        const hasPendingTarget = isPending && this._pendingToggleTargets?.has(uuid);
+        const targetActive = hasPendingTarget
+            ? this._pendingToggleTargets.get(uuid)
+            : ext.status.isActive;
+
+        entry.suppressSwitch = true;
+        try {
+            if (!isPending || hasPendingTarget) {
+                if (entry.quickSwitch.active !== targetActive)
+                    entry.quickSwitch.active = targetActive;
+                if (entry.quickSwitch.state !== targetActive)
+                    entry.quickSwitch.state = targetActive;
+            }
+        } finally {
+            entry.suppressSwitch = false;
+        }
+
+        const nextSensitive = this._shellConnected && ext.status.canToggle && !isPending;
+        if (entry.quickSwitch.sensitive !== nextSensitive)
+            entry.quickSwitch.sensitive = nextSensitive;
     }
 
     _getSelectedExtension() {
@@ -1026,23 +1119,37 @@ export class NomonManagerWindow {
 
         this._previewCard.setExtension(ext);
 
-        this._heroName.set_label(getExtensionDisplayName(ext));
-        this._heroVersionPill.set_label(ext.versionLabel);
+        setLabelIfChanged(this._heroName, getExtensionDisplayName(ext));
+        setLabelIfChanged(this._heroVersionPill, ext.versionLabel);
         applyStatusPill(this._heroStatusPill, ext.status);
-        this._heroUuid.set_label(ext.uuid);
-        this._heroDescription.set_label(ext.description);
-        this._heroStatusDetail.set_label(ext.status.detail);
+        setLabelIfChanged(this._heroUuid, ext.uuid);
+        setLabelIfChanged(this._heroDescription, ext.description);
+        setLabelIfChanged(this._heroStatusDetail, ext.status.detail);
 
         this._errorBox.visible = ext.status.hasError;
         if (ext.status.hasError)
-            this._errorBody.set_label(ext.status.errorText);
+            setLabelIfChanged(this._errorBody, ext.status.errorText);
 
         const isPending = this._pendingToggles.has(ext.uuid);
+        const hasPendingTarget = isPending && this._pendingToggleTargets?.has(ext.uuid);
+        const targetActive = hasPendingTarget
+            ? this._pendingToggleTargets.get(ext.uuid)
+            : ext.status.isActive;
+        const nextSwitchSensitive = this._shellConnected && ext.status.canToggle && !isPending;
+        const nextSwitchSubtitle = this._shellConnected
+            ? ext.status.detail
+            : 'Unavailable while disconnected from GNOME Shell.';
+
         this._suppressDetailSwitch = true;
         try {
-            this._enableSwitchRow.active = ext.status.isActive;
-            this._enableSwitchRow.sensitive = ext.status.canToggle && !isPending;
-            this._enableSwitchRow.subtitle = ext.status.detail;
+            if (!isPending || hasPendingTarget) {
+                if (this._enableSwitchRow.active !== targetActive)
+                    this._enableSwitchRow.active = targetActive;
+            }
+            if (this._enableSwitchRow.sensitive !== nextSwitchSensitive)
+                this._enableSwitchRow.sensitive = nextSwitchSensitive;
+            if (this._enableSwitchRow.subtitle !== nextSwitchSubtitle)
+                this._enableSwitchRow.subtitle = nextSwitchSubtitle;
         } finally {
             this._suppressDetailSwitch = false;
         }
@@ -1217,11 +1324,22 @@ export class NomonManagerWindow {
 
             try {
                 if (saved) {
+                    if (saved.restoreWidthRequest !== undefined)
+                        button.width_request = saved.restoreWidthRequest;
+
                     if (button.get_child?.() === saved.loadingChild) {
-                        if (saved.iconName)
+                        if (saved.iconName) {
                             button.set_icon_name(saved.iconName);
-                        else if (saved.label !== null && saved.label !== undefined)
-                            button.set_label(saved.label);
+                        } else {
+                            let nextLabel = saved.label;
+                            if (button === this._installBtn) {
+                                const selectedExt = this._getSelectedExtension?.();
+                                if (selectedExt?.inRepo)
+                                    nextLabel = selectedExt.installedOnDisk ? 'Update' : 'Install';
+                            }
+                            if (nextLabel !== null && nextLabel !== undefined)
+                                button.set_label(nextLabel);
+                        }
                     }
                     button.sensitive = saved.sensitive ?? true;
                 } else {
@@ -1243,10 +1361,21 @@ export class NomonManagerWindow {
                 existing.count += 1;
                 existing.loadingChild = loadingChild;
             } else {
+                const currentWidth = button.get_width?.() ?? 0;
+                const prevWidthRequest = typeof button.width_request === 'number'
+                    ? button.width_request
+                    : -1;
+                let restoreWidthRequest;
+                if (currentWidth > 0 && prevWidthRequest < currentWidth) {
+                    button.width_request = currentWidth;
+                    restoreWidthRequest = prevWidthRequest;
+                }
+
                 this._buttonState.set(button, {
                     label: button.label,
                     iconName: button.icon_name,
                     sensitive: button.sensitive,
+                    restoreWidthRequest,
                     loadingChild,
                     count: 1,
                 });

@@ -674,7 +674,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     roundedRectPath(cr, islX, islY, islW, islH, islR);
     setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.borderExpanded, isActive ? 0.95 : 0.45);
+    setTokenColor(cr, NOMON_COLORS.borderExpanded, isActive ? 0.22 : 0.11);
     cr.setLineWidth(1.0);
     cr.stroke();
 
@@ -692,7 +692,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     for (let i = 0; i < 3; i++) {
         const cx = islX + islW - padX - dotR - i * (dotR * 2 + 4);
         cr.arc(cx, dotCy, dotR, 0, Math.PI * 2);
-        setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.95 : 0.45);
+        setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.16 : 0.08);
         cr.fill();
     }
 
@@ -704,9 +704,9 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     const cardR = Math.min(10, cardH * 0.20);
 
     roundedRectPath(cr, cardX, cardY, cardW, cardH, cardR);
-    setTokenColor(cr, NOMON_COLORS.surfaceCard, isActive ? 1.0 : 0.48);
+    setTokenColor(cr, NOMON_COLORS.surfaceCard, isActive ? 0.08 : 0.04);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.borderCard, isActive ? 0.95 : 0.45);
+    setTokenColor(cr, NOMON_COLORS.borderCard, isActive ? 0.14 : 0.07);
     cr.setLineWidth(1.0);
     cr.stroke();
 
@@ -732,7 +732,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     const badgeX = cardX + cardW - innerPad - badgeW;
     const badgeY = gregY;
     roundedRectPath(cr, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.95 : 0.48);
+    setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.14 : 0.07);
     cr.fill();
     const badgeBarW = badgeW * 0.62;
     const badgeBarH = Math.max(2.4, badgeH * 0.26);
@@ -764,7 +764,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
         setTokenColor(
             cr,
             isCurrent ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl,
-            isCurrent ? 0.98 : (isActive ? 0.55 : 0.30)
+            isCurrent ? 0.98 : (isActive ? 0.11 : 0.06)
         );
         cr.fill();
 

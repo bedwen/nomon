@@ -9,17 +9,27 @@ import Cairo from 'cairo';
 
 import {NOMON_COLORS} from '../../../shared/designTokens.js';
 
+const COLOR_CACHE_MAX_ENTRIES = 256;
+const COLOR_CACHE = new Map();
+const DEFAULT_RGBA = Object.freeze([1, 1, 1, 1]);
+
 /**
  * Parses a CSS hex (#rrggbb) or rgba(r, g, b, a) string into normalized [r, g, b, a].
+ * Results are cached to avoid repeated regex parsing during Cairo repaints.
  *
  * @param {string} colorStr
- * @returns {[number, number, number, number]}
+ * @returns {readonly [number, number, number, number]}
  */
 export function parseColorToRgba(colorStr) {
     if (typeof colorStr !== 'string')
-        return [1, 1, 1, 1];
+        return DEFAULT_RGBA;
 
     const trimmed = colorStr.trim();
+    const cached = COLOR_CACHE.get(trimmed);
+    if (cached)
+        return cached;
+
+    let parsed = DEFAULT_RGBA;
 
     const hexMatch = /^#([0-9a-f]{6})$/i.exec(trimmed);
     if (hexMatch) {
@@ -27,21 +37,24 @@ export function parseColorToRgba(colorStr) {
         const r = parseInt(hex.slice(0, 2), 16) / 255;
         const g = parseInt(hex.slice(2, 4), 16) / 255;
         const b = parseInt(hex.slice(4, 6), 16) / 255;
-        return [r, g, b, 1];
+        parsed = Object.freeze([r, g, b, 1]);
+    } else {
+        const rgbaMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
+        if (rgbaMatch) {
+            const r = Math.min(255, Math.max(0, Number(rgbaMatch[1]))) / 255;
+            const g = Math.min(255, Math.max(0, Number(rgbaMatch[2]))) / 255;
+            const b = Math.min(255, Math.max(0, Number(rgbaMatch[3]))) / 255;
+            const a = rgbaMatch[4] !== undefined
+                ? Math.min(1, Math.max(0, Number(rgbaMatch[4])))
+                : 1;
+            parsed = Object.freeze([r, g, b, a]);
+        }
     }
 
-    const rgbaMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(trimmed);
-    if (rgbaMatch) {
-        const r = Math.min(255, Math.max(0, Number(rgbaMatch[1]))) / 255;
-        const g = Math.min(255, Math.max(0, Number(rgbaMatch[2]))) / 255;
-        const b = Math.min(255, Math.max(0, Number(rgbaMatch[3]))) / 255;
-        const a = rgbaMatch[4] !== undefined
-            ? Math.min(1, Math.max(0, Number(rgbaMatch[4])))
-            : 1;
-        return [r, g, b, a];
-    }
+    if (COLOR_CACHE.size < COLOR_CACHE_MAX_ENTRIES)
+        COLOR_CACHE.set(trimmed, parsed);
 
-    return [1, 1, 1, 1];
+    return parsed;
 }
 
 /**

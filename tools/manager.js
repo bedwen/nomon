@@ -60,6 +60,7 @@ export class NomonManagerApp {
         this._refreshScope = null;
         this._stateChangeTimerId = 0;
         this._commandScopes = new Set();
+        this._isConnecting = false;
 
         this._app = new Adw.Application({
             application_id: 'local.nomon.Manager',
@@ -216,11 +217,11 @@ export class NomonManagerApp {
 
         this._window.setUserExtensionsBanner(
             this._shellSettings.userExtensionsDisabled,
-            this._shellSettings.isAvailable
+            this._shellSettings.isWritable
         );
 
         this._shellSettings.watch(disabled => {
-            this._window?.setUserExtensionsBanner(disabled, this._shellSettings.isAvailable);
+            this._window?.setUserExtensionsBanner(disabled, this._shellSettings.isWritable);
             this._refresh().catch(err =>
                 this._handleActionError('refresh extensions', err));
         });
@@ -231,18 +232,33 @@ export class NomonManagerApp {
     }
 
     async _initializeConnection() {
-        await this._shell.connect({
-            onStateChanged: () => this._scheduleStateChangeRefresh(),
-            onConnectionChanged: (connected, errorMessage) => {
-                this._window?.setConnectionBanner(connected, errorMessage);
-            },
-        });
+        this._isConnecting = true;
+        try {
+            await this._shell.connect({
+                onStateChanged: () => this._scheduleStateChangeRefresh(),
+                onConnectionChanged: (connected, errorMessage) => {
+                    this._window?.setConnectionBanner(connected, errorMessage);
+                    if (!this._isConnecting && !this._tracker.disposed) {
+                        this._refresh().catch(err =>
+                            this._handleActionError('refresh extensions', err));
+                    }
+                },
+            });
+        } finally {
+            this._isConnecting = false;
+        }
         await this._refresh();
     }
 
     async _reconnectAndRefresh() {
         await this._window.withActionLoading('refresh', async () => {
-            const connected = await this._shell.connect();
+            this._isConnecting = true;
+            let connected = false;
+            try {
+                connected = await this._shell.connect();
+            } finally {
+                this._isConnecting = false;
+            }
             if (connected)
                 this._window?.showToast('Connected to GNOME Shell');
             else
@@ -253,8 +269,14 @@ export class NomonManagerApp {
 
     async _refreshWithLoading() {
         await this._window.withActionLoading('refresh', async () => {
-            if (!this._shell.isConnected)
-                await this._shell.connect();
+            if (!this._shell.isConnected) {
+                this._isConnecting = true;
+                try {
+                    await this._shell.connect();
+                } finally {
+                    this._isConnecting = false;
+                }
+            }
             await this._refresh();
         });
     }
@@ -297,10 +319,18 @@ export class NomonManagerApp {
     }
 
     _enableUserExtensions() {
+        if (!this._shellSettings.isWritable) {
+            this._window?.showToast('org.gnome.shell settings are locked by system policy');
+            this._window?.setUserExtensionsBanner(
+                this._shellSettings.userExtensionsDisabled,
+                false
+            );
+            return;
+        }
         const updated = this._shellSettings.setUserExtensionsDisabled(false);
         if (updated) {
             this._window?.showToast('Enabled GNOME Shell user extensions');
-            this._window?.setUserExtensionsBanner(false, this._shellSettings.isAvailable);
+            this._window?.setUserExtensionsBanner(false, this._shellSettings.isWritable);
             this._refresh().catch(err =>
                 this._handleActionError('refresh extensions', err));
         } else {
@@ -359,7 +389,7 @@ export class NomonManagerApp {
             const userExtensionsDisabled = this._shellSettings.userExtensionsDisabled;
             this._window?.setUserExtensionsBanner(
                 userExtensionsDisabled,
-                this._shellSettings.isAvailable
+                this._shellSettings.isWritable
             );
 
             const merged = mergeAndSortExtensions(repoExts, shellExts, {
@@ -381,7 +411,7 @@ export class NomonManagerApp {
     }
 
     async _handleToggleExtension(ext, desired) {
-        this._window?.setTogglePending(ext.uuid, true);
+        this._window?.setTogglePending(ext.uuid, true, desired);
         try {
             const ok = desired
                 ? await this._shell.enableExtension(ext.uuid)
@@ -390,8 +420,11 @@ export class NomonManagerApp {
             if (!ok)
                 throw new Error('GNOME Shell rejected the state change.');
         } finally {
-            this._window?.setTogglePending(ext.uuid, false);
-            await this._refresh();
+            try {
+                await this._refresh();
+            } finally {
+                this._window?.setTogglePending(ext.uuid, false);
+            }
         }
     }
 
