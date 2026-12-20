@@ -21,6 +21,7 @@ import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
 const DRAG_THRESHOLD_PX = 6;
 const STRIP_DROP_VERTICAL_MARGIN_PX = 28;
+const DRAGGING_SOURCE_OPACITY = 96;
 
 export class PillDragController {
     constructor(tracker, {
@@ -131,8 +132,10 @@ export class PillDragController {
             return;
 
         state.dragging = true;
-        if (isActorAlive(state.sourceActor))
+        if (isActorAlive(state.sourceActor)) {
             state.sourceActor.add_style_class_name('nomon-island-editor-chip-dragging');
+            state.sourceActor.opacity = DRAGGING_SOURCE_OPACITY;
+        }
 
         state.verticalMargin = Math.round(
             STRIP_DROP_VERTICAL_MARGIN_PX * getScaleFactor(state.sourceActor)
@@ -254,6 +257,8 @@ export class PillDragController {
         if (state?.sourceActor && !isObjectDisposed(state.sourceActor)) {
             try {
                 state.sourceActor.remove_style_class_name('nomon-island-editor-chip-dragging');
+                if (state.dragging)
+                    state.sourceActor.opacity = 255;
             } catch {
                 // Source actor already destroyed
             }

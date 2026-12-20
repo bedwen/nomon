@@ -248,6 +248,7 @@
     color: rgba(245, 245, 247, 0.92);
     min-width: 28px;
     text-align: left;
+    font-feature-settings: "tnum";
 }
 
 .nomon-island-stat-hot {
@@ -278,6 +279,8 @@
     font-size: 8.5pt;
     font-weight: 700;
     color: #ffffff;
+    min-width: 34px;
+    font-feature-settings: "tnum";
 }
 
 .nomon-island-rec-icon {
@@ -341,6 +344,8 @@
     font-size: 8.5pt;
     font-weight: 600;
     color: rgba(245, 245, 247, 0.84);
+    min-width: 26px;
+    font-feature-settings: "tnum";
 }
 
 /* Live push notification banner (shown beneath the compact pill header) */
@@ -586,10 +591,6 @@
 .nomon-island-editor-chip-selected {
     background-color: rgba(120, 174, 237, 0.24);
     border-color: rgba(120, 174, 237, 0.80);
-}
-
-.nomon-island-editor-chip-dragging {
-    opacity: 96;
 }
 
 .nomon-island-editor-chip-main {
@@ -1025,18 +1026,19 @@
 }
 
 .nomon-island-workspace-pills {
-    spacing: 5px;
+    spacing: 4px;
 }
 
 .nomon-island-workspace-pill {
-    min-width: 24px;
+    min-width: 18px;
     min-height: 24px;
-    padding: 2px 7px;
+    padding: 2px 4px;
     border-radius: 999px;
     background-color: rgba(255, 255, 255, 0.09);
     color: rgba(245, 245, 247, 0.84);
     font-size: 8.5pt;
     font-weight: 700;
+    font-feature-settings: "tnum";
     transition-duration: 120ms;
 }
 
@@ -1390,6 +1392,7 @@
     color: rgba(245, 245, 247, 0.82);
     min-width: 32px;
     text-align: right;
+    font-feature-settings: "tnum";
 }
 
 .nomon-island-slider {
@@ -1490,4 +1493,15 @@
     -barlevel-active-background-color: #ffffff;
     -barlevel-active-border-color: transparent;
     -barlevel-overdrive-color: #ff453a;
+}
+
+/* Hover tooltips for icon-only buttons */
+.nomon-island-tooltip {
+    background-color: rgba(16, 16, 20, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 8pt;
+    font-weight: 600;
+    color: #f5f5f7;
 }
