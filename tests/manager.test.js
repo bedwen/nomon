@@ -39,7 +39,7 @@ import {
     unpackVariant,
 } from '../tools/manager/logic/extensionModel.js';
 import {PreviewRegistry} from '../tools/manager/logic/previewRegistry.js';
-import {parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
+import {drawMiniWindow, parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
 import {
     createNomonPreviewRegistry,
     drawClipPreview,
@@ -1546,6 +1546,94 @@ describe('Nomon Manager - P1/P2 Fixes (Salah Preview, Connection Sync, Narrow Ro
             ([r, g, b, a]) => r > 0.99 && g > 0.99 && b > 0.99 && a >= 0.05 && a <= 0.12
         );
         assert(darkGlassCardFills.length >= 1, 'Expected dark-glass translucent card fill in Salah preview');
+    });
+
+    test('drawMiniWindow omits background content lines when showContentLines is false', () => {
+        const countFills = showContentLines => {
+            let fills = 0;
+            const spyCr = {
+                newSubPath() {},
+                closePath() {},
+                arc() {},
+                moveTo() {},
+                lineTo() {},
+                setLineWidth() {},
+                setSourceRGBA() {},
+                fill() {
+                    fills += 1;
+                },
+                fillPreserve() {
+                    fills += 1;
+                },
+                stroke() {},
+            };
+            drawMiniWindow(spyCr, 20, 20, 200, 120, {focused: true, showContentLines});
+            return fills;
+        };
+
+        const withLines = countFills(true);
+        const withoutLines = countFills(false);
+        assertEqual(withLines - withoutLines, 3, 'Expected showContentLines: false to omit the 3 content bars');
+    });
+
+    test('drawIslandPreview renders monochrome capsule with workspace "1", bold clock, and no blue halo', () => {
+        const shownTexts = [];
+        const recordedFills = [];
+        let lastRgba = [0, 0, 0, 0];
+        const spyCr = {
+            save() {},
+            restore() {},
+            clip() {},
+            paint() {},
+            newSubPath() {},
+            newPath() {},
+            closePath() {},
+            arc() {},
+            rectangle() {},
+            moveTo() {},
+            lineTo() {},
+            setLineWidth() {},
+            setSource() {},
+            selectFontFace() {},
+            setFontSize() {},
+            textExtents(text) {
+                return {width: text.length * 6, height: 8, xBearing: 0, yBearing: -8};
+            },
+            showText(text) {
+                shownTexts.push(text);
+            },
+            setSourceRGBA(r, g, b, a) {
+                lastRgba = [r, g, b, a];
+            },
+            fill() {
+                recordedFills.push([...lastRgba]);
+            },
+            fillPreserve() {
+                recordedFills.push([...lastRgba]);
+            },
+            stroke() {},
+        };
+
+        drawIslandPreview(spyCr, 440, 224, {
+            extension: {uuid: 'island@nomon.local', status: {isActive: true}},
+        });
+
+        assert(shownTexts.includes('1'), 'Expected numbered workspace pill "1" in Island preview');
+        assert(shownTexts.some(t => /^\d{2}:\d{2}$/.test(t)), 'Expected bold clock text in Island preview');
+
+        // Only the bottom dock icon uses focusAccent; the Island capsule itself must have no blue halo/dot
+        const [fr, fg, fb] = parseColorToRgba(NOMON_COLORS.focusAccent);
+        const focusAccentFills = recordedFills.filter(
+            ([r, g, b]) =>
+                Math.abs(r - fr) < 0.01 &&
+                Math.abs(g - fg) < 0.01 &&
+                Math.abs(b - fb) < 0.01
+        );
+        assertEqual(
+            focusAccentFills.length,
+            1,
+            'Expected only the dock app icon to use focusAccent (no blue halo or blue dot in Island capsule)'
+        );
     });
 
     test('ShellSettingsService respects dconf is_writable locks and observes writable-changed', () => {

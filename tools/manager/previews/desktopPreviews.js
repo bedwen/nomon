@@ -5,6 +5,8 @@
  * Nomon extension ecosystem, wired into an Open/Closed PreviewRegistry.
  */
 
+import Cairo from 'cairo';
+
 import {NOMON_COLORS} from '../../../shared/designTokens.js';
 import {PreviewRegistry} from '../logic/previewRegistry.js';
 import {
@@ -58,62 +60,83 @@ export function drawIslandPreview(cr, width, height, context = {}) {
 
     // Floating Dynamic Island dark-glass capsule centered at the top
     const pillH = Math.max(18, Math.min(26, height * 0.115));
-    const pillW = Math.min(width * 0.48, Math.max(118, pillH * 6.2));
+    const pillW = Math.min(width * 0.48, Math.max(122, pillH * 6.2));
     const pillX = (width - pillW) / 2;
     const pillY = Math.max(8, height * 0.048);
 
-    // Subtle ambient halo behind the capsule
-    roundedRectPath(cr, pillX - 2, pillY - 2, pillW + 4, pillH + 4, (pillH + 4) / 2);
-    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.14 : 0.05);
-    cr.fill();
-
-    // Capsule obsidian surface & hairline
+    // Monochrome obsidian surface & subtle white hairline border (no blue halo)
     roundedRectPath(cr, pillX, pillY, pillW, pillH, pillH / 2);
     setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.26 : 0.12);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.24 : 0.12);
     cr.setLineWidth(1.1);
     cr.stroke();
 
-    // Left: active workspace micro-pills (high-contrast monochrome)
     const centerY = pillY + pillH / 2;
-    const wsActiveW = Math.max(10, pillH * 0.58);
-    const wsH = Math.max(3.5, pillH * 0.22);
-    const leftX = pillX + pillH * 0.45;
 
-    roundedRectPath(cr, leftX, centerY - wsH / 2, wsActiveW, wsH, wsH / 2);
-    setTokenColor(cr, NOMON_COLORS.activeBg, isActive ? 0.96 : 0.45);
+    // Left: numbered active workspace pill ("1")
+    const wsPillH = Math.max(11, pillH * 0.62);
+    const wsPillW = Math.max(14, wsPillH * 1.18);
+    const wsPillX = pillX + pillH * 0.28;
+    const wsPillY = centerY - wsPillH / 2;
+
+    roundedRectPath(cr, wsPillX, wsPillY, wsPillW, wsPillH, wsPillH / 2);
+    setTokenColor(cr, NOMON_COLORS.activeBg, isActive ? 0.96 : 0.42);
     cr.fill();
 
-    cr.arc(leftX + wsActiveW + 6, centerY, wsH * 0.48, 0, Math.PI * 2);
-    setTokenColor(cr, NOMON_COLORS.inkPrimary, 0.36);
+    cr.selectFontFace('Sans', Cairo.FontSlant.NORMAL, Cairo.FontWeight.BOLD);
+    cr.setFontSize(Math.max(7.5, wsPillH * 0.66));
+    const wsExt = cr.textExtents('1');
+    setTokenColor(cr, NOMON_COLORS.inkOnActive, isActive ? 0.96 : 0.72);
+    cr.moveTo(
+        wsPillX + wsPillW / 2 - (wsExt.width / 2 + wsExt.xBearing),
+        centerY - (wsExt.height / 2 + wsExt.yBearing)
+    );
+    cr.showText('1');
+
+    // Center: bold monochrome clock readout
+    cr.selectFontFace('Sans', Cairo.FontSlant.NORMAL, Cairo.FontWeight.BOLD);
+    cr.setFontSize(Math.max(8.5, pillH * 0.46));
+    const clockText = '12:30';
+    const clockExt = cr.textExtents(clockText);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.96 : 0.52);
+    cr.moveTo(
+        pillX + pillW / 2 - (clockExt.width / 2 + clockExt.xBearing),
+        centerY - (clockExt.height / 2 + clockExt.yBearing)
+    );
+    cr.showText(clockText);
+
+    // Right: crisp notification bell icon + subtle monochrome indicator dot
+    const rightAnchor = pillX + pillW - pillH * 0.38;
+    const dotR = Math.max(1.8, pillH * 0.085);
+    const dotCx = rightAnchor - dotR;
+    cr.newPath();
+    cr.arc(dotCx, centerY, dotR, 0, Math.PI * 2);
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.85 : 0.35);
     cr.fill();
 
-    // Center: clock motif pill
-    const clockW = Math.max(24, pillW * 0.22);
-    const clockH = Math.max(4, pillH * 0.24);
-    roundedRectPath(cr, pillX + (pillW - clockW) / 2, centerY - clockH / 2, clockW, clockH, clockH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.92 : 0.55);
+    // Miniature notification bell silhouette to the left of the indicator dot
+    const bellScale = Math.max(7.5, pillH * 0.42);
+    const bellCx = dotCx - dotR - Math.max(6.5, bellScale * 0.82);
+    const bellTop = centerY - bellScale * 0.44;
+    const bellRimY = centerY + bellScale * 0.24;
+    const bellHalfW = bellScale * 0.42;
+
+    cr.newPath();
+    cr.arc(bellCx, bellTop + bellScale * 0.26, bellScale * 0.26, Math.PI, 0);
+    cr.lineTo(bellCx + bellScale * 0.28, bellRimY - bellScale * 0.10);
+    cr.lineTo(bellCx + bellHalfW, bellRimY);
+    cr.lineTo(bellCx - bellHalfW, bellRimY);
+    cr.lineTo(bellCx - bellScale * 0.28, bellRimY - bellScale * 0.10);
+    cr.closePath();
+    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.88 : 0.40);
     cr.fill();
 
-    // Right: media equalizer bars + semantic status dot
-    const rightAnchor = pillX + pillW - pillH * 0.45;
-    const dotR = Math.max(2.3, pillH * 0.13);
-    cr.arc(rightAnchor - dotR, centerY, dotR, 0, Math.PI * 2);
-    setTokenColor(cr, isActive ? NOMON_COLORS.focusAccent : NOMON_COLORS.inkMuted, 0.95);
+    // Bell clapper dot beneath rim
+    cr.newPath();
+    cr.arc(bellCx, bellRimY + bellScale * 0.15, Math.max(1.0, bellScale * 0.11), 0, Math.PI * 2);
+    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.88 : 0.40);
     cr.fill();
-
-    // Mini media equalizer motif next to status dot
-    const barHeights = [0.30, 0.50, 0.36];
-    const barW = Math.max(1.8, pillH * 0.09);
-    const barGap = barW * 1.4;
-    for (let i = 0; i < barHeights.length; i++) {
-        const bh = Math.max(3, pillH * barHeights[i]);
-        const bx = rightAnchor - dotR * 2 - 7 - (barHeights.length - 1 - i) * (barW + barGap);
-        roundedRectPath(cr, bx, centerY - bh / 2, barW, bh, barW / 2);
-        setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.78 : 0.35);
-        cr.fill();
-    }
 
     cr.restore();
 }
@@ -275,23 +298,32 @@ export function drawFilePreview(cr, width, height, context = {}) {
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true});
 
-    const winW = width * 0.66;
-    const winH = height * 0.58;
+    const topBarH = Math.max(12, Math.round(height * 0.075));
+    const dockClearance = Math.max(28, Math.round(height * 0.165));
+    const winW = width * 0.68;
     const winX = (width - winW) / 2;
-    const winY = (height - winH) / 2 - height * 0.015;
+    const winY = topBarH + Math.max(6, Math.round(height * 0.032));
+    const winH = Math.max(60, height - winY - dockClearance - Math.max(4, Math.round(height * 0.02)));
 
     drawMiniWindow(cr, winX, winY, winW, winH, {
         focused: true,
         accentOutline: false,
         radius: 10,
+        showContentLines: false,
     });
 
+    const headerH = Math.min(16, Math.max(10, winH * 0.18));
+    const bodyTop = winY + headerH;
+    const bodyH = Math.max(36, winY + winH - bodyTop);
+    const margin = Math.max(6, bodyH * 0.075);
+    const maxSubOuterR = Math.max(20, (bodyH - margin * 2) / 2);
+
     const cx = width * 0.50;
-    const cy = winY + winH * 0.54;
-    const outerR = Math.max(24, Math.min(width, height) * 0.21);
+    const cy = bodyTop + bodyH * 0.52;
+    const outerR = Math.min(Math.max(20, Math.min(width, height) * 0.165), maxSubOuterR * 0.72);
     const innerR = outerR * 0.36;
-    const subInnerR = outerR + 3.5;
-    const subOuterR = outerR + Math.max(10, outerR * 0.34);
+    const subInnerR = outerR + 3.0;
+    const subOuterR = Math.min(maxSubOuterR, outerR + Math.max(8, outerR * 0.32));
 
     // Subtle radial backdrop ring
     cr.newPath();
@@ -514,21 +546,27 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
 
     // Calm central workspace window motif
-    const winTop = Math.max(40, height * 0.25);
-    const winH = Math.max(36, height - winTop - Math.max(32, height * 0.18));
+    const winTop = Math.max(38, height * 0.23);
+    const winH = Math.max(36, height - winTop - Math.max(30, height * 0.17));
+    const actualWinH = winH * 0.94;
     drawMiniWindow(
         cr,
         width * 0.18,
         winTop,
         width * 0.64,
-        winH * 0.90,
-        {focused: true, radius: 10}
+        actualWinH,
+        {focused: true, radius: 10, showContentLines: false}
     );
 
-    // Mini focus progress ring inside the window
+    const headerH = Math.min(16, Math.max(10, actualWinH * 0.18));
+    const bodyTop = winTop + headerH;
+    const bodyBottom = winTop + actualWinH;
+    const bodyH = Math.max(30, bodyBottom - bodyTop);
+
+    // Mini focus progress ring inside the window body with clean clearance
     const ringCx = width * 0.50;
-    const ringCy = winTop + winH * 0.39;
-    const ringR = Math.max(14, Math.min(width, height) * 0.13);
+    const ringR = Math.max(13, Math.min(width * 0.11, bodyH * 0.27));
+    const ringCy = bodyTop + bodyH * 0.39;
     cr.setLineWidth(3.2);
     setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.10);
     cr.arc(ringCx, ringCy, ringR, 0, Math.PI * 2);
@@ -551,8 +589,8 @@ export function drawFocusPreview(cr, width, height, context = {}) {
 
     // Subtle Start/Pause pill button bar below the ring
     const ctaW = Math.max(38, ringR * 2.15);
-    const ctaH = Math.max(10, ringR * 0.52);
-    const ctaY = Math.min(winTop + winH * 0.90 - ctaH - 8, ringCy + ringR + 10);
+    const ctaH = Math.max(9, Math.min(13, bodyH * 0.14));
+    const ctaY = Math.min(bodyBottom - ctaH - 7, ringCy + ringR + Math.max(7, bodyH * 0.08));
     roundedRectPath(cr, ringCx - ctaW / 2, ctaY, ctaW, ctaH, ctaH / 2);
     setTokenColor(cr, isActive ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl, isActive ? 0.92 : 0.55);
     cr.fill();

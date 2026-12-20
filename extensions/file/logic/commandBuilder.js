@@ -511,7 +511,7 @@ export function buildArchive({inputPaths, stagingOut, targetExt = 'zip', availab
         const argv = ['tar', '--zstd', '-cf', stagingOut];
         for (const fp of inputPaths) {
             const meta = extractFileMetadata(fp);
-            argv.push('-C', meta.dir || '.', '--', meta.basename);
+            argv.push('-C', meta.dir || '.', `--add-file=${meta.basename}`);
         }
         return {strategy: 'argv', argv: wrapWithNice(argv, availableTools), expectedOutput: stagingOut, tool: 'tar'};
     }

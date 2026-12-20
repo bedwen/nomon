@@ -520,13 +520,53 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
             availableTools: ALL_TOOLS,
         }), 'Unsupported file type');
 
-        const tarPlan = buildArchive({
-            inputPaths: ['/tmp/a.txt', '/var/b.txt'],
+        const tarSameDir = buildArchive({
+            inputPaths: ['/tmp/a.txt', '/tmp/b.txt'],
             stagingOut: '/tmp/stage/arch.tar.zst',
             targetExt: 'tar.zst',
             availableTools: ALL_TOOLS,
         });
-        assert(tarPlan.argv.includes('--zstd'));
+        assert(tarSameDir.argv.includes('--zstd'));
+        assert(!tarSameDir.argv.includes('--'), 'tar argv must not contain bare -- before subsequent -C flags');
+        assertDeepEqual(
+            tarSameDir.argv.slice(tarSameDir.argv.indexOf('tar')),
+            [
+                'tar', '--zstd', '-cf', '/tmp/stage/arch.tar.zst',
+                '-C', '/tmp', '--add-file=a.txt',
+                '-C', '/tmp', '--add-file=b.txt',
+            ]
+        );
+
+        const tarDiffDirs = buildArchive({
+            inputPaths: ['/tmp/a.txt', '/var/data/b.txt', '/home/user/c.pdf'],
+            stagingOut: '/tmp/stage/multi.tar.zst',
+            targetExt: 'tar.zst',
+            availableTools: ALL_TOOLS,
+        });
+        assertDeepEqual(
+            tarDiffDirs.argv.slice(tarDiffDirs.argv.indexOf('tar')),
+            [
+                'tar', '--zstd', '-cf', '/tmp/stage/multi.tar.zst',
+                '-C', '/tmp', '--add-file=a.txt',
+                '-C', '/var/data', '--add-file=b.txt',
+                '-C', '/home/user', '--add-file=c.pdf',
+            ]
+        );
+
+        const tarDashNames = buildArchive({
+            inputPaths: ['/tmp/-flag.txt', '/var/--double-dash.txt'],
+            stagingOut: '/tmp/stage/dash.tar.zst',
+            targetExt: 'tar.zst',
+            availableTools: ALL_TOOLS,
+        });
+        assertDeepEqual(
+            tarDashNames.argv.slice(tarDashNames.argv.indexOf('tar')),
+            [
+                'tar', '--zstd', '-cf', '/tmp/stage/dash.tar.zst',
+                '-C', '/tmp', '--add-file=-flag.txt',
+                '-C', '/var', '--add-file=--double-dash.txt',
+            ]
+        );
 
         const zipPlan = buildArchive({
             inputPaths: ['/tmp/a.txt'],

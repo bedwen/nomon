@@ -725,7 +725,7 @@ export class NomonManagerWindow {
 
         // 5. Offline CLI Dependencies & Security Updates Group (shown for extensions declaring CLI tools)
         this._depsGroup = new Adw.PreferencesGroup({
-            title: 'CLI Dependencies & Security Updates',
+            title: 'CLI Dependencies &amp; Security Updates',
             description: 'Checked offline from your local package cache without network access.',
             visible: false,
         });

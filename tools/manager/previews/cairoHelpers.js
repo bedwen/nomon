@@ -215,6 +215,7 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
  * @param {boolean} [options.focused=false]
  * @param {boolean} [options.accentOutline=false]
  * @param {number} [options.radius=9]
+ * @param {boolean} [options.showContentLines=true]
  */
 export function drawMiniWindow(
     cr,
@@ -222,7 +223,7 @@ export function drawMiniWindow(
     y,
     width,
     height,
-    {focused = false, accentOutline = false, radius = 9} = {}
+    {focused = false, accentOutline = false, radius = 9, showContentLines = true} = {}
 ) {
     if (width <= 8 || height <= 8)
         return;
@@ -274,6 +275,9 @@ export function drawMiniWindow(
     setTokenColor(cr, NOMON_COLORS.borderCard, 0.10);
     cr.setLineWidth(0.8);
     cr.stroke();
+
+    if (!showContentLines)
+        return;
 
     // Subtle abstract UI content lines inside the window
     const padX = Math.max(8, width * 0.08);
