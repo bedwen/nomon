@@ -23,6 +23,7 @@ const MONITOR_EDGE_MARGIN_PX = 8;
  * @param {boolean} [params.islandActive=false]
  * @param {object|null} [params.anchor=null]
  * @param {string} [params.timerStatus='idle']
+ * @param {boolean} [params.inFullscreen=false]
  * @returns {{visible: boolean, mode: string}}
  */
 export function resolveCapsulePresentation({
@@ -30,6 +31,7 @@ export function resolveCapsulePresentation({
     islandActive = false,
     anchor = null,
     timerStatus = 'idle',
+    inFullscreen = false,
 } = {}) {
     const isTimerActive = timerStatus === 'running' || timerStatus === 'paused';
 
@@ -41,7 +43,14 @@ export function resolveCapsulePresentation({
             };
         }
 
-        const hostVisible = anchor ? Boolean(anchor.visible) : true;
+        if (inFullscreen) {
+            return {
+                visible: false,
+                mode: FOCUS_PRESENTATION_MODES.COMPANION,
+            };
+        }
+
+        const hostVisible = anchor ? (Boolean(anchor.visible) && !anchor.microCapsule) : true;
         return {
             visible: isTimerActive && hostVisible,
             mode: FOCUS_PRESENTATION_MODES.COMPANION,
@@ -49,7 +58,7 @@ export function resolveCapsulePresentation({
     }
 
     return {
-        visible: isTimerActive,
+        visible: isTimerActive && !inFullscreen,
         mode: FOCUS_PRESENTATION_MODES.STANDALONE,
     };
 }

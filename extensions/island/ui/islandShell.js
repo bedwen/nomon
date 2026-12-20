@@ -553,7 +553,7 @@ export class IslandShell {
             y: Math.round(g.y),
             width: Math.round(g.width),
             height: Math.round(g.height),
-            visible: Boolean(!this._reveal.hiddenForFullscreen && this._hasLivePill() && this._pill.visible),
+            visible: Boolean(!this._reveal.hiddenForFullscreen && !this._reveal.isMicroCapsule && this._hasLivePill() && this._pill.visible),
             expanded: this._reveal.mode === 'expanded',
         };
     }

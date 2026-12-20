@@ -14,6 +14,7 @@ import {FocusAppLauncherService} from './services/focusAppLauncherService.js';
 import {FocusDbusService} from './services/focusDbusService.js';
 import {FocusDndService} from './services/focusDndService.js';
 import {FocusFeedbackService} from './services/focusFeedbackService.js';
+import {FocusFullscreenService} from './services/focusFullscreenService.js';
 import {FocusHostMonitorService} from './services/focusHostMonitorService.js';
 import {FocusKeybindingService} from './services/focusKeybindingService.js';
 import {FocusStorageService} from './services/focusStorageService.js';
@@ -60,6 +61,11 @@ export default class NomonFocusExtension extends Extension {
 
         capsuleView.updateHostState(hostMonitor.getState());
         capsuleView.updateTimerState(timerService.getState());
+
+        const fullscreenService = new FocusFullscreenService(this._tracker, inFullscreen => {
+            capsuleView.updateFullscreen(inFullscreen);
+        });
+        fullscreenService.sync();
 
         this._tracker.connect(this._settings, 'changed::auto-dnd', () => {
             dndService.sync(timerService.getState());

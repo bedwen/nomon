@@ -59,6 +59,7 @@ export class FocusCapsuleView {
             islandActive: false,
             anchor: null,
         };
+        this._inFullscreen = false;
 
         this._buildUi();
 
@@ -269,6 +270,18 @@ export class FocusCapsuleView {
         this._syncPresentation();
     }
 
+    updateFullscreen(inFullscreen) {
+        if (this._destroyed || isObjectDisposed(this._container))
+            return;
+
+        const next = Boolean(inFullscreen);
+        if (this._inFullscreen === next)
+            return;
+
+        this._inFullscreen = next;
+        this._syncPresentation();
+    }
+
     _syncPresentation() {
         if (this._destroyed || isObjectDisposed(this._container))
             return;
@@ -279,6 +292,7 @@ export class FocusCapsuleView {
             islandActive: this._hostState.islandActive,
             anchor: this._hostState.anchor,
             timerStatus: this._timerState.status,
+            inFullscreen: this._inFullscreen,
         });
 
         const modeChanged = mode !== this._lastMode;

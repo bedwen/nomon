@@ -223,6 +223,33 @@ describe('extensions/focus/logic/focusGeometryLogic', () => {
         });
         assertEqual(standaloneFallback.mode, FOCUS_PRESENTATION_MODES.STANDALONE);
         assertEqual(standaloneFallback.visible, true);
+
+        const companionFullscreen = resolveCapsulePresentation({
+            displayMode: 'companion',
+            islandActive: true,
+            anchor: {visible: true},
+            timerStatus: 'running',
+            inFullscreen: true,
+        });
+        assertEqual(companionFullscreen.visible, false);
+
+        const standaloneFullscreen = resolveCapsulePresentation({
+            displayMode: 'companion',
+            islandActive: false,
+            anchor: null,
+            timerStatus: 'running',
+            inFullscreen: true,
+        });
+        assertEqual(standaloneFullscreen.visible, false);
+
+        const companionHostHidden = resolveCapsulePresentation({
+            displayMode: 'companion',
+            islandActive: true,
+            anchor: {visible: false},
+            timerStatus: 'running',
+            inFullscreen: false,
+        });
+        assertEqual(companionHostHidden.visible, false);
     });
 
     test('positions companion capsule to the right, flips left near edge, and centers standalone', () => {
