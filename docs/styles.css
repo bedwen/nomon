@@ -533,8 +533,12 @@ summary:focus-visible {
 
 .exp-split-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 8px;
+}
+
+.exp-split-row.has-quick-actions {
+  grid-template-columns: 1fr 1fr;
 }
 
 .exp-card {
@@ -542,6 +546,11 @@ summary:focus-visible {
   border: 1px solid var(--border-card);
   border-radius: var(--radius-card);
   padding: 6px 8px;
+}
+
+.exp-card[hidden],
+.exp-chip-bar[hidden] {
+  display: none;
 }
 
 .exp-ws-bar {
@@ -633,6 +642,15 @@ summary:focus-visible {
   color: var(--ink-on-active);
 }
 
+.exp-chip:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.exp-chip:disabled:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
 .exp-chip-icon {
   flex: 0 0 auto;
   padding: 0 8px;
@@ -687,6 +705,30 @@ summary:focus-visible {
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.exp-volume-mute-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--t-micro) ease, color var(--t-micro) ease;
+}
+
+.exp-volume-mute-btn:hover {
+  background-color: var(--surface-control);
+  color: var(--ink-highlight);
+}
+
+.exp-volume-mute-btn[aria-pressed="true"] {
+  color: var(--ink-muted);
 }
 
 .exp-volume-row input[type="range"] {
@@ -1819,12 +1861,28 @@ summary:focus-visible {
   font-weight: 600;
 }
 
-.mgr-row-uuid {
+.mgr-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mgr-row-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background-color: rgba(255, 255, 255, 0.06);
+  color: rgba(245, 245, 247, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  line-height: 1.3;
+}
+
+.mgr-row-version {
   font-size: 10px;
   color: rgba(245, 245, 247, 0.56);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .mgr-switch {
@@ -3018,7 +3076,7 @@ summary:focus-visible {
     flex-direction: row;
     overflow-x: auto;
   }
-  .mgr-row-uuid {
+  .mgr-row-meta {
     display: none;
   }
   .mgr-preview-card {
