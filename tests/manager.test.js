@@ -21,6 +21,7 @@ import {
     assertThrows,
     describe,
     runSuites,
+    sleep,
     test,
 } from './harness.js';
 import {NOMON_COLORS, NOMON_DESIGN_TOKENS} from '../shared/designTokens.js';
@@ -53,6 +54,12 @@ import {
     ShellDbusService,
     ShellSettingsService,
 } from '../tools/manager/services/shellDbusService.js';
+import {
+    COMMAND_TIMEOUT_MS,
+    NomonManagerApp,
+    STATE_CHANGE_DEBOUNCE_MS,
+} from '../tools/manager.js';
+import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
 import {buildManagerCss} from '../tools/manager/ui/styles.js';
 
 describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping', () => {
@@ -629,6 +636,615 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
 
         tracker.dispose();
         assertEqual(handlers.size, 0);
+    });
+});
+
+function createMockManagerWindow() {
+    const toasts = [];
+    const loadingEvents = [];
+    const connectionBanners = [];
+    const checkFailureDialogs = [];
+    const renderedStates = [];
+
+    return {
+        toasts,
+        loadingEvents,
+        connectionBanners,
+        checkFailureDialogs,
+        renderedStates,
+        confirmResult: true,
+        showToast(message) {
+            toasts.push(message);
+        },
+        setConnectionBanner(connected, errorMessage = null) {
+            connectionBanners.push({connected, errorMessage});
+        },
+        setUserExtensionsBanner() {},
+        setTogglePending() {},
+        renderState(extensions, selectedUuid, state) {
+            renderedStates.push({extensions, selectedUuid, state});
+        },
+        showCheckFailureDialog(output) {
+            checkFailureDialogs.push(output);
+        },
+        async confirmUninstall() {
+            return this.confirmResult;
+        },
+        async withActionLoading(actionKey, fn) {
+            loadingEvents.push({actionKey, phase: 'start'});
+            try {
+                return await fn();
+            } finally {
+                loadingEvents.push({actionKey, phase: 'end'});
+            }
+        },
+    };
+}
+
+function createSampleExtension(uuid, {
+    slug = uuid.split('@')[0],
+    name = `Nomon ${slug}`,
+    displayName = slug,
+    versionLabel = 'v1',
+    statusKey = 'enabled',
+    statusLabel = 'Enabled',
+    tone = 'enabled',
+    isActive = true,
+    canToggle = true,
+    detail = 'Active in GNOME Shell.',
+    installedOnDisk = true,
+} = {}) {
+    return {
+        uuid,
+        slug,
+        name,
+        displayName,
+        versionLabel,
+        description: `${displayName} extension`,
+        inRepo: true,
+        inShell: true,
+        installedOnDisk,
+        hasPrefs: false,
+        status: {
+            key: statusKey,
+            label: statusLabel,
+            tone,
+            isActive,
+            canToggle,
+            isInstalled: installedOnDisk,
+            hasError: statusKey === 'error',
+            errorText: statusKey === 'error' ? 'Load error' : '',
+            detail,
+        },
+    };
+}
+
+function createMockLabel(initialText = '') {
+    let text = initialText;
+    const classes = new Set();
+    return {
+        visible: true,
+        get_label() {
+            return text;
+        },
+        set_label(next) {
+            text = next;
+        },
+        add_css_class(cls) {
+            classes.add(cls);
+        },
+        remove_css_class(cls) {
+            classes.delete(cls);
+        },
+        hasCssClass(cls) {
+            return classes.has(cls);
+        },
+    };
+}
+
+function createMockWindowForSidebarReconciliation() {
+    const tracker = new ResourceTracker();
+    let focusedWidget = null;
+    const focusCalls = [];
+    const selectCalls = [];
+    const listOps = [];
+    const toggleCalls = [];
+    let selectedRow = null;
+    const children = [];
+
+    const mockWindow = {
+        get_focus() {
+            return focusedWidget;
+        },
+        setFocus(widget) {
+            focusedWidget = widget;
+        },
+    };
+
+    const mockListBox = {
+        get_parent() {
+            return null;
+        },
+        get_first_child() {
+            return children[0] ?? null;
+        },
+        get_selected_row() {
+            return selectedRow;
+        },
+        select_row(row) {
+            selectedRow = row;
+            selectCalls.push(row?._nomonUuid ?? null);
+        },
+        insert(row, pos) {
+            listOps.push({op: 'insert', uuid: row._nomonUuid, pos});
+            row._parent = mockListBox;
+            const index = pos < 0 || pos > children.length ? children.length : pos;
+            children.splice(index, 0, row);
+        },
+        remove(row) {
+            listOps.push({op: 'remove', uuid: row._nomonUuid});
+            const idx = children.indexOf(row);
+            if (idx !== -1)
+                children.splice(idx, 1);
+            row._parent = null;
+            if (selectedRow === row)
+                selectedRow = null;
+            if (focusedWidget === row || focusedWidget?._parent === row)
+                focusedWidget = null;
+        },
+        getChildren() {
+            return [...children];
+        },
+    };
+
+    const mockSidebarStack = {
+        visibleChild: null,
+        set_visible_child_name(name) {
+            this.visibleChild = name;
+        },
+    };
+
+    const win = Object.create(NomonManagerWindow.prototype);
+    win._tracker = tracker;
+    win._listScope = tracker.createScope();
+    win._rowMap = new Map();
+    win._window = mockWindow;
+    win._listBox = mockListBox;
+    win._sidebarStack = mockSidebarStack;
+    win._pendingToggles = new Set();
+    win._extensions = [];
+    win._selectedUuid = null;
+    win._suppressSidebarSelect = false;
+    win._callbacks = {
+        onToggleExtension: (ext, desired) => toggleCalls.push({uuid: ext.uuid, ext, desired}),
+    };
+    win._syncSelectedDetail = () => {};
+
+    let createdRowCount = 0;
+    win._createSidebarRow = ext => {
+        createdRowCount += 1;
+        const rowScope = win._listScope.createScope();
+        const row = {
+            _nomonUuid: ext.uuid,
+            _parent: null,
+            get_parent() {
+                return this._parent;
+            },
+            get_next_sibling() {
+                const idx = children.indexOf(this);
+                return idx === -1 ? null : (children[idx + 1] ?? null);
+            },
+            grab_focus() {
+                focusedWidget = this;
+                focusCalls.push(`row:${ext.uuid}`);
+            },
+        };
+
+        const titleLabel = createMockLabel(ext.displayName);
+        const statusPill = createMockLabel('');
+        statusPill.visible = false;
+        const versionLabel = createMockLabel(ext.versionLabel);
+
+        const switchHandlers = new Map();
+        let nextHandlerId = 1;
+        let activeVal = ext.status.isActive;
+        const quickSwitch = {
+            _parent: row,
+            state: ext.status.isActive,
+            sensitive: ext.status.canToggle && !win._pendingToggles.has(ext.uuid),
+            tooltip_text: ext.status.canToggle ? `Toggle ${ext.displayName}` : ext.status.detail,
+            get active() {
+                return activeVal;
+            },
+            set active(next) {
+                activeVal = Boolean(next);
+                for (const cb of switchHandlers.values())
+                    cb(quickSwitch, activeVal);
+            },
+            get_parent() {
+                return this._parent;
+            },
+            set_tooltip_text(text) {
+                this.tooltip_text = text;
+            },
+            grab_focus() {
+                focusedWidget = this;
+                focusCalls.push(`switch:${ext.uuid}`);
+            },
+            connect(_signal, cb) {
+                const id = nextHandlerId++;
+                switchHandlers.set(id, cb);
+                return id;
+            },
+            disconnect(id) {
+                switchHandlers.delete(id);
+            },
+            getHandlerCount() {
+                return switchHandlers.size;
+            },
+        };
+
+        const entry = {
+            uuid: ext.uuid,
+            row,
+            scope: rowScope,
+            titleLabel,
+            statusPill,
+            versionLabel,
+            quickSwitch,
+            ext,
+            suppressSwitch: false,
+        };
+
+        rowScope.connect(quickSwitch, 'state-set', (_sw, desired) => {
+            if (entry.suppressSwitch)
+                return false;
+            win._callbacks.onToggleExtension?.(entry.ext, desired);
+            return true;
+        });
+
+        win._updateSidebarRow(entry, ext);
+        return entry;
+    };
+
+    return {
+        win,
+        tracker,
+        mockWindow,
+        mockListBox,
+        mockSidebarStack,
+        focusCalls,
+        selectCalls,
+        listOps,
+        toggleCalls,
+        getCreatedRowCount: () => createdRowCount,
+    };
+}
+
+describe('Nomon Manager - Subprocess Resilience & Debounced Refreshes', () => {
+    test('all subprocess actions propagate a ResourceTracker-managed Gio.Cancellable and timeoutMs', async () => {
+        assertEqual(COMMAND_TIMEOUT_MS, 60_000);
+        assert(
+            STATE_CHANGE_DEBOUNCE_MS >= 100 && STATE_CHANGE_DEBOUNCE_MS <= 150,
+            'Expected state-change debounce window within 100-150ms'
+        );
+
+        const execCalls = [];
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            exec: async (argv, options) => {
+                execCalls.push({argv, options});
+                return {ok: true, exitStatus: 0, stdout: 'ok', stderr: ''};
+            },
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+        app._refresh = async () => {};
+
+        const ext = createSampleExtension('island@nomon.local', {
+            slug: 'island',
+            name: 'Nomon Island',
+            displayName: 'Island',
+            installedOnDisk: true,
+        });
+
+        await app._handleInstallExtension(ext);
+        await app._handleUninstallExtension(ext);
+        await app._runInstallAll();
+        await app._runCheck();
+
+        assertEqual(execCalls.length, 4);
+        for (const call of execCalls) {
+            assertEqual(call.options.cwd, '/tmp/nomon-test');
+            assertEqual(call.options.timeoutMs, COMMAND_TIMEOUT_MS);
+            assert(
+                call.options.cancellable instanceof Gio.Cancellable,
+                'Expected Gio.Cancellable passed to exec'
+            );
+            // Completed command scopes are disposed immediately to avoid leaks
+            assertEqual(call.options.cancellable.is_cancelled(), true);
+        }
+        assertEqual(app._commandScopes.size, 0);
+
+        app._onShutdown();
+    });
+
+    test('_onShutdown() cancels in-flight subprocesses cleanly without error toasts or stuck spinners', async () => {
+        let capturedCancellable = null;
+        let rejectCommand = null;
+
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            exec: (_argv, options) => new Promise((_resolve, reject) => {
+                capturedCancellable = options.cancellable;
+                rejectCommand = reject;
+                options.cancellable.connect(() => {
+                    reject(new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Command cancelled',
+                    }));
+                });
+            }),
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+        app._refresh = async () => {};
+
+        const pendingAction = app._runInstallAll().catch(err =>
+            app._handleActionError('install all extensions', err));
+
+        assert(capturedCancellable instanceof Gio.Cancellable, 'Expected in-flight cancellable');
+        assertEqual(capturedCancellable.is_cancelled(), false);
+        assertEqual(app._commandScopes.size, 1);
+
+        app._onShutdown();
+
+        assertEqual(capturedCancellable.is_cancelled(), true);
+        assertEqual(app._commandScopes.size, 0);
+
+        await pendingAction;
+
+        assertEqual(mockWindow.toasts.length, 0);
+        assertDeepEqual(mockWindow.loadingEvents, [
+            {actionKey: 'installAll', phase: 'start'},
+            {actionKey: 'installAll', phase: 'end'},
+        ]);
+        assert(typeof rejectCommand === 'function', 'Expected active promise handle');
+    });
+
+    test('subprocess timeout surfaces a clear toast and restores loading state without marking Shell offline', async () => {
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            commandTimeoutMs: 5000,
+            exec: async () => {
+                throw new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.TIMED_OUT,
+                    message: 'Command timed out after 5000ms: check.sh',
+                });
+            },
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+
+        await app._runCheck().catch(err =>
+            app._handleActionError('run quality checks', err));
+
+        assertEqual(mockWindow.toasts.length, 1);
+        assert(
+            mockWindow.toasts[0].includes('Timed out') &&
+            mockWindow.toasts[0].includes('run quality checks') &&
+            mockWindow.toasts[0].includes('5s'),
+            `Unexpected timeout toast: ${mockWindow.toasts[0]}`
+        );
+        assertEqual(mockWindow.connectionBanners.length, 0);
+        assertDeepEqual(mockWindow.loadingEvents, [
+            {actionKey: 'check', phase: 'start'},
+            {actionKey: 'check', phase: 'end'},
+        ]);
+
+        app._onShutdown();
+    });
+
+    test('rapid ExtensionStateChanged signals coalesce into a single debounced refresh while explicit refreshes run immediately', async () => {
+        const handlers = new Map();
+        let nextId = 1;
+        const mockProxy = {
+            g_name_owner: ':1.55',
+            connect(signal, cb) {
+                const id = nextId++;
+                handlers.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                handlers.delete(id);
+            },
+        };
+
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            createProxy: async () => mockProxy,
+            stateChangeDebounceMs: 40,
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+
+        let refreshCount = 0;
+        const origRefresh = app._refresh.bind(app);
+        app._refresh = async () => {
+            app._clearStateChangeTimer();
+            refreshCount += 1;
+        };
+
+        await app._initializeConnection();
+        assertEqual(refreshCount, 1);
+
+        const emitStateChanged = () => {
+            for (const entry of handlers.values()) {
+                if (entry.signal === 'g-signal')
+                    entry.cb(mockProxy, ':1.55', 'ExtensionStateChanged', null);
+            }
+        };
+
+        // Fire a burst of 5 signals; none should trigger immediately
+        for (let i = 0; i < 5; i++)
+            emitStateChanged();
+        assertEqual(refreshCount, 1);
+
+        // Wait past debounce window -> exactly 1 coalesced refresh
+        await sleep(80);
+        assertEqual(refreshCount, 2);
+
+        // Explicit refresh cancels a pending debounced timer
+        emitStateChanged();
+        await app._refresh();
+        assertEqual(refreshCount, 3);
+        await sleep(80);
+        assertEqual(refreshCount, 3);
+
+        // Shutdown cancels any pending debounced timer
+        emitStateChanged();
+        app._onShutdown();
+        await sleep(80);
+        assertEqual(refreshCount, 3);
+        assert(typeof origRefresh === 'function', 'Original _refresh should exist');
+    });
+});
+
+describe('Nomon Manager - In-Place Sidebar Row Reconciliation & Focus Preservation', () => {
+    test('reconciles existing rows in place without recreating widgets, and preserves selection and keyboard focus', () => {
+        const env = createMockWindowForSidebarReconciliation();
+        const {win, tracker, mockWindow, mockListBox, focusCalls, selectCalls, listOps, toggleCalls} = env;
+
+        const islandV1 = createSampleExtension('island@nomon.local', {
+            displayName: 'Island',
+            versionLabel: 'v1',
+            statusKey: 'enabled',
+            statusLabel: 'Enabled',
+            tone: 'enabled',
+            isActive: true,
+        });
+        const insetV1 = createSampleExtension('inset@nomon.local', {
+            displayName: 'Inset',
+            versionLabel: 'v1',
+            statusKey: 'disabled',
+            statusLabel: 'Disabled',
+            tone: 'neutral',
+            isActive: false,
+        });
+
+        win.renderState([insetV1, islandV1], 'island@nomon.local', {shellConnected: true});
+
+        assertEqual(env.getCreatedRowCount(), 2);
+        assertDeepEqual(
+            mockListBox.getChildren().map(r => r._nomonUuid),
+            ['inset@nomon.local', 'island@nomon.local']
+        );
+        const insetRowRef = win._rowMap.get('inset@nomon.local').row;
+        const islandRowRef = win._rowMap.get('island@nomon.local').row;
+        const islandEntry = win._rowMap.get('island@nomon.local');
+
+        // Focus the selected row in the sidebar
+        mockWindow.setFocus(islandRowRef);
+        listOps.length = 0;
+        selectCalls.length = 0;
+        focusCalls.length = 0;
+
+        // Background refresh updates title, version, status pill, and switch state in place
+        const islandV2 = createSampleExtension('island@nomon.local', {
+            displayName: 'Island Pro',
+            versionLabel: 'v2',
+            statusKey: 'error',
+            statusLabel: 'Error',
+            tone: 'error',
+            isActive: false,
+            canToggle: false,
+            detail: 'Error loading extension',
+        });
+
+        win.renderState([insetV1, islandV2], 'island@nomon.local', {shellConnected: true});
+
+        // Zero rows recreated, zero ListBox mutations, zero redundant select_row calls
+        assertEqual(env.getCreatedRowCount(), 2);
+        assertEqual(listOps.length, 0);
+        assertEqual(selectCalls.length, 0);
+        assertEqual(win._rowMap.get('inset@nomon.local').row, insetRowRef);
+        assertEqual(win._rowMap.get('island@nomon.local').row, islandRowRef);
+
+        // Updated widget state in place without firing state-set toggle callback
+        assertEqual(islandEntry.titleLabel.get_label(), 'Island Pro');
+        assertEqual(islandEntry.versionLabel.get_label(), 'v2');
+        assertEqual(islandEntry.statusPill.visible, true);
+        assertEqual(islandEntry.statusPill.get_label(), 'Error');
+        assertEqual(islandEntry.statusPill.hasCssClass('nomon-manager-pill-error'), true);
+        assertEqual(islandEntry.quickSwitch.active, false);
+        assertEqual(islandEntry.quickSwitch.sensitive, false);
+        assertEqual(toggleCalls.length, 0);
+
+        // Keyboard focus remains on the exact same row
+        assertEqual(mockWindow.get_focus(), islandRowRef);
+
+        tracker.dispose();
+    });
+
+    test('handles insertions, removals with scope cleanup, reordering, switch focus fallback, and external focus', () => {
+        const env = createMockWindowForSidebarReconciliation();
+        const {win, tracker, mockWindow, mockListBox, focusCalls} = env;
+
+        const alpha = createSampleExtension('alpha@nomon.local', {displayName: 'Alpha', isActive: true});
+        const gamma = createSampleExtension('gamma@nomon.local', {displayName: 'Gamma', isActive: true});
+
+        win.renderState([alpha, gamma], 'alpha@nomon.local', {shellConnected: true});
+        const alphaEntry = win._rowMap.get('alpha@nomon.local');
+        const gammaEntry = win._rowMap.get('gamma@nomon.local');
+
+        // Focus alpha's quickSwitch, then insert beta in the middle
+        mockWindow.setFocus(alphaEntry.quickSwitch);
+        const beta = createSampleExtension('beta@nomon.local', {displayName: 'Beta', isActive: false});
+        win.renderState([alpha, beta, gamma], 'alpha@nomon.local', {shellConnected: true});
+
+        assertEqual(env.getCreatedRowCount(), 3);
+        assertDeepEqual(
+            mockListBox.getChildren().map(r => r._nomonUuid),
+            ['alpha@nomon.local', 'beta@nomon.local', 'gamma@nomon.local']
+        );
+        assertEqual(win._rowMap.get('alpha@nomon.local').row, alphaEntry.row);
+        assertEqual(win._rowMap.get('gamma@nomon.local').row, gammaEntry.row);
+        assertEqual(mockWindow.get_focus(), alphaEntry.quickSwitch);
+
+        // If alpha's switch becomes insensitive, focus falls back cleanly to alpha's row
+        const alphaDisabledToggle = createSampleExtension('alpha@nomon.local', {
+            displayName: 'Alpha',
+            isActive: true,
+            canToggle: false,
+            statusKey: 'paused',
+            statusLabel: 'Paused',
+            tone: 'warning',
+        });
+        win.renderState([alphaDisabledToggle, beta, gamma], 'alpha@nomon.local', {shellConnected: true});
+        assertEqual(mockWindow.get_focus(), alphaEntry.row);
+
+        // Reorder [gamma, alpha, beta] preserves row instances and restores focus to alpha's row
+        win.renderState([gamma, alphaDisabledToggle, beta], 'alpha@nomon.local', {shellConnected: true});
+        assertEqual(env.getCreatedRowCount(), 3);
+        assertDeepEqual(
+            mockListBox.getChildren().map(r => r._nomonUuid),
+            ['gamma@nomon.local', 'alpha@nomon.local', 'beta@nomon.local']
+        );
+        assertEqual(mockWindow.get_focus(), alphaEntry.row);
+
+        // Removing focused row disposes its scope and falls back focus to the newly selected row
+        assertEqual(alphaEntry.quickSwitch.getHandlerCount(), 1);
+        win.renderState([gamma, beta], 'gamma@nomon.local', {shellConnected: true});
+        assertEqual(alphaEntry.quickSwitch.getHandlerCount(), 0);
+        assertEqual(win._rowMap.has('alpha@nomon.local'), false);
+        assertEqual(mockWindow.get_focus(), gammaEntry.row);
+
+        // External focus (outside sidebar) is never stolen by background refreshes
+        const externalButton = {get_parent: () => null};
+        mockWindow.setFocus(externalButton);
+        focusCalls.length = 0;
+        win.renderState([beta, gamma], 'beta@nomon.local', {shellConnected: true});
+        assertEqual(mockWindow.get_focus(), externalButton);
+        assertEqual(focusCalls.length, 0);
+
+        tracker.dispose();
+        assertEqual(gammaEntry.quickSwitch.getHandlerCount(), 0);
     });
 });
 
