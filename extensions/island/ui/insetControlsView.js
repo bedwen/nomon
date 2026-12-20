@@ -11,6 +11,7 @@ import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {shouldShowCompanionCard} from '../logic/expandedSectionsLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_BAR_HEIGHT = 36;
@@ -23,9 +24,10 @@ export class InsetControlsView {
         this._tracker = tracker;
         this._destroyed = false;
         this._installed = false;
+        this._sectionEnabled = false;
 
         this.actor = new St.BoxLayout({
-            style_class: 'nomon-island-inset-card',
+            style_class: 'nomon-island-card nomon-island-inset-card',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
@@ -77,7 +79,7 @@ export class InsetControlsView {
         content.add_child(label);
 
         const btn = new St.Button({
-            style_class: 'nomon-island-inset-btn',
+            style_class: 'nomon-island-chip nomon-island-inset-btn',
             accessible_name: accessibleName,
             child: content,
             x_expand: true,
@@ -94,6 +96,24 @@ export class InsetControlsView {
         return btn;
     }
 
+    _syncVisibility() {
+        const nextVisible = shouldShowCompanionCard({
+            available: this._installed,
+            enabled: this._sectionEnabled,
+        });
+        const changed = this.actor.visible !== nextVisible;
+        this.actor.visible = nextVisible;
+        return changed;
+    }
+
+    setSectionEnabled(enabled) {
+        if (!this._isAlive())
+            return false;
+
+        this._sectionEnabled = Boolean(enabled);
+        return this._syncVisibility();
+    }
+
     updateState({installed = false, enabled = false, autoTile = false} = {}) {
         if (!this._isAlive())
             return false;
@@ -101,10 +121,8 @@ export class InsetControlsView {
         const isInstalled = Boolean(installed);
         const isEnabled = isInstalled && Boolean(enabled);
         const isAutoTile = isEnabled && Boolean(autoTile);
-        const visibilityChanged = this._installed !== isInstalled;
         this._installed = isInstalled;
-
-        this.actor.visible = isInstalled;
+        const visibilityChanged = this._syncVisibility();
 
         if (!isObjectDisposed(this._insetBtn)) {
             this._insetBtn.accessible_name = isEnabled

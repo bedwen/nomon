@@ -604,10 +604,11 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
     });
 
     test('islandShell.js, extension.js, schema, and prefs wire all 3 workspace layers and Wave 5 fixes', async () => {
-        const [shellSrc, interactSrc, revealSrc, extSrc, coordSrc, schemaSrc, prefsSrc, cssSrc, visualSrc] = await Promise.all([
+        const [shellSrc, interactSrc, revealSrc, fsCoordSrc, extSrc, coordSrc, schemaSrc, prefsSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/ui/islandInteractionController.js'),
             readTextFile('extensions/island/ui/islandRevealController.js'),
+            readTextFile('extensions/island/ui/fullscreenRevealCoordinator.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/services/pillSettingsCoordinator.js'),
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
@@ -634,8 +635,9 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
             'IslandRevealController.setMode() must cancel hover timers at entry'
         );
         assert(
-            revealSrc.includes('if (shouldHide)\n            this._cancelAllHoverTimers();'),
-            'IslandRevealController.applyVisibility() must cancel hover timers on fullscreen hide'
+            fsCoordSrc.includes('if (shouldHide)\n            this._onCancelAllHoverTimers?.();') &&
+            revealSrc.includes('onCancelAllHoverTimers: () => this._cancelAllHoverTimers()'),
+            'FullscreenRevealCoordinator.applyVisibility() must cancel hover timers on fullscreen hide'
         );
         assert(extSrc.includes('WorkspaceService'), 'extension.js must wire WorkspaceService');
         assert(extSrc.includes('WorkspaceSectionView'), 'extension.js must wire WorkspaceSectionView');

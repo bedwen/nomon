@@ -13,6 +13,7 @@ import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {shouldShowCompanionCard} from '../logic/expandedSectionsLogic.js';
 import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const GRID_COLUMN_SPACING = 6;
@@ -32,9 +33,10 @@ export class SalahCardView {
         this._destroyed = false;
         this._available = false;
         this._configured = false;
+        this._sectionEnabled = false;
 
         this.actor = new St.BoxLayout({
-            style_class: 'nomon-island-salah-card',
+            style_class: 'nomon-island-card nomon-island-salah-card',
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -151,17 +153,36 @@ export class SalahCardView {
         return !this._destroyed && isActorAlive(this.actor);
     }
 
+    _syncVisibility() {
+        const nextVisible = shouldShowCompanionCard({
+            available: this._available,
+            enabled: this._sectionEnabled,
+        });
+        const changed = this.actor.visible !== nextVisible;
+        this.actor.visible = nextVisible;
+        return changed;
+    }
+
+    setSectionEnabled(enabled) {
+        if (!this._isAlive())
+            return false;
+
+        this._sectionEnabled = Boolean(enabled);
+        return this._syncVisibility();
+    }
+
     updateState(state = {}) {
         if (!this._isAlive())
             return false;
 
         const isAvailable = Boolean(state.available);
         const isConfigured = isAvailable && Boolean(state.configured);
-        const layoutChanged = this._available !== isAvailable || this._configured !== isConfigured;
+        const configChanged = this._configured !== isConfigured;
 
         this._available = isAvailable;
         this._configured = isConfigured;
-        this.actor.visible = isAvailable;
+        const visibilityChanged = this._syncVisibility();
+        const layoutChanged = visibilityChanged || (this.actor.visible && configChanged);
 
         if (!isAvailable)
             return layoutChanged;

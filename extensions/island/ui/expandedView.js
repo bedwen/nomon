@@ -66,6 +66,27 @@ export class ExpandedSplitRow {
         return !this._destroyed && isActorAlive(this.actor);
     }
 
+    syncVisibility() {
+        if (!this._isAlive())
+            return false;
+
+        const leftVisible = Boolean(this._leftSection?.actor && isActorAlive(this._leftSection.actor) && this._leftSection.actor.visible);
+        const rightVisible = Boolean(this._rightSection?.actor && isActorAlive(this._rightSection.actor) && this._rightSection.actor.visible);
+        const anyVisible = leftVisible || rightVisible;
+        const bothVisible = leftVisible && rightVisible;
+
+        if (this._layout) {
+            this._layout.column_homogeneous = bothVisible;
+            this._layout.column_spacing = bothVisible
+                ? Math.round(SPLIT_ROW_SPACING * getScaleFactor())
+                : 0;
+        }
+
+        const changed = this.actor.visible !== anyVisible;
+        this.actor.visible = anyVisible;
+        return changed;
+    }
+
     getPreferredHeight(forWidth = -1) {
         if (!this._isAlive() || !this.actor.visible)
             return 0;
@@ -73,10 +94,15 @@ export class ExpandedSplitRow {
         return measurePreferredHeight(
             this.actor,
             scaleFactor => {
-                const spacing = Math.round(SPLIT_ROW_SPACING * scaleFactor);
-                const halfWidth = forWidth > spacing ? Math.floor((forWidth - spacing) / 2) : -1;
-                const leftHeight = this._leftSection?.getPreferredHeight?.(halfWidth) ?? 0;
-                const rightHeight = this._rightSection?.getPreferredHeight?.(halfWidth) ?? 0;
+                const leftVisible = Boolean(this._leftSection?.actor?.visible);
+                const rightVisible = Boolean(this._rightSection?.actor?.visible);
+                const bothVisible = leftVisible && rightVisible;
+                const spacing = bothVisible ? Math.round(SPLIT_ROW_SPACING * scaleFactor) : 0;
+                const childWidth = bothVisible
+                    ? (forWidth > spacing ? Math.floor((forWidth - spacing) / 2) : -1)
+                    : forWidth;
+                const leftHeight = leftVisible ? (this._leftSection?.getPreferredHeight?.(childWidth) ?? 0) : 0;
+                const rightHeight = rightVisible ? (this._rightSection?.getPreferredHeight?.(childWidth) ?? 0) : 0;
                 return Math.max(
                     Number.isFinite(leftHeight) ? leftHeight : 0,
                     Number.isFinite(rightHeight) ? rightHeight : 0

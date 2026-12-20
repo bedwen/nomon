@@ -2,8 +2,9 @@
  * extension.js
  *
  * Thin composition root for Nomon Island.
- * Wires isolated services, views, animator, edge trigger, and shell container
- * via dependency injection and guarantees deterministic teardown in disable().
+ * Wires isolated services, views, companion registry, animator, edge trigger,
+ * and shell container via dependency injection and guarantees deterministic
+ * teardown in disable().
  */
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -12,9 +13,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {watchSetting, watchSettings} from './lib/shared/settings.js';
 
+import {sanitizeExpandedSections} from './logic/expandedSectionsLogic.js';
+import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
+
 import {ArtLoader} from './services/artLoader.js';
 import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
+import {CompanionRegistry, createCompanionDescriptors} from './services/companionRegistry.js';
 import {DndService} from './services/dndService.js';
 import {FocusExtensionService} from './services/focusExtensionService.js';
 import {FullscreenService} from './services/fullscreenService.js';
@@ -45,10 +50,9 @@ import {MicroCapsuleView} from './ui/microCapsuleView.js';
 import {MiniQuickActionsView} from './ui/miniQuickActionsView.js';
 import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
-import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
 import {PillEditorView} from './ui/pillEditorView.js';
-import {SalahCardView} from './ui/salahCardView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
+import {SalahCardView} from './ui/salahCardView.js';
 import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
 
 export default class DynamicIslandExtension extends Extension {
@@ -69,11 +73,9 @@ export default class DynamicIslandExtension extends Extension {
         let volumeService = null;
         let dndService = null;
         let nightLightService = null;
-        let insetService = null;
-        let focusService = null;
-        let salahService = null;
         let statsService = null;
         let workspaceService = null;
+        let companions = null;
 
         const openCalendarTray = () => {
             shell?.setExpanded(false);
@@ -123,7 +125,7 @@ export default class DynamicIslandExtension extends Extension {
             },
             onFocusToggle: () => {
                 shell?.cancelHoverTimers();
-                focusService?.toggle();
+                companions?.getService('focus')?.toggle();
             },
         });
 
@@ -163,26 +165,40 @@ export default class DynamicIslandExtension extends Extension {
             miniQuickActionsView
         );
 
-        const insetControlsView = new InsetControlsView(this._tracker, {
-            onToggleInset: () => insetService?.toggle(),
-            onToggleAutoTile: () => insetService?.toggleAutoTile(),
-        });
-
-        const focusControlsView = new FocusControlsView(this._tracker, {
-            onToggleFocus: () => focusService?.toggle(),
-            onSkipFocus: () => focusService?.skip(),
-            onOpenFocusApp: () => {
-                shell?.setExpanded(false);
-                focusService?.openApp();
+        companions = new CompanionRegistry(this._tracker, createCompanionDescriptors({
+            InsetServiceClass: InsetExtensionService,
+            FocusServiceClass: FocusExtensionService,
+            SalahServiceClass: SalahExtensionService,
+            createInsetView: (scope, {getService}) => new InsetControlsView(scope, {
+                onToggleInset: () => getService()?.toggle(),
+                onToggleAutoTile: () => getService()?.toggleAutoTile(),
+            }),
+            createFocusView: (scope, {getService}) => new FocusControlsView(scope, {
+                onToggleFocus: () => getService()?.toggle(),
+                onSkipFocus: () => getService()?.skip(),
+                onOpenFocusApp: () => {
+                    shell?.setExpanded(false);
+                    getService()?.openApp();
+                },
+            }),
+            createSalahView: (scope, {getService}) => new SalahCardView(scope, {
+                onOpenPreferences: () => {
+                    shell?.setExpanded(false);
+                    getService()?.openPreferences();
+                },
+            }),
+            onInsetState: insetState => {
+                shell?.setInsetActive(Boolean(insetState.installed && insetState.enabled));
+                return false;
             },
-        });
-
-        const salahCardView = new SalahCardView(this._tracker, {
-            onOpenPreferences: () => {
-                shell?.setExpanded(false);
-                salahService?.openPreferences();
+            onFocusState: (focusState, {service}) => {
+                const pillChanged = compactView.updateFocus(focusState);
+                if (focusState.available)
+                    service?.reportHostAnchor(shell?.getHostAnchor());
+                return pillChanged;
             },
-        });
+        }));
+        const companionViews = companions.initViews();
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
@@ -228,8 +244,27 @@ export default class DynamicIslandExtension extends Extension {
         });
         pillEditorView.setItems(initialPillItems);
 
+        const applyExpandedSections = () => {
+            const enabledSet = new Set(
+                sanitizeExpandedSections(this._settings.get_strv('expanded-sections'))
+            );
+            const wsChanged = workspaceSection.setSectionEnabled(enabledSet.has('workspaces'));
+            const quickChanged = miniQuickActionsView.setSectionEnabled(enabledSet.has('quick-actions'));
+            const rowChanged = topActionsRow.syncVisibility();
+            const volChanged = quickControlsSection.setSectionEnabled(enabledSet.has('volume'));
+            const compChanged = companions.applyExpandedSections(enabledSet);
+            return wsChanged || quickChanged || rowChanged || volChanged || compChanged;
+        };
+        applyExpandedSections();
+
         const expandedView = new ExpandedView(this._tracker, {
-            sections: [topActionsRow, insetControlsView, focusControlsView, salahCardView, quickControlsSection, mediaCardView, notificationsSection],
+            sections: [
+                topActionsRow,
+                ...companionViews,
+                quickControlsSection,
+                mediaCardView,
+                notificationsSection,
+            ],
             editorSection: pillEditorView,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
@@ -260,14 +295,15 @@ export default class DynamicIslandExtension extends Extension {
             onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
             onVisibilityChanged: visible => statsService?.setSuspended(!visible),
             onCompactStatsVisibilityChanged: visible => statsService?.setVisible?.(visible),
-            onGeometryChanged: rect => focusService?.reportHostAnchor(rect),
+            onGeometryChanged: rect => companions?.getService('focus')?.reportHostAnchor(rect),
         });
 
         workspaceService = new WorkspaceService(this._tracker, workspaceState => {
             const compactChanged = compactView.updateWorkspace(workspaceState);
             const microChanged = microCapsuleView.updateWorkspace(workspaceState);
             const expandedChanged = workspaceSection.updateWorkspace(workspaceState);
-            if (compactChanged || microChanged || expandedChanged)
+            const rowChanged = topActionsRow.syncVisibility();
+            if (compactChanged || microChanged || expandedChanged || rowChanged)
                 shell.relayout(true, 'resize');
         });
 
@@ -292,25 +328,8 @@ export default class DynamicIslandExtension extends Extension {
             miniQuickActionsView.updateNightLight(nightLightState);
         });
 
-        insetService = new InsetExtensionService(this._tracker, insetState => {
-            const visibilityChanged = insetControlsView.updateState(insetState);
-            shell.setInsetActive(Boolean(insetState.installed && insetState.enabled));
-            if (visibilityChanged)
-                shell.relayout(true, 'resize');
-        });
-
-        focusService = new FocusExtensionService(this._tracker, focusState => {
-            const cardChanged = focusControlsView.updateState(focusState);
-            const pillChanged = compactView.updateFocus(focusState);
-            if (focusState.available)
-                focusService.reportHostAnchor(shell.getHostAnchor());
-            if (cardChanged || pillChanged)
-                shell.relayout(true, 'resize');
-        });
-
-        salahService = new SalahExtensionService(this._tracker, salahState => {
-            if (salahCardView.updateState(salahState))
-                shell.relayout(true, 'resize');
+        companions.startServices({
+            onRelayout: () => shell.relayout(true, 'resize'),
         });
 
         mprisService = new MprisService(this._tracker, mediaState => {
@@ -427,8 +446,14 @@ export default class DynamicIslandExtension extends Extension {
                 'compact-height',
                 'expanded-width',
                 'workspace-indicator-style',
+                'expanded-sections',
             ],
             changedKey => {
+                if (changedKey === 'expanded-sections') {
+                    if (applyExpandedSections())
+                        shell.relayout(true, 'resize');
+                    return;
+                }
                 const workspaceStyle = this._settings.get_string('workspace-indicator-style');
                 compactView.setWorkspaceIndicatorStyle(workspaceStyle);
                 if (changedKey === 'micro-pill-mode')

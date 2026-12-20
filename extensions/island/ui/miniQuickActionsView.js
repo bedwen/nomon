@@ -30,6 +30,7 @@ export class MiniQuickActionsView {
     } = {}) {
         this._tracker = tracker;
         this._destroyed = false;
+        this._sectionEnabled = true;
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-mini-actions-card',
@@ -163,6 +164,17 @@ export class MiniQuickActionsView {
             this._nightLightIcon,
             resolveNightLightActionPresentation(state)
         );
+    }
+
+    setSectionEnabled(enabled) {
+        if (!this._isAlive())
+            return false;
+
+        const nextVisible = Boolean(enabled);
+        this._sectionEnabled = nextVisible;
+        const changed = this.actor.visible !== nextVisible;
+        this.actor.visible = nextVisible;
+        return changed;
     }
 
     getPreferredHeight(forWidth = -1) {

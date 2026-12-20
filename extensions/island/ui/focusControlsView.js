@@ -11,6 +11,7 @@ import St from 'gi://St';
 
 import {formatTimeRemaining, getPhaseLabel} from '../lib/shared/focusTimerLogic.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {shouldShowFocusCard} from '../logic/expandedSectionsLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_BAR_HEIGHT = 36;
@@ -24,9 +25,11 @@ export class FocusControlsView {
         this._tracker = tracker;
         this._destroyed = false;
         this._available = false;
+        this._status = 'idle';
+        this._sectionEnabled = false;
 
         this.actor = new St.BoxLayout({
-            style_class: 'nomon-island-focus-card',
+            style_class: 'nomon-island-card nomon-island-focus-card',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
@@ -54,7 +57,7 @@ export class FocusControlsView {
         this._toggleContent.add_child(this._toggleLabel);
 
         this._toggleBtn = new St.Button({
-            style_class: 'nomon-island-focus-btn',
+            style_class: 'nomon-island-chip nomon-island-focus-btn',
             accessible_name: 'Start or pause focus timer',
             child: this._toggleContent,
             x_expand: true,
@@ -112,6 +115,25 @@ export class FocusControlsView {
         return !this._destroyed && isActorAlive(this.actor);
     }
 
+    _syncVisibility() {
+        const nextVisible = shouldShowFocusCard({
+            available: this._available,
+            status: this._status,
+            pinned: this._sectionEnabled,
+        });
+        const changed = this.actor.visible !== nextVisible;
+        this.actor.visible = nextVisible;
+        return changed;
+    }
+
+    setSectionEnabled(enabled) {
+        if (!this._isAlive())
+            return false;
+
+        this._sectionEnabled = Boolean(enabled);
+        return this._syncVisibility();
+    }
+
     updateState({
         available = false,
         status = 'idle',
@@ -122,9 +144,9 @@ export class FocusControlsView {
             return false;
 
         const isAvailable = Boolean(available);
-        const visibilityChanged = this._available !== isAvailable;
         this._available = isAvailable;
-        this.actor.visible = isAvailable;
+        this._status = status;
+        const visibilityChanged = this._syncVisibility();
 
         if (!isAvailable)
             return visibilityChanged;

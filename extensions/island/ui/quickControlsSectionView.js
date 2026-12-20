@@ -11,7 +11,7 @@ import St from 'gi://St';
 
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
-import {measurePreferredHeight} from './viewUtils.js';
+import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ROW_HEIGHT = 42;
 
@@ -19,11 +19,15 @@ export class QuickControlsSectionView {
     constructor(tracker, {onVolumeChange, onToggleMute}) {
         this._tracker = tracker;
         this._syncingFromService = false;
+        this._destroyed = false;
 
         this.actor = new St.BoxLayout({
-            style_class: 'nomon-island-quick-row',
+            style_class: 'nomon-island-card nomon-island-quick-row',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this.actor, 'destroy', () => {
+            this._destroyed = true;
         });
 
         this._muteIcon = new St.Icon({
@@ -77,7 +81,20 @@ export class QuickControlsSectionView {
         this._syncingFromService = false;
     }
 
+    setSectionEnabled(enabled) {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return false;
+
+        const nextVisible = Boolean(enabled);
+        const changed = this.actor.visible !== nextVisible;
+        this.actor.visible = nextVisible;
+        return changed;
+    }
+
     getPreferredHeight(forWidth = -1) {
+        if (this._destroyed || !isActorAlive(this.actor) || !this.actor.visible)
+            return 0;
+
         return measurePreferredHeight(this.actor, FALLBACK_ROW_HEIGHT, {forWidth});
     }
 }

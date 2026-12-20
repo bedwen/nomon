@@ -82,6 +82,29 @@ pointer_click
 sleep 1.0
 shot 06-click-expanded || exit 1
 
+# 5a-height. Verify simplified idle expanded island stays compact (< 320px)
+IDLE_EXPANDED_HEIGHT="$(shell_eval_checked "idle_expanded_height" "
+    (() => {
+        const find = (a, f) => {
+            if (!a) return null;
+            if (f(a)) return a;
+            for (const c of (a.get_children?.() ?? [])) {
+                const r = find(c, f);
+                if (r) return r;
+            }
+            return null;
+        };
+        const pill = find(global.stage, a => a.visible && a.has_style_class_name?.('nomon-island-pill'));
+        if (!pill) return '0';
+        const [, h] = pill.get_transformed_size();
+        return String(Math.round(h));
+    })();" | grep -oE '[0-9]+' | tail -n 1)"
+echo "[scenario] Idle expanded island height: ${IDLE_EXPANDED_HEIGHT:-unknown}px"
+if [[ -n "${IDLE_EXPANDED_HEIGHT:-}" && "$IDLE_EXPANDED_HEIGHT" -ge 320 ]]; then
+    echo "[scenario] ERROR: Idle expanded island height (${IDLE_EXPANDED_HEIGHT}px) exceeds 320px simplification budget." >&2
+    exit 1
+fi
+
 # 5a. Expanded workspace switcher verification: assert row/pills, switch to workspace 2, restore workspace 1
 shell_eval_checked "ensure_two_workspaces" "
     (() => {

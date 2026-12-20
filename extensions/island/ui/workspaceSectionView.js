@@ -24,6 +24,7 @@ export class WorkspaceSectionView {
         this._pillButtons = [];
         this._renderedCount = 0;
         this._lastActiveIndex = 0;
+        this._sectionEnabled = true;
         this._destroyed = false;
 
         this.actor = new St.BoxLayout({
@@ -150,6 +151,17 @@ export class WorkspaceSectionView {
         }
     }
 
+    setSectionEnabled(enabled) {
+        if (!this._isAlive())
+            return false;
+
+        this._sectionEnabled = Boolean(enabled);
+        const nextVisible = this._sectionEnabled && this._renderedCount > 0;
+        const changed = this.actor.visible !== nextVisible;
+        this.actor.visible = nextVisible;
+        return changed;
+    }
+
     /**
      * Updates the workspace pills. Returns true when workspace count or
      * section visibility changed so the host shell can relayout.
@@ -160,7 +172,7 @@ export class WorkspaceSectionView {
 
         const previousCount = this._renderedCount;
         const safeCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
-        const nextVisible = safeCount > 0;
+        const nextVisible = this._sectionEnabled && safeCount > 0;
         const visibilityChanged = this.actor.visible !== nextVisible;
 
         this._lastActiveIndex = Number.isFinite(activeIndex) ? Math.trunc(activeIndex) : 0;
