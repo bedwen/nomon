@@ -36,7 +36,7 @@ export const AMBIENT_PRESETS = Object.freeze([
         icon: 'weather-showers-symbolic',
         wave: 'pink-noise',
         baseGain: 0.38,
-        filter: {element: 'audiochebband', props: {mode: 'band-pass', 'lower-frequency': 300, 'upper-frequency': 2400, poles: 2}},
+        filter: {element: 'audiochebband', props: {mode: 'band-pass', 'lower-frequency': 300, 'upper-frequency': 2400, poles: 4}},
     }),
     Object.freeze({
         id: 'wind',
@@ -44,7 +44,7 @@ export const AMBIENT_PRESETS = Object.freeze([
         icon: 'weather-windy-symbolic',
         wave: 'white-noise',
         baseGain: 0.28,
-        filter: {element: 'audiochebband', props: {mode: 'band-pass', 'lower-frequency': 180, 'upper-frequency': 760, poles: 2}},
+        filter: {element: 'audiochebband', props: {mode: 'band-pass', 'lower-frequency': 180, 'upper-frequency': 760, poles: 4}},
     }),
 ]);
 

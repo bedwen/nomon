@@ -40,6 +40,7 @@ const MANAGER_EXTS = [
     {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, automatic DND, and GTK 4 stats app.', preview: 'focus'},
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating obsidian top capsule with workspaces, live media, notifications, quick toggles, and micro-capsule mode.', preview: 'island'},
+    {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
 ];
 
 const FILE_SLICES = [
@@ -614,6 +615,17 @@ function buildManagerPreviewSvg(kind, isActive) {
             <rect x="148" y="112" width="144" height="18" rx="6" fill="rgba(255,255,255,0.06)"/>
         </svg>`;
     }
+    if (kind === 'salah') {
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="132" y="18" width="176" height="124" rx="14" fill="#0a0a0c" stroke="${pillStroke}"/>
+            <rect x="146" y="30" width="76" height="6" rx="3" fill="#ffffff" opacity="${a}"/>
+            <rect x="242" y="30" width="52" height="6" rx="3" fill="${accent}" opacity="${a}"/>
+            <rect x="146" y="48" width="148" height="14" rx="4" fill="rgba(255,255,255,0.06)"/>
+            <rect x="146" y="68" width="148" height="14" rx="4" fill="rgba(120,174,237,0.18)" stroke="${accent}" stroke-width="0.8"/>
+            <rect x="146" y="88" width="148" height="14" rx="4" fill="rgba(255,255,255,0.06)"/>
+            <rect x="146" y="108" width="148" height="14" rx="4" fill="rgba(255,255,255,0.06)"/>
+        </svg>`;
+    }
     // focus
     return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
         <rect x="92" y="44" width="256" height="94" rx="10" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.10)"/>
@@ -1018,7 +1030,7 @@ mgrDetailSwitch.addEventListener('click', () => {
     renderManager();
 });
 mgrRefreshBtn.addEventListener('click', () => showToast('Refreshed extensions from GNOME Shell'));
-mgrInstallAllBtn.addEventListener('click', () => showToast('All 5 extensions are up to date'));
+mgrInstallAllBtn.addEventListener('click', () => showToast('All 6 extensions are up to date'));
 mgrCloseBtn.addEventListener('click', () => applyScene('focus'));
 mgrUpdateBtn.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
@@ -1181,6 +1193,9 @@ for (const btn of document.querySelectorAll('[data-try]')) {
         } else if (target === 'clip') {
             applyScene('tools', {tool: 'clip'});
         } else if (target === 'manager') {
+            applyScene('manager');
+        } else if (target === 'salah') {
+            state.selectedMgrId = 'salah';
             applyScene('manager');
         } else if (target === 'fullscreen') {
             applyScene('fullscreen');

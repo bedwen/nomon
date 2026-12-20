@@ -10,6 +10,7 @@ import {
     assert,
     assertDeepEqual,
     assertEqual,
+    assertThrows,
     describe,
     sleep,
     test,
@@ -450,5 +451,56 @@ describe('shared/lifecycle.js - ResourceTracker', () => {
         tracker.dispose();
         assertEqual(tracker.disposed, true);
         assertEqual(fired, 0);
+    });
+
+    test('timeout(), timeoutSeconds(), and idle() untrack source IDs even when callbacks throw', async () => {
+        const tracker = new ResourceTracker();
+
+        let resolveSeconds;
+        const secondsDone = new Promise(resolve => {
+            resolveSeconds = resolve;
+        });
+
+        tracker.timeout(5, () => {
+            throw new Error('intentional timeout failure');
+        });
+        tracker.idle(() => {
+            throw new Error('intentional idle failure');
+        });
+        tracker.timeoutSeconds(0, () => {
+            resolveSeconds();
+            throw new Error('intentional timeoutSeconds failure');
+        });
+
+        await Promise.race([secondsDone, sleep(1500)]);
+        await sleep(30);
+
+        assertEqual(tracker._sources.size, 0, 'Throwing timer/idle callbacks must remove tracked source IDs');
+        tracker.dispose();
+    });
+
+    test('throttle() never invokes callback after dispose() even on leading call', async () => {
+        const tracker = new ResourceTracker();
+        const calls = [];
+        const throttled = tracker.throttle(50, value => calls.push(value));
+
+        tracker.dispose();
+        throttled('after-dispose-leading');
+        await sleep(70);
+        assertDeepEqual(calls, []);
+    });
+
+    test('harness assertDeepEqual properly compares Set and Map values', () => {
+        assertDeepEqual(new Set([1, 2, 3]), new Set([3, 2, 1]));
+        assertDeepEqual(new Set([{a: 1}, {b: 2}]), new Set([{b: 2}, {a: 1}]));
+        assertDeepEqual(new Map([['a', 1], ['b', [2, 3]]]), new Map([['b', [2, 3]], ['a', 1]]));
+
+        assertThrows(() => assertDeepEqual(new Set([1]), new Set([2])));
+        assertThrows(() => assertDeepEqual(new Set([1, 2]), new Set([1])));
+        assertThrows(() => assertDeepEqual(new Map([['a', 1]]), new Map([['a', 2]])));
+        assertThrows(() => assertDeepEqual(new Map([['a', 1]]), new Map([['b', 1]])));
+        assertThrows(() => assertDeepEqual(new Set([1]), new Map([['a', 1]])));
+        assertThrows(() => assertDeepEqual(new Set(), {}));
+        assertThrows(() => assertDeepEqual(new Map(), {}));
     });
 });

@@ -8,10 +8,13 @@
  * Watches a single GSettings key and optionally invokes the callback immediately.
  */
 export function watchSetting(tracker, settings, key, callback, {immediate = false} = {}) {
-    const handler = () => callback(settings.get_value(key).deepUnpack());
-    tracker.connect(settings, `changed::${key}`, handler);
+    if (tracker.disposed)
+        return;
 
-    if (immediate)
+    const handler = () => callback(settings.get_value(key).deepUnpack());
+    const id = tracker.connect(settings, `changed::${key}`, handler);
+
+    if (immediate && id && !tracker.disposed)
         handler();
 }
 
@@ -19,9 +22,12 @@ export function watchSetting(tracker, settings, key, callback, {immediate = fals
  * Watches multiple GSettings keys with a single callback.
  */
 export function watchSettings(tracker, settings, keys, callback, {immediate = false} = {}) {
+    if (tracker.disposed)
+        return;
+
     for (const key of keys)
         tracker.connect(settings, `changed::${key}`, () => callback(key));
 
-    if (immediate)
+    if (immediate && !tracker.disposed)
         callback(null);
 }

@@ -834,4 +834,19 @@ describe('Prayer Engine: Hijri Calendar & Reminder Logic', () => {
             'OpenPreferences dbusCall must not pass an extra null 5th argument'
         );
     });
+
+    test('salah visual scenario script exists and verifies D-Bus GetState and location configuration', async () => {
+        const scenario = await readTextFile('extensions/salah/test-visual-scenario.sh');
+        assert(scenario.includes('visual_harness_init'), 'Expected visual_harness_init in salah visual scenario');
+        assert(scenario.includes('org.nomon.Salah.GetState'), 'Expected org.nomon.Salah.GetState check');
+        assert(scenario.includes('location-configured'), 'Expected location-configured check');
+    });
+
+    test('salah prefs.js guards autoConfigure while resetting settings to defaults', async () => {
+        const prefsSrc = await readTextFile('extensions/salah/prefs.js');
+        assert(
+            prefsSrc.includes('isResetting') && prefsSrc.includes('finally'),
+            'Expected isResetting try/finally guard around settings.reset loop in extensions/salah/prefs.js'
+        );
+    });
 });

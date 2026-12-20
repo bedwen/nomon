@@ -144,9 +144,13 @@ export class ResourceTracker {
             return 0;
 
         const id = GLib.timeout_add(priority, ms, () => {
-            const keep = Boolean(callback()) && !this._disposed;
-            if (!keep)
-                this._sources.delete(id);
+            let keep = false;
+            try {
+                keep = Boolean(callback()) && !this._disposed;
+            } finally {
+                if (!keep)
+                    this._sources.delete(id);
+            }
             return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
         });
 
@@ -164,9 +168,13 @@ export class ResourceTracker {
             return 0;
 
         const id = GLib.timeout_add_seconds(priority, seconds, () => {
-            const keep = Boolean(callback()) && !this._disposed;
-            if (!keep)
-                this._sources.delete(id);
+            let keep = false;
+            try {
+                keep = Boolean(callback()) && !this._disposed;
+            } finally {
+                if (!keep)
+                    this._sources.delete(id);
+            }
             return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
         });
 
@@ -182,9 +190,13 @@ export class ResourceTracker {
             return 0;
 
         const id = GLib.idle_add(priority, () => {
-            const keep = Boolean(callback()) && !this._disposed;
-            if (!keep)
-                this._sources.delete(id);
+            let keep = false;
+            try {
+                keep = Boolean(callback()) && !this._disposed;
+            } finally {
+                if (!keep)
+                    this._sources.delete(id);
+            }
             return keep ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
         });
 
@@ -239,12 +251,16 @@ export class ResourceTracker {
     debounce(ms, fn) {
         let timerId = 0;
         return (...args) => {
+            if (this._disposed)
+                return;
             if (timerId) {
                 this.removeSource(timerId);
                 timerId = 0;
             }
             timerId = this.timeout(ms, () => {
                 timerId = 0;
+                if (this._disposed)
+                    return false;
                 fn(...args);
                 return false;
             });
@@ -260,6 +276,9 @@ export class ResourceTracker {
         let lastArgs = null;
 
         return (...args) => {
+            if (this._disposed)
+                return;
+
             const now = GLib.get_monotonic_time() / 1000;
             const remaining = ms - (now - lastRun);
             lastArgs = args;
@@ -274,6 +293,8 @@ export class ResourceTracker {
             } else if (!pendingId) {
                 pendingId = this.timeout(Math.ceil(remaining), () => {
                     pendingId = 0;
+                    if (this._disposed)
+                        return false;
                     lastRun = GLib.get_monotonic_time() / 1000;
                     fn(...lastArgs);
                     return false;

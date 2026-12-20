@@ -6,17 +6,25 @@
  * pipelines cleanly to Gst.State.NULL on dispose().
  */
 
-import Gst from 'gi://Gst';
-
 import {
     clampVolume,
     computeEffectiveGain,
     getAmbientPreset,
 } from '../logic/ambientPresetsLogic.js';
 
+function setElementProperty(Gst, element, prop, val) {
+    if (typeof val === 'string' && typeof Gst.util_set_object_arg === 'function')
+        Gst.util_set_object_arg(element, prop, val);
+    else
+        element.set_property(prop, val);
+}
+
 export class AmbientAudioService {
-    constructor(tracker) {
+    constructor(tracker, {gstLoader = null} = {}) {
         this._tracker = tracker;
+        this._gstLoader = gstLoader;
+        this._gst = null;
+        this._gstLoadPromise = null;
         this._gstReady = false;
         this._pipeline = null;
         this._volumeEl = null;
@@ -24,10 +32,14 @@ export class AmbientAudioService {
         this._chimeTimerId = 0;
         this._presetId = 'off';
         this._volume = 0.55;
+        this._presetRequestId = 0;
+        this._chimeRequestId = 0;
         this._disposed = false;
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
+            this._presetRequestId++;
+            this._chimeRequestId++;
             this._stopChime();
             this._teardownPipeline();
         });
@@ -41,23 +53,38 @@ export class AmbientAudioService {
         return this._volume;
     }
 
-    _ensureGst() {
-        if (this._gstReady)
-            return true;
-        try {
-            Gst.init(null);
-            this._gstReady = true;
-            return true;
-        } catch (err) {
-            console.warn('[Nomon Focus App] GStreamer unavailable:', err?.message ?? err);
-            return false;
+    async _ensureGst() {
+        if (this._gstReady && this._gst)
+            return this._gst;
+
+        if (!this._gstLoadPromise) {
+            this._gstLoadPromise = (async () => {
+                try {
+                    const mod = this._gstLoader
+                        ? await this._gstLoader()
+                        : await import('gi://Gst');
+                    const Gst = mod?.default ?? mod;
+                    if (!Gst)
+                        return null;
+                    Gst.init(null);
+                    this._gst = Gst;
+                    this._gstReady = true;
+                    return Gst;
+                } catch (err) {
+                    console.warn('[Nomon Focus App] GStreamer unavailable:', err?.message ?? err);
+                    return null;
+                }
+            })();
         }
+
+        return this._gstLoadPromise;
     }
 
     _teardownPipeline() {
         if (this._pipeline) {
             try {
-                this._pipeline.set_state(Gst.State.NULL);
+                if (this._gst)
+                    this._pipeline.set_state(this._gst.State.NULL);
             } catch {
                 // Already stopped
             }
@@ -73,7 +100,8 @@ export class AmbientAudioService {
         }
         if (this._chimePipeline) {
             try {
-                this._chimePipeline.set_state(Gst.State.NULL);
+                if (this._gst)
+                    this._chimePipeline.set_state(this._gst.State.NULL);
             } catch {
                 // Already stopped
             }
@@ -81,10 +109,11 @@ export class AmbientAudioService {
         }
     }
 
-    setPreset(presetId) {
+    async setPreset(presetId) {
         if (this._disposed)
             return false;
 
+        const requestId = ++this._presetRequestId;
         const preset = getAmbientPreset(presetId);
         this._teardownPipeline();
 
@@ -93,7 +122,11 @@ export class AmbientAudioService {
             return true;
         }
 
-        if (!this._ensureGst()) {
+        const Gst = await this._ensureGst();
+        if (this._disposed || requestId !== this._presetRequestId)
+            return false;
+
+        if (!Gst) {
             this._presetId = 'off';
             return false;
         }
@@ -108,10 +141,12 @@ export class AmbientAudioService {
             const volume = Gst.ElementFactory.make('volume', 'volume');
             const sink = Gst.ElementFactory.make('autoaudiosink', 'sink');
 
-            if (!src || !convert || !resample || !volume || !sink)
+            if (!src || !convert || !resample || !volume || !sink) {
+                this._presetId = 'off';
                 return false;
+            }
 
-            src.set_property('wave', preset.wave);
+            setElementProperty(Gst, src, 'wave', preset.wave);
             src.set_property('volume', 1.0);
             src.set_property('is-live', true);
             volume.set_property('volume', computeEffectiveGain(preset.id, this._volume));
@@ -126,7 +161,7 @@ export class AmbientAudioService {
                 if (filter) {
                     for (const [prop, val] of Object.entries(preset.filter.props ?? {})) {
                         try {
-                            filter.set_property(prop, val);
+                            setElementProperty(Gst, filter, prop, val);
                         } catch {
                             // Skip unsupported property version
                         }
@@ -154,6 +189,7 @@ export class AmbientAudioService {
 
             if (!linked) {
                 pipeline.set_state(Gst.State.NULL);
+                this._presetId = 'off';
                 return false;
             }
 
@@ -163,6 +199,7 @@ export class AmbientAudioService {
             return true;
         } catch (err) {
             console.warn('[Nomon Focus App] Failed to start ambient audio:', err?.message ?? err);
+            this._presetId = 'off';
             this._teardownPipeline();
             return false;
         }
@@ -179,8 +216,13 @@ export class AmbientAudioService {
         }
     }
 
-    playCompletionChime() {
-        if (this._disposed || !this._ensureGst())
+    async playCompletionChime() {
+        if (this._disposed)
+            return false;
+
+        const requestId = ++this._chimeRequestId;
+        const Gst = await this._ensureGst();
+        if (this._disposed || requestId !== this._chimeRequestId || !Gst)
             return false;
 
         this._stopChime();
@@ -194,7 +236,7 @@ export class AmbientAudioService {
             if (!src || !convert || !volume || !sink)
                 return false;
 
-            src.set_property('wave', 'sine');
+            setElementProperty(Gst, src, 'wave', 'sine');
             src.set_property('freq', 528.0);
             src.set_property('is-live', true);
             volume.set_property('volume', Math.max(0.1, this._volume * 0.35));

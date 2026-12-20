@@ -159,7 +159,10 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
         settings.bind('location-configured', enabledRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         locationGroup.add(enabledRow);
 
+        let isResetting = false;
         const autoConfigure = () => {
+            if (isResetting)
+                return;
             if (!settings.get_boolean('location-configured'))
                 settings.set_boolean('location-configured', true);
         };
@@ -315,8 +318,13 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
             dialog.connect('response', (_d, response) => {
                 if (response !== 'reset')
                     return;
-                for (const key of RESET_KEYS)
-                    settings.reset(key);
+                isResetting = true;
+                try {
+                    for (const key of RESET_KEYS)
+                        settings.reset(key);
+                } finally {
+                    isResetting = false;
+                }
                 window.add_toast(new Adw.Toast({title: 'Settings reset to defaults'}));
             });
             dialog.present(window);

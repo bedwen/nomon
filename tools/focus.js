@@ -146,9 +146,9 @@ export class NomonFocusApp {
                     else
                         this._localTimer.setTag(tag);
                 },
-                onSelectPreset: presetId => {
-                    const ok = this._audio.setPreset(presetId);
-                    if (!ok && presetId !== 'off')
+                onSelectPreset: async presetId => {
+                    const ok = await this._audio.setPreset(presetId);
+                    if (!ok && presetId !== 'off' && !this._tracker.disposed)
                         this._window?.showToast('GStreamer ambient audio is unavailable');
                     return ok;
                 },

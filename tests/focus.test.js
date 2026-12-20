@@ -41,8 +41,11 @@ import {
     buildChartDataset,
     formatDurationShort,
 } from '../tools/focus/logic/focusChartLogic.js';
+import {AmbientAudioService} from '../tools/focus/services/ambientAudioService.js';
+import {readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
 import {createNomonPreviewRegistry} from '../tools/manager/previews/desktopPreviews.js';
-import {assert, assertEqual, describe, test} from './harness.js';
+import {assert, assertDeepEqual, assertEqual, describe, test} from './harness.js';
 
 describe('shared/focusTimerLogic', () => {
     test('formats remaining time as MM:SS', () => {
@@ -317,5 +320,130 @@ describe('tools/focus logic and Manager preview', () => {
     test('registers focus@nomon.local in the Manager PreviewRegistry', () => {
         const registry = createNomonPreviewRegistry();
         assert(registry.has('focus@nomon.local'), 'Expected focus@nomon.local preview renderer');
+    });
+
+    test('AmbientAudioService uses lazy dynamic GStreamer import and degrades cleanly when unavailable', async () => {
+        const src = await readTextFile('tools/focus/services/ambientAudioService.js');
+        assert(
+            !/^\s*import\s+Gst\s+from\s+['"]gi:\/\/Gst['"]/m.test(src),
+            'ambientAudioService.js must not statically import gi://Gst at top level'
+        );
+
+        const tracker = new ResourceTracker();
+        let loadAttempts = 0;
+        const service = new AmbientAudioService(tracker, {
+            gstLoader: async () => {
+                loadAttempts++;
+                throw new Error('Typelib file for namespace Gst not found');
+            },
+        });
+
+        // Turning off should not even attempt to load GStreamer
+        assertEqual(await service.setPreset('off'), true);
+        assertEqual(loadAttempts, 0);
+
+        // Selecting a sound preset when GStreamer is unavailable degrades cleanly
+        assertEqual(await service.setPreset('brown'), false);
+        assertEqual(service.presetId, 'off');
+        assertEqual(loadAttempts, 1);
+
+        // Completion chime also degrades cleanly and reuses the cached load result
+        assertEqual(await service.playCompletionChime(), false);
+        assertEqual(loadAttempts, 1);
+
+        tracker.dispose();
+    });
+
+    test('AmbientAudioService sets GEnum string properties via Gst.util_set_object_arg and cleans up on dispose', async () => {
+        const tracker = new ResourceTracker();
+        const utilArgCalls = [];
+        const setPropCalls = [];
+        const pipelineStates = [];
+
+        class MockElement {
+            constructor(factoryName, name) {
+                this.factoryName = factoryName;
+                this.name = name;
+            }
+
+            set_property(prop, val) {
+                if (typeof val === 'string')
+                    throw new TypeError(`GEnum property ${prop} cannot be set from string ${val}`);
+                setPropCalls.push({element: this.name, prop, val});
+            }
+
+            link(_other) {
+                return true;
+            }
+        }
+
+        class MockPipeline {
+            constructor({name}) {
+                this.name = name;
+                this.elements = [];
+            }
+
+            add(el) {
+                this.elements.push(el);
+            }
+
+            set_state(state) {
+                pipelineStates.push({name: this.name, state});
+            }
+        }
+
+        const mockGst = {
+            State: {NULL: 1, PLAYING: 4},
+            init: () => {},
+            Pipeline: MockPipeline,
+            ElementFactory: {
+                make: (factoryName, name) => new MockElement(factoryName, name),
+                find: () => true,
+            },
+            util_set_object_arg: (element, prop, val) => {
+                utilArgCalls.push({element: element.name, prop, val});
+            },
+        };
+
+        const service = new AmbientAudioService(tracker, {
+            gstLoader: async () => ({default: mockGst}),
+        });
+
+        assertEqual(await service.setPreset('brown'), true);
+        assertEqual(service.presetId, 'brown');
+        assertDeepEqual(utilArgCalls, [
+            {element: 'src', prop: 'wave', val: 'red-noise'},
+            {element: 'filter', prop: 'mode', val: 'low-pass'},
+        ]);
+
+        assertEqual(await service.playCompletionChime(), true);
+        assert(
+            utilArgCalls.some(c => c.element === 'chime-src' && c.prop === 'wave' && c.val === 'sine'),
+            'Expected chime wave property to be set via Gst.util_set_object_arg'
+        );
+
+        tracker.dispose();
+        assert(
+            pipelineStates.some(s => s.name === 'nomon-focus-brown' && s.state === mockGst.State.NULL),
+            'Expected ambient pipeline to transition to NULL on dispose'
+        );
+        assert(
+            pipelineStates.some(s => s.name === 'nomon-focus-chime' && s.state === mockGst.State.NULL),
+            'Expected chime pipeline to transition to NULL on dispose'
+        );
+    });
+
+    test('FocusTimerService emits state (restoring Auto-DND) before firing onPhaseFinished', async () => {
+        const src = await readTextFile('extensions/focus/services/focusTimerService.js');
+        const tickMatch = src.match(/_onTick\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(tickMatch !== null, 'Expected _onTick() method in focusTimerService.js');
+        const tickBody = tickMatch[0];
+        const emitIdx = tickBody.indexOf('this._emitState()');
+        const finishedIdx = tickBody.indexOf('this._onPhaseFinished?.(');
+        assert(emitIdx !== -1 && finishedIdx !== -1, 'Expected both _emitState() and _onPhaseFinished in _onTick()');
+        assert(
+            emitIdx < finishedIdx,
+            'FocusTimerService._onTick() must call _emitState() (restoring Auto-DND) before _onPhaseFinished()'
+        );
     });
 });

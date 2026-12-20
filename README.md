@@ -17,6 +17,7 @@ All extensions target **GNOME Shell 50**, live in isolated directories under `ex
 | **Nomon File** (`extensions/file`) | `file@nomon.local` | Cursor-centered radial action wheel for non-destructive local conversion, metadata stripping, compression, archiving (ZIP / TAR.ZST), PDF merging, and SHA-256 checksum inspection without overwriting originals. |
 | **Nomon Clip** (`extensions/clip`) | `clip@nomon.local` | Local clipboard history and pinned snippet vault with search, category filters, color swatches, incognito pause, password-manager exclusion, and optional auto-paste with zero external daemons. |
 | **Nomon Focus** (`extensions/focus`) | `focus@nomon.local` | Decoupled Pomodoro focus timer (`org.nomon.Focus`) with companion capsule or integrated Island mode, automatic Do Not Disturb, and session tracking. |
+| **Nomon Salah (Experimental)** (`extensions/salah`) | `salah@nomon.local` | Experimental offline prayer times and Hijri calendar (`org.nomon.Salah`) using the Jean Meeus astronomical ephemeris with zero network access, configurable pre-prayer reminders, and optional Nomon Island card integration. |
 
 ## Native GTK 4 + Libadwaita Applications
 
@@ -28,7 +29,7 @@ Written in pure GJS with zero third-party runtime dependencies:
 ## Architecture
 
 - `extensions/` — Isolated source directory per extension (`extension.js`, `prefs.js`, `stylesheet.css`, `schemas/`, `metadata.json`, and unidirectional `logic/` → `services/` → `ui/` layers).
-- `shared/` — Eight zero-dependency core modules bundled independently into each extension's `lib/shared/` directory during build:
+- `shared/` — Zero-dependency core modules bundled independently into each extension's `lib/shared/` directory during build:
   - `async.js` — Non-blocking asynchronous Gio/GLib file, subprocess, and D-Bus helpers.
   - `designTokens.js` — Shared obsidian color, spacing, and typography tokens mirroring `DESIGN.md`.
   - `focusSessionsLogic.js` — Pure session serialization and statistics logic for `~/.local/share/nomon-focus/sessions.json`.
@@ -36,6 +37,7 @@ Written in pure GJS with zero third-party runtime dependencies:
   - `lifecycle.js` — `ResourceTracker` and scoped disposal helpers for signals, timers, cancellables, and cleanup callbacks.
   - `packageUpdateService.js` — Offline/cache-only async service (PackageKit D-Bus and distro CLI fallbacks) for local CLI tool version checks.
   - `packageUpdatesLogic.js` — Pure version comparison and tool dependency evaluation logic.
+  - `salah/` — Pure offline Jean Meeus solar ephemeris prayer calculator, Hijri calendar conversion, schedule, and reminder logic.
   - `settings.js` — Safe GSettings key observation helpers integrated with `ResourceTracker`.
 - `tools/` — Native GTK 4 + Libadwaita entrypoints (`manager.js`, `focus.js`) and their modular logic/services/UI trees.
 - `docs/` — Zero-dependency static interactive showcase published via GitHub Pages at [https://bedwen.github.io/nomon/](https://bedwen.github.io/nomon/) (preview locally with `make site`).
