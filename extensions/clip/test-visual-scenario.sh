@@ -15,10 +15,12 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$ROOT_DIR/scripts/visual-scenario.sh"
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 02-palette-open.png" "false" || exit 1
+    "01-idle.png 02-palette-open.png" "true" || exit 1
 
 shot 01-idle || exit 1
 
+metrics_init "nomon-clip-palette" || exit 1
+metrics_start "palette-open" || exit 1
 gdbus call --session \
     --dest org.nomon.Clip \
     --object-path /org/nomon/Clip \
@@ -28,6 +30,7 @@ gdbus call --session \
 }
 
 sleep 0.5
+metrics_stop || exit 1
 
 PALETTE_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-clip-palette')")"
 echo "[scenario] Clipboard palette center: ${PALETTE_POS:-not-found}"
@@ -38,10 +41,13 @@ fi
 
 shot 02-palette-open || exit 1
 
+metrics_start "palette-close" || exit 1
 gdbus call --session \
     --dest org.nomon.Clip \
     --object-path /org/nomon/Clip \
     --method org.nomon.Clip.Close >/dev/null || true
 
 sleep 0.4
+metrics_stop || exit 1
+metrics_write_report || exit 1
 gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true

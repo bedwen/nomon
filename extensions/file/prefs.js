@@ -200,7 +200,7 @@ export default class NomonFilePreferences extends ExtensionPreferences {
                     badge.add_css_class('success');
                 } else {
                     badge.set_label('Missing');
-                    badge.add_css_class('dim-label');
+                    badge.add_css_class('dimmed');
                 }
                 row.add_suffix(badge);
                 toolsGroup.add(row);

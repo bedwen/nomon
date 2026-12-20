@@ -84,6 +84,7 @@ export class ClipPaletteView {
         this._selectedIndex = 0;
         this._activeTab = 'all';
         this._autoPaste = false;
+        this._lastWorkArea = null;
         this._chipButtons = new Map();
 
         this._buildActors();
@@ -131,6 +132,7 @@ export class ClipPaletteView {
 
         this._incognitoBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
+            accessible_name: 'Toggle incognito mode',
             can_focus: true,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -140,6 +142,7 @@ export class ClipPaletteView {
 
         this._clearBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
+            accessible_name: 'Clear unpinned items',
             can_focus: true,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -168,6 +171,7 @@ export class ClipPaletteView {
         for (const tab of FILTER_TABS) {
             const btn = new St.Button({
                 style_class: 'nomon-clip-chip',
+                accessible_name: `Filter by ${tab.label}`,
                 label: tab.label,
                 can_focus: true,
                 reactive: true,
@@ -232,7 +236,43 @@ export class ClipPaletteView {
         this._tracker.connect(this._clearBtn, 'clicked', () =>
             this._callbacks.onClearUnpinned?.());
 
+        try {
+            const themeContext = St.ThemeContext.get_for_stage(global.stage);
+            if (themeContext) {
+                this._tracker.connect(themeContext, 'notify::scale-factor', () => {
+                    this._onScaleFactorChanged();
+                });
+            }
+        } catch {
+            // Headless safety
+        }
+
         Main.layoutManager.addTopChrome(this._root, CHROME_OPTIONS);
+    }
+
+    _getScaleFactor() {
+        try {
+            const themeContext = St.ThemeContext.get_for_stage(global.stage);
+            const factor = themeContext?.scale_factor ?? 1;
+            return Number.isFinite(factor) && factor > 0 ? factor : 1;
+        } catch {
+            return 1;
+        }
+    }
+
+    _applyLayout(workArea) {
+        if (!this._root || !workArea)
+            return;
+        const rect = computePaletteRect(workArea, {
+            scaleFactor: this._getScaleFactor(),
+        });
+        this._root.set_position(rect.x, rect.y);
+        this._root.set_size(rect.width, rect.height);
+    }
+
+    _onScaleFactorChanged() {
+        if (this._visible && this._lastWorkArea)
+            this._applyLayout(this._lastWorkArea);
     }
 
     _animationsEnabled() {
@@ -244,9 +284,8 @@ export class ClipPaletteView {
     }
 
     open(workArea, {incognito = false, autoPaste = false} = {}) {
-        const rect = computePaletteRect(workArea);
-        this._root.set_position(rect.x, rect.y);
-        this._root.set_size(rect.width, rect.height);
+        this._lastWorkArea = workArea;
+        this._applyLayout(workArea);
         this._searchEntry.set_text('');
         this.setIncognito(incognito);
         this.setAutoPasteLabel(autoPaste);
@@ -298,8 +337,14 @@ export class ClipPaletteView {
     }
 
     setIncognito(enabled) {
-        this._incognitoBanner.visible = Boolean(enabled);
-        if (enabled)
+        const isEnabled = Boolean(enabled);
+        if (!this._incognitoBanner || !this._incognitoBtn)
+            return;
+        this._incognitoBanner.visible = isEnabled;
+        this._incognitoBtn.accessible_name = isEnabled
+            ? 'Disable incognito mode'
+            : 'Enable incognito mode';
+        if (isEnabled)
             this._incognitoBtn.add_style_class_name('nomon-clip-icon-btn-active');
         else
             this._incognitoBtn.remove_style_class_name('nomon-clip-icon-btn-active');
@@ -413,6 +458,7 @@ export class ClipPaletteView {
             style_class: item.pinned
                 ? 'nomon-clip-row-btn nomon-clip-row-btn-pinned'
                 : 'nomon-clip-row-btn',
+            accessible_name: item.pinned ? 'Unpin item' : 'Pin item',
             reactive: true,
             child: new St.Icon({icon_name: 'view-pin-symbolic'}),
         });
@@ -424,6 +470,7 @@ export class ClipPaletteView {
         if (item.kind === 'files' || item.kind === 'image') {
             const sendBtn = new St.Button({
                 style_class: 'nomon-clip-row-btn',
+                accessible_name: 'Open with Nomon File',
                 reactive: true,
                 child: new St.Icon({icon_name: 'document-export-symbolic'}),
             });
@@ -435,6 +482,7 @@ export class ClipPaletteView {
 
         const delBtn = new St.Button({
             style_class: 'nomon-clip-row-btn',
+            accessible_name: 'Delete item',
             reactive: true,
             child: new St.Icon({icon_name: 'window-close-symbolic'}),
         });
@@ -539,6 +587,7 @@ export class ClipPaletteView {
         this._scrollView = null;
         this._listBox = null;
         this._primaryHint = null;
+        this._lastWorkArea = null;
         this._rowActors = [];
         this._chipButtons.clear();
     }

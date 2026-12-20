@@ -166,6 +166,24 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
         const small = computePaletteRect({x: 0, y: 0, width: 400, height: 320});
         assert(small.width <= 400 - 32);
         assert(small.height <= 320 - 32);
+
+        const hidpi = computePaletteRect({x: 0, y: 56, width: 3840, height: 2104}, {scaleFactor: 2});
+        assertEqual(hidpi.width, 960);
+        assertEqual(hidpi.height, 1080);
+        assertEqual(hidpi.x, 1440);
+        assertEqual(hidpi.y, 568);
+
+        const smallHidpi = computePaletteRect({x: 0, y: 0, width: 800, height: 640}, {scaleFactor: 2});
+        assert(smallHidpi.width <= 800 - 64);
+        assert(smallHidpi.height <= 640 - 64);
+    });
+
+    test('all St.Button instances in clipPaletteView define accessible_name', async () => {
+        const src = await readTextFile('extensions/clip/ui/clipPaletteView.js');
+        const buttonBlocks = [...src.matchAll(/new\s+St\.Button\(\{[\s\S]*?\}\)/g)];
+        assertEqual(buttonBlocks.length, 6, 'Expected 6 St.Button instances in clipPaletteView.js');
+        for (const match of buttonBlocks)
+            assert(match[0].includes('accessible_name:'), `St.Button missing accessible_name:\n${match[0]}`);
     });
 
     test('enforces strict unidirectional layering and zero subprocesses inside extensions/clip/', async () => {
