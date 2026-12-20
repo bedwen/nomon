@@ -223,7 +223,7 @@ describe('Wave C - PillSettingsCoordinator Bidirectional Sync & Re-entrancy Safe
         tracker.dispose();
     });
 
-    test('respects MAX_PILL_ITEMS when legacy toggle is enabled on a full pill', () => {
+    test('respects MAX_PILL_ITEMS when legacy toggle is enabled on a full pill without silent desync', () => {
         const tracker = new ResourceTracker();
         const fullWithoutStats = ['workspace', 'media', 'clock', 'notifications', 'battery', 'volume'];
         const settings = new MockSettings({
@@ -240,8 +240,35 @@ describe('Wave C - PillSettingsCoordinator Bidirectional Sync & Re-entrancy Safe
         settings.set_boolean('show-system-stats', true);
         assertDeepEqual(settings.get_strv('pill-items'), fullWithoutStats);
         assertEqual(settings.writeCounts['pill-items'], 0);
+        assertEqual(settings.get_boolean('show-system-stats'), false,
+            'show-system-stats must revert to false when blocked by MAX_PILL_ITEMS cap');
         assertEqual(notifications.length, 1);
         assertEqual(notifications[0].showSystemStats, false);
+
+        coordinator.destroy();
+        tracker.dispose();
+    });
+
+    test('respects MIN_PILL_ITEMS when legacy toggle disables the sole remaining pill item without silent desync', () => {
+        const tracker = new ResourceTracker();
+        const settings = new MockSettings({
+            'pill-items': ['workspace'],
+            'show-workspace-indicator': true,
+            'show-system-stats': false,
+        });
+        const notifications = [];
+
+        const coordinator = new PillSettingsCoordinator(tracker, settings, {
+            onChange: payload => notifications.push(payload),
+        });
+
+        settings.set_boolean('show-workspace-indicator', false);
+        assertDeepEqual(settings.get_strv('pill-items'), ['workspace']);
+        assertEqual(settings.writeCounts['pill-items'], 0);
+        assertEqual(settings.get_boolean('show-workspace-indicator'), true,
+            'show-workspace-indicator must revert to true when blocked by MIN_PILL_ITEMS floor');
+        assertEqual(notifications.length, 1);
+        assertEqual(notifications[0].showWorkspaceIndicator, true);
 
         coordinator.destroy();
         tracker.dispose();
@@ -373,6 +400,22 @@ describe('Wave C - Architecture, Single-Source-of-Truth & Modularity Contracts',
         );
         assert(!prefsSrc.includes('gi://St') && !prefsSrc.includes('gi://Clutter'),
             'prefs.js must remain free of GNOME Shell St/Clutter imports');
+        assert(prefsSrc.includes('_bindPillToggleConstraints('),
+            'prefs.js must synchronize show-workspace-indicator and show-system-stats with pill-items constraints');
+        assert(prefsSrc.includes('canAddPillItem(') && prefsSrc.includes('canRemovePillItem('),
+            'prefs.js must enforce 6-item cap and 1-item floor sensitivity on pill toggle switches');
+        assert(
+            /settings\.bind\(\s*'micro-pill-mode',\s*expandOnHoverRow,\s*'sensitive',\s*Gio\.SettingsBindFlags\.GET\s*\|\s*Gio\.SettingsBindFlags\.INVERT_BOOLEAN\s*\)/.test(prefsSrc),
+            'prefs.js must dim expand-on-hover when micro-pill-mode is active'
+        );
+        assert(
+            /settings\.bind\(\s*'top-hugging-mode',\s*compactHeightRow,\s*'sensitive',\s*Gio\.SettingsBindFlags\.GET\s*\|\s*Gio\.SettingsBindFlags\.INVERT_BOOLEAN\s*\)/.test(prefsSrc),
+            'prefs.js must dim compact-height when top-hugging-mode is active'
+        );
+        assert(
+            prefsSrc.includes('When disabled, scrolling adjusts system volume.'),
+            'prefs.js must clarify scroll-wheel fallback to volume control in workspace-scroll-switch subtitle'
+        );
     });
 
     test('PillDragController and WorkspaceIndicatorWidget extract duplicated mechanics cleanly', async () => {

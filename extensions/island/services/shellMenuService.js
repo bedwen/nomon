@@ -33,6 +33,7 @@ export class ShellMenuService {
         this._onMenuOpenChanged = onMenuOpenChanged;
         this._stSettings = St.Settings?.get?.() ?? null;
         this._reanchoredMenus = new Map();
+        this._menuCloseScopes = new Map();
         this._styledMenuActors = new Set();
         this._lastReportedMenuOpen = false;
         this._pendingOpenTimer = 0;
@@ -54,6 +55,7 @@ export class ShellMenuService {
                 this._pendingOpenTimer = 0;
             }
             this._restoreAllAnchors({closeOpenMenus: true});
+            this._unobserveAllMenuCloses();
             this._setMenuThemeClass(false);
             this._stSettings = null;
             this._isPanelHidden = null;
@@ -254,6 +256,7 @@ export class ShellMenuService {
 
         if (menu.isOpen) {
             menu.close(BoxPointer.PopupAnimation.FULL);
+            this._notifyMenuOpenState();
             return;
         }
 
@@ -266,18 +269,54 @@ export class ShellMenuService {
             if (shouldAnchor)
                 this._anchorMenuTo(menu, anchorActor);
 
+            this._observeMenuClose(menu);
             menu.open(BoxPointer.PopupAnimation.FULL);
 
-            if (shouldAnchor) {
-                if (!menu.isOpen)
+            if (!menu.isOpen) {
+                this._unobserveMenuClose(menu);
+                if (shouldAnchor)
                     this._restoreAnchor(menu);
-                else
-                    this._positionMenu(menu, anchorActor, 0.5);
+            } else if (shouldAnchor) {
+                this._positionMenu(menu, anchorActor, 0.5);
             }
             this._notifyMenuOpenState();
 
             return false;
         });
+    }
+
+    _observeMenuClose(menu) {
+        if (this._disposed || !menu || !this._tracker || this._menuCloseScopes.has(menu))
+            return;
+
+        const scope = this._tracker.createScope();
+        this._menuCloseScopes.set(menu, scope);
+
+        scope.connect(menu, 'open-state-changed', (_m, isOpen) => {
+            this._notifyMenuOpenState();
+            if (!isOpen)
+                this._unobserveMenuClose(menu);
+        });
+
+        scope.connect(menu, 'menu-closed', () => {
+            this._notifyMenuOpenState();
+            if (!menu.isOpen)
+                this._unobserveMenuClose(menu);
+        });
+    }
+
+    _unobserveMenuClose(menu) {
+        const scope = this._menuCloseScopes.get(menu);
+        if (!scope)
+            return;
+
+        this._menuCloseScopes.delete(menu);
+        scope.dispose();
+    }
+
+    _unobserveAllMenuCloses() {
+        for (const menu of Array.from(this._menuCloseScopes.keys()))
+            this._unobserveMenuClose(menu);
     }
 
     _isMenuBoxPointerVisible(menu) {
@@ -305,6 +344,7 @@ export class ShellMenuService {
             });
 
             scope.connect(menu, 'menu-closed', () => {
+                this._notifyMenuOpenState();
                 if (shouldRestoreMenuAnchor({
                     event: 'menu-closed',
                     isOpen: Boolean(menu.isOpen),

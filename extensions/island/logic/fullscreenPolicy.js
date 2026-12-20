@@ -139,6 +139,7 @@ export class FullscreenStateMachine {
         this._hideInFullscreen = Boolean(hideInFullscreen);
         this._inOverview = Boolean(inOverview);
         this._hoverRevealEnabled = Boolean(hoverRevealEnabled);
+        this._shortcutEscalated = false;
         this._phase = this.effectiveFullscreenHiding
             ? FULLSCREEN_PHASES.HIDDEN
             : FULLSCREEN_PHASES.NORMAL;
@@ -253,10 +254,13 @@ export class FullscreenStateMachine {
 
         if (!this.effectiveFullscreenHiding) {
             this._phase = FULLSCREEN_PHASES.NORMAL;
+            this._shortcutEscalated = false;
         } else if (this._phase === FULLSCREEN_PHASES.NORMAL) {
             this._phase = FULLSCREEN_PHASES.HIDDEN;
+            this._shortcutEscalated = false;
         } else if (!this._hoverRevealEnabled && this._phase === FULLSCREEN_PHASES.REVEALED_HOVER) {
             this._phase = FULLSCREEN_PHASES.HIDDEN;
+            this._shortcutEscalated = false;
         }
 
         return this.getSnapshot();
@@ -272,6 +276,7 @@ export class FullscreenStateMachine {
             this._phase = this.effectiveFullscreenHiding
                 ? FULLSCREEN_PHASES.HIDDEN
                 : FULLSCREEN_PHASES.NORMAL;
+            this._shortcutEscalated = false;
         }
         return this.getSnapshot();
     }
@@ -284,19 +289,28 @@ export class FullscreenStateMachine {
             return false;
 
         this._phase = FULLSCREEN_PHASES.REVEALED_HOVER;
+        this._shortcutEscalated = false;
         return true;
     }
 
-    toggleShortcut() {
-        if (!this.effectiveFullscreenHiding)
+    toggleShortcut({mode = 'compact'} = {}) {
+        if (!this.effectiveFullscreenHiding || this._inOverview)
             return {handled: false, revealed: false};
 
         if (this._phase === FULLSCREEN_PHASES.HIDDEN) {
             this._phase = FULLSCREEN_PHASES.REVEALED_SHORTCUT;
+            this._shortcutEscalated = false;
             return {handled: true, revealed: true};
         }
 
+        if (mode !== 'expanded' && !this._shortcutEscalated) {
+            this._phase = FULLSCREEN_PHASES.REVEALED_SHORTCUT;
+            this._shortcutEscalated = true;
+            return {handled: false, revealed: true};
+        }
+
         this._phase = FULLSCREEN_PHASES.HIDDEN;
+        this._shortcutEscalated = false;
         return {handled: true, revealed: false};
     }
 
@@ -308,6 +322,7 @@ export class FullscreenStateMachine {
             return false;
 
         this._phase = FULLSCREEN_PHASES.REVEALED_NOTIFICATION;
+        this._shortcutEscalated = false;
         return true;
     }
 
@@ -327,6 +342,7 @@ export class FullscreenStateMachine {
             return false;
 
         this._phase = FULLSCREEN_PHASES.HIDDEN;
+        this._shortcutEscalated = false;
         return true;
     }
 }

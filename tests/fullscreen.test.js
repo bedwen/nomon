@@ -463,10 +463,36 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
         assertEqual(fsm.revealFromEdgeHover(), false);
         assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_SHORTCUT);
 
-        // Shortcut toggle again hides back to hidden
+        // Second shortcut press while revealed in compact mode escalates to expanded (handled: false)
+        assertDeepEqual(fsm.toggleShortcut(), {handled: false, revealed: true});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_SHORTCUT);
+        assertEqual(fsm.shouldHide, false);
+
+        // Third shortcut press (after escalation) hides back to hidden
         assertDeepEqual(fsm.toggleShortcut(), {handled: true, revealed: false});
         assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
         assertEqual(fsm.shouldInhibitUnredirect, false);
+
+        // Explicit mode: 'expanded' while revealed immediately hides back to hidden
+        assertDeepEqual(fsm.toggleShortcut(), {handled: true, revealed: true});
+        assertDeepEqual(fsm.toggleShortcut({mode: 'expanded'}), {handled: true, revealed: false});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+
+        // Shortcut press during Overview in fullscreen delegates to expanded toggle (handled: false)
+        fsm.setOverview(true);
+        assertDeepEqual(fsm.toggleShortcut(), {handled: false, revealed: false});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
+        assertEqual(fsm.shouldHide, false);
+        fsm.setOverview(false);
+        assertEqual(fsm.shouldHide, true);
+
+        // Shortcut press during hover reveal promotes to persistent shortcut reveal & escalates
+        assertEqual(fsm.revealFromEdgeHover(), true);
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
+        assertDeepEqual(fsm.toggleShortcut(), {handled: false, revealed: true});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_SHORTCUT);
+        assertDeepEqual(fsm.toggleShortcut(), {handled: true, revealed: false});
+        assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
 
         // Push notification reveals transiently -> revealed-notification
         assertEqual(fsm.revealForNotification(), true);
@@ -815,7 +841,7 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'slideFullscreen must snap immediately when hiding an already-unmapped pill');
     });
 
-    test('shellMenuService.js styles re-anchored BoxPointer cleanly and notifies menu open state', async () => {
+    test('shellMenuService.js styles re-anchored BoxPointer cleanly and always observes menu close signals', async () => {
         const src = await readTextFile('extensions/island/services/shellMenuService.js');
 
         assert(src.includes("const ANCHORED_MENU_CLASS = 'nomon-island-anchored-menu'"),
@@ -825,6 +851,25 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         assert(src.includes('remove_style_class_name?.(ANCHORED_MENU_CLASS)'),
             'ShellMenuService should remove anchored menu class when restoring anchor');
         assert(src.includes('onMenuOpenChanged'), 'ShellMenuService should expose onMenuOpenChanged callback');
+        assert(src.includes('this._observeMenuClose(menu);'),
+            'ShellMenuService must always attach menu close listeners even when top panel is visible');
+        assert(src.includes('this._menuCloseScopes = new Map();'),
+            'ShellMenuService should track scoped close listeners per opened menu');
+        assert(src.includes('this._unobserveAllMenuCloses();'),
+            'ShellMenuService must dispose all menu close scopes on cleanup');
+    });
+
+    test('notificationService.js orders notifications newest-first by monotonic arrival sequence', async () => {
+        const src = await readTextFile('extensions/island/services/notificationService.js');
+
+        assert(src.includes('this._arrivalSeq = 0;'),
+            'NotificationService should track a monotonic arrival sequence counter');
+        assert(src.includes('const arrivalSeq = ++this._arrivalSeq;'),
+            'NotificationService should assign monotonic arrivalSeq per notification');
+        assert(src.includes('entries.sort((a, b) => b.arrivalSeq - a.arrivalSeq)'),
+            'NotificationService should sort notifications newest-first by arrivalSeq');
+        assert(!src.includes('all.reverse()'),
+            'NotificationService must not rely on reversing source registration order');
     });
 
     test('workspaceSectionView.js and stylesheet.css hide the horizontal scrollbar track cleanly', async () => {

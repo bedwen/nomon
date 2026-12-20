@@ -11,12 +11,24 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-import {getPillItemDefinition} from './logic/pillCustomizationLogic.js';
+import {
+    MAX_PILL_ITEMS,
+    applyLegacyToggleToPillItems,
+    arePillItemListsEqual,
+    canAddPillItem,
+    canRemovePillItem,
+    getPillItemDefinition,
+    sanitizePillItems,
+} from './logic/pillCustomizationLogic.js';
 
 const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
 const ANIMATION_SPEED_KEY = 'animation-speed';
 const WORKSPACE_INDICATOR_STYLE_KEY = 'workspace-indicator-style';
 const PILL_ITEMS_KEY = 'pill-items';
+const SHOW_WORKSPACE_KEY = 'show-workspace-indicator';
+const SHOW_STATS_KEY = 'show-system-stats';
+const WORKSPACE_SWITCH_SUBTITLE = 'Display the active workspace indicator in the compact pill. Click it to toggle Overview.';
+const STATS_SWITCH_SUBTITLE = 'Reads /proc asynchronously. Sampling pauses while the island is hidden.';
 const WORKSPACE_STYLE_LABELS = ['GNOME Dots', 'Numbers'];
 const WORKSPACE_STYLE_VALUES = ['dots', 'numbers'];
 const MIN_SPEED_FACTOR = 0.5;
@@ -122,12 +134,18 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         );
         settings.bind('hide-in-fullscreen', fullscreenHoverRevealRow, 'sensitive', Gio.SettingsBindFlags.GET);
 
-        this._addSwitch(
+        const expandOnHoverRow = this._addSwitch(
             behaviorGroup,
             settings,
             'expand-on-hover',
             'Expand on hover',
-            'Smoothly expand the island when hovering over it.'
+            'Smoothly expand the island when hovering over it. Inactive while Micro-capsule resting mode is enabled.'
+        );
+        settings.bind(
+            'micro-pill-mode',
+            expandOnHoverRow,
+            'sensitive',
+            Gio.SettingsBindFlags.GET | Gio.SettingsBindFlags.INVERT_BOOLEAN
         );
         this._addSwitch(
             behaviorGroup,
@@ -160,12 +178,12 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         });
         page.add(workspacesGroup);
 
-        this._addSwitch(
+        const showWorkspaceRow = this._addSwitch(
             workspacesGroup,
             settings,
             'show-workspace-indicator',
             'Show workspace indicator',
-            'Display the active workspace indicator in the compact pill. Click it to toggle Overview.'
+            WORKSPACE_SWITCH_SUBTITLE
         );
         this._addWorkspaceStyleRow(workspacesGroup, settings, signalIds);
         this._addSwitch(
@@ -173,7 +191,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             settings,
             'workspace-scroll-switch',
             'Scroll on pill to switch workspaces',
-            'Use the mouse scroll wheel over the compact pill to step between workspaces.'
+            'Use the mouse scroll wheel over the compact pill to step between workspaces. When disabled, scrolling adjusts system volume.'
         );
 
         // System stats group
@@ -183,12 +201,12 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         });
         page.add(statsGroup);
 
-        this._addSwitch(
+        const showStatsRow = this._addSwitch(
             statsGroup,
             settings,
             'show-system-stats',
             'Show CPU and memory usage',
-            'Reads /proc asynchronously. Sampling pauses while the island is hidden.'
+            STATS_SWITCH_SUBTITLE
         );
         const statsTempRow = this._addSwitch(
             statsGroup,
@@ -257,7 +275,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             320,
             4
         );
-        this._addIntSpin(
+        const compactHeightRow = this._addIntSpin(
             layoutGroup,
             settings,
             'compact-height',
@@ -267,6 +285,12 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             44,
             1,
             4
+        );
+        settings.bind(
+            'top-hugging-mode',
+            compactHeightRow,
+            'sensitive',
+            Gio.SettingsBindFlags.GET | Gio.SettingsBindFlags.INVERT_BOOLEAN
         );
         this._addIntSpin(
             layoutGroup,
@@ -287,6 +311,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         });
         page.add(pillGroup);
         this._addPillLayoutRow(pillGroup, window, settings, signalIds);
+        this._bindPillToggleConstraints(settings, {showWorkspaceRow, showStatsRow}, signalIds);
 
         // Reset group
         const resetGroup = new Adw.PreferencesGroup({
@@ -591,6 +616,85 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         row.add_suffix(resetBtn);
         group.add(row);
         return row;
+    }
+
+    _bindPillToggleConstraints(settings, {showWorkspaceRow, showStatsRow}, signalIds) {
+        let syncing = false;
+
+        const updateRowState = (row, itemId, items, defaultSubtitle) => {
+            const active = items.includes(itemId);
+            if (active) {
+                const removable = canRemovePillItem(items, itemId);
+                row.sensitive = removable.allowed;
+                row.subtitle = removable.allowed
+                    ? defaultSubtitle
+                    : 'At least 1 compact pill item must remain active.';
+                return;
+            }
+
+            const addable = canAddPillItem(items, itemId);
+            row.sensitive = addable.allowed;
+            row.subtitle = addable.allowed
+                ? defaultSubtitle
+                : `Compact pill is full (${MAX_PILL_ITEMS} items max). Remove an item in Edit Mode to enable.`;
+        };
+
+        const syncFlagsFromItems = items => {
+            const wantWorkspace = items.includes('workspace');
+            if (settings.get_boolean(SHOW_WORKSPACE_KEY) !== wantWorkspace)
+                settings.set_boolean(SHOW_WORKSPACE_KEY, wantWorkspace);
+
+            const wantStats = items.includes('stats');
+            if (settings.get_boolean(SHOW_STATS_KEY) !== wantStats)
+                settings.set_boolean(SHOW_STATS_KEY, wantStats);
+        };
+
+        const refreshUi = () => {
+            const items = sanitizePillItems(settings.get_strv(PILL_ITEMS_KEY));
+            updateRowState(showWorkspaceRow, 'workspace', items, WORKSPACE_SWITCH_SUBTITLE);
+            updateRowState(showStatsRow, 'stats', items, STATS_SWITCH_SUBTITLE);
+        };
+
+        const handleLegacyToggle = (itemId, key, insertIndex) => {
+            if (syncing)
+                return;
+
+            syncing = true;
+            try {
+                const enabled = settings.get_boolean(key);
+                const currentItems = sanitizePillItems(settings.get_strv(PILL_ITEMS_KEY));
+                const next = applyLegacyToggleToPillItems(currentItems, itemId, enabled, insertIndex);
+                if (next.changed && !arePillItemListsEqual(settings.get_strv(PILL_ITEMS_KEY), next.items))
+                    settings.set_strv(PILL_ITEMS_KEY, next.items);
+                syncFlagsFromItems(next.items);
+            } finally {
+                syncing = false;
+            }
+            refreshUi();
+        };
+
+        signalIds.push(settings.connect(`changed::${PILL_ITEMS_KEY}`, () => {
+            if (!syncing) {
+                syncing = true;
+                try {
+                    const items = sanitizePillItems(settings.get_strv(PILL_ITEMS_KEY));
+                    syncFlagsFromItems(items);
+                } finally {
+                    syncing = false;
+                }
+            }
+            refreshUi();
+        }));
+
+        signalIds.push(settings.connect(`changed::${SHOW_WORKSPACE_KEY}`, () => {
+            handleLegacyToggle('workspace', SHOW_WORKSPACE_KEY, 0);
+        }));
+
+        signalIds.push(settings.connect(`changed::${SHOW_STATS_KEY}`, () => {
+            handleLegacyToggle('stats', SHOW_STATS_KEY, -1);
+        }));
+
+        refreshUi();
     }
 
     _addResetRow(group, window, settings) {

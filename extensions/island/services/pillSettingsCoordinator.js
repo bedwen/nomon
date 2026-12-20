@@ -162,6 +162,7 @@ export class PillSettingsCoordinator {
             activeItems = next.items;
             if (next.changed)
                 this._settings.set_strv(PILL_ITEMS_KEY, activeItems);
+            this._syncLegacyFlagsFromItems(activeItems);
         });
 
         if (activeItems)

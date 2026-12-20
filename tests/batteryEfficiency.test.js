@@ -21,6 +21,7 @@ import {
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {ClockService} from '../extensions/island/services/clockService.js';
 import {MprisService} from '../extensions/island/services/mprisService.js';
 
 /**
@@ -278,8 +279,99 @@ describe('services/mprisService.js - Filtered D-Bus Subscriptions & Lifecycle', 
     });
 });
 
+describe('services/clockService.js - Minute-Level Emission Deduplication', () => {
+    test('skips unchanged formatted minute/date emissions on 1 Hz WallClock notify::clock ticks', () => {
+        const tracker = new ResourceTracker();
+        const handlers = new Map();
+        let nextId = 1;
+        const mockWallClock = {
+            connect(signal, cb) {
+                const id = nextId++;
+                handlers.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                handlers.delete(id);
+            },
+            emit(signal) {
+                for (const entry of [...handlers.values()]) {
+                    if (entry.signal === signal)
+                        entry.cb(this);
+                }
+            },
+        };
+
+        let currentMinute = 14;
+        let currentDay = 19;
+        const mockNow = () => ({
+            format(fmt) {
+                if (fmt === '%H:%M')
+                    return `15:${String(currentMinute).padStart(2, '0')}`;
+                return `Sat, Dec ${currentDay}  15:${String(currentMinute).padStart(2, '0')}`;
+            },
+        });
+
+        const emissions = [];
+        new ClockService(tracker, snapshot => emissions.push(snapshot), {
+            wallClock: mockWallClock,
+            getNow: mockNow,
+        });
+
+        // Initial emission
+        assertEqual(emissions.length, 1);
+        assertDeepEqual(emissions[0], {
+            timeText: '15:14',
+            dateText: 'Sat, Dec 19  15:14',
+        });
+
+        // Repeated second ticks within the same minute must NOT emit
+        mockWallClock.emit('notify::clock');
+        mockWallClock.emit('notify::clock');
+        mockWallClock.emit('notify::clock');
+        assertEqual(emissions.length, 1);
+
+        // Minute boundary triggers a new emission
+        currentMinute = 15;
+        mockWallClock.emit('notify::clock');
+        assertEqual(emissions.length, 2);
+        assertDeepEqual(emissions[1], {
+            timeText: '15:15',
+            dateText: 'Sat, Dec 19  15:15',
+        });
+
+        // Duplicate tick after minute boundary is skipped again
+        mockWallClock.emit('notify::clock');
+        assertEqual(emissions.length, 2);
+
+        // Date change with same HH:MM still emits
+        currentDay = 20;
+        mockWallClock.emit('notify::clock');
+        assertEqual(emissions.length, 3);
+        assertEqual(emissions[2].dateText, 'Sat, Dec 20  15:15');
+
+        tracker.dispose();
+        assertEqual(handlers.size, 0);
+    });
+});
+
 describe('services - Timer Coalescing, Lock Pause & Resilient Sensor Contracts', () => {
-    test('systemStatsService.js uses GLib.timeout_add_seconds, lock/setting pause, and resilient sensor scan', async () => {
+    test('batteryService.js caches last emitted snapshot and skips unchanged UPower telemetry', async () => {
+        const src = await readTextFile('extensions/island/services/batteryService.js');
+
+        assert(src.includes('this._lastSnapshot = null;'), 'BatteryService should initialize _lastSnapshot cache');
+        assert(src.includes('this._lastSnapshot.present === snapshot.present'),
+            'BatteryService should compare present before emitting');
+        assert(src.includes('this._lastSnapshot.percentage === snapshot.percentage'),
+            'BatteryService should compare percentage before emitting');
+        assert(src.includes('this._lastSnapshot.charging === snapshot.charging'),
+            'BatteryService should compare charging before emitting');
+        assert(src.includes('this._lastSnapshot.iconName === snapshot.iconName'),
+            'BatteryService should compare iconName before emitting');
+        assert(src.includes('this._lastSnapshot = snapshot;'),
+            'BatteryService should cache emitted snapshot');
+    });
+
+    test('systemStatsService.js uses GLib.timeout_add_seconds, visibility/lock/setting pause, stale refresh, and resilient sensor scan', async () => {
         const src = await readTextFile('extensions/island/services/systemStatsService.js');
 
         assert(src.includes('GLib.timeout_add_seconds('), 'Should use GLib.timeout_add_seconds for polling');
@@ -289,6 +381,10 @@ describe('services - Timer Coalescing, Lock Pause & Resilient Sensor Contracts',
         assert(src.includes('changed::show-system-stats'), 'Should watch show-system-stats GSettings key');
         assert(src.includes('this._tracker.createScope()'), 'Should manage polling session with createScope()');
         assert(src.includes('_isReadableTemperatureFile'), 'Should verify temp1_input readability before caching');
+        assert(src.includes('setVisible(visible)'), 'Should expose setVisible(visible) lifecycle pause/resume method');
+        assert(src.includes('this.setVisible(!suspended)'), 'setSuspended(suspended) should delegate cleanly to setVisible(!suspended)');
+        assert(src.includes('_isSnapshotStale('), 'Should check snapshot staleness before triggering immediate refresh on resume');
+        assert(src.includes('this._lastSampleTimeMs = this._now()'), 'Should record monotonic sample timestamp after successful sample');
     });
 
     test('screenRecordingService.js uses GLib.timeout_add_seconds with safe cleanup', async () => {
