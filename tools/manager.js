@@ -14,6 +14,8 @@ import System from 'system';
 
 import {createDbusProxy, execCommand} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {PackageUpdateService} from '../shared/packageUpdateService.js';
+import {getDependenciesForExtension} from '../shared/packageUpdatesLogic.js';
 import {
     formatManagerDisplayName,
     mergeAndSortExtensions,
@@ -50,6 +52,8 @@ export class NomonManagerApp {
         this._shell = new ShellDbusService(this._tracker, {createProxy});
         this._shellSettings = new ShellSettingsService(this._tracker);
         this._scanner = new RepoExtensionScanner(rootDir);
+        this._packageUpdates = new PackageUpdateService();
+        this._depCache = new Map();
         this._window = null;
         this._selectedUuid = null;
         this._refreshSeq = 0;
@@ -152,6 +156,15 @@ export class NomonManagerApp {
             callbacks: {
                 onSelectExtension: uuid => {
                     this._selectedUuid = uuid;
+                    this._ensureDependenciesChecked(uuid);
+                },
+                onRefreshDependencies: uuid => {
+                    this._ensureDependenciesChecked(uuid, {force: true});
+                },
+                onOpenSoftwareUpdates: () => {
+                    const opened = this._packageUpdates.openSoftwareUpdates();
+                    if (!opened)
+                        this._window?.showToast('GNOME Software not found — update via your system package manager');
                 },
                 onRefresh: () => {
                     this._refreshWithLoading().catch(err =>
@@ -246,6 +259,43 @@ export class NomonManagerApp {
         });
     }
 
+    _ensureDependenciesChecked(uuid, {force = false} = {}) {
+        if (!uuid || this._tracker.disposed)
+            return;
+
+        if (getDependenciesForExtension(uuid).length === 0)
+            return;
+
+        if (!force && this._depCache.has(uuid)) {
+            this._window?.setDependencyReport(uuid, this._depCache.get(uuid));
+            return;
+        }
+
+        if (force)
+            this._window?.setDependencyReport(uuid, null);
+
+        const cancellable = this._tracker.createCancellable();
+        this._packageUpdates.checkForExtension(uuid, cancellable)
+            .then(report => {
+                if (this._tracker.disposed)
+                    return;
+                this._depCache.set(uuid, report);
+                this._window?.setDependencyReport(uuid, report);
+                if (force) {
+                    this._window?.showToast(
+                        report.pendingCount > 0
+                            ? `${report.pendingCount} CLI update(s) found in local cache`
+                            : 'All installed CLI tools are up to date'
+                    );
+                }
+            })
+            .catch(err => {
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    return;
+                console.warn('[Nomon Manager] Offline dependency check failed:', err);
+            });
+    }
+
     _enableUserExtensions() {
         const updated = this._shellSettings.setUserExtensionsDisabled(false);
         if (updated) {
@@ -322,6 +372,7 @@ export class NomonManagerApp {
                 shellConnected: this._shell.isConnected,
                 userExtensionsDisabled,
             });
+            this._ensureDependenciesChecked(this._selectedUuid);
         } finally {
             refreshScope.dispose();
             if (this._refreshScope === refreshScope)

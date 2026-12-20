@@ -257,6 +257,142 @@ export function drawGenericNomonPreview(cr, width, height, context = {}) {
 }
 
 /**
+ * Renders the mini GNOME desktop preview for Nomon File (file@nomon.local):
+ * obsidian desktop window with a cursor-centered radial file action wheel,
+ * pure white active slice, outer format sub-arc, and focus accent highlight.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawFilePreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true});
+
+    const winW = width * 0.66;
+    const winH = height * 0.58;
+    const winX = (width - winW) / 2;
+    const winY = (height - winH) / 2 - height * 0.015;
+
+    drawMiniWindow(cr, winX, winY, winW, winH, {
+        focused: true,
+        accentOutline: false,
+        radius: 10,
+    });
+
+    const cx = width * 0.50;
+    const cy = winY + winH * 0.54;
+    const outerR = Math.max(24, Math.min(width, height) * 0.21);
+    const innerR = outerR * 0.36;
+    const subInnerR = outerR + 3.5;
+    const subOuterR = outerR + Math.max(10, outerR * 0.34);
+
+    // Subtle radial backdrop ring
+    cr.newPath();
+    cr.arc(cx, cy, outerR, 0, Math.PI * 2);
+    cr.arcNegative(cx, cy, innerR, Math.PI * 2, 0);
+    cr.closePath();
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.94);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.18);
+    cr.setLineWidth(0.9);
+    cr.stroke();
+
+    // Five slices, top-right slice active in pure white
+    const sliceCount = 5;
+    const step = (Math.PI * 2) / sliceCount;
+    const gap = 0.05;
+    const startBase = -Math.PI / 2;
+
+    for (let i = 0; i < sliceCount; i++) {
+        const s = startBase + i * step + gap;
+        const e = startBase + (i + 1) * step - gap;
+        const highlighted = i === 0 && isActive;
+
+        cr.newPath();
+        cr.arc(cx, cy, outerR - 1.5, s, e);
+        cr.arcNegative(cx, cy, innerR + 1.5, e, s);
+        cr.closePath();
+
+        if (highlighted) {
+            setTokenColor(cr, NOMON_COLORS.activeBg, 0.98);
+            cr.fillPreserve();
+            setTokenColor(cr, NOMON_COLORS.focusAccent, 0.90);
+            cr.setLineWidth(1.1);
+            cr.stroke();
+        } else {
+            setTokenColor(cr, NOMON_COLORS.surfaceCard, 0.12);
+            cr.fillPreserve();
+            setTokenColor(cr, NOMON_COLORS.borderCard, 0.16);
+            cr.setLineWidth(0.8);
+            cr.stroke();
+        }
+    }
+
+    // Outer format sub-arc for active category slice
+    if (isActive) {
+        const parentMid = startBase + step / 2;
+        const subCount = 3;
+        const subSpan = 0.34;
+        const subGap = 0.06;
+        const total = subCount * subSpan + (subCount - 1) * subGap;
+        const firstStart = parentMid - total / 2;
+
+        for (let j = 0; j < subCount; j++) {
+            const s = firstStart + j * (subSpan + subGap);
+            const e = s + subSpan;
+            cr.newPath();
+            cr.arc(cx, cy, subOuterR, s, e);
+            cr.arcNegative(cx, cy, subInnerR, e, s);
+            cr.closePath();
+            if (j === 1) {
+                setTokenColor(cr, NOMON_COLORS.activeBg, 0.96);
+                cr.fillPreserve();
+                setTokenColor(cr, NOMON_COLORS.focusAccent, 0.95);
+                cr.setLineWidth(1.0);
+                cr.stroke();
+            } else {
+                setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.92);
+                cr.fillPreserve();
+                setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.22);
+                cr.setLineWidth(0.8);
+                cr.stroke();
+            }
+        }
+    }
+
+    // Center obsidian pill dot
+    cr.newPath();
+    cr.arc(cx, cy, Math.max(4, innerR - 2), 0, Math.PI * 2);
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.96);
+    cr.fillPreserve();
+    setTokenColor(cr, isActive ? NOMON_COLORS.focusAccent : NOMON_COLORS.borderExpanded, isActive ? 0.72 : 0.22);
+    cr.setLineWidth(1.0);
+    cr.stroke();
+
+    // Miniature cursor triangle at the wheel center
+    cr.newPath();
+    cr.moveTo(cx, cy);
+    cr.lineTo(cx, cy + 8.5);
+    cr.lineTo(cx + 2.6, cy + 6.4);
+    cr.lineTo(cx + 6.2, cy + 6.2);
+    cr.closePath();
+    setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.96);
+    cr.fillPreserve();
+    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.92);
+    cr.setLineWidth(0.7);
+    cr.stroke();
+
+    cr.restore();
+}
+
+/**
  * Factory creating the default Nomon Manager PreviewRegistry pre-populated
  * with built-in ecosystem renderers.
  *
@@ -265,5 +401,6 @@ export function drawGenericNomonPreview(cr, width, height, context = {}) {
 export function createNomonPreviewRegistry() {
     return new PreviewRegistry(drawGenericNomonPreview)
         .register('island@nomon.local', drawIslandPreview)
-        .register('inset@nomon.local', drawInsetPreview);
+        .register('inset@nomon.local', drawInsetPreview)
+        .register('file@nomon.local', drawFilePreview);
 }

@@ -1,0 +1,524 @@
+/**
+ * extensions/file/logic/commandBuilder.js
+ *
+ * Pure, security-hardened CLI argv builders for Nomon File.
+ * Zero shell interpolation, explicit `--` option terminators, isolated
+ * LibreOffice profiles, Ghostscript `-dSAFER`, ImageMagick resource limits,
+ * and optional `nice -n 10` low-priority wrapping. Zero GI/Shell dependencies.
+ */
+
+import {
+    IMAGE_EXTS,
+    MEDIA_EXTS,
+    PDF_EXTS,
+    hasImageMagick,
+    hasLibreOffice,
+    hasTarZstd,
+} from './toolCapabilities.js';
+import {extractFileMetadata} from './uriParser.js';
+
+const ALLOWED_PDF_PRESETS = new Set(['ebook', 'screen', 'printer']);
+const ALLOWED_IMAGE_PRESETS = new Set(['web', 'half', '1920']);
+const ALLOWED_CONVERT_FORMATS = new Set(['pdf', 'docx', 'odt', 'png', 'jpg', 'webp', 'mp4', 'webm', 'mp3', 'gif']);
+
+/**
+ * Joins a directory and single filename safely.
+ *
+ * @param {string} dir
+ * @param {string} name
+ * @returns {string}
+ */
+function joinStaging(dir, name) {
+    if (!dir)
+        return name;
+    return `${dir.replace(/\/+$/, '')}/${name}`;
+}
+
+/**
+ * Resolves the ImageMagick binary (`magick` preferred over legacy `convert`).
+ *
+ * @param {Record<string, boolean>} availableTools
+ * @returns {string|null}
+ */
+function resolveMagickBinary(availableTools) {
+    if (availableTools?.magick)
+        return 'magick';
+    if (availableTools?.convert)
+        return 'convert';
+    return null;
+}
+
+/**
+ * Resolves the LibreOffice binary (`libreoffice` preferred over `soffice`).
+ *
+ * @param {Record<string, boolean>} availableTools
+ * @returns {string|null}
+ */
+function resolveLibreOfficeBinary(availableTools) {
+    if (availableTools?.libreoffice)
+        return 'libreoffice';
+    if (availableTools?.soffice)
+        return 'soffice';
+    return null;
+}
+
+/**
+ * Wraps an argv vector with `nice -n 10` when available so background file
+ * processing stays responsive to desktop interaction.
+ *
+ * @param {string[]} argv
+ * @param {Record<string, boolean>} availableTools
+ * @returns {string[]}
+ */
+export function wrapWithNice(argv, availableTools) {
+    if (!Array.isArray(argv) || argv.length === 0)
+        return argv;
+    if (availableTools?.nice)
+        return ['nice', '-n', '10', ...argv];
+    return argv;
+}
+
+/**
+ * Builds ImageMagick resource-limit flags so untrusted or malformed images
+ * cannot exhaust memory, disk maps, or CPU time.
+ *
+ * @param {number} timeoutSec
+ * @returns {string[]}
+ */
+export function buildMagickLimitArgs(timeoutSec = 120) {
+    const safeTimeout = Number.isFinite(timeoutSec) && timeoutSec > 0
+        ? Math.min(600, Math.floor(timeoutSec))
+        : 120;
+    return [
+        '-limit', 'memory', '512MiB',
+        '-limit', 'map', '1GiB',
+        '-limit', 'time', String(safeTimeout),
+    ];
+}
+
+/**
+ * Builds a hardened LibreOffice headless conversion command using an isolated
+ * temporary user profile so open desktop windows never block execution.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingDir
+ * @param {string} params.profileDir
+ * @param {string} params.targetExt
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildLibreOfficeConvert({inputPath, stagingDir, profileDir, targetExt, availableTools}) {
+    const bin = resolveLibreOfficeBinary(availableTools);
+    if (!bin)
+        throw new Error('LibreOffice is not installed.');
+
+    const fmt = String(targetExt || '').toLowerCase();
+    if (!ALLOWED_CONVERT_FORMATS.has(fmt))
+        throw new Error(`Unsupported LibreOffice target format: ${fmt}`);
+
+    const meta = extractFileMetadata(inputPath);
+    const expectedOutput = joinStaging(stagingDir, `${meta.stem}.${fmt}`);
+
+    const argv = wrapWithNice([
+        bin,
+        '--headless',
+        '--norestore',
+        '--nolockcheck',
+        '--nodefault',
+        '--nofirststartwizard',
+        `-env:UserInstallation=file://${profileDir}`,
+        '--convert-to', fmt,
+        '--outdir', stagingDir,
+        inputPath,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput, tool: bin};
+}
+
+/**
+ * Builds a hardened ImageMagick format conversion command.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {string} params.targetExt
+ * @param {number} [params.timeoutSec=120]
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildImageConvert({inputPath, stagingOut, targetExt, timeoutSec = 120, availableTools}) {
+    const bin = resolveMagickBinary(availableTools);
+    if (!bin)
+        throw new Error('ImageMagick is not installed.');
+
+    const fmt = String(targetExt || '').toLowerCase();
+    if (!ALLOWED_CONVERT_FORMATS.has(fmt))
+        throw new Error(`Unsupported image target format: ${fmt}`);
+
+    const qualityArgs = fmt === 'jpg' || fmt === 'webp' ? ['-quality', '90'] : [];
+    const argv = wrapWithNice([
+        bin,
+        ...buildMagickLimitArgs(timeoutSec),
+        inputPath,
+        '-auto-orient',
+        ...qualityArgs,
+        stagingOut,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: bin};
+}
+
+/**
+ * Builds a lossless image-to-PDF plan using `img2pdf` when installed, or
+ * falling back to native GJS `Cairo.PdfSurface` + `GdkPixbuf`.
+ *
+ * @param {object} params
+ * @param {string[]} params.inputPaths
+ * @param {string} params.stagingOut
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}|{strategy: 'gjs-cairo-pdf', inputPaths: string[], expectedOutput: string, tool: string}}
+ */
+export function buildImageToPdf({inputPaths, stagingOut, availableTools}) {
+    if (availableTools?.img2pdf) {
+        const argv = wrapWithNice([
+            'img2pdf',
+            '-o', stagingOut,
+            '--',
+            ...inputPaths,
+        ], availableTools);
+        return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'img2pdf'};
+    }
+
+    return {
+        strategy: 'gjs-cairo-pdf',
+        inputPaths: [...inputPaths],
+        expectedOutput: stagingOut,
+        tool: 'cairo-pdf',
+    };
+}
+
+/**
+ * Builds an FFmpeg conversion command with `-nostdin` and safe flags.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {string} params.targetExt
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildMediaConvert({inputPath, stagingOut, targetExt, availableTools}) {
+    if (!availableTools?.ffmpeg)
+        throw new Error('FFmpeg is not installed.');
+
+    const fmt = String(targetExt || '').toLowerCase();
+    let codecArgs;
+    switch (fmt) {
+    case 'mp4':
+        codecArgs = ['-c:v', 'libx264', '-preset', 'fast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart'];
+        break;
+    case 'webm':
+        codecArgs = ['-c:v', 'libvpx-vp9', '-crf', '32', '-b:v', '0', '-c:a', 'libopus', '-b:a', '96k'];
+        break;
+    case 'mp3':
+        codecArgs = ['-vn', '-c:a', 'libmp3lame', '-q:a', '2'];
+        break;
+    case 'gif':
+        codecArgs = ['-vf', 'fps=12,scale=640:-1:flags=lanczos', '-loop', '0'];
+        break;
+    default:
+        throw new Error(`Unsupported media target format: ${fmt}`);
+    }
+
+    const argv = wrapWithNice([
+        'ffmpeg',
+        '-nostdin',
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-y',
+        '-i', inputPath,
+        ...codecArgs,
+        stagingOut,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'ffmpeg'};
+}
+
+/**
+ * Builds a privacy-safe metadata stripping plan.
+ * Prioritizes `mat2` (true anonymization, removes PDF incremental updates),
+ * falling back to `exiftool` (preserving EXIF Orientation), `qpdf --linearize`,
+ * or `ffmpeg -map_metadata -1 -c copy`.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingDir
+ * @param {string} params.stagingOut
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv'|'mat2-staged-copy', argv: string[], expectedOutput: string, stagedInputCopy?: string, tool: string}}
+ */
+export function buildStripMetadata({inputPath, stagingDir, stagingOut, availableTools}) {
+    const {ext, basename} = extractFileMetadata(inputPath);
+
+    if (availableTools?.mat2) {
+        const stagedInputCopy = joinStaging(stagingDir, basename || `input.${ext || 'bin'}`);
+        const argv = wrapWithNice([
+            'mat2',
+            '--inplace',
+            stagedInputCopy,
+        ], availableTools);
+        return {
+            strategy: 'mat2-staged-copy',
+            argv,
+            stagedInputCopy,
+            expectedOutput: stagedInputCopy,
+            tool: 'mat2',
+        };
+    }
+
+    if (IMAGE_EXTS.has(ext) && availableTools?.exiftool) {
+        const argv = wrapWithNice([
+            'exiftool',
+            '-all=',
+            '-tagsFromFile', '@',
+            '-Orientation',
+            '-o', stagingOut,
+            '--',
+            inputPath,
+        ], availableTools);
+        return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'exiftool'};
+    }
+
+    if (PDF_EXTS.has(ext) && availableTools?.qpdf) {
+        const argv = wrapWithNice([
+            'qpdf',
+            '--linearize',
+            '--',
+            inputPath,
+            stagingOut,
+        ], availableTools);
+        return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'qpdf'};
+    }
+
+    if (MEDIA_EXTS.has(ext) && availableTools?.ffmpeg) {
+        const argv = wrapWithNice([
+            'ffmpeg',
+            '-nostdin',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-y',
+            '-i', inputPath,
+            '-map_metadata', '-1',
+            '-c', 'copy',
+            stagingOut,
+        ], availableTools);
+        return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'ffmpeg'};
+    }
+
+    throw new Error('No supported metadata stripping tool installed (install mat2, exiftool, qpdf, or ffmpeg).');
+}
+
+/**
+ * Builds an ImageMagick compress/resize command with resource limits.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {'web'|'half'|'1920'} [params.preset='web']
+ * @param {number} [params.timeoutSec=120]
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildImageCompress({inputPath, stagingOut, preset = 'web', timeoutSec = 120, availableTools}) {
+    const bin = resolveMagickBinary(availableTools);
+    if (!bin)
+        throw new Error('ImageMagick is not installed.');
+
+    const safePreset = ALLOWED_IMAGE_PRESETS.has(preset) ? preset : 'web';
+    let presetArgs;
+    if (safePreset === 'half')
+        presetArgs = ['-auto-orient', '-resize', '50%'];
+    else if (safePreset === '1920')
+        presetArgs = ['-auto-orient', '-resize', '1920x1920>', '-quality', '85'];
+    else
+        presetArgs = ['-auto-orient', '-strip', '-quality', '82'];
+
+    const argv = wrapWithNice([
+        bin,
+        ...buildMagickLimitArgs(timeoutSec),
+        inputPath,
+        ...presetArgs,
+        stagingOut,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: bin};
+}
+
+/**
+ * Builds a hardened PDF compression command.
+ * Prefers Ghostscript with explicit `-dSAFER`; falls back to `qpdf`.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {'ebook'|'screen'|'printer'} [params.preset='ebook']
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildPdfCompress({inputPath, stagingOut, preset = 'ebook', availableTools}) {
+    const safePreset = ALLOWED_PDF_PRESETS.has(preset) ? preset : 'ebook';
+
+    if (availableTools?.gs) {
+        const argv = wrapWithNice([
+            'gs',
+            '-dSAFER',
+            '-dBATCH',
+            '-dNOPAUSE',
+            '-dQUIET',
+            '-sDEVICE=pdfwrite',
+            '-dCompatibilityLevel=1.4',
+            `-dPDFSETTINGS=/${safePreset}`,
+            `-sOutputFile=${stagingOut}`,
+            '--',
+            inputPath,
+        ], availableTools);
+        return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'gs'};
+    }
+
+    if (availableTools?.qpdf) {
+        const argv = wrapWithNice([
+            'qpdf',
+            '--object-streams=generate',
+            '--recompress-flate',
+            '--linearize',
+            '--',
+            inputPath,
+            stagingOut,
+        ], availableTools);
+        return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'qpdf'};
+    }
+
+    throw new Error('Neither Ghostscript (gs) nor qpdf is installed.');
+}
+
+/**
+ * Builds a multi-file PDF merge command using `qpdf` (or image-to-PDF if all
+ * inputs are images).
+ *
+ * @param {object} params
+ * @param {string[]} params.inputPaths
+ * @param {string} params.stagingOut
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv'|'gjs-cairo-pdf', argv?: string[], inputPaths?: string[], expectedOutput: string, tool: string}}
+ */
+export function buildMergePdf({inputPaths, stagingOut, availableTools}) {
+    const allImages = inputPaths.every(fp => IMAGE_EXTS.has(extractFileMetadata(fp).ext));
+    if (allImages)
+        return buildImageToPdf({inputPaths, stagingOut, availableTools});
+
+    if (!availableTools?.qpdf)
+        throw new Error('qpdf is required to merge PDF documents.');
+
+    const argv = wrapWithNice([
+        'qpdf',
+        '--empty',
+        '--pages',
+        ...inputPaths,
+        '--',
+        stagingOut,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'qpdf'};
+}
+
+/**
+ * Builds an archive creation command (`.zip` or `.tar.zst`).
+ *
+ * @param {object} params
+ * @param {string[]} params.inputPaths
+ * @param {string} params.stagingOut
+ * @param {'zip'|'tar.zst'} params.targetExt
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildArchive({inputPaths, stagingOut, targetExt = 'zip', availableTools}) {
+    if (targetExt === 'tar.zst') {
+        if (!hasTarZstd(availableTools))
+            throw new Error('tar and zstd are required to create .tar.zst archives.');
+
+        const argv = ['tar', '--zstd', '-cf', stagingOut];
+        for (const fp of inputPaths) {
+            const meta = extractFileMetadata(fp);
+            argv.push('-C', meta.dir || '.', '--', meta.basename);
+        }
+        return {strategy: 'argv', argv: wrapWithNice(argv, availableTools), expectedOutput: stagingOut, tool: 'tar'};
+    }
+
+    if (!availableTools?.zip)
+        throw new Error('zip is not installed.');
+
+    const argv = wrapWithNice([
+        'zip',
+        '-j',
+        '-q',
+        stagingOut,
+        '--',
+        ...inputPaths,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'zip'};
+}
+
+/**
+ * High-level command dispatcher converting an action descriptor into a hardened
+ * execution plan.
+ *
+ * @param {object} params
+ * @param {object} params.action
+ * @param {string[]} params.inputPaths
+ * @param {string} params.stagingDir
+ * @param {string} params.profileDir
+ * @param {string} params.stagingOut
+ * @param {number} [params.timeoutSec=120]
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {object}
+ */
+export function buildActionPlan({
+    action,
+    inputPaths,
+    stagingDir,
+    profileDir,
+    stagingOut,
+    timeoutSec = 120,
+    availableTools = {},
+}) {
+    const first = inputPaths[0];
+    const {ext} = extractFileMetadata(first);
+
+    switch (action.action) {
+    case 'convert': {
+        if (action.targetExt === 'pdf' && IMAGE_EXTS.has(ext))
+            return buildImageToPdf({inputPaths: [first], stagingOut, availableTools});
+        if (IMAGE_EXTS.has(ext) && hasImageMagick(availableTools))
+            return buildImageConvert({inputPath: first, stagingOut, targetExt: action.targetExt, timeoutSec, availableTools});
+        if (MEDIA_EXTS.has(ext))
+            return buildMediaConvert({inputPath: first, stagingOut, targetExt: action.targetExt, availableTools});
+        if (hasLibreOffice(availableTools))
+            return buildLibreOfficeConvert({inputPath: first, stagingDir, profileDir, targetExt: action.targetExt, availableTools});
+        throw new Error(`No converter available for .${ext} -> .${action.targetExt}`);
+    }
+    case 'strip-metadata':
+        return buildStripMetadata({inputPath: first, stagingDir, stagingOut, availableTools});
+    case 'compress-image':
+        return buildImageCompress({inputPath: first, stagingOut, preset: action.preset, timeoutSec, availableTools});
+    case 'compress-pdf':
+        return buildPdfCompress({inputPath: first, stagingOut, preset: action.preset, availableTools});
+    case 'merge-pdf':
+        return buildMergePdf({inputPaths, stagingOut, availableTools});
+    case 'archive':
+        return buildArchive({inputPaths, stagingOut, targetExt: action.targetExt, availableTools});
+    default:
+        throw new Error(`Unknown action: ${action.action}`);
+    }
+}

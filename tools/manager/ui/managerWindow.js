@@ -11,6 +11,7 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
+import {getDependenciesForExtension} from '../../../shared/packageUpdatesLogic.js';
 import {
     formatManagerDisplayName,
     resolvePrefsAvailability,
@@ -73,6 +74,8 @@ export class NomonManagerWindow {
         this._shellConnected = false;
         this._userExtensionsDisabled = false;
         this._settingsAvailable = false;
+        this._dependencyReports = new Map();
+        this._depRows = [];
 
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._registerAppIcon();
@@ -131,6 +134,20 @@ export class NomonManagerWindow {
 
     get widget() {
         return this._window;
+    }
+
+    /**
+     * Updates the cached offline CLI dependency & security update report for an extension.
+     *
+     * @param {string} uuid
+     * @param {object|null} report
+     */
+    setDependencyReport(uuid, report) {
+        if (!uuid)
+            return;
+        this._dependencyReports.set(uuid, report);
+        if (uuid === this._selectedUuid)
+            this._syncDependencyGroup(this._getSelectedExtension());
     }
 
     present() {
@@ -676,6 +693,46 @@ export class NomonManagerWindow {
 
         prefsPage.add(this._repoGroup);
 
+        // 5. Offline CLI Dependencies & Security Updates Group (shown for extensions declaring CLI tools)
+        this._depsGroup = new Adw.PreferencesGroup({
+            title: 'CLI Dependencies & Security Updates',
+            description: 'Checked offline from your local package cache without network access.',
+            visible: false,
+        });
+
+        const depsHeaderBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+            valign: Gtk.Align.CENTER,
+        });
+
+        this._depsUpdatesBtn = new Gtk.Button({
+            label: 'Software Updates',
+            valign: Gtk.Align.CENTER,
+            visible: false,
+            css_classes: ['suggested-action', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._depsUpdatesBtn, 'clicked', () => {
+            this._callbacks.onOpenSoftwareUpdates?.();
+        });
+        depsHeaderBox.append(this._depsUpdatesBtn);
+
+        this._depsRefreshBtn = new Gtk.Button({
+            icon_name: 'view-refresh-symbolic',
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Re-check local package cache for CLI tool updates',
+            css_classes: ['flat'],
+        });
+        this._tracker.connect(this._depsRefreshBtn, 'clicked', () => {
+            const ext = this._getSelectedExtension();
+            if (ext)
+                this._callbacks.onRefreshDependencies?.(ext.uuid);
+        });
+        depsHeaderBox.append(this._depsRefreshBtn);
+        this._depsGroup.set_header_suffix(depsHeaderBox);
+
+        prefsPage.add(this._depsGroup);
+
         this._detailStack.add_named(prefsPage, 'detail');
         toolbarView.set_content(this._detailStack);
 
@@ -1008,6 +1065,73 @@ export class NomonManagerWindow {
             this._installRow.subtitle = `Source: extensions/${ext.slug}`;
             this._installBtn.set_label(ext.installedOnDisk ? 'Update' : 'Install');
             this._uninstallRow.visible = ext.installedOnDisk;
+        }
+
+        this._syncDependencyGroup(ext);
+    }
+
+    _syncDependencyGroup(ext) {
+        if (!this._depsGroup)
+            return;
+
+        const specs = ext ? getDependenciesForExtension(ext.uuid) : [];
+        if (!ext || specs.length === 0) {
+            this._depsGroup.visible = false;
+            return;
+        }
+
+        this._depsGroup.visible = true;
+        for (const row of this._depRows)
+            this._depsGroup.remove(row);
+        this._depRows.length = 0;
+
+        const report = this._dependencyReports.get(ext.uuid);
+        if (!report) {
+            this._depsUpdatesBtn.visible = false;
+            this._depsGroup.description = 'Checking local package cache and tool versions…';
+            const loadingRow = new Adw.ActionRow({
+                title: 'Scanning local CLI tools…',
+                subtitle: 'Reading installed versions and local distro cache (offline).',
+            });
+            loadingRow.add_suffix(new Gtk.Spinner({spinning: true, valign: Gtk.Align.CENTER}));
+            this._depsGroup.add(loadingRow);
+            this._depRows.push(loadingRow);
+            return;
+        }
+
+        this._depsUpdatesBtn.visible = report.pendingCount > 0;
+        const sourceLabel = report.backend === 'local-only'
+            ? 'local version baseline'
+            : `${report.backend} local cache`;
+        this._depsGroup.description = report.pendingCount > 0
+            ? `${report.pendingCount} CLI tool update(s) detected via ${sourceLabel} (offline).`
+            : `All installed CLI tools are up to date via ${sourceLabel} (offline).`;
+
+        for (const item of report.reports) {
+            const row = new Adw.ActionRow({
+                title: item.label,
+                subtitle: item.summary,
+            });
+            const pill = new Gtk.Label({
+                valign: Gtk.Align.CENTER,
+                css_classes: ['nomon-manager-pill'],
+            });
+            if (item.status === 'update-available') {
+                pill.set_label('Update');
+                pill.add_css_class('nomon-manager-pill-warning');
+            } else if (item.status === 'outdated-floor') {
+                pill.set_label('Outdated');
+                pill.add_css_class('nomon-manager-pill-error');
+            } else if (item.status === 'up-to-date') {
+                pill.set_label('Up to date');
+                pill.add_css_class('nomon-manager-pill-neutral');
+            } else {
+                pill.set_label('Missing');
+                pill.add_css_class('nomon-manager-pill-neutral');
+            }
+            row.add_suffix(pill);
+            this._depsGroup.add(row);
+            this._depRows.push(row);
         }
     }
 

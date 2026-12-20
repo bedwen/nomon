@@ -1,0 +1,246 @@
+/**
+ * extensions/file/logic/radialGeometry.js
+ *
+ * Pure geometry, angle math, hit-testing, and monitor work-area clamping
+ * for the Nomon File radial wheel menu. Zero GI/Shell dependencies.
+ */
+
+export const WHEEL_INNER_DEAD_ZONE = 34;
+export const WHEEL_RADIUS = 132;
+export const OUTER_RING_INNER = 140;
+export const OUTER_RING_OUTER = 204;
+export const CANVAS_MARGIN = 24;
+export const WHEEL_CANVAS_SIZE = (OUTER_RING_OUTER + CANVAS_MARGIN) * 2;
+
+const TWO_PI = Math.PI * 2;
+
+/**
+ * Normalizes any angle in radians into [0, 2*PI).
+ *
+ * @param {number} rad
+ * @returns {number}
+ */
+export function normalizeAngle(rad) {
+    if (!Number.isFinite(rad))
+        return 0;
+    const mod = rad % TWO_PI;
+    return mod < 0 ? mod + TWO_PI : mod;
+}
+
+/**
+ * Computes evenly spaced primary slice angle ranges starting from startAngle.
+ *
+ * @param {number} count Number of slices.
+ * @param {number} [startAngle=-Math.PI / 2] Starting angle (top center by default).
+ * @returns {Array<{index: number, start: number, end: number, mid: number, span: number}>}
+ */
+export function computeSliceAngles(count, startAngle = -Math.PI / 2) {
+    if (!Number.isFinite(count) || count <= 0)
+        return [];
+
+    const total = Math.floor(count);
+    const span = TWO_PI / total;
+    const slices = [];
+
+    for (let i = 0; i < total; i++) {
+        const start = startAngle + i * span;
+        const end = start + span;
+        slices.push({
+            index: i,
+            start,
+            end,
+            mid: start + span / 2,
+            span,
+        });
+    }
+
+    return slices;
+}
+
+/**
+ * Computes outer sub-arc slice angles centered around a parent slice midpoint.
+ * Automatically shrinks sliceSpan if needed so the arc never overlaps itself.
+ *
+ * @param {number} parentMid Midpoint angle of the parent slice in radians.
+ * @param {number} count Number of sub-actions.
+ * @param {number} [sliceSpan=Math.PI / 6] Preferred angular width per sub-slice.
+ * @param {number} [gapRad=0.04] Small angular gap between adjacent sub-slices.
+ * @returns {Array<{index: number, start: number, end: number, mid: number, span: number}>}
+ */
+export function computeSubArcAngles(parentMid, count, sliceSpan = Math.PI / 6, gapRad = 0.04) {
+    if (!Number.isFinite(count) || count <= 0)
+        return [];
+
+    const total = Math.floor(count);
+    const maxTotalSpan = Math.min(Math.PI * 1.4, TWO_PI - gapRad * total);
+    const effectiveGap = total > 1 ? Math.max(0, gapRad) : 0;
+    const effectiveSpan = Math.min(
+        sliceSpan,
+        (maxTotalSpan - effectiveGap * (total - 1)) / total
+    );
+    const totalSpan = effectiveSpan * total + effectiveGap * (total - 1);
+    const firstStart = parentMid - totalSpan / 2;
+
+    const subSlices = [];
+    for (let i = 0; i < total; i++) {
+        const start = firstStart + i * (effectiveSpan + effectiveGap);
+        const end = start + effectiveSpan;
+        subSlices.push({
+            index: i,
+            start,
+            end,
+            mid: start + effectiveSpan / 2,
+            span: effectiveSpan,
+        });
+    }
+
+    return subSlices;
+}
+
+/**
+ * Tests whether a normalized angle lies inside the counterclockwise angular
+ * interval [start, end] (handling wraparound across 0 / 2*PI).
+ *
+ * @param {number} angle
+ * @param {number} start
+ * @param {number} end
+ * @returns {boolean}
+ */
+export function isAngleInArc(angle, start, end) {
+    const span = end - start;
+    if (span >= TWO_PI - 1e-9)
+        return true;
+    if (span <= 0)
+        return false;
+
+    const rel = normalizeAngle(angle - start);
+    return rel >= 0 && rel <= span + 1e-9;
+}
+
+/**
+ * Performs hit-testing against the radial wheel and optional active sub-arc.
+ *
+ * @param {number} dx Pointer X offset from wheel center.
+ * @param {number} dy Pointer Y offset from wheel center.
+ * @param {Array<{index: number, start: number, end: number}>} slices Primary ring slices.
+ * @param {Array<{index: number, start: number, end: number}>|null} [activeSubSlices=null] Outer ring sub-slices.
+ * @param {object} [options]
+ * @param {number} [options.innerDeadZone=WHEEL_INNER_DEAD_ZONE]
+ * @param {number} [options.wheelRadius=WHEEL_RADIUS]
+ * @param {number} [options.outerInner=OUTER_RING_INNER]
+ * @param {number} [options.outerOuter=OUTER_RING_OUTER]
+ * @returns {{zone: 'dead'|'inner'|'outer'|'outside', sliceIndex: number, subIndex: number, distance: number, angle: number}}
+ */
+export function hitTestRadial(
+    dx,
+    dy,
+    slices = [],
+    activeSubSlices = null,
+    {
+        innerDeadZone = WHEEL_INNER_DEAD_ZONE,
+        wheelRadius = WHEEL_RADIUS,
+        outerInner = OUTER_RING_INNER,
+        outerOuter = OUTER_RING_OUTER,
+    } = {}
+) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy))
+        return {zone: 'outside', sliceIndex: -1, subIndex: -1, distance: Infinity, angle: 0};
+
+    const distance = Math.hypot(dx, dy);
+    const angle = normalizeAngle(Math.atan2(dy, dx));
+
+    if (distance < innerDeadZone)
+        return {zone: 'dead', sliceIndex: -1, subIndex: -1, distance, angle};
+
+    if (distance <= wheelRadius) {
+        for (let i = 0; i < slices.length; i++) {
+            const slice = slices[i];
+            if (isAngleInArc(angle, slice.start, slice.end))
+                return {zone: 'inner', sliceIndex: slice.index ?? i, subIndex: -1, distance, angle};
+        }
+        return {zone: 'outside', sliceIndex: -1, subIndex: -1, distance, angle};
+    }
+
+    if (Array.isArray(activeSubSlices) && activeSubSlices.length > 0 && distance <= outerOuter) {
+        // Treat the tiny gap between wheelRadius and outerInner as outer band so
+        // fluid outward motion never flickers off the sub-arc.
+        if (distance >= Math.min(wheelRadius, outerInner)) {
+            for (let i = 0; i < activeSubSlices.length; i++) {
+                const sub = activeSubSlices[i];
+                if (isAngleInArc(angle, sub.start, sub.end)) {
+                    return {
+                        zone: 'outer',
+                        sliceIndex: -1,
+                        subIndex: sub.index ?? i,
+                        distance,
+                        angle,
+                    };
+                }
+            }
+        }
+    }
+
+    return {zone: 'outside', sliceIndex: -1, subIndex: -1, distance, angle};
+}
+
+/**
+ * Computes polar-to-cartesian coordinates relative to (cx, cy).
+ *
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} radius
+ * @param {number} angle
+ * @returns {{x: number, y: number}}
+ */
+export function polarToCartesian(cx, cy, radius, angle) {
+    return {
+        x: cx + Math.cos(angle) * radius,
+        y: cy + Math.sin(angle) * radius,
+    };
+}
+
+/**
+ * Clamps the radial menu canvas origin so the wheel stays fully inside the
+ * monitor work area while centering as closely as possible on the pointer.
+ *
+ * @param {number} pointerX
+ * @param {number} pointerY
+ * @param {number} canvasSize Square canvas dimension in logical pixels.
+ * @param {{x: number, y: number, width: number, height: number}} workArea
+ * @param {number} [padding=12] Minimum distance from work-area edges.
+ * @returns {{x: number, y: number, centerX: number, centerY: number}}
+ */
+export function clampWheelPosition(pointerX, pointerY, canvasSize, workArea, padding = 12) {
+    const size = Number.isFinite(canvasSize) && canvasSize > 0 ? canvasSize : WHEEL_CANVAS_SIZE;
+    const safePadding = Number.isFinite(padding) && padding >= 0 ? padding : 0;
+
+    const waX = Number.isFinite(workArea?.x) ? workArea.x : 0;
+    const waY = Number.isFinite(workArea?.y) ? workArea.y : 0;
+    const waW = Number.isFinite(workArea?.width) && workArea.width > 0 ? workArea.width : size;
+    const waH = Number.isFinite(workArea?.height) && workArea.height > 0 ? workArea.height : size;
+
+    const half = size / 2;
+    const idealX = (Number.isFinite(pointerX) ? pointerX : waX + waW / 2) - half;
+    const idealY = (Number.isFinite(pointerY) ? pointerY : waY + waH / 2) - half;
+
+    const minX = waX + safePadding;
+    const maxX = waX + waW - size - safePadding;
+    const minY = waY + safePadding;
+    const maxY = waY + waH - size - safePadding;
+
+    const x = maxX >= minX
+        ? Math.min(Math.max(idealX, minX), maxX)
+        : waX + (waW - size) / 2;
+    const y = maxY >= minY
+        ? Math.min(Math.max(idealY, minY), maxY)
+        : waY + (waH - size) / 2;
+
+    const roundedX = Math.round(x);
+    const roundedY = Math.round(y);
+    return {
+        x: roundedX,
+        y: roundedY,
+        centerX: roundedX + half,
+        centerY: roundedY + half,
+    };
+}

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.nomon-file" path="/org/gnome/shell/extensions/nomon-file/">
+    <key name="trigger-modifier" type="s">
+      <choices>
+        <choice value="super"/>
+        <choice value="ctrl-shift"/>
+        <choice value="alt-shift"/>
+        <choice value="ctrl-alt"/>
+      </choices>
+      <default>'super'</default>
+      <summary>Trigger modifier for right-click</summary>
+      <description>Modifier combination held with the right mouse button to open the radial file action menu at the cursor.</description>
+    </key>
+    <key name="enable-drag-drop-capsule" type="b">
+      <default>true</default>
+      <summary>Show drag-and-drop capsule</summary>
+      <description>Display an obsidian drop-zone capsule near the cursor during file drag operations so files can be dropped onto Nomon File.</description>
+    </key>
+    <key name="output-suffix" type="s">
+      <default>'_edited'</default>
+      <summary>Output filename suffix</summary>
+      <description>Suffix appended to non-destructive output filenames before the extension when saving edited copies or resolving naming collisions.</description>
+    </key>
+    <key name="prefer-direct-conversion-name" type="b">
+      <default>true</default>
+      <summary>Prefer clean filename for format conversions</summary>
+      <description>Use the original stem with the new extension when converting formats if that filename does not already exist; fall back to the edited suffix on collision.</description>
+    </key>
+    <key name="command-timeout-seconds" type="i">
+      <default>120</default>
+      <range min="10" max="600"/>
+      <summary>Subprocess timeout in seconds</summary>
+      <description>Maximum execution time allowed for each local CLI tool invocation before it is terminated.</description>
+    </key>
+    <key name="max-file-size-mb" type="i">
+      <default>512</default>
+      <range min="10" max="4096"/>
+      <summary>Maximum input file size in MB</summary>
+      <description>Safety limit preventing oversized input files from exhausting memory or disk space during local processing.</description>
+    </key>
+    <key name="image-resize-preset" type="s">
+      <choices>
+        <choice value="web"/>
+        <choice value="half"/>
+        <choice value="1920"/>
+      </choices>
+      <default>'web'</default>
+      <summary>Default image compression preset</summary>
+      <description>Preset used by the quick image compress action (web optimize, 50% scale, or 1920px max edge).</description>
+    </key>
+    <key name="pdf-compress-preset" type="s">
+      <choices>
+        <choice value="ebook"/>
+        <choice value="screen"/>
+        <choice value="printer"/>
+      </choices>
+      <default>'ebook'</default>
+      <summary>Default PDF compression preset</summary>
+      <description>Ghostscript PDFSETTINGS preset used when compressing PDF documents.</description>
+    </key>
+    <key name="nautilus-integration-enabled" type="b">
+      <default>false</default>
+      <summary>Enable Files script integration</summary>
+      <description>Install the optional helper script in the local file manager scripts directory to invoke Nomon File over D-Bus without copying to the clipboard.</description>
+    </key>
+    <key name="notify-tool-updates" type="b">
+      <default>true</default>
+      <summary>Notify on CLI security updates</summary>
+      <description>Periodically check the local system package cache (offline, at most once per week) and show a notification when security-sensitive CLI tools used by Nomon File have updates available.</description>
+    </key>
+    <key name="last-tool-update-check" type="x">
+      <default>0</default>
+      <summary>Last offline CLI update check timestamp</summary>
+      <description>UNIX epoch timestamp in seconds of the most recent periodic local-cache CLI tool update check.</description>
+    </key>
+  </schema>
+</schemalist>

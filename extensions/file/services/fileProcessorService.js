@@ -1,0 +1,363 @@
+/**
+ * extensions/file/services/fileProcessorService.js
+ *
+ * Non-destructive, staging-isolated asynchronous file processor.
+ * - Validates input file sizes against configured limits before execution.
+ * - Runs every operation inside a fresh `/tmp/nomon-file-XXXXXX/` directory.
+ * - Verifies `exitStatus === 0` and staged output exists with `size > 0`
+ *   before writing a collision-safe output file to the original directory.
+ * - Provides native GJS Cairo.PdfSurface + GdkPixbuf fallback for Image->PDF
+ *   and streaming async SHA-256 checksum calculation via GLib.Checksum.
+ * - Zero synchronous I/O.
+ */
+
+import Cairo from 'cairo';
+import Gdk from 'gi://Gdk';
+import GdkPixbuf from 'gi://GdkPixbuf';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {execCommand, listDirectory} from '../lib/shared/async.js';
+import {buildActionPlan} from '../logic/commandBuilder.js';
+import {buildOutputPath, isSafeOutputPath, joinPath} from '../logic/outputNaming.js';
+import {extractFileMetadata} from '../logic/uriParser.js';
+
+Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
+Gio._promisify(Gio.File.prototype, 'copy_async', 'copy_finish');
+Gio._promisify(Gio.File.prototype, 'read_async', 'read_finish');
+Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async', 'read_bytes_finish');
+Gio._promisify(Gio.InputStream.prototype, 'close_async', 'close_finish');
+
+const HASH_CHUNK_BYTES = 65536;
+const BYTES_PER_MIB = 1024 * 1024;
+
+/**
+ * Returns a file's size in bytes asynchronously, or -1 if inaccessible.
+ *
+ * @param {string} filePath
+ * @param {Gio.Cancellable|null} cancellable
+ * @returns {Promise<number>}
+ */
+async function getFileSizeAsync(filePath, cancellable = null) {
+    try {
+        const file = Gio.File.new_for_path(filePath);
+        const info = await file.query_info_async(
+            'standard::size',
+            Gio.FileQueryInfoFlags.NONE,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        return info.get_size();
+    } catch {
+        return -1;
+    }
+}
+
+/**
+ * Loads a GdkPixbuf asynchronously from a local image file.
+ *
+ * @param {string} filePath
+ * @param {Gio.Cancellable|null} cancellable
+ * @returns {Promise<GdkPixbuf.Pixbuf>}
+ */
+function loadPixbufAsync(filePath, cancellable = null) {
+    return new Promise((resolve, reject) => {
+        const file = Gio.File.new_for_path(filePath);
+        file.read_async(GLib.PRIORITY_DEFAULT, cancellable, (_src, readRes) => {
+            let stream;
+            try {
+                stream = file.read_finish(readRes);
+            } catch (err) {
+                reject(err);
+                return;
+            }
+            GdkPixbuf.Pixbuf.new_from_stream_async(stream, cancellable, (_s, pixRes) => {
+                let pixbuf;
+                try {
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(pixRes);
+                } catch (err) {
+                    stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+                    reject(err);
+                    return;
+                }
+                stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+                resolve(pixbuf);
+            });
+        });
+    });
+}
+
+/**
+ * Renders one or more image files losslessly into a PDF using native GJS
+ * Cairo.PdfSurface and GdkPixbuf (used when `img2pdf` is not installed).
+ *
+ * @param {string[]} inputPaths
+ * @param {string} outputPath
+ * @param {Gio.Cancellable|null} cancellable
+ * @returns {Promise<void>}
+ */
+async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable = null) {
+    let surface = null;
+    try {
+        for (let i = 0; i < inputPaths.length; i++) {
+            if (cancellable?.is_cancelled())
+                throw new Error('Cancelled');
+
+            const raw = await loadPixbufAsync(inputPaths[i], cancellable);
+            const pixbuf = raw.apply_embedded_orientation?.() ?? raw;
+            const width = Math.max(1, pixbuf.get_width());
+            const height = Math.max(1, pixbuf.get_height());
+
+            if (!surface) {
+                surface = new Cairo.PdfSurface(outputPath, width, height);
+            } else {
+                surface.setSize(width, height);
+            }
+
+            const cr = new Cairo.Context(surface);
+            Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0);
+            cr.paint();
+            cr.showPage();
+            cr.$dispose();
+        }
+    } finally {
+        surface?.finish?.();
+    }
+}
+
+/**
+ * Computes a streaming SHA-256 hex digest of a file without blocking the main thread.
+ *
+ * @param {string} filePath
+ * @param {Gio.Cancellable|null} cancellable
+ * @returns {Promise<string>}
+ */
+export async function computeSha256Async(filePath, cancellable = null) {
+    const file = Gio.File.new_for_path(filePath);
+    const stream = await file.read_async(GLib.PRIORITY_DEFAULT, cancellable);
+    const checksum = new GLib.Checksum(GLib.ChecksumType.SHA256);
+
+    try {
+        for (;;) {
+            if (cancellable?.is_cancelled())
+                throw new Error('Checksum cancelled');
+
+            const bytes = await stream.read_bytes_async(
+                HASH_CHUNK_BYTES,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+            if (!bytes || bytes.get_size() === 0)
+                break;
+
+            const chunk = bytes.get_data();
+            if (chunk && chunk.length > 0)
+                checksum.update(chunk);
+        }
+    } finally {
+        await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+    }
+
+    return checksum.get_string();
+}
+
+export class FileProcessorService {
+    /**
+     * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
+     * @param {import('gi://Gio').Settings} settings
+     * @param {import('./toolDetectorService.js').ToolDetectorService} toolDetector
+     */
+    constructor(tracker, settings, toolDetector) {
+        this._tracker = tracker;
+        this._settings = settings;
+        this._toolDetector = toolDetector;
+    }
+
+    /**
+     * Validates that every input file exists and does not exceed `max-file-size-mb`.
+     *
+     * @param {string[]} inputPaths
+     * @param {Gio.Cancellable} cancellable
+     */
+    async _validateInputSizes(inputPaths, cancellable) {
+        const maxMb = this._settings.get_int('max-file-size-mb');
+        const maxBytes = maxMb * BYTES_PER_MIB;
+
+        for (const fp of inputPaths) {
+            const size = await getFileSizeAsync(fp, cancellable);
+            if (size < 0)
+                throw new Error(`Cannot read file: ${extractFileMetadata(fp).basename}`);
+            if (size > maxBytes) {
+                const name = extractFileMetadata(fp).basename;
+                throw new Error(`${name} exceeds the ${maxMb} MB safety limit.`);
+            }
+        }
+    }
+
+    /**
+     * Creates a unique temporary staging directory (mode 0700) asynchronously.
+     *
+     * @param {string} prefix
+     * @param {Gio.Cancellable} cancellable
+     * @returns {Promise<string>}
+     */
+    async _createTempDir(prefix, cancellable) {
+        const tmpRoot = GLib.get_tmp_dir();
+        const res = await execCommand(
+            ['mktemp', '-d', '-p', tmpRoot, `${prefix}-XXXXXX`],
+            {cancellable, timeoutMs: 5000}
+        );
+        const dirPath = res.stdout.trim();
+        if (!res.ok || !dirPath)
+            throw new Error('Failed to create isolated staging directory.');
+        return dirPath;
+    }
+
+    /**
+     * Removes temporary staging directories safely in the background.
+     *
+     * @param {string[]} dirs
+     */
+    async _cleanupTempDirs(dirs) {
+        for (const dir of dirs) {
+            if (!dir || !dir.startsWith(GLib.get_tmp_dir()))
+                continue;
+            await execCommand(['rm', '-rf', '--', dir], {timeoutMs: 10000}).catch(() => {});
+        }
+    }
+
+    /**
+     * Executes a radial menu action safely on the selected file paths.
+     *
+     * @param {object} action Action descriptor from `buildMenuSlices`.
+     * @param {string[]} inputPaths Absolute paths to input files.
+     * @returns {Promise<{ok: boolean, message: string, outputPaths?: string[], checksum?: string}>}
+     */
+    async executeAction(action, inputPaths) {
+        if (!action || !Array.isArray(inputPaths) || inputPaths.length === 0)
+            throw new Error('No files selected.');
+
+        const cancellable = this._tracker.createCancellable();
+        const timeoutMs = Math.max(10, this._settings.get_int('command-timeout-seconds')) * 1000;
+        const suffix = this._settings.get_string('output-suffix');
+        const preferDirect = this._settings.get_boolean('prefer-direct-conversion-name');
+        const availableTools = await this._toolDetector.detectAsync();
+
+        if (action.action === 'sha256') {
+            await this._validateInputSizes(inputPaths, cancellable);
+            const lines = [];
+            for (const fp of inputPaths) {
+                const digest = await computeSha256Async(fp, cancellable);
+                lines.push(inputPaths.length === 1 ? digest : `${digest}  ${extractFileMetadata(fp).basename}`);
+            }
+            const checksum = lines.join('\n');
+            return {
+                ok: true,
+                checksum,
+                message: inputPaths.length === 1
+                    ? `SHA-256 copied (${checksum.slice(0, 12)}…)`
+                    : `Copied SHA-256 for ${inputPaths.length} files`,
+            };
+        }
+
+        await this._validateInputSizes(inputPaths, cancellable);
+
+        const tempDirs = [];
+        try {
+            const stagingDir = await this._createTempDir('nomon-file', cancellable);
+            tempDirs.push(stagingDir);
+
+            let profileDir = '';
+            const needsProfile = action.action === 'convert' && action.tool === 'libreoffice';
+            if (needsProfile) {
+                profileDir = await this._createTempDir('nomon-lo', cancellable);
+                tempDirs.push(profileDir);
+            }
+
+            const firstMeta = extractFileMetadata(inputPaths[0]);
+            const isMultiOp = action.action === 'archive' || action.action === 'merge-pdf';
+            const operationType = action.action === 'archive'
+                ? 'archive'
+                : (action.action === 'merge-pdf'
+                    ? 'merge'
+                    : (action.action === 'convert' ? 'convert' : 'same-format'));
+
+            const targetExt = action.targetExt ?? firstMeta.ext;
+            const stagingOut = joinPath(
+                stagingDir,
+                targetExt ? `output.${targetExt}` : 'output'
+            );
+
+            const workPaths = isMultiOp ? inputPaths : [inputPaths[0]];
+            const plan = buildActionPlan({
+                action,
+                inputPaths: workPaths,
+                stagingDir,
+                profileDir,
+                stagingOut,
+                timeoutSec: Math.floor(timeoutMs / 1000),
+                availableTools,
+            });
+
+            if (plan.strategy === 'mat2-staged-copy') {
+                const src = Gio.File.new_for_path(workPaths[0]);
+                const dst = Gio.File.new_for_path(plan.stagedInputCopy);
+                await src.copy_async(
+                    dst,
+                    Gio.FileCopyFlags.OVERWRITE,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable,
+                    null
+                );
+            }
+
+            if (plan.strategy === 'gjs-cairo-pdf') {
+                await renderImagesToPdfAsync(plan.inputPaths, plan.expectedOutput, cancellable);
+            } else {
+                const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+                if (!res.ok || res.exitStatus !== 0) {
+                    const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
+                    throw new Error(detail || `${plan.tool} exited with status ${res.exitStatus}.`);
+                }
+            }
+
+            const producedSize = await getFileSizeAsync(plan.expectedOutput, cancellable);
+            if (producedSize <= 0)
+                throw new Error(`Expected output was not produced or is empty (${plan.tool}).`);
+
+            const outputDir = firstMeta.dir || GLib.get_home_dir();
+            const existingNames = await listDirectory(outputDir, cancellable).catch(() => []);
+            const finalPath = buildOutputPath({
+                inputPath: inputPaths[0],
+                outputDir,
+                operationType,
+                targetExt,
+                existingNames,
+                suffix,
+                preferDirectConversionName: preferDirect,
+            });
+
+            if (!isSafeOutputPath(finalPath, inputPaths))
+                throw new Error('Refused unsafe output path to protect original files.');
+
+            const stagedFile = Gio.File.new_for_path(plan.expectedOutput);
+            const finalFile = Gio.File.new_for_path(finalPath);
+            await stagedFile.copy_async(
+                finalFile,
+                Gio.FileCopyFlags.NONE,
+                GLib.PRIORITY_DEFAULT,
+                cancellable,
+                null
+            );
+
+            const finalName = extractFileMetadata(finalPath).basename;
+            return {
+                ok: true,
+                outputPaths: [finalPath],
+                message: `Saved ${finalName}`,
+            };
+        } finally {
+            await this._cleanupTempDirs(tempDirs);
+        }
+    }
+}

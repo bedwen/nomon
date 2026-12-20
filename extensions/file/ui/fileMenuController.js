@@ -1,0 +1,162 @@
+/**
+ * extensions/file/ui/fileMenuController.js
+ *
+ * Thin UI orchestrator coordinating RadialMenuView, DropCapsuleView,
+ * monitor work-area clamping, and modal grab lifecycle via narrow injected
+ * callbacks. Zero `../services/` imports.
+ */
+
+import Shell from 'gi://Shell';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+import {buildMenuSlices} from '../logic/toolCapabilities.js';
+import {DropCapsuleView} from './dropCapsuleView.js';
+import {RadialMenuView} from './radialMenuView.js';
+
+export class FileMenuController {
+    /**
+     * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
+     * @param {object} deps
+     * @param {() => Promise<string[]>} deps.readClipboardFiles
+     * @param {(uris: string[]) => Promise<string[]>} deps.resolveUris
+     * @param {() => Promise<Record<string, boolean>>} deps.detectTools
+     * @param {() => {imageResizePreset: string, pdfCompressPreset: string}} deps.getPresets
+     * @param {(action: object, filePaths: string[]) => Promise<void>} deps.executeAction
+     */
+    constructor(tracker, deps) {
+        this._tracker = tracker;
+        this._deps = deps;
+        this._grab = null;
+        this._currentFiles = [];
+        this._running = false;
+
+        this._radialView = new RadialMenuView(tracker, {
+            onSelectAction: action => this._handleSelectAction(action),
+            onDismiss: () => this.close(),
+        });
+
+        this._dropCapsule = new DropCapsuleView(tracker, {
+            onDrop: (_source, x, y) => {
+                // Read clipboard URIs on drop as a Wayland-safe universal source
+                this.openFromClipboard(x, y);
+            },
+        });
+
+        this._tracker.addCleanup(() => this._releaseGrab());
+    }
+
+    get isOpen() {
+        return this._radialView.isVisible;
+    }
+
+    _getWorkAreaAt(x, y) {
+        const idx = Main.layoutManager.findMonitorIndexForRect?.(x, y, 1, 1)
+            ?? Main.layoutManager.primaryIndex;
+        return Main.layoutManager.getWorkAreaForMonitor(idx);
+    }
+
+    _acquireGrab() {
+        this._releaseGrab();
+        try {
+            this._grab = Main.pushModal(this._radialView.actor, {
+                actionMode: Shell.ActionMode.POPUP,
+            });
+        } catch {
+            this._grab = null;
+        }
+        try {
+            global.stage.set_key_focus(this._radialView.actor);
+        } catch {
+            // Focus optional in headless environments
+        }
+    }
+
+    _releaseGrab() {
+        if (!this._grab)
+            return;
+        const grab = this._grab;
+        this._grab = null;
+        try {
+            Main.popModal(grab);
+        } catch {
+            // Grab already popped
+        }
+    }
+
+    async openFromClipboard(pointerX = null, pointerY = null) {
+        const [px, py] = pointerX !== null && pointerY !== null
+            ? [pointerX, pointerY]
+            : global.get_pointer();
+
+        const filePaths = await this._deps.readClipboardFiles();
+        await this.openForFiles(filePaths, px, py);
+    }
+
+    async openFromUris(uris, pointerX = null, pointerY = null) {
+        const [px, py] = pointerX !== null && pointerY !== null
+            ? [pointerX, pointerY]
+            : global.get_pointer();
+
+        const filePaths = await this._deps.resolveUris(uris);
+        await this.openForFiles(filePaths, px, py);
+    }
+
+    async openForFiles(filePaths, pointerX, pointerY) {
+        if (this._tracker.disposed)
+            return;
+
+        this._dropCapsule.hide();
+        this._currentFiles = Array.isArray(filePaths) ? [...filePaths] : [];
+
+        const availableTools = await this._deps.detectTools();
+        if (this._tracker.disposed)
+            return;
+
+        const presets = this._deps.getPresets();
+        const slices = buildMenuSlices(this._currentFiles, availableTools, presets);
+        const workArea = this._getWorkAreaAt(pointerX, pointerY);
+
+        this._radialView.open({
+            pointerX,
+            pointerY,
+            workArea,
+            filePaths: this._currentFiles,
+            slices,
+        });
+        this._acquireGrab();
+    }
+
+    async _handleSelectAction(action) {
+        if (this._running || this._currentFiles.length === 0)
+            return;
+
+        this._running = true;
+        this._radialView.setBusy(true, 'Processing…');
+        try {
+            await this._deps.executeAction(action, this._currentFiles);
+        } finally {
+            this._running = false;
+            this.close();
+        }
+    }
+
+    onDragBegin(x, y) {
+        if (!this._radialView.isVisible)
+            this._dropCapsule.showAt(x, y);
+    }
+
+    onDragMotion(x, y) {
+        if (!this._radialView.isVisible)
+            this._dropCapsule.moveTo(x, y);
+    }
+
+    onDragEnd() {
+        this._dropCapsule.hide();
+    }
+
+    close() {
+        this._releaseGrab();
+        this._radialView.close();
+    }
+}

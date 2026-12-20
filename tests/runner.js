@@ -29,6 +29,8 @@ import './waveBIslandShell.test.js';
 import './waveCPillSettings.test.js';
 import './insetGeometry.test.js';
 import './bspLayout.test.js';
+import './fileExtension.test.js';
+import './packageUpdates.test.js';
 import './manager.test.js';
 
 const loop = new GLib.MainLoop(null, false);
