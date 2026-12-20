@@ -2,7 +2,7 @@
   "uuid": "file@nomon.local",
   "name": "Nomon File",
   "description": "Cursor-centered radial file action menu for safe local conversion, metadata stripping, compression, archiving, and checksum inspection without overwriting originals.",
-  "shell-version": ["50"],
+  "shell-version": ["50", "51"],
   "settings-schema": "org.gnome.shell.extensions.nomon-file",
   "version": 1
 }

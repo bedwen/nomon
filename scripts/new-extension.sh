@@ -25,9 +25,6 @@ if [[ -d "$EXT_DIR" ]]; then
     exit 1
 fi
 
-SHELL_MAJOR="$(gnome-shell --version 2>/dev/null | sed -nE 's/.* ([0-9]+)\..*/\1/p' | head -n 1 || true)"
-SHELL_MAJOR="${SHELL_MAJOR:-50}"
-
 UUID="${SLUG}@nomon.local"
 SCHEMA_ID="org.gnome.shell.extensions.nomon-${SLUG}"
 SCHEMA_PATH="/org/gnome/shell/extensions/nomon-${SLUG}/"
@@ -39,7 +36,7 @@ cat > "$EXT_DIR/metadata.json" <<EOF
   "uuid": "${UUID}",
   "name": "${TITLE}",
   "description": "Lightweight, conflict-free GNOME Shell extension built with Nomon.",
-  "shell-version": ["${SHELL_MAJOR}"],
+  "shell-version": ["50", "51"],
   "settings-schema": "${SCHEMA_ID}",
   "version": 1
 }

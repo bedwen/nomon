@@ -169,18 +169,18 @@ validate_metadata_json() {
     local rel="$2"
 
     if command -v gjs >/dev/null 2>&1; then
-        if ! gjs -c "const GLib = imports.gi.GLib; const [, bytes] = GLib.file_get_contents(ARGV[0]); const m = JSON.parse(new TextDecoder().decode(bytes)); if (typeof m.uuid !== 'string' || !m.uuid || typeof m.name !== 'string' || !m.name || !Array.isArray(m['shell-version']) || m['shell-version'].length === 0) throw new Error('Missing required fields');" "$meta" 2>/dev/null; then
-            echo "[ERROR] Invalid metadata.json: $rel"
+        if ! gjs -c "const GLib = imports.gi.GLib; const [, bytes] = GLib.file_get_contents(ARGV[0]); const m = JSON.parse(new TextDecoder().decode(bytes)); const sv = m['shell-version']; if (typeof m.uuid !== 'string' || !m.uuid || typeof m.name !== 'string' || !m.name || !Array.isArray(sv) || sv.length === 0 || !sv.every(v => typeof v === 'string' && v.length > 0) || !sv.includes('50') || !sv.includes('51')) throw new Error('Missing required fields or shell-version 50/51');" "$meta" 2>/dev/null; then
+            echo "[ERROR] Invalid metadata.json (must declare uuid, name, and shell-version including \"50\" and \"51\"): $rel"
             ERRORS=$((ERRORS + 1))
         fi
     elif command -v jq >/dev/null 2>&1; then
-        if ! jq -e '(.uuid | type == "string" and length > 0) and (.name | type == "string" and length > 0) and (."shell-version" | type == "array" and length > 0)' "$meta" >/dev/null 2>&1; then
-            echo "[ERROR] Invalid metadata.json: $rel"
+        if ! jq -e '(.uuid | type == "string" and length > 0) and (.name | type == "string" and length > 0) and (."shell-version" | type == "array" and length > 0 and all(type == "string" and length > 0) and index("50") != null and index("51") != null)' "$meta" >/dev/null 2>&1; then
+            echo "[ERROR] Invalid metadata.json (must declare uuid, name, and shell-version including \"50\" and \"51\"): $rel"
             ERRORS=$((ERRORS + 1))
         fi
     elif command -v python3 >/dev/null 2>&1; then
-        if ! python3 -c "import json, sys; m = json.load(open(sys.argv[1], encoding='utf-8')); assert isinstance(m.get('uuid'), str) and m['uuid'] and isinstance(m.get('name'), str) and m['name'] and isinstance(m.get('shell-version'), list) and len(m['shell-version']) > 0" "$meta" 2>/dev/null; then
-            echo "[ERROR] Invalid metadata.json: $rel"
+        if ! python3 -c "import json, sys; m = json.load(open(sys.argv[1], encoding='utf-8')); sv = m.get('shell-version'); assert isinstance(m.get('uuid'), str) and m['uuid'] and isinstance(m.get('name'), str) and m['name'] and isinstance(sv, list) and len(sv) > 0 and all(isinstance(v, str) and v for v in sv) and '50' in sv and '51' in sv" "$meta" 2>/dev/null; then
+            echo "[ERROR] Invalid metadata.json (must declare uuid, name, and shell-version including \"50\" and \"51\"): $rel"
             ERRORS=$((ERRORS + 1))
         fi
     else
