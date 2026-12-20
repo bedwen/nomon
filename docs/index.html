@@ -312,30 +312,72 @@
             </div>
           </div>
 
-          <!-- Nomon Manager Split-View Window -->
+          <!-- Nomon Manager Split-View Window (matches GTK 4 / Libadwaita app) -->
           <div class="overlay-manager" id="managerOverlay" role="dialog" aria-label="Nomon Manager preview" aria-hidden="true" inert>
             <div class="manager-win">
               <aside class="mgr-sidebar">
-                <div class="mgr-brand">
-                  <img class="mgr-logo" src="./assets/nomon-logo.svg" alt="" aria-hidden="true">
-                  <img class="mgr-wordmark" src="./assets/nomon-wordmark-only.svg" alt="nomon">
+                <div class="mgr-headerbar">
+                  <div class="mgr-brand">
+                    <img class="mgr-wordmark" src="./assets/nomon-wordmark-only.svg" alt="nomon">
+                    <span class="mgr-brand-suffix">manager</span>
+                  </div>
+                  <div class="mgr-header-actions">
+                    <button class="mgr-hdr-btn" type="button" id="mgrRefreshBtn" title="Refresh extensions" aria-label="Refresh extensions">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5"/><path d="M13.5 2.5v3h-3"/></svg>
+                    </button>
+                    <button class="mgr-hdr-btn" type="button" id="mgrCheckBtn" title="Run quality checks" aria-label="Run quality checks">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>
+                    </button>
+                    <button class="mgr-hdr-btn" type="button" id="mgrInstallAllBtn" title="Install all extensions" aria-label="Install all extensions">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5M5 7.5l3 3 3-3M2.5 12.5h11"/></svg>
+                    </button>
+                  </div>
                 </div>
                 <div class="mgr-list" id="mgrList" role="listbox" aria-label="Nomon extensions"></div>
               </aside>
               <section class="mgr-detail">
-                <div class="mgr-detail-top">
-                  <div>
-                    <h3 id="mgrDetailTitle">Island</h3>
-                    <span class="mgr-detail-id" id="mgrDetailId">island@nomon.local</span>
-                  </div>
-                  <span class="mgr-status-pill" id="mgrDetailStatus">Active</span>
+                <div class="mgr-detail-bar">
+                  <button class="mgr-close-btn" type="button" id="mgrCloseBtn" title="Close Manager" aria-label="Close Manager">×</button>
                 </div>
-                <div class="mgr-preview-box" id="mgrPreviewBox" aria-hidden="true"></div>
-                <p class="mgr-detail-desc" id="mgrDetailDesc">Floating obsidian top bar with workspaces, media, notifications, and micro-capsule mode.</p>
-                <div class="mgr-actions">
-                  <button class="mgr-btn is-primary" type="button" id="mgrToggleBtn">Disable</button>
-                  <button class="mgr-btn" type="button" id="mgrPrefsBtn">Preferences</button>
-                  <button class="mgr-btn" type="button" id="mgrCheckBtn">Run Check</button>
+                <div class="mgr-detail-scroll">
+                  <div class="mgr-preview-card">
+                    <div class="mgr-preview-box" id="mgrPreviewBox" aria-hidden="true"></div>
+                  </div>
+
+                  <div class="mgr-hero-card">
+                    <div class="mgr-hero-top">
+                      <h3 id="mgrDetailTitle">Island</h3>
+                      <span class="mgr-version-pill" id="mgrVersionPill">v1</span>
+                      <span class="mgr-status-pill" id="mgrDetailStatus" hidden>Disabled</span>
+                    </div>
+                    <div class="mgr-detail-id" id="mgrDetailId">island@nomon.local</div>
+                    <p class="mgr-detail-desc" id="mgrDetailDesc">Floating obsidian top capsule with workspaces, live media, notifications, quick toggles, and micro-capsule mode.</p>
+                  </div>
+
+                  <div class="mgr-boxed-list">
+                    <div class="mgr-boxed-row">
+                      <span>Enabled</span>
+                      <button class="mgr-switch" type="button" id="mgrDetailSwitch" role="switch" aria-checked="true" aria-label="Enable selected extension"></button>
+                    </div>
+                    <div class="mgr-boxed-row">
+                      <span>Preferences</span>
+                      <button class="mgr-btn" type="button" id="mgrPrefsBtn">Open</button>
+                    </div>
+                  </div>
+
+                  <div class="mgr-group">
+                    <span class="mgr-group-label">Repository Package</span>
+                    <div class="mgr-boxed-list">
+                      <div class="mgr-boxed-row">
+                        <span>Update from Repository</span>
+                        <button class="mgr-btn is-suggested" type="button" id="mgrUpdateBtn">Update</button>
+                      </div>
+                      <div class="mgr-boxed-row">
+                        <span>Uninstall Extension</span>
+                        <button class="mgr-btn is-destructive" type="button" id="mgrUninstallBtn">Uninstall</button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </section>
             </div>

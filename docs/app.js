@@ -20,11 +20,11 @@ const SCENE_HINTS = {
 };
 
 const MANAGER_EXTS = [
-    {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating obsidian top bar with workspaces, media, notifications, quick controls, and micro-capsule mode.', preview: 'island'},
+    {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, category filters, pinned snippets, incognito pause, and color swatches.', preview: 'clip'},
+    {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, Merge PDF, and SHA-256 checksums.', preview: 'file'},
+    {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, automatic DND, and GTK 4 stats app.', preview: 'focus'},
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
-    {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, and SHA-256 checksums.', preview: 'file'},
-    {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, filters, pinned snippets, incognito mode, and color swatches.', preview: 'clip'},
-    {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, auto DND, and GTK 4 stats app.', preview: 'focus'},
+    {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating obsidian top capsule with workspaces, live media, notifications, quick toggles, and micro-capsule mode.', preview: 'island'},
 ];
 
 const FILE_SLICES = [
@@ -113,7 +113,12 @@ const mgrDetailId = document.getElementById('mgrDetailId');
 const mgrDetailStatus = document.getElementById('mgrDetailStatus');
 const mgrPreviewBox = document.getElementById('mgrPreviewBox');
 const mgrDetailDesc = document.getElementById('mgrDetailDesc');
-const mgrToggleBtn = document.getElementById('mgrToggleBtn');
+const mgrDetailSwitch = document.getElementById('mgrDetailSwitch');
+const mgrRefreshBtn = document.getElementById('mgrRefreshBtn');
+const mgrInstallAllBtn = document.getElementById('mgrInstallAllBtn');
+const mgrCloseBtn = document.getElementById('mgrCloseBtn');
+const mgrUpdateBtn = document.getElementById('mgrUpdateBtn');
+const mgrUninstallBtn = document.getElementById('mgrUninstallBtn');
 const mgrPrefsBtn = document.getElementById('mgrPrefsBtn');
 const mgrCheckBtn = document.getElementById('mgrCheckBtn');
 
@@ -427,6 +432,78 @@ function skipPhase() {
     render();
 }
 
+function buildManagerPreviewSvg(kind, isActive) {
+    const a = isActive ? '1' : '0.42';
+    const accent = isActive ? '#78aeed' : 'rgba(245,245,247,0.45)';
+    const pillStroke = isActive ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.12)';
+    const base = `
+        <rect width="440" height="176" rx="12" fill="#0d0f14"/>
+        <rect x="0" y="0" width="440" height="176" rx="12" fill="url(#mgrBgGrad)"/>
+        <defs><radialGradient id="mgrBgGrad" cx="50%" cy="105%" r="85%"><stop offset="0%" stop-color="#1b2230"/><stop offset="100%" stop-color="#0b0c10"/></radialGradient></defs>
+        <rect x="166" y="152" width="108" height="14" rx="7" fill="rgba(255,255,255,0.08)"/>
+        <rect x="176" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+        <rect x="190" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+        <rect x="204" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+        <rect x="218" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+    `;
+
+    if (kind === 'island') {
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="52" y="48" width="184" height="90" rx="9" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.07)"/>
+            <rect x="158" y="40" width="224" height="98" rx="10" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)"/>
+            <rect x="148" y="10" width="144" height="22" rx="11" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.2"/>
+            <rect x="158" y="18" width="14" height="6" rx="3" fill="#ffffff" opacity="${a}"/>
+            <circle cx="177" cy="21" r="2.2" fill="rgba(245,245,247,0.36)"/>
+            <rect x="204" y="18" width="32" height="6" rx="3" fill="#ffffff" opacity="${a}"/>
+            <rect x="260" y="17" width="2.2" height="8" rx="1.1" fill="#f5f5f7" opacity="${a}"/>
+            <rect x="264.5" y="15" width="2.2" height="12" rx="1.1" fill="#f5f5f7" opacity="${a}"/>
+            <rect x="269" y="18" width="2.2" height="6" rx="1.1" fill="#f5f5f7" opacity="${a}"/>
+            <circle cx="280" cy="21" r="3" fill="${accent}"/>
+        </svg>`;
+    }
+    if (kind === 'inset') {
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="0" y="0" width="440" height="14" fill="rgba(0,0,0,0.45)"/>
+            <rect x="26" y="24" width="190" height="118" rx="9" fill="rgba(255,255,255,0.06)" stroke="${isActive ? 'rgba(120,174,237,0.55)' : 'rgba(255,255,255,0.10)'}"/>
+            <rect x="226" y="24" width="188" height="54" rx="9" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.09)"/>
+            <rect x="226" y="88" width="188" height="54" rx="9" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.09)"/>
+        </svg>`;
+    }
+    if (kind === 'file') {
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <circle cx="220" cy="82" r="54" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="22" stroke-dasharray="60 8"/>
+            <circle cx="220" cy="82" r="54" fill="none" stroke="#ffffff" stroke-width="22" stroke-dasharray="58 282" transform="rotate(-90 220 82)" opacity="${a}"/>
+            <rect x="190" y="72" width="60" height="20" rx="10" fill="#0a0a0c" stroke="${pillStroke}"/>
+            <rect x="204" y="80" width="32" height="4" rx="2" fill="#f5f5f7" opacity="${a}"/>
+        </svg>`;
+    }
+    if (kind === 'clip') {
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="136" y="22" width="168" height="118" rx="14" fill="#0a0a0c" stroke="${pillStroke}"/>
+            <rect x="148" y="34" width="144" height="18" rx="6" fill="rgba(255,255,255,0.07)"/>
+            <rect x="148" y="60" width="144" height="20" rx="6" fill="#ffffff" opacity="${a}"/>
+            <rect x="156" y="65" width="10" height="10" rx="2.5" fill="#0a0a0c" opacity="0.75"/>
+            <rect x="172" y="68" width="84" height="4" rx="2" fill="#0a0a0c" opacity="0.8"/>
+            <rect x="148" y="86" width="144" height="20" rx="6" fill="rgba(255,255,255,0.06)"/>
+            <rect x="156" y="91" width="10" height="10" rx="2.5" fill="${accent}"/>
+            <rect x="172" y="94" width="76" height="4" rx="2" fill="#f5f5f7" opacity="0.7"/>
+            <rect x="148" y="112" width="144" height="18" rx="6" fill="rgba(255,255,255,0.06)"/>
+        </svg>`;
+    }
+    // focus
+    return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+        <rect x="92" y="44" width="256" height="94" rx="10" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.10)"/>
+        <circle cx="220" cy="91" r="24" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="4.5"/>
+        <circle cx="220" cy="91" r="24" fill="none" stroke="${accent}" stroke-width="4.5" stroke-dasharray="106 50" transform="rotate(-90 220 91)"/>
+        <rect x="116" y="10" width="112" height="22" rx="11" fill="#0a0a0c" stroke="rgba(255,255,255,0.18)"/>
+        <rect x="154" y="18" width="36" height="6" rx="3" fill="#ffffff" opacity="0.82"/>
+        <rect x="236" y="10" width="88" height="22" rx="11" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.2"/>
+        <circle cx="250" cy="21" r="3" fill="#ffffff" opacity="${a}"/>
+        <rect x="259" y="18" width="32" height="6" rx="3" fill="#ffffff" opacity="${a}"/>
+        <circle cx="308" cy="21" r="4" fill="rgba(255,255,255,0.28)"/>
+    </svg>`;
+}
+
 function renderManager() {
     mgrList.textContent = '';
     for (const ext of MANAGER_EXTS) {
@@ -435,10 +512,17 @@ function renderManager() {
         row.setAttribute('role', 'option');
         row.setAttribute('aria-selected', String(ext.id === state.selectedMgrId));
 
+        const info = document.createElement('div');
+        info.className = 'mgr-row-info';
         const name = document.createElement('span');
         name.className = 'mgr-row-name';
         name.textContent = ext.name;
-        row.appendChild(name);
+        const uuid = document.createElement('span');
+        uuid.className = 'mgr-row-uuid';
+        uuid.textContent = ext.uuid;
+        info.appendChild(name);
+        info.appendChild(uuid);
+        row.appendChild(info);
 
         const sw = document.createElement('button');
         sw.type = 'button';
@@ -464,34 +548,11 @@ function renderManager() {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId) || MANAGER_EXTS[0];
     mgrDetailTitle.textContent = active.name;
     mgrDetailId.textContent = active.uuid;
-    mgrDetailStatus.textContent = active.enabled ? 'Active' : 'Disabled';
-    mgrDetailStatus.classList.toggle('is-off', !active.enabled);
+    mgrDetailStatus.hidden = active.enabled;
+    mgrDetailStatus.textContent = active.enabled ? '' : 'Disabled';
     mgrDetailDesc.textContent = active.desc;
-    mgrToggleBtn.textContent = active.enabled ? 'Disable' : 'Enable';
-
-    mgrPreviewBox.textContent = '';
-    if (active.preview === 'island' || active.preview === 'focus') {
-        const pill = document.createElement('div');
-        pill.className = 'mgr-mini-pill';
-        const dot = document.createElement('span');
-        dot.className = 'mgr-mini-dot';
-        pill.appendChild(dot);
-        pill.appendChild(document.createTextNode(active.preview === 'focus' ? '18:52  |  25:00' : '1 · 18:52 · 100%'));
-        mgrPreviewBox.appendChild(pill);
-    } else if (active.preview === 'inset') {
-        const tiles = document.createElement('div');
-        tiles.className = 'mgr-mini-tiles';
-        tiles.appendChild(document.createElement('span'));
-        tiles.appendChild(document.createElement('span'));
-        mgrPreviewBox.appendChild(tiles);
-    } else {
-        const card = document.createElement('div');
-        card.className = 'mgr-mini-card';
-        card.textContent = active.preview === 'file'
-            ? 'Convert · Clean · Compress · Archive · SHA-256'
-            : 'Search clipboard & snippets…';
-        mgrPreviewBox.appendChild(card);
-    }
+    mgrDetailSwitch.setAttribute('aria-checked', String(active.enabled));
+    mgrPreviewBox.innerHTML = buildManagerPreviewSvg(active.preview, active.enabled);
 }
 
 function applyScene(id, options = {}) {
@@ -693,13 +754,24 @@ expMediaPlayBtn.addEventListener('click', () => {
     state.mediaPlaying = !state.mediaPlaying;
     render();
 });
-mgrToggleBtn.addEventListener('click', () => {
+mgrDetailSwitch.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
     if (!active)
         return;
     active.enabled = !active.enabled;
     showToast(`${active.name} ${active.enabled ? 'enabled' : 'disabled'}`);
     renderManager();
+});
+mgrRefreshBtn.addEventListener('click', () => showToast('Refreshed extensions from GNOME Shell'));
+mgrInstallAllBtn.addEventListener('click', () => showToast('All 5 extensions are up to date'));
+mgrCloseBtn.addEventListener('click', () => applyScene('focus'));
+mgrUpdateBtn.addEventListener('click', () => {
+    const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
+    showToast(`${active?.name || 'Extension'} updated`);
+});
+mgrUninstallBtn.addEventListener('click', () => {
+    const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
+    showToast(`Uninstall confirmation opened for ${active?.name || 'extension'}`);
 });
 mgrPrefsBtn.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
