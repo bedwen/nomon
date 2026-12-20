@@ -15,6 +15,44 @@ export const WHEEL_CANVAS_SIZE = (OUTER_RING_OUTER + CANVAS_MARGIN) * 2;
 const TWO_PI = Math.PI * 2;
 
 /**
+ * Normalizes a display scale factor to a positive finite number (default 1).
+ *
+ * @param {number} scaleFactor
+ * @returns {number}
+ */
+export function normalizeScaleFactor(scaleFactor) {
+    return Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+}
+
+/**
+ * Returns radial wheel dimensions scaled to physical stage pixels for the
+ * active display scale factor.
+ *
+ * @param {number} [scaleFactor=1]
+ * @returns {{
+ *   scaleFactor: number,
+ *   innerDeadZone: number,
+ *   wheelRadius: number,
+ *   outerInner: number,
+ *   outerOuter: number,
+ *   canvasMargin: number,
+ *   canvasSize: number,
+ * }}
+ */
+export function getScaledRadialMetrics(scaleFactor = 1) {
+    const scale = normalizeScaleFactor(scaleFactor);
+    return {
+        scaleFactor: scale,
+        innerDeadZone: WHEEL_INNER_DEAD_ZONE * scale,
+        wheelRadius: WHEEL_RADIUS * scale,
+        outerInner: OUTER_RING_INNER * scale,
+        outerOuter: OUTER_RING_OUTER * scale,
+        canvasMargin: CANVAS_MARGIN * scale,
+        canvasSize: Math.round(WHEEL_CANVAS_SIZE * scale),
+    };
+}
+
+/**
  * Normalizes any angle in radians into [0, 2*PI).
  *
  * @param {number} rad
@@ -125,10 +163,11 @@ export function isAngleInArc(angle, start, end) {
  * @param {Array<{index: number, start: number, end: number}>} slices Primary ring slices.
  * @param {Array<{index: number, start: number, end: number}>|null} [activeSubSlices=null] Outer ring sub-slices.
  * @param {object} [options]
- * @param {number} [options.innerDeadZone=WHEEL_INNER_DEAD_ZONE]
- * @param {number} [options.wheelRadius=WHEEL_RADIUS]
- * @param {number} [options.outerInner=OUTER_RING_INNER]
- * @param {number} [options.outerOuter=OUTER_RING_OUTER]
+ * @param {number} [options.scaleFactor=1]
+ * @param {number|null} [options.innerDeadZone=null]
+ * @param {number|null} [options.wheelRadius=null]
+ * @param {number|null} [options.outerInner=null]
+ * @param {number|null} [options.outerOuter=null]
  * @returns {{zone: 'dead'|'inner'|'outer'|'outside', sliceIndex: number, subIndex: number, distance: number, angle: number}}
  */
 export function hitTestRadial(
@@ -137,22 +176,29 @@ export function hitTestRadial(
     slices = [],
     activeSubSlices = null,
     {
-        innerDeadZone = WHEEL_INNER_DEAD_ZONE,
-        wheelRadius = WHEEL_RADIUS,
-        outerInner = OUTER_RING_INNER,
-        outerOuter = OUTER_RING_OUTER,
+        scaleFactor = 1,
+        innerDeadZone = null,
+        wheelRadius = null,
+        outerInner = null,
+        outerOuter = null,
     } = {}
 ) {
     if (!Number.isFinite(dx) || !Number.isFinite(dy))
         return {zone: 'outside', sliceIndex: -1, subIndex: -1, distance: Infinity, angle: 0};
 
+    const metrics = getScaledRadialMetrics(scaleFactor);
+    const effInnerDeadZone = Number.isFinite(innerDeadZone) ? innerDeadZone : metrics.innerDeadZone;
+    const effWheelRadius = Number.isFinite(wheelRadius) ? wheelRadius : metrics.wheelRadius;
+    const effOuterInner = Number.isFinite(outerInner) ? outerInner : metrics.outerInner;
+    const effOuterOuter = Number.isFinite(outerOuter) ? outerOuter : metrics.outerOuter;
+
     const distance = Math.hypot(dx, dy);
     const angle = normalizeAngle(Math.atan2(dy, dx));
 
-    if (distance < innerDeadZone)
+    if (distance < effInnerDeadZone)
         return {zone: 'dead', sliceIndex: -1, subIndex: -1, distance, angle};
 
-    if (distance <= wheelRadius) {
+    if (distance <= effWheelRadius) {
         for (let i = 0; i < slices.length; i++) {
             const slice = slices[i];
             if (isAngleInArc(angle, slice.start, slice.end))
@@ -161,10 +207,10 @@ export function hitTestRadial(
         return {zone: 'outside', sliceIndex: -1, subIndex: -1, distance, angle};
     }
 
-    if (Array.isArray(activeSubSlices) && activeSubSlices.length > 0 && distance <= outerOuter) {
+    if (Array.isArray(activeSubSlices) && activeSubSlices.length > 0 && distance <= effOuterOuter) {
         // Treat the tiny gap between wheelRadius and outerInner as outer band so
         // fluid outward motion never flickers off the sub-arc.
-        if (distance >= Math.min(wheelRadius, outerInner)) {
+        if (distance >= Math.min(effWheelRadius, effOuterInner)) {
             for (let i = 0; i < activeSubSlices.length; i++) {
                 const sub = activeSubSlices[i];
                 if (isAngleInArc(angle, sub.start, sub.end)) {

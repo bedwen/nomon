@@ -22,13 +22,14 @@ import {NOMON_COLORS, NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {
     OUTER_RING_INNER,
     OUTER_RING_OUTER,
-    WHEEL_CANVAS_SIZE,
     WHEEL_INNER_DEAD_ZONE,
     WHEEL_RADIUS,
     clampWheelPosition,
     computeSliceAngles,
     computeSubArcAngles,
+    getScaledRadialMetrics,
     hitTestRadial,
+    normalizeScaleFactor,
     polarToCartesian,
 } from '../logic/radialGeometry.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
@@ -137,9 +138,53 @@ export class RadialMenuView {
         this._keyboardFocus = false;
         this._canvasX = 0;
         this._canvasY = 0;
+        this._scaleFactor = this._getScaleFactor();
+        this._lastPointerX = null;
+        this._lastPointerY = null;
+        this._lastWorkArea = null;
 
         this._buildActors();
         this._tracker.addCleanup(() => this._destroy());
+    }
+
+    _getScaleFactor() {
+        try {
+            const themeContext = St.ThemeContext.get_for_stage(global.stage);
+            return normalizeScaleFactor(themeContext?.scale_factor ?? 1);
+        } catch {
+            return 1;
+        }
+    }
+
+    _applyCanvasScale() {
+        if (!this._root || !this._canvas)
+            return;
+        const {canvasSize} = getScaledRadialMetrics(this._scaleFactor);
+        this._root.set_size(canvasSize, canvasSize);
+        this._canvas.set_size(canvasSize, canvasSize);
+    }
+
+    _onScaleFactorChanged() {
+        const nextScale = this._getScaleFactor();
+        if (nextScale === this._scaleFactor)
+            return;
+        this._scaleFactor = nextScale;
+        this._applyCanvasScale();
+        if (this._visible && this._root && this._lastWorkArea) {
+            const metrics = getScaledRadialMetrics(this._scaleFactor);
+            const pos = clampWheelPosition(
+                this._lastPointerX,
+                this._lastPointerY,
+                metrics.canvasSize,
+                this._lastWorkArea,
+                Math.round(12 * metrics.scaleFactor)
+            );
+            this._canvasX = pos.x;
+            this._canvasY = pos.y;
+            this._root.set_position(pos.x, pos.y);
+            this._updateTooltip();
+            this._canvas?.queue_repaint();
+        }
     }
 
     get isVisible() {
@@ -151,7 +196,7 @@ export class RadialMenuView {
     }
 
     _buildActors() {
-        const size = WHEEL_CANVAS_SIZE;
+        const {canvasSize: size} = getScaledRadialMetrics(this._scaleFactor);
         this._root = new St.Widget({
             style_class: 'nomon-file-wheel',
             width: size,
@@ -213,6 +258,17 @@ export class RadialMenuView {
         this._tracker.connect(this._root, 'button-press-event', (_actor, event) => this._onButtonPress(event));
         this._tracker.connect(this._root, 'key-press-event', (_actor, event) => this._onKeyPress(event));
 
+        try {
+            const themeContext = St.ThemeContext.get_for_stage(global.stage);
+            if (themeContext) {
+                this._tracker.connect(themeContext, 'notify::scale-factor', () => {
+                    this._onScaleFactorChanged();
+                });
+            }
+        } catch {
+            // Headless safety
+        }
+
         Main.layoutManager.addTopChrome(this._root, CHROME_OPTIONS);
     }
 
@@ -255,10 +311,11 @@ export class RadialMenuView {
         else
             this._tooltip.remove_style_class_name('nomon-file-tooltip-warn');
 
+        const metrics = getScaledRadialMetrics(this._scaleFactor);
         const [, natW] = this._tooltip.get_preferred_width(-1);
         this._tooltip.set_position(
-            Math.round((WHEEL_CANVAS_SIZE - natW) / 2),
-            WHEEL_CANVAS_SIZE - 26
+            Math.round((metrics.canvasSize - natW) / 2),
+            metrics.canvasSize - Math.round(26 * metrics.scaleFactor)
         );
         this._tooltip.show();
     }
@@ -301,7 +358,20 @@ export class RadialMenuView {
         this._keyboardFocus = false;
         this._busy = false;
 
-        const pos = clampWheelPosition(pointerX, pointerY, WHEEL_CANVAS_SIZE, workArea, 12);
+        this._scaleFactor = this._getScaleFactor();
+        this._applyCanvasScale();
+        const metrics = getScaledRadialMetrics(this._scaleFactor);
+        this._lastPointerX = pointerX;
+        this._lastPointerY = pointerY;
+        this._lastWorkArea = workArea;
+
+        const pos = clampWheelPosition(
+            pointerX,
+            pointerY,
+            metrics.canvasSize,
+            workArea,
+            Math.round(12 * metrics.scaleFactor)
+        );
         this._canvasX = pos.x;
         this._canvasY = pos.y;
 
@@ -401,7 +471,7 @@ export class RadialMenuView {
 
     _getPointerOffset(event) {
         const [ex, ey] = event.get_coords();
-        const half = WHEEL_CANVAS_SIZE / 2;
+        const half = getScaledRadialMetrics(this._scaleFactor).canvasSize / 2;
         return {
             dx: ex - (this._canvasX + half),
             dy: ey - (this._canvasY + half),
@@ -413,7 +483,9 @@ export class RadialMenuView {
             return Clutter.EVENT_PROPAGATE;
 
         const {dx, dy} = this._getPointerOffset(event);
-        const hit = hitTestRadial(dx, dy, this._sliceAngles, this._activeSubSlices);
+        const hit = hitTestRadial(dx, dy, this._sliceAngles, this._activeSubSlices, {
+            scaleFactor: this._scaleFactor,
+        });
 
         let changed = false;
         if (hit.zone === 'inner') {
@@ -495,7 +567,9 @@ export class RadialMenuView {
             return Clutter.EVENT_STOP;
 
         const {dx, dy} = this._getPointerOffset(event);
-        const hit = hitTestRadial(dx, dy, this._sliceAngles, this._activeSubSlices);
+        const hit = hitTestRadial(dx, dy, this._sliceAngles, this._activeSubSlices, {
+            scaleFactor: this._scaleFactor,
+        });
 
         if (hit.zone === 'dead' || hit.zone === 'outside') {
             this._onDismiss?.();
@@ -573,12 +647,16 @@ export class RadialMenuView {
     _onRepaint(area) {
         const cr = area.get_context();
         const [w, h] = area.get_surface_size();
-        const cx = w / 2;
-        const cy = h / 2;
+        const scale = normalizeScaleFactor(this._scaleFactor);
+        const cx = w / (2 * scale);
+        const cy = h / (2 * scale);
 
         cr.setOperator(Cairo.Operator.CLEAR);
         cr.paint();
         cr.setOperator(Cairo.Operator.OVER);
+
+        cr.save();
+        cr.scale(scale, scale);
 
         // Obsidian wheel base plate (separate sub-paths so no horizontal connector line is drawn)
         cr.newPath();
@@ -730,6 +808,7 @@ export class RadialMenuView {
         cr.setLineWidth(1.0);
         cr.stroke();
 
+        cr.restore();
         cr.$dispose();
     }
 
@@ -751,5 +830,6 @@ export class RadialMenuView {
         this._centerTitle = null;
         this._centerSubtitle = null;
         this._tooltip = null;
+        this._lastWorkArea = null;
     }
 }

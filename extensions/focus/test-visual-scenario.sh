@@ -15,10 +15,12 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$ROOT_DIR/scripts/visual-scenario.sh"
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 02-focus-running.png" "false" || exit 1
+    "01-idle.png 02-focus-running.png" "true" || exit 1
 
 shot 01-idle || exit 1
 
+metrics_init "nomon-focus-capsule" || exit 1
+metrics_start "capsule-show" || exit 1
 gdbus call --session \
     --dest org.nomon.Focus \
     --object-path /org/nomon/Focus \
@@ -28,6 +30,7 @@ gdbus call --session \
 }
 
 sleep 0.5
+metrics_stop || exit 1
 
 CAPSULE_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-focus-capsule')")"
 echo "[scenario] Focus capsule center: ${CAPSULE_POS:-not-found}"
@@ -38,10 +41,13 @@ fi
 
 shot 02-focus-running || exit 1
 
+metrics_start "capsule-hide" || exit 1
 gdbus call --session \
     --dest org.nomon.Focus \
     --object-path /org/nomon/Focus \
     --method org.nomon.Focus.Stop >/dev/null || true
 
 sleep 0.3
+metrics_stop || exit 1
+metrics_write_report || exit 1
 gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true

@@ -36,6 +36,7 @@ import {
     sanitizeSuffix,
 } from '../extensions/file/logic/outputNaming.js';
 import {
+    OUTER_RING_INNER,
     OUTER_RING_OUTER,
     WHEEL_CANVAS_SIZE,
     WHEEL_INNER_DEAD_ZONE,
@@ -43,9 +44,11 @@ import {
     clampWheelPosition,
     computeSliceAngles,
     computeSubArcAngles,
+    getScaledRadialMetrics,
     hitTestRadial,
     isAngleInArc,
     normalizeAngle,
+    normalizeScaleFactor,
 } from '../extensions/file/logic/radialGeometry.js';
 import {
     buildMenuSlices,
@@ -127,6 +130,46 @@ describe('Nomon File - radialGeometry', () => {
         assert(bottomRight.x + WHEEL_CANVAS_SIZE <= wa.x + wa.width - 12);
         assert(bottomRight.y + WHEEL_CANVAS_SIZE <= wa.y + wa.height - 12);
         assert(WHEEL_INNER_DEAD_ZONE < WHEEL_RADIUS);
+    });
+
+    test('getScaledRadialMetrics and hitTestRadial scale radii cleanly for 200% HiDPI displays', () => {
+        assertEqual(normalizeScaleFactor(2), 2);
+        assertEqual(normalizeScaleFactor(0), 1);
+        assertEqual(normalizeScaleFactor(NaN), 1);
+
+        const m2 = getScaledRadialMetrics(2);
+        assertEqual(m2.scaleFactor, 2);
+        assertEqual(m2.innerDeadZone, WHEEL_INNER_DEAD_ZONE * 2);
+        assertEqual(m2.wheelRadius, WHEEL_RADIUS * 2);
+        assertEqual(m2.outerInner, OUTER_RING_INNER * 2);
+        assertEqual(m2.outerOuter, OUTER_RING_OUTER * 2);
+        assertEqual(m2.canvasSize, WHEEL_CANVAS_SIZE * 2);
+
+        const slices = computeSliceAngles(4);
+        const subs = computeSubArcAngles(slices[0].mid, 3);
+
+        // At 1x, (40, -40) (~56.6px) is in inner slice; at 2x, dead-zone is 68px so it must be 'dead'
+        assertEqual(hitTestRadial(40, -40, slices, subs, {scaleFactor: 1}).zone, 'inner');
+        assertEqual(hitTestRadial(40, -40, slices, subs, {scaleFactor: 2}).zone, 'dead');
+
+        // At 2x, (120, -120) (~169.7px) is inside the scaled primary wheel (68..264px)
+        const inner2x = hitTestRadial(120, -120, slices, subs, {scaleFactor: 2});
+        assertEqual(inner2x.zone, 'inner');
+        assertEqual(inner2x.sliceIndex, 0);
+
+        // At 2x, (240, -240) (~339.4px) is inside the scaled outer sub-arc (280..408px)
+        const outer2x = hitTestRadial(240, -240, slices, subs, {scaleFactor: 2});
+        assertEqual(outer2x.zone, 'outer');
+        assertEqual(outer2x.subIndex, 1);
+
+        // Beyond scaled outer ring (> 408px) must be 'outside'
+        assertEqual(hitTestRadial(m2.outerOuter + 10, 0, slices, subs, {scaleFactor: 2}).zone, 'outside');
+
+        // Scaled canvas clamps cleanly inside a 4K work area
+        const wa4k = {x: 0, y: 56, width: 3840, height: 2104};
+        const clamped = clampWheelPosition(3830, 2150, m2.canvasSize, wa4k, 24);
+        assert(clamped.x + m2.canvasSize <= wa4k.x + wa4k.width - 24);
+        assert(clamped.y + m2.canvasSize <= wa4k.y + wa4k.height - 24);
     });
 });
 
