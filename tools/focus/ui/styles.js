@@ -22,19 +22,10 @@ window.nomon-focus-window {
     padding: 14px;
 }
 
-.nomon-focus-sync-badge {
-    background-color: ${NOMON_COLORS.surfaceControl};
-    border: 1px solid ${NOMON_COLORS.borderCard};
-    border-radius: 999px;
-    padding: 4px 10px;
-    font-size: 11px;
-    font-weight: 600;
-    color: ${NOMON_COLORS.inkSecondary};
-}
-
-.nomon-focus-sync-badge-active {
-    color: ${NOMON_COLORS.focusAccent};
-    border-color: rgba(120, 174, 237, 0.35);
+.nomon-focus-divider {
+    background-color: rgba(255, 255, 255, 0.06);
+    min-height: 1px;
+    margin: 4px 0;
 }
 
 .nomon-focus-phase-bar {

@@ -105,14 +105,6 @@ export class NomonFocusWindow {
             margin_end: 16,
         });
 
-        // Sync badge
-        this._syncLabel = new Gtk.Label({
-            label: 'Standalone Mode',
-            halign: Gtk.Align.CENTER,
-            css_classes: ['nomon-focus-sync-badge'],
-        });
-        root.append(this._syncLabel);
-
         // Phase switcher bar
         const phaseBar = new Gtk.Box({
             orientation: Gtk.Orientation.HORIZONTAL,
@@ -170,11 +162,11 @@ export class NomonFocusWindow {
 
         root.append(controlsRow);
 
-        // Session Tag card
+        // Session Tag section (open hairline layout, no heavy outer box)
+        root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
         const tagCard = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 10,
-            css_classes: ['nomon-focus-card'],
         });
         tagCard.append(new Gtk.Label({
             label: 'Session Tag',
@@ -212,11 +204,11 @@ export class NomonFocusWindow {
         tagCard.append(tagRow);
         root.append(tagCard);
 
-        // Ambient Sound card (native GStreamer)
+        // Ambient Sound section (native GStreamer, open hairline layout)
+        root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
         const audioCard = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 10,
-            css_classes: ['nomon-focus-card'],
         });
         audioCard.append(new Gtk.Label({
             label: 'Ambient Sound',
@@ -308,11 +300,11 @@ export class NomonFocusWindow {
         kpiGrid.attach(this._kpiBest.box, 1, 1, 1, 1);
         root.append(kpiGrid);
 
-        // Chart card
+        // Chart section
+        root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
         const chartCard = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 10,
-            css_classes: ['nomon-focus-card'],
         });
         const chartHeader = new Gtk.Box({
             orientation: Gtk.Orientation.HORIZONTAL,
@@ -349,11 +341,11 @@ export class NomonFocusWindow {
         chartCard.append(this._chart.widget);
         root.append(chartCard);
 
-        // Tag breakdown card
+        // Tag breakdown section
+        root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
         const tagsCard = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 8,
-            css_classes: ['nomon-focus-card'],
         });
         tagsCard.append(new Gtk.Label({
             label: 'By Tag',
@@ -367,11 +359,11 @@ export class NomonFocusWindow {
         tagsCard.append(this._tagsListBox);
         root.append(tagsCard);
 
-        // Recent sessions card
+        // Recent sessions section
+        root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
         const recentCard = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 8,
-            css_classes: ['nomon-focus-card'],
         });
         recentCard.append(new Gtk.Label({
             label: 'Recent Sessions',
@@ -432,14 +424,8 @@ export class NomonFocusWindow {
         }
     }
 
-    setSyncedMode(connected) {
-        if (connected) {
-            this._syncLabel.set_label('Synced with GNOME Shell');
-            this._syncLabel.add_css_class('nomon-focus-sync-badge-active');
-        } else {
-            this._syncLabel.set_label('Standalone Mode');
-            this._syncLabel.remove_css_class('nomon-focus-sync-badge-active');
-        }
+    setSyncedMode(_connected) {
+        // Intentionally quiet UI: no sync badge shown in header.
     }
 
     updateTimerState(state) {

@@ -416,7 +416,7 @@
           <div class="overlay-focus-app" id="focusAppOverlay" role="dialog" aria-label="Nomon Focus app preview" aria-hidden="true" inert>
             <div class="focus-app-win">
               <div class="fapp-headerbar">
-                <span class="fapp-sync-badge">Synced with Shell</span>
+                <span aria-hidden="true"></span>
                 <div class="fapp-switcher" role="tablist" aria-label="Focus app views">
                   <button type="button" role="tab" class="fapp-switch-btn is-active" id="fappTabTimer" aria-selected="true">Timer</button>
                   <button type="button" role="tab" class="fapp-switch-btn" id="fappTabStats" aria-selected="false">Statistics</button>
@@ -453,7 +453,7 @@
                   </button>
                 </div>
 
-                <div class="fapp-card">
+                <div class="fapp-section">
                   <span class="fapp-card-label">Session Tag</span>
                   <div class="fapp-chip-row" id="fappTagRow">
                     <button type="button" class="fapp-chip is-active" data-ftag="Deep Work">Deep Work</button>
@@ -463,8 +463,8 @@
                   </div>
                 </div>
 
-                <div class="fapp-card">
-                  <span class="fapp-card-label">Ambient Sound · GStreamer</span>
+                <div class="fapp-section">
+                  <span class="fapp-card-label">Ambient Sound</span>
                   <div class="fapp-chip-row" id="fappAudioRow">
                     <button type="button" class="fapp-chip" data-faudio="Off">Off</button>
                     <button type="button" class="fapp-chip is-active" data-faudio="Brown Noise">Brown Noise</button>
@@ -483,7 +483,7 @@
                   <div class="fapp-kpi"><strong>9d</strong><span>Best Streak</span></div>
                 </div>
 
-                <div class="fapp-card">
+                <div class="fapp-section">
                   <span class="fapp-card-label">Last 7 Days</span>
                   <svg class="fapp-chart-svg" viewBox="0 0 360 118" aria-label="7-day focus minutes bar chart">
                     <line x1="24" y1="20" x2="352" y2="20" stroke="rgba(255,255,255,0.06)"/>
@@ -504,7 +504,7 @@
                   </svg>
                 </div>
 
-                <div class="fapp-card">
+                <div class="fapp-section">
                   <span class="fapp-card-label">By Tag</span>
                   <div class="fapp-tag-row"><span>Deep Work</span><span class="fapp-muted">4h 10m · 10</span></div>
                   <div class="fapp-tag-row"><span>Coding</span><span class="fapp-muted">2h 30m · 6</span></div>
