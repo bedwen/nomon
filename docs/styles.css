@@ -391,6 +391,19 @@ summary:focus-visible {
   display: inline-flex;
 }
 
+.island-media-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--semantic-green);
+  flex-shrink: 0;
+}
+
+.island-media-dot.is-visible {
+  display: inline-block;
+}
+
 .island-clock {
   color: var(--ink-highlight);
 }
@@ -599,6 +612,52 @@ summary:focus-visible {
 .exp-chip.is-active {
   background-color: var(--active-bg);
   color: var(--ink-on-active);
+}
+
+.exp-chip-icon {
+  flex: 0 0 auto;
+  padding: 0 8px;
+}
+
+.exp-pill-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.exp-pill-editor[hidden] {
+  display: none;
+}
+
+.exp-editor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.exp-editor-chip {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.10);
+  color: rgba(245, 245, 247, 0.90);
+  font-size: 10.5px;
+  font-weight: 600;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.exp-editor-chip.is-off {
+  background-color: transparent;
+  color: rgba(245, 245, 247, 0.42);
+  border-style: dashed;
+}
+
+.exp-media-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .exp-volume-row {
@@ -1323,8 +1382,8 @@ summary:focus-visible {
 
 .radial-toast {
   position: absolute;
-  top: 14px;
-  right: 16px;
+  bottom: 14px;
+  left: 16px;
   padding: 5px 12px;
   border-radius: var(--radius-chip);
   background-color: rgba(10, 10, 12, 0.96);
@@ -1985,6 +2044,301 @@ summary:focus-visible {
   background-color: rgba(255, 69, 58, 0.28);
 }
 
+/* Nomon Focus Standalone GTK 4 / Libadwaita App Overlay */
+.overlay-focus-app {
+  position: absolute;
+  inset: 48px 22px 66px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: translateY(10px) scale(0.97);
+  pointer-events: none;
+  z-index: 27;
+  transition: opacity var(--t-panel) var(--ease-expo), transform var(--t-panel) var(--ease-expo);
+}
+
+.overlay-focus-app.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.focus-app-win {
+  width: min(440px, 100%);
+  height: min(426px, 100%);
+  background-color: #0a0a0c;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 28px 68px rgba(0, 0, 0, 0.62);
+}
+
+.fapp-headerbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+
+.fapp-sync-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: rgba(120, 174, 237, 0.12);
+  border: 1px solid rgba(120, 174, 237, 0.35);
+  color: #78aeed;
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fapp-switcher {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  gap: 2px;
+}
+
+.fapp-switch-btn {
+  height: 24px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(245, 245, 247, 0.72);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.fapp-switch-btn.is-active {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.fapp-body {
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 11px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+.fapp-body[hidden] {
+  display: none;
+}
+
+.fapp-phase-bar {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.fapp-phase-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(245, 245, 247, 0.78);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.fapp-phase-btn.is-active {
+  background-color: #ffffff;
+  color: #0a0a0c;
+}
+
+.fapp-ring-wrap {
+  position: relative;
+  width: 146px;
+  height: 146px;
+  flex-shrink: 0;
+}
+
+.fapp-ring-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.fapp-ring-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.fapp-ring-phase {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(245, 245, 247, 0.56);
+}
+
+.fapp-ring-time {
+  font-size: 28px;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+}
+
+.fapp-ring-tag {
+  font-size: 10px;
+  color: rgba(245, 245, 247, 0.56);
+}
+
+.fapp-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.fapp-pri-btn {
+  height: 34px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background-color: #ffffff;
+  color: #0a0a0c;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 120ms ease;
+}
+
+.fapp-pri-btn:hover {
+  background-color: rgba(255, 255, 255, 0.90);
+}
+
+.fapp-sec-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: rgba(255, 255, 255, 0.09);
+  color: #f5f5f7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 120ms ease;
+}
+
+.fapp-sec-btn:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.fapp-card {
+  width: 100%;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.fapp-card-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(245, 245, 247, 0.88);
+}
+
+.fapp-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.fapp-chip {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background-color: rgba(255, 255, 255, 0.09);
+  color: rgba(245, 245, 247, 0.84);
+  font-size: 10.5px;
+  font-weight: 600;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.fapp-chip.is-active {
+  background-color: #ffffff;
+  color: #0a0a0c;
+}
+
+.fapp-kpi-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.fapp-kpi {
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fapp-kpi strong {
+  font-size: 18px;
+  font-weight: 700;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.fapp-kpi span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(245, 245, 247, 0.58);
+}
+
+.fapp-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.fapp-tag-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #f5f5f7;
+}
+
+.fapp-muted {
+  color: rgba(245, 245, 247, 0.58);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Quick Tools in-stage pill switcher */
 .quick-switcher {
   position: absolute;
@@ -2078,6 +2432,12 @@ summary:focus-visible {
   background-color: #0a0a0c;
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #ffffff;
+  padding: 0;
+  cursor: pointer;
+}
+
+.dock-nomon-focus:hover {
+  border-color: rgba(255, 255, 255, 0.45);
 }
 
 .dock-files {

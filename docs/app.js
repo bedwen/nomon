@@ -9,7 +9,22 @@
  */
 
 const FOCUS_SEC = 25 * 60;
-const BREAK_SEC = 5 * 60;
+const SHORT_BREAK_SEC = 5 * 60;
+const LONG_BREAK_SEC = 15 * 60;
+const RING_CIRC = 477.52;
+
+const MEDIA_TRACKS = [
+    {title: 'Still Water', artist: 'Ambient Tapes'},
+    {title: 'North Fog', artist: 'Field Recordings'},
+];
+
+const DEFAULT_PILL_ITEMS = [
+    {id: 'workspace', label: 'Workspace', on: true},
+    {id: 'media', label: 'Media', on: true},
+    {id: 'clock', label: 'Clock', on: true},
+    {id: 'notifications', label: 'Notifications', on: true},
+    {id: 'battery', label: 'Battery', on: true},
+];
 
 const SCENE_HINTS = {
     focus: 'Click the timer to start, or click the bar to expand all controls.',
@@ -52,6 +67,9 @@ const state = {
     dnd: false,
     nightLight: false,
     mediaPlaying: true,
+    trackIndex: 0,
+    editPillOpen: false,
+    pillItems: DEFAULT_PILL_ITEMS.map(item => ({...item})),
     notifCount: 1,
     quickTool: 'radial', // 'radial' | 'clip'
     activeRadialParent: null,
@@ -60,9 +78,14 @@ const state = {
     clipIncognito: false,
     selectedClipId: 1,
     focusMode: 'companion', // 'companion' | 'integrated'
-    focusPhase: 'focus', // 'focus' | 'break'
+    focusPhase: 'focus', // 'focus' | 'short_break' | 'long_break'
     focusStatus: 'idle', // 'idle' | 'running' | 'paused'
     focusRemaining: FOCUS_SEC,
+    focusTotal: FOCUS_SEC,
+    focusTag: 'Deep Work',
+    focusAudio: 'Brown Noise',
+    focusAppOpen: false,
+    focusAppTab: 'timer', // 'timer' | 'stats'
     selectedMgrId: 'island',
 };
 
@@ -78,7 +101,9 @@ const islandCompactBtn = document.getElementById('islandCompactBtn');
 const islandMicroBtn = document.getElementById('islandMicroBtn');
 const islandCloseBtn = document.getElementById('islandCloseBtn');
 const compactWsNum = document.getElementById('compactWsNum');
+const compactMediaDot = document.getElementById('compactMediaDot');
 const compactNotifWrap = document.getElementById('compactNotifWrap');
+const compactBattery = document.getElementById('compactBattery');
 const compactDndIcon = document.getElementById('compactDndIcon');
 const islandClock = document.getElementById('islandClock');
 const expandedDate = document.getElementById('expandedDate');
@@ -86,6 +111,10 @@ const islandInlineFocus = document.getElementById('islandInlineFocus');
 const inlineFocusDot = document.getElementById('inlineFocusDot');
 const inlineFocusTime = document.getElementById('inlineFocusTime');
 
+const expEditPillBtn = document.getElementById('expEditPillBtn');
+const expPillEditor = document.getElementById('expPillEditor');
+const expPillResetBtn = document.getElementById('expPillResetBtn');
+const expEditorChips = document.getElementById('expEditorChips');
 const expDndBtn = document.getElementById('expDndBtn');
 const expNightBtn = document.getElementById('expNightBtn');
 const expQuickToolsBtn = document.getElementById('expQuickToolsBtn');
@@ -94,7 +123,7 @@ const expAutoTileBtn = document.getElementById('expAutoTileBtn');
 const expandedFocusToggle = document.getElementById('expandedFocusToggle');
 const expandedFocusSkip = document.getElementById('expandedFocusSkip');
 const expandedFocusMode = document.getElementById('expandedFocusMode');
-const modeToggleIconBtn = document.getElementById('modeToggleIconBtn');
+const expandedOpenFocusAppBtn = document.getElementById('expandedOpenFocusAppBtn');
 const expVolumeRange = document.getElementById('expVolumeRange');
 const expVolumeText = document.getElementById('expVolumeText');
 const expNotifCard = document.getElementById('expNotifCard');
@@ -102,9 +131,33 @@ const expNotifCount = document.getElementById('expNotifCount');
 const expNotifRow = document.getElementById('expNotifRow');
 const expClearNotifBtn = document.getElementById('expClearNotifBtn');
 const expDismissNotifBtn = document.getElementById('expDismissNotifBtn');
+const expMediaPrevBtn = document.getElementById('expMediaPrevBtn');
 const expMediaPlayBtn = document.getElementById('expMediaPlayBtn');
+const expMediaNextBtn = document.getElementById('expMediaNextBtn');
+const expMediaTitle = document.getElementById('expMediaTitle');
+const expMediaArtist = document.getElementById('expMediaArtist');
+const gnomeMusicTitle = document.getElementById('gnomeMusicTitle');
 const gnomeMusicStatus = document.getElementById('gnomeMusicStatus');
 const gnomePlayCircle = document.getElementById('gnomePlayCircle');
+const paneFocusTag = document.getElementById('paneFocusTag');
+const paneFocusAudio = document.getElementById('paneFocusAudio');
+
+const focusAppOverlay = document.getElementById('focusAppOverlay');
+const fappTabTimer = document.getElementById('fappTabTimer');
+const fappTabStats = document.getElementById('fappTabStats');
+const fappCloseBtn = document.getElementById('fappCloseBtn');
+const fappTimerView = document.getElementById('fappTimerView');
+const fappStatsView = document.getElementById('fappStatsView');
+const fappRingArc = document.getElementById('fappRingArc');
+const fappRingPhase = document.getElementById('fappRingPhase');
+const fappRingTime = document.getElementById('fappRingTime');
+const fappRingTag = document.getElementById('fappRingTag');
+const fappResetBtn = document.getElementById('fappResetBtn');
+const fappToggleBtn = document.getElementById('fappToggleBtn');
+const fappSkipBtn = document.getElementById('fappSkipBtn');
+const fappPhaseBtns = Array.from(document.querySelectorAll('.fapp-phase-btn'));
+const fappTagBtns = Array.from(document.querySelectorAll('[data-ftag]'));
+const fappAudioBtns = Array.from(document.querySelectorAll('[data-faudio]'));
 
 const managerOverlay = document.getElementById('managerOverlay');
 const mgrList = document.getElementById('mgrList');
@@ -289,7 +342,12 @@ function renderRadialWheel() {
 
                 sg.addEventListener('click', event => {
                     event.stopPropagation();
+                    radialHubSub.textContent = 'Processing…';
                     showToast(`${slice.label} → ${subLabel} saved as sample-image_edited`);
+                    window.clearTimeout(radialHubTimer);
+                    radialHubTimer = window.setTimeout(() => {
+                        radialHubSub.textContent = 'Esc to cancel';
+                    }, 1000);
                 });
                 radialSvg.appendChild(sg);
             });
@@ -373,6 +431,20 @@ function renderClipList() {
         });
         row.appendChild(pinBtn);
 
+        if (item.kind === 'image') {
+            const expBtn = document.createElement('button');
+            expBtn.type = 'button';
+            expBtn.className = 'clip-row-btn';
+            expBtn.title = 'Export image';
+            expBtn.setAttribute('aria-label', 'Export image');
+            expBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 12.5h11"/></svg>';
+            expBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                showToast(`Exported ${item.text}`);
+            });
+            row.appendChild(expBtn);
+        }
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'clip-row-btn';
@@ -419,17 +491,61 @@ function toggleFocus() {
     render();
 }
 
-function skipPhase() {
-    if (state.focusPhase === 'focus') {
-        state.focusPhase = 'break';
-        state.focusRemaining = BREAK_SEC;
-    } else {
-        state.focusPhase = 'focus';
-        state.focusRemaining = FOCUS_SEC;
-    }
-    state.focusStatus = 'paused';
+function getPhaseDuration(phase) {
+    if (phase === 'short_break')
+        return SHORT_BREAK_SEC;
+    if (phase === 'long_break')
+        return LONG_BREAK_SEC;
+    return FOCUS_SEC;
+}
+
+function getPhaseLabelText(phase) {
+    if (phase === 'short_break')
+        return 'Short Break';
+    if (phase === 'long_break')
+        return 'Long Break';
+    return 'Focus';
+}
+
+function setFocusPhase(phase) {
+    state.focusPhase = phase;
+    state.focusTotal = getPhaseDuration(phase);
+    state.focusRemaining = state.focusTotal;
+    state.focusStatus = 'idle';
     ensureTicker();
     render();
+}
+
+function resetFocus() {
+    state.focusTotal = getPhaseDuration(state.focusPhase);
+    state.focusRemaining = state.focusTotal;
+    state.focusStatus = 'idle';
+    ensureTicker();
+    render();
+}
+
+function skipPhase() {
+    if (state.focusPhase === 'focus')
+        setFocusPhase('short_break');
+    else
+        setFocusPhase('focus');
+}
+
+function renderPillEditor() {
+    expEditorChips.textContent = '';
+    for (const item of state.pillItems) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `exp-editor-chip${item.on ? '' : ' is-off'}`;
+        chip.textContent = item.label;
+        chip.setAttribute('aria-pressed', String(item.on));
+        chip.addEventListener('click', event => {
+            event.stopPropagation();
+            item.on = !item.on;
+            render();
+        });
+        expEditorChips.appendChild(chip);
+    }
 }
 
 function buildManagerPreviewSvg(kind, isActive) {
@@ -558,6 +674,8 @@ function renderManager() {
 function applyScene(id, options = {}) {
     state.scene = id;
     state.expanded = false;
+    state.editPillOpen = false;
+    state.focusAppOpen = false;
     state.micro = false;
     state.fullscreen = false;
     state.inset = false;
@@ -590,13 +708,15 @@ function setOverlayInteractivity(el, open) {
 
 function render() {
     const timeText = formatMMSS(state.focusRemaining);
-    const isBreak = state.focusPhase === 'break';
+    const isBreak = state.focusPhase !== 'focus';
     const isPaused = state.focusStatus === 'paused';
     const isRunning = state.focusStatus === 'running';
     const isToolsScene = state.scene === 'tools';
     const radialOpen = isToolsScene && state.quickTool === 'radial';
     const clipOpen = isToolsScene && state.quickTool === 'clip';
     const autoDndOn = state.dnd || (isRunning && !isBreak);
+    const isItemOn = id => state.pillItems.find(p => p.id === id)?.on !== false;
+    const track = MEDIA_TRACKS[state.trackIndex] || MEDIA_TRACKS[0];
 
     // Island modes
     islandShell.classList.toggle('is-expanded', state.expanded);
@@ -604,8 +724,18 @@ function render() {
     islandCompactBtn.setAttribute('aria-expanded', String(state.expanded));
 
     compactWsNum.textContent = String(state.workspace);
+    compactWsNum.style.display = isItemOn('workspace') ? '' : 'none';
+    compactMediaDot.classList.toggle('is-visible', isItemOn('media') && state.mediaPlaying);
+    islandClock.style.display = isItemOn('clock') ? '' : 'none';
+    compactNotifWrap.style.display = isItemOn('notifications') ? '' : 'none';
     compactNotifWrap.classList.toggle('is-clear', state.notifCount === 0);
+    compactBattery.style.display = isItemOn('battery') ? '' : 'none';
     compactDndIcon.classList.toggle('is-visible', autoDndOn);
+
+    expEditPillBtn.setAttribute('aria-pressed', String(state.editPillOpen));
+    expPillEditor.hidden = !state.editPillOpen;
+    if (state.editPillOpen)
+        renderPillEditor();
 
     for (const btn of expWsBtns) {
         const active = Number(btn.dataset.ws) === state.workspace;
@@ -629,11 +759,41 @@ function render() {
     stage.classList.toggle('is-inset', state.inset && !state.fullscreen);
     dockFocusItem?.classList.toggle('is-running', state.inset || isRunning || isPaused);
 
-    // Media play/pause sync across Island and GNOME Music
+    // Media play/pause + track sync across Island and GNOME Music
     const mediaIcon = state.mediaPlaying ? ICON_PAUSE : ICON_PLAY;
-    expMediaPlayBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">${mediaIcon}</svg>`;
+    expMediaPlayBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">${mediaIcon}</svg>`;
     gnomePlayCircle.innerHTML = `<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">${mediaIcon}</svg>`;
-    gnomeMusicStatus.textContent = `Ambient Tapes · ${state.mediaPlaying ? 'Playing' : 'Paused'}`;
+    expMediaTitle.textContent = track.title;
+    expMediaArtist.textContent = track.artist;
+    gnomeMusicTitle.textContent = track.title;
+    gnomeMusicStatus.textContent = `${track.artist} · ${state.mediaPlaying ? 'Playing' : 'Paused'}`;
+
+    // Standalone Nomon Focus GTK app overlay sync
+    focusAppOverlay.classList.toggle('is-open', state.focusAppOpen);
+    setOverlayInteractivity(focusAppOverlay, state.focusAppOpen);
+    fappTabTimer.classList.toggle('is-active', state.focusAppTab === 'timer');
+    fappTabTimer.setAttribute('aria-selected', String(state.focusAppTab === 'timer'));
+    fappTabStats.classList.toggle('is-active', state.focusAppTab === 'stats');
+    fappTabStats.setAttribute('aria-selected', String(state.focusAppTab === 'stats'));
+    fappTimerView.hidden = state.focusAppTab !== 'timer';
+    fappStatsView.hidden = state.focusAppTab !== 'stats';
+
+    const progress = state.focusTotal > 0 ? Math.max(0, Math.min(1, state.focusRemaining / state.focusTotal)) : 1;
+    fappRingArc.setAttribute('stroke-dashoffset', (RING_CIRC * (1 - progress)).toFixed(2));
+    fappRingArc.setAttribute('stroke', isBreak ? '#78aeed' : '#ffffff');
+    fappRingPhase.textContent = getPhaseLabelText(state.focusPhase).toUpperCase();
+    fappRingTime.textContent = timeText;
+    fappRingTag.textContent = isPaused ? 'Paused' : state.focusTag;
+    fappToggleBtn.textContent = isRunning ? 'Pause' : (isPaused ? 'Resume' : `Start ${getPhaseLabelText(state.focusPhase)}`);
+    paneFocusTag.textContent = state.focusTag;
+    paneFocusAudio.textContent = state.focusAudio === 'Off' ? 'Sound off' : state.focusAudio;
+
+    for (const btn of fappPhaseBtns)
+        btn.classList.toggle('is-active', btn.dataset.fphase === state.focusPhase);
+    for (const btn of fappTagBtns)
+        btn.classList.toggle('is-active', btn.dataset.ftag === state.focusTag);
+    for (const btn of fappAudioBtns)
+        btn.classList.toggle('is-active', btn.dataset.faudio === state.focusAudio);
 
     // Overlays
     const managerOpen = state.scene === 'manager';
@@ -750,9 +910,33 @@ expDismissNotifBtn.addEventListener('click', () => {
     state.notifCount = 0;
     render();
 });
+expMediaPrevBtn.addEventListener('click', () => {
+    state.trackIndex = (state.trackIndex - 1 + MEDIA_TRACKS.length) % MEDIA_TRACKS.length;
+    render();
+});
 expMediaPlayBtn.addEventListener('click', () => {
     state.mediaPlaying = !state.mediaPlaying;
     render();
+});
+expMediaNextBtn.addEventListener('click', () => {
+    state.trackIndex = (state.trackIndex + 1) % MEDIA_TRACKS.length;
+    render();
+});
+expEditPillBtn.addEventListener('click', () => {
+    state.editPillOpen = !state.editPillOpen;
+    render();
+});
+expPillResetBtn.addEventListener('click', () => {
+    state.pillItems = DEFAULT_PILL_ITEMS.map(item => ({...item}));
+    showToast('Compact pill reset to default');
+    render();
+});
+stage.addEventListener('click', event => {
+    if (state.expanded && !islandShell.contains(event.target)) {
+        state.expanded = false;
+        state.editPillOpen = false;
+        render();
+    }
 });
 mgrDetailSwitch.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
@@ -791,13 +975,52 @@ function toggleFocusDisplayMode() {
     render();
 }
 
-capsuleOpenBtn.addEventListener('click', toggleFocus);
+function openFocusApp() {
+    state.expanded = false;
+    state.editPillOpen = false;
+    state.focusAppOpen = true;
+    render();
+}
+
+capsuleOpenBtn.addEventListener('click', openFocusApp);
+expandedOpenFocusAppBtn.addEventListener('click', openFocusApp);
+dockFocusItem.addEventListener('click', openFocusApp);
+fappCloseBtn.addEventListener('click', () => {
+    state.focusAppOpen = false;
+    render();
+});
+fappTabTimer.addEventListener('click', () => {
+    state.focusAppTab = 'timer';
+    render();
+});
+fappTabStats.addEventListener('click', () => {
+    state.focusAppTab = 'stats';
+    render();
+});
+fappToggleBtn.addEventListener('click', toggleFocus);
+fappResetBtn.addEventListener('click', resetFocus);
+fappSkipBtn.addEventListener('click', skipPhase);
+for (const btn of fappPhaseBtns)
+    btn.addEventListener('click', () => setFocusPhase(btn.dataset.fphase));
+for (const btn of fappTagBtns) {
+    btn.addEventListener('click', () => {
+        state.focusTag = btn.dataset.ftag;
+        render();
+    });
+}
+for (const btn of fappAudioBtns) {
+    btn.addEventListener('click', () => {
+        state.focusAudio = btn.dataset.faudio;
+        showToast(state.focusAudio === 'Off' ? 'Ambient sound stopped' : `Playing ${state.focusAudio}`);
+        render();
+    });
+}
+
 capsuleToggleBtn.addEventListener('click', toggleFocus);
 capsuleSkipBtn.addEventListener('click', skipPhase);
 expandedFocusToggle.addEventListener('click', toggleFocus);
 expandedFocusSkip.addEventListener('click', skipPhase);
 expandedFocusMode.addEventListener('click', toggleFocusDisplayMode);
-modeToggleIconBtn.addEventListener('click', toggleFocusDisplayMode);
 
 // Clip controls
 clipSearchInput.addEventListener('input', () => {
@@ -844,8 +1067,12 @@ for (const tab of sceneTabs)
 document.addEventListener('keydown', event => {
     if (event.key !== 'Escape')
         return;
-    if (state.expanded) {
+    if (state.focusAppOpen) {
+        state.focusAppOpen = false;
+        render();
+    } else if (state.expanded) {
         state.expanded = false;
+        state.editPillOpen = false;
         render();
     } else if (state.scene === 'tools' || state.scene === 'manager' || state.fullscreen || state.micro) {
         applyScene('focus');
