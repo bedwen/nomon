@@ -786,45 +786,47 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     });
 
     test('islandShell.js uses addTopChrome, FullscreenStateMachine, injected UnredirectInhibitor, and scoped pointer monitor', async () => {
-        const [src, geomSrc, revealSrc, extSrc] = await Promise.all([
+        const [src, geomSrc, revealSrc, fsCoordSrc, extSrc] = await Promise.all([
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/ui/islandRevealController.js'),
+            readTextFile('extensions/island/ui/fullscreenRevealCoordinator.js'),
             readTextFile('extensions/island/extension.js'),
         ]);
 
         assert(src.includes('Main.layoutManager.addTopChrome(this._pill'), 'IslandShell must register this._pill via addTopChrome for top-window-group z-order');
         assert(src.includes('set_child_above_sibling(this._pill, null)'), 'IslandShell must raise pill above siblings in addChrome fallback');
         assert(geomSrc.includes("this.computeTargetGeometry('compact', {"), 'IslandGeometryCalculator.syncMenuAnchor must always anchor to compact pill geometry');
-        assert(revealSrc.includes('new FullscreenStateMachine('), 'IslandRevealController must own a single-source-of-truth FullscreenStateMachine');
-        assert(src.includes('unredirectInhibitor = null') && revealSrc.includes('unredirectInhibitor = null'),
-            'IslandShell and IslandRevealController must accept UnredirectInhibitor via constructor DI');
+        assert(fsCoordSrc.includes('new FullscreenStateMachine(') && revealSrc.includes('new FullscreenRevealCoordinator('),
+            'FullscreenRevealCoordinator must own a single-source-of-truth FullscreenStateMachine');
+        assert(src.includes('unredirectInhibitor = null') && revealSrc.includes('unredirectInhibitor = null') && fsCoordSrc.includes('unredirectInhibitor = null'),
+            'IslandShell, IslandRevealController, and FullscreenRevealCoordinator must accept UnredirectInhibitor via constructor DI');
         assert(src.includes('initialInOverview: Boolean(Main.overview?.visible)'),
             'IslandShell must pass initialInOverview from Main.overview.visible to prevent startup desync');
-        assert(revealSrc.includes('initialInOverview = false'),
-            'IslandRevealController must accept initialInOverview via constructor options');
-        assert(!src.includes("from '../services/") && !revealSrc.includes("from '../services/"),
+        assert(revealSrc.includes('initialInOverview = false') && fsCoordSrc.includes('initialInOverview = false'),
+            'IslandRevealController and FullscreenRevealCoordinator must accept initialInOverview via constructor options');
+        assert(!src.includes("from '../services/") && !revealSrc.includes("from '../services/") && !fsCoordSrc.includes("from '../services/"),
             'UI layer must not import from ../services/ directly');
-        assert(revealSrc.includes('this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect)'),
-            'IslandRevealController must sync unredirect inhibition in applyVisibility');
+        assert(fsCoordSrc.includes('this._unredirectInhibitor?.setInhibited?.(shouldInhibitUnredirect)'),
+            'FullscreenRevealCoordinator must sync unredirect inhibition in applyVisibility');
         assert(extSrc.includes('new UnredirectInhibitor('), 'extension.js must instantiate UnredirectInhibitor in the composition root');
         assert(extSrc.includes('unredirectInhibitor,'), 'extension.js must inject unredirectInhibitor into IslandShell');
-        assert(revealSrc.includes('this._revealMonitorScope = this._scope.createScope()'),
-            'IslandRevealController must scope stage captured-event pointer monitor to transient fullscreen reveal');
-        assert(revealSrc.includes("this._revealMonitorScope.connect(stage, 'captured-event'"),
-            'IslandRevealController must monitor stage motion events during transient fullscreen reveal');
-        assert(revealSrc.includes('isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {})'),
-            'IslandRevealController.isPointerHoldingReveal must accept options including ignorePillHover');
-        assert(revealSrc.includes('!ignorePillHover && pointerX === null && pointerY === null && pill.hover'),
-            'IslandRevealController.isPointerHoldingReveal must only short-circuit on pill.hover when ignorePillHover is false and coords are omitted');
-        assert(revealSrc.includes('ignorePillHover: true'),
-            'IslandRevealController leave handler must ignore stale G_SIGNAL_RUN_LAST pill.hover');
-        assert(revealSrc.includes('this.isPointerHoldingReveal({pointerX: px, pointerY: py})'),
-            'IslandRevealController stage motion monitor must pass explicit pointer coordinates as an options object');
-        assert(revealSrc.includes('pointerHolding && !pill.hover &&'),
-            'IslandRevealController.scheduleFullscreenRehide must reschedule for Wayland corridor hold when not hovering pill');
-        assert(!revealSrc.includes('pointerHolding && !this._revealMonitorScope'),
-            'IslandRevealController.scheduleFullscreenRehide must not gate corridor reschedule on !this._revealMonitorScope');
+        assert(fsCoordSrc.includes('this._revealMonitorScope = this._scope.createScope()'),
+            'FullscreenRevealCoordinator must scope stage captured-event pointer monitor to transient fullscreen reveal');
+        assert(fsCoordSrc.includes("this._revealMonitorScope.connect(stage, 'captured-event'"),
+            'FullscreenRevealCoordinator must monitor stage motion events during transient fullscreen reveal');
+        assert(fsCoordSrc.includes('isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {})'),
+            'FullscreenRevealCoordinator.isPointerHoldingReveal must accept options including ignorePillHover');
+        assert(fsCoordSrc.includes('!ignorePillHover && pointerX === null && pointerY === null && pill.hover'),
+            'FullscreenRevealCoordinator.isPointerHoldingReveal must only short-circuit on pill.hover when ignorePillHover is false and coords are omitted');
+        assert(fsCoordSrc.includes('ignorePillHover: true'),
+            'FullscreenRevealCoordinator leave handler must ignore stale G_SIGNAL_RUN_LAST pill.hover');
+        assert(fsCoordSrc.includes('this.isPointerHoldingReveal({pointerX: px, pointerY: py})'),
+            'FullscreenRevealCoordinator stage motion monitor must pass explicit pointer coordinates as an options object');
+        assert(fsCoordSrc.includes('pointerHolding && !pill.hover &&'),
+            'FullscreenRevealCoordinator.scheduleFullscreenRehide must reschedule for Wayland corridor hold when not hovering pill');
+        assert(!fsCoordSrc.includes('pointerHolding && !this._revealMonitorScope'),
+            'FullscreenRevealCoordinator.scheduleFullscreenRehide must not gate corridor reschedule on !this._revealMonitorScope');
         assert(src.includes('setMenuOpen(open)') && revealSrc.includes('setMenuOpen(open)'),
             'IslandShell and IslandRevealController must track open shell menus to avoid premature fullscreen rehide');
         assert(src.includes('this._snapViewsToCompact()'), 'IslandShell must snap views to compact when hiding for fullscreen');
@@ -913,12 +915,13 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     });
 
     test('incoming notifications render below the compact pill and reveal/rehide cleanly in fullscreen', async () => {
-        const [notifSrc, extSrc, shellSrc, geomSrc, revealSrc, animatorSrc, bannerSrc] = await Promise.all([
+        const [notifSrc, extSrc, shellSrc, geomSrc, revealSrc, fsCoordSrc, animatorSrc, bannerSrc] = await Promise.all([
             readTextFile('extensions/island/services/notificationService.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/ui/islandRevealController.js'),
+            readTextFile('extensions/island/ui/fullscreenRevealCoordinator.js'),
             readTextFile('extensions/island/ui/animator.js'),
             readTextFile('extensions/island/ui/notificationBannerView.js'),
         ]);
@@ -934,10 +937,10 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'IslandShell must stack compactView and pushBannerView vertically so notifications appear below the pill');
         assert(geomSrc.includes('height = compactDims.height + bannerHeight'),
             'IslandGeometryCalculator push geometry must sum compact header height and notification banner height');
-        assert(revealSrc.includes('this._fullscreenState.revealForNotification()'),
+        assert(fsCoordSrc.includes('this._fullscreenState.revealForNotification()') && revealSrc.includes('this._fullscreen.revealForNotification()'),
             'IslandRevealController.showPushNotification must reveal the pill when a notification arrives in fullscreen');
-        assert(revealSrc.includes('this._fullscreenState.canRehide('),
-            'IslandRevealController must guard fullscreen rehide via FullscreenStateMachine.canRehide()');
+        assert(fsCoordSrc.includes('this._fullscreenState.canRehide('),
+            'FullscreenRevealCoordinator must guard fullscreen rehide via FullscreenStateMachine.canRehide()');
         assert(shellSrc.includes('this._animator.animateBannerVisibility('),
             'IslandShell must animate push banner visibility while keeping compactView visible');
         assert(animatorSrc.includes('animateBannerVisibility('),

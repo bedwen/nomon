@@ -393,8 +393,9 @@ describe('3. Dynamic Compact Pill Width & Symmetric Spacing', () => {
     });
 
     test('compactView.js, islandShell.js, and extension.js wire symmetric centered layout and dynamic width', async () => {
-        const [compactSrc, wsWidgetSrc, geomSrc, extSrc] = await Promise.all([
+        const [compactSrc, liveActivitySrc, wsWidgetSrc, geomSrc, extSrc] = await Promise.all([
             readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/compactLiveActivityView.js'),
             readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/extension.js'),
@@ -408,8 +409,8 @@ describe('3. Dynamic Compact Pill Width & Symmetric Spacing', () => {
             'CompactView.updateStats must signal relayout when formatted stat text length changes');
         assert(wsWidgetSrc.includes('labelLengthChanged') && compactSrc.includes('updateResult.changed'),
             'CompactView.updateWorkspace must signal relayout when workspace number digit count changes');
-        assert(compactSrc.includes('this._recTextLength'),
-            'CompactView.updateRecording must signal relayout when recording text length changes');
+        assert(liveActivitySrc.includes('this._recTextLength'),
+            'CompactLiveActivityView.updateRecording must signal relayout when recording text length changes');
 
         assert(geomSrc.includes('computeCompactWidth({'),
             'IslandGeometryCalculator.computeCompactDimensions must delegate dynamic width calculation to computeCompactWidth');

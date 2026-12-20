@@ -1,7 +1,10 @@
 /**
  * prefs.js
  *
- * GTK 4 + Libadwaita preferences window for Nomon Island.
+ * GTK 4 + Libadwaita 3-tab preferences window for Nomon Island:
+ * - Appearance: Unified Resting Mode, theme, animation speed, and collapsible Dimensions
+ * - Behavior: Panel replacement, fullscreen visibility, hover/scroll, notifications, shortcut, reset
+ * - Modules: Unified Compact Pill items, Expanded Island sections, and module display options
  */
 
 import Adw from 'gi://Adw';
@@ -12,23 +15,39 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {
+    getAllExpandedSectionDefinitions,
+    sanitizeExpandedSections,
+    toggleExpandedSection,
+} from './logic/expandedSectionsLogic.js';
+import {
     MAX_PILL_ITEMS,
+    addPillItem,
     applyLegacyToggleToPillItems,
     arePillItemListsEqual,
     canAddPillItem,
     canRemovePillItem,
+    getAllPillItemDefinitions,
     getPillItemDefinition,
+    removePillItem,
     sanitizePillItems,
 } from './logic/pillCustomizationLogic.js';
+import {
+    RESTING_MODE_OPTIONS,
+    indexToRestingMode,
+    resolveRestingMode,
+    restingModeToBooleans,
+    restingModeToIndex,
+} from './logic/restingModeLogic.js';
 
 const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
 const ANIMATION_SPEED_KEY = 'animation-speed';
 const WORKSPACE_INDICATOR_STYLE_KEY = 'workspace-indicator-style';
 const PILL_ITEMS_KEY = 'pill-items';
+const EXPANDED_SECTIONS_KEY = 'expanded-sections';
 const SHOW_WORKSPACE_KEY = 'show-workspace-indicator';
 const SHOW_STATS_KEY = 'show-system-stats';
-const WORKSPACE_SWITCH_SUBTITLE = 'Display the active workspace indicator in the compact pill. Click it to toggle Overview.';
-const STATS_SWITCH_SUBTITLE = 'Reads /proc asynchronously. Sampling pauses while the island is hidden.';
+const TOP_HUGGING_KEY = 'top-hugging-mode';
+const MICRO_PILL_KEY = 'micro-pill-mode';
 const WORKSPACE_STYLE_LABELS = ['GNOME Dots', 'Numbers'];
 const WORKSPACE_STYLE_VALUES = ['dots', 'numbers'];
 const MIN_SPEED_FACTOR = 0.5;
@@ -89,168 +108,49 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         };
         window.connect('destroy', cleanupSignals);
 
+        this._buildAppearancePage(window, settings, signalIds);
+        this._buildBehaviorPage(window, settings, signalIds);
+        this._buildModulesPage(window, settings, signalIds);
+    }
+
+    _buildAppearancePage(window, settings, signalIds) {
         const page = new Adw.PreferencesPage({
-            title: 'General',
-            icon_name: 'preferences-system-symbolic',
+            name: 'appearance',
+            title: 'Appearance',
+            icon_name: 'applications-graphics-symbolic',
         });
         window.add(page);
 
-        // Behavior group
-        const behaviorGroup = new Adw.PreferencesGroup({
-            title: 'Behavior',
-            description: 'Configure panel replacement, hover expansion, and fullscreen visibility.',
+        const styleGroup = new Adw.PreferencesGroup({
+            title: 'Style &amp; Motion',
+            description: 'Choose the resting appearance, shell menu theming, and animation responsiveness.',
         });
-        page.add(behaviorGroup);
+        page.add(styleGroup);
 
+        this._addRestingModeRow(styleGroup, settings, signalIds);
         this._addSwitch(
-            behaviorGroup,
-            settings,
-            'hide-top-panel',
-            'Hide GNOME top panel',
-            'Replaces the default top bar with the Nomon Island.'
-        );
-        const showPanelInOverviewRow = this._addSwitch(
-            behaviorGroup,
-            settings,
-            'show-panel-in-overview',
-            'Show top panel in Overview',
-            'Temporarily reveal the default top bar inside Activities Overview.'
-        );
-        settings.bind('hide-top-panel', showPanelInOverviewRow, 'sensitive', Gio.SettingsBindFlags.GET);
-
-        this._addSwitch(
-            behaviorGroup,
-            settings,
-            'hide-in-fullscreen',
-            'Auto-hide in fullscreen',
-            'Slide the island away in fullscreen. Disable to keep it always visible above fullscreen windows without reserving workspace space.'
-        );
-        const fullscreenHoverRevealRow = this._addSwitch(
-            behaviorGroup,
-            settings,
-            'fullscreen-hover-reveal',
-            'Reveal on top-edge hover in fullscreen',
-            'Move the pointer to the top screen edge to slide the island down during fullscreen.'
-        );
-        settings.bind('hide-in-fullscreen', fullscreenHoverRevealRow, 'sensitive', Gio.SettingsBindFlags.GET);
-
-        const expandOnHoverRow = this._addSwitch(
-            behaviorGroup,
-            settings,
-            'expand-on-hover',
-            'Expand on hover',
-            'Smoothly expand the island when hovering over it. Inactive while Micro-capsule resting mode is enabled.'
-        );
-        settings.bind(
-            'micro-pill-mode',
-            expandOnHoverRow,
-            'sensitive',
-            Gio.SettingsBindFlags.GET | Gio.SettingsBindFlags.INVERT_BOOLEAN
-        );
-        this._addSwitch(
-            behaviorGroup,
-            settings,
-            'show-notification-banners',
-            'Live push notifications',
-            'Smoothly preview incoming notifications directly inside the island.'
-        );
-        this._addSwitch(
-            behaviorGroup,
+            styleGroup,
             settings,
             'theme-shell-menus',
-            'Match Quick Settings & Calendar colors',
+            'Match Quick Settings &amp; Calendar colors',
             'Style Quick Settings and Calendar popups with the Nomon Island obsidian palette.'
         );
+        this._addAnimationSpeedRow(styleGroup, settings, signalIds);
 
-        // Shortcuts group
-        const shortcutsGroup = new Adw.PreferencesGroup({
-            title: 'Shortcuts',
-            description: 'Configure global keyboard shortcuts for toggling the island.',
+        const dimensionsGroup = new Adw.PreferencesGroup({
+            title: 'Geometry',
         });
-        page.add(shortcutsGroup);
+        page.add(dimensionsGroup);
 
-        this._addShortcutRow(shortcutsGroup, window, settings, signalIds);
-
-        // Workspaces group
-        const workspacesGroup = new Adw.PreferencesGroup({
-            title: 'Workspaces',
-            description: 'Configure the compact workspace badge and scroll-wheel workspace switching.',
+        const dimensionsExpander = new Adw.ExpanderRow({
+            title: 'Dimensions &amp; Fine-Tuning',
+            subtitle: 'Adjust top margin, compact pill bounds, and expanded card width.',
+            expanded: false,
         });
-        page.add(workspacesGroup);
+        dimensionsGroup.add(dimensionsExpander);
 
-        const showWorkspaceRow = this._addSwitch(
-            workspacesGroup,
-            settings,
-            'show-workspace-indicator',
-            'Show workspace indicator',
-            WORKSPACE_SWITCH_SUBTITLE
-        );
-        this._addWorkspaceStyleRow(workspacesGroup, settings, signalIds);
-        this._addSwitch(
-            workspacesGroup,
-            settings,
-            'workspace-scroll-switch',
-            'Scroll on pill to switch workspaces',
-            'Use the mouse scroll wheel over the compact pill to step between workspaces. When disabled, scrolling adjusts system volume.'
-        );
-
-        // System stats group
-        const statsGroup = new Adw.PreferencesGroup({
-            title: 'System Stats',
-            description: 'Show lightweight live system information inside the compact pill.',
-        });
-        page.add(statsGroup);
-
-        const showStatsRow = this._addSwitch(
-            statsGroup,
-            settings,
-            'show-system-stats',
-            'Show CPU and memory usage',
-            STATS_SWITCH_SUBTITLE
-        );
-        const statsTempRow = this._addSwitch(
-            statsGroup,
-            settings,
-            'stats-show-temperature',
-            'Show CPU temperature',
-            'Adds the temperature when a supported hardware sensor is found.'
-        );
-        const statsIntervalRow = this._addIntSpin(
-            statsGroup,
-            settings,
-            'stats-update-interval',
-            'Update interval (seconds)',
-            'Higher values use less CPU.',
-            1,
-            10,
-            1
-        );
-        settings.bind('show-system-stats', statsTempRow, 'sensitive', Gio.SettingsBindFlags.GET);
-        settings.bind('show-system-stats', statsIntervalRow, 'sensitive', Gio.SettingsBindFlags.GET);
-
-        // Layout & Animation group
-        const layoutGroup = new Adw.PreferencesGroup({
-            title: 'Layout & Motion',
-            description: 'Fine-tune dimensions, spacing, and spring animation timing.',
-        });
-        page.add(layoutGroup);
-
-        this._addSwitch(
-            layoutGroup,
-            settings,
-            'top-hugging-mode',
-            'Slim top-hugging mode',
-            'Attach a slimmer pill flush against the top screen edge without reserving workspace space.'
-        );
-        this._addSwitch(
-            layoutGroup,
-            settings,
-            'micro-pill-mode',
-            'Micro-capsule resting mode',
-            'Shrink the idle island into a tiny dot capsule; hover to reveal the full compact pill.'
-        );
         const topMarginRow = this._addIntSpin(
-            layoutGroup,
+            dimensionsExpander,
             settings,
             'top-margin',
             'Top margin (px)',
@@ -260,13 +160,14 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             1
         );
         settings.bind(
-            'top-hugging-mode',
+            TOP_HUGGING_KEY,
             topMarginRow,
             'sensitive',
             Gio.SettingsBindFlags.GET | Gio.SettingsBindFlags.INVERT_BOOLEAN
         );
+
         this._addIntSpin(
-            layoutGroup,
+            dimensionsExpander,
             settings,
             'compact-width',
             'Compact width (px)',
@@ -275,8 +176,9 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             320,
             4
         );
+
         const compactHeightRow = this._addIntSpin(
-            layoutGroup,
+            dimensionsExpander,
             settings,
             'compact-height',
             'Compact height (px)',
@@ -292,8 +194,9 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             'sensitive',
             Gio.SettingsBindFlags.GET | Gio.SettingsBindFlags.INVERT_BOOLEAN
         );
+
         this._addIntSpin(
-            layoutGroup,
+            dimensionsExpander,
             settings,
             'expanded-width',
             'Expanded width (px)',
@@ -302,34 +205,176 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             540,
             8
         );
-        this._addAnimationSpeedRow(layoutGroup, settings, signalIds);
+    }
 
-        // Compact Pill customization group
-        const pillGroup = new Adw.PreferencesGroup({
-            title: 'Compact Pill Layout',
-            description: 'Click the Edit (pencil) button in the expanded Island header to add, remove, or drag-reorder compact pill modules.',
+    _buildBehaviorPage(window, settings, signalIds) {
+        const page = new Adw.PreferencesPage({
+            name: 'behavior',
+            title: 'Behavior',
+            icon_name: 'preferences-system-symbolic',
         });
-        page.add(pillGroup);
-        this._addPillLayoutRow(pillGroup, window, settings, signalIds);
-        this._bindPillToggleConstraints(settings, {showWorkspaceRow, showStatsRow}, signalIds);
+        window.add(page);
 
-        // Reset group
+        const panelGroup = new Adw.PreferencesGroup({
+            title: 'Panel &amp; Fullscreen',
+            description: 'Control top bar replacement and fullscreen visibility.',
+        });
+        page.add(panelGroup);
+
+        this._addSwitch(
+            panelGroup,
+            settings,
+            'hide-top-panel',
+            'Hide GNOME top panel',
+            'Replaces the default top bar with Nomon Island.'
+        );
+        const showPanelInOverviewRow = this._addSwitch(
+            panelGroup,
+            settings,
+            'show-panel-in-overview',
+            'Show top panel in Overview',
+            'Temporarily reveal the default top bar inside Activities Overview.'
+        );
+        settings.bind('hide-top-panel', showPanelInOverviewRow, 'sensitive', Gio.SettingsBindFlags.GET);
+
+        this._addSwitch(
+            panelGroup,
+            settings,
+            'hide-in-fullscreen',
+            'Auto-hide in fullscreen',
+            'Slide the island away in fullscreen. Disable to keep it always visible above fullscreen windows without reserving workspace space.'
+        );
+        const fullscreenHoverRevealRow = this._addSwitch(
+            panelGroup,
+            settings,
+            'fullscreen-hover-reveal',
+            'Reveal on top-edge hover in fullscreen',
+            'Move the pointer to the top screen edge to slide the island down during fullscreen.'
+        );
+        settings.bind('hide-in-fullscreen', fullscreenHoverRevealRow, 'sensitive', Gio.SettingsBindFlags.GET);
+
+        const interactionGroup = new Adw.PreferencesGroup({
+            title: 'Interaction &amp; Notifications',
+            description: 'Configure hover expansion, scroll behavior, and live notification banners.',
+        });
+        page.add(interactionGroup);
+
+        const expandOnHoverRow = this._addSwitch(
+            interactionGroup,
+            settings,
+            'expand-on-hover',
+            'Expand on hover',
+            'Smoothly expand the island when hovering over it. Inactive while Micro-Capsule resting mode is enabled.'
+        );
+        settings.bind(
+            'micro-pill-mode',
+            expandOnHoverRow,
+            'sensitive',
+            Gio.SettingsBindFlags.GET | Gio.SettingsBindFlags.INVERT_BOOLEAN
+        );
+
+        this._addSwitch(
+            interactionGroup,
+            settings,
+            'workspace-scroll-switch',
+            'Scroll on pill to switch workspaces',
+            'Use the mouse scroll wheel over the compact pill to step between workspaces. When disabled, scrolling adjusts system volume.'
+        );
+
+        this._addSwitch(
+            interactionGroup,
+            settings,
+            'show-notification-banners',
+            'Live push notifications',
+            'Smoothly preview incoming notifications directly inside the island.'
+        );
+
+        const shortcutsGroup = new Adw.PreferencesGroup({
+            title: 'Shortcuts',
+            description: 'Configure global keyboard shortcuts for toggling the island.',
+        });
+        page.add(shortcutsGroup);
+        this._addShortcutRow(shortcutsGroup, window, settings, signalIds);
+
         const resetGroup = new Adw.PreferencesGroup({
             title: 'Reset',
         });
         page.add(resetGroup);
-
         this._addResetRow(resetGroup, window, settings);
     }
 
-    _addSwitch(group, settings, key, title, subtitle) {
+    _buildModulesPage(window, settings, signalIds) {
+        const page = new Adw.PreferencesPage({
+            name: 'modules',
+            title: 'Modules',
+            icon_name: 'application-x-addon-symbolic',
+        });
+        window.add(page);
+
+        // Compact pill items (unified list without duplicate legacy switches)
+        const pillGroup = new Adw.PreferencesGroup({
+            title: 'Compact Pill',
+            description: 'Choose which items appear in the compact pill (up to 6). Use the Edit button in the expanded island to drag-reorder them.',
+        });
+        page.add(pillGroup);
+
+        this._addPillLayoutRow(pillGroup, window, settings, signalIds);
+        const pillItemRows = this._addPillItemsExpander(pillGroup, settings);
+        this._bindPillToggleConstraints(settings, pillItemRows, signalIds);
+
+        // Expanded island sections
+        const expandedGroup = new Adw.PreferencesGroup({
+            title: 'Expanded Island Sections',
+            description: 'Choose which optional cards stay visible in the expanded island. Active media, unread notifications, and active Focus timers appear automatically.',
+        });
+        page.add(expandedGroup);
+        this._addExpandedSectionRows(expandedGroup, settings, signalIds);
+
+        // Module display options
+        const optionsGroup = new Adw.PreferencesGroup({
+            title: 'Module Options',
+            description: 'Customize workspace indicator appearance and System Stats sampling.',
+        });
+        page.add(optionsGroup);
+
+        this._addWorkspaceStyleRow(optionsGroup, settings, signalIds);
+
+        const statsTempRow = this._addSwitch(
+            optionsGroup,
+            settings,
+            'stats-show-temperature',
+            'Show CPU temperature',
+            'Adds the temperature next to System Stats when a supported hardware sensor is found.'
+        );
+        const statsIntervalRow = this._addIntSpin(
+            optionsGroup,
+            settings,
+            'stats-update-interval',
+            'Stats update interval (seconds)',
+            'Higher values use less CPU.',
+            1,
+            10,
+            1
+        );
+        settings.bind(SHOW_STATS_KEY, statsTempRow, 'sensitive', Gio.SettingsBindFlags.GET);
+        settings.bind(SHOW_STATS_KEY, statsIntervalRow, 'sensitive', Gio.SettingsBindFlags.GET);
+    }
+
+    _addContainerRow(container, row) {
+        if (typeof container.add_row === 'function')
+            container.add_row(row);
+        else
+            container.add(row);
+    }
+
+    _addSwitch(container, settings, key, title, subtitle) {
         const row = new Adw.SwitchRow({title, subtitle});
-        group.add(row);
+        this._addContainerRow(container, row);
         settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
         return row;
     }
 
-    _addIntSpin(group, settings, key, title, subtitle, min, max, step, pageIncrement = step) {
+    _addIntSpin(container, settings, key, title, subtitle, min, max, step, pageIncrement = step) {
         const row = new Adw.SpinRow({
             title,
             subtitle,
@@ -341,8 +386,58 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
                 value: settings.get_int(key),
             }),
         });
-        group.add(row);
+        this._addContainerRow(container, row);
         settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+        return row;
+    }
+
+    _addRestingModeRow(group, settings, signalIds) {
+        let syncing = false;
+
+        const readCurrentIndex = () => restingModeToIndex(resolveRestingMode({
+            topHuggingMode: settings.get_boolean(TOP_HUGGING_KEY),
+            microPillMode: settings.get_boolean(MICRO_PILL_KEY),
+        }));
+
+        const row = new Adw.ComboRow({
+            title: 'Resting mode',
+            subtitle: 'Select how the idle pill sits at the top of the screen.',
+            model: Gtk.StringList.new(RESTING_MODE_OPTIONS.map(opt => opt.label)),
+            selected: readCurrentIndex(),
+        });
+        group.add(row);
+
+        const syncFromSettings = () => {
+            if (syncing)
+                return;
+            syncing = true;
+            try {
+                const nextIndex = readCurrentIndex();
+                if (row.selected !== nextIndex)
+                    row.selected = nextIndex;
+            } finally {
+                syncing = false;
+            }
+        };
+
+        row.connect('notify::selected', () => {
+            if (syncing)
+                return;
+            syncing = true;
+            try {
+                const mode = indexToRestingMode(row.selected);
+                const {topHuggingMode, microPillMode} = restingModeToBooleans(mode);
+                if (settings.get_boolean(TOP_HUGGING_KEY) !== topHuggingMode)
+                    settings.set_boolean(TOP_HUGGING_KEY, topHuggingMode);
+                if (settings.get_boolean(MICRO_PILL_KEY) !== microPillMode)
+                    settings.set_boolean(MICRO_PILL_KEY, microPillMode);
+            } finally {
+                syncing = false;
+            }
+        });
+
+        signalIds.push(settings.connect(`changed::${TOP_HUGGING_KEY}`, syncFromSettings));
+        signalIds.push(settings.connect(`changed::${MICRO_PILL_KEY}`, syncFromSettings));
         return row;
     }
 
@@ -602,8 +697,8 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
         resetBtn.connect('clicked', () => {
             settings.reset(PILL_ITEMS_KEY);
-            settings.reset('show-workspace-indicator');
-            settings.reset('show-system-stats');
+            settings.reset(SHOW_WORKSPACE_KEY);
+            settings.reset(SHOW_STATS_KEY);
             if (typeof window.add_toast === 'function')
                 window.add_toast(new Adw.Toast({title: 'Compact pill layout reset to defaults'}));
         });
@@ -618,26 +713,32 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         return row;
     }
 
-    _bindPillToggleConstraints(settings, {showWorkspaceRow, showStatsRow}, signalIds) {
+    _addPillItemsExpander(group, settings) {
+        const expander = new Adw.ExpanderRow({
+            title: 'Configure pill items',
+            subtitle: 'Enable or disable individual compact pill modules and quick icons.',
+            expanded: false,
+        });
+        group.add(expander);
+
+        const activeSet = new Set(sanitizePillItems(settings.get_strv(PILL_ITEMS_KEY)));
+        const rows = new Map();
+
+        for (const def of getAllPillItemDefinitions()) {
+            const row = new Adw.SwitchRow({
+                title: def.label,
+                subtitle: def.description,
+                active: activeSet.has(def.id),
+            });
+            expander.add_row(row);
+            rows.set(def.id, {row, def});
+        }
+
+        return rows;
+    }
+
+    _bindPillToggleConstraints(settings, pillItemRows, signalIds) {
         let syncing = false;
-
-        const updateRowState = (row, itemId, items, defaultSubtitle) => {
-            const active = items.includes(itemId);
-            if (active) {
-                const removable = canRemovePillItem(items, itemId);
-                row.sensitive = removable.allowed;
-                row.subtitle = removable.allowed
-                    ? defaultSubtitle
-                    : 'At least 1 compact pill item must remain active.';
-                return;
-            }
-
-            const addable = canAddPillItem(items, itemId);
-            row.sensitive = addable.allowed;
-            row.subtitle = addable.allowed
-                ? defaultSubtitle
-                : `Compact pill is full (${MAX_PILL_ITEMS} items max). Remove an item in Edit Mode to enable.`;
-        };
 
         const syncFlagsFromItems = items => {
             const wantWorkspace = items.includes('workspace');
@@ -651,9 +752,54 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
         const refreshUi = () => {
             const items = sanitizePillItems(settings.get_strv(PILL_ITEMS_KEY));
-            updateRowState(showWorkspaceRow, 'workspace', items, WORKSPACE_SWITCH_SUBTITLE);
-            updateRowState(showStatsRow, 'stats', items, STATS_SWITCH_SUBTITLE);
+            const prevSyncing = syncing;
+            syncing = true;
+            try {
+                for (const [itemId, {row, def}] of pillItemRows.entries()) {
+                    const active = items.includes(itemId);
+                    if (row.active !== active)
+                        row.active = active;
+
+                    if (active) {
+                        const removable = canRemovePillItem(items, itemId);
+                        row.sensitive = removable.allowed;
+                        row.subtitle = removable.allowed
+                            ? def.description
+                            : 'At least 1 compact pill item must remain active.';
+                    } else {
+                        const addable = canAddPillItem(items, itemId);
+                        row.sensitive = addable.allowed;
+                        row.subtitle = addable.allowed
+                            ? def.description
+                            : `Compact pill is full (${MAX_PILL_ITEMS} items max). Disable another item to enable.`;
+                    }
+                }
+            } finally {
+                syncing = prevSyncing;
+            }
         };
+
+        for (const [itemId, {row}] of pillItemRows.entries()) {
+            row.connect('notify::active', () => {
+                if (syncing)
+                    return;
+
+                syncing = true;
+                try {
+                    const currentItems = sanitizePillItems(settings.get_strv(PILL_ITEMS_KEY));
+                    const insertIndex = itemId === 'workspace' ? 0 : -1;
+                    const next = row.active
+                        ? addPillItem(currentItems, itemId, insertIndex)
+                        : removePillItem(currentItems, itemId);
+                    if (next.changed && !arePillItemListsEqual(settings.get_strv(PILL_ITEMS_KEY), next.items))
+                        settings.set_strv(PILL_ITEMS_KEY, next.items);
+                    syncFlagsFromItems(next.items);
+                } finally {
+                    syncing = false;
+                }
+                refreshUi();
+            });
+        }
 
         const handleLegacyToggle = (itemId, key, insertIndex) => {
             if (syncing)
@@ -695,6 +841,55 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         }));
 
         refreshUi();
+    }
+
+    _addExpandedSectionRows(group, settings, signalIds) {
+        let syncing = false;
+        const rows = new Map();
+        const initialSet = new Set(sanitizeExpandedSections(settings.get_strv(EXPANDED_SECTIONS_KEY)));
+
+        for (const def of getAllExpandedSectionDefinitions()) {
+            const row = new Adw.SwitchRow({
+                title: def.label,
+                subtitle: def.description,
+                active: initialSet.has(def.id),
+            });
+            group.add(row);
+            rows.set(def.id, row);
+
+            row.connect('notify::active', () => {
+                if (syncing)
+                    return;
+
+                syncing = true;
+                try {
+                    const current = settings.get_strv(EXPANDED_SECTIONS_KEY);
+                    const next = toggleExpandedSection(current, def.id, row.active);
+                    if (next.changed)
+                        settings.set_strv(EXPANDED_SECTIONS_KEY, next.sections);
+                } finally {
+                    syncing = false;
+                }
+            });
+        }
+
+        const changedId = settings.connect(`changed::${EXPANDED_SECTIONS_KEY}`, () => {
+            if (syncing)
+                return;
+
+            syncing = true;
+            try {
+                const activeSet = new Set(sanitizeExpandedSections(settings.get_strv(EXPANDED_SECTIONS_KEY)));
+                for (const [id, row] of rows.entries()) {
+                    const want = activeSet.has(id);
+                    if (row.active !== want)
+                        row.active = want;
+                }
+            } finally {
+                syncing = false;
+            }
+        });
+        signalIds.push(changedId);
     }
 
     _addResetRow(group, window, settings) {

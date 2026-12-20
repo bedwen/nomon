@@ -15,7 +15,6 @@ import {measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ACTIVE_HEIGHT = 70;
 const FALLBACK_MULTI_PLAYER_HEIGHT = 96;
-const FALLBACK_IDLE_HEIGHT = 28;
 
 export class MediaCardView {
     constructor(tracker, {
@@ -45,10 +44,11 @@ export class MediaCardView {
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
+            visible: false,
         });
 
         this._card = new St.BoxLayout({
-            style_class: 'nomon-island-media-card',
+            style_class: 'nomon-island-card nomon-island-media-card',
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
             visible: false,
@@ -188,10 +188,10 @@ export class MediaCardView {
             style_class: 'nomon-island-idle-note',
             text: 'No media playing',
             x_align: Clutter.ActorAlign.START,
+            visible: false,
         });
 
         this.actor.add_child(this._card);
-        this.actor.add_child(this._idleNote);
     }
 
     _handleCyclePlayer() {
@@ -344,11 +344,12 @@ export class MediaCardView {
     }
 
     getPreferredHeight(forWidth = -1) {
-        const base = !this._hasPlayer
-            ? FALLBACK_IDLE_HEIGHT
-            : this._hasMultiplePlayers
-                ? FALLBACK_MULTI_PLAYER_HEIGHT
-                : FALLBACK_ACTIVE_HEIGHT;
+        if (!this._hasPlayer || !this.actor.visible)
+            return 0;
+
+        const base = this._hasMultiplePlayers
+            ? FALLBACK_MULTI_PLAYER_HEIGHT
+            : FALLBACK_ACTIVE_HEIGHT;
         return measurePreferredHeight(this.actor, base, {forWidth});
     }
 
@@ -368,13 +369,16 @@ export class MediaCardView {
         canRaise = false,
         players = [],
     }) {
-        this._hasPlayer = Boolean(hasPlayer);
+        const nextHasPlayer = Boolean(hasPlayer);
+        const visibilityChanged = this._hasPlayer !== nextHasPlayer;
+        this._hasPlayer = nextHasPlayer;
         this._players = Array.isArray(players) ? players : [];
         this._activeBusName = activeBusName;
         this._hasMultiplePlayers = this._hasPlayer && this._players.length > 1;
 
+        this.actor.visible = this._hasPlayer;
         this._card.visible = this._hasPlayer;
-        this._idleNote.visible = !this._hasPlayer;
+        this._idleNote.visible = false;
 
         if (!this._hasPlayer) {
             this._playerRow.visible = false;
@@ -384,7 +388,7 @@ export class MediaCardView {
                 this._lastArtUrl = null;
                 this._clearArtDisplay();
             }
-            return;
+            return visibilityChanged;
         }
 
         // Player switcher row
@@ -421,5 +425,6 @@ export class MediaCardView {
         this._setControlEnabled(this._nextBtn, canGoNext !== false);
 
         this._updateArtwork(artUrl);
+        return visibilityChanged;
     }
 }

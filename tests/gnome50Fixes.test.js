@@ -237,8 +237,9 @@ describe('2. Outside-Click Collapse of Expanded Island', () => {
 
 describe('3. Compact Pill Clock Truncation Fix', () => {
     test('CompactView prevents ellipsizing on clock/battery/rec/workspace labels and removes spacer widgets', async () => {
-        const [compactSrc, wsWidgetSrc, geomSrc, extSrc, cssSrc] = await Promise.all([
+        const [compactSrc, liveActivitySrc, wsWidgetSrc, geomSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/compactLiveActivityView.js'),
             readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/extension.js'),
@@ -249,7 +250,7 @@ describe('3. Compact Pill Clock Truncation Fix', () => {
             'Clock label must disable Pango ellipsization');
         assert(compactSrc.includes('this._batteryLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE'),
             'Battery label must disable Pango ellipsization');
-        assert(compactSrc.includes('this._recLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE'),
+        assert(liveActivitySrc.includes('this._recLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE'),
             'Recording label must disable Pango ellipsization');
         assert(wsWidgetSrc.includes('this._workspaceLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE'),
             'Workspace badge label must disable Pango ellipsization');

@@ -27,6 +27,7 @@ import './microCapsule.test.js';
 import './waveAArchitecture.test.js';
 import './waveBIslandShell.test.js';
 import './waveCPillSettings.test.js';
+import './islandSimplification.test.js';
 import './insetGeometry.test.js';
 import './bspLayout.test.js';
 import './fileExtension.test.js';
