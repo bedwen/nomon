@@ -23,6 +23,7 @@ import {shouldIgnoreCapture} from '../logic/privacyFilter.js';
 
 const textDecoder = new TextDecoder('utf-8');
 const textEncoder = new TextEncoder();
+const TRANSFER_TIMEOUT_MS = 2000;
 
 function generateItemId() {
     return `${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffff).toString(16)}`;
@@ -43,10 +44,24 @@ export class ClipboardMonitorService {
         this._onItemCaptured = onItemCaptured;
         this._clipboard = St.Clipboard.get_default();
         this._cancellable = this._tracker.createCancellable();
+        this._transferCancellable = null;
         this._ignoreNextOwnerChange = false;
         this._captureSeq = 0;
 
+        this._tracker.addCleanup(() => this._cancelActiveTransfer());
         this._connectSelectionListener();
+    }
+
+    _cancelActiveTransfer() {
+        if (!this._transferCancellable)
+            return;
+        const active = this._transferCancellable;
+        this._transferCancellable = null;
+        try {
+            active.cancel();
+        } catch {
+            // Already cancelled
+        }
     }
 
     _connectSelectionListener() {
@@ -63,11 +78,13 @@ export class ClipboardMonitorService {
                 return;
             }
 
-            // Defer briefly so source application finishes publishing MIME targets
+            // Cancel any prior in-flight transfer and defer briefly so the
+            // source application finishes publishing MIME targets.
+            this._cancelActiveTransfer();
             const seq = ++this._captureSeq;
             this._tracker.timeout(40, () => {
                 if (seq === this._captureSeq && !this._tracker.disposed)
-                    this._captureCurrentClipboard().catch(() => {});
+                    this._captureCurrentClipboard(seq).catch(() => {});
                 return false;
             });
         });
@@ -91,16 +108,58 @@ export class ClipboardMonitorService {
         return [];
     }
 
-    _getContentAsync(mimeType, maxBytes = -1) {
+    _getContentAsync(mimeType, maxBytes = -1, {timeoutMs = TRANSFER_TIMEOUT_MS} = {}) {
         return new Promise(resolve => {
             if (this._tracker.disposed) {
                 resolve(null);
                 return;
             }
 
+            this._cancelActiveTransfer();
+            const transferCancellable = new Gio.Cancellable();
+            this._transferCancellable = transferCancellable;
+
+            let settled = false;
+            let timeoutId = 0;
+            let stream = null;
+
+            const closeStreamSafely = () => {
+                try {
+                    if (stream && !stream.is_closed())
+                        stream.close(null);
+                } catch {
+                    // Stream already closed
+                }
+            };
+
+            const settle = value => {
+                if (settled)
+                    return;
+                settled = true;
+                if (timeoutId) {
+                    this._tracker.removeSource(timeoutId);
+                    timeoutId = 0;
+                }
+                if (this._transferCancellable === transferCancellable)
+                    this._transferCancellable = null;
+                resolve(value);
+            };
+
+            if (timeoutMs > 0) {
+                timeoutId = this._tracker.timeout(timeoutMs, () => {
+                    timeoutId = 0;
+                    try {
+                        transferCancellable.cancel();
+                    } catch {
+                        // Already cancelled
+                    }
+                    settle(null);
+                    return false;
+                });
+            }
+
             const selection = global.display?.get_selection?.();
             if (selection && typeof selection.transfer_async === 'function') {
-                let stream = null;
                 try {
                     stream = Gio.MemoryOutputStream.new_resizable();
                     const transferLimit = maxBytes > 0 && Number.isFinite(maxBytes)
@@ -111,84 +170,105 @@ export class ClipboardMonitorService {
                         mimeType,
                         transferLimit,
                         stream,
-                        this._cancellable,
+                        transferCancellable,
                         (sourceSelection, res) => {
                             try {
                                 sourceSelection.transfer_finish(res);
-                                if (this._tracker.disposed) {
-                                    resolve(null);
+                                if (this._tracker.disposed || transferCancellable.is_cancelled()) {
+                                    settle(null);
                                     return;
                                 }
                                 stream.close(null);
                                 const bytes = stream.steal_as_bytes();
-                                resolve(bytes && bytes.get_size() > 0 ? bytes : null);
+                                settle(bytes && bytes.get_size() > 0 ? bytes : null);
                             } catch {
-                                resolve(null);
+                                settle(null);
                             } finally {
-                                try {
-                                    if (stream && !stream.is_closed())
-                                        stream.close(null);
-                                } catch {
-                                    // Stream already closed
-                                }
+                                closeStreamSafely();
                             }
                         }
                     );
                     return;
                 } catch {
-                    try {
-                        if (stream && !stream.is_closed())
-                            stream.close(null);
-                    } catch {
-                        // Stream already closed
-                    }
-                    resolve(null);
+                    closeStreamSafely();
+                    settle(null);
                     return;
                 }
             }
 
             if (!this._clipboard || typeof this._clipboard.get_content !== 'function') {
-                resolve(null);
+                settle(null);
                 return;
             }
             try {
                 // Copy payload bytes synchronously inside the callback so GJS never
                 // accesses a potentially freed GBytes wrapper after an async yield.
                 this._clipboard.get_content(St.ClipboardType.CLIPBOARD, mimeType, (_cb, bytes) => {
-                    if (!bytes || this._tracker.disposed) {
-                        resolve(null);
+                    if (!bytes || this._tracker.disposed || transferCancellable.is_cancelled()) {
+                        settle(null);
                         return;
                     }
                     try {
                         const data = bytes.get_data();
-                        resolve(data ? GLib.Bytes.new(data) : null);
+                        settle(data ? GLib.Bytes.new(data) : null);
                     } catch {
-                        resolve(null);
+                        settle(null);
                     }
                 });
             } catch {
-                resolve(null);
+                settle(null);
             }
         });
     }
 
-    _getTextAsync() {
+    _getTextAsync({timeoutMs = TRANSFER_TIMEOUT_MS} = {}) {
         return new Promise(resolve => {
-            if (!this._clipboard || typeof this._clipboard.get_text !== 'function') {
+            if (this._tracker.disposed || !this._clipboard || typeof this._clipboard.get_text !== 'function') {
                 resolve(null);
                 return;
             }
+
+            let settled = false;
+            let timeoutId = 0;
+
+            const settle = value => {
+                if (settled)
+                    return;
+                settled = true;
+                if (timeoutId) {
+                    this._tracker.removeSource(timeoutId);
+                    timeoutId = 0;
+                }
+                resolve(value);
+            };
+
+            if (timeoutMs > 0) {
+                timeoutId = this._tracker.timeout(timeoutMs, () => {
+                    timeoutId = 0;
+                    settle(null);
+                    return false;
+                });
+            }
+
             try {
                 this._clipboard.get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
-                    resolve(typeof text === 'string' ? text : null);
+                    if (this._tracker.disposed) {
+                        settle(null);
+                        return;
+                    }
+                    settle(typeof text === 'string' ? text : null);
                 });
             } catch {
-                resolve(null);
+                settle(null);
             }
         });
     }
 
-    async _captureCurrentClipboard() {
+    async _captureCurrentClipboard(seq = this._captureSeq) {
+        const isStale = () => this._tracker.disposed || seq !== this._captureSeq;
+        if (isStale())
+            return;
+
         const incognito = this._settings.get_boolean('incognito-mode');
         const ignorePasswordManagers = this._settings.get_boolean('ignore-password-managers');
         const ignoredWmClasses = this._settings.get_strv('ignored-wm-classes');
@@ -214,7 +294,7 @@ export class ClipboardMonitorService {
         // 1. Prefer PNG image payload if advertised
         if (mimeTypes.includes('image/png')) {
             const bytes = await this._getContentAsync('image/png', maxImageBytes);
-            if (!bytes)
+            if (isStale() || !bytes)
                 return;
             const size = bytes.get_size();
             if (shouldIgnoreCapture({
@@ -229,14 +309,16 @@ export class ClipboardMonitorService {
                 return;
             }
 
-            const rawData = bytes.get_data();
-            if (!rawData)
+            const hash = GLib.compute_checksum_for_bytes(GLib.ChecksumType.SHA256, bytes);
+            if (!hash)
                 return;
-            const hash = computeSimpleHash(rawData);
             const id = generateItemId();
             const imageFile = `${hash}.png`;
-            if (this._settings.get_boolean('persist-history'))
-                await this._storage.saveImageBytes(imageFile, bytes);
+            if (this._settings.get_boolean('persist-history')) {
+                await this._storage.saveImageBytes(imageFile, bytes, this._cancellable);
+                if (isStale())
+                    return;
+            }
 
             this._onItemCaptured?.({
                 id,
@@ -261,6 +343,8 @@ export class ClipboardMonitorService {
             if (!mimeTypes.includes(mime))
                 continue;
             const bytes = await this._getContentAsync(mime, maxTextBytes);
+            if (isStale())
+                return;
             if (!bytes)
                 continue;
             const size = bytes.get_size();
@@ -293,6 +377,8 @@ export class ClipboardMonitorService {
 
         // 3. Standard UTF-8 text capture
         const text = await this._getTextAsync();
+        if (isStale())
+            return;
         if (typeof text !== 'string' || !text.trim())
             return;
 
@@ -340,8 +426,8 @@ export class ClipboardMonitorService {
             return false;
 
         if (item.kind === 'image' && item.imageFile) {
-            const bytes = await this._storage.loadImageBytes(item.imageFile);
-            if (!bytes)
+            const bytes = await this._storage.loadImageBytes(item.imageFile, this._cancellable);
+            if (this._tracker.disposed || !bytes)
                 return false;
             this._ignoreNextOwnerChange = true;
             this._clipboard.set_content(St.ClipboardType.CLIPBOARD, 'image/png', bytes);
@@ -386,6 +472,7 @@ export class ClipboardMonitorService {
                 {
                     parameters: new GLib.Variant('(as)', [uris]),
                     timeoutMs: 3000,
+                    cancellable: this._cancellable,
                 }
             );
             return true;

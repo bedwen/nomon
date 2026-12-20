@@ -7,12 +7,18 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Mtk from 'gi://Mtk';
 import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {filterClipItems} from '../logic/clipStore.js';
 import {ClipPaletteView} from './clipPaletteView.js';
+
+// Wait past the palette close animation (NOMON_MOTION.microMs = 120 ms) before
+// triggering auto-paste so the previous window reliably regains focus first.
+const AUTO_PASTE_CLOSE_DELAY_MS = NOMON_MOTION.microMs + 20;
 
 export class ClipController {
     /**
@@ -33,6 +39,7 @@ export class ClipController {
         this._deps = deps;
         this._grab = null;
         this._stageCaptureId = 0;
+        this._pendingSelectTimerId = 0;
         this._query = '';
         this._tab = 'all';
 
@@ -48,7 +55,20 @@ export class ClipController {
             },
             onSelectItem: item => {
                 this.close();
-                this._deps.onSelectItem?.(item)?.catch?.(() => {});
+                this._clearPendingSelectTimer();
+                if (this._deps.isAutoPasteEnabled?.()) {
+                    this._pendingSelectTimerId = this._tracker.timeout(
+                        AUTO_PASTE_CLOSE_DELAY_MS,
+                        () => {
+                            this._pendingSelectTimerId = 0;
+                            if (!this._tracker.disposed)
+                                this._deps.onSelectItem?.(item)?.catch?.(() => {});
+                            return false;
+                        }
+                    );
+                } else {
+                    this._deps.onSelectItem?.(item)?.catch?.(() => {});
+                }
             },
             onTogglePin: item => {
                 this._deps.onTogglePin?.(item);
@@ -73,7 +93,17 @@ export class ClipController {
             onDismiss: () => this.close(),
         });
 
-        this._tracker.addCleanup(() => this._releaseGrab());
+        this._tracker.addCleanup(() => {
+            this._clearPendingSelectTimer();
+            this._releaseGrab();
+        });
+    }
+
+    _clearPendingSelectTimer() {
+        if (this._pendingSelectTimerId) {
+            this._tracker.removeSource(this._pendingSelectTimerId);
+            this._pendingSelectTimerId = 0;
+        }
     }
 
     get isOpen() {
@@ -82,8 +112,20 @@ export class ClipController {
 
     _getActiveWorkArea() {
         const [px, py] = global.get_pointer();
-        const idx = Main.layoutManager.findMonitorIndexForRect?.(px, py, 1, 1)
-            ?? Main.layoutManager.primaryIndex;
+        let idx = Main.layoutManager.primaryIndex;
+        try {
+            const rect = new Mtk.Rectangle({
+                x: Math.round(px),
+                y: Math.round(py),
+                width: 1,
+                height: 1,
+            });
+            const found = global.display?.get_monitor_index_for_rect?.(rect);
+            if (Number.isInteger(found) && found >= 0)
+                idx = found;
+        } catch {
+            idx = Main.layoutManager.primaryIndex;
+        }
         return Main.layoutManager.getWorkAreaForMonitor(idx);
     }
 
@@ -115,7 +157,8 @@ export class ClipController {
     _onStageCapturedEvent(event) {
         if (!this._view.isVisible)
             return Clutter.EVENT_PROPAGATE;
-        if (event.type() !== Clutter.EventType.BUTTON_PRESS)
+        const type = event.type();
+        if (type !== Clutter.EventType.BUTTON_PRESS && type !== Clutter.EventType.TOUCH_BEGIN)
             return Clutter.EVENT_PROPAGATE;
         const [ex, ey] = event.get_coords();
         const [rx, ry] = this._view.actor.get_transformed_position();
@@ -130,7 +173,7 @@ export class ClipController {
 
     _releaseGrab() {
         if (this._stageCaptureId) {
-            this._tracker.disconnect(this._stageCaptureId);
+            this._tracker.disconnect(global.stage, this._stageCaptureId);
             this._stageCaptureId = 0;
         }
         if (!this._grab)
@@ -155,6 +198,7 @@ export class ClipController {
         if (this._tracker.disposed)
             return;
 
+        this._clearPendingSelectTimer();
         this._query = '';
         this._tab = 'all';
         this._view.setActiveTab(this._tab);

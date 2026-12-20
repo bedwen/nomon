@@ -14,6 +14,7 @@ import {
     describe,
     test,
 } from './harness.js';
+import {readTextFile} from '../shared/async.js';
 
 import {
     DEFAULT_ISLAND_CLEARANCE_PX,
@@ -458,5 +459,17 @@ describe('insetGeometry: rectsMatch & isEligibleWindow', () => {
         // Invalid inputs return null
         assertEqual(computeFlipTransform(null, {x: 0, y: 0, width: 100, height: 100}), null);
         assertEqual(computeFlipTransform({x: 0, y: 0, width: 0, height: 100}, {x: 0, y: 0, width: 100, height: 100}), null);
+    });
+
+    test('windowInsetService schedules deferred retries via _scheduleApply', async () => {
+        const src = await readTextFile('extensions/inset/services/windowInsetService.js');
+        assert(
+            !src.includes('_scheduleWindowSlot'),
+            'windowInsetService must not call nonexistent _scheduleWindowSlot'
+        );
+        assert(
+            src.includes('this._scheduleApply(metaWindow, deferred.slot'),
+            'windowInsetService must schedule deferred slot application via _scheduleApply'
+        );
     });
 });

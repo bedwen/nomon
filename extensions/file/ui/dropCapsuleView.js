@@ -8,6 +8,7 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Mtk from 'gi://Mtk';
 import St from 'gi://St';
 
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
@@ -88,8 +89,20 @@ export class DropCapsuleView {
     }
 
     _clampToWorkArea(x, y) {
-        const monitorIndex = Main.layoutManager.findMonitorIndexForRect?.(x, y, 1, 1)
-            ?? Main.layoutManager.primaryIndex;
+        let monitorIndex = Main.layoutManager.primaryIndex;
+        try {
+            const rect = new Mtk.Rectangle({
+                x: Math.round(x),
+                y: Math.round(y),
+                width: 1,
+                height: 1,
+            });
+            const found = global.display?.get_monitor_index_for_rect?.(rect);
+            if (Number.isInteger(found) && found >= 0)
+                monitorIndex = found;
+        } catch {
+            monitorIndex = Main.layoutManager.primaryIndex;
+        }
         const wa = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
         const [, natW] = this._actor.get_preferred_width(-1);
         const [, natH] = this._actor.get_preferred_height(-1);

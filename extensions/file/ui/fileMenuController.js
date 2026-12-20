@@ -7,6 +7,7 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Mtk from 'gi://Mtk';
 import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -53,8 +54,20 @@ export class FileMenuController {
     }
 
     _getWorkAreaAt(x, y) {
-        const idx = Main.layoutManager.findMonitorIndexForRect?.(x, y, 1, 1)
-            ?? Main.layoutManager.primaryIndex;
+        let idx = Main.layoutManager.primaryIndex;
+        try {
+            const rect = new Mtk.Rectangle({
+                x: Math.round(x),
+                y: Math.round(y),
+                width: 1,
+                height: 1,
+            });
+            const found = global.display?.get_monitor_index_for_rect?.(rect);
+            if (Number.isInteger(found) && found >= 0)
+                idx = found;
+        } catch {
+            idx = Main.layoutManager.primaryIndex;
+        }
         return Main.layoutManager.getWorkAreaForMonitor(idx);
     }
 
@@ -101,7 +114,7 @@ export class FileMenuController {
 
     _releaseGrab() {
         if (this._stageCaptureId) {
-            this._tracker.disconnect(this._stageCaptureId);
+            this._tracker.disconnect(global.stage, this._stageCaptureId);
             this._stageCaptureId = 0;
         }
         if (!this._grab)

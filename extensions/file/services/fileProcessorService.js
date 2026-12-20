@@ -6,13 +6,12 @@
  * - Runs every operation inside a fresh `/tmp/nomon-file-XXXXXX/` directory.
  * - Verifies `exitStatus === 0` and staged output exists with `size > 0`
  *   before writing a collision-safe output file to the original directory.
- * - Provides native GJS Cairo.PdfSurface + GdkPixbuf fallback for Image->PDF
+ * - Provides native GJS Cairo.PDFSurface + GdkPixbuf fallback for Image->PDF
  *   and streaming async SHA-256 checksum calculation via GLib.Checksum.
  * - Zero synchronous I/O.
  */
 
 import Cairo from 'cairo';
-import Gdk from 'gi://Gdk';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -25,8 +24,11 @@ import {extractFileMetadata} from '../logic/uriParser.js';
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'copy_async', 'copy_finish');
 Gio._promisify(Gio.File.prototype, 'read_async', 'read_finish');
+Gio._promisify(Gio.File.prototype, 'replace_async', 'replace_finish');
+Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
 Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async', 'read_bytes_finish');
 Gio._promisify(Gio.InputStream.prototype, 'close_async', 'close_finish');
+Gio._promisify(Gio.OutputStream.prototype, 'close_async', 'close_finish');
 
 const HASH_CHUNK_BYTES = 65536;
 const BYTES_PER_MIB = 1024 * 1024;
@@ -88,16 +90,55 @@ function loadPixbufAsync(filePath, cancellable = null) {
 }
 
 /**
+ * Encodes a GdkPixbuf to a temporary PNG file asynchronously without blocking
+ * the main loop.
+ *
+ * @param {GdkPixbuf.Pixbuf} pixbuf
+ * @param {string} pngPath
+ * @param {Gio.Cancellable|null} cancellable
+ * @returns {Promise<void>}
+ */
+async function savePixbufAsPngAsync(pixbuf, pngPath, cancellable = null) {
+    const file = Gio.File.new_for_path(pngPath);
+    const stream = await file.replace_async(
+        null,
+        false,
+        Gio.FileCreateFlags.REPLACE_DESTINATION,
+        GLib.PRIORITY_DEFAULT,
+        cancellable
+    );
+    try {
+        await new Promise((resolve, reject) => {
+            pixbuf.save_to_streamv_async(stream, 'png', [], [], cancellable, (_src, res) => {
+                try {
+                    GdkPixbuf.Pixbuf.save_to_stream_finish(res);
+                    resolve();
+                } catch (err) {
+                    reject(err);
+                }
+            });
+        });
+    } finally {
+        await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+    }
+}
+
+/**
  * Renders one or more image files losslessly into a PDF using native GJS
- * Cairo.PdfSurface and GdkPixbuf (used when `img2pdf` is not installed).
+ * Cairo.PDFSurface and GdkPixbuf (used when `img2pdf` is not installed).
+ * Uses only GNOME Shell-safe APIs (zero Gdk/Gtk imports).
  *
  * @param {string[]} inputPaths
  * @param {string} outputPath
  * @param {Gio.Cancellable|null} cancellable
  * @returns {Promise<void>}
  */
-async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable = null) {
+export async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable = null) {
+    const stageDir = extractFileMetadata(outputPath).dir || GLib.get_tmp_dir();
     let surface = null;
+    let pageWidth = 0;
+    let pageHeight = 0;
+
     try {
         for (let i = 0; i < inputPaths.length; i++) {
             if (cancellable?.is_cancelled())
@@ -108,17 +149,43 @@ async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable = null
             const width = Math.max(1, pixbuf.get_width());
             const height = Math.max(1, pixbuf.get_height());
 
-            if (!surface) {
-                surface = new Cairo.PdfSurface(outputPath, width, height);
-            } else {
-                surface.setSize(width, height);
-            }
+            const tmpPngPath = joinPath(stageDir, `.nomon-pdf-page-${i}.png`);
+            const tmpPngFile = Gio.File.new_for_path(tmpPngPath);
+            let imgSurface = null;
 
-            const cr = new Cairo.Context(surface);
-            Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0);
-            cr.paint();
-            cr.showPage();
-            cr.$dispose();
+            try {
+                await savePixbufAsPngAsync(pixbuf, tmpPngPath, cancellable);
+                imgSurface = Cairo.ImageSurface.createFromPNG(tmpPngPath);
+
+                if (!surface) {
+                    pageWidth = width;
+                    pageHeight = height;
+                    surface = new Cairo.PDFSurface(outputPath, pageWidth, pageHeight);
+                }
+
+                const cr = new Cairo.Context(surface);
+                try {
+                    const scale = Math.min(1, pageWidth / width, pageHeight / height);
+                    const drawW = width * scale;
+                    const drawH = height * scale;
+                    const offsetX = (pageWidth - drawW) / 2;
+                    const offsetY = (pageHeight - drawH) / 2;
+
+                    cr.save();
+                    cr.translate(offsetX, offsetY);
+                    if (scale !== 1)
+                        cr.scale(scale, scale);
+                    cr.setSourceSurface(imgSurface, 0, 0);
+                    cr.paint();
+                    cr.restore();
+                    cr.showPage();
+                } finally {
+                    cr.$dispose();
+                }
+            } finally {
+                imgSurface?.finish?.();
+                await tmpPngFile.delete_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+            }
         }
     } finally {
         surface?.finish?.();
