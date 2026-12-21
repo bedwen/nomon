@@ -608,6 +608,56 @@ export function isEligibleWindow(info, {normalWindowType = 0} = {}) {
 }
 
 /**
+ * Pure window tracking filter for attaching per-window signal scopes.
+ * Rejects non-normal windows (menus, popups, tooltips, docks, splashes,
+ * dialogs), override-redirect windows, skip-taskbar windows, modal dialogs,
+ * and transient child windows, while still allowing normal windows that are
+ * currently minimized, fullscreen, or temporarily unresizable (e.g. maximized)
+ * so state transitions can be observed.
+ */
+export function isTrackableWindow(info, {normalWindowType = 0} = {}) {
+    if (!info || typeof info !== 'object')
+        return false;
+
+    if (info.windowType !== normalWindowType)
+        return false;
+
+    if (info.isOverrideRedirect)
+        return false;
+
+    if (info.isSkipTaskbar)
+        return false;
+
+    if (info.isModal)
+        return false;
+
+    if (info.hasTransientFor)
+        return false;
+
+    return true;
+}
+
+/**
+ * Determines whether WindowInsetService is the geometry authority on
+ * monitor/workarea/workspace changes. When auto-tile is active, AutoTileService
+ * is the single authority so WindowInsetService must not reapply saved slots.
+ */
+export function shouldWindowInsetHandleGeometry({autoTileEnabled = false} = {}) {
+    return !autoTileEnabled;
+}
+
+/**
+ * Determines whether WindowInsetService should proactively attach per-window
+ * signal scopes to track newly created and existing normal windows.
+ */
+export function shouldWindowInsetTrackWindows({
+    autoTileEnabled = false,
+    autoPadMaximize = false,
+} = {}) {
+    return !autoTileEnabled && Boolean(autoPadMaximize);
+}
+
+/**
  * Computes GPU-composited FLIP (First-Last-Invert-Play) initial transform
  * values (`translationX`, `translationY`, `scaleX`, `scaleY`) that visually
  * place an actor at `fromRect` while its layout geometry is already `toRect`.

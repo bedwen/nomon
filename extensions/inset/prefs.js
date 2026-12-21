@@ -95,6 +95,24 @@ function isFunctionKey(keyval) {
     return keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
 }
 
+function formatAcceleratorLabel(accelerator, disabledText = 'Disabled') {
+    if (typeof accelerator !== 'string' || accelerator.trim().length === 0)
+        return disabledText;
+
+    try {
+        const [ok, keyval, mods] = Gtk.accelerator_parse(accelerator);
+        if (ok && keyval) {
+            const label = Gtk.accelerator_get_label(keyval, mods);
+            if (label && label.trim().length > 0)
+                return label;
+        }
+    } catch {
+        // Fall through to disabledText
+    }
+
+    return disabledText;
+}
+
 export default class NomonInsetPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
@@ -372,9 +390,10 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             visible: false,
         });
 
-        const shortcutLabel = new Gtk.ShortcutLabel({
-            disabled_text: 'Disabled',
+        const shortcutLabel = new Gtk.Label({
+            label: 'Disabled',
             valign: Gtk.Align.CENTER,
+            css_classes: ['dimmed'],
         });
 
         const editBtn = new Gtk.Button({
@@ -409,7 +428,16 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         const syncShortcutUi = () => {
             const shortcuts = settings.get_strv(key);
             const activeAccel = shortcuts.find(entry => entry && entry.trim().length > 0) ?? '';
-            shortcutLabel.accelerator = activeAccel;
+            const formatted = formatAcceleratorLabel(activeAccel, 'Disabled');
+            const isActive = activeAccel.length > 0 && formatted !== 'Disabled';
+            shortcutLabel.label = formatted;
+            if (isActive) {
+                shortcutLabel.remove_css_class('dimmed');
+                shortcutLabel.add_css_class('caption');
+            } else {
+                shortcutLabel.remove_css_class('caption');
+                shortcutLabel.add_css_class('dimmed');
+            }
             clearBtn.sensitive = activeAccel.length > 0;
             resetBtn.sensitive = !acceleratorsEqual(shortcuts, readDefaultShortcuts());
             onAnyShortcutChanged?.();
@@ -443,14 +471,15 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
     }
 
     _openShortcutCaptureDialog(parentWindow, settings, key, title) {
-        const dialog = new Gtk.Window({
+        const dialog = new Adw.Dialog({
             title: `Set Shortcut — ${title}`,
-            modal: true,
-            transient_for: parentWindow,
-            resizable: false,
-            default_width: 380,
-            default_height: 200,
+            content_width: 380,
+            content_height: 220,
+            can_close: true,
         });
+
+        const toolbarView = new Adw.ToolbarView();
+        toolbarView.add_top_bar(new Adw.HeaderBar());
 
         const box = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
@@ -469,7 +498,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         });
         const hintLabel = new Gtk.Label({
             label: 'Press Escape to cancel, or Backspace to disable.',
-            css_classes: ['dim-label'],
+            css_classes: ['dimmed'],
             wrap: true,
             justify: Gtk.Justification.CENTER,
         });
@@ -484,9 +513,49 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         box.append(promptLabel);
         box.append(hintLabel);
         box.append(errorLabel);
-        dialog.set_child(box);
+        toolbarView.set_content(box);
+        dialog.set_child(toolbarView);
 
-        const keyController = new Gtk.EventControllerKey();
+        let inhibitedSurface = null;
+
+        const inhibitShortcuts = () => {
+            if (inhibitedSurface)
+                return;
+            const surface = dialog.get_root?.()?.get_surface?.()
+                ?? parentWindow?.get_native?.()?.get_surface?.()
+                ?? parentWindow?.get_surface?.()
+                ?? null;
+            if (surface && typeof surface.inhibit_system_shortcuts === 'function') {
+                try {
+                    surface.inhibit_system_shortcuts(null);
+                    inhibitedSurface = surface;
+                } catch {
+                    // Compositor or backend does not support shortcut inhibition
+                }
+            }
+        };
+
+        const restoreShortcuts = () => {
+            if (!inhibitedSurface)
+                return;
+            const surface = inhibitedSurface;
+            inhibitedSurface = null;
+            if (typeof surface.restore_system_shortcuts === 'function') {
+                try {
+                    surface.restore_system_shortcuts();
+                } catch {
+                    // Surface already destroyed or inhibition already released
+                }
+            }
+        };
+
+        dialog.connect('map', inhibitShortcuts);
+        dialog.connect('closed', restoreShortcuts);
+        dialog.connect('destroy', restoreShortcuts);
+
+        const keyController = new Gtk.EventControllerKey({
+            propagation_phase: Gtk.PropagationPhase.CAPTURE,
+        });
         keyController.connect('key-pressed', (_controller, keyval, _keycode, state) => {
             const mods = state & Gtk.accelerator_get_default_mod_mask();
 
@@ -528,7 +597,8 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         });
 
         dialog.add_controller(keyController);
-        dialog.present();
+        dialog.present(parentWindow);
+        inhibitShortcuts();
     }
 
     _addResetRow(group, window, settings) {

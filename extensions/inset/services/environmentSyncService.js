@@ -97,13 +97,20 @@ export class EnvironmentSyncService {
 
         this._islandSettings = openOptionalSettings(ISLAND_SCHEMA_ID, [ISLAND_EXTENSION_UUID]);
         this._dockSettings = openOptionalSettings(DOCK_SCHEMA_ID, DOCK_EXTENSION_UUIDS);
+        this._cachedClearances = null;
 
         this._connectExternalSignals();
 
         this._tracker.addCleanup(() => {
+            this._cachedClearances = null;
             this._islandSettings = null;
             this._dockSettings = null;
         });
+    }
+
+    _invalidateCacheAndNotify() {
+        this._cachedClearances = null;
+        this._onEnvironmentChanged?.();
     }
 
     _connectExternalSignals() {
@@ -113,7 +120,7 @@ export class EnvironmentSyncService {
                     continue;
 
                 this._tracker.connect(this._islandSettings, `changed::${key}`, () => {
-                    this._onEnvironmentChanged?.();
+                    this._invalidateCacheAndNotify();
                 });
             }
         }
@@ -124,7 +131,7 @@ export class EnvironmentSyncService {
                     continue;
 
                 this._tracker.connect(this._dockSettings, `changed::${key}`, () => {
-                    this._onEnvironmentChanged?.();
+                    this._invalidateCacheAndNotify();
                 });
             }
         }
@@ -135,7 +142,7 @@ export class EnvironmentSyncService {
                     ext?.uuid === ISLAND_EXTENSION_UUID ||
                     DOCK_EXTENSION_UUIDS.includes(ext?.uuid)
                 )
-                    this._onEnvironmentChanged?.();
+                    this._invalidateCacheAndNotify();
             });
         }
     }
@@ -169,8 +176,13 @@ export class EnvironmentSyncService {
 
     /**
      * Returns live detected clearances for Nomon Island and Ubuntu Dock / Dash-to-Dock.
+     * Results are cached and invalidated automatically on watched GSettings or
+     * extension-state changes.
      */
     getDetectedClearances() {
+        if (this._cachedClearances)
+            return this._cachedClearances;
+
         let detectedIslandClearance = 0;
         if (this._isIslandActive()) {
             detectedIslandClearance = DEFAULT_ISLAND_CLEARANCE_PX;
@@ -225,12 +237,13 @@ export class EnvironmentSyncService {
             }
         }
 
-        return {
+        this._cachedClearances = {
             detectedIslandClearance,
             dockEdge,
             detectedDockClearance,
             dockMultiMonitor,
             dockPreferredMonitor,
         };
+        return this._cachedClearances;
     }
 }

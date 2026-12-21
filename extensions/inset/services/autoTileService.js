@@ -22,12 +22,14 @@ import {
     findNeighborLeaf,
     reconcileTree,
     rotateSplitForLeaf,
+    shouldScheduleAutoTileRelayout,
     swapLeaves,
 } from '../logic/bspLayout.js';
 import {
     DEFAULT_RECT_TOLERANCE_PX,
     computePaddedRect,
     isEligibleWindow,
+    isTrackableWindow,
     rectsMatch,
     sanitizeScaleFactor,
     shouldApplyDockClearance,
@@ -35,6 +37,16 @@ import {
 
 const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
 const RELAYOUT_DEBOUNCE_MS = 50;
+const GAP_SETTING_KEYS = [
+    'top-gap',
+    'bottom-gap',
+    'side-gap',
+    'inner-gap',
+    'respect-island-top-gap',
+    'island-top-clearance',
+    'respect-dock-gap',
+    'dock-clearance',
+];
 
 function isWindowMoveOrResizeGrab(grabOp) {
     if (grabOp === undefined || grabOp === null)
@@ -136,18 +148,61 @@ export class AutoTileService {
         this._trees = new Map(); // key: `${wsIndex}:${monitorIndex}` -> BSP tree
         this._floatingWindowIds = new Set();
         this._windowScopes = new Map();
+        this._enabledScope = null;
         this._layoutTimerId = 0;
         this._applyingLayout = false;
         this._relayoutPendingWhileApplying = false;
 
-        this._tracker.connect(this._display, 'window-created', (_display, metaWindow) => {
-            if (!this.isEnabled())
-                return;
-            this._trackWindow(metaWindow);
-            this.scheduleRelayout();
+        this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+        this._cachedGaps = null;
+
+        this._tracker.connect(this._settings, 'changed::auto-tile', () => {
+            this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         });
 
-        this._tracker.connect(this._display, 'grab-op-begin', (_display, metaWindow, grabOp) => {
+        for (const key of GAP_SETTING_KEYS) {
+            this._tracker.connect(this._settings, `changed::${key}`, () => {
+                this._cachedGaps = null;
+            });
+        }
+
+        this._tracker.addCleanup(() => {
+            this._cancelScheduledRelayout();
+            this._applyingLayout = false;
+            this._relayoutPendingWhileApplying = false;
+            this._cachedGaps = null;
+            this._trees.clear();
+            this._floatingWindowIds.clear();
+            this._detachEnabledListeners();
+        });
+
+        if (this.isEnabled()) {
+            this._attachEnabledListeners();
+            this._trackExistingWindows();
+            this.scheduleRelayout();
+        }
+    }
+
+    isEnabled() {
+        return this._autoTileEnabled;
+    }
+
+    _attachEnabledListeners() {
+        if (this._tracker.disposed || this._enabledScope)
+            return;
+
+        const scope = this._tracker.createScope();
+        this._enabledScope = scope;
+
+        scope.connect(this._display, 'window-created', (_display, metaWindow) => {
+            if (!this.isEnabled() || !this._isWindowTrackable(metaWindow))
+                return;
+            this._trackWindow(metaWindow);
+            if (this._shouldScheduleForWindow(metaWindow))
+                this.scheduleRelayout();
+        });
+
+        scope.connect(this._display, 'grab-op-begin', (_display, metaWindow, grabOp) => {
             if (!this.isEnabled() || this._applyingLayout)
                 return;
             if (!metaWindow || isObjectDisposed(metaWindow))
@@ -161,65 +216,57 @@ export class AutoTileService {
 
             if (this._isWindowInAnyTree(id)) {
                 this._floatingWindowIds.add(id);
-                this.scheduleRelayout();
+                if (this._isWindowInActiveWorkspaceTree(id))
+                    this.scheduleRelayout();
             }
         });
 
-        this._tracker.connect(this._display, 'window-entered-monitor', (_display, _monitor, metaWindow) => {
+        scope.connect(this._display, 'window-entered-monitor', (_display, _monitor, metaWindow) => {
             if (!this.isEnabled())
                 return;
-            if (metaWindow && !this._isWindowRelevantForActiveWorkspace(metaWindow))
+            if (metaWindow && !this._shouldScheduleForWindow(metaWindow))
                 return;
             this.scheduleRelayout();
         });
 
-        this._tracker.connect(this._display, 'window-left-monitor', (_display, _monitor, metaWindow) => {
+        scope.connect(this._display, 'window-left-monitor', (_display, _monitor, metaWindow) => {
             if (!this.isEnabled())
                 return;
-            if (metaWindow && !this._isWindowRelevantForActiveWorkspace(metaWindow))
+            if (metaWindow && !this._shouldScheduleForWindow(metaWindow))
                 return;
             this.scheduleRelayout();
         });
 
-        this._tracker.connect(this._display, 'workareas-changed', () => {
+        scope.connect(this._display, 'workareas-changed', () => {
             if (this.isEnabled())
                 this.scheduleRelayout();
         });
 
-        this._tracker.connect(this._layoutManager, 'monitors-changed', () => {
+        scope.connect(this._layoutManager, 'monitors-changed', () => {
             if (this.isEnabled())
                 this.scheduleRelayout();
         });
 
         if (this._workspaceManager) {
-            this._tracker.connect(this._workspaceManager, 'active-workspace-changed', () => {
+            scope.connect(this._workspaceManager, 'active-workspace-changed', () => {
                 if (this.isEnabled())
                     this.scheduleRelayout();
             });
-            this._tracker.connect(this._workspaceManager, 'workspace-removed', () => {
+            scope.connect(this._workspaceManager, 'workspace-removed', () => {
                 this._trees.clear();
                 if (this.isEnabled())
                     this.scheduleRelayout();
             });
         }
-
-        this._tracker.addCleanup(() => {
-            this._cancelScheduledRelayout();
-            this._applyingLayout = false;
-            this._relayoutPendingWhileApplying = false;
-            this._trees.clear();
-            this._floatingWindowIds.clear();
-            this._clearWindowScopes();
-        });
-
-        if (this.isEnabled()) {
-            this._trackExistingWindows();
-            this.scheduleRelayout();
-        }
     }
 
-    isEnabled() {
-        return Boolean(this._settings.get_boolean('auto-tile'));
+    _detachEnabledListeners() {
+        this._clearWindowScopes();
+        if (this._enabledScope) {
+            const scope = this._enabledScope;
+            this._enabledScope = null;
+            scope.dispose();
+        }
     }
 
     /**
@@ -230,13 +277,16 @@ export class AutoTileService {
         if (this._tracker.disposed)
             return;
 
+        this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+
         if (this.isEnabled()) {
+            this._attachEnabledListeners();
             this._trackExistingWindows();
             this.scheduleRelayout({immediate: true});
         } else {
             this._cancelScheduledRelayout();
             this._trees.clear();
-            this._clearWindowScopes();
+            this._detachEnabledListeners();
         }
     }
 
@@ -269,17 +319,23 @@ export class AutoTileService {
         return false;
     }
 
-    _isWindowRelevantForActiveWorkspace(metaWindow) {
-        if (isObjectDisposed(metaWindow))
+    _isWindowInActiveWorkspaceTree(id) {
+        if (id === null || id === undefined)
             return false;
 
-        const id = getWindowId(metaWindow);
-        if (id !== null && this._isWindowInAnyTree(id))
-            return true;
+        const activeWs = this._getActiveWorkspace();
+        if (!activeWs)
+            return this._isWindowInAnyTree(id);
 
-        if (!this._isWindowTileable(metaWindow))
-            return false;
+        const wsPrefix = `${activeWs.index?.() ?? 0}:`;
+        for (const [key, tree] of this._trees.entries()) {
+            if (key.startsWith(wsPrefix) && containsLeaf(tree, id))
+                return true;
+        }
+        return false;
+    }
 
+    _isWindowOnActiveWorkspace(metaWindow) {
         const activeWs = this._getActiveWorkspace();
         if (!activeWs)
             return true;
@@ -293,6 +349,19 @@ export class AutoTileService {
         }
 
         return true;
+    }
+
+    _shouldScheduleForWindow(metaWindow) {
+        if (isObjectDisposed(metaWindow))
+            return false;
+
+        const id = getWindowId(metaWindow);
+        return shouldScheduleAutoTileRelayout({
+            autoTileEnabled: this.isEnabled(),
+            isInActiveTree: this._isWindowInActiveWorkspaceTree(id),
+            isTileable: this._isWindowTileable(metaWindow),
+            isOnActiveWorkspace: this._isWindowOnActiveWorkspace(metaWindow),
+        });
     }
 
     _cancelScheduledRelayout() {
@@ -332,16 +401,19 @@ export class AutoTileService {
     }
 
     _readGapSettings() {
-        return {
-            topGap: this._settings.get_int('top-gap'),
-            bottomGap: this._settings.get_int('bottom-gap'),
-            sideGap: this._settings.get_int('side-gap'),
-            innerGap: this._settings.get_int('inner-gap'),
-            respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
-            islandTopClearance: this._settings.get_int('island-top-clearance'),
-            respectDockGap: this._settings.get_boolean('respect-dock-gap'),
-            dockClearance: this._settings.get_int('dock-clearance'),
-        };
+        if (!this._cachedGaps) {
+            this._cachedGaps = {
+                topGap: this._settings.get_int('top-gap'),
+                bottomGap: this._settings.get_int('bottom-gap'),
+                sideGap: this._settings.get_int('side-gap'),
+                innerGap: this._settings.get_int('inner-gap'),
+                respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
+                islandTopClearance: this._settings.get_int('island-top-clearance'),
+                respectDockGap: this._settings.get_boolean('respect-dock-gap'),
+                dockClearance: this._settings.get_int('dock-clearance'),
+            };
+        }
+        return this._cachedGaps;
     }
 
     _getMonitorScale(monitorIndex) {
@@ -363,6 +435,15 @@ export class AutoTileService {
         return 1;
     }
 
+    _isWindowTrackable(metaWindow) {
+        if (isObjectDisposed(metaWindow))
+            return false;
+
+        return isTrackableWindow(extractEligibilityInfo(metaWindow), {
+            normalWindowType: Meta.WindowType.NORMAL,
+        });
+    }
+
     _isWindowTileable(metaWindow) {
         if (isObjectDisposed(metaWindow))
             return false;
@@ -380,6 +461,9 @@ export class AutoTileService {
     }
 
     _trackExistingWindows() {
+        if (!this.isEnabled() || !this._enabledScope)
+            return;
+
         let actors = [];
         try {
             actors = global.get_window_actors?.() ?? [];
@@ -399,17 +483,20 @@ export class AutoTileService {
     }
 
     _trackWindow(metaWindow) {
-        if (this._tracker.disposed || isObjectDisposed(metaWindow))
+        if (this._tracker.disposed || !this.isEnabled() || !this._enabledScope || isObjectDisposed(metaWindow))
             return;
 
         if (this._windowScopes.has(metaWindow))
             return;
 
-        const scope = this._tracker.createScope();
+        if (!this._isWindowTrackable(metaWindow))
+            return;
+
+        const scope = this._enabledScope.createScope();
         this._windowScopes.set(metaWindow, scope);
 
         const triggerRelayout = () => {
-            if (!this.isEnabled())
+            if (!this._shouldScheduleForWindow(metaWindow))
                 return;
             if (this._applyingLayout) {
                 this._relayoutPendingWhileApplying = true;
@@ -423,8 +510,10 @@ export class AutoTileService {
         scope.connect(metaWindow, 'workspace-changed', triggerRelayout);
         scope.connect(metaWindow, 'shown', triggerRelayout);
         scope.connect(metaWindow, 'unmanaged', () => {
+            const id = getWindowId(metaWindow);
+            const wasInActiveTree = this._isWindowInActiveWorkspaceTree(id);
             this._untrackWindow(metaWindow);
-            if (this.isEnabled())
+            if (this.isEnabled() && wasInActiveTree)
                 this.scheduleRelayout();
         });
     }
@@ -441,7 +530,7 @@ export class AutoTileService {
         }
     }
 
-    _getMonitorLayoutInfo(monitorIndex, gaps) {
+    _getMonitorLayoutInfo(monitorIndex, gaps, envClearances = null) {
         let workArea = null;
         try {
             workArea = this._layoutManager.getWorkAreaForMonitor(monitorIndex);
@@ -454,13 +543,13 @@ export class AutoTileService {
         const primaryIndex = this._layoutManager.primaryIndex;
         const isPrimaryMonitor = monitorIndex === primaryIndex;
         const scaleFactor = this._getMonitorScale(monitorIndex);
-        const envClearances = this._getEnvironmentClearances?.() ?? {};
+        const resolvedClearances = envClearances ?? this._getEnvironmentClearances?.() ?? {};
         const dockApplies = shouldApplyDockClearance({
             isPrimaryMonitor,
             monitorIndex,
             primaryIndex,
-            dockMultiMonitor: envClearances.dockMultiMonitor,
-            dockPreferredMonitor: envClearances.dockPreferredMonitor,
+            dockMultiMonitor: resolvedClearances.dockMultiMonitor,
+            dockPreferredMonitor: resolvedClearances.dockPreferredMonitor,
         });
 
         const innerRect = computePaddedRect(
@@ -473,9 +562,9 @@ export class AutoTileService {
             gaps,
             {
                 isPrimaryMonitor,
-                detectedIslandClearance: envClearances.detectedIslandClearance,
-                dockEdge: dockApplies ? envClearances.dockEdge : undefined,
-                detectedDockClearance: dockApplies ? envClearances.detectedDockClearance : 0,
+                detectedIslandClearance: resolvedClearances.detectedIslandClearance,
+                dockEdge: dockApplies ? resolvedClearances.dockEdge : undefined,
+                detectedDockClearance: dockApplies ? resolvedClearances.detectedDockClearance : 0,
                 scaleFactor,
             }
         );
@@ -567,6 +656,7 @@ export class AutoTileService {
 
         const wsIndex = workspace.index?.() ?? 0;
         const gaps = this._readGapSettings();
+        const envClearances = this._getEnvironmentClearances?.() ?? {};
         const focusedWindow = this._getFocusedWindow();
         const focusedId = focusedWindow && !isObjectDisposed(focusedWindow)
             ? getWindowId(focusedWindow)
@@ -591,7 +681,7 @@ export class AutoTileService {
                     continue;
                 }
 
-                const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, gaps);
+                const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, gaps, envClearances);
                 if (!layoutInfo)
                     continue;
 

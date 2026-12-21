@@ -464,3 +464,27 @@ export function reconcileTree(
 
     return nextTree;
 }
+
+/**
+ * Determines whether an auto-tile window lifecycle event should schedule a
+ * full active-workspace BSP relayout.
+ *
+ * Returns false when auto-tile is disabled or when the event affects a window
+ * that is neither tracked in the active workspace's BSP tree nor a tileable
+ * window on the active workspace (e.g. menus, popups, floating windows, or
+ * events on inactive workspaces).
+ */
+export function shouldScheduleAutoTileRelayout({
+    autoTileEnabled = false,
+    isInActiveTree = false,
+    isTileable = false,
+    isOnActiveWorkspace = false,
+} = {}) {
+    if (!autoTileEnabled)
+        return false;
+
+    if (isInActiveTree)
+        return true;
+
+    return Boolean(isTileable && isOnActiveWorkspace);
+}

@@ -7,6 +7,8 @@
  * tolerance matching, and window eligibility filtering.
  */
 
+import Gtk from 'gi://Gtk?version=4.0';
+
 import {
     assert,
     assertDeepEqual,
@@ -34,12 +36,15 @@ import {
     computeVisualRect,
     findShortcutConflicts,
     isEligibleWindow,
+    isTrackableWindow,
     isValidTileSlot,
     normalizeAccelerator,
     normalizeGaps,
     rectsMatch,
     sanitizeScaleFactor,
     shouldApplyDockClearance,
+    shouldWindowInsetHandleGeometry,
+    shouldWindowInsetTrackWindows,
 } from '../extensions/inset/logic/insetGeometry.js';
 
 describe('insetGeometry: helpers & gap normalization', () => {
@@ -666,5 +671,101 @@ describe('insetGeometry: HiDPI scaling, dock eligibility, FLIP visual continuity
 
         const visualShSrc = await readTextFile('scripts/test-visual.sh');
         assert(visualShSrc.includes('XDG_DATA_HOME="$TMP_XDG_DATA_HOME"'), 'test-visual.sh must isolate XDG_DATA_HOME');
+    });
+});
+
+describe('insetGeometry: window tracking filter, auto-tile coordination, caching, and prefs GTK4/Adw APIs', () => {
+    test('isTrackableWindow rejects menus, popups, dialogs, and special windows while allowing normal windows', () => {
+        const normal = {
+            windowType: 0,
+            isFullscreen: false,
+            isMaximized: false,
+            isModal: false,
+            hasTransientFor: false,
+            allowsResize: true,
+            isOverrideRedirect: false,
+            isSkipTaskbar: false,
+            isMinimized: false,
+        };
+
+        assertEqual(isTrackableWindow(normal), true);
+        // Normal windows that start minimized, fullscreen, or maximized must remain trackable
+        // so state transitions (unminimize, unfullscreen, unmaximize) are observed.
+        assertEqual(isTrackableWindow({...normal, isMinimized: true}), true);
+        assertEqual(isTrackableWindow({...normal, isFullscreen: true}), true);
+        assertEqual(isTrackableWindow({...normal, isMaximized: true, allowsResize: false}), true);
+
+        // Menus, popups, tooltips, docks, dialogs, modal, transient, override-redirect, skip-taskbar
+        assertEqual(isTrackableWindow({...normal, windowType: 1}), false);
+        assertEqual(isTrackableWindow({...normal, windowType: 6}), false);
+        assertEqual(isTrackableWindow({...normal, isOverrideRedirect: true}), false);
+        assertEqual(isTrackableWindow({...normal, isSkipTaskbar: true}), false);
+        assertEqual(isTrackableWindow({...normal, isModal: true}), false);
+        assertEqual(isTrackableWindow({...normal, hasTransientFor: true}), false);
+        assertEqual(isTrackableWindow(null), false);
+    });
+
+    test('shouldWindowInsetHandleGeometry and shouldWindowInsetTrackWindows enforce single geometry authority', () => {
+        // When auto-tile is enabled, WindowInsetService yields geometry authority and proactive tracking
+        assertEqual(shouldWindowInsetHandleGeometry({autoTileEnabled: true}), false);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: true, autoPadMaximize: true}), false);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: true, autoPadMaximize: false}), false);
+
+        // When auto-tile is disabled, WindowInsetService owns geometry and tracks only if auto-pad is on
+        assertEqual(shouldWindowInsetHandleGeometry({autoTileEnabled: false}), true);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: false, autoPadMaximize: true}), true);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: false, autoPadMaximize: false}), false);
+    });
+
+    test('WindowInsetService, EnvironmentSyncService, and extension.js coordinate authority and cache GSettings', async () => {
+        const [insetServiceSrc, envSyncSrc, extensionSrc] = await Promise.all([
+            readTextFile('extensions/inset/services/windowInsetService.js'),
+            readTextFile('extensions/inset/services/environmentSyncService.js'),
+            readTextFile('extensions/inset/extension.js'),
+        ]);
+
+        // WindowInsetService tracking, filtering, coordination, and GSettings caching
+        assert(insetServiceSrc.includes('isTrackableWindow'), 'WindowInsetService must filter non-normal/menu windows via isTrackableWindow');
+        assert(insetServiceSrc.includes('shouldWindowInsetHandleGeometry'), 'WindowInsetService must gate monitor/workarea updates on single geometry authority');
+        assert(insetServiceSrc.includes('shouldWindowInsetTrackWindows'), 'WindowInsetService must gate proactive window tracking on auto-tile/auto-pad state');
+        assert(insetServiceSrc.includes('syncTrackingState'), 'WindowInsetService must attach/detach tracking cleanly on toggle');
+        assert(insetServiceSrc.includes('_cachedGaps'), 'WindowInsetService must cache GSettings gap values');
+        assert(insetServiceSrc.includes('if (this._tracker.disposed || !this._shouldHandleGeometry())'),
+            'reapplyManagedWindows must be a no-op while auto-tile is enabled');
+
+        // EnvironmentSyncService clearance caching
+        assert(envSyncSrc.includes('_cachedClearances'), 'EnvironmentSyncService must cache detected clearances');
+        assert(envSyncSrc.includes('_invalidateCacheAndNotify'), 'EnvironmentSyncService must invalidate cached clearances on changed::* signals');
+
+        // Composition root coordinates both services on auto-tile and auto-pad-maximize toggles
+        assert(extensionSrc.includes('windowInsetService?.syncTrackingState()'),
+            'extension.js must synchronize WindowInsetService tracking state when auto-tile or auto-pad-maximize changes');
+    });
+
+    test('prefs.js uses Adw.Dialog with Wayland shortcut inhibition and non-deprecated GTK4/Adw APIs', async () => {
+        const prefsSrc = await readTextFile('extensions/inset/prefs.js');
+
+        // Wayland Super shortcut capture via Adw.Dialog + Gdk.Toplevel shortcut inhibition
+        assert(prefsSrc.includes('new Adw.Dialog('), 'prefs.js must use Adw.Dialog for shortcut capture');
+        assert(!prefsSrc.includes('new Gtk.Window('), 'prefs.js must not use plain Gtk.Window for shortcut capture');
+        assert(prefsSrc.includes('inhibit_system_shortcuts(null)'), 'prefs.js must inhibit Wayland system shortcuts on show');
+        assert(prefsSrc.includes('restore_system_shortcuts()'), 'prefs.js must restore Wayland system shortcuts on close/destroy');
+
+        // Non-deprecated GTK 4.18+ / Libadwaita 1.6+ APIs
+        assert(!prefsSrc.includes('Gtk.ShortcutLabel'), 'prefs.js must not use deprecated Gtk.ShortcutLabel');
+        assert(prefsSrc.includes('Gtk.accelerator_get_label'), 'prefs.js must format shortcuts with Gtk.accelerator_get_label');
+        assert(!prefsSrc.includes("'dim-label'"), 'prefs.js must not use deprecated dim-label CSS class');
+        assert(prefsSrc.includes("'dimmed'"), 'prefs.js must use dimmed CSS class');
+
+        // Verify GTK4 accelerator_parse + accelerator_get_label behavior directly
+        const [okSuper, keyvalSuper, modsSuper] = Gtk.accelerator_parse('<Super><Alt>t');
+        assertEqual(okSuper, true);
+        assert(keyvalSuper > 0);
+        const labelSuper = Gtk.accelerator_get_label(keyvalSuper, modsSuper);
+        assert(labelSuper.includes('Super') && labelSuper.includes('Alt') && labelSuper.includes('T'),
+            `Expected formatted Super+Alt+T label, got: ${labelSuper}`);
+
+        const [okEmpty, keyvalEmpty] = Gtk.accelerator_parse('');
+        assertEqual(okEmpty && keyvalEmpty > 0, false);
     });
 });

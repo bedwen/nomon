@@ -82,7 +82,18 @@ export default class NomonInsetExtension extends Extension {
             this._settings,
             ['auto-tile'],
             () => {
+                windowInsetService?.syncTrackingState();
                 autoTileService?.syncEnabledState();
+            },
+            {immediate: false}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['auto-pad-maximize'],
+            () => {
+                windowInsetService?.syncTrackingState();
             },
             {immediate: false}
         );
