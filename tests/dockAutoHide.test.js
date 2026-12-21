@@ -100,16 +100,24 @@ function createInsetSettings(overrides = {}) {
 }
 
 describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
-    test('isDockAutoHideActive detects auto-hide via dock-fixed=false or autohide=true', () => {
+    test('isDockAutoHideActive treats dock-fixed as master switch and falls back to autohide when absent', () => {
+        // When dock-fixed is present, it is authoritative regardless of autohide sub-option
         assertEqual(isDockAutoHideActive({hasDockFixed: true, dockFixed: false, hasAutohide: true, autohide: false}), true);
-        assertEqual(isDockAutoHideActive({hasDockFixed: true, dockFixed: true, hasAutohide: true, autohide: true}), true);
         assertEqual(isDockAutoHideActive({hasDockFixed: true, dockFixed: false, hasAutohide: true, autohide: true}), true);
+        // Default Ubuntu Desktop state: dock-fixed=true, autohide=true -> auto-hide is OFF
+        assertEqual(isDockAutoHideActive({hasDockFixed: true, dockFixed: true, hasAutohide: true, autohide: true}), false);
         assertEqual(isDockAutoHideActive({hasDockFixed: true, dockFixed: true, hasAutohide: true, autohide: false}), false);
+
+        // Fallback when schema lacks dock-fixed: use autohide
+        assertEqual(isDockAutoHideActive({hasDockFixed: false, hasAutohide: true, autohide: true}), true);
+        assertEqual(isDockAutoHideActive({hasDockFixed: false, hasAutohide: true, autohide: false}), false);
+
+        // Neither key present
         assertEqual(isDockAutoHideActive({hasDockFixed: false, hasAutohide: false}), false);
     });
 
-    test('planDisableDockAutoHide handles active, inactive, already-saved, and read-only dock states', () => {
-        // Active auto-hide with writable keys -> saves original values and disables both
+    test('planDisableDockAutoHide handles active, default Ubuntu, fallback, already-saved, and read-only dock states', () => {
+        // Active auto-hide with dock-fixed present -> saves state and ONLY writes dock-fixed=true
         const activePlan = planDisableDockAutoHide({
             hasSavedState: false,
             dockState: {
@@ -127,11 +135,29 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
             savedAutohide: true,
             writes: [
                 {key: DOCK_AUTOHIDE_KEYS.DOCK_FIXED, value: true},
-                {key: DOCK_AUTOHIDE_KEYS.AUTOHIDE, value: false},
             ],
         });
 
-        // Already fixed (auto-hide off) -> no-op
+        // Default Ubuntu Desktop (dock-fixed=true, autohide=true) -> complete no-op
+        const defaultUbuntuPlan = planDisableDockAutoHide({
+            hasSavedState: false,
+            dockState: {
+                hasDockFixed: true,
+                dockFixed: true,
+                dockFixedWritable: true,
+                hasAutohide: true,
+                autohide: true,
+                autohideWritable: true,
+            },
+        });
+        assertDeepEqual(defaultUbuntuPlan, {
+            shouldSave: false,
+            savedDockFixed: null,
+            savedAutohide: null,
+            writes: [],
+        });
+
+        // Already fixed (dock-fixed=true, autohide=false) -> no-op
         const inactivePlan = planDisableDockAutoHide({
             hasSavedState: false,
             dockState: {
@@ -150,7 +176,7 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
             writes: [],
         });
 
-        // Already saved (e.g. after GNOME Shell restart) -> never overwrites saved state
+        // Already saved (e.g. after GNOME Shell restart) -> never overwrites saved state or autohide
         const restartPlan = planDisableDockAutoHide({
             hasSavedState: true,
             dockState: {
@@ -158,14 +184,14 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
                 dockFixed: true,
                 dockFixedWritable: true,
                 hasAutohide: true,
-                autohide: false,
+                autohide: true,
                 autohideWritable: true,
             },
         });
         assertEqual(restartPlan.shouldSave, false);
         assertDeepEqual(restartPlan.writes, []);
 
-        // Non-writable keys -> refuses to save bogus state and performs no writes
+        // Non-writable dock-fixed (even if autohide is writable) -> refuses to save and performs no writes
         const readOnlyPlan = planDisableDockAutoHide({
             hasSavedState: false,
             dockState: {
@@ -174,14 +200,33 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
                 dockFixedWritable: false,
                 hasAutohide: true,
                 autohide: true,
-                autohideWritable: false,
+                autohideWritable: true,
             },
         });
         assertEqual(readOnlyPlan.shouldSave, false);
         assertDeepEqual(readOnlyPlan.writes, []);
+
+        // Fallback schema without dock-fixed -> saves state and writes autohide=false
+        const fallbackPlan = planDisableDockAutoHide({
+            hasSavedState: false,
+            dockState: {
+                hasDockFixed: false,
+                hasAutohide: true,
+                autohide: true,
+                autohideWritable: true,
+            },
+        });
+        assertDeepEqual(fallbackPlan, {
+            shouldSave: true,
+            savedDockFixed: true,
+            savedAutohide: true,
+            writes: [
+                {key: DOCK_AUTOHIDE_KEYS.AUTOHIDE, value: false},
+            ],
+        });
     });
 
-    test('planRestoreDockAutoHide restores only when saved state exists and never force-enables', () => {
+    test('planRestoreDockAutoHide restores only dock-fixed when present, or autohide in fallback mode', () => {
         const noOp = planRestoreDockAutoHide({
             hasSavedState: false,
             dockState: {
@@ -195,7 +240,8 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
         });
         assertDeepEqual(noOp, {shouldClear: false, writes: []});
 
-        const restore = planRestoreDockAutoHide({
+        // When dock-fixed is present, only restore dock-fixed (leave autohide untouched)
+        const restoreMaster = planRestoreDockAutoHide({
             hasSavedState: true,
             savedDockFixed: false,
             savedAutohide: true,
@@ -208,10 +254,28 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
                 autohideWritable: true,
             },
         });
-        assertDeepEqual(restore, {
+        assertDeepEqual(restoreMaster, {
             shouldClear: true,
             writes: [
                 {key: DOCK_AUTOHIDE_KEYS.DOCK_FIXED, value: false},
+            ],
+        });
+
+        // Fallback when dock-fixed is absent -> restore autohide
+        const restoreFallback = planRestoreDockAutoHide({
+            hasSavedState: true,
+            savedDockFixed: true,
+            savedAutohide: true,
+            dockState: {
+                hasDockFixed: false,
+                hasAutohide: true,
+                autohide: false,
+                autohideWritable: true,
+            },
+        });
+        assertDeepEqual(restoreFallback, {
+            shouldClear: true,
+            writes: [
                 {key: DOCK_AUTOHIDE_KEYS.AUTOHIDE, value: true},
             ],
         });
@@ -225,7 +289,7 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
 });
 
 describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
-    test('auto-hide originally ON -> saved & disabled on Inset ON -> restored on Inset OFF and on disable()', () => {
+    test('auto-hide originally ON -> saved & disabled via dock-fixed only -> restored on Inset OFF and on disable()', () => {
         const tracker = new ResourceTracker();
         const insetSettings = createInsetSettings({'inset-enabled': true});
         const dockSettings = new MockGSettings({'dock-fixed': false, autohide: true});
@@ -234,26 +298,29 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
             openDockSettings: () => dockSettings,
         });
 
-        // Immediately disabled dock auto-hide and persisted pre-inset state
+        // Immediately disabled dock auto-hide via dock-fixed without touching autohide
         assertEqual(dockSettings.get_boolean('dock-fixed'), true);
-        assertEqual(dockSettings.get_boolean('autohide'), false);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertDeepEqual(dockSettings.writeLog, [
+            {key: DOCK_AUTOHIDE_KEYS.DOCK_FIXED, value: true},
+        ]);
         assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), true);
         assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.SAVED_DOCK_FIXED), false);
         assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.SAVED_AUTOHIDE), true);
 
-        // Turning Inset OFF restores original dock auto-hide and clears saved state
+        // Turning Inset OFF restores dock-fixed and clears saved state without touching autohide
         insetSettings.set_boolean('inset-enabled', false);
         assertEqual(dockSettings.get_boolean('dock-fixed'), false);
         assertEqual(dockSettings.get_boolean('autohide'), true);
         assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
 
-        // Turning Inset ON again re-saves and disables dock auto-hide
+        // Turning Inset ON again re-saves and disables dock auto-hide via dock-fixed
         insetSettings.set_boolean('inset-enabled', true);
         assertEqual(dockSettings.get_boolean('dock-fixed'), true);
-        assertEqual(dockSettings.get_boolean('autohide'), false);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
         assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), true);
 
-        // Disabling the extension restores original dock auto-hide and disconnects signals
+        // Disabling the extension restores dock-fixed and disconnects signals
         tracker.dispose();
         assertEqual(dockSettings.get_boolean('dock-fixed'), false);
         assertEqual(dockSettings.get_boolean('autohide'), true);
@@ -261,7 +328,31 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
         assertEqual(insetSettings.activeHandlerCount, 0);
     });
 
-    test('auto-hide originally OFF -> untouched across enable, toggles, and disable', () => {
+    test('default Ubuntu state (dock-fixed: true, autohide: true) is treated as auto-hide INACTIVE and is a complete no-op', () => {
+        const tracker = new ResourceTracker();
+        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const dockSettings = new MockGSettings({'dock-fixed': true, autohide: true});
+
+        new DockAutoHideService(tracker, insetSettings, {
+            openDockSettings: () => dockSettings,
+        });
+
+        assertEqual(dockSettings.writeLog.length, 0);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+        assertEqual(dockSettings.get_boolean('dock-fixed'), true);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+
+        insetSettings.set_boolean('inset-enabled', false);
+        insetSettings.set_boolean('inset-enabled', true);
+        tracker.dispose();
+
+        assertEqual(dockSettings.writeLog.length, 0);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+        assertEqual(dockSettings.get_boolean('dock-fixed'), true);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+    });
+
+    test('auto-hide originally OFF (dock-fixed: true, autohide: false) -> untouched across enable, toggles, and disable', () => {
         const tracker = new ResourceTracker();
         const insetSettings = createInsetSettings({'inset-enabled': true});
         const dockSettings = new MockGSettings({'dock-fixed': true, autohide: false});
@@ -280,6 +371,26 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
         assertEqual(dockSettings.writeLog.length, 0);
         assertEqual(dockSettings.get_boolean('dock-fixed'), true);
         assertEqual(dockSettings.get_boolean('autohide'), false);
+    });
+
+    test('fallback schema without dock-fixed manages autohide key directly', () => {
+        const tracker = new ResourceTracker();
+        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const dockSettings = new MockGSettings({autohide: true});
+
+        new DockAutoHideService(tracker, insetSettings, {
+            openDockSettings: () => dockSettings,
+        });
+
+        assertEqual(dockSettings.get_boolean('autohide'), false);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.SAVED_AUTOHIDE), true);
+
+        insetSettings.set_boolean('inset-enabled', false);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+
+        tracker.dispose();
     });
 
     test('missing Dash to Dock schema and non-writable keys are safe no-ops', () => {

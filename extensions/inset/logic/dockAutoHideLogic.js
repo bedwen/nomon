@@ -38,8 +38,10 @@ export const INTERNAL_INSET_STATE_KEYS = Object.freeze([
  * Returns true if the Dash to Dock / Ubuntu Dock GSettings snapshot indicates
  * that dock auto-hide is currently active.
  *
- * On GNOME 50/51 Dash to Dock / Ubuntu Dock, auto-hide is active when
- * `dock-fixed === false` or `autohide === true`.
+ * In Dash to Dock / Ubuntu Dock, `dock-fixed` is the authoritative master
+ * switch for auto-hide, while `autohide` is a sub-option whose schema default
+ * is `true` even when `dock-fixed` is `true` (e.g., default Ubuntu Desktop).
+ * Only fall back to `autohide` when the schema does not expose `dock-fixed`.
  */
 export function isDockAutoHideActive({
     hasDockFixed = false,
@@ -47,10 +49,10 @@ export function isDockAutoHideActive({
     hasAutohide = false,
     autohide = false,
 } = {}) {
-    if (hasDockFixed && dockFixed === false)
-        return true;
-    if (hasAutohide && autohide === true)
-        return true;
+    if (hasDockFixed)
+        return dockFixed === false;
+    if (hasAutohide)
+        return autohide === true;
     return false;
 }
 
@@ -59,11 +61,14 @@ export function isDockAutoHideActive({
  *
  * - If pre-inset state is already saved (e.g. after a GNOME Shell restart),
  *   never overwrites the saved state; still ensures auto-hide remains disabled
- *   on writable keys.
+ *   on the authoritative writable key.
  * - If no pre-inset state is saved and auto-hide is inactive, performs no writes.
- * - If no pre-inset state is saved and auto-hide is active, computes writable
- *   key mutations (`dock-fixed = true`, `autohide = false`). If no keys are
- *   writable, refuses to save bogus state and performs a safe no-op.
+ * - When `hasDockFixed` is true, only writes `dock-fixed = true` so user
+ *   `autohide` / `intellihide` sub-preferences are never clobbered.
+ * - When `hasDockFixed` is false and `hasAutohide` is true, falls back to
+ *   writing `autohide = false`.
+ * - If no target key is writable, refuses to save bogus state and performs a
+ *   safe no-op.
  */
 export function planDisableDockAutoHide({
     hasSavedState = false,
@@ -88,10 +93,13 @@ export function planDisableDockAutoHide({
     } = dockState;
 
     const writes = [];
-    if (hasDockFixed && dockFixedWritable && dockFixed !== true)
-        writes.push({key: DOCK_AUTOHIDE_KEYS.DOCK_FIXED, value: true});
-    if (hasAutohide && autohideWritable && autohide !== false)
-        writes.push({key: DOCK_AUTOHIDE_KEYS.AUTOHIDE, value: false});
+    if (hasDockFixed) {
+        if (dockFixedWritable && dockFixed !== true)
+            writes.push({key: DOCK_AUTOHIDE_KEYS.DOCK_FIXED, value: true});
+    } else if (hasAutohide) {
+        if (autohideWritable && autohide !== false)
+            writes.push({key: DOCK_AUTOHIDE_KEYS.AUTOHIDE, value: false});
+    }
 
     if (hasSavedState) {
         return {
@@ -125,8 +133,10 @@ export function planDisableDockAutoHide({
  *
  * - If no pre-inset state was saved, performs a no-op (never force-enables
  *   dock auto-hide).
- * - If saved state exists, restores any writable keys whose current value
- *   differs from the saved value and marks the saved state to be cleared.
+ * - When `hasDockFixed` is true, only restores `dock-fixed` (leaving `autohide`
+ *   sub-preferences untouched).
+ * - When `hasDockFixed` is false and `hasAutohide` is true, falls back to
+ *   restoring `autohide`.
  */
 export function planRestoreDockAutoHide({
     hasSavedState = false,
@@ -158,13 +168,15 @@ export function planRestoreDockAutoHide({
     } = dockState;
 
     const writes = [];
-    const targetDockFixed = Boolean(savedDockFixed);
-    const targetAutohide = Boolean(savedAutohide);
-
-    if (hasDockFixed && dockFixedWritable && Boolean(dockFixed) !== targetDockFixed)
-        writes.push({key: DOCK_AUTOHIDE_KEYS.DOCK_FIXED, value: targetDockFixed});
-    if (hasAutohide && autohideWritable && Boolean(autohide) !== targetAutohide)
-        writes.push({key: DOCK_AUTOHIDE_KEYS.AUTOHIDE, value: targetAutohide});
+    if (hasDockFixed) {
+        const targetDockFixed = Boolean(savedDockFixed);
+        if (dockFixedWritable && Boolean(dockFixed) !== targetDockFixed)
+            writes.push({key: DOCK_AUTOHIDE_KEYS.DOCK_FIXED, value: targetDockFixed});
+    } else if (hasAutohide) {
+        const targetAutohide = Boolean(savedAutohide);
+        if (autohideWritable && Boolean(autohide) !== targetAutohide)
+            writes.push({key: DOCK_AUTOHIDE_KEYS.AUTOHIDE, value: targetAutohide});
+    }
 
     return {
         shouldClear: true,
