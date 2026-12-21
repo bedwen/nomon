@@ -292,8 +292,14 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'ExpandedView edit button must update accessible_name in active Edit Mode');
         assert(expandedSrc.includes('nomon-island-icon-btn-active'),
             'ExpandedView must toggle active CSS state on the edit button');
-        assert(expandedSrc.includes('setEditMode(enabled)'),
+        assert(expandedSrc.includes('setEditMode(enabled'),
             'ExpandedView must expose setEditMode()');
+        assert(expandedSrc.includes('this._bodyStack') && expandedSrc.includes('this._animator.crossfadeViews('),
+            'ExpandedView must crossfade between normal sections and editor section inside a BinLayout stack');
+        assert(editorSrc.includes('this._tooltip?.attach(') && editorSrc.includes('scope: this._contentScope'),
+            'PillEditorView must attach hover/focus tooltips to icon-only buttons with scoped cleanup for dynamic chips');
+        assert(editorSrc.includes('_selectItem(id)') && editorSrc.includes('_syncSelectionState()'),
+            'PillEditorView must update chip selection in place without rebuilding the actor tree');
 
         // PillEditorView: drag-and-drop, ResourceTracker scopes, disposed-actor guards, no event.get_source(), compact icon-first strip chips
         assert(editorSrc.includes('this._tracker.createScope()'),
@@ -358,7 +364,7 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'IslandShell must expose toggleEditMode()');
         assert(shellSrc.includes('this._compactView.isInteractiveActor?.(target)'),
             'IslandShell must guard compact click-to-expand against interactive compact buttons');
-        assert(shellSrc.includes('this._expandedView?.setEditMode?.(false)'),
+        assert(shellSrc.includes('this._expandedView?.setEditMode?.(false'),
             'IslandShell must cleanly exit Edit Mode on collapse and teardown');
 
         // DndService & extension.js wiring

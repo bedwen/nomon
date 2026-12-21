@@ -1015,6 +1015,93 @@ describe('5. Stage-2 Island Bug Fixes & UX Polish', () => {
             extSrc.includes('shell?.clearPushQueue?.()'),
             'extension.js must instantiate HoverTooltipController and clear push queue when notifications clear');
     });
+
+    test('remaining Island fixes: ClockService 12h/24h, transient notifications, banner dismiss, tooltip focus, and Wayland prefs shortcut capture', async () => {
+        const {ClockService} = await import('../extensions/island/services/clockService.js');
+        const {ResourceTracker} = await import('../shared/lifecycle.js');
+
+        // 1. ClockService respects org.gnome.desktop.interface clock-format (12h vs 24h) and live changes
+        let clockFormat = '12h';
+        let clockFormatChangedCb = null;
+        const fakeInterfaceSettings = {
+            get_string(key) {
+                return key === 'clock-format' ? clockFormat : '';
+            },
+            connect(signal, cb) {
+                if (signal === 'changed::clock-format')
+                    clockFormatChangedCb = cb;
+                return 1;
+            },
+            disconnect() {},
+        };
+        const fakeDateTime = {
+            get_second: () => 0,
+            format(fmt) {
+                return fmt;
+            },
+        };
+        const fakeWallClock = {
+            connect() { return 1; },
+            disconnect() {},
+        };
+        const clockStates = [];
+        const clockTracker = new ResourceTracker();
+        new ClockService(clockTracker, state => clockStates.push(state), {
+            wallClock: fakeWallClock,
+            getNow: () => fakeDateTime,
+            interfaceSettings: fakeInterfaceSettings,
+        });
+        assertEqual(clockStates.length, 1);
+        assert(clockStates[0].timeText.includes('%p'),
+            `12h clock-format should use 12-hour format with AM/PM (got ${clockStates[0].timeText})`);
+        assert(clockStates[0].dateText.includes('%x') && clockStates[0].dateText.includes('%p'),
+            `12h dateText should use locale %x and 12-hour format (got ${clockStates[0].dateText})`);
+
+        clockFormat = '24h';
+        clockFormatChangedCb?.();
+        assertEqual(clockStates.length, 2);
+        assertEqual(clockStates[1].timeText, '%H:%M',
+            '24h clock-format should use %H:%M');
+        assert(clockStates[1].dateText.includes('%x') && clockStates[1].dateText.includes('%H:%M'),
+            `24h dateText should use locale %x and %H:%M (got ${clockStates[1].dateText})`);
+        clockTracker.dispose();
+
+        // 2. NotificationService expires transient / forFeedback notifications, banner close dismisses notification
+        const [notifSrc, extSrc, tooltipSrc, prefsSrc] = await Promise.all([
+            readTextFile('extensions/island/services/notificationService.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/ui/tooltipController.js'),
+            readTextFile('extensions/island/prefs.js'),
+        ]);
+
+        assert(notifSrc.includes('_isEphemeral(notification)') &&
+            notifSrc.includes('isTransient') &&
+            notifSrc.includes('forFeedback') &&
+            notifSrc.includes('EXPIRED'),
+            'NotificationService must expire transient and feedback notifications instead of accumulating them');
+        assert(extSrc.includes('onDismiss: item =>') &&
+            extSrc.includes('notificationService?.dismiss(item)') &&
+            extSrc.includes('shell?.dismissPushNotification?.()'),
+            'NotificationBannerView onDismiss must remove the notification via NotificationService.dismiss(item)');
+
+        // 3. HoverTooltipController supports keyboard focus and scoped cleanup
+        assert(tooltipSrc.includes("'key-focus-in'") && tooltipSrc.includes("'key-focus-out'") &&
+            tooltipSrc.includes('scope = null'),
+            'HoverTooltipController must support keyboard focus tooltips and optional child scopes');
+
+        // 4. prefs.js uses Adw.Dialog + Wayland shortcut inhibition and avoids deprecated GTK4/Adw APIs
+        assert(prefsSrc.includes('new Adw.Dialog(') &&
+            prefsSrc.includes('inhibit_system_shortcuts') &&
+            prefsSrc.includes('restore_system_shortcuts') &&
+            prefsSrc.includes('Gtk.PropagationPhase.CAPTURE'),
+            'prefs.js must capture Super shortcuts using Adw.Dialog with Wayland inhibit_system_shortcuts');
+        assert(!prefsSrc.includes('Gtk.ShortcutLabel'),
+            'prefs.js must not use deprecated Gtk.ShortcutLabel');
+        assert(!prefsSrc.includes("'dim-label'"),
+            'prefs.js must replace deprecated dim-label CSS class with dimmed');
+        assert(prefsSrc.includes('Gtk.accelerator_get_label') && prefsSrc.includes("'dimmed'"),
+            'prefs.js must format shortcut badges with Gtk.accelerator_get_label and use dimmed class');
+    });
 });
 
 // Allow running this file standalone via `gjs -m tests/islandPolish.test.js`

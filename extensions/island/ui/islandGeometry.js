@@ -99,6 +99,9 @@ export class IslandGeometryCalculator {
         this._lastMicroCapsuleClass = null;
         this._lastCompactWidth = null;
         this._lastCompactWidthScale = null;
+        this._lastCompactGeometry = null;
+        this._lastCompactGeometryKey = null;
+        this._lastMenuAnchorBounds = null;
     }
 
     get hasValidLayout() {
@@ -121,6 +124,32 @@ export class IslandGeometryCalculator {
         this._relayoutCache.reset();
         this._lastCompactWidth = null;
         this._lastCompactWidthScale = null;
+        this._lastCompactGeometry = null;
+        this._lastCompactGeometryKey = null;
+        this._lastMenuAnchorBounds = null;
+    }
+
+    _buildCompactCacheKey({
+        scaleFactor = this.getScaleFactor(),
+        inOverview = false,
+        hasActiveActivity = false,
+        isRecording = false,
+    } = {}) {
+        const monitor = this._getPrimaryMonitor?.();
+        const monKey = monitor
+            ? `${Math.round(monitor.x ?? 0)},${Math.round(monitor.y ?? 0)},${Math.round(monitor.width ?? 0)},${Math.round(monitor.height ?? 0)}`
+            : 'none';
+        return [
+            monKey,
+            scaleFactor,
+            Boolean(inOverview) ? 1 : 0,
+            Boolean(hasActiveActivity) ? 1 : 0,
+            Boolean(isRecording) ? 1 : 0,
+            this.isTopHuggingMode() ? 1 : 0,
+            this._settings.get_int('top-margin'),
+            this._settings.get_int('compact-width'),
+            this._settings.get_int('compact-height'),
+        ].join('|');
     }
 
     getScaleFactor() {
@@ -422,7 +451,18 @@ export class IslandGeometryCalculator {
             : monitorX + Math.round((monitorWidth - width) / 2);
         const y = monitorY + topMargin;
 
-        return {x, y, width, height};
+        const result = {x, y, width, height};
+        if (mode === 'compact' && !useMicroCapsule) {
+            this._lastCompactGeometry = result;
+            this._lastCompactGeometryKey = this._buildCompactCacheKey({
+                scaleFactor,
+                inOverview,
+                hasActiveActivity,
+                isRecording,
+            });
+        }
+
+        return result;
     }
 
     /**
@@ -440,21 +480,39 @@ export class IslandGeometryCalculator {
         if (!this._isActorAlive(menuAnchor) || !geometry)
             return;
 
-        const anchorGeometry = mode === 'compact' && !isMicroCapsule
-            ? geometry
-            : (this.computeTargetGeometry('compact', {
+        let anchorGeometry;
+        if (mode === 'compact' && !isMicroCapsule) {
+            anchorGeometry = geometry;
+        } else {
+            const cacheKey = this._buildCompactCacheKey({
                 inOverview,
-                isMicroCapsule: false,
                 hasActiveActivity,
                 isRecording,
-                forceFullCompact: true,
-            }) ?? geometry);
+            });
+            anchorGeometry =
+                (this._lastCompactGeometryKey === cacheKey ? this._lastCompactGeometry : null) ??
+                this.computeTargetGeometry('compact', {
+                    inOverview,
+                    isMicroCapsule: false,
+                    hasActiveActivity,
+                    isRecording,
+                    forceFullCompact: true,
+                }) ??
+                geometry;
+        }
 
+        const safeX = Math.round(anchorGeometry.x);
+        const safeY = Math.round(anchorGeometry.y);
         const safeWidth = Math.max(MIN_PILL_DIMENSION, Math.round(anchorGeometry.width));
         const safeHeight = Math.max(MIN_PILL_DIMENSION, Math.round(anchorGeometry.height));
-        menuAnchor.set_position(Math.round(anchorGeometry.x), Math.round(anchorGeometry.y));
-        menuAnchor.set_size(safeWidth, safeHeight);
-        menuAnchor.visible = true;
+        const prev = this._lastMenuAnchorBounds;
+        if (!prev || prev.x !== safeX || prev.y !== safeY)
+            menuAnchor.set_position(safeX, safeY);
+        if (!prev || prev.width !== safeWidth || prev.height !== safeHeight)
+            menuAnchor.set_size(safeWidth, safeHeight);
+        this._lastMenuAnchorBounds = {x: safeX, y: safeY, width: safeWidth, height: safeHeight};
+        if (!menuAnchor.visible)
+            menuAnchor.visible = true;
     }
 
     getCompactWidthForEdgeSensor({

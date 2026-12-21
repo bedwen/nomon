@@ -134,11 +134,17 @@ export class FullscreenStateMachine {
         hideInFullscreen = true,
         inOverview = false,
         hoverRevealEnabled = true,
+        monitorHasCoveringWindow = false,
+        topPanelHidden = false,
+        legacyUnredirectPolicy = false,
     } = {}) {
         this._monitorInFullscreen = Boolean(monitorInFullscreen);
         this._hideInFullscreen = Boolean(hideInFullscreen);
         this._inOverview = Boolean(inOverview);
         this._hoverRevealEnabled = Boolean(hoverRevealEnabled);
+        this._monitorHasCoveringWindow = Boolean(monitorHasCoveringWindow);
+        this._topPanelHidden = Boolean(topPanelHidden);
+        this._legacyUnredirectPolicy = Boolean(legacyUnredirectPolicy);
         this._shortcutEscalated = false;
         this._phase = this.effectiveFullscreenHiding
             ? FULLSCREEN_PHASES.HIDDEN
@@ -163,6 +169,14 @@ export class FullscreenStateMachine {
 
     get hoverRevealEnabled() {
         return this._hoverRevealEnabled;
+    }
+
+    get monitorHasCoveringWindow() {
+        return this._monitorHasCoveringWindow;
+    }
+
+    get topPanelHidden() {
+        return this._topPanelHidden;
     }
 
     get effectiveFullscreenHiding() {
@@ -197,17 +211,25 @@ export class FullscreenStateMachine {
     }
 
     /**
-     * Inhibit Mutter direct scanout (unredirect) whenever Nomon Island is
-     * visibly displayed on screen. Because Nomon Island hides GNOME Shell's
-     * top panel without reserving struts (affectsStruts: false), maximized
-     * windows match the full monitor stage-view layout and become eligible for
-     * Mutter Wayland direct scanout even when monitorInFullscreen is false.
-     * Releases unredirect whenever shouldHide is true (fullscreen windows
-     * tucked away with hide-in-fullscreen = true) so games and fullscreen
-     * video retain zero-copy direct scanout.
+     * Inhibit Mutter direct scanout (unredirect) only when Nomon Island is
+     * visibly shown outside Activities Overview and a window on the primary
+     * monitor could actually trigger unredirect (either a fullscreen window or
+     * a maximized/full-monitor covering window while the top panel is hidden
+     * with affectsStruts: false). Releases unredirect whenever shouldHide is
+     * true, in Overview, or when no covering/fullscreen window is present so
+     * desktop compositing and fullscreen games/video retain direct scanout.
      */
     get shouldInhibitUnredirect() {
-        return Boolean(!this.shouldHide);
+        if (this.shouldHide)
+            return false;
+        if (this._legacyUnredirectPolicy)
+            return true;
+        if (this._inOverview)
+            return false;
+        return Boolean(
+            this._monitorInFullscreen ||
+            (this._topPanelHidden && this._monitorHasCoveringWindow)
+        );
     }
 
     /**
@@ -229,6 +251,8 @@ export class FullscreenStateMachine {
             hideInFullscreen: this._hideInFullscreen,
             inOverview: this._inOverview,
             hoverRevealEnabled: this._hoverRevealEnabled,
+            monitorHasCoveringWindow: this._monitorHasCoveringWindow,
+            topPanelHidden: this._topPanelHidden,
             effectiveFullscreenHiding: this.effectiveFullscreenHiding,
             isRevealed: this.isRevealed,
             isTransientReveal: this.isTransientReveal,
@@ -243,6 +267,8 @@ export class FullscreenStateMachine {
         monitorInFullscreen = this._monitorInFullscreen,
         hideInFullscreen = this._hideInFullscreen,
         hoverRevealEnabled = this._hoverRevealEnabled,
+        monitorHasCoveringWindow = undefined,
+        topPanelHidden = undefined,
     } = {}) {
         const nextMonitorFs = Boolean(monitorInFullscreen);
         const nextHideFs = Boolean(hideInFullscreen);
@@ -251,6 +277,14 @@ export class FullscreenStateMachine {
         this._monitorInFullscreen = nextMonitorFs;
         this._hideInFullscreen = nextHideFs;
         this._hoverRevealEnabled = nextHoverReveal;
+
+        if (monitorHasCoveringWindow !== undefined || topPanelHidden !== undefined) {
+            this._legacyUnredirectPolicy = false;
+            if (monitorHasCoveringWindow !== undefined)
+                this._monitorHasCoveringWindow = Boolean(monitorHasCoveringWindow);
+            if (topPanelHidden !== undefined)
+                this._topPanelHidden = Boolean(topPanelHidden);
+        }
 
         if (!this.effectiveFullscreenHiding) {
             this._phase = FULLSCREEN_PHASES.NORMAL;

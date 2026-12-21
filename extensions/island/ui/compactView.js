@@ -67,6 +67,7 @@ export class CompactView {
         this._clockTextLength = 0;
         this._mediaHasPlayer = false;
         this._mediaPlaying = false;
+        this._mediaTrackText = '';
         this._showWorkspaceIndicator = true;
         this._workspaceCount = 0;
         this._volumeAvailable = true;
@@ -514,15 +515,22 @@ export class CompactView {
         value.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
         box.add_child(value);
 
-        return {box, value};
+        return {box, value, text: '--', hot: false};
     }
 
     _setStat(chip, text, hot) {
-        chip.value.text = text;
-        if (hot)
-            chip.value.add_style_class_name('nomon-island-stat-hot');
-        else
-            chip.value.remove_style_class_name('nomon-island-stat-hot');
+        if (chip.text !== text) {
+            chip.text = text;
+            chip.value.text = text;
+        }
+        const nextHot = Boolean(hot);
+        if (chip.hot !== nextHot) {
+            chip.hot = nextHot;
+            if (nextHot)
+                chip.value.add_style_class_name('nomon-island-stat-hot');
+            else
+                chip.value.remove_style_class_name('nomon-island-stat-hot');
+        }
     }
 
     /**
@@ -621,10 +629,13 @@ export class CompactView {
 
     updateNotifications({count}) {
         if (!this._isAlive())
-            return;
+            return false;
 
         this._hasUnreadNotifs = count > 0;
-        this._notifBadge.visible = this._hasUnreadNotifs && this._pillItemSet.has('notifications');
+        const nextVisible = this._hasUnreadNotifs && this._pillItemSet.has('notifications');
+        const changed = this._notifBadge.visible !== nextVisible;
+        this._notifBadge.visible = nextVisible;
+        return changed;
     }
 
     updateVolume({available = true, muted = false, iconName = 'audio-volume-high-symbolic', percentage = 0} = {}) {
@@ -726,19 +737,38 @@ export class CompactView {
 
     updateMedia({hasPlayer, playing, title}) {
         if (!this._isAlive())
-            return;
+            return false;
 
         this._mediaHasPlayer = Boolean(hasPlayer);
         this._mediaPlaying = Boolean(playing);
 
-        this._mediaBox.visible = this._mediaHasPlayer && this._pillItemSet.has('media');
+        const nextBoxVisible = this._mediaHasPlayer && this._pillItemSet.has('media');
+        const boxChanged = this._mediaBox.visible !== nextBoxVisible;
+        this._mediaBox.visible = nextBoxVisible;
+
+        const dotChanged = this._activityDot.visible !== this._mediaHasPlayer;
         this._activityDot.visible = this._mediaHasPlayer;
         if (this._mediaPlaying)
             this._activityDot.remove_style_class_name('nomon-island-dot-paused');
         else
             this._activityDot.add_style_class_name('nomon-island-dot-paused');
 
-        this._trackLabel.visible = Boolean(this._mediaHasPlayer && this._mediaPlaying);
-        this._trackLabel.text = title || '';
+        const nextTrackVisible = Boolean(this._mediaHasPlayer && this._mediaPlaying);
+        const trackVisibleChanged = this._trackLabel.visible !== nextTrackVisible;
+        this._trackLabel.visible = nextTrackVisible;
+
+        const nextTitle = title || '';
+        const trackTextChanged = this._mediaTrackText !== nextTitle;
+        if (trackTextChanged) {
+            this._mediaTrackText = nextTitle;
+            this._trackLabel.text = nextTitle;
+        }
+
+        return this._pillItemSet.has('media') && (
+            boxChanged ||
+            dotChanged ||
+            trackVisibleChanged ||
+            (nextTrackVisible && trackTextChanged)
+        );
     }
 }

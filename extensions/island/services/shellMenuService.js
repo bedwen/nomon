@@ -230,10 +230,12 @@ export class ShellMenuService {
         if (!menu || !anchorActor)
             return;
 
-        menu.setSourceAlignment?.(alignment);
+        if (typeof menu.setSourceAlignment === 'function')
+            menu.setSourceAlignment(alignment);
         const boxPointer = this._getBoxPointer(menu);
         if (boxPointer) {
-            boxPointer.setSourceAlignment?.(alignment);
+            if (typeof menu.setSourceAlignment !== 'function')
+                boxPointer.setSourceAlignment?.(alignment);
             boxPointer.setPosition(anchorActor, alignment);
         }
     }
@@ -276,7 +278,8 @@ export class ShellMenuService {
                 this._unobserveMenuClose(menu);
                 if (shouldAnchor)
                     this._restoreAnchor(menu);
-            } else if (shouldAnchor) {
+            } else if (shouldAnchor && menu.sourceActor !== anchorActor) {
+                menu.sourceActor = anchorActor;
                 this._positionMenu(menu, anchorActor, 0.5);
             }
             this._notifyMenuOpenState();

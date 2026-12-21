@@ -40,44 +40,62 @@ export class HoverTooltipController {
     }
 
     /**
-     * Attaches hover tooltip behavior to an interactive St.Widget/St.Button,
-     * reading text dynamically from `actor.accessible_name` (or `getText`).
+     * Attaches hover and keyboard-focus tooltip behavior to an interactive
+     * St.Widget/St.Button, reading text dynamically from `actor.accessible_name`
+     * (or `getText`). When `scope` is provided, listeners are bound to that
+     * child ResourceTracker scope so dynamic widgets do not leak signal entries.
      */
-    attach(actor, {getText = null} = {}) {
+    attach(actor, {getText = null, scope = null} = {}) {
         if (this._destroyed || !isActorAlive(actor))
             return;
 
+        const targetScope = scope ?? this._scope;
         const resolveText = typeof getText === 'function'
             ? getText
             : () => (isActorAlive(actor) ? actor.accessible_name : '');
 
-        this._scope.connect(actor, 'notify::hover', () => {
+        targetScope.connect(actor, 'notify::hover', () => {
             if (this._destroyed || !isActorAlive(actor))
                 return;
             if (actor.hover && actor.visible && actor.mapped && actor.reactive) {
                 this._scheduleShow(actor, resolveText);
-            } else if (this._pendingActor === actor || this._activeActor === actor) {
+            } else if (!actor.has_key_focus?.() &&
+                (this._pendingActor === actor || this._activeActor === actor)) {
                 this.hide();
             }
         });
 
-        this._scope.connect(actor, 'clicked', () => {
+        targetScope.connect(actor, 'key-focus-in', () => {
+            if (this._destroyed || !isActorAlive(actor))
+                return;
+            if (actor.visible && actor.mapped && actor.reactive)
+                this._scheduleShow(actor, resolveText);
+        });
+
+        targetScope.connect(actor, 'key-focus-out', () => {
+            if (this._destroyed || !isActorAlive(actor))
+                return;
+            if (!actor.hover && (this._pendingActor === actor || this._activeActor === actor))
+                this.hide();
+        });
+
+        targetScope.connect(actor, 'clicked', () => {
             this.hide();
         });
 
-        this._scope.connect(actor, 'button-press-event', () => {
+        targetScope.connect(actor, 'button-press-event', () => {
             this.hide();
             return Clutter.EVENT_PROPAGATE;
         });
 
-        this._scope.connect(actor, 'notify::visible', () => {
+        targetScope.connect(actor, 'notify::visible', () => {
             if (!isActorAlive(actor) || !actor.visible) {
                 if (this._pendingActor === actor || this._activeActor === actor)
                     this.hide();
             }
         });
 
-        this._scope.connect(actor, 'destroy', () => {
+        targetScope.connect(actor, 'destroy', () => {
             if (this._pendingActor === actor || this._activeActor === actor)
                 this.hide();
         });
@@ -140,7 +158,7 @@ export class HoverTooltipController {
     _showForActor(actor, resolveText) {
         if (this._destroyed || !isActorAlive(actor))
             return;
-        if (!actor.hover || !actor.visible || !actor.mapped || !actor.reactive)
+        if (!(actor.hover || actor.has_key_focus?.()) || !actor.visible || !actor.mapped || !actor.reactive)
             return;
 
         const text = String(resolveText?.() ?? '').trim();

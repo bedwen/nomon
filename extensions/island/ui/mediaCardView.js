@@ -371,10 +371,12 @@ export class MediaCardView {
     }) {
         const nextHasPlayer = Boolean(hasPlayer);
         const visibilityChanged = this._hasPlayer !== nextHasPlayer;
+        const prevMultiplePlayers = this._hasMultiplePlayers;
         this._hasPlayer = nextHasPlayer;
         this._players = Array.isArray(players) ? players : [];
         this._activeBusName = activeBusName;
         this._hasMultiplePlayers = this._hasPlayer && this._players.length > 1;
+        const multiPlayerChanged = prevMultiplePlayers !== this._hasMultiplePlayers;
 
         this.actor.visible = this._hasPlayer;
         this._card.visible = this._hasPlayer;
@@ -396,8 +398,10 @@ export class MediaCardView {
         if (this._hasMultiplePlayers) {
             const activeIdx = Math.max(0, this._players.findIndex(p => p.busName === activeBusName));
             const labelName = identity || this._players[activeIdx]?.identity || 'Player';
-            this._playerLabel.text = `${labelName} (${activeIdx + 1}/${this._players.length})`;
-            this._playerSwitchBtn.accessible_name = `Switch media player (${this._playerLabel.text})`;
+            const nextPlayerText = `${labelName} (${activeIdx + 1}/${this._players.length})`;
+            if (this._playerLabel.text !== nextPlayerText)
+                this._playerLabel.text = nextPlayerText;
+            this._playerSwitchBtn.accessible_name = `Switch media player (${nextPlayerText})`;
         }
 
         // Raise player affordance on art + metadata area
@@ -410,9 +414,15 @@ export class MediaCardView {
         else
             this._raiseBtn.remove_style_class_name('nomon-island-media-raisable');
 
-        this._titleLabel.text = title || 'Media';
-        this._artistLabel.text = artist || status || '';
-        this._artistLabel.visible = Boolean(this._artistLabel.text);
+        const nextTitle = title || 'Media';
+        if (this._titleLabel.text !== nextTitle)
+            this._titleLabel.text = nextTitle;
+        const nextArtist = artist || status || '';
+        if (this._artistLabel.text !== nextArtist)
+            this._artistLabel.text = nextArtist;
+        const nextArtistVisible = Boolean(nextArtist);
+        const artistVisibleChanged = this._artistLabel.visible !== nextArtistVisible;
+        this._artistLabel.visible = nextArtistVisible;
 
         // Capability-aware playback controls
         const canTogglePlayback = playing ? canPause !== false : canPlay !== false;
@@ -425,6 +435,6 @@ export class MediaCardView {
         this._setControlEnabled(this._nextBtn, canGoNext !== false);
 
         this._updateArtwork(artUrl);
-        return visibilityChanged;
+        return visibilityChanged || multiPlayerChanged || artistVisibleChanged;
     }
 }

@@ -380,9 +380,12 @@ export class IslandAnimator {
      * Smoothly reveals or hides the push notification banner positioned below
      * the compact pill header while keeping the compact header visible.
      */
-    animateBannerVisibility(bannerActor, visible, isStillTarget, {immediate = false} = {}) {
-        if (this._disposed || !this._isActorAlive(bannerActor))
+    animateBannerVisibility(bannerActor, visible, isStillTarget, {immediate = false, onComplete = null} = {}) {
+        if (this._disposed || !this._isActorAlive(bannerActor)) {
+            if (!visible)
+                onComplete?.();
             return;
+        }
 
         this._trackActor(bannerActor);
         const token = this._crossfadeGuards.nextFor(bannerActor);
@@ -398,6 +401,7 @@ export class IslandAnimator {
                 bannerActor.translation_y = 0;
                 bannerActor.scale_x = 1.0;
                 bannerActor.scale_y = 1.0;
+                onComplete?.();
                 return;
             }
 
@@ -421,6 +425,15 @@ export class IslandAnimator {
                 delay: delayIn,
                 duration: durIn,
                 mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+                onComplete: onComplete
+                    ? () => {
+                        if (this._disposed || !this._crossfadeGuards.isCurrent(bannerActor, token) ||
+                            !this._isActorAlive(bannerActor))
+                            return;
+                        if (!isStillTarget || isStillTarget())
+                            onComplete();
+                    }
+                    : undefined,
             });
             return;
         }
@@ -432,6 +445,7 @@ export class IslandAnimator {
             bannerActor.translation_y = 0;
             bannerActor.scale_x = 1.0;
             bannerActor.scale_y = 1.0;
+            onComplete?.();
             return;
         }
 
@@ -448,11 +462,12 @@ export class IslandAnimator {
                 if (this._disposed || !this._crossfadeGuards.isCurrent(bannerActor, token) ||
                     !this._isActorAlive(bannerActor))
                     return;
-                if (isStillTarget?.() && bannerActor) {
+                if (!isStillTarget || isStillTarget()) {
                     bannerActor.visible = false;
                     bannerActor.translation_y = 0;
                     bannerActor.scale_x = 1.0;
                     bannerActor.scale_y = 1.0;
+                    onComplete?.();
                 }
             },
         });

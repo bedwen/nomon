@@ -39,6 +39,7 @@ export class IslandRevealController {
     constructor(tracker, settings, {
         geometry,
         unredirectInhibitor = null,
+        scopedUnredirect = false,
         initialInOverview = false,
         hasMicroCapsuleView = false,
         hasPushBannerView = false,
@@ -102,6 +103,7 @@ export class IslandRevealController {
         this._fullscreen = new FullscreenRevealCoordinator(this._scope, settings, {
             geometry,
             unredirectInhibitor,
+            scopedUnredirect,
             initialInOverview: startInOverview,
             hasLivePill: () => this._hasLivePill(),
             getPill,
@@ -482,10 +484,17 @@ export class IslandRevealController {
         this.applyVisibility();
     }
 
-    setFullscreenState({monitorInFullscreen = false, hideInFullscreen = true} = {}) {
+    setFullscreenState({
+        monitorInFullscreen = false,
+        hideInFullscreen = true,
+        monitorHasCoveringWindow = undefined,
+        topPanelHidden = undefined,
+    } = {}) {
         const snapshot = this._fullscreen.setFullscreenState({
             monitorInFullscreen,
             hideInFullscreen,
+            monitorHasCoveringWindow,
+            topPanelHidden,
         });
         if (snapshot && !snapshot.effectiveFullscreenHiding && !this.hiddenForFullscreen)
             this.syncMicroCapsuleState({animate: true});

@@ -34,10 +34,11 @@ import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 const EDITOR_FALLBACK_HEIGHT = 276;
 
 export class PillEditorView {
-    constructor(tracker, {onChangeItems, onResetItems} = {}) {
+    constructor(tracker, {onChangeItems, onResetItems, tooltip = null} = {}) {
         this._tracker = tracker;
         this._onChangeItems = onChangeItems;
         this._onResetItems = onResetItems;
+        this._tooltip = tooltip;
         this._items = [...DEFAULT_PILL_ITEMS];
         this._selectedId = this._items[0] ?? null;
         this._contentScope = null;
@@ -90,6 +91,7 @@ export class PillEditorView {
             return;
 
         this._destroyed = true;
+        this._tooltip?.hide();
         this._dragController?.destroy();
         if (this._contentScope) {
             this._contentScope.dispose();
@@ -216,6 +218,7 @@ export class PillEditorView {
         this._tracker.connect(this._moveLeftBtn, 'clicked', () => {
             this._nudgeSelected(-1);
         });
+        this._tooltip?.attach(this._moveLeftBtn);
         this._reorderBar.add_child(this._moveLeftBtn);
 
         this._selectedLabel = new St.Label({
@@ -241,6 +244,7 @@ export class PillEditorView {
         this._tracker.connect(this._moveRightBtn, 'clicked', () => {
             this._nudgeSelected(1);
         });
+        this._tooltip?.attach(this._moveRightBtn);
         this._reorderBar.add_child(this._moveRightBtn);
 
         this._removeSelectedBtn = new St.Button({
@@ -260,6 +264,7 @@ export class PillEditorView {
             if (res.changed)
                 this._commitItems(res.items);
         });
+        this._tooltip?.attach(this._removeSelectedBtn);
         this._reorderBar.add_child(this._removeSelectedBtn);
         this.actor.add_child(this._reorderBar);
 
@@ -289,6 +294,10 @@ export class PillEditorView {
             return changed;
 
         this.cancelDrag();
+        if (!changed && this._activeChipRecords.length === this._items.length) {
+            this._syncSelectionState();
+            return false;
+        }
         this._rebuildContent();
         return changed;
     }
@@ -504,12 +513,12 @@ export class PillEditorView {
             });
 
             this._contentScope.connect(selectBtn, 'clicked', () => {
-                this._selectedId = id;
-                this._rebuildContent();
+                this._selectItem(id);
             });
             this._contentScope.connect(selectBtn, 'button-press-event', (_actor, event) => {
                 return this._dragController.beginDrag('active', id, chip, event);
             });
+            this._tooltip?.attach(selectBtn, {scope: this._contentScope});
             chip.add_child(selectBtn);
 
             let removeBtn = null;
@@ -530,6 +539,7 @@ export class PillEditorView {
                     if (res.changed)
                         this._commitItems(res.items);
                 });
+                this._tooltip?.attach(removeBtn, {scope: this._contentScope});
                 chip.add_child(removeBtn);
             }
 
@@ -538,18 +548,7 @@ export class PillEditorView {
         }
 
         // Sync accessible reorder bar state
-        const selectedIdx = this._items.indexOf(this._selectedId);
-        const selectedDef = getPillItemDefinition(this._selectedId);
-        const canLeft = selectedIdx > 0;
-        const canRight = selectedIdx >= 0 && selectedIdx < this._items.length - 1;
-        const canRemove = selectedIdx >= 0 && !atMin;
-
-        this._selectedLabel.text = selectedDef
-            ? `${selectedDef.label} (${selectedIdx + 1} of ${this._items.length})`
-            : 'Select an item above';
-        this._setButtonEnabled(this._moveLeftBtn, canLeft);
-        this._setButtonEnabled(this._moveRightBtn, canRight);
-        this._setButtonEnabled(this._removeSelectedBtn, canRemove);
+        this._syncSelectionState();
 
         // Build available items picker tray (2-column compact rows)
         const available = getAvailablePillItems(this._items);
@@ -632,6 +631,46 @@ export class PillEditorView {
         this._restoreLogicalFocus(savedFocus);
     }
 
+    _selectItem(id) {
+        if (!this._isAlive() || this._selectedId === id)
+            return;
+
+        this._selectedId = id;
+        this._syncSelectionState();
+    }
+
+    _syncSelectionState() {
+        if (!this._isAlive())
+            return;
+
+        const atMin = this._items.length <= MIN_PILL_ITEMS;
+        for (const rec of this._activeChipRecords) {
+            if (isObjectDisposed(rec.actor))
+                continue;
+            if (rec.id === this._selectedId)
+                rec.actor.add_style_class_name('nomon-island-editor-chip-selected');
+            else
+                rec.actor.remove_style_class_name('nomon-island-editor-chip-selected');
+        }
+
+        const selectedIdx = this._items.indexOf(this._selectedId);
+        const selectedDef = getPillItemDefinition(this._selectedId);
+        const canLeft = selectedIdx > 0;
+        const canRight = selectedIdx >= 0 && selectedIdx < this._items.length - 1;
+        const canRemove = selectedIdx >= 0 && !atMin;
+
+        if (!isObjectDisposed(this._selectedLabel)) {
+            const nextText = selectedDef
+                ? `${selectedDef.label} (${selectedIdx + 1} of ${this._items.length})`
+                : 'Select an item above';
+            if (this._selectedLabel.text !== nextText)
+                this._selectedLabel.text = nextText;
+        }
+        this._setButtonEnabled(this._moveLeftBtn, canLeft);
+        this._setButtonEnabled(this._moveRightBtn, canRight);
+        this._setButtonEnabled(this._removeSelectedBtn, canRemove);
+    }
+
     _setButtonEnabled(btn, enabled) {
         if (isObjectDisposed(btn))
             return;
@@ -688,6 +727,7 @@ export class PillEditorView {
     }
 
     cancelDrag() {
+        this._tooltip?.hide();
         this._dragController?.cancel();
     }
 

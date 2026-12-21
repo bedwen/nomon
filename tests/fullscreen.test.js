@@ -414,11 +414,11 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
             hoverRevealEnabled: true,
         });
 
-        // Initial normal state outside fullscreen (covers maximized strutless windows -> inhibits unredirect)
+        // Initial normal state outside fullscreen with no covering window -> unredirect stays enabled
         assertEqual(fsm.phase, FULLSCREEN_PHASES.NORMAL);
         assertEqual(fsm.shouldHide, false);
         assertEqual(fsm.shouldSenseEdge, false);
-        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
         assertEqual(fsm.shouldMonitorPointer, false);
 
         // Enter fullscreen with hide-in-fullscreen = true -> hidden (unredirect stays enabled!)
@@ -505,13 +505,13 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
         assertEqual(fsm.rehide({mode: 'compact', menuOpen: false, pointerHolding: false}), true);
         assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
 
-        // Exiting fullscreen resets to normal and keeps unredirect inhibited while island is visible
+        // Exiting fullscreen with no covering window resets to normal and releases unredirect
         fsm.revealFromEdgeHover();
         assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
         fsm.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
         assertEqual(fsm.phase, FULLSCREEN_PHASES.NORMAL);
         assertEqual(fsm.shouldHide, false);
-        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
         assertEqual(fsm.shouldMonitorPointer, false);
     });
 
@@ -531,10 +531,10 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
         assertEqual(fsm.shouldMonitorPointer, false);
         assertDeepEqual(fsm.toggleShortcut(), {handled: false, revealed: false});
 
-        // Overview during fullscreen + hide-in-fullscreen = false keeps unredirect inhibited (no unnecessary toggle)
+        // Overview during fullscreen + hide-in-fullscreen = false releases unredirect
         fsm.setOverview(true);
         assertEqual(fsm.shouldHide, false);
-        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
         fsm.setOverview(false);
         assertEqual(fsm.shouldInhibitUnredirect, true);
 
@@ -545,13 +545,13 @@ describe('ui/motionLogic.js - FullscreenStateMachine & Unified Hold Corridor', (
         assertEqual(fsm.shouldInhibitUnredirect, false);
 
         // Opening Overview during transient hover reveal clears transient reveal; island stays visible in Overview
-        // (unredirect inhibited), then closing Overview rehides and restores direct scanout
+        // without inhibiting unredirect, then closing Overview rehides and keeps direct scanout enabled
         fsm.revealFromEdgeHover();
         assertEqual(fsm.phase, FULLSCREEN_PHASES.REVEALED_HOVER);
         fsm.setOverview(true);
         assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
         assertEqual(fsm.shouldHide, false);
-        assertEqual(fsm.shouldInhibitUnredirect, true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
         fsm.setOverview(false);
         assertEqual(fsm.phase, FULLSCREEN_PHASES.HIDDEN);
         assertEqual(fsm.shouldHide, true);
@@ -729,17 +729,24 @@ describe('services/unredirectInhibitor.js - Balanced Unredirect Lifecycle', () =
             hideInFullscreen: true,
             inOverview: false,
             hoverRevealEnabled: true,
+            monitorHasCoveringWindow: true,
+            topPanelHidden: true,
         });
         const sync = () => inhibitor.setInhibited(fsm.shouldInhibitUnredirect);
 
-        // Initial enable on desktop / maximized window -> disable_unredirect()
+        // Initial enable with top panel hidden and covering/maximized window -> disable_unredirect()
         sync();
         assertEqual(inhibitor.inhibited, true);
         assertEqual(disableCount, 1);
         assertEqual(enableCount, 0);
 
         // Enter fullscreen with hide-in-fullscreen = true -> enable_unredirect()
-        fsm.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        fsm.setFullscreenState({
+            monitorInFullscreen: true,
+            hideInFullscreen: true,
+            monitorHasCoveringWindow: true,
+            topPanelHidden: true,
+        });
         sync();
         assertEqual(inhibitor.inhibited, false);
         assertEqual(disableCount, 1);
@@ -759,8 +766,13 @@ describe('services/unredirectInhibitor.js - Balanced Unredirect Lifecycle', () =
         assertEqual(disableCount, 2);
         assertEqual(enableCount, 2);
 
-        // Exit fullscreen -> back to visible desktop -> disable_unredirect()
-        fsm.setFullscreenState({monitorInFullscreen: false, hideInFullscreen: true});
+        // Exit fullscreen -> back to covering/maximized window with top panel hidden -> disable_unredirect()
+        fsm.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            monitorHasCoveringWindow: true,
+            topPanelHidden: true,
+        });
         sync();
         assertEqual(inhibitor.inhibited, true);
         assertEqual(disableCount, 3);
@@ -772,6 +784,37 @@ describe('services/unredirectInhibitor.js - Balanced Unredirect Lifecycle', () =
         assertEqual(disableCount, 3);
         assertEqual(enableCount, 3);
     });
+
+    test('scopes shouldInhibitUnredirect to covering windows with hidden top panel or visible fullscreen', () => {
+        const fsm = new FullscreenStateMachine({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            inOverview: false,
+            monitorHasCoveringWindow: false,
+            topPanelHidden: true,
+        });
+
+        // Empty desktop with hidden top panel does not inhibit unredirect
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+
+        // Maximized/covering window with top panel visible does not inhibit unredirect
+        fsm.setFullscreenState({monitorHasCoveringWindow: true, topPanelHidden: false});
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+
+        // Maximized/covering window with top panel hidden inhibits unredirect
+        fsm.setFullscreenState({monitorHasCoveringWindow: true, topPanelHidden: true});
+        assertEqual(fsm.shouldInhibitUnredirect, true);
+
+        // Entering Overview releases unredirect even with covering window
+        fsm.setOverview(true);
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+        fsm.setOverview(false);
+        assertEqual(fsm.shouldInhibitUnredirect, true);
+
+        // Unmaximizing releases unredirect
+        fsm.setFullscreenState({monitorHasCoveringWindow: false, topPanelHidden: true});
+        assertEqual(fsm.shouldInhibitUnredirect, false);
+    });
 });
 
 describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', () => {
@@ -781,6 +824,9 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         assert(src.includes('active-workspace-changed'), 'FullscreenService should re-sync on workspace switches');
         assert(src.includes('primaryIndex >= monitorCount'), 'FullscreenService should guard primaryIndex against monitors.length');
         assert(src.includes('isPrimaryMonitorFullscreen()'), 'FullscreenService should separate isPrimaryMonitorFullscreen() from hide-in-fullscreen');
+        assert(src.includes('hasPrimaryMonitorCoveringWindow()'), 'FullscreenService should detect maximized/covering windows on primary monitor');
+        assert(src.includes('monitorHasCoveringWindow') && src.includes('topPanelHidden'),
+            'FullscreenService should emit monitorHasCoveringWindow and topPanelHidden in state');
         assert(src.includes('getState()'), 'FullscreenService should expose getState() returning {monitorInFullscreen, hideInFullscreen}');
         assert(src.includes('this._lastState'), 'FullscreenService should deduplicate unchanged fullscreen state notifications');
     });

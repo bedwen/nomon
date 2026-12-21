@@ -122,11 +122,13 @@ export class ExpandedView {
         sections = [],
         editorSection = null,
         tooltip = null,
+        animator = null,
     }) {
         this._tracker = tracker;
         this._sections = [];
         this._editorSection = editorSection;
         this._tooltip = tooltip;
+        this._animator = animator;
         this._editMode = false;
         this._visible = false;
         this._destroyed = false;
@@ -149,6 +151,7 @@ export class ExpandedView {
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._headerRow = headerRow;
 
         this._dateLabel = new St.Label({
             style_class: 'nomon-island-header-date',
@@ -201,19 +204,31 @@ export class ExpandedView {
 
         this.actor.add_child(headerRow);
 
+        this._bodyStack = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            x_expand: true,
+            y_expand: true,
+        });
+        this.actor.add_child(this._bodyStack);
+
         this._normalSectionsBox = new St.BoxLayout({
             style_class: 'nomon-island-sections',
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
+            y_align: Clutter.ActorAlign.START,
         });
-        this.actor.add_child(this._normalSectionsBox);
+        this._normalSectionsBox.set_pivot_point(0.5, 0.0);
+        this._bodyStack.add_child(this._normalSectionsBox);
 
         for (const section of sections)
             this.addSection(section);
 
         if (this._editorSection?.actor) {
+            this._editorSection.actor.set_pivot_point?.(0.5, 0.0);
+            this._editorSection.actor.y_align = Clutter.ActorAlign.START;
             this._editorSection.actor.visible = false;
-            this.actor.add_child(this._editorSection.actor);
+            this._editorSection.actor.opacity = 0;
+            this._bodyStack.add_child(this._editorSection.actor);
         }
     }
 
@@ -262,7 +277,18 @@ export class ExpandedView {
             section.setVisible?.(sectionsVisible);
     }
 
-    setEditMode(enabled) {
+    _snapBodyView(actor, visible) {
+        if (!isActorAlive(actor))
+            return;
+        actor.remove_all_transitions?.();
+        actor.visible = visible;
+        actor.opacity = visible ? 255 : 0;
+        actor.translation_y = 0;
+        actor.scale_x = 1.0;
+        actor.scale_y = 1.0;
+    }
+
+    setEditMode(enabled, {animate = true} = {}) {
         const nextMode = Boolean(enabled && this._editorSection?.actor);
         if (this._editMode === nextMode)
             return false;
@@ -303,10 +329,20 @@ export class ExpandedView {
                 this._editBtn.remove_style_class_name('nomon-island-icon-btn-active');
         }
 
-        if (!isObjectDisposed(this._normalSectionsBox))
-            this._normalSectionsBox.visible = !nextMode;
-        if (this._editorSection?.actor && !isObjectDisposed(this._editorSection.actor))
-            this._editorSection.actor.visible = nextMode;
+        const normalActor = this._normalSectionsBox;
+        const editorActor = this._editorSection?.actor ?? null;
+        if (animate && this._visible && this._animator &&
+            isActorAlive(normalActor) && isActorAlive(editorActor)) {
+            this._animator.crossfadeViews(
+                normalActor,
+                editorActor,
+                nextMode,
+                () => this._isAlive() && this._editMode === nextMode
+            );
+        } else {
+            this._snapBodyView(normalActor, !nextMode);
+            this._snapBodyView(editorActor, nextMode);
+        }
 
         this._syncSectionVisibility();
 
@@ -334,9 +370,66 @@ export class ExpandedView {
         return false;
     }
 
+    _computeFallbackSectionsHeight(scaleFactor, forWidth) {
+        let total = 0;
+        let visibleSections = 0;
+        for (const section of this._sections) {
+            const h = section.getPreferredHeight?.(forWidth) ?? 0;
+            if (Number.isFinite(h) && h > 0) {
+                total += h;
+                visibleSections += 1;
+            }
+        }
+        if (visibleSections > 1)
+            total += (visibleSections - 1) * Math.round(SECTION_SPACING * scaleFactor);
+        return total;
+    }
+
     getPreferredHeight(forWidth = -1) {
         if (!this._isAlive())
             return 0;
+
+        const isCrossfading = Boolean(
+            isActorAlive(this._normalSectionsBox) &&
+            isActorAlive(this._editorSection?.actor) &&
+            this._normalSectionsBox.visible &&
+            this._editorSection.actor.visible
+        );
+
+        if (isCrossfading) {
+            const scaleFactor = getScaleFactor(this.actor);
+            let verticalChrome = 0;
+            try {
+                const themeNode = this.actor.get_theme_node?.();
+                if (themeNode) {
+                    verticalChrome = Math.ceil(
+                        themeNode.get_vertical_padding() +
+                        themeNode.get_border_width(St.Side.TOP) +
+                        themeNode.get_border_width(St.Side.BOTTOM)
+                    );
+                }
+            } catch {
+                verticalChrome = 0;
+            }
+            const headerHeight = measurePreferredHeight(
+                this._headerRow,
+                sf => Math.round(HEADER_BASE_HEIGHT * sf),
+                {forWidth}
+            );
+            const targetBodyHeight = this._editMode
+                ? (this._editorSection?.getPreferredHeight?.(forWidth) ?? 0)
+                : measurePreferredHeight(
+                    this._normalSectionsBox,
+                    sf => this._computeFallbackSectionsHeight(sf, forWidth),
+                    {forWidth}
+                );
+            return Math.ceil(
+                verticalChrome +
+                headerHeight +
+                (Number.isFinite(targetBodyHeight) && targetBodyHeight > 0 ? targetBodyHeight : 0) +
+                Math.round(SECTION_SPACING * scaleFactor)
+            );
+        }
 
         return measurePreferredHeight(
             this.actor,
@@ -350,17 +443,7 @@ export class ExpandedView {
                     return total;
                 }
 
-                let visibleSections = 0;
-                for (const section of this._sections) {
-                    const h = section.getPreferredHeight?.(forWidth) ?? 0;
-                    if (Number.isFinite(h) && h > 0) {
-                        total += h;
-                        visibleSections += 1;
-                    }
-                }
-                if (visibleSections > 1)
-                    total += (visibleSections - 1) * Math.round(SECTION_SPACING * scaleFactor);
-                return total;
+                return total + this._computeFallbackSectionsHeight(scaleFactor, forWidth);
             },
             {forWidth}
         );

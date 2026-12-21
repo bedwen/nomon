@@ -91,6 +91,15 @@ function isFunctionKey(keyval) {
     return keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
 }
 
+function formatShortcutLabel(accelerator) {
+    if (!accelerator)
+        return '';
+    const [ok, keyval, mods] = Gtk.accelerator_parse(accelerator);
+    if (!ok || !keyval)
+        return '';
+    return Gtk.accelerator_get_label(keyval, mods) || '';
+}
+
 export default class DynamicIslandPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
@@ -539,9 +548,10 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             activatable: true,
         });
 
-        const shortcutLabel = new Gtk.ShortcutLabel({
-            disabled_text: 'Disabled',
+        const shortcutLabel = new Gtk.Label({
+            label: 'Disabled',
             valign: Gtk.Align.CENTER,
+            css_classes: ['dimmed'],
         });
 
         const editBtn = new Gtk.Button({
@@ -560,7 +570,16 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         const syncShortcutUi = () => {
             const shortcuts = settings.get_strv(TOGGLE_SHORTCUT_KEY);
             const activeAccel = shortcuts.find(entry => entry && entry.trim().length > 0) ?? '';
-            shortcutLabel.accelerator = activeAccel;
+            const displayLabel = formatShortcutLabel(activeAccel);
+            if (displayLabel) {
+                shortcutLabel.label = displayLabel;
+                shortcutLabel.remove_css_class('dimmed');
+                shortcutLabel.add_css_class('caption');
+            } else {
+                shortcutLabel.label = 'Disabled';
+                shortcutLabel.remove_css_class('caption');
+                shortcutLabel.add_css_class('dimmed');
+            }
             clearBtn.sensitive = activeAccel.length > 0;
         };
 
@@ -587,14 +606,15 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
     }
 
     _openShortcutCaptureDialog(parentWindow, settings) {
-        const dialog = new Gtk.Window({
+        const dialog = new Adw.Dialog({
             title: 'Set Shortcut',
-            modal: true,
-            transient_for: parentWindow,
-            resizable: false,
-            default_width: 380,
-            default_height: 200,
+            content_width: 380,
+            content_height: 220,
+            can_close: true,
         });
+
+        const toolbarView = new Adw.ToolbarView();
+        toolbarView.add_top_bar(new Adw.HeaderBar());
 
         const box = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
@@ -613,7 +633,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         });
         const hintLabel = new Gtk.Label({
             label: 'Press Escape to cancel, or Backspace to disable.',
-            css_classes: ['dim-label'],
+            css_classes: ['dimmed'],
             wrap: true,
             justify: Gtk.Justification.CENTER,
         });
@@ -628,9 +648,47 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         box.append(promptLabel);
         box.append(hintLabel);
         box.append(errorLabel);
-        dialog.set_child(box);
+        toolbarView.set_content(box);
+        dialog.set_child(toolbarView);
 
-        const keyController = new Gtk.EventControllerKey();
+        // Inhibit compositor system shortcuts on Wayland (e.g. Super+key)
+        // while the capture dialog is open and restore deterministically on close.
+        let inhibitedToplevel = null;
+        const inhibitSystemShortcuts = () => {
+            if (inhibitedToplevel)
+                return;
+            const root = dialog.get_root?.() ?? parentWindow;
+            const toplevel = root?.get_surface?.() ?? null;
+            if (toplevel && typeof toplevel.inhibit_system_shortcuts === 'function') {
+                try {
+                    toplevel.inhibit_system_shortcuts(null);
+                    inhibitedToplevel = toplevel;
+                } catch {
+                    // Wayland system shortcut inhibition unavailable
+                }
+            }
+        };
+        const restoreSystemShortcuts = () => {
+            if (!inhibitedToplevel)
+                return;
+            const toplevel = inhibitedToplevel;
+            inhibitedToplevel = null;
+            if (typeof toplevel.restore_system_shortcuts === 'function') {
+                try {
+                    toplevel.restore_system_shortcuts();
+                } catch {
+                    // Toplevel surface already destroyed
+                }
+            }
+        };
+
+        dialog.connect('map', inhibitSystemShortcuts);
+        dialog.connect('closed', restoreSystemShortcuts);
+        dialog.connect('destroy', restoreSystemShortcuts);
+
+        const keyController = new Gtk.EventControllerKey({
+            propagation_phase: Gtk.PropagationPhase.CAPTURE,
+        });
         keyController.connect('key-pressed', (_controller, keyval, _keycode, state) => {
             const mods = state & Gtk.accelerator_get_default_mod_mask();
 
@@ -672,7 +730,8 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         });
 
         dialog.add_controller(keyController);
-        dialog.present();
+        dialog.present(parentWindow);
+        inhibitSystemShortcuts();
     }
 
     _addPillLayoutRow(group, window, settings, signalIds) {
