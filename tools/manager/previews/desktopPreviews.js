@@ -31,9 +31,10 @@ export function drawIslandPreview(cr, width, height, context = {}) {
         return;
 
     const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
 
     cr.save();
-    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
 
     // Miniature floating background and foreground windows
     const winAreaTop = Math.max(36, height * 0.24);
@@ -46,7 +47,7 @@ export function drawIslandPreview(cr, width, height, context = {}) {
         winAreaTop + winAreaH * 0.08,
         width * 0.44,
         winAreaH * 0.78,
-        {focused: false, radius: 9}
+        {focused: false, radius: 9, theme}
     );
 
     drawMiniWindow(
@@ -55,7 +56,7 @@ export function drawIslandPreview(cr, width, height, context = {}) {
         winAreaTop,
         width * 0.52,
         winAreaH * 0.88,
-        {focused: true, radius: 10}
+        {focused: true, radius: 10, theme}
     );
 
     // Floating Dynamic Island dark-glass capsule centered at the top
@@ -156,9 +157,10 @@ export function drawInsetPreview(cr, width, height, context = {}) {
         return;
 
     const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
 
     cr.save();
-    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
 
     // Subtle miniature Island capsule at top to illustrate top clearance
     const capH = Math.max(10, Math.min(14, height * 0.065));
@@ -202,18 +204,21 @@ export function drawInsetPreview(cr, width, height, context = {}) {
         focused: true,
         accentOutline: isActive,
         radius: 10,
+        theme,
     });
 
     // Top-right secondary tile
     drawMiniWindow(cr, rightX, topClearance, rightW, topRightH, {
         focused: false,
         radius: 9,
+        theme,
     });
 
     // Bottom-right secondary tile
     drawMiniWindow(cr, rightX, bottomRightY, rightW, bottomRightH, {
         focused: false,
         radius: 9,
+        theme,
     });
 
     cr.restore();
@@ -233,9 +238,10 @@ export function drawGenericNomonPreview(cr, width, height, context = {}) {
         return;
 
     const isActive = context?.extension?.status?.isActive ?? false;
+    const theme = context?.theme ?? null;
 
     cr.save();
-    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true});
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
 
     // Centered single floating desktop window
     const winW = width * 0.62;
@@ -247,6 +253,7 @@ export function drawGenericNomonPreview(cr, width, height, context = {}) {
         focused: true,
         accentOutline: isActive,
         radius: 10,
+        theme,
     });
 
     // Subtle Nomon accent badge pill centered on the window
@@ -294,9 +301,10 @@ export function drawFilePreview(cr, width, height, context = {}) {
         return;
 
     const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
 
     cr.save();
-    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true});
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
 
     const topBarH = Math.max(12, Math.round(height * 0.075));
     const dockClearance = Math.max(28, Math.round(height * 0.165));
@@ -310,6 +318,7 @@ export function drawFilePreview(cr, width, height, context = {}) {
         accentOutline: false,
         radius: 10,
         showContentLines: false,
+        theme,
     });
 
     const headerH = Math.min(16, Math.max(10, winH * 0.18));
@@ -440,9 +449,10 @@ export function drawClipPreview(cr, width, height, context = {}) {
         return;
 
     const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
 
     cr.save();
-    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true});
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
 
     const cardW = Math.min(width * 0.48, 176);
     const cardH = Math.min(height * 0.66, 148);
@@ -541,9 +551,17 @@ export function drawFocusPreview(cr, width, height, context = {}) {
         return;
 
     const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
+    const isLight = theme ? !theme.dark : false;
+    const ringTrackColor = isLight ? '#0a0a0c' : NOMON_COLORS.inkHighlight;
+    const ringTextColor = isLight ? '#0a0a0c' : NOMON_COLORS.inkHighlight;
+    const ringMutedColor = isLight ? '#1c1c1e' : NOMON_COLORS.inkMuted;
+    const ringAccentColor = isLight ? '#1c71d8' : NOMON_COLORS.focusAccent;
+    const ringCtaBg = isLight ? '#1c1c1e' : NOMON_COLORS.activeBg;
+    const ringCtaInk = isLight ? '#ffffff' : NOMON_COLORS.inkOnActive;
 
     cr.save();
-    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
 
     // Calm central workspace window motif
     const winTop = Math.max(38, height * 0.23);
@@ -555,7 +573,7 @@ export function drawFocusPreview(cr, width, height, context = {}) {
         winTop,
         width * 0.64,
         actualWinH,
-        {focused: true, radius: 10, showContentLines: false}
+        {focused: true, radius: 10, showContentLines: false, theme}
     );
 
     const headerH = Math.min(16, Math.max(10, actualWinH * 0.18));
@@ -568,10 +586,10 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     const ringR = Math.max(13, Math.min(width * 0.11, bodyH * 0.27));
     const ringCy = bodyTop + bodyH * 0.39;
     cr.setLineWidth(3.2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.10);
+    setTokenColor(cr, ringTrackColor, isLight ? 0.14 : 0.10);
     cr.arc(ringCx, ringCy, ringR, 0, Math.PI * 2);
     cr.stroke();
-    setTokenColor(cr, isActive ? NOMON_COLORS.focusAccent : NOMON_COLORS.inkMuted, isActive ? 0.95 : 0.45);
+    setTokenColor(cr, isActive ? ringAccentColor : ringMutedColor, isActive ? 0.95 : 0.45);
     cr.arc(ringCx, ringCy, ringR, -Math.PI / 2, Math.PI * 0.85);
     cr.stroke();
 
@@ -579,12 +597,12 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     const timerW = Math.max(18, ringR * 1.15);
     const timerH = Math.max(3.6, ringR * 0.22);
     roundedRectPath(cr, ringCx - timerW / 2, ringCy - timerH * 0.95, timerW, timerH, timerH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.92 : 0.45);
+    setTokenColor(cr, ringTextColor, isActive ? 0.92 : 0.45);
     cr.fill();
     const phaseW = timerW * 0.56;
     const phaseH = Math.max(2.2, timerH * 0.55);
     roundedRectPath(cr, ringCx - phaseW / 2, ringCy + timerH * 0.45, phaseW, phaseH, phaseH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkMuted, isActive ? 0.65 : 0.32);
+    setTokenColor(cr, ringMutedColor, isActive ? 0.65 : 0.32);
     cr.fill();
 
     // Subtle Start/Pause pill button bar below the ring
@@ -592,7 +610,7 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     const ctaH = Math.max(9, Math.min(13, bodyH * 0.14));
     const ctaY = Math.min(bodyBottom - ctaH - 7, ringCy + ringR + Math.max(7, bodyH * 0.08));
     roundedRectPath(cr, ringCx - ctaW / 2, ctaY, ctaW, ctaH, ctaH / 2);
-    setTokenColor(cr, isActive ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl, isActive ? 0.92 : 0.55);
+    setTokenColor(cr, isActive ? ringCtaBg : NOMON_COLORS.surfaceControl, isActive ? 0.92 : 0.55);
     cr.fill();
     const ctaInnerW = ctaW * 0.46;
     const ctaInnerH = Math.max(2.4, ctaH * 0.28);
@@ -604,7 +622,7 @@ export function drawFocusPreview(cr, width, height, context = {}) {
         ctaInnerH,
         ctaInnerH / 2
     );
-    setTokenColor(cr, isActive ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkMuted, 0.85);
+    setTokenColor(cr, isActive ? ringCtaInk : ringMutedColor, 0.85);
     cr.fill();
 
     // Top row: Nomon Island pill + Companion Focus capsule side by side
@@ -680,9 +698,10 @@ export function drawSalahPreview(cr, width, height, context = {}) {
         return;
 
     const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
 
     cr.save();
-    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true});
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
 
     // Subtle background window motif beneath the expanded Island
     const bgWinTop = Math.max(60, height * 0.42);
@@ -693,7 +712,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
         bgWinTop,
         width * 0.72,
         bgWinH,
-        {focused: false, radius: 10}
+        {focused: false, radius: 10, theme}
     );
 
     // Expanded Nomon Island container centered near the top

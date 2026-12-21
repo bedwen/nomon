@@ -55,7 +55,7 @@ export class NomonFocusApp {
 
         const styleManager = Adw.StyleManager.get_default();
         if (styleManager)
-            styleManager.set_color_scheme(Adw.ColorScheme.PREFER_DARK);
+            styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
 
         this._audio = new AmbientAudioService(this._tracker);
 

@@ -11,6 +11,7 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
+import {resolveThemeState} from '../../../shared/designTokens.js';
 import {getDependenciesForExtension} from '../../../shared/packageUpdatesLogic.js';
 import {
     formatManagerDisplayName,
@@ -18,7 +19,7 @@ import {
     shouldShowStatusPill,
 } from '../logic/extensionModel.js';
 import {PreviewCard} from './previewCard.js';
-import {buildManagerCss} from './styles.js';
+import {buildManagerCssForTheme} from './styles.js';
 
 const WORDMARK_PIXEL_SIZE = 62;
 const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
@@ -99,9 +100,15 @@ export class NomonManagerWindow {
         this._depRows = [];
 
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
+        this._styleManager = Adw.StyleManager.get_default();
+        this._themeState = resolveThemeState(this._styleManager);
+        this._cssProvider = null;
+        this._wordmarkImage = null;
+        this._wordmarkLabel = null;
         this._registerAppIcon();
         this._installCss();
         this._buildWindow(previewRegistry);
+        this._bindStyleManager();
     }
 
     _registerAppIcon() {
@@ -130,16 +137,27 @@ export class NomonManagerWindow {
         });
 
         if (this._wordmarkPath) {
-            const wordmark = Gtk.Image.new_from_file(this._wordmarkPath);
-            wordmark.pixel_size = WORDMARK_PIXEL_SIZE;
-            wordmark.halign = Gtk.Align.CENTER;
-            wordmark.valign = Gtk.Align.CENTER;
-            wordmark.margin_top = 1;
-            brandBox.append(wordmark);
+            this._wordmarkImage = Gtk.Image.new_from_file(this._wordmarkPath);
+            this._wordmarkImage.pixel_size = WORDMARK_PIXEL_SIZE;
+            this._wordmarkImage.halign = Gtk.Align.CENTER;
+            this._wordmarkImage.valign = Gtk.Align.CENTER;
+            this._wordmarkImage.margin_top = 1;
+            brandBox.append(this._wordmarkImage);
+
+            // Fallback text wordmark used in light/high-contrast modes where the
+            // dark-stroked SVG media query is not evaluated by librsvg.
+            this._wordmarkLabel = new Gtk.Label({
+                label: 'nomon',
+                css_classes: ['nomon-manager-brand-wordmark'],
+                valign: Gtk.Align.CENTER,
+                visible: false,
+            });
+            brandBox.append(this._wordmarkLabel);
+            this._syncWordmarkVisibility();
         } else {
             brandBox.append(new Gtk.Label({
                 label: 'nomon',
-                css_classes: ['nomon-manager-brand-suffix'],
+                css_classes: ['nomon-manager-brand-wordmark'],
                 valign: Gtk.Align.CENTER,
             }));
         }
@@ -367,20 +385,67 @@ export class NomonManagerWindow {
             return;
 
         const provider = new Gtk.CssProvider();
-        provider.load_from_string(buildManagerCss());
+        provider.load_from_string(buildManagerCssForTheme(this._themeState));
         Gtk.StyleContext.add_provider_for_display(
             display,
             provider,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         );
+        this._cssProvider = provider;
 
         this._tracker.addCleanup(() => {
+            this._cssProvider = null;
             try {
                 Gtk.StyleContext.remove_provider_for_display(display, provider);
             } catch {
                 // Display already closed
             }
         });
+    }
+
+    _syncWordmarkVisibility() {
+        if (!this._wordmarkImage || !this._wordmarkLabel)
+            return;
+        const useSvg = Boolean(this._themeState?.dark);
+        this._wordmarkImage.visible = useSvg;
+        this._wordmarkLabel.visible = !useSvg;
+    }
+
+    _applyThemeClasses(themeState) {
+        if (!this._window)
+            return;
+
+        if (themeState.dark) {
+            this._window.add_css_class('nomon-theme-dark');
+            this._window.remove_css_class('nomon-theme-light');
+        } else {
+            this._window.add_css_class('nomon-theme-light');
+            this._window.remove_css_class('nomon-theme-dark');
+        }
+
+        if (themeState.highContrast)
+            this._window.add_css_class('nomon-high-contrast');
+        else
+            this._window.remove_css_class('nomon-high-contrast');
+    }
+
+    _bindStyleManager() {
+        this._applyThemeClasses(this._themeState);
+        if (!this._styleManager || !this._tracker)
+            return;
+
+        this._tracker.connect(this._styleManager, 'notify::dark', () => this._syncTheme());
+        this._tracker.connect(this._styleManager, 'notify::high-contrast', () => this._syncTheme());
+    }
+
+    _syncTheme() {
+        const nextTheme = resolveThemeState(this._styleManager);
+        this._themeState = nextTheme;
+        this._applyThemeClasses(nextTheme);
+        this._syncWordmarkVisibility();
+        if (this._cssProvider)
+            this._cssProvider.load_from_string(buildManagerCssForTheme(nextTheme));
+        this._previewCard?.setTheme(nextTheme);
     }
 
     _buildWindow(previewRegistry) {
@@ -558,7 +623,7 @@ export class NomonManagerWindow {
 
         // 1. Mini GNOME Desktop Vector Preview Card
         const previewGroup = new Adw.PreferencesGroup();
-        this._previewCard = new PreviewCard(previewRegistry);
+        this._previewCard = new PreviewCard(previewRegistry, this._themeState);
         previewGroup.add(this._previewCard.widget);
         prefsPage.add(previewGroup);
 
