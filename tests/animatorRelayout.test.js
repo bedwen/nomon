@@ -538,6 +538,91 @@ describe('Island UI & Extension Integration Contracts', () => {
         assert(src.includes('this._overflowBtn'), 'NotificationsSectionView should reuse a persistent overflow button');
         assert(src.includes('accessible_name'), 'NotificationsSectionView should preserve accessibility labels');
     });
+
+    test('push banner close waits for fade-out completion before shrinking container clip', async () => {
+        const [animSrc, shellSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/animator.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+        ]);
+
+        assert(animSrc.includes('onComplete = null') && animSrc.includes('onComplete?.();'),
+            'IslandAnimator.animateBannerVisibility must accept and invoke an onComplete callback');
+        assert(shellSrc.includes('finishPushCollapse') && shellSrc.includes('onComplete: finishPushCollapse'),
+            'IslandShell must defer push-to-compact relayout until banner fade-out completes');
+
+        // Also verify IslandGeometryCalculator avoids redundant compact width measurements on syncMenuAnchor
+        const {IslandGeometryCalculator} = await import('../extensions/island/ui/islandGeometry.js');
+        let measureWidthCalls = 0;
+        let anchorPosCalls = 0;
+        let anchorSizeCalls = 0;
+        const fakeSettings = {
+            get_boolean: () => false,
+            get_int: key => (key === 'compact-width' ? 150 : key === 'compact-height' ? 36 : key === 'expanded-width' ? 384 : 8),
+        };
+        const fakeActor = {
+            get_stage: () => ({}),
+            get_preferred_width: () => {
+                measureWidthCalls += 1;
+                return [120, 180];
+            },
+            get_preferred_height: () => [36, 36],
+            add_style_class_name() {},
+            remove_style_class_name() {},
+            set_style() {},
+        };
+        const fakeAnchor = {
+            visible: false,
+            set_position() { anchorPosCalls += 1; },
+            set_size() { anchorSizeCalls += 1; },
+        };
+        const geom = new IslandGeometryCalculator(fakeSettings, {
+            compactView: {actor: fakeActor, getExtraWidth: () => 0},
+            expandedView: {actor: fakeActor, getPreferredHeight: () => 260},
+            getPrimaryMonitor: () => ({x: 0, y: 0, width: 1920, height: 1080}),
+            getScaleFactor: () => 1,
+        });
+
+        const compactGeom = geom.computeTargetGeometry('compact', {inOverview: false});
+        const callsAfterCompact = measureWidthCalls;
+        geom.syncMenuAnchor(fakeAnchor, {x: 768, y: 8, width: 384, height: 260}, {
+            mode: 'expanded',
+            inOverview: false,
+        });
+        assertEqual(measureWidthCalls, callsAfterCompact,
+            'syncMenuAnchor in expanded mode should reuse cached compact geometry without re-measuring');
+        assertEqual(anchorPosCalls, 1);
+        assertEqual(anchorSizeCalls, 1);
+
+        // Repeated syncMenuAnchor with identical bounds should not call set_position/set_size again
+        geom.syncMenuAnchor(fakeAnchor, compactGeom, {mode: 'compact', inOverview: false});
+        assertEqual(anchorPosCalls, 1);
+        assertEqual(anchorSizeCalls, 1);
+    });
+
+    test('extension.js guards MPRIS and notification relayouts with view change flags and caches compact menu anchor', async () => {
+        const [extSrc, geomSrc, compactSrc, mediaSrc, notifSrc] = await Promise.all([
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/ui/islandGeometry.js'),
+            readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/mediaCardView.js'),
+            readTextFile('extensions/island/ui/notificationsSectionView.js'),
+        ]);
+
+        assert(extSrc.includes('const compactChanged = compactView.updateMedia(mediaState);') &&
+            extSrc.includes('if (needsRelayout && !relaidOut)'),
+            'extension.js must guard MPRIS relayout with view change booleans');
+        assert(extSrc.includes('const compactChanged = compactView.updateNotifications(notifState);') &&
+            extSrc.includes('const sectionChanged = notificationsSection.updateNotifications(notifState);'),
+            'extension.js must guard notification relayout with view change booleans');
+        assert(geomSrc.includes('this._lastCompactGeometry') && geomSrc.includes('this._lastMenuAnchorBounds'),
+            'IslandGeometryCalculator must cache compact geometry and menu anchor bounds');
+        assert(compactSrc.includes('return this._pillItemSet.has(\'media\')'),
+            'CompactView.updateMedia must return whether visible compact layout changed');
+        assert(mediaSrc.includes('return visibilityChanged || multiPlayerChanged || artistVisibleChanged;'),
+            'MediaCardView.updateMedia must return whether expanded media card height changed');
+        assert(notifSrc.includes('prevVisibleCount !== this._visibleCount'),
+            'NotificationsSectionView.updateNotifications must return whether section height changed');
+    });
 });
 
 // Allow running this file standalone via `gjs -m tests/animatorRelayout.test.js`

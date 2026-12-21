@@ -109,14 +109,27 @@ export class NotificationService {
         }
     }
 
+    _isEphemeral(notification) {
+        return Boolean(notification?.isTransient || notification?.forFeedback);
+    }
+
     _drainNativeQueue(tray) {
         if (!Array.isArray(tray?._notificationQueue))
             return;
 
+        const expiredReason = MessageTray.NotificationDestroyedReason?.EXPIRED ?? 1;
         while (tray._notificationQueue.length > 0) {
             const queued = tray._notificationQueue.shift();
-            if (queued)
-                queued.acknowledged = true;
+            if (!queued)
+                continue;
+            queued.acknowledged = true;
+            if (this._isEphemeral(queued) && typeof queued.destroy === 'function') {
+                try {
+                    queued.destroy(expiredReason);
+                } catch {
+                    // Transient notification already destroyed
+                }
+            }
         }
     }
 
@@ -245,6 +258,8 @@ export class NotificationService {
         const entries = [];
         for (const source of this._sources.keys()) {
             for (const notification of source.notifications ?? []) {
+                if (this._isEphemeral(notification))
+                    continue;
                 if (!this._notifications.has(notification))
                     this._trackNotification(notification);
                 const arrivalSeq = this._notifications.get(notification)?.arrivalSeq ?? 0;

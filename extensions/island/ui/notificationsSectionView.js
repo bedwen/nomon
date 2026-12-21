@@ -187,6 +187,7 @@ export class NotificationsSectionView {
     _bindRow(slot, item) {
         const itemTitle = item.title || item.appName || 'Notification';
         const hasBody = Boolean(item.body);
+        const bodyVisibleChanged = slot.bodyLabel.visible !== hasBody;
 
         slot.item = item;
         if (item.gicon) {
@@ -196,41 +197,61 @@ export class NotificationsSectionView {
             slot.icon.icon_name = item.iconName || DEFAULT_NOTIF_ICON;
         }
 
-        slot.titleLabel.text = itemTitle;
+        if (slot.titleLabel.text !== itemTitle)
+            slot.titleLabel.text = itemTitle;
         slot.bodyLabel.visible = hasBody;
-        slot.bodyLabel.text = hasBody ? item.body : '';
+        const nextBodyText = hasBody ? item.body : '';
+        if (slot.bodyLabel.text !== nextBodyText)
+            slot.bodyLabel.text = nextBodyText;
         slot.rowBtn.accessible_name = hasBody ? `${itemTitle}: ${item.body}` : itemTitle;
         slot.dismissBtn.accessible_name = `Dismiss notification: ${itemTitle}`;
         slot.container.visible = true;
+        return bodyVisibleChanged;
     }
 
     updateNotifications({count, items}) {
         const visibleItems = (items ?? []).slice(0, MAX_VISIBLE_ROWS);
         const totalCount = Number.isFinite(count) ? Math.max(count, visibleItems.length) : visibleItems.length;
+        const prevVisibleCount = this._visibleCount;
+        const prevOverflowVisible = this._overflowCount > 0;
+
         this._visibleCount = visibleItems.length;
         this._overflowCount = Math.max(0, totalCount - visibleItems.length);
+        const nextOverflowVisible = this._overflowCount > 0;
         this.actor.visible = this._visibleCount > 0;
 
-        this._titleLabel.text = totalCount > 0 ? `Notifications (${totalCount})` : 'Notifications';
+        const nextHeading = totalCount > 0 ? `Notifications (${totalCount})` : 'Notifications';
+        if (this._titleLabel.text !== nextHeading)
+            this._titleLabel.text = nextHeading;
 
+        let bodyVisibilityChanged = false;
         for (let i = 0; i < this._rowPool.length; i++) {
             const slot = this._rowPool[i];
             if (i < visibleItems.length) {
-                this._bindRow(slot, visibleItems[i]);
+                if (this._bindRow(slot, visibleItems[i]))
+                    bodyVisibilityChanged = true;
             } else {
                 slot.item = null;
                 slot.container.visible = false;
             }
         }
 
-        if (this._overflowCount > 0) {
+        if (nextOverflowVisible) {
             const noun = this._overflowCount === 1 ? 'notification' : 'notifications';
-            this._overflowBtn.label = `+${this._overflowCount} more ${noun}`;
+            const nextLabel = `+${this._overflowCount} more ${noun}`;
+            if (this._overflowBtn.label !== nextLabel)
+                this._overflowBtn.label = nextLabel;
             this._overflowBtn.accessible_name = `Open ${this._overflowCount} more ${noun}`;
             this._overflowBtn.visible = true;
         } else {
             this._overflowBtn.visible = false;
         }
+
+        return (
+            prevVisibleCount !== this._visibleCount ||
+            prevOverflowVisible !== nextOverflowVisible ||
+            bodyVisibilityChanged
+        );
     }
 
     getPreferredHeight() {

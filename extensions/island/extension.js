@@ -239,10 +239,15 @@ export default class DynamicIslandExtension extends Extension {
         });
         const pushBannerView = new NotificationBannerView(this._tracker, {
             onClick: item => activateNotification(item),
-            onDismiss: () => shell?.dismissPushNotification?.(),
+            onDismiss: item => {
+                if (item)
+                    notificationService?.dismiss(item);
+                shell?.dismissPushNotification?.();
+            },
         });
 
         pillEditorView = new PillEditorView(this._tracker, {
+            tooltip,
             onChangeItems: nextItems => {
                 pillSettings.setItems(nextItems);
             },
@@ -265,6 +270,8 @@ export default class DynamicIslandExtension extends Extension {
         };
         applyExpandedSections();
 
+        const animator = new IslandAnimator(() => this._settings.get_double('animation-speed'));
+
         const expandedView = new ExpandedView(this._tracker, {
             sections: [
                 topActionsRow,
@@ -275,6 +282,7 @@ export default class DynamicIslandExtension extends Extension {
             ],
             editorSection: pillEditorView,
             tooltip,
+            animator,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
             onToggleEditMode: () => shell?.toggleEditMode(),
@@ -291,7 +299,6 @@ export default class DynamicIslandExtension extends Extension {
 
         const microCapsuleView = new MicroCapsuleView(this._tracker);
 
-        const animator = new IslandAnimator(() => this._settings.get_double('animation-speed'));
         shell = new IslandShell(this._tracker, this._settings, {
             animator,
             compactView,
@@ -343,11 +350,14 @@ export default class DynamicIslandExtension extends Extension {
         });
 
         mprisService = new MprisService(this._tracker, mediaState => {
-            compactView.updateMedia(mediaState);
-            microCapsuleView.updateMedia(mediaState);
-            mediaCardView.updateMedia(mediaState);
+            const compactChanged = compactView.updateMedia(mediaState);
+            const microChanged = microCapsuleView.updateMedia(mediaState);
+            const cardChanged = mediaCardView.updateMedia(mediaState);
             const relaidOut = shell.setActivityActive(Boolean(mediaState.hasPlayer && mediaState.playing));
-            if (!relaidOut)
+            const needsRelayout = shell.mode === 'expanded'
+                ? cardChanged
+                : (compactChanged || microChanged);
+            if (needsRelayout && !relaidOut)
                 shell.relayout(true, 'resize');
         });
 
@@ -363,10 +373,14 @@ export default class DynamicIslandExtension extends Extension {
             onListChanged: notifState => {
                 if (notifState.count === 0)
                     shell?.clearPushQueue?.();
-                compactView.updateNotifications(notifState);
-                microCapsuleView.updateNotifications(notifState);
-                notificationsSection.updateNotifications(notifState);
-                shell.relayout(true, 'resize');
+                const compactChanged = compactView.updateNotifications(notifState);
+                const microChanged = microCapsuleView.updateNotifications(notifState);
+                const sectionChanged = notificationsSection.updateNotifications(notifState);
+                const needsRelayout = shell.mode === 'expanded'
+                    ? sectionChanged
+                    : (compactChanged || microChanged);
+                if (needsRelayout)
+                    shell.relayout(true, 'resize');
             },
             onPush: item => {
                 shell.showPushNotification(item);
@@ -387,6 +401,8 @@ export default class DynamicIslandExtension extends Extension {
 
         const fullscreenService = new FullscreenService(this._tracker, this._settings, state => {
             shell.setFullscreenState(state);
+        }, {
+            isPanelHidden: () => panelController.isHidden(),
         });
 
         new KeybindingService(this._tracker, this._settings, {
@@ -398,16 +414,21 @@ export default class DynamicIslandExtension extends Extension {
         });
         this._tracker.connect(Main.overview, 'showing', () => {
             shell.setOverviewActive(true);
+            fullscreenService.sync();
         });
         this._tracker.connect(Main.overview, 'hiding', () => {
             shell.setOverviewActive(false);
+            fullscreenService.sync();
         });
 
         watchSettings(
             this._tracker,
             this._settings,
             ['hide-top-panel', 'show-panel-in-overview'],
-            () => panelController.sync(),
+            () => {
+                panelController.sync();
+                fullscreenService.sync();
+            },
             {immediate: true}
         );
 

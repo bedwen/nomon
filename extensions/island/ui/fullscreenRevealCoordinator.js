@@ -18,6 +18,7 @@ export class FullscreenRevealCoordinator {
     constructor(scope, settings, {
         geometry,
         unredirectInhibitor = null,
+        scopedUnredirect = false,
         initialInOverview = false,
         hasLivePill = () => false,
         getPill = () => null,
@@ -65,6 +66,7 @@ export class FullscreenRevealCoordinator {
             hideInFullscreen: Boolean(this._settings.get_boolean('hide-in-fullscreen')),
             inOverview: Boolean(initialInOverview),
             hoverRevealEnabled: Boolean(this._settings.get_boolean('fullscreen-hover-reveal')),
+            legacyUnredirectPolicy: !scopedUnredirect,
         });
 
         this._hiddenForFullscreen = false;
@@ -235,7 +237,12 @@ export class FullscreenRevealCoordinator {
         return snapshot;
     }
 
-    setFullscreenState({monitorInFullscreen = false, hideInFullscreen = true} = {}) {
+    setFullscreenState({
+        monitorInFullscreen = false,
+        hideInFullscreen = true,
+        monitorHasCoveringWindow = undefined,
+        topPanelHidden = undefined,
+    } = {}) {
         if (!this._hasLivePill())
             return null;
 
@@ -244,6 +251,8 @@ export class FullscreenRevealCoordinator {
             monitorInFullscreen,
             hideInFullscreen,
             hoverRevealEnabled: this._settings.get_boolean('fullscreen-hover-reveal'),
+            monitorHasCoveringWindow,
+            topPanelHidden,
         });
         if (!snapshot.isTransientReveal && prevPhase !== snapshot.phase)
             this.cancelFullscreenHideTimer();

@@ -77,6 +77,7 @@ export class IslandShell {
         this._reveal = new IslandRevealController(tracker, settings, {
             geometry: this._geometry,
             unredirectInhibitor,
+            scopedUnredirect: true,
             initialInOverview: Boolean(Main.overview?.visible),
             hasMicroCapsuleView: Boolean(microCapsuleView),
             hasPushBannerView: Boolean(pushBannerView),
@@ -226,9 +227,7 @@ export class IslandShell {
         }
     }
 
-    _hasLivePill() {
-        return !this._destroyed && isActorAlive(this._pill);
-    }
+    _hasLivePill() { return !this._destroyed && isActorAlive(this._pill); }
 
     _bindActorDisposal() {
         const pill = this._pill;
@@ -242,7 +241,6 @@ export class IslandShell {
                 this._handlePillDestroyed();
             });
         }
-
         const surface = this._surface;
         if (isActorAlive(surface)) {
             this._tracker.connect(surface, 'destroy', () => {
@@ -250,7 +248,6 @@ export class IslandShell {
                     this._surface = null;
             });
         }
-
         const menuAnchor = this._menuAnchor;
         if (isActorAlive(menuAnchor)) {
             this._tracker.connect(menuAnchor, 'destroy', () => {
@@ -263,45 +260,34 @@ export class IslandShell {
     _handlePillDestroyed() {
         if (this._destroyed)
             return;
-
         this._destroyed = true;
         this._tooltip?.hide();
-        this._expandedView?.setEditMode?.(false);
+        this._expandedView?.setEditMode?.(false, {animate: false});
         this._interactions?.destroy();
         this._reveal?.destroy();
         this._animator?.destroy?.();
-
-        if (this._menuAnchor) {
-            const menuAnchor = this._menuAnchor;
-            this._menuAnchor = null;
-            if (!isObjectDisposed(menuAnchor)) {
-                try {
-                    menuAnchor.destroy();
-                } catch {
-                    // Actor already destroyed
-                }
-            }
-        }
-
+        this._destroyMenuAnchor();
         this._geometry.resetCache();
+    }
+
+    _destroyMenuAnchor() {
+        const menuAnchor = this._menuAnchor;
+        this._menuAnchor = null;
+        if (menuAnchor && !isObjectDisposed(menuAnchor)) {
+            try { menuAnchor.destroy(); } catch { /* already destroyed */ }
+        }
     }
 
     _bindThemeContext() {
         const themeContext = St.ThemeContext.get_for_stage(global.stage);
         if (!themeContext)
             return;
-
-        this._tracker.connect(themeContext, 'notify::scale-factor', () => {
-            this.relayout(false);
-        });
-        this._tracker.connect(themeContext, 'changed', () => {
-            this.relayout(false);
-        });
+        this._tracker.connect(themeContext, 'notify::scale-factor', () => this.relayout(false));
+        this._tracker.connect(themeContext, 'changed', () => this.relayout(false));
     }
 
-    get anchorActor() {
-        return isActorAlive(this._menuAnchor) ? this._menuAnchor : null;
-    }
+    get anchorActor() { return isActorAlive(this._menuAnchor) ? this._menuAnchor : null; }
+    get mode() { return this._reveal.mode; }
 
     _computeTargetGeometry(mode = this._reveal.mode, {forceFullCompact = false} = {}) {
         return this._geometry.computeTargetGeometry(mode, {
@@ -458,7 +444,7 @@ export class IslandShell {
             });
         } else {
             if (exitedEditMode)
-                this._expandedView?.setEditMode?.(false);
+                this._expandedView?.setEditMode?.(false, {animate: false});
             this._surface.remove_style_class_name('nomon-island-pill-expanded');
             this._interactions?.exitExpandedDismissScope();
             if (prevMode === 'expanded')
@@ -472,31 +458,60 @@ export class IslandShell {
 
         if (isCompactPushTransition && this._pushBannerView) {
             this._resetViewActor(this._expandedView?.actor, false);
-            if (nextMode === 'push' && prevMicro && isActorAlive(this._microCapsuleView?.actor)) {
-                this._animator.crossfadeViews(
-                    this._microCapsuleView.actor,
-                    this._compactStack,
+            if (nextMode === 'push') {
+                if (prevMicro && isActorAlive(this._microCapsuleView?.actor)) {
+                    this._animator.crossfadeViews(
+                        this._microCapsuleView.actor,
+                        this._compactStack,
+                        true,
+                        () => !this._destroyed && this._reveal.mode === 'push'
+                    );
+                } else {
+                    this._resetViewActor(this._microCapsuleView?.actor, false);
+                    this._resetViewActor(this._compactStack, true);
+                }
+                this._animator.animateBannerVisibility(
+                    this._pushBannerView.actor,
                     true,
-                    () => !this._destroyed && this._reveal.mode === 'push'
+                    () => !this._destroyed && this._reveal.mode === 'push',
+                    {immediate: this._reveal.hiddenForFullscreen}
                 );
-            } else if (nextMode === 'compact' && isMicroCapsule &&
-                isActorAlive(this._microCapsuleView?.actor)) {
-                this._animator.crossfadeViews(
-                    this._microCapsuleView.actor,
-                    this._compactStack,
-                    false,
-                    () => !this._destroyed && this._reveal.mode === 'compact' && this._reveal.isMicroCapsule
-                );
-            } else {
-                this._resetViewActor(this._microCapsuleView?.actor, false);
-                this._resetViewActor(this._compactStack, true);
+                this.relayout(true, 'expand');
+                this._syncContentVisibility();
+                return;
             }
+
+            // Closing push banner -> compact: wait for banner fade-out to finish
+            // before shrinking _pill / _contentBox so clip_to_allocation never
+            // clips the banner mid-fade.
+            const finishPushCollapse = () => {
+                if (this._destroyed || !this._hasLivePill() || this._reveal.mode !== 'compact')
+                    return;
+                if (this._reveal.isMicroCapsule && isActorAlive(this._microCapsuleView?.actor)) {
+                    this._animator.crossfadeViews(
+                        this._microCapsuleView.actor,
+                        this._compactStack,
+                        false,
+                        () => !this._destroyed && this._reveal.mode === 'compact' && this._reveal.isMicroCapsule
+                    );
+                } else {
+                    this._resetViewActor(this._microCapsuleView?.actor, false);
+                    this._resetViewActor(this._compactStack, true);
+                }
+                this.relayout(true, 'collapse');
+                this._syncContentVisibility();
+            };
+
             this._animator.animateBannerVisibility(
                 this._pushBannerView.actor,
-                nextMode === 'push',
-                () => !this._destroyed && this._reveal.mode === nextMode,
-                {immediate: this._reveal.hiddenForFullscreen}
+                false,
+                () => !this._destroyed && this._reveal.mode === 'compact',
+                {
+                    immediate: this._reveal.hiddenForFullscreen,
+                    onComplete: finishPushCollapse,
+                }
             );
+            return;
         } else {
             if (this._pushBannerView?.actor && prevMode === 'expanded')
                 this._resetViewActor(this._pushBannerView.actor, nextMode === 'push');
@@ -612,7 +627,7 @@ export class IslandShell {
 
         this._destroyed = true;
         this._tooltip?.hide();
-        this._expandedView?.setEditMode?.(false);
+        this._expandedView?.setEditMode?.(false, {animate: false});
         this._interactions?.destroy();
         this._reveal?.destroy();
         this._animator?.destroy?.();
@@ -657,18 +672,7 @@ export class IslandShell {
             }
         }
 
-        if (this._menuAnchor) {
-            const menuAnchor = this._menuAnchor;
-            this._menuAnchor = null;
-            if (!isObjectDisposed(menuAnchor)) {
-                try {
-                    menuAnchor.destroy();
-                } catch {
-                    // Actor already destroyed
-                }
-            }
-        }
-
+        this._destroyMenuAnchor();
         this._surface = null;
         this._contentBox = null;
         this._compactStack = null;
