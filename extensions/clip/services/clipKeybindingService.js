@@ -18,7 +18,7 @@ import {
     restoreClaimedBindings,
 } from '../logic/keybindingConflict.js';
 
-const KEYBINDING_NAME = 'toggle-shortcut';
+const KEYBINDING_NAME = 'toggle-clip-shortcut';
 const SHELL_KEYBINDINGS_SCHEMA = 'org.gnome.shell.keybindings';
 const MESSAGE_TRAY_KEY = 'toggle-message-tray';
 

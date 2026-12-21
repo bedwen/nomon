@@ -9,7 +9,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-const KEYBINDING_NAME = 'toggle-shortcut';
+const KEYBINDING_NAME = 'toggle-focus-shortcut';
 
 export class FocusKeybindingService {
     constructor(tracker, settings, {onToggle}) {

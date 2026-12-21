@@ -13,8 +13,10 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 
 import {formatAutoPasteStatus} from './logic/virtualPaste.js';
 
+const TOGGLE_SHORTCUT_KEY = 'toggle-clip-shortcut';
+
 const RESET_KEYS = [
-    'toggle-shortcut',
+    TOGGLE_SHORTCUT_KEY,
     'auto-paste',
     'auto-paste-status',
     'strip-trailing-newline',
@@ -169,17 +171,17 @@ export default class NomonClipPreferences extends ExtensionPreferences {
             title: 'Toggle shortcut (GTK accelerator)',
         });
         const syncShortcut = () => {
-            const current = settings.get_strv('toggle-shortcut')[0] ?? '<Super>v';
+            const current = settings.get_strv(TOGGLE_SHORTCUT_KEY)[0] ?? '<Super>v';
             if (shortcutRow.get_text() !== current)
                 shortcutRow.set_text(current);
         };
         syncShortcut();
-        signalIds.push(settings.connect('changed::toggle-shortcut', syncShortcut));
+        signalIds.push(settings.connect(`changed::${TOGGLE_SHORTCUT_KEY}`, syncShortcut));
         shortcutRow.set_show_apply_button(true);
         shortcutRow.connect('apply', () => {
             const val = shortcutRow.get_text().trim();
             if (val) {
-                settings.set_strv('toggle-shortcut', [val]);
+                settings.set_strv(TOGGLE_SHORTCUT_KEY, [val]);
                 window.add_toast(new Adw.Toast({title: `Shortcut updated to ${val}`}));
             }
         });
