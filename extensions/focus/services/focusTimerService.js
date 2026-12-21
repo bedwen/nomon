@@ -128,9 +128,12 @@ export class FocusTimerService {
         const result = advanceTimerState(this._state, elapsedSec, config);
         this._state = result.state;
 
+        if (result.phaseFinished && this._state.status !== FOCUS_STATUS.RUNNING)
+            this._stopTicker();
+
+        this._emitState();
+
         if (result.phaseFinished) {
-            if (this._state.status !== FOCUS_STATUS.RUNNING)
-                this._stopTicker();
             if (result.completedSession)
                 this._onSessionCompleted?.(result.completedSession);
             this._onPhaseFinished?.({
@@ -140,8 +143,6 @@ export class FocusTimerService {
                 state: this.getState(),
             });
         }
-
-        this._emitState();
     }
 
     _emitState() {

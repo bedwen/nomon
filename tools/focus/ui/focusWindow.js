@@ -34,6 +34,7 @@ export class NomonFocusWindow {
         this._tags = [...QUICK_TAGS];
         this._selectedTag = QUICK_TAGS[0];
         this._presetButtons = new Map();
+        this._presetSelectionSeq = 0;
         this._lastState = null;
 
         installFocusAppStyles();
@@ -279,11 +280,20 @@ export class NomonFocusWindow {
                 css_classes: ['nomon-focus-tag-chip'],
             });
             btn.connect('clicked', () => {
-                const ok = this._callbacks.onSelectPreset?.(preset.id);
-                if (ok !== false)
-                    this._setActivePresetButton(preset.id);
-                else
-                    this._setActivePresetButton('off');
+                const seq = ++this._presetSelectionSeq;
+                Promise.resolve(this._callbacks.onSelectPreset?.(preset.id))
+                    .then(ok => {
+                        if (seq !== this._presetSelectionSeq || this._tracker?.disposed)
+                            return;
+                        if (ok !== false)
+                            this._setActivePresetButton(preset.id);
+                        else
+                            this._setActivePresetButton('off');
+                    })
+                    .catch(() => {
+                        if (seq === this._presetSelectionSeq && !this._tracker?.disposed)
+                            this._setActivePresetButton('off');
+                    });
             });
             this._presetButtons.set(preset.id, btn);
             presetRow.append(btn);

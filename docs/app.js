@@ -40,6 +40,7 @@ const MANAGER_EXTS = [
     {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, automatic DND, and GTK 4 stats app.', preview: 'focus'},
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating obsidian top capsule with workspaces, live media, notifications, quick toggles, and micro-capsule mode.', preview: 'island'},
+    {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
 ];
 
 const FILE_SLICES = [
@@ -62,8 +63,12 @@ const state = {
     expanded: false,
     micro: false,
     fullscreen: false,
+    insetEnabled: true,
     inset: false,
     workspace: 1,
+    volume: 72,
+    muted: false,
+    lastVolume: 72,
     dnd: false,
     nightLight: false,
     mediaPlaying: true,
@@ -113,6 +118,8 @@ const islandInlineFocus = document.getElementById('islandInlineFocus');
 const inlineFocusDot = document.getElementById('inlineFocusDot');
 const inlineFocusTime = document.getElementById('inlineFocusTime');
 
+const expOverviewBtn = document.getElementById('expOverviewBtn');
+const expCalendarBtn = document.getElementById('expCalendarBtn');
 const expEditPillBtn = document.getElementById('expEditPillBtn');
 const expPillEditor = document.getElementById('expPillEditor');
 const expPillResetBtn = document.getElementById('expPillResetBtn');
@@ -120,12 +127,15 @@ const expEditorChips = document.getElementById('expEditorChips');
 const expDndBtn = document.getElementById('expDndBtn');
 const expNightBtn = document.getElementById('expNightBtn');
 const expQuickToolsBtn = document.getElementById('expQuickToolsBtn');
+const expLockBtn = document.getElementById('expLockBtn');
 const expInsetBtn = document.getElementById('expInsetBtn');
 const expAutoTileBtn = document.getElementById('expAutoTileBtn');
+const expFocusBar = document.getElementById('expFocusBar');
 const expandedFocusToggle = document.getElementById('expandedFocusToggle');
 const expandedFocusSkip = document.getElementById('expandedFocusSkip');
 const expandedFocusMode = document.getElementById('expandedFocusMode');
 const expandedOpenFocusAppBtn = document.getElementById('expandedOpenFocusAppBtn');
+const expMuteBtn = document.getElementById('expMuteBtn');
 const expVolumeRange = document.getElementById('expVolumeRange');
 const expVolumeText = document.getElementById('expVolumeText');
 const expNotifCard = document.getElementById('expNotifCard');
@@ -213,6 +223,8 @@ const expWsBtns = Array.from(document.querySelectorAll('.exp-ws-btn'));
 
 const ICON_PLAY = '<path d="M4.5 2.5l9 5.5-9 5.5V2.5z"/>';
 const ICON_PAUSE = '<rect x="3.5" y="2.5" width="3" height="11" rx="0.9"/><rect x="9.5" y="2.5" width="3" height="11" rx="0.9"/>';
+const ICON_VOLUME = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/>';
+const ICON_VOLUME_MUTED = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M10.8 6l3.4 4M14.2 6l-3.4 4"/>';
 
 function formatMMSS(totalSec) {
     const safe = Math.max(0, Math.round(totalSec));
@@ -565,10 +577,10 @@ function buildManagerPreviewSvg(kind, isActive) {
         <rect x="0" y="0" width="440" height="176" rx="12" fill="url(#mgrBgGrad)"/>
         <defs><radialGradient id="mgrBgGrad" cx="50%" cy="105%" r="85%"><stop offset="0%" stop-color="#1b2230"/><stop offset="100%" stop-color="#0b0c10"/></radialGradient></defs>
         <rect x="166" y="152" width="108" height="14" rx="7" fill="rgba(255,255,255,0.08)"/>
-        <rect x="176" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
-        <rect x="190" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
-        <rect x="204" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
-        <rect x="218" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+        <rect x="195" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+        <rect x="209" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+        <rect x="223" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
+        <rect x="237" y="156" width="8" height="6" rx="2" fill="rgba(255,255,255,0.22)"/>
     `;
 
     if (kind === 'island') {
@@ -614,6 +626,41 @@ function buildManagerPreviewSvg(kind, isActive) {
             <rect x="148" y="112" width="144" height="18" rx="6" fill="rgba(255,255,255,0.06)"/>
         </svg>`;
     }
+    if (kind === 'salah') {
+        const prayers = [
+            {name: 'Fajr', time: '05:14'},
+            {name: 'Dhuhr', time: '12:22'},
+            {name: 'Asr', time: '15:38', active: true},
+            {name: 'Maghrib', time: '18:04'},
+            {name: 'Isha', time: '19:28'},
+        ];
+        const slotsSvg = prayers.map((slot, i) => {
+            const sx = 92 + i * 52;
+            const isCurrent = isActive && slot.active;
+            const bg = isCurrent ? '#ffffff' : 'rgba(255,255,255,0.06)';
+            const labelFill = isCurrent ? 'rgba(10,10,12,0.72)' : 'rgba(245,245,247,0.58)';
+            const timeFill = isCurrent ? '#0a0a0c' : '#f5f5f7';
+            return `
+                <rect x="${sx}" y="70" width="46" height="32" rx="7" fill="${bg}" opacity="${isCurrent ? '0.98' : a}"/>
+                <text x="${sx + 23}" y="82" text-anchor="middle" fill="${labelFill}" font-size="6.8" font-weight="600" font-family="ui-sans-serif, sans-serif">${slot.name}</text>
+                <text x="${sx + 23}" y="94" text-anchor="middle" fill="${timeFill}" font-size="7.6" font-weight="700" font-family="ui-sans-serif, sans-serif" opacity="${isCurrent ? '1' : a}">${slot.time}</text>
+            `;
+        }).join('');
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="64" y="76" width="312" height="64" rx="10" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.06)"/>
+            <rect x="66" y="10" width="308" height="114" rx="15" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
+            <rect x="80" y="20" width="66" height="5" rx="2.5" fill="#ffffff" opacity="${isActive ? '0.85' : '0.42'}"/>
+            <circle cx="356" cy="22.5" r="3.2" fill="rgba(255,255,255,0.14)"/>
+            <circle cx="345" cy="22.5" r="3.2" fill="rgba(255,255,255,0.14)"/>
+            <circle cx="334" cy="22.5" r="3.2" fill="rgba(255,255,255,0.14)"/>
+            <rect x="80" y="34" width="280" height="78" rx="10" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.08)"/>
+            <rect x="92" y="44" width="84" height="4.5" rx="2.25" fill="#f5f5f7" opacity="${isActive ? '0.88' : '0.45'}"/>
+            <rect x="92" y="53" width="64" height="3.5" rx="1.75" fill="rgba(245,245,247,0.52)" opacity="${a}"/>
+            <rect x="286" y="43" width="62" height="13" rx="6.5" fill="rgba(255,255,255,0.09)"/>
+            <rect x="297" y="48" width="40" height="3.2" rx="1.6" fill="rgba(245,245,247,0.82)" opacity="${a}"/>
+            ${slotsSvg}
+        </svg>`;
+    }
     // focus
     return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
         <rect x="92" y="44" width="256" height="94" rx="10" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.10)"/>
@@ -641,11 +688,20 @@ function renderManager() {
         const name = document.createElement('span');
         name.className = 'mgr-row-name';
         name.textContent = ext.name;
-        const uuid = document.createElement('span');
-        uuid.className = 'mgr-row-uuid';
-        uuid.textContent = ext.uuid;
+        const meta = document.createElement('div');
+        meta.className = 'mgr-row-meta';
+        if (!ext.enabled) {
+            const status = document.createElement('span');
+            status.className = 'mgr-row-status';
+            status.textContent = 'Disabled';
+            meta.appendChild(status);
+        }
+        const version = document.createElement('span');
+        version.className = 'mgr-row-version';
+        version.textContent = 'v1';
+        meta.appendChild(version);
         info.appendChild(name);
-        info.appendChild(uuid);
+        info.appendChild(meta);
         row.appendChild(info);
 
         const sw = document.createElement('button');
@@ -746,6 +802,7 @@ function applyScene(id, options = {}) {
     state.inset = false;
 
     if (id === 'workspace') {
+        state.insetEnabled = true;
         state.inset = true;
     } else if (id === 'tools') {
         state.quickTool = options.tool === 'clip' ? 'clip' : 'radial';
@@ -812,8 +869,23 @@ function render() {
     expDndBtn.setAttribute('aria-pressed', String(autoDndOn));
     expNightBtn.classList.toggle('is-active', state.nightLight);
     expNightBtn.setAttribute('aria-pressed', String(state.nightLight));
-    expAutoTileBtn.classList.toggle('is-active', state.inset);
-    expAutoTileBtn.setAttribute('aria-pressed', String(state.inset));
+    expInsetBtn.classList.toggle('is-active', state.insetEnabled);
+    expInsetBtn.setAttribute('aria-pressed', String(state.insetEnabled));
+    const autoTileActive = state.insetEnabled && state.inset;
+    expAutoTileBtn.disabled = !state.insetEnabled;
+    expAutoTileBtn.setAttribute('aria-disabled', String(!state.insetEnabled));
+    expAutoTileBtn.classList.toggle('is-active', autoTileActive);
+    expAutoTileBtn.setAttribute('aria-pressed', String(autoTileActive));
+
+    expFocusBar.hidden = state.focusStatus === 'idle';
+
+    const displayVol = state.muted ? 0 : state.volume;
+    expVolumeRange.value = String(displayVol);
+    expVolumeText.textContent = `${displayVol}%`;
+    expMuteBtn.setAttribute('aria-pressed', String(state.muted));
+    expMuteBtn.setAttribute('aria-label', state.muted ? 'Unmute audio' : 'Mute audio');
+    expMuteBtn.title = state.muted ? 'Unmute audio' : 'Mute audio';
+    expMuteBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">${state.muted ? ICON_VOLUME_MUTED : ICON_VOLUME}</svg>`;
 
     expNotifCard.style.display = state.notifCount > 0 ? '' : 'none';
     expNotifCount.textContent = `Notifications (${state.notifCount})`;
@@ -821,8 +893,8 @@ function render() {
 
     // Stage modes
     stage.classList.toggle('is-fullscreen', state.fullscreen);
-    stage.classList.toggle('is-inset', state.inset && !state.fullscreen);
-    dockFocusItem?.classList.toggle('is-running', state.inset || isRunning || isPaused);
+    stage.classList.toggle('is-inset', autoTileActive && !state.fullscreen);
+    dockFocusItem?.classList.toggle('is-running', autoTileActive || isRunning || isPaused);
 
     // Media play/pause + track sync across Island and GNOME Music
     const mediaIcon = state.mediaPlaying ? ICON_PAUSE : ICON_PLAY;
@@ -922,7 +994,7 @@ function render() {
         tab.setAttribute('aria-selected', String(tab.dataset.scene === state.scene));
 
     sceneHint.textContent = state.expanded
-        ? 'Try Auto-Tile, Do Not Disturb, or switch Focus between Side and Inline.'
+        ? 'Try Workspaces, Inset / Auto-Tile, Volume mute, or customize the compact pill.'
         : (SCENE_HINTS[state.scene] || SCENE_HINTS.focus);
 }
 
@@ -935,6 +1007,20 @@ islandCompactBtn.addEventListener('click', () => {
 islandMicroBtn.addEventListener('click', () => applyScene('focus'));
 islandCloseBtn.addEventListener('click', () => {
     state.expanded = false;
+    state.editPillOpen = false;
+    showToast('Opened Quick Settings');
+    render();
+});
+expOverviewBtn.addEventListener('click', () => {
+    state.expanded = false;
+    state.editPillOpen = false;
+    showToast('Opened Overview');
+    render();
+});
+expCalendarBtn.addEventListener('click', () => {
+    state.expanded = false;
+    state.editPillOpen = false;
+    showToast('Opened Calendar');
     render();
 });
 
@@ -953,18 +1039,52 @@ expNightBtn.addEventListener('click', () => {
     render();
 });
 expQuickToolsBtn.addEventListener('click', () => applyScene('tools', {tool: 'radial'}));
+expLockBtn.addEventListener('click', () => {
+    state.expanded = false;
+    state.editPillOpen = false;
+    showToast('Screen locked');
+    render();
+});
 expInsetBtn.addEventListener('click', () => {
-    state.inset = false;
-    showToast('Maximized padding active');
+    state.insetEnabled = !state.insetEnabled;
+    if (!state.insetEnabled) {
+        state.inset = false;
+        if (state.scene === 'workspace')
+            state.scene = 'focus';
+        showToast('Inset padding disabled');
+    } else {
+        showToast('Inset padding active');
+    }
     render();
 });
 expAutoTileBtn.addEventListener('click', () => {
+    if (!state.insetEnabled)
+        return;
     state.inset = !state.inset;
     state.scene = state.inset ? 'workspace' : 'focus';
     render();
 });
+expMuteBtn.addEventListener('click', () => {
+    if (!state.muted) {
+        state.lastVolume = state.volume > 0 ? state.volume : (state.lastVolume || 72);
+        state.muted = true;
+    } else {
+        state.muted = false;
+        if (state.volume === 0)
+            state.volume = state.lastVolume || 72;
+    }
+    render();
+});
 expVolumeRange.addEventListener('input', () => {
-    expVolumeText.textContent = `${expVolumeRange.value}%`;
+    const val = Number(expVolumeRange.value);
+    state.volume = val;
+    if (val === 0) {
+        state.muted = true;
+    } else {
+        state.muted = false;
+        state.lastVolume = val;
+    }
+    render();
 });
 expClearNotifBtn.addEventListener('click', () => {
     state.notifCount = 0;
@@ -1018,7 +1138,7 @@ mgrDetailSwitch.addEventListener('click', () => {
     renderManager();
 });
 mgrRefreshBtn.addEventListener('click', () => showToast('Refreshed extensions from GNOME Shell'));
-mgrInstallAllBtn.addEventListener('click', () => showToast('All 5 extensions are up to date'));
+mgrInstallAllBtn.addEventListener('click', () => showToast('All 6 extensions are up to date'));
 mgrCloseBtn.addEventListener('click', () => applyScene('focus'));
 mgrUpdateBtn.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
@@ -1181,6 +1301,9 @@ for (const btn of document.querySelectorAll('[data-try]')) {
         } else if (target === 'clip') {
             applyScene('tools', {tool: 'clip'});
         } else if (target === 'manager') {
+            applyScene('manager');
+        } else if (target === 'salah') {
+            state.selectedMgrId = 'salah';
             applyScene('manager');
         } else if (target === 'fullscreen') {
             applyScene('fullscreen');

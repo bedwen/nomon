@@ -164,4 +164,20 @@ describe('shared/settings.js - GSettings Watchers', () => {
 
         root.dispose();
     });
+
+    test('watchSetting() and watchSettings() skip immediate callbacks when tracker is already disposed', () => {
+        const tracker = new ResourceTracker();
+        const settings = new MockSettings({theme: 'dark', accent: 'blue'});
+        const observedSetting = [];
+        const observedSettings = [];
+
+        tracker.dispose();
+
+        watchSetting(tracker, settings, 'theme', val => observedSetting.push(val), {immediate: true});
+        watchSettings(tracker, settings, ['theme', 'accent'], key => observedSettings.push(key), {immediate: true});
+
+        assertDeepEqual(observedSetting, []);
+        assertDeepEqual(observedSettings, []);
+        assertEqual(settings.activeHandlerCount, 0);
+    });
 });

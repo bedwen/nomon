@@ -147,6 +147,34 @@ function deepEqual(a, b) {
         return true;
     }
 
+    if (a instanceof Set || b instanceof Set) {
+        if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size)
+            return false;
+        const unmatched = Array.from(b);
+        for (const valA of a) {
+            const idx = unmatched.findIndex(valB => deepEqual(valA, valB));
+            if (idx === -1)
+                return false;
+            unmatched.splice(idx, 1);
+        }
+        return true;
+    }
+
+    if (a instanceof Map || b instanceof Map) {
+        if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size)
+            return false;
+        const unmatched = Array.from(b.entries());
+        for (const [keyA, valA] of a.entries()) {
+            const idx = unmatched.findIndex(([keyB, valB]) =>
+                deepEqual(keyA, keyB) && deepEqual(valA, valB)
+            );
+            if (idx === -1)
+                return false;
+            unmatched.splice(idx, 1);
+        }
+        return true;
+    }
+
     if (typeof a === 'object') {
         const keysA = Object.keys(a);
         const keysB = Object.keys(b);
@@ -169,6 +197,10 @@ function formatValue(value) {
         return JSON.stringify(value);
     if (value instanceof RegExp)
         return value.toString();
+    if (value instanceof Set)
+        return `Set(${formatValue(Array.from(value))})`;
+    if (value instanceof Map)
+        return `Map(${formatValue(Array.from(value.entries()))})`;
     try {
         return JSON.stringify(value);
     } catch {
