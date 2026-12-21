@@ -48,14 +48,15 @@ export function fileUriToPath(entry) {
     if (typeof entry !== 'string')
         return null;
 
-    const trimmed = entry.trim();
+    const trimmed = entry.replace(/\0+$/, '').trim();
     if (!trimmed || trimmed.startsWith('#'))
         return null;
 
     let rawPath = null;
-    if (trimmed.startsWith('file:///')) {
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith('file:///')) {
         rawPath = trimmed.slice('file://'.length);
-    } else if (trimmed.toLowerCase().startsWith('file://localhost/')) {
+    } else if (lower.startsWith('file://localhost/')) {
         rawPath = trimmed.slice('file://localhost'.length);
     } else if (trimmed.startsWith('/')) {
         // Direct absolute path fallback (used only when no scheme is present)
@@ -101,21 +102,29 @@ function normalizeTrailingSlash(filePath) {
  * @returns {string[]}
  */
 export function parseUriList(raw) {
-    if (typeof raw !== 'string' || !raw.trim())
+    if (typeof raw !== 'string')
         return [];
 
-    const lines = raw.split(/\r?\n/);
+    const cleaned = raw.replace(/\0+$/, '');
+    if (!cleaned.trim())
+        return [];
+
+    const lines = cleaned.split(/\r?\n/);
     const seen = new Set();
     const paths = [];
+    let sawContentLine = false;
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
         if (!line || line.startsWith('#'))
             continue;
 
-        // First line of `x-special/gnome-copied-files` is "copy" or "cut"
-        if (i === 0 && (line === 'copy' || line === 'cut'))
-            continue;
+        // First non-empty line of `x-special/gnome-copied-files` is "copy" or "cut"
+        if (!sawContentLine) {
+            sawContentLine = true;
+            if (line === 'copy' || line === 'cut')
+                continue;
+        }
 
         const path = fileUriToPath(line);
         if (!path || seen.has(path))
@@ -149,6 +158,81 @@ export function parseUriArray(uris) {
         paths.push(path);
     }
     return paths;
+}
+
+/**
+ * Collects raw URI/path strings from a GNOME Shell DnD source or actor object
+ * (such as Nautilus / Files drag payloads or Gio.File wrappers).
+ *
+ * @param {any} candidate
+ * @param {Set<any>} visited
+ * @param {string[]} out
+ * @param {number} depth
+ */
+function collectRawUris(candidate, visited, out, depth = 0) {
+    if (candidate === null || candidate === undefined || depth > 3)
+        return;
+
+    if (typeof candidate === 'string') {
+        for (const line of candidate.replace(/\0+$/, '').split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (trimmed && trimmed !== 'copy' && trimmed !== 'cut' && !trimmed.startsWith('#'))
+                out.push(trimmed);
+        }
+        return;
+    }
+
+    if (typeof candidate !== 'object')
+        return;
+    if (visited.has(candidate))
+        return;
+    visited.add(candidate);
+
+    if (Array.isArray(candidate)) {
+        for (const item of candidate)
+            collectRawUris(item, visited, out, depth + 1);
+        return;
+    }
+
+    try {
+        if (typeof candidate.get_uri === 'function')
+            collectRawUris(candidate.get_uri(), visited, out, depth + 1);
+        else if (typeof candidate.getUri === 'function')
+            collectRawUris(candidate.getUri(), visited, out, depth + 1);
+        else if (typeof candidate.get_path === 'function')
+            collectRawUris(candidate.get_path(), visited, out, depth + 1);
+        else if (typeof candidate.getPath === 'function')
+            collectRawUris(candidate.getPath(), visited, out, depth + 1);
+
+        if (typeof candidate.get_uris === 'function')
+            collectRawUris(candidate.get_uris(), visited, out, depth + 1);
+        else if (typeof candidate.getUris === 'function')
+            collectRawUris(candidate.getUris(), visited, out, depth + 1);
+    } catch {
+        // Ignore host object getter failures
+    }
+
+    for (const key of ['uris', 'uri', 'files', 'file', 'path', 'paths', '_delegate']) {
+        if (key in candidate)
+            collectRawUris(candidate[key], visited, out, depth + 1);
+    }
+}
+
+/**
+ * Extracts deduplicated local file paths from GNOME Shell DnD `source` / `actor`
+ * payloads. Returns an empty array if no valid local file URIs are present.
+ *
+ * @param {any} source
+ * @param {any} [actor=null]
+ * @returns {string[]}
+ */
+export function extractUrisFromDropSource(source, actor = null) {
+    const raw = [];
+    const visited = new Set();
+    collectRawUris(source, visited, raw, 0);
+    if (raw.length === 0 && actor)
+        collectRawUris(actor, visited, raw, 0);
+    return parseUriArray(raw);
 }
 
 /**

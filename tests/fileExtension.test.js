@@ -63,6 +63,7 @@ import {
 } from '../extensions/file/logic/triggerPolicy.js';
 import {
     extractFileMetadata,
+    extractUrisFromDropSource,
     fileUriToPath,
     parseUriArray,
     parseUriList,
@@ -195,6 +196,36 @@ describe('Nomon File - uriParser & outputNaming', () => {
             '/a.png',
             '/b.pdf',
         ]);
+    });
+
+    test('parseUriList and extractUrisFromDropSource handle Nautilus DnD payloads, trailing NULs, and uppercase FILE://', () => {
+        assertEqual(fileUriToPath('FILE:///home/user/Doc%201.pdf\0'), '/home/user/Doc 1.pdf');
+        assertEqual(fileUriToPath('file:///home/user/bad%00name.pdf'), null);
+
+        const withLeadingBlankAndNul = '\r\n  copy\r\nfile:///tmp/one.pdf\r\nfile:///tmp/two.png\0';
+        assertDeepEqual(parseUriList(withLeadingBlankAndNul), ['/tmp/one.pdf', '/tmp/two.png']);
+
+        assertDeepEqual(
+            extractUrisFromDropSource({uris: ['file:///tmp/a.pdf', 'file:///tmp/b.png']}),
+            ['/tmp/a.pdf', '/tmp/b.png']
+        );
+        assertDeepEqual(
+            extractUrisFromDropSource({
+                files: [
+                    {get_uri: () => 'file:///tmp/photo%201.jpg'},
+                    {get_path: () => '/tmp/report.pdf'},
+                ],
+            }),
+            ['/tmp/photo 1.jpg', '/tmp/report.pdf']
+        );
+
+        // Falls back to actor when source has no URIs and handles cyclic references safely
+        const cyclic = {};
+        cyclic._delegate = cyclic;
+        assertDeepEqual(
+            extractUrisFromDropSource(cyclic, {uri: 'file:///tmp/from-actor.webp'}),
+            ['/tmp/from-actor.webp']
+        );
     });
 
     test('extractFileMetadata preserves dotfiles and recognizes compound archive extensions', () => {
@@ -436,13 +467,106 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
         });
         assert(mergePlan.argv.includes('qpdf') && mergePlan.argv.includes('--pages'));
 
-        const tarPlan = buildArchive({
-            inputPaths: ['/tmp/a.txt', '/var/b.txt'],
+        // Mixed PDF + image merge converts images into ordered staged PDFs before qpdf merge
+        const mixedMerge = buildActionPlan({
+            action: {action: 'merge-pdf', targetExt: 'pdf'},
+            inputPaths: ['/tmp/a.pdf', '/tmp/cover.png', '/tmp/b.pdf', '/tmp/end.webp'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.pdf',
+            availableTools: ALL_TOOLS,
+        });
+        assertEqual(mixedMerge.strategy, 'mixed-merge-pdf');
+        assertEqual(mixedMerge.tool, 'qpdf');
+        assertEqual(mixedMerge.imageConversions.length, 2);
+        assertEqual(mixedMerge.imageConversions[0].index, 1);
+        assertEqual(mixedMerge.imageConversions[0].inputPath, '/tmp/cover.png');
+        assertEqual(mixedMerge.imageConversions[0].outputPath, '/tmp/stage/merge-part-1.pdf');
+        assertEqual(mixedMerge.imageConversions[1].index, 3);
+        assertEqual(mixedMerge.imageConversions[1].inputPath, '/tmp/end.webp');
+        assertEqual(mixedMerge.imageConversions[1].outputPath, '/tmp/stage/merge-part-3.pdf');
+        assertDeepEqual(mixedMerge.argv, [
+            'nice', '-n', '10',
+            'qpdf', '--empty', '--pages',
+            '/tmp/a.pdf',
+            '/tmp/stage/merge-part-1.pdf',
+            '/tmp/b.pdf',
+            '/tmp/stage/merge-part-3.pdf',
+            '--',
+            '/tmp/stage/output.pdf',
+        ]);
+
+        // Mixed merge without img2pdf uses gjs-cairo-pdf for image steps
+        const mixedNoImg2Pdf = buildMergePdf({
+            inputPaths: ['/tmp/cover.png', '/tmp/a.pdf'],
+            stagingDir: '/tmp/stage',
+            stagingOut: '/tmp/stage/output.pdf',
+            availableTools: {qpdf: true},
+        });
+        assertEqual(mixedNoImg2Pdf.strategy, 'mixed-merge-pdf');
+        assertEqual(mixedNoImg2Pdf.imageConversions[0].plan.strategy, 'gjs-cairo-pdf');
+
+        // Mixed merge without qpdf or with unsupported file types throws clear errors
+        assertThrows(() => buildMergePdf({
+            inputPaths: ['/tmp/cover.png', '/tmp/a.pdf'],
+            stagingDir: '/tmp/stage',
+            stagingOut: '/tmp/stage/output.pdf',
+            availableTools: {img2pdf: true},
+        }), 'qpdf is required');
+        assertThrows(() => buildMergePdf({
+            inputPaths: ['/tmp/a.pdf', '/tmp/notes.txt'],
+            stagingDir: '/tmp/stage',
+            stagingOut: '/tmp/stage/output.pdf',
+            availableTools: ALL_TOOLS,
+        }), 'Unsupported file type');
+
+        const tarSameDir = buildArchive({
+            inputPaths: ['/tmp/a.txt', '/tmp/b.txt'],
             stagingOut: '/tmp/stage/arch.tar.zst',
             targetExt: 'tar.zst',
             availableTools: ALL_TOOLS,
         });
-        assert(tarPlan.argv.includes('--zstd'));
+        assert(tarSameDir.argv.includes('--zstd'));
+        assert(!tarSameDir.argv.includes('--'), 'tar argv must not contain bare -- before subsequent -C flags');
+        assertDeepEqual(
+            tarSameDir.argv.slice(tarSameDir.argv.indexOf('tar')),
+            [
+                'tar', '--zstd', '-cf', '/tmp/stage/arch.tar.zst',
+                '-C', '/tmp', '--add-file=a.txt',
+                '-C', '/tmp', '--add-file=b.txt',
+            ]
+        );
+
+        const tarDiffDirs = buildArchive({
+            inputPaths: ['/tmp/a.txt', '/var/data/b.txt', '/home/user/c.pdf'],
+            stagingOut: '/tmp/stage/multi.tar.zst',
+            targetExt: 'tar.zst',
+            availableTools: ALL_TOOLS,
+        });
+        assertDeepEqual(
+            tarDiffDirs.argv.slice(tarDiffDirs.argv.indexOf('tar')),
+            [
+                'tar', '--zstd', '-cf', '/tmp/stage/multi.tar.zst',
+                '-C', '/tmp', '--add-file=a.txt',
+                '-C', '/var/data', '--add-file=b.txt',
+                '-C', '/home/user', '--add-file=c.pdf',
+            ]
+        );
+
+        const tarDashNames = buildArchive({
+            inputPaths: ['/tmp/-flag.txt', '/var/--double-dash.txt'],
+            stagingOut: '/tmp/stage/dash.tar.zst',
+            targetExt: 'tar.zst',
+            availableTools: ALL_TOOLS,
+        });
+        assertDeepEqual(
+            tarDashNames.argv.slice(tarDashNames.argv.indexOf('tar')),
+            [
+                'tar', '--zstd', '-cf', '/tmp/stage/dash.tar.zst',
+                '-C', '/tmp', '--add-file=-flag.txt',
+                '-C', '/var', '--add-file=--double-dash.txt',
+            ]
+        );
 
         const zipPlan = buildArchive({
             inputPaths: ['/tmp/a.txt'],

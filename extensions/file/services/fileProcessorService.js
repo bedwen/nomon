@@ -380,11 +380,33 @@ export class FileProcessorService {
 
             if (plan.strategy === 'gjs-cairo-pdf') {
                 await renderImagesToPdfAsync(plan.inputPaths, plan.expectedOutput, cancellable);
-            } else {
+            } else if (plan.strategy === 'mixed-merge-pdf') {
+                for (const step of plan.imageConversions) {
+                    if (step.plan.strategy === 'gjs-cairo-pdf') {
+                        await renderImagesToPdfAsync(step.plan.inputPaths, step.outputPath, cancellable);
+                    } else {
+                        const convRes = await execCommand(step.plan.argv, {cancellable, timeoutMs});
+                        if (!convRes.ok || convRes.exitStatus !== 0)
+                            await renderImagesToPdfAsync([step.inputPath], step.outputPath, cancellable);
+                    }
+                    const partSize = await getFileSizeAsync(step.outputPath, cancellable);
+                    if (partSize <= 0)
+                        throw new Error(`Failed to convert image to PDF before merging (${extractFileMetadata(step.inputPath).basename}).`);
+                }
                 const res = await execCommand(plan.argv, {cancellable, timeoutMs});
                 if (!res.ok || res.exitStatus !== 0) {
                     const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
                     throw new Error(detail || `${plan.tool} exited with status ${res.exitStatus}.`);
+                }
+            } else {
+                const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+                if (!res.ok || res.exitStatus !== 0) {
+                    if (plan.tool === 'img2pdf') {
+                        await renderImagesToPdfAsync(workPaths, plan.expectedOutput, cancellable);
+                    } else {
+                        const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
+                        throw new Error(detail || `${plan.tool} exited with status ${res.exitStatus}.`);
+                    }
                 }
             }
 

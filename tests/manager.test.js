@@ -39,7 +39,7 @@ import {
     unpackVariant,
 } from '../tools/manager/logic/extensionModel.js';
 import {PreviewRegistry} from '../tools/manager/logic/previewRegistry.js';
-import {parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
+import {drawMiniWindow, parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
 import {
     createNomonPreviewRegistry,
     drawClipPreview,
@@ -64,6 +64,7 @@ import {
     STATE_CHANGE_DEBOUNCE_MS,
 } from '../tools/manager.js';
 import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
+import {PreviewCard} from '../tools/manager/ui/previewCard.js';
 import {buildManagerCss} from '../tools/manager/ui/styles.js';
 
 describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping', () => {
@@ -1485,6 +1486,485 @@ describe('Nomon Manager - Action Button Loading & Sensitivity Restoration', () =
         });
         assertEqual(win._refreshBtn.sensitive, true);
         assertEqual(win._refreshBtn.icon_name, 'view-refresh-symbolic');
+
+        tracker.dispose();
+    });
+});
+
+describe('Nomon Manager - P1/P2 Fixes (Salah Preview, Connection Sync, Narrow Row, Anti-Bounce & Loading)', () => {
+    test('parseColorToRgba() returns cached frozen RGBA tuples and drawSalahPreview() uses dark-glass card contrast', () => {
+        const first = parseColorToRgba(NOMON_COLORS.surfaceCard);
+        const second = parseColorToRgba(NOMON_COLORS.surfaceCard);
+        assertEqual(first, second, 'Repeated color parsing should return the exact cached tuple');
+        assertEqual(Object.isFrozen(first), true, 'Cached RGBA tuple should be frozen');
+
+        // Spy Cairo context to inspect fill colors used by drawSalahPreview
+        const recordedFills = [];
+        let lastRgba = [0, 0, 0, 0];
+        const spyCr = {
+            save() {},
+            restore() {},
+            clip() {},
+            paint() {},
+            newSubPath() {},
+            newPath() {},
+            closePath() {},
+            arc() {},
+            rectangle() {},
+            moveTo() {},
+            lineTo() {},
+            setLineWidth() {},
+            setSource() {},
+            setSourceRGBA(r, g, b, a) {
+                lastRgba = [r, g, b, a];
+            },
+            fill() {
+                recordedFills.push([...lastRgba]);
+            },
+            fillPreserve() {
+                recordedFills.push([...lastRgba]);
+            },
+            stroke() {},
+        };
+
+        drawSalahPreview(spyCr, 440, 224, {
+            extension: {uuid: 'salah@nomon.local', status: {isActive: true}},
+        });
+
+        // Only the active Asr tile (and dock active icon) should use high-opacity pure white (#ffffff);
+        // the Prayer card background must NOT be solid white (alpha >= 0.90 with RGB = 1,1,1)
+        const opaqueWhiteFills = recordedFills.filter(
+            ([r, g, b, a]) => r > 0.99 && g > 0.99 && b > 0.99 && a >= 0.90
+        );
+        assert(
+            opaqueWhiteFills.length <= 2,
+            `Expected at most 2 opaque white fills (dock active icon + active Asr slot), got ${opaqueWhiteFills.length}`
+        );
+
+        // Verify dark-glass card fill (low-alpha white overlay <= 0.12) is present
+        const darkGlassCardFills = recordedFills.filter(
+            ([r, g, b, a]) => r > 0.99 && g > 0.99 && b > 0.99 && a >= 0.05 && a <= 0.12
+        );
+        assert(darkGlassCardFills.length >= 1, 'Expected dark-glass translucent card fill in Salah preview');
+    });
+
+    test('drawMiniWindow omits background content lines when showContentLines is false', () => {
+        const countFills = showContentLines => {
+            let fills = 0;
+            const spyCr = {
+                newSubPath() {},
+                closePath() {},
+                arc() {},
+                moveTo() {},
+                lineTo() {},
+                setLineWidth() {},
+                setSourceRGBA() {},
+                fill() {
+                    fills += 1;
+                },
+                fillPreserve() {
+                    fills += 1;
+                },
+                stroke() {},
+            };
+            drawMiniWindow(spyCr, 20, 20, 200, 120, {focused: true, showContentLines});
+            return fills;
+        };
+
+        const withLines = countFills(true);
+        const withoutLines = countFills(false);
+        assertEqual(withLines - withoutLines, 3, 'Expected showContentLines: false to omit the 3 content bars');
+    });
+
+    test('drawIslandPreview renders monochrome capsule with workspace "1", bold clock, and no blue halo', () => {
+        const shownTexts = [];
+        const recordedFills = [];
+        let lastRgba = [0, 0, 0, 0];
+        const spyCr = {
+            save() {},
+            restore() {},
+            clip() {},
+            paint() {},
+            newSubPath() {},
+            newPath() {},
+            closePath() {},
+            arc() {},
+            rectangle() {},
+            moveTo() {},
+            lineTo() {},
+            setLineWidth() {},
+            setSource() {},
+            selectFontFace() {},
+            setFontSize() {},
+            textExtents(text) {
+                return {width: text.length * 6, height: 8, xBearing: 0, yBearing: -8};
+            },
+            showText(text) {
+                shownTexts.push(text);
+            },
+            setSourceRGBA(r, g, b, a) {
+                lastRgba = [r, g, b, a];
+            },
+            fill() {
+                recordedFills.push([...lastRgba]);
+            },
+            fillPreserve() {
+                recordedFills.push([...lastRgba]);
+            },
+            stroke() {},
+        };
+
+        drawIslandPreview(spyCr, 440, 224, {
+            extension: {uuid: 'island@nomon.local', status: {isActive: true}},
+        });
+
+        assert(shownTexts.includes('1'), 'Expected numbered workspace pill "1" in Island preview');
+        assert(shownTexts.some(t => /^\d{2}:\d{2}$/.test(t)), 'Expected bold clock text in Island preview');
+
+        // Only the bottom dock icon uses focusAccent; the Island capsule itself must have no blue halo/dot
+        const [fr, fg, fb] = parseColorToRgba(NOMON_COLORS.focusAccent);
+        const focusAccentFills = recordedFills.filter(
+            ([r, g, b]) =>
+                Math.abs(r - fr) < 0.01 &&
+                Math.abs(g - fg) < 0.01 &&
+                Math.abs(b - fb) < 0.01
+        );
+        assertEqual(
+            focusAccentFills.length,
+            1,
+            'Expected only the dock app icon to use focusAccent (no blue halo or blue dot in Island capsule)'
+        );
+    });
+
+    test('ShellSettingsService respects dconf is_writable locks and observes writable-changed', () => {
+        const tracker = new ResourceTracker();
+        let value = true;
+        let writable = false;
+        let setCalls = 0;
+        const handlers = new Map();
+        let nextId = 1;
+
+        const mockSettings = {
+            is_writable(key) {
+                assertEqual(key, DISABLE_USER_EXTENSIONS_KEY);
+                return writable;
+            },
+            get_boolean(key) {
+                assertEqual(key, DISABLE_USER_EXTENSIONS_KEY);
+                return value;
+            },
+            set_boolean(key, next) {
+                setCalls += 1;
+                value = Boolean(next);
+                return true;
+            },
+            connect(signal, cb) {
+                const id = nextId++;
+                handlers.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                handlers.delete(id);
+            },
+        };
+
+        const svc = new ShellSettingsService(tracker, {settings: mockSettings});
+        assertEqual(svc.isAvailable, true);
+        assertEqual(svc.isWritable, false);
+        assertEqual(svc.setUserExtensionsDisabled(false), false);
+        assertEqual(setCalls, 0);
+
+        const observed = [];
+        svc.watch(disabled => observed.push({disabled, writable: svc.isWritable}));
+        assertEqual(handlers.size, 2);
+
+        // Unlock dconf key at runtime and emit writable-changed
+        writable = true;
+        for (const entry of handlers.values()) {
+            if (entry.signal === `writable-changed::${DISABLE_USER_EXTENSIONS_KEY}`)
+                entry.cb(mockSettings, DISABLE_USER_EXTENSIONS_KEY);
+        }
+        assertEqual(svc.isWritable, true);
+        assertDeepEqual(observed, [{disabled: true, writable: true}]);
+        assertEqual(svc.setUserExtensionsDisabled(false), true);
+        assertEqual(setCalls, 1);
+
+        tracker.dispose();
+        assertEqual(handlers.size, 0);
+    });
+
+    test('NomonManagerApp refreshes automatically on GNOME Shell disconnect/reconnect and updates control sensitivity', async () => {
+        const handlers = new Map();
+        let nextId = 1;
+        const mockProxy = {
+            g_name_owner: ':1.10',
+            connect(signal, cb) {
+                const id = nextId++;
+                handlers.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                handlers.delete(id);
+            },
+        };
+
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            createProxy: async () => mockProxy,
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+
+        let refreshCount = 0;
+        app._refresh = async () => {
+            refreshCount += 1;
+        };
+
+        await app._initializeConnection();
+        assertEqual(refreshCount, 1);
+        assertEqual(mockWindow.connectionBanners.length, 1);
+        assertEqual(mockWindow.connectionBanners[0].connected, true);
+
+        // Simulate GNOME Shell disconnect
+        mockProxy.g_name_owner = null;
+        for (const entry of handlers.values()) {
+            if (entry.signal === 'notify::g-name-owner')
+                entry.cb(mockProxy);
+        }
+        await sleep(10);
+        assertEqual(refreshCount, 2);
+        assertEqual(mockWindow.connectionBanners.at(-1).connected, false);
+
+        // Simulate GNOME Shell reconnect -> auto-refreshes without manual action
+        mockProxy.g_name_owner = ':1.20';
+        for (const entry of handlers.values()) {
+            if (entry.signal === 'notify::g-name-owner')
+                entry.cb(mockProxy);
+        }
+        await sleep(10);
+        assertEqual(refreshCount, 3);
+        assertEqual(mockWindow.connectionBanners.at(-1).connected, true);
+
+        app._onShutdown();
+    });
+
+    test('setConnectionBanner immediately disables interactive controls offline and restores sensitivity online', () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        const ext = createSampleExtension('island@nomon.local', {
+            displayName: 'Island',
+            isActive: true,
+            canToggle: true,
+        });
+        ext.hasPrefs = true;
+        win._extensions = [ext];
+        win._selectedUuid = ext.uuid;
+        win._offlineBanner = {title: '', revealed: false, set_tooltip_text() {}};
+        win._syncSelectedDetail();
+
+        assertEqual(win._enableSwitchRow.sensitive, true);
+        assertEqual(win._prefsRow.sensitive, true);
+        assertEqual(win._openPrefsBtn.sensitive, true);
+
+        win.setConnectionBanner(false, 'Shell stopped');
+        assertEqual(win._offlineBanner.revealed, true);
+        assertEqual(win._enableSwitchRow.sensitive, false);
+        assertEqual(win._prefsRow.sensitive, false);
+        assertEqual(win._openPrefsBtn.sensitive, false);
+
+        win.setConnectionBanner(true);
+        assertEqual(win._offlineBanner.revealed, false);
+        assertEqual(win._enableSwitchRow.sensitive, true);
+        assertEqual(win._prefsRow.sensitive, true);
+        assertEqual(win._openPrefsBtn.sensitive, true);
+
+        tracker.dispose();
+    });
+
+    test('narrow-window row-activated opens detail page for an already-selected row without redundant selection work', () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        const selectedCalls = [];
+        let syncCount = 0;
+        win._callbacks = {
+            onSelectExtension: uuid => selectedCalls.push(uuid),
+        };
+        win._syncSelectedDetail = () => {
+            syncCount += 1;
+        };
+        win._splitView = {collapsed: true, show_content: false};
+        win._selectedUuid = 'island@nomon.local';
+
+        const row = {_nomonUuid: 'island@nomon.local'};
+        win._handleSidebarRowActivate(row);
+
+        assertEqual(win._splitView.show_content, true);
+        assertEqual(selectedCalls.length, 0);
+        assertEqual(syncCount, 0);
+
+        // Activating a different row selects and syncs it as well
+        win._splitView.show_content = false;
+        win._handleSidebarRowActivate({_nomonUuid: 'file@nomon.local'});
+        assertEqual(win._selectedUuid, 'file@nomon.local');
+        assertEqual(win._splitView.show_content, true);
+        assertDeepEqual(selectedCalls, ['file@nomon.local']);
+        assertEqual(syncCount, 1);
+
+        tracker.dispose();
+    });
+
+    test('detail enable switch does not bounce back while toggle is pending and reverts cleanly on failure', () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        const inactive = createSampleExtension('island@nomon.local', {
+            displayName: 'Island',
+            statusKey: 'disabled',
+            statusLabel: 'Disabled',
+            tone: 'disabled',
+            isActive: false,
+            canToggle: true,
+        });
+        win._extensions = [inactive];
+        win._selectedUuid = inactive.uuid;
+        win._syncSelectedDetail();
+        assertEqual(win._enableSwitchRow.active, false);
+        assertEqual(win._enableSwitchRow.sensitive, true);
+
+        // User toggles switch ON -> pending with desired=true must hold active=true (no bounce back to false)
+        win._enableSwitchRow.active = true;
+        win.setTogglePending(inactive.uuid, true, true);
+        assertEqual(win._enableSwitchRow.active, true);
+        assertEqual(win._enableSwitchRow.sensitive, false);
+
+        // Mid-flight sync with stale inactive model must still hold desired=true
+        win._syncSelectedDetail();
+        assertEqual(win._enableSwitchRow.active, true);
+        assertEqual(win._enableSwitchRow.sensitive, false);
+
+        // If toggle fails and model stays inactive, clearing pending reverts cleanly to false
+        win.setTogglePending(inactive.uuid, false);
+        assertEqual(win._enableSwitchRow.active, false);
+        assertEqual(win._enableSwitchRow.sensitive, true);
+
+        tracker.dispose();
+    });
+
+    test('PreviewCard skips redundant queue_draw and tooltip updates when uuid and isActive are unchanged', () => {
+        const card = Object.create(PreviewCard.prototype);
+        let drawCount = 0;
+        let tooltipCount = 0;
+        card._extension = null;
+        card._lastRenderKey = null;
+        card._lastTooltip = null;
+        card._drawingArea = {
+            queue_draw() {
+                drawCount += 1;
+            },
+            set_tooltip_text() {
+                tooltipCount += 1;
+            },
+        };
+
+        const extActive = createSampleExtension('salah@nomon.local', {displayName: 'Salah', isActive: true});
+        card.setExtension(extActive);
+        assertEqual(drawCount, 1);
+        assertEqual(tooltipCount, 1);
+
+        // Re-rendering with same uuid + same isActive must NOT queue another Cairo draw
+        card.setExtension(createSampleExtension('salah@nomon.local', {displayName: 'Salah', isActive: true}));
+        assertEqual(drawCount, 1);
+        assertEqual(tooltipCount, 1);
+
+        // Changing isActive triggers a single redraw without redundant tooltip update
+        card.setExtension(createSampleExtension('salah@nomon.local', {displayName: 'Salah', isActive: false}));
+        assertEqual(drawCount, 2);
+        assertEqual(tooltipCount, 1);
+
+        // Switching to a different extension triggers both redraw and tooltip update
+        card.setExtension(createSampleExtension('file@nomon.local', {displayName: 'File', isActive: false}));
+        assertEqual(drawCount, 3);
+        assertEqual(tooltipCount, 2);
+    });
+
+    test('status pill updates avoid redundant CSS class churn when status tone is unchanged', () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        let addCalls = 0;
+        let removeCalls = 0;
+        const classes = new Set();
+        win._heroStatusPill = {
+            visible: false,
+            _text: '',
+            get_label() {
+                return this._text;
+            },
+            set_label(next) {
+                this._text = next;
+            },
+            has_css_class(cls) {
+                return classes.has(cls);
+            },
+            add_css_class(cls) {
+                addCalls += 1;
+                classes.add(cls);
+            },
+            remove_css_class(cls) {
+                removeCalls += 1;
+                classes.delete(cls);
+            },
+        };
+
+        const errored = createSampleExtension('island@nomon.local', {
+            statusKey: 'error',
+            statusLabel: 'Error',
+            tone: 'error',
+            isActive: false,
+        });
+        win._extensions = [errored];
+        win._selectedUuid = errored.uuid;
+
+        win._syncSelectedDetail();
+        assertEqual(addCalls, 1);
+        assertEqual(removeCalls, 0);
+
+        // Repeated refreshes with identical error status must cause zero CSS class mutations
+        win._syncSelectedDetail();
+        win._syncSelectedDetail();
+        assertEqual(addCalls, 1);
+        assertEqual(removeCalls, 0);
+
+        tracker.dispose();
+    });
+
+    test('withActionLoading preserves Preferences button width and never restores a stale Install/Update label', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        win._openPrefsBtn.width_request = -1;
+        win._openPrefsBtn.get_width = () => 74;
+
+        await win.withActionLoading('prefs', async () => {
+            assertEqual(win._openPrefsBtn.width_request, 74);
+            assertEqual(win._openPrefsBtn.sensitive, false);
+        });
+        assertEqual(win._openPrefsBtn.width_request, -1);
+        assertEqual(win._openPrefsBtn.label, 'Open');
+        assertEqual(win._openPrefsBtn.sensitive, true);
+
+        // Even if installedOnDisk flips without _syncSelectedDetail running inside fn(),
+        // restoring _installBtn must reflect the current model ("Update") instead of stale "Install".
+        const notInstalled = createSampleExtension('file@nomon.local', {
+            slug: 'file',
+            displayName: 'File',
+            installedOnDisk: false,
+        });
+        win._extensions = [notInstalled];
+        win._selectedUuid = notInstalled.uuid;
+        win._syncSelectedDetail();
+        assertEqual(win._installBtn.label, 'Install');
+
+        await win.withActionLoading('install', async () => {
+            win._extensions = [createSampleExtension('file@nomon.local', {
+                slug: 'file',
+                displayName: 'File',
+                installedOnDisk: true,
+            })];
+        }, 'Installing…');
+        assertEqual(win._installBtn.label, 'Update');
+        assertEqual(win._installBtn.sensitive, true);
 
         tracker.dispose();
     });

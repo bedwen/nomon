@@ -403,33 +403,94 @@ export function buildPdfCompress({inputPath, stagingOut, preset = 'ebook', avail
 }
 
 /**
- * Builds a multi-file PDF merge command using `qpdf` (or image-to-PDF if all
- * inputs are images).
+ * Builds a multi-file PDF merge plan using `qpdf` for PDFs, image-to-PDF when
+ * all inputs are images, or a staged mixed pipeline (image -> intermediate PDF
+ * -> `qpdf` merge) preserving exact input order for mixed PDF + image inputs.
  *
  * @param {object} params
  * @param {string[]} params.inputPaths
+ * @param {string} [params.stagingDir='']
  * @param {string} params.stagingOut
  * @param {Record<string, boolean>} params.availableTools
- * @returns {{strategy: 'argv'|'gjs-cairo-pdf', argv?: string[], inputPaths?: string[], expectedOutput: string, tool: string}}
+ * @returns {object}
  */
-export function buildMergePdf({inputPaths, stagingOut, availableTools}) {
-    const allImages = inputPaths.every(fp => IMAGE_EXTS.has(extractFileMetadata(fp).ext));
-    if (allImages)
+export function buildMergePdf({inputPaths, stagingDir = '', stagingOut, availableTools}) {
+    if (!Array.isArray(inputPaths) || inputPaths.length === 0)
+        throw new Error('At least one file is required to merge PDFs.');
+
+    let hasPdf = false;
+    let hasImage = false;
+    for (const fp of inputPaths) {
+        const {ext} = extractFileMetadata(fp);
+        if (PDF_EXTS.has(ext))
+            hasPdf = true;
+        else if (IMAGE_EXTS.has(ext))
+            hasImage = true;
+        else
+            throw new Error(`Unsupported file type for Merge PDF: .${ext || '(none)'}`);
+    }
+
+    if (hasImage && !hasPdf)
         return buildImageToPdf({inputPaths, stagingOut, availableTools});
 
     if (!availableTools?.qpdf)
         throw new Error('qpdf is required to merge PDF documents.');
 
+    if (hasPdf && !hasImage) {
+        const argv = wrapWithNice([
+            'qpdf',
+            '--empty',
+            '--pages',
+            ...inputPaths,
+            '--',
+            stagingOut,
+        ], availableTools);
+
+        return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'qpdf'};
+    }
+
+    const effectiveStageDir = stagingDir || extractFileMetadata(stagingOut).dir;
+    const imageConversions = [];
+    const mergeInputs = [];
+
+    for (let i = 0; i < inputPaths.length; i++) {
+        const fp = inputPaths[i];
+        const {ext} = extractFileMetadata(fp);
+        if (IMAGE_EXTS.has(ext)) {
+            const partOut = joinStaging(effectiveStageDir, `merge-part-${i}.pdf`);
+            const stepPlan = buildImageToPdf({
+                inputPaths: [fp],
+                stagingOut: partOut,
+                availableTools,
+            });
+            imageConversions.push({
+                index: i,
+                inputPath: fp,
+                plan: stepPlan,
+                outputPath: partOut,
+            });
+            mergeInputs.push(partOut);
+        } else {
+            mergeInputs.push(fp);
+        }
+    }
+
     const argv = wrapWithNice([
         'qpdf',
         '--empty',
         '--pages',
-        ...inputPaths,
+        ...mergeInputs,
         '--',
         stagingOut,
     ], availableTools);
 
-    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'qpdf'};
+    return {
+        strategy: 'mixed-merge-pdf',
+        imageConversions,
+        argv,
+        expectedOutput: stagingOut,
+        tool: 'qpdf',
+    };
 }
 
 /**
@@ -450,7 +511,7 @@ export function buildArchive({inputPaths, stagingOut, targetExt = 'zip', availab
         const argv = ['tar', '--zstd', '-cf', stagingOut];
         for (const fp of inputPaths) {
             const meta = extractFileMetadata(fp);
-            argv.push('-C', meta.dir || '.', '--', meta.basename);
+            argv.push('-C', meta.dir || '.', `--add-file=${meta.basename}`);
         }
         return {strategy: 'argv', argv: wrapWithNice(argv, availableTools), expectedOutput: stagingOut, tool: 'tar'};
     }
@@ -515,7 +576,7 @@ export function buildActionPlan({
     case 'compress-pdf':
         return buildPdfCompress({inputPath: first, stagingOut, preset: action.preset, availableTools});
     case 'merge-pdf':
-        return buildMergePdf({inputPaths, stagingOut, availableTools});
+        return buildMergePdf({inputPaths, stagingDir, stagingOut, availableTools});
     case 'archive':
         return buildArchive({inputPaths, stagingOut, targetExt: action.targetExt, availableTools});
     default:

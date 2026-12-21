@@ -23,6 +23,7 @@ const CHROME_OPTIONS = {
 
 const OFFSET_X = 28;
 const OFFSET_Y = 24;
+const REANCHOR_DISTANCE_PX = 160;
 
 export class DropCapsuleView {
     /**
@@ -63,10 +64,10 @@ export class DropCapsuleView {
                 this._actor?.add_style_class_name('nomon-file-drop-capsule-hover');
                 return DND.DragMotionResult.COPY_DROP;
             },
-            acceptDrop: (source, _actor, x, y) => {
+            acceptDrop: (source, actor, x, y) => {
                 this._actor?.remove_style_class_name('nomon-file-drop-capsule-hover');
                 this.hide();
-                this._onDrop?.(source, x, y);
+                this._onDrop?.(source, x, y, actor);
                 return true;
             },
         };
@@ -142,6 +143,16 @@ export class DropCapsuleView {
     moveTo(x, y) {
         if (!this._visible)
             return;
+
+        // Keep the capsule anchored while the pointer approaches it so users
+        // can reliably drop dragged files onto the capsule without it fleeing.
+        const [ax, ay] = this._actor.get_position();
+        const [aw, ah] = this._actor.get_size();
+        const cx = ax + aw / 2;
+        const cy = ay + ah / 2;
+        if (Math.hypot(x - cx, y - cy) < REANCHOR_DISTANCE_PX)
+            return;
+
         const [px, py] = this._clampToWorkArea(x, y);
         this._actor.set_position(px, py);
     }

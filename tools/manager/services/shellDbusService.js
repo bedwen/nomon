@@ -241,6 +241,18 @@ export class ShellSettingsService {
         return Boolean(this._settings);
     }
 
+    get isWritable() {
+        if (!this._settings)
+            return false;
+        if (typeof this._settings.is_writable !== 'function')
+            return true;
+        try {
+            return Boolean(this._settings.is_writable(DISABLE_USER_EXTENSIONS_KEY));
+        } catch {
+            return false;
+        }
+    }
+
     get userExtensionsDisabled() {
         if (!this._settings)
             return false;
@@ -252,7 +264,7 @@ export class ShellSettingsService {
     }
 
     setUserExtensionsDisabled(disabled) {
-        if (!this._settings)
+        if (!this._settings || !this.isWritable)
             return false;
         try {
             return Boolean(this._settings.set_boolean(DISABLE_USER_EXTENSIONS_KEY, Boolean(disabled)));
@@ -276,6 +288,16 @@ export class ShellSettingsService {
                 onChanged(this.userExtensionsDisabled);
             }
         );
+
+        if (typeof this._settings.is_writable === 'function') {
+            this._scope.connect(
+                this._settings,
+                `writable-changed::${DISABLE_USER_EXTENSIONS_KEY}`,
+                () => {
+                    onChanged(this.userExtensionsDisabled);
+                }
+            );
+        }
     }
 
     dispose() {

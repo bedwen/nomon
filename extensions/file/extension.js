@@ -36,6 +36,10 @@ export default class NomonFileExtension extends Extension {
                 const cancellable = this._tracker.createCancellable();
                 return clipboard.readFilePaths(cancellable);
             },
+            readDndFiles: () => {
+                const cancellable = this._tracker.createCancellable();
+                return clipboard.readDndFilePaths(cancellable);
+            },
             resolveUris: uris => {
                 const cancellable = this._tracker.createCancellable();
                 return clipboard.resolveUris(uris, cancellable);

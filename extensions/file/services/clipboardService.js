@@ -8,11 +8,13 @@
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import {parseUriArray, parseUriList} from '../logic/uriParser.js';
 
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
+Gio._promisify(Gio.OutputStream.prototype, 'close_async', 'close_finish');
 
 const textDecoder = new TextDecoder('utf-8');
 
@@ -151,6 +153,88 @@ export class ClipboardService {
         const fallbackPaths = parseUriList(text);
         if (fallbackPaths.length > 0)
             return filterExistingFiles(fallbackPaths, cancellable);
+
+        return [];
+    }
+
+    /**
+     * Reads raw content for a single MIME type from Mutter's SELECTION_DND
+     * offer asynchronously (Wayland and X11 Nautilus drags).
+     *
+     * @param {Meta.Selection} selection
+     * @param {string} mimeType
+     * @param {Gio.Cancellable|null} cancellable
+     * @returns {Promise<string|null>}
+     */
+    async _transferDndSelection(selection, mimeType, cancellable = null) {
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        try {
+            await new Promise((resolve, reject) => {
+                selection.transfer_async(
+                    Meta.SelectionType.SELECTION_DND,
+                    mimeType,
+                    -1,
+                    stream,
+                    cancellable,
+                    (_sel, res) => {
+                        try {
+                            selection.transfer_finish(res);
+                            resolve();
+                        } catch (err) {
+                            reject(err);
+                        }
+                    }
+                );
+            });
+            await stream.close_async(GLib.PRIORITY_DEFAULT, null);
+            const bytes = stream.steal_as_bytes();
+            const data = bytes?.get_data?.();
+            return data ? textDecoder.decode(data) : null;
+        } catch {
+            await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+            return null;
+        }
+    }
+
+    /**
+     * Reads and validates file URIs currently offered in Mutter's SELECTION_DND
+     * selection (used when dropping files dragged from Nautilus).
+     *
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<string[]>}
+     */
+    async readDndFilePaths(cancellable = null) {
+        const selection = global.display?.get_selection?.();
+        if (!selection || typeof selection.get_mimetypes !== 'function' ||
+            typeof selection.transfer_async !== 'function')
+            return [];
+
+        let mimetypes;
+        try {
+            mimetypes = selection.get_mimetypes(Meta.SelectionType.SELECTION_DND) ?? [];
+        } catch {
+            return [];
+        }
+
+        const candidates = [
+            ...URI_MIME_CANDIDATES,
+            'text/plain;charset=utf-8',
+            'text/plain',
+        ];
+
+        for (const mime of candidates) {
+            if (cancellable?.is_cancelled())
+                return [];
+            if (!mimetypes.includes(mime))
+                continue;
+            const raw = await this._transferDndSelection(selection, mime, cancellable);
+            const parsed = parseUriList(raw);
+            if (parsed.length > 0) {
+                const existing = await filterExistingFiles(parsed, cancellable);
+                if (existing.length > 0)
+                    return existing;
+            }
+        }
 
         return [];
     }
