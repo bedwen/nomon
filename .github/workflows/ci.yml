@@ -61,3 +61,29 @@ jobs:
             fi
           done
           test "$found" -gt 0
+
+      - name: Verify extension scaffolding and packaging completeness
+        run: |
+          set -euo pipefail
+          slug="ci-smoke-ext"
+          uuid="${slug}@nomon.local"
+          cleanup() {
+            rm -rf "extensions/$slug" "dist/$uuid" "dist/${uuid}.shell-extension.zip"
+          }
+          trap cleanup EXIT
+          ./scripts/new-extension.sh "$slug" 'CI "Smoke" Test' 'Quotes "and" escapes test.'
+          jq -e '.name == "CI \"Smoke\" Test" and .description == "Quotes \"and\" escapes test."' "extensions/$slug/metadata.json" >/dev/null
+          grep -q 'export default class CiSmokeExtExtension extends Extension' "extensions/$slug/extension.js"
+          test -x "extensions/$slug/test-visual-scenario.sh"
+          bash -n "extensions/$slug/test-visual-scenario.sh"
+          printf 'export const SMOKE_HELPER = 1;\n' > "extensions/$slug/helper.js"
+          make check
+          ./scripts/build.sh --pack "$slug"
+          zip_path="dist/${uuid}.shell-extension.zip"
+          test -s "$zip_path"
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -Z1 "$zip_path" | grep -qx 'extension.js'
+            unzip -Z1 "$zip_path" | grep -qx 'helper.js'
+            unzip -Z1 "$zip_path" | grep -qx 'lib/shared/lifecycle.js'
+            ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'
+          fi

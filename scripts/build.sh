@@ -90,13 +90,16 @@ build_one() {
         local pack_out="$DIST_DIR/${uuid}.shell-extension.zip"
         rm -f "$pack_out"
         local extra_args=()
-        for sub in "$out_dir"/*; do
-            if [[ -d "$sub" ]]; then
-                local sub_name
-                sub_name="$(basename "$sub")"
-                if [[ "$sub_name" != "schemas" && "$sub_name" != "po" && "$sub_name" != "locale" ]]; then
-                    extra_args+=(--extra-source="$sub_name")
+        for entry in "$out_dir"/*; do
+            [[ -e "$entry" ]] || continue
+            local entry_name
+            entry_name="$(basename "$entry")"
+            if [[ -d "$entry" ]]; then
+                if [[ "$entry_name" != "schemas" && "$entry_name" != "po" && "$entry_name" != "locale" ]]; then
+                    extra_args+=(--extra-source="$entry_name")
                 fi
+            elif [[ -f "$entry" && "$entry_name" == *.js && "$entry_name" != "extension.js" && "$entry_name" != "prefs.js" ]]; then
+                extra_args+=(--extra-source="$entry_name")
             fi
         done
         gnome-extensions pack "$out_dir" \

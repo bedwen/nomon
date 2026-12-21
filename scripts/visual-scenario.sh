@@ -407,7 +407,7 @@ visual_harness_init() {
     local shell_ready=false
     for _ in $(seq 1 50); do
         if gdbus introspect --session --dest org.gnome.Shell \
-            --object-path /org/gnome/Shell/Extensions >/dev/null 2>&1 \
+            --object-path /org/gnome/Shell >/dev/null 2>&1 \
             && shell_eval "1+1" | grep -q '^(true,'; then
             shell_ready=true
             break

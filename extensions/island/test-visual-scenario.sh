@@ -24,7 +24,7 @@ island_cleanup() {
 visual_register_cleanup island_cleanup
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 06-click-expanded.png 06b-workspace-switch.png 06c-mid-collapse.png 06d-edit-mode.png 06e-customized-pill.png 07-quicksettings-click.png" "true" || exit 1
+    "01-idle.png 02-push.png 06-click-expanded.png 06b-workspace-switch.png 06c-mid-collapse.png 06d-edit-mode.png 06e-customized-pill.png 07-quicksettings-click.png" "true" || exit 1
 
 # 1. Idle compact pill and workspace badge verification
 shot 01-idle || exit 1
@@ -36,10 +36,22 @@ if [[ -z "${BADGE_POS:-}" ]]; then
     exit 1
 fi
 
+metrics_init "nomon-island-pill" || exit 1
+
 # 2. Live push notification (single banner)
-notify-send "Dynamic Island" "Live push notification verified!" 2>/dev/null || true
+metrics_start "notification-banner-show" || exit 1
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send "Dynamic Island" "Live push notification verified!" || exit 1
+else
+    gdbus call --session \
+        --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        "Dynamic Island" 0 "" "Dynamic Island" "Live push notification verified!" "[]" "{}" 5000 >/dev/null || exit 1
+fi
 sleep 0.7
-shot 02-push || true
+metrics_stop || exit 1
+shot 02-push || exit 1
 sleep 5.0
 
 # 3. Overview: island glides to the top-right, search bar stays free
@@ -195,7 +207,6 @@ pointer_move 640 600
 sleep 1.2
 
 # 5b. Animation smoothness measurement across compact -> expanded -> overview -> compact
-metrics_init "nomon-island-pill" || exit 1
 SMOOTH_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-clock')")"
 if [[ -z "${SMOOTH_PILL_POS:-}" ]]; then
     SMOOTH_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
@@ -239,7 +250,6 @@ metrics_start "expanded-to-compact" || exit 1
 pointer_click
 sleep 0.8
 metrics_stop || exit 1
-metrics_write_report || exit 1
 
 OUTSIDE_COLLAPSE_ROW="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-workspace-row')")"
 if [[ -n "${OUTSIDE_COLLAPSE_ROW:-}" ]]; then
@@ -279,10 +289,12 @@ if [[ -z "${EDIT_BTN_POS:-}" ]]; then
 fi
 
 read -r EX EY <<<"$EDIT_BTN_POS"
+metrics_start "edit-mode-enter" || exit 1
 pointer_move "$EX" "$EY"
 sleep 0.2
 pointer_click
 sleep 0.6
+metrics_stop || exit 1
 
 EDITOR_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor')")"
 echo "[scenario] Pill editor view center: ${EDITOR_POS:-not-found}"
@@ -336,8 +348,10 @@ sleep 0.4
 # Exit Edit Mode and collapse to customized compact pill via outside click
 pointer_move 640 600
 sleep 0.1
+metrics_start "edit-mode-exit" || exit 1
 pointer_click
 sleep 0.8
+metrics_stop || exit 1
 
 EDITOR_AFTER_EXIT="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-editor')")"
 if [[ -n "${EDITOR_AFTER_EXIT:-}" ]]; then
@@ -360,8 +374,10 @@ sleep 0.5
 # 5e. Micro-capsule resting mode verification (resting micro-capsule -> hover reveal to compact pill -> restore false)
 pointer_move 640 600
 sleep 0.2
+metrics_start "micro-capsule-enter" || exit 1
 set_pref "set_boolean('micro-pill-mode', true)" || exit 1
 sleep 0.7
+metrics_stop || exit 1
 
 MICRO_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-micro-capsule')")"
 echo "[scenario] Micro-capsule resting center: ${MICRO_POS:-not-found}"
@@ -372,18 +388,22 @@ fi
 shot 06f-micro-capsule || true
 
 read -r MX MY <<<"$MICRO_POS"
+metrics_start "micro-capsule-hover-reveal" || exit 1
 pointer_move "$MX" "$MY"
 sleep 0.6
+metrics_stop || exit 1
 MICRO_REVEALED_INFO="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-info')")"
 echo "[scenario] Compact pill revealed on micro-capsule hover: ${MICRO_REVEALED_INFO:-not-found}"
 if [[ -z "${MICRO_REVEALED_INFO:-}" ]]; then
     echo "[scenario] ERROR: Hovering micro-capsule failed to reveal compact pill (.nomon-island-info)." >&2
     exit 1
 fi
+metrics_start "micro-capsule-exit" || exit 1
 pointer_move 640 600
 sleep 0.6
 set_pref "set_boolean('micro-pill-mode', false)" || exit 1
 sleep 0.5
+metrics_stop || exit 1
 
 # 6. Fullscreen: island tucks away, hovering at top edge (y = 0) or pushing drops it in
 cat >"$FULLSCREEN_APP" <<'EOF'
@@ -410,8 +430,10 @@ shot 08-fullscreen-hidden || true
 # 6a. Pure top-edge hover reveal (gentle pointer arrival at y = 0 without pointer_push_up)
 pointer_move 640 300
 sleep 0.3
+metrics_start "fullscreen-edge-reveal" || exit 1
 pointer_move 640 0
 sleep 0.7
+metrics_stop || exit 1
 FS_HOVER_PILL_POS="$(actor_center "a.visible && a.mapped && a.has_style_class_name?.('nomon-island-pill')")"
 echo "[scenario] Fullscreen pure-hover revealed pill center: ${FS_HOVER_PILL_POS:-not-found}"
 if [[ -z "${FS_HOVER_PILL_POS:-}" ]]; then
@@ -501,5 +523,7 @@ if [[ -z "${FS_ALWAYS_VISIBLE_POS:-}" ]]; then
 fi
 set_pref "set_boolean('hide-in-fullscreen', true)" || exit 1
 sleep 0.4
+
+metrics_write_report || exit 1
 
 gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true
