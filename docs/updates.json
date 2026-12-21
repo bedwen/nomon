@@ -1,0 +1,62 @@
+[
+  {
+    "date": "2026-12-21",
+    "title": "Inset",
+    "description": "Decoupled automatic window tiling from Inset framing, added automatic dock auto-hide coordination, improved workspace window tracking, and modernized shortcut capture in Preferences."
+  },
+  {
+    "date": "2026-12-21",
+    "title": "Island",
+    "description": "Simplified the expanded panel and three-tab Preferences, refined micro-capsule fullscreen behavior, and polished tooltips, banner dismissal, clock formatting, and hover animations."
+  },
+  {
+    "date": "2026-12-21",
+    "title": "Focus & Manager",
+    "description": "Added light and high-contrast themes for Focus and Manager, resolved a default keyboard shortcut conflict between Clip and Focus, and fixed text formatting in Preferences."
+  },
+  {
+    "date": "2026-12-21",
+    "title": "Clip",
+    "description": "Improved auto-paste reliability with clearer error feedback, added PNG image thumbnails in the clipboard list, and fixed the image export icon."
+  },
+  {
+    "date": "2026-12-21",
+    "title": "File & Manager",
+    "description": "Fixed multi-file archive creation and refined Manager extension previews and controls."
+  },
+  {
+    "date": "2026-12-21",
+    "title": "Focus & Salah",
+    "description": "Improved Focus ambient audio playback and automatic Do Not Disturb timing, and expanded offline Salah documentation and checks."
+  },
+  {
+    "date": "2026-12-20",
+    "title": "Manager",
+    "description": "Added GNOME Shell 50 and 51 support, fixed install and update button responsiveness, simplified extension display names, and refreshed desktop previews."
+  },
+  {
+    "date": "2026-12-20",
+    "title": "Clip",
+    "description": "Fixed a clipboard crash when copying PNG screenshots, resolved a default shortcut collision, and improved accessibility labels and high-DPI scaling."
+  },
+  {
+    "date": "2026-12-20",
+    "title": "Salah",
+    "description": "Introduced the experimental offline Salah extension with local astronomical prayer times, Hijri calendar, pre-prayer reminders, and optional Island card integration."
+  },
+  {
+    "date": "2026-12-20",
+    "title": "Focus",
+    "description": "Launched the Nomon Focus Pomodoro extension and standalone app with ambient sound, automatic Do Not Disturb, session tags, and statistics."
+  },
+  {
+    "date": "2026-12-20",
+    "title": "File",
+    "description": "Added the Nomon File radial wheel for quick non-destructive file conversion, compression, archiving, metadata cleaning, and checksums."
+  },
+  {
+    "date": "2026-12-19",
+    "title": "Island",
+    "description": "Improved panel animation smoothness, keyboard navigation, fullscreen edge reveal, and visibility over maximized windows."
+  }
+]

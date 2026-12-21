@@ -102,7 +102,7 @@ summary:focus-visible {
 }
 
 .container {
-  width: min(960px, calc(100% - 64px));
+  width: min(1040px, calc(100% - 64px));
   margin: 0 auto;
 }
 
@@ -249,9 +249,18 @@ summary:focus-visible {
   color: var(--ink-on-active);
 }
 
+/* Hero Stage + Updates Split Layout */
+.hero-stage-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  gap: 16px;
+  align-items: stretch;
+}
+
 /* Interactive Desktop Stage — Calm Twilight Mountain Lake Wallpaper */
 .stage-frame {
   position: relative;
+  min-width: 0;
   height: clamp(460px, 64vh, 560px);
   border-radius: var(--radius-expanded);
   border: 1px solid var(--border-soft);
@@ -262,6 +271,130 @@ summary:focus-visible {
   overflow: hidden;
   user-select: none;
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45);
+}
+
+/* Updates Changelog Panel (matched height, scrollable obsidian card) */
+.updates-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: clamp(460px, 64vh, 560px);
+  border-radius: var(--radius-expanded);
+  border: 1px solid var(--border-soft);
+  background-color: var(--surface-elevated);
+  overflow: hidden;
+}
+
+.updates-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 15px 18px 13px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.updates-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--ink-secondary);
+}
+
+.updates-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 18px 14px;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.updates-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.updates-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.updates-list::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.16);
+  border-radius: var(--radius-pill);
+}
+
+.updates-list::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
+.update-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.update-item:last-child {
+  border-bottom: 0;
+}
+
+.update-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 5px;
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-primary);
+}
+
+.update-sep {
+  opacity: 0.52;
+}
+
+.update-date {
+  font-size: 11.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+/* Stepped color fade for the newest 5 updates (entries #6+ remain clean white) */
+.update-item.is-recent-1 .update-head {
+  color: #78aeed;
+}
+
+.update-item.is-recent-2 .update-head {
+  color: #91bdf0;
+}
+
+.update-item.is-recent-3 .update-head {
+  color: #accdf3;
+}
+
+.update-item.is-recent-4 .update-head {
+  color: #c7ddf6;
+}
+
+.update-item.is-recent-5 .update-head {
+  color: #e1ecfa;
+}
+
+.update-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.updates-empty {
+  padding: 18px 0;
+  font-size: 12.5px;
+  color: var(--ink-subtle);
 }
 
 /* Top Cluster: Real Nomon Island + Companion Focus Capsule */
@@ -2992,9 +3125,19 @@ summary:focus-visible {
   gap: 12px;
 }
 
+@media (max-width: 860px) {
+  .hero-stage-grid {
+    grid-template-columns: 1fr;
+  }
+  .updates-panel {
+    height: auto;
+    max-height: 360px;
+  }
+}
+
 @media (max-width: 780px) {
   .container {
-    width: min(960px, calc(100% - 36px));
+    width: min(1040px, calc(100% - 36px));
   }
   .hero-action {
     width: 100%;
