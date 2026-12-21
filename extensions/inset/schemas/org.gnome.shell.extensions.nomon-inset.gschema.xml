@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.gnome.shell.extensions.nomon-inset" path="/org/gnome/shell/extensions/nomon-inset/">
+    <key name="inset-enabled" type="b">
+      <default>true</default>
+      <summary>Enable Inset framing</summary>
+      <description>Apply outer margins and clearances around padded and tiled windows. Disable to tile windows edge-to-edge without outer inset margins.</description>
+    </key>
     <key name="auto-pad-maximize" type="b">
       <default>true</default>
       <summary>Automatically pad maximized windows</summary>
@@ -136,6 +141,21 @@
       <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;Down']</default>
       <summary>Swap tiled window down</summary>
       <description>Swap the focused tiled window with its neighbor below.</description>
+    </key>
+    <key name="dock-autohide-saved" type="b">
+      <default>false</default>
+      <summary>Internal: dock auto-hide state saved</summary>
+      <description>Internal state flag tracking whether Nomon Inset saved and temporarily disabled Dash to Dock / Ubuntu Dock auto-hide.</description>
+    </key>
+    <key name="dock-autohide-saved-dock-fixed" type="b">
+      <default>true</default>
+      <summary>Internal: saved dock-fixed value</summary>
+      <description>Internal state storing the pre-inset Dash to Dock / Ubuntu Dock dock-fixed value for restoration.</description>
+    </key>
+    <key name="dock-autohide-saved-autohide" type="b">
+      <default>false</default>
+      <summary>Internal: saved autohide value</summary>
+      <description>Internal state storing the pre-inset Dash to Dock / Ubuntu Dock autohide value for restoration.</description>
     </key>
   </schema>
 </schemalist>

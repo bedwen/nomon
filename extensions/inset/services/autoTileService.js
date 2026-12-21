@@ -38,6 +38,7 @@ import {
 const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
 const RELAYOUT_DEBOUNCE_MS = 50;
 const GAP_SETTING_KEYS = [
+    'inset-enabled',
     'top-gap',
     'bottom-gap',
     'side-gap',
@@ -400,9 +401,20 @@ export class AutoTileService {
         }
     }
 
+    _readInsetEnabled() {
+        try {
+            if (this._settings.settings_schema?.has_key('inset-enabled'))
+                return Boolean(this._settings.get_boolean('inset-enabled'));
+        } catch {
+            // Fall through to default true
+        }
+        return true;
+    }
+
     _readGapSettings() {
         if (!this._cachedGaps) {
             this._cachedGaps = {
+                insetEnabled: this._readInsetEnabled(),
                 topGap: this._settings.get_int('top-gap'),
                 bottomGap: this._settings.get_int('bottom-gap'),
                 sideGap: this._settings.get_int('side-gap'),

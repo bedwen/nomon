@@ -98,6 +98,7 @@ export class IslandRevealController {
             microRevealed: false,
             isMicroCapsule: false,
             insetActive: false,
+            topEdgeWindowActive: false,
         };
 
         this._fullscreen = new FullscreenRevealCoordinator(this._scope, settings, {
@@ -227,21 +228,30 @@ export class IslandRevealController {
     }
 
     isMicroPillMode() {
+        if (!this._hasMicroCapsuleView)
+            return false;
+
         const settingEnabled = Boolean(
-            this._hasMicroCapsuleView &&
             typeof this._settings.get_boolean === 'function' &&
             this._settings.get_boolean('micro-pill-mode')
         );
-        if (!settingEnabled)
-            return false;
 
-        // While Nomon Inset is active outside fullscreen, show the full compact
-        // pill above inset windows without mutating the user's micro-pill-mode
-        // preference. In fullscreen (or when Inset is off), keep micro-capsule.
+        // While Nomon Inset framing is active outside fullscreen, show the full
+        // compact pill above inset windows without mutating the user's
+        // micro-pill-mode preference.
         if (this._state.insetActive && !this._fullscreenState.monitorInFullscreen)
             return false;
 
-        return true;
+        if (settingEnabled)
+            return true;
+
+        // When a window touches the primary monitor's top edge (e.g. zero-inset
+        // edge-to-edge tiling while the top panel is hidden) and Inset framing
+        // is off, rest in micro-capsule to avoid overlapping window titlebars.
+        return Boolean(
+            this._state.topEdgeWindowActive &&
+            !this._fullscreenState.monitorInFullscreen
+        );
     }
 
     setInsetActive(active) {
@@ -488,16 +498,25 @@ export class IslandRevealController {
         monitorInFullscreen = false,
         hideInFullscreen = true,
         monitorHasCoveringWindow = undefined,
+        monitorHasTopEdgeWindow = undefined,
         topPanelHidden = undefined,
     } = {}) {
+        const prevTopEdge = this._state.topEdgeWindowActive;
+        if (monitorHasTopEdgeWindow !== undefined)
+            this._state.topEdgeWindowActive = Boolean(monitorHasTopEdgeWindow);
+
         const snapshot = this._fullscreen.setFullscreenState({
             monitorInFullscreen,
             hideInFullscreen,
             monitorHasCoveringWindow,
             topPanelHidden,
         });
-        if (snapshot && !snapshot.effectiveFullscreenHiding && !this.hiddenForFullscreen)
-            this.syncMicroCapsuleState({animate: true});
+        if (snapshot && !snapshot.effectiveFullscreenHiding && !this.hiddenForFullscreen) {
+            if (prevTopEdge !== this._state.topEdgeWindowActive)
+                this.syncMicroPillMode();
+            else
+                this.syncMicroCapsuleState({animate: true});
+        }
     }
 
     syncFullscreenHoverReveal() {

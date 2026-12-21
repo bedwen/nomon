@@ -29,6 +29,8 @@ import './waveBIslandShell.test.js';
 import './waveCPillSettings.test.js';
 import './islandSimplification.test.js';
 import './insetGeometry.test.js';
+import './insetDecoupling.test.js';
+import './dockAutoHide.test.js';
 import './bspLayout.test.js';
 import './fileExtension.test.js';
 import './clipExtension.test.js';

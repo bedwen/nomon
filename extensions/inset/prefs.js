@@ -13,6 +13,7 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {AUTO_TILE_KEYBINDING_KEYS} from './logic/bspLayout.js';
+import {INTERNAL_INSET_STATE_KEYS} from './logic/dockAutoHideLogic.js';
 import {
     TILE_KEYBINDING_KEYS,
     findShortcutConflicts,
@@ -29,6 +30,9 @@ const AUTO_PAD_ACTIVE_SUBTITLE =
     'Automatically inset newly maximized normal windows within the monitor work area.';
 const AUTO_PAD_PAUSED_SUBTITLE =
     'Paused while Auto-tile windows is enabled (auto-tiling manages all normal windows).';
+const AUTO_PAD_INSET_OFF_SUBTITLE =
+    'Paused while Inset framing is disabled.';
+const INTERNAL_STATE_KEY_SET = new Set(INTERNAL_INSET_STATE_KEYS);
 
 function readSystemKeybindings() {
     const bindings = [];
@@ -139,10 +143,17 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         // Behavior group
         const behaviorGroup = new Adw.PreferencesGroup({
             title: 'Behavior',
-            description: 'Configure padded maximize and Nomon Island top clearance without reserving workspace struts.',
+            description: 'Configure Inset framing, edge-to-edge tiling, and clearances without reserving workspace struts.',
         });
         page.add(behaviorGroup);
 
+        this._addSwitch(
+            behaviorGroup,
+            settings,
+            'inset-enabled',
+            'Enable Inset framing',
+            'Apply outer margins and clearances around windows. Turn off for edge-to-edge tiling.'
+        );
         const autoPadRow = this._addSwitch(
             behaviorGroup,
             settings,
@@ -155,19 +166,10 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             settings,
             'auto-tile',
             'Auto-tile windows',
-            'Automatically split and arrange open windows on each workspace inside the inset area.'
+            'Automatically split and arrange open windows on each workspace (edge-to-edge when Inset framing is off).'
         );
-        const syncAutoPadRow = () => {
-            const autoTileActive = settings.get_boolean('auto-tile');
-            autoPadRow.sensitive = !autoTileActive;
-            autoPadRow.subtitle = autoTileActive
-                ? AUTO_PAD_PAUSED_SUBTITLE
-                : AUTO_PAD_ACTIVE_SUBTITLE;
-        };
-        signalIds.push(settings.connect('changed::auto-tile', syncAutoPadRow));
-        syncAutoPadRow();
 
-        this._addSwitch(
+        const respectIslandRow = this._addSwitch(
             behaviorGroup,
             settings,
             'respect-island-top-gap',
@@ -185,13 +187,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             2,
             8
         );
-        settings.bind(
-            'respect-island-top-gap',
-            islandClearanceRow,
-            'sensitive',
-            Gio.SettingsBindFlags.GET
-        );
-        this._addSwitch(
+        const respectDockRow = this._addSwitch(
             behaviorGroup,
             settings,
             'respect-dock-gap',
@@ -209,12 +205,6 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             2,
             8
         );
-        settings.bind(
-            'respect-dock-gap',
-            dockClearanceRow,
-            'sensitive',
-            Gio.SettingsBindFlags.GET
-        );
 
         // Gaps group
         const gapsGroup = new Adw.PreferencesGroup({
@@ -223,7 +213,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         });
         page.add(gapsGroup);
 
-        this._addIntSpin(
+        const topGapRow = this._addIntSpin(
             gapsGroup,
             settings,
             'top-gap',
@@ -234,7 +224,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             2,
             8
         );
-        this._addIntSpin(
+        const bottomGapRow = this._addIntSpin(
             gapsGroup,
             settings,
             'bottom-gap',
@@ -245,7 +235,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             2,
             8
         );
-        this._addIntSpin(
+        const sideGapRow = this._addIntSpin(
             gapsGroup,
             settings,
             'side-gap',
@@ -261,12 +251,37 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             settings,
             'inner-gap',
             'Inner gap (px)',
-            'Spacing between adjacent tiled windows in half and quarter layouts.',
+            'Spacing between adjacent tiled windows (applies both with and without Inset framing).',
             0,
             128,
             2,
             8
         );
+
+        const syncInsetDependentRows = () => {
+            const insetEnabled = settings.get_boolean('inset-enabled');
+            const autoTileActive = settings.get_boolean('auto-tile');
+            autoPadRow.sensitive = insetEnabled && !autoTileActive;
+            if (autoTileActive)
+                autoPadRow.subtitle = AUTO_PAD_PAUSED_SUBTITLE;
+            else if (!insetEnabled)
+                autoPadRow.subtitle = AUTO_PAD_INSET_OFF_SUBTITLE;
+            else
+                autoPadRow.subtitle = AUTO_PAD_ACTIVE_SUBTITLE;
+
+            respectIslandRow.sensitive = insetEnabled;
+            islandClearanceRow.sensitive = insetEnabled && settings.get_boolean('respect-island-top-gap');
+            respectDockRow.sensitive = insetEnabled;
+            dockClearanceRow.sensitive = insetEnabled && settings.get_boolean('respect-dock-gap');
+            topGapRow.sensitive = insetEnabled;
+            bottomGapRow.sensitive = insetEnabled;
+            sideGapRow.sensitive = insetEnabled;
+        };
+        signalIds.push(settings.connect('changed::inset-enabled', syncInsetDependentRows));
+        signalIds.push(settings.connect('changed::auto-tile', syncInsetDependentRows));
+        signalIds.push(settings.connect('changed::respect-island-top-gap', syncInsetDependentRows));
+        signalIds.push(settings.connect('changed::respect-dock-gap', syncInsetDependentRows));
+        syncInsetDependentRows();
 
         const allShortcutSpecs = [
             ...AUTO_TILE_KEYBINDING_KEYS,
@@ -628,8 +643,11 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
                 if (response !== 'reset')
                     return;
 
-                for (const key of settings.settings_schema.list_keys())
+                for (const key of settings.settings_schema.list_keys()) {
+                    if (INTERNAL_STATE_KEY_SET.has(key))
+                        continue;
                     settings.reset(key);
+                }
 
                 if (typeof window.add_toast === 'function')
                     window.add_toast(new Adw.Toast({title: 'Settings reset to defaults'}));

@@ -186,10 +186,21 @@ export function normalizeGaps(
     const safeScale = sanitizeScaleFactor(scaleFactor);
     const scalePx = value => Math.round(value * safeScale);
 
+    const innerGap = scalePx(sanitizeNonNegativeInt(gaps.innerGap, 0));
+    if (gaps.insetEnabled === false) {
+        return {
+            topGap: 0,
+            bottomGap: 0,
+            leftGap: 0,
+            rightGap: 0,
+            sideGap: 0,
+            innerGap,
+        };
+    }
+
     const baseTop = scalePx(sanitizeNonNegativeInt(gaps.topGap, 0));
     const baseBottom = scalePx(sanitizeNonNegativeInt(gaps.bottomGap, 0));
     const sideGap = scalePx(sanitizeNonNegativeInt(gaps.sideGap, 0));
-    const innerGap = scalePx(sanitizeNonNegativeInt(gaps.innerGap, 0));
 
     const respectIslandTopGap = Boolean(gaps.respectIslandTopGap);
     const configuredIsland = sanitizeNonNegativeInt(gaps.islandTopClearance, 0);
@@ -653,8 +664,9 @@ export function shouldWindowInsetHandleGeometry({autoTileEnabled = false} = {}) 
 export function shouldWindowInsetTrackWindows({
     autoTileEnabled = false,
     autoPadMaximize = false,
+    insetEnabled = true,
 } = {}) {
-    return !autoTileEnabled && Boolean(autoPadMaximize);
+    return !autoTileEnabled && Boolean(autoPadMaximize) && Boolean(insetEnabled);
 }
 
 /**
