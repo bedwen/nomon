@@ -272,11 +272,13 @@ export default class NomonFilePreferences extends ExtensionPreferences {
                 settings.set_boolean('nautilus-integration-enabled', want);
                 window.add_toast(new Adw.Toast({
                     title: want ? 'Helper script installed' : 'Helper script removed',
+                    use_markup: false,
                 }));
             }).catch(err => {
                 nautilusRow.set_active(!want);
                 window.add_toast(new Adw.Toast({
                     title: `Failed: ${err?.message ?? err}`,
+                    use_markup: false,
                 }));
             }).finally(() => {
                 syncingSwitch = false;

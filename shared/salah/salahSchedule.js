@@ -28,8 +28,9 @@ function addUtcDays(year, month, day, deltaDays) {
 }
 
 /**
- * Finds the next prayer strictly after `nowMs` using a 3-day sliding window
- * (yesterday's Isha, all of today's prayers, and tomorrow's Fajr).
+ * Finds the next prayer strictly after `nowMs` using a full 3-day sliding
+ * window (all prayers from yesterday, today, and tomorrow) so large
+ * longitude-vs-host-timezone offsets always resolve the true upcoming prayer.
  */
 export function getNextSalah(nowMs, config) {
     const {
@@ -52,20 +53,21 @@ export function getNextSalah(nowMs, config) {
     const today = calculateSalahTimes({...calcOptions, ...baseDate});
     const tomorrow = calculateSalahTimes({...calcOptions, ...nextDate});
 
+    const days = [
+        {times: yesterday, dayOffset: -1},
+        {times: today, dayOffset: 0},
+        {times: tomorrow, dayOffset: 1},
+    ];
+
     const candidates = [];
-
-    if (yesterday.isha !== null)
-        candidates.push({name: 'isha', timeMs: yesterday.isha, dayOffset: -1});
-
-    for (const name of SALAH_NAMES) {
-        if (!includeSunrise && name === 'sunrise')
-            continue;
-        if (today[name] !== null)
-            candidates.push({name, timeMs: today[name], dayOffset: 0});
+    for (const {times, dayOffset} of days) {
+        for (const name of SALAH_NAMES) {
+            if (!includeSunrise && name === 'sunrise')
+                continue;
+            if (times[name] !== null)
+                candidates.push({name, timeMs: times[name], dayOffset});
+        }
     }
-
-    if (tomorrow.fajr !== null)
-        candidates.push({name: 'fajr', timeMs: tomorrow.fajr, dayOffset: 1});
 
     candidates.sort((a, b) => a.timeMs - b.timeMs);
 

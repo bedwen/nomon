@@ -199,6 +199,22 @@ export function filterClipItems(items = [], {query = '', tab = 'all'} = {}) {
 }
 
 /**
+ * Returns the appropriate empty-state label for the Clip palette:
+ * "No matching entries" when a search query or non-"all" filter tab is active,
+ * and "No clipboard entries yet" only when truly empty with no search/filter.
+ *
+ * @param {object} [options]
+ * @param {string} [options.query='']
+ * @param {string} [options.tab='all']
+ * @returns {string}
+ */
+export function resolveEmptyStateMessage({query = '', tab = 'all'} = {}) {
+    const hasQuery = typeof query === 'string' && query.trim().length > 0;
+    const hasFilter = typeof tab === 'string' && tab.length > 0 && tab !== 'all';
+    return (hasQuery || hasFilter) ? 'No matching entries' : 'No clipboard entries yet';
+}
+
+/**
  * Serializes history entries to a versioned JSON string.
  *
  * @param {Array<object>} items

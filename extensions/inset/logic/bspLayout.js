@@ -42,6 +42,12 @@ const DEFAULT_SPLIT_RATIO = 0.5;
 const MIN_SPLIT_RATIO = 0.15;
 const MAX_SPLIT_RATIO = 0.85;
 
+// Safe minimum leaf dimensions when splitting in insertLeaf(), kept comfortably
+// above typical GTK 4 client minimum widths (~208px) so dense chained launches
+// stay balanced instead of collapsing into overlapping slivers.
+export const MIN_SPLIT_TILE_WIDTH = 240;
+export const MIN_SPLIT_TILE_HEIGHT = 180;
+
 /**
  * Creates a BSP leaf node representing a single managed window identifier.
  */
@@ -238,11 +244,51 @@ function replaceLeafWithSplit(node, targetId, newId, orientation) {
     return node;
 }
 
+function splitResultSize(span, gap) {
+    const safeSpan = Math.max(1, Math.round(span));
+    const safeGap = Math.max(0, Math.round(Number.isFinite(gap) ? gap : 0));
+    return Math.floor(Math.max(0, safeSpan - safeGap) / 2);
+}
+
+function resolveSafeSplitOrientation(rect, innerGap, minTileWidth, minTileHeight) {
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height))
+        return null;
+
+    const primary = chooseSplitOrientation(rect);
+    const canSplitHorizontal = splitResultSize(rect.width, innerGap) >= minTileWidth;
+    const canSplitVertical = splitResultSize(rect.height, innerGap) >= minTileHeight;
+
+    if (primary === SPLIT_ORIENTATIONS.HORIZONTAL) {
+        if (canSplitHorizontal)
+            return SPLIT_ORIENTATIONS.HORIZONTAL;
+        if (canSplitVertical)
+            return SPLIT_ORIENTATIONS.VERTICAL;
+        return null;
+    }
+
+    if (canSplitVertical)
+        return SPLIT_ORIENTATIONS.VERTICAL;
+    if (canSplitHorizontal)
+        return SPLIT_ORIENTATIONS.HORIZONTAL;
+    return null;
+}
+
 /**
  * Inserts `newId` into `root` by splitting `targetId` (or the largest leaf if
- * `targetId` is omitted or absent) along its longest axis.
+ * `targetId` is omitted, absent, or too small to split safely) along a safe
+ * axis that preserves minimum tile dimensions.
  */
-export function insertLeaf(root, newId, {targetId = null, innerRect = null, innerGap = 0} = {}) {
+export function insertLeaf(
+    root,
+    newId,
+    {
+        targetId = null,
+        innerRect = null,
+        innerGap = 0,
+        minTileWidth = MIN_SPLIT_TILE_WIDTH,
+        minTileHeight = MIN_SPLIT_TILE_HEIGHT,
+    } = {}
+) {
     if (newId === null || newId === undefined)
         return root;
 
@@ -257,14 +303,41 @@ export function insertLeaf(root, newId, {targetId = null, innerRect = null, inne
         : {x: 0, y: 0, width: 1920, height: 1080};
 
     const rects = computeBspRects(root, referenceRect, innerGap);
-    const chosenTarget = targetId !== null && targetId !== undefined && rects.has(targetId)
-        ? targetId
-        : findLargestLeafId(rects);
+    const largestId = findLargestLeafId(rects);
+    const hasExplicitTarget = targetId !== null && targetId !== undefined && rects.has(targetId);
 
+    let chosenTarget = hasExplicitTarget ? targetId : largestId;
     if (chosenTarget === null || chosenTarget === undefined)
         return root;
 
-    const orientation = chooseSplitOrientation(rects.get(chosenTarget));
+    let orientation = resolveSafeSplitOrientation(
+        rects.get(chosenTarget),
+        innerGap,
+        minTileWidth,
+        minTileHeight
+    );
+
+    if (!orientation && hasExplicitTarget && largestId !== null && largestId !== chosenTarget) {
+        const largestRect = rects.get(largestId);
+        const targetRect = rects.get(chosenTarget);
+        const largestOrientation = resolveSafeSplitOrientation(
+            largestRect,
+            innerGap,
+            minTileWidth,
+            minTileHeight
+        );
+        if (largestOrientation) {
+            chosenTarget = largestId;
+            orientation = largestOrientation;
+        } else if (largestRect.width * largestRect.height > targetRect.width * targetRect.height) {
+            chosenTarget = largestId;
+            orientation = chooseSplitOrientation(largestRect);
+        }
+    }
+
+    if (!orientation)
+        orientation = chooseSplitOrientation(rects.get(chosenTarget));
+
     return replaceLeafWithSplit(root, chosenTarget, newId, orientation);
 }
 

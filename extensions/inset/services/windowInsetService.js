@@ -299,9 +299,11 @@ export class WindowInsetService {
         this._autoPadScope = scope;
 
         scope.connect(this._display, 'window-created', (_display, metaWindow) => {
-            if (!this._isAutoPadEnabled())
+            if (!metaWindow || !this._isAutoPadEnabled())
                 return;
             this._trackWindow(metaWindow);
+            if (this._isAutoPadEnabled() && isWindowMaximized(metaWindow))
+                this._scheduleApply(metaWindow, TILE_SLOTS.FILL, {fromAutoMaximize: true});
         });
     }
 

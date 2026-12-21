@@ -252,4 +252,52 @@ describe('GNOME Shell 51.2 / GTK 4.24 / Libadwaita 1.10 Compatibility', () => {
         assert(checkedGroups > 0, 'Expected at least one Adw.PreferencesGroup declaration to be scanned');
         assertEqual(violations.length, 0, `Unescaped Pango ampersands found:\n${violations.join('\n')}`);
     });
+
+    test('Adw.Toast instantiations with dynamic title text disable Pango markup (use_markup: false)', async () => {
+        const extSlugs = (await listDirectory('extensions')).sort();
+        const filesToCheck = [];
+
+        for (const slug of extSlugs) {
+            try {
+                await readTextFile(`extensions/${slug}/prefs.js`);
+                filesToCheck.push(`extensions/${slug}/prefs.js`);
+            } catch {
+                // Extension without prefs.js
+            }
+        }
+
+        const [managerFiles, focusFiles] = await Promise.all([
+            collectJsFiles('tools/manager'),
+            collectJsFiles('tools/focus'),
+        ]);
+        filesToCheck.push(...managerFiles.sort(), ...focusFiles.sort());
+
+        const violations = [];
+        let checkedDynamicToasts = 0;
+
+        for (const filePath of filesToCheck) {
+            const src = await readTextFile(filePath);
+            for (const match of src.matchAll(/new\s+Adw\.Toast\s*\(\s*(\{[\s\S]*?\})\s*\)/g)) {
+                const block = match[1];
+                const titleMatch = block.match(/\btitle\s*:\s*([^,}\n]+)/);
+                if (!titleMatch)
+                    continue;
+
+                const titleExpr = titleMatch[1].trim();
+                const isStaticPlainLiteral =
+                    (/^'[^']*'$/.test(titleExpr) || /^"[^"]*"$/.test(titleExpr)) &&
+                    !titleExpr.includes('<') &&
+                    !UNESCAPED_AMP_RE.test(titleExpr);
+
+                if (!isStaticPlainLiteral) {
+                    checkedDynamicToasts += 1;
+                    if (!/\buse_markup\s*:\s*false\b/.test(block))
+                        violations.push(`${filePath}: dynamic Adw.Toast missing use_markup: false -> ${block.trim()}`);
+                }
+            }
+        }
+
+        assert(checkedDynamicToasts >= 3, `Expected at least 3 dynamic Adw.Toast calls, found ${checkedDynamicToasts}`);
+        assertEqual(violations.length, 0, `Dynamic Adw.Toast calls missing use_markup: false:\n${violations.join('\n')}`);
+    });
 });

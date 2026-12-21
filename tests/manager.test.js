@@ -2104,6 +2104,49 @@ describe('Nomon Manager - Light Theme, High Contrast & Portability', () => {
         const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
         assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::dark'"), 'managerWindow.js must track notify::dark');
         assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::high-contrast'"), 'managerWindow.js must track notify::high-contrast');
+        assert(
+            !winSrc.includes('Gtk.Image.new_from_file(this._wordmarkPath)'),
+            'managerWindow.js must render themed _wordmarkLabel instead of broken SVG Gtk.Image'
+        );
+        assert(
+            winSrc.includes("this._detailStack.add_named(new Gtk.Box(), 'loading')"),
+            'managerWindow.js must mount a loading placeholder before emptyDetailPage to prevent startup flash'
+        );
+    });
+
+    test('NomonManagerWindow suppresses empty-state flash before initial renderState() and switches cleanly on first render', () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        win._hasInitialRender = false;
+        win._detailStack.visibleChild = 'loading';
+        const transitions = [];
+        win._detailStack.set_transition_type = t => transitions.push(t);
+        win._sidebarStack = {
+            visibleChild: 'list',
+            set_visible_child_name(name) {
+                this.visibleChild = name;
+            },
+            set_transition_type() {},
+        };
+        win._reconcileSidebarRows = () => {};
+
+        // Connection banner updates before initial renderState() must NOT flash 'empty'
+        win.setConnectionBanner(false, 'connecting');
+        assertEqual(win._detailStack.visibleChild, 'loading');
+
+        const ext = createSampleExtension('island@nomon.local', {
+            slug: 'island',
+            displayName: 'Island',
+            installedOnDisk: true,
+        });
+        win.renderState([ext], ext.uuid, {shellConnected: true});
+        assertEqual(win._detailStack.visibleChild, 'detail');
+        assertEqual(transitions.length, 2, 'Initial render must disable then restore crossfade transition');
+
+        // After initial render, an empty list properly shows the empty state
+        win.renderState([], null, {shellConnected: true});
+        assertEqual(win._detailStack.visibleChild, 'empty');
+
+        tracker.dispose();
     });
 });
 

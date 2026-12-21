@@ -18,6 +18,8 @@ import {readTextFile} from '../shared/async.js';
 
 import {
     AUTO_TILE_KEYBINDING_KEYS,
+    MIN_SPLIT_TILE_HEIGHT,
+    MIN_SPLIT_TILE_WIDTH,
     SPLIT_ORIENTATIONS,
     SWAP_DIRECTIONS,
     chooseSplitOrientation,
@@ -73,6 +75,93 @@ describe('bspLayout: tree insertion, removal, and split orientation', () => {
         assertEqual(r2After.height + 10 + r3After.height, AREA.height);
         assertEqual(r2After.x, r3After.x);
         assertEqual(r2After.width, r3After.width);
+    });
+
+    test('insertLeaf keeps 8-window 1280x720 chained targetId launches balanced with zero overlaps', () => {
+        const innerAreas = [
+            {x: 0, y: 0, width: 1280, height: 720},
+            {x: 12, y: 52, width: 1256, height: 656},
+        ];
+
+        for (const innerRect of innerAreas) {
+            let tree = null;
+            let focusedId = null;
+            for (let id = 1; id <= 8; id++) {
+                tree = insertLeaf(tree, id, {
+                    targetId: focusedId,
+                    innerRect,
+                    innerGap: 10,
+                });
+                focusedId = id;
+            }
+
+            const rects = computeBspRects(tree, innerRect, 10);
+            assertEqual(rects.size, 8, 'All 8 windows must be present in BSP tree');
+
+            const entries = Array.from(rects.entries());
+            for (const [id, rect] of entries) {
+                assert(rect.x >= innerRect.x, `Window ${id} x=${rect.x} inside left margin`);
+                assert(rect.y >= innerRect.y, `Window ${id} y=${rect.y} inside top margin`);
+                assert(
+                    rect.x + rect.width <= innerRect.x + innerRect.width,
+                    `Window ${id} right edge overflows inset margin`
+                );
+                assert(
+                    rect.y + rect.height <= innerRect.y + innerRect.height,
+                    `Window ${id} bottom edge overflows inset margin`
+                );
+                assert(
+                    rect.width >= MIN_SPLIT_TILE_WIDTH,
+                    `Window ${id} width ${rect.width} must stay >= ${MIN_SPLIT_TILE_WIDTH}px (above GTK4 min-width)`
+                );
+                assert(
+                    rect.height >= MIN_SPLIT_TILE_HEIGHT,
+                    `Window ${id} height ${rect.height} must stay >= ${MIN_SPLIT_TILE_HEIGHT}px`
+                );
+            }
+
+            // Pairwise zero-overlap verification
+            for (let i = 0; i < entries.length; i++) {
+                const [idA, a] = entries[i];
+                for (let j = i + 1; j < entries.length; j++) {
+                    const [idB, b] = entries[j];
+                    const overlaps =
+                        a.x < b.x + b.width &&
+                        a.x + a.width > b.x &&
+                        a.y < b.y + b.height &&
+                        a.y + a.height > b.y;
+                    assert(!overlaps, `Windows ${idA} and ${idB} must not overlap`);
+                }
+            }
+        }
+    });
+
+    test('insertLeaf falls back to alternate axis or largest leaf under dense chained launches', () => {
+        // Tall narrow target where horizontal split would be < minWidth, so it splits vertically instead
+        const narrowStrip = {x: 0, y: 0, width: 420, height: 420};
+        const tree = insertLeaf(createLeaf(1), 2, {
+            targetId: 1,
+            innerRect: narrowStrip,
+            innerGap: 10,
+            minTileWidth: 240,
+            minTileHeight: 180,
+        });
+        assertEqual(tree.orientation, SPLIT_ORIENTATIONS.VERTICAL);
+
+        // 12-window chained launch on 1280x720 must never collapse into tiny slivers
+        const area = {x: 12, y: 52, width: 1256, height: 656};
+        let dense = null;
+        let focused = null;
+        for (let id = 1; id <= 12; id++) {
+            dense = insertLeaf(dense, id, {targetId: focused, innerRect: area, innerGap: 10});
+            focused = id;
+        }
+        const denseRects = computeBspRects(dense, area, 10);
+        assertEqual(denseRects.size, 12);
+        for (const [id, rect] of denseRects.entries()) {
+            assert(rect.width >= 208, `Window ${id} width ${rect.width} must stay >= 208px`);
+            assert(rect.height >= 140, `Window ${id} height ${rect.height} must stay >= 140px`);
+        }
     });
 
     test('insertLeaf ignores duplicate leaf IDs', () => {
