@@ -220,10 +220,12 @@ run_visual_test() {
     fi
 
     echo "==> Error check:"
+    local UUID_REGEX
+    UUID_REGEX="$(printf '%s' "$UUID" | sed -E 's/[][(){}.^$+*?|\\]/\\&/g')"
     if [[ ! -f "$LOG_FILE" ]]; then
         echo "[ERROR] Missing GNOME Shell log file: $LOG_FILE"
         FAILED=1
-    elif grep -iE "\b${SLUG}\b|nomon|JS ERROR|Exception|TypeError|ReferenceError|SyntaxError" "$LOG_FILE"; then
+    elif grep -iE "${UUID_REGEX}|extensions/${SLUG}(/|[^A-Za-z0-9_-]|$)|nomon|JS ERROR|Exception|TypeError|ReferenceError|SyntaxError" "$LOG_FILE"; then
         echo "==> Errors found in $LOG_FILE"
         FAILED=1
     else
@@ -245,13 +247,13 @@ if [[ -n "$TARGET_SLUG" ]]; then
 fi
 
 SCENARIO_SLUGS=()
-while IFS= read -r scenario_path; do
-    [[ -n "$scenario_path" ]] && SCENARIO_SLUGS+=("$(basename "$(dirname "$scenario_path")")")
-done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'test-visual-scenario.sh' 2>/dev/null | sort)
+while IFS= read -r meta_path; do
+    [[ -n "$meta_path" ]] && SCENARIO_SLUGS+=("$(basename "$(dirname "$meta_path")")")
+done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' 2>/dev/null | sort)
 
 if [[ "${#SCENARIO_SLUGS[@]}" -eq 0 ]]; then
     echo "Usage: $0 <extension-slug>" >&2
-    echo "Error: no extensions with test-visual-scenario.sh found under extensions/." >&2
+    echo "Error: no extensions with metadata.json found under extensions/." >&2
     exit 1
 fi
 

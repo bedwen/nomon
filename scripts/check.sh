@@ -238,7 +238,7 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         fi
 
         # Enforce unidirectional layering: services/ must not import from ui/
-        if [[ "$rel" == extensions/*/services/*.js ]]; then
+        if [[ "$rel" == extensions/*/services/*.js || "$rel" == tools/*/services/*.js ]]; then
             if grep -E "from[[:space:]]+['\"]\.\./ui/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
                 echo "[ERROR] Architectural violation: services/ must not import from ui/ ($rel):"
                 cat "$TMP_MATCHES"
@@ -247,7 +247,7 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         fi
 
         # Enforce unidirectional layering: ui/ must not import from services/
-        if [[ "$rel" == extensions/*/ui/*.js ]]; then
+        if [[ "$rel" == extensions/*/ui/*.js || "$rel" == tools/*/ui/*.js ]]; then
             if grep -E "from[[:space:]]+['\"]\.\./services/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
                 echo "[ERROR] Architectural violation: ui/ must not import from services/ ($rel):"
                 cat "$TMP_MATCHES"
@@ -256,7 +256,7 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         fi
 
         # Enforce pure neutral logic/ layer: zero gi://, ui/, or services/ imports
-        if [[ "$rel" == extensions/*/logic/*.js ]]; then
+        if [[ "$rel" == extensions/*/logic/*.js || "$rel" == tools/*/logic/*.js ]]; then
             if grep -E "from[[:space:]]+['\"](gi://|\.\./ui/|\.\./services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
                 echo "[ERROR] Architectural violation: logic/ must remain pure (no gi://, ui/, or services/ imports) ($rel):"
                 cat "$TMP_MATCHES"
@@ -266,12 +266,15 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
     done < <(find "${SCAN_DIRS[@]}" -type f -name '*.js' -print0 2>/dev/null)
 fi
 
-# 2. Validate JavaScript syntax across extensions/, shared/, and tools/
-if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
+# 2. Validate JavaScript ESM syntax across extensions/, shared/, tools/, and tests/
+SYNTAX_DIRS=("${SCAN_DIRS[@]}")
+[[ -d "$ROOT_DIR/tests" ]] && SYNTAX_DIRS+=("$ROOT_DIR/tests")
+
+if [[ "${#SYNTAX_DIRS[@]}" -gt 0 ]]; then
     JS_FILES=()
     while IFS= read -r -d '' file; do
         JS_FILES+=("$file")
-    done < <(find "${SCAN_DIRS[@]}" -type f -name '*.js' -print0 2>/dev/null | sort -z)
+    done < <(find "${SYNTAX_DIRS[@]}" -type f -name '*.js' -print0 2>/dev/null | sort -z)
 
     if [[ "${#JS_FILES[@]}" -gt 0 ]]; then
         if command -v gjs >/dev/null 2>&1 && gjs -c "if (typeof Reflect.parse !== 'function') imports.system.exit(1);" >/dev/null 2>&1; then
@@ -301,8 +304,8 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         elif command -v node >/dev/null 2>&1; then
             for file in "${JS_FILES[@]}"; do
                 rel="${file#"$ROOT_DIR"/}"
-                if ! node --check "$file" > "$TMP_MATCHES" 2>&1; then
-                    echo "[ERROR] JavaScript syntax error ($rel):"
+                if ! node --input-type=module --check < "$file" > "$TMP_MATCHES" 2>&1; then
+                    echo "[ERROR] JavaScript ESM syntax error ($rel):"
                     cat "$TMP_MATCHES"
                     ERRORS=$((ERRORS + 1))
                 fi
@@ -363,13 +366,34 @@ if [[ -d "$ROOT_DIR/tests" ]]; then
     fi
 fi
 
-# 4. Validate metadata.json files (gjs -> jq -> python3 fallback)
+# 4. Validate metadata.json files (gjs -> jq -> python3 fallback) and check for duplicate UUIDs
+declare -A SEEN_UUIDS=()
 while IFS= read -r -d '' meta; do
     rel="${meta#"$ROOT_DIR"/}"
     validate_metadata_json "$meta" "$rel"
-done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' -print0 2>/dev/null)
 
-# 5. Validate GSettings XML schemas
+    uuid=""
+    if command -v jq >/dev/null 2>&1; then
+        uuid="$(jq -r '.uuid // empty' "$meta" 2>/dev/null || true)"
+    elif command -v python3 >/dev/null 2>&1; then
+        uuid="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('uuid', ''))" "$meta" 2>/dev/null || true)"
+    else
+        uuid="$(sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
+    fi
+
+    if [[ -n "$uuid" ]]; then
+        if [[ -n "${SEEN_UUIDS[$uuid]+x}" ]]; then
+            echo "[ERROR] Duplicate extension UUID \"$uuid\" found in ${SEEN_UUIDS[$uuid]} and $rel"
+            ERRORS=$((ERRORS + 1))
+        else
+            SEEN_UUIDS["$uuid"]="$rel"
+        fi
+    fi
+done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' -print0 2>/dev/null | sort -z)
+
+# 5. Validate GSettings XML schemas and check for duplicate schema IDs/paths
+declare -A SEEN_SCHEMA_IDS=()
+declare -A SEEN_SCHEMA_PATHS=()
 while IFS= read -r -d '' schema_dir; do
     if compgen -G "$schema_dir/*.xml" > /dev/null; then
         if command -v glib-compile-schemas >/dev/null 2>&1; then
@@ -381,8 +405,182 @@ while IFS= read -r -d '' schema_dir; do
             echo "[WARN] Skipping GSettings schema validation (glib-compile-schemas not installed): ${schema_dir#"$ROOT_DIR"/}"
             WARNINGS=$((WARNINGS + 1))
         fi
+
+        for xml_file in "$schema_dir"/*.xml; do
+            [[ -f "$xml_file" ]] || continue
+            xml_rel="${xml_file#"$ROOT_DIR"/}"
+            schema_pairs=""
+            if command -v python3 >/dev/null 2>&1; then
+                schema_pairs="$(python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    for elem in root.iter("schema"):
+        sid = elem.attrib.get("id", "")
+        spath = elem.attrib.get("path", "")
+        print(f"{sid}\t{spath}")
+except Exception:
+    sys.exit(0)
+' "$xml_file" 2>/dev/null || true)"
+            else
+                schema_pairs="$(awk '
+                    BEGIN { in_tag = 0; buf = "" }
+                    {
+                        line = $0
+                        while (length(line) > 0) {
+                            if (!in_tag) {
+                                pos = index(line, "<schema")
+                                if (pos == 0) break
+                                line = substr(line, pos)
+                                in_tag = 1
+                                buf = ""
+                            }
+                            end_pos = index(line, ">")
+                            if (end_pos == 0) {
+                                buf = buf " " line
+                                break
+                            }
+                            buf = buf " " substr(line, 1, end_pos)
+                            line = substr(line, end_pos + 1)
+                            in_tag = 0
+                            sid = ""; spath = ""
+                            if (match(buf, /id="[^"]+"/))
+                                sid = substr(buf, RSTART + 4, RLENGTH - 5)
+                            if (match(buf, /path="[^"]+"/))
+                                spath = substr(buf, RSTART + 6, RLENGTH - 7)
+                            if (sid != "" || spath != "")
+                                printf "%s\t%s\n", sid, spath
+                        }
+                    }' "$xml_file")"
+            fi
+
+            while IFS=$'\t' read -r sid spath; do
+                if [[ -n "$sid" ]]; then
+                    if [[ -n "${SEEN_SCHEMA_IDS[$sid]+x}" ]]; then
+                        echo "[ERROR] Duplicate GSettings schema ID \"$sid\" found in ${SEEN_SCHEMA_IDS[$sid]} and $xml_rel"
+                        ERRORS=$((ERRORS + 1))
+                    else
+                        SEEN_SCHEMA_IDS["$sid"]="$xml_rel"
+                    fi
+                fi
+                if [[ -n "$spath" ]]; then
+                    if [[ -n "${SEEN_SCHEMA_PATHS[$spath]+x}" ]]; then
+                        echo "[ERROR] Duplicate GSettings schema path \"$spath\" found in ${SEEN_SCHEMA_PATHS[$spath]} and $xml_rel"
+                        ERRORS=$((ERRORS + 1))
+                    else
+                        SEEN_SCHEMA_PATHS["$spath"]="$xml_rel"
+                    fi
+                fi
+            done <<< "$schema_pairs"
+        done
     fi
-done < <(find "$ROOT_DIR/extensions" -type d -name 'schemas' -print0 2>/dev/null)
+done < <(find "$ROOT_DIR/extensions" -type d -name 'schemas' -print0 2>/dev/null | sort -z)
+
+# 6. Validate extension stylesheet.css files (balanced braces, closed comments, .nomon-<slug>- prefix scoping)
+while IFS= read -r -d '' css_file; do
+    css_rel="${css_file#"$ROOT_DIR"/}"
+    ext_slug="$(basename "$(dirname "$css_file")")"
+    if ! awk -v prefix=".nomon-${ext_slug}-" -v file_rel="$css_rel" '
+        BEGIN {
+            in_comment = 0
+            in_str = ""
+            escaped = 0
+            depth = 0
+            sel_buf = ""
+            bad = 0
+        }
+        {
+            line = $0
+            n = length(line)
+            i = 1
+            while (i <= n) {
+                c = substr(line, i, 1)
+                next_c = (i < n) ? substr(line, i + 1, 1) : ""
+
+                if (in_comment) {
+                    if (c == "*" && next_c == "/") {
+                        in_comment = 0
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                    continue
+                }
+
+                if (in_str != "") {
+                    if (escaped) {
+                        escaped = 0
+                    } else if (c == "\\") {
+                        escaped = 1
+                    } else if (c == in_str) {
+                        in_str = ""
+                    }
+                    if (depth == 0) sel_buf = sel_buf c
+                    i += 1
+                    continue
+                }
+
+                if (c == "/" && next_c == "*") {
+                    in_comment = 1
+                    i += 2
+                    continue
+                }
+
+                if (c == "\"" || c == "\x27") {
+                    in_str = c
+                    if (depth == 0) sel_buf = sel_buf c
+                    i += 1
+                    continue
+                }
+
+                if (c == "{") {
+                    if (depth == 0) {
+                        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sel_buf)
+                        if (sel_buf != "" && substr(sel_buf, 1, 1) != "@") {
+                            cnt = split(sel_buf, parts, ",")
+                            for (k = 1; k <= cnt; k++) {
+                                s = parts[k]
+                                gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+                                if (s != "" && index(s, prefix) == 0) {
+                                    printf "[ERROR] Unscoped CSS selector in %s (expected %s prefix): %s\n", file_rel, prefix, s
+                                    bad = 1
+                                }
+                            }
+                        }
+                        sel_buf = ""
+                    }
+                    depth += 1
+                } else if (c == "}") {
+                    depth -= 1
+                    if (depth < 0) {
+                        printf "[ERROR] Unbalanced closing brace in %s at line %d\n", file_rel, NR
+                        bad = 1
+                        depth = 0
+                    }
+                } else if (c == ";" && depth == 0) {
+                    sel_buf = ""
+                } else if (depth == 0) {
+                    sel_buf = sel_buf c
+                }
+
+                i += 1
+            }
+            if (depth == 0) sel_buf = sel_buf " "
+        }
+        END {
+            if (in_comment) {
+                printf "[ERROR] Unclosed CSS block comment in %s\n", file_rel
+                bad = 1
+            }
+            if (depth != 0) {
+                printf "[ERROR] Unbalanced CSS braces in %s (remaining depth: %d)\n", file_rel, depth
+                bad = 1
+            }
+            exit (bad ? 1 : 0)
+        }' "$css_file"; then
+        ERRORS=$((ERRORS + 1))
+    fi
+done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'stylesheet.css' -print0 2>/dev/null | sort -z)
 
 if [[ "$ERRORS" -gt 0 ]]; then
     echo "==> Found $ERRORS error(s) and $WARNINGS warning(s)."

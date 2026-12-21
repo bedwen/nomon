@@ -4,9 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SLUG="${1:-}"
 TITLE="${2:-}"
+DESCRIPTION="${3:-Lightweight, conflict-free GNOME Shell extension built with Nomon.}"
 
 if [[ -z "$SLUG" ]]; then
-    echo "Usage: $0 <slug> [\"Display Name\"]" >&2
+    echo "Usage: $0 <slug> [\"Display Name\"] [\"Description\"]" >&2
     exit 1
 fi
 
@@ -29,18 +30,83 @@ UUID="${SLUG}@nomon.local"
 SCHEMA_ID="org.gnome.shell.extensions.nomon-${SLUG}"
 SCHEMA_PATH="/org/gnome/shell/extensions/nomon-${SLUG}/"
 
-mkdir -p "$EXT_DIR/schemas"
+to_pascal_case() {
+    local input="$1"
+    local result=""
+    local part
+    local IFS='-'
+    for part in $input; do
+        [[ -z "$part" ]] && continue
+        result+="${part^}"
+    done
+    printf '%s\n' "$result"
+}
 
-cat > "$EXT_DIR/metadata.json" <<EOF
+json_escape_bash() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+}
+
+write_metadata_json() {
+    local out_file="$1"
+    if command -v jq >/dev/null 2>&1; then
+        jq -n \
+            --arg uuid "$UUID" \
+            --arg name "$TITLE" \
+            --arg description "$DESCRIPTION" \
+            --arg schema "$SCHEMA_ID" \
+            '{
+                uuid: $uuid,
+                name: $name,
+                description: $description,
+                "shell-version": ["50", "51"],
+                "settings-schema": $schema,
+                version: 1
+            }' > "$out_file"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import json, sys
+data = {
+    "uuid": sys.argv[1],
+    "name": sys.argv[2],
+    "description": sys.argv[3],
+    "shell-version": ["50", "51"],
+    "settings-schema": sys.argv[4],
+    "version": 1,
+}
+with open(sys.argv[5], "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2, ensure_ascii=False)
+    fh.write("\n")
+' "$UUID" "$TITLE" "$DESCRIPTION" "$SCHEMA_ID" "$out_file"
+    else
+        local esc_uuid esc_title esc_desc esc_schema
+        esc_uuid="$(json_escape_bash "$UUID")"
+        esc_title="$(json_escape_bash "$TITLE")"
+        esc_desc="$(json_escape_bash "$DESCRIPTION")"
+        esc_schema="$(json_escape_bash "$SCHEMA_ID")"
+        cat > "$out_file" <<EOF
 {
-  "uuid": "${UUID}",
-  "name": "${TITLE}",
-  "description": "Lightweight, conflict-free GNOME Shell extension built with Nomon.",
+  "uuid": "${esc_uuid}",
+  "name": "${esc_title}",
+  "description": "${esc_desc}",
   "shell-version": ["50", "51"],
-  "settings-schema": "${SCHEMA_ID}",
+  "settings-schema": "${esc_schema}",
   "version": 1
 }
 EOF
+    fi
+}
+
+CLASS_NAME="$(to_pascal_case "$SLUG")Extension"
+
+mkdir -p "$EXT_DIR/schemas"
+
+write_metadata_json "$EXT_DIR/metadata.json"
 
 cat > "$EXT_DIR/schemas/${SCHEMA_ID}.gschema.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -73,7 +139,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {watchSetting} from './lib/shared/settings.js';
 
-export default class ${SLUG//-/}Extension extends Extension {
+export default class ${CLASS_NAME} extends Extension {
     enable() {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
@@ -154,6 +220,37 @@ export default class Preferences extends ExtensionPreferences {
     }
 }
 EOF
+
+cat > "$EXT_DIR/test-visual-scenario.sh" <<EOF
+#!/usr/bin/env bash
+# Visual smoke scenario for ${UUID}.
+# Executed INSIDE an isolated dbus session by scripts/test-visual.sh.
+set -uo pipefail
+
+UUID="\$1"
+OUT_DIR="\$2"
+LOG_FILE="\$3"
+MODE="\${4:-${SLUG}}"
+
+SCRIPT_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="\$(cd "\$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=../../scripts/visual-scenario.sh
+source "\$ROOT_DIR/scripts/visual-scenario.sh"
+
+visual_harness_init "\$UUID" "\$OUT_DIR" "\$LOG_FILE" "\$MODE" "01-idle.png" "false" || exit 1
+
+shot 01-idle || exit 1
+
+shell_eval_checked "overview_show" "Main.overview.show(); 'overview-open';" >/dev/null || true
+sleep 0.9
+shot 02-overview || true
+shell_eval_checked "overview_hide" "Main.overview.hide(); 'overview-closed';" >/dev/null || true
+sleep 0.6
+
+gnome-extensions info "\$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true
+EOF
+chmod +x "$EXT_DIR/test-visual-scenario.sh"
 
 echo "Created: extensions/$SLUG ($UUID)"
 echo "Next step: make install EXT=$SLUG"

@@ -14,29 +14,45 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # shellcheck source=../../scripts/visual-scenario.sh
 source "$ROOT_DIR/scripts/visual-scenario.sh"
 
-DEMO_APP="$OUT_DIR/inset-demo-window.js"
-DEMO_PID=0
+DEMO_APP_1="$OUT_DIR/inset-demo-window-1.js"
+DEMO_APP_2="$OUT_DIR/inset-demo-window-2.js"
+DEMO_PID_1=0
+DEMO_PID_2=0
 
 inset_cleanup() {
-    [[ "$DEMO_PID" != "0" ]] && kill "$DEMO_PID" 2>/dev/null || true
-    rm -f "$DEMO_APP"
+    [[ "$DEMO_PID_1" != "0" ]] && kill "$DEMO_PID_1" 2>/dev/null || true
+    [[ "$DEMO_PID_2" != "0" ]] && kill "$DEMO_PID_2" 2>/dev/null || true
+    rm -f "$DEMO_APP_1" "$DEMO_APP_2"
 }
 visual_register_cleanup inset_cleanup
 
 visual_harness_init "$UUID" "$OUT_DIR" "$LOG_FILE" "$MODE" \
-    "01-idle.png 02-padded-window.png 03-auto-tile.png" "false" || exit 1
+    "01-idle.png 02-padded-window.png 03-auto-tile.png" "true" || exit 1
+
+count_inset_windows() {
+    local eval_out
+    eval_out="$(shell_eval_checked "verify_inset_window" "
+        (() => {
+            const wins = global.get_window_actors()
+                .map(a => a.meta_window)
+                .filter(w => w && (w.get_title?.() ?? '').startsWith('inset-visual-test'));
+            return String(wins.length);
+        })();")" || return 1
+    printf '%s\n' "$eval_out" | sed -nE "s/.*'\"?([0-9]+)\"?'.*/\1/p" | head -n 1
+}
 
 # 1. Idle desktop verification with Nomon Inset enabled
 shot 01-idle || exit 1
+metrics_init || exit 1
 
-# 2. Spawn a lightweight GTK 4 window and maximize it to exercise auto-pad-maximize
-cat >"$DEMO_APP" <<'EOF'
+# 2. Spawn first lightweight GTK 4 window and maximize it to exercise auto-pad-maximize
+cat >"$DEMO_APP_1" <<'EOF'
 import Gtk from 'gi://Gtk?version=4.0';
-const app = new Gtk.Application({application_id: 'local.nomon.TestInsetWindow'});
+const app = new Gtk.Application({application_id: 'local.nomon.TestInsetWindowOne'});
 app.connect('activate', () => {
     const win = new Gtk.ApplicationWindow({
         application: app,
-        title: 'inset-visual-test',
+        title: 'inset-visual-test-1',
         default_width: 640,
         default_height: 420,
     });
@@ -53,27 +69,73 @@ app.connect('activate', () => {
 app.run([]);
 EOF
 
+cat >"$DEMO_APP_2" <<'EOF'
+import Gtk from 'gi://Gtk?version=4.0';
+const app = new Gtk.Application({application_id: 'local.nomon.TestInsetWindowTwo'});
+app.connect('activate', () => {
+    const win = new Gtk.ApplicationWindow({
+        application: app,
+        title: 'inset-visual-test-2',
+        default_width: 560,
+        default_height: 380,
+    });
+    const css = new Gtk.CssProvider();
+    css.load_from_string('window { background: #262932; color: #f5f5f7; }');
+    Gtk.StyleContext.add_provider_for_display(
+        win.get_display(),
+        css,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    );
+    win.present();
+});
+app.run([]);
+EOF
+
 WAYLAND_NAME="$(grep -oE "Using Wayland display name '[^']+'" "$LOG_FILE" | tail -n 1 | sed -E "s/.*'([^']+)'/\1/")"
 echo "[scenario] Wayland display: ${WAYLAND_NAME:-unknown}"
-WAYLAND_DISPLAY="$WAYLAND_NAME" GDK_BACKEND=wayland gjs -m "$DEMO_APP" >/dev/null 2>&1 &
-DEMO_PID=$!
+WAYLAND_DISPLAY="$WAYLAND_NAME" GDK_BACKEND=wayland gjs -m "$DEMO_APP_1" >/dev/null 2>&1 &
+DEMO_PID_1=$!
 sleep 2.5
 
-WINDOW_COUNT="$(shell_eval_checked "verify_inset_window" "
-    (() => {
-        const wins = global.get_window_actors()
-            .map(a => a.meta_window)
-            .filter(w => w && w.get_title?.() === 'inset-visual-test');
-        return String(wins.length);
-    })();")" || exit 1
-echo "[scenario] Inset test windows detected: $WINDOW_COUNT"
+WINDOW_COUNT="$(count_inset_windows)" || exit 1
+echo "[scenario] Inset test windows detected after first launch: ${WINDOW_COUNT:-0}"
+if [[ -z "$WINDOW_COUNT" || "$WINDOW_COUNT" -lt 1 ]]; then
+    echo "[scenario] ERROR: Expected at least 1 inset test window, detected ${WINDOW_COUNT:-0}." >&2
+    exit 1
+fi
 shot 02-padded-window || exit 1
 
-# 3. Toggle auto-tile mode and verify layout recalculation without errors
+# 3. Spawn a second window so multi-window BSP auto-tiling and WindowMotionService animations execute
+WAYLAND_DISPLAY="$WAYLAND_NAME" GDK_BACKEND=wayland gjs -m "$DEMO_APP_2" >/dev/null 2>&1 &
+DEMO_PID_2=$!
+sleep 2.0
+
+WINDOW_COUNT="$(count_inset_windows)" || exit 1
+echo "[scenario] Inset test windows detected after second launch: ${WINDOW_COUNT:-0}"
+if [[ -z "$WINDOW_COUNT" || "$WINDOW_COUNT" -lt 2 ]]; then
+    echo "[scenario] ERROR: Expected at least 2 inset test windows for multi-window tiling, detected ${WINDOW_COUNT:-0}." >&2
+    exit 1
+fi
+
+# 4. Measure frame times across auto-tile enable, gap rebalance, and auto-tile disable
+metrics_start "auto-tile-enable" || exit 1
 set_pref "set_boolean('auto-tile', true)" || exit 1
 sleep 1.0
+metrics_stop || exit 1
 shot 03-auto-tile || exit 1
+
+metrics_start "gap-rebalance" || exit 1
+set_pref "set_int('side-gap', 24)" || exit 1
+sleep 0.6
+set_pref "set_int('side-gap', 12)" || exit 1
+sleep 0.6
+metrics_stop || exit 1
+
+metrics_start "auto-tile-disable" || exit 1
 set_pref "set_boolean('auto-tile', false)" || exit 1
-sleep 0.5
+sleep 0.7
+metrics_stop || exit 1
+
+metrics_write_report || exit 1
 
 gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true
