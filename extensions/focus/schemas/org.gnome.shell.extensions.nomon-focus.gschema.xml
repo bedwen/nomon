@@ -84,7 +84,7 @@
       <description>Vertical gap below the top panel in standalone fallback mode (pixels).</description>
     </key>
 
-    <key name="toggle-shortcut" type="as">
+    <key name="toggle-focus-shortcut" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;f']</default>
       <summary>Toggle Focus Timer Shortcut</summary>
       <description>Global keyboard shortcut to start or pause the active focus timer.</description>

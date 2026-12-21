@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.gnome.shell.extensions.nomon-clip" path="/org/gnome/shell/extensions/nomon-clip/">
-    <key name="toggle-shortcut" type="as">
+    <key name="toggle-clip-shortcut" type="as">
       <default>['&lt;Super&gt;v']</default>
       <summary>Toggle clipboard palette shortcut</summary>
       <description>Global keyboard shortcut used to open or close the Nomon Clip palette.</description>

@@ -29,7 +29,7 @@ const RESET_KEYS = [
     'notifications-enabled',
     'default-tag',
     'top-margin',
-    'toggle-shortcut',
+    'toggle-focus-shortcut',
 ];
 
 export default class NomonFocusPreferences extends ExtensionPreferences {
@@ -46,7 +46,7 @@ export default class NomonFocusPreferences extends ExtensionPreferences {
 
         // 1. Appearance & Integration
         const appearanceGroup = new Adw.PreferencesGroup({
-            title: 'Appearance & Integration',
+            title: 'Appearance &amp; Integration',
             description: 'Choose how the live countdown appears alongside Nomon Island or in standalone mode.',
         });
 
@@ -129,7 +129,7 @@ export default class NomonFocusPreferences extends ExtensionPreferences {
 
         // 3. Automation & Feedback
         const behaviorGroup = new Adw.PreferencesGroup({
-            title: 'Automation & Feedback',
+            title: 'Automation &amp; Feedback',
             description: 'Control Do Not Disturb, automatic phase transitions, and completion cues.',
         });
 

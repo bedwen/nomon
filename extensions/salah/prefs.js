@@ -132,7 +132,7 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
 
         // 1. Experimental Disclaimer
         const disclaimerGroup = new Adw.PreferencesGroup({
-            title: 'Experimental — Accuracy & Privacy Notice',
+            title: 'Experimental — Accuracy &amp; Privacy Notice',
         });
         const disclaimerRow = new Adw.ActionRow({
             title: 'Offline Astronomical Calculation (Zero Network)',
@@ -203,7 +203,7 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
 
         // 3. Calculation & Calendar
         const calcGroup = new Adw.PreferencesGroup({
-            title: 'Calculation & Calendar',
+            title: 'Calculation &amp; Calendar',
             description: 'All calculation methods are available equally as neutral presets.',
         });
         calcGroup.add(createComboRow(settings, signalIds, {
@@ -241,7 +241,7 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
 
         // 4. Notifications & Reminders
         const notifGroup = new Adw.PreferencesGroup({
-            title: 'Notifications & Reminders',
+            title: 'Notifications &amp; Reminders',
             description: 'Receive local desktop alerts before prayer times begin.',
         });
 

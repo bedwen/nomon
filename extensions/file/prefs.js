@@ -70,7 +70,7 @@ export default class NomonFilePreferences extends ExtensionPreferences {
 
         // 1. Trigger & Behavior
         const triggerGroup = new Adw.PreferencesGroup({
-            title: 'Trigger & Behavior',
+            title: 'Trigger &amp; Behavior',
             description: 'Configure how the radial file action wheel opens and safety limits for local CLI tools.',
         });
         page.add(triggerGroup);
@@ -117,7 +117,7 @@ export default class NomonFilePreferences extends ExtensionPreferences {
 
         // 2. Output Naming & Presets
         const namingGroup = new Adw.PreferencesGroup({
-            title: 'Output Naming & Presets',
+            title: 'Output Naming &amp; Presets',
             description: 'Nomon File never overwrites originals; all outputs are staged in /tmp and verified first.',
         });
         page.add(namingGroup);
