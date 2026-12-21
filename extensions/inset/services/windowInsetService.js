@@ -24,13 +24,26 @@ import {
     computePaddedRect,
     computeTiledRect,
     isEligibleWindow,
+    isTrackableWindow,
     isValidTileSlot,
     rectsMatch,
     sanitizeScaleFactor,
     shouldApplyDockClearance,
+    shouldWindowInsetHandleGeometry,
+    shouldWindowInsetTrackWindows,
 } from '../logic/insetGeometry.js';
 
 const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
+const GAP_SETTING_KEYS = [
+    'top-gap',
+    'bottom-gap',
+    'side-gap',
+    'inner-gap',
+    'respect-island-top-gap',
+    'island-top-clearance',
+    'respect-dock-gap',
+    'dock-clearance',
+];
 
 function readFrameRect(metaWindow) {
     try {
@@ -135,6 +148,7 @@ export class WindowInsetService {
         this._onManualTile = onManualTile;
 
         this._windowScopes = new Map();
+        this._autoPadScope = null;
         this._managedSlots = new Map();
         this._preMaximizeBounds = new Map();
         this._paddedMaximized = new Set();
@@ -143,9 +157,23 @@ export class WindowInsetService {
         this._pendingWindows = new Map();
         this._flushIdleId = 0;
 
-        this._tracker.connect(this._display, 'window-created', (_display, metaWindow) => {
-            this._trackWindow(metaWindow);
+        this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+        this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
+        this._cachedGaps = null;
+
+        this._tracker.connect(this._settings, 'changed::auto-tile', () => {
+            this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         });
+
+        this._tracker.connect(this._settings, 'changed::auto-pad-maximize', () => {
+            this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
+        });
+
+        for (const key of GAP_SETTING_KEYS) {
+            this._tracker.connect(this._settings, `changed::${key}`, () => {
+                this._cachedGaps = null;
+            });
+        }
 
         this._tracker.connect(this._display, 'grab-op-begin', (_display, metaWindow, grabOp) => {
             if (!metaWindow || isObjectDisposed(metaWindow))
@@ -177,44 +205,139 @@ export class WindowInsetService {
         });
 
         this._tracker.connect(this._layoutManager, 'monitors-changed', () => {
-            this.reapplyManagedWindows();
+            if (this._shouldHandleGeometry())
+                this.reapplyManagedWindows();
         });
 
         this._tracker.connect(this._display, 'workareas-changed', () => {
-            this.reapplyManagedWindows();
+            if (this._shouldHandleGeometry())
+                this.reapplyManagedWindows();
         });
 
         this._tracker.addCleanup(() => {
-            this._flushIdleId = 0;
+            this._cancelPendingFlush();
+            this._cachedGaps = null;
+            this._detachAutoPadTracking();
+            this._clearWindowScopes();
             this._pendingWindows.clear();
             this._adjustingWindows.clear();
             this._managedSlots.clear();
             this._preMaximizeBounds.clear();
             this._paddedMaximized.clear();
             this._grabbedWindows.clear();
-            this._windowScopes.clear();
         });
 
-        this._trackExistingWindows();
+        this.syncTrackingState();
     }
 
     _readGapSettings() {
-        return {
-            topGap: this._settings.get_int('top-gap'),
-            bottomGap: this._settings.get_int('bottom-gap'),
-            sideGap: this._settings.get_int('side-gap'),
-            innerGap: this._settings.get_int('inner-gap'),
-            respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
-            islandTopClearance: this._settings.get_int('island-top-clearance'),
-            respectDockGap: this._settings.get_boolean('respect-dock-gap'),
-            dockClearance: this._settings.get_int('dock-clearance'),
-        };
+        if (!this._cachedGaps) {
+            this._cachedGaps = {
+                topGap: this._settings.get_int('top-gap'),
+                bottomGap: this._settings.get_int('bottom-gap'),
+                sideGap: this._settings.get_int('side-gap'),
+                innerGap: this._settings.get_int('inner-gap'),
+                respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
+                islandTopClearance: this._settings.get_int('island-top-clearance'),
+                respectDockGap: this._settings.get_boolean('respect-dock-gap'),
+                dockClearance: this._settings.get_int('dock-clearance'),
+            };
+        }
+        return this._cachedGaps;
+    }
+
+    _isAutoTileEnabled() {
+        return this._autoTileEnabled;
+    }
+
+    _shouldHandleGeometry() {
+        return shouldWindowInsetHandleGeometry({
+            autoTileEnabled: this._isAutoTileEnabled(),
+        });
     }
 
     _isAutoPadEnabled() {
-        if (this._settings.get_boolean('auto-tile'))
+        return shouldWindowInsetTrackWindows({
+            autoTileEnabled: this._isAutoTileEnabled(),
+            autoPadMaximize: this._autoPadMaximize,
+        });
+    }
+
+    _cancelPendingFlush() {
+        if (this._flushIdleId) {
+            this._tracker.removeSource(this._flushIdleId);
+            this._flushIdleId = 0;
+        }
+    }
+
+    _attachAutoPadTracking() {
+        if (this._tracker.disposed || this._autoPadScope)
+            return;
+
+        const scope = this._tracker.createScope();
+        this._autoPadScope = scope;
+
+        scope.connect(this._display, 'window-created', (_display, metaWindow) => {
+            if (!this._isAutoPadEnabled())
+                return;
+            this._trackWindow(metaWindow);
+        });
+    }
+
+    _detachAutoPadTracking() {
+        if (this._autoPadScope) {
+            const scope = this._autoPadScope;
+            this._autoPadScope = null;
+            scope.dispose();
+        }
+    }
+
+    _clearWindowScopes({keepManaged = false} = {}) {
+        for (const [metaWindow, scope] of Array.from(this._windowScopes.entries())) {
+            if (keepManaged && this._managedSlots.has(metaWindow))
+                continue;
+            this._windowScopes.delete(metaWindow);
+            scope.dispose();
+        }
+    }
+
+    /**
+     * Synchronizes proactive per-window tracking and manual slot ownership when
+     * `auto-tile` or `auto-pad-maximize` is toggled.
+     */
+    syncTrackingState() {
+        if (this._tracker.disposed)
+            return;
+
+        this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+        this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
+
+        if (this._isAutoTileEnabled()) {
+            this._cancelPendingFlush();
+            this._pendingWindows.clear();
+            this._managedSlots.clear();
+            this._paddedMaximized.clear();
+            this._detachAutoPadTracking();
+            this._clearWindowScopes();
+            return;
+        }
+
+        if (this._isAutoPadEnabled()) {
+            this._attachAutoPadTracking();
+            this._trackExistingWindows();
+        } else {
+            this._detachAutoPadTracking();
+            this._clearWindowScopes({keepManaged: true});
+        }
+    }
+
+    _isWindowTrackable(metaWindow) {
+        if (isObjectDisposed(metaWindow))
             return false;
-        return Boolean(this._settings.get_boolean('auto-pad-maximize'));
+
+        return isTrackableWindow(extractEligibilityInfo(metaWindow), {
+            normalWindowType: Meta.WindowType.NORMAL,
+        });
     }
 
     _isWindowEligible(metaWindow) {
@@ -324,6 +447,9 @@ export class WindowInsetService {
             return;
 
         if (this._windowScopes.has(metaWindow))
+            return;
+
+        if (!this._isWindowTrackable(metaWindow))
             return;
 
         const scope = this._tracker.createScope();
@@ -452,12 +578,17 @@ export class WindowInsetService {
         const batch = Array.from(this._pendingWindows.entries());
         this._pendingWindows.clear();
 
+        const gaps = this._readGapSettings();
+        const envClearances = this._getEnvironmentClearances?.() ?? {};
+
         for (const [metaWindow, request] of batch) {
             if (request.restore) {
                 this._restorePreMaximizeBounds(metaWindow);
             } else {
                 this._applySlotNow(metaWindow, request.slot, {
                     fromAutoMaximize: request.fromAutoMaximize,
+                    gaps,
+                    envClearances,
                 });
             }
         }
@@ -546,7 +677,11 @@ export class WindowInsetService {
         }
     }
 
-    _applySlotNow(metaWindow, slot, {fromAutoMaximize = false} = {}) {
+    _applySlotNow(metaWindow, slot, {
+        fromAutoMaximize = false,
+        gaps = null,
+        envClearances = null,
+    } = {}) {
         if (this._tracker.disposed || isObjectDisposed(metaWindow))
             return false;
 
@@ -571,25 +706,25 @@ export class WindowInsetService {
         if (!this._managedSlots.has(metaWindow) && !isWindowMaximized(metaWindow))
             this._recordPreMaximizeBounds(metaWindow);
 
-        const gaps = this._readGapSettings();
-        const envClearances = this._getEnvironmentClearances?.() ?? {};
+        const resolvedGaps = gaps ?? this._readGapSettings();
+        const resolvedClearances = envClearances ?? this._getEnvironmentClearances?.() ?? {};
         const dockApplies = shouldApplyDockClearance({
             isPrimaryMonitor: context.isPrimaryMonitor,
             monitorIndex: context.monitorIndex,
             primaryIndex: context.primaryIndex,
-            dockMultiMonitor: envClearances.dockMultiMonitor,
-            dockPreferredMonitor: envClearances.dockPreferredMonitor,
+            dockMultiMonitor: resolvedClearances.dockMultiMonitor,
+            dockPreferredMonitor: resolvedClearances.dockPreferredMonitor,
         });
         const geometryOptions = {
             isPrimaryMonitor: context.isPrimaryMonitor,
-            detectedIslandClearance: envClearances.detectedIslandClearance,
-            dockEdge: dockApplies ? envClearances.dockEdge : undefined,
-            detectedDockClearance: dockApplies ? envClearances.detectedDockClearance : 0,
+            detectedIslandClearance: resolvedClearances.detectedIslandClearance,
+            dockEdge: dockApplies ? resolvedClearances.dockEdge : undefined,
+            detectedDockClearance: dockApplies ? resolvedClearances.detectedDockClearance : 0,
             scaleFactor: context.scaleFactor,
         };
         const targetRect = slot === TILE_SLOTS.FILL
-            ? computePaddedRect(context.workArea, gaps, geometryOptions)
-            : computeTiledRect(context.workArea, slot, gaps, geometryOptions);
+            ? computePaddedRect(context.workArea, resolvedGaps, geometryOptions)
+            : computeTiledRect(context.workArea, slot, resolvedGaps, geometryOptions);
 
         if (!targetRect)
             return false;
@@ -700,9 +835,11 @@ export class WindowInsetService {
     /**
      * Re-applies padded/tiled bounds to all windows currently tracked in a
      * Nomon Inset slot (e.g., after gap preference or monitor layout changes).
+     * No-op while auto-tile is enabled so AutoTileService remains the single
+     * geometry authority.
      */
     reapplyManagedWindows() {
-        if (this._tracker.disposed)
+        if (this._tracker.disposed || !this._shouldHandleGeometry())
             return;
 
         for (const [metaWindow, slot] of Array.from(this._managedSlots.entries())) {

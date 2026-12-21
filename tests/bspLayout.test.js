@@ -14,6 +14,7 @@ import {
     describe,
     test,
 } from './harness.js';
+import {readTextFile} from '../shared/async.js';
 
 import {
     AUTO_TILE_KEYBINDING_KEYS,
@@ -29,6 +30,7 @@ import {
     reconcileTree,
     removeLeaf,
     rotateSplitForLeaf,
+    shouldScheduleAutoTileRelayout,
     swapLeaves,
 } from '../extensions/inset/logic/bspLayout.js';
 
@@ -197,5 +199,68 @@ describe('bspLayout: reconciliation & edge cases', () => {
         assert(keys.includes('swap-right'));
         assert(keys.includes('swap-up'));
         assert(keys.includes('swap-down'));
+    });
+
+    test('shouldScheduleAutoTileRelayout filters disabled mode, inactive workspaces, and ineligible windows', () => {
+        // Disabled auto-tile never schedules relayout
+        assertEqual(shouldScheduleAutoTileRelayout({
+            autoTileEnabled: false,
+            isInActiveTree: true,
+            isTileable: true,
+            isOnActiveWorkspace: true,
+        }), false);
+
+        // Tileable window on active workspace schedules relayout
+        assertEqual(shouldScheduleAutoTileRelayout({
+            autoTileEnabled: true,
+            isInActiveTree: false,
+            isTileable: true,
+            isOnActiveWorkspace: true,
+        }), true);
+
+        // Window already in active workspace tree (e.g. being minimized/fullscreened/moved away) schedules relayout
+        assertEqual(shouldScheduleAutoTileRelayout({
+            autoTileEnabled: true,
+            isInActiveTree: true,
+            isTileable: false,
+            isOnActiveWorkspace: false,
+        }), true);
+
+        // Event on an inactive workspace does NOT schedule relayout
+        assertEqual(shouldScheduleAutoTileRelayout({
+            autoTileEnabled: true,
+            isInActiveTree: false,
+            isTileable: true,
+            isOnActiveWorkspace: false,
+        }), false);
+
+        // Ineligible/menu/popup/floating window not in active tree does NOT schedule relayout
+        assertEqual(shouldScheduleAutoTileRelayout({
+            autoTileEnabled: true,
+            isInActiveTree: false,
+            isTileable: false,
+            isOnActiveWorkspace: true,
+        }), false);
+    });
+
+    test('AutoTileService scopes listeners when disabled, filters menus/inactive workspaces, and caches settings', async () => {
+        const autoTileSrc = await readTextFile('extensions/inset/services/autoTileService.js');
+
+        // Enabled-only signal scope attached/detached cleanly on toggle
+        assert(autoTileSrc.includes('_enabledScope'), 'AutoTileService must manage a dedicated _enabledScope');
+        assert(autoTileSrc.includes('_attachEnabledListeners'), 'AutoTileService must attach listeners only when enabled');
+        assert(autoTileSrc.includes('_detachEnabledListeners'), 'AutoTileService must detach listeners cleanly when disabled');
+        assert(autoTileSrc.includes('this._enabledScope.createScope()'),
+            'Per-window scopes must be children of _enabledScope');
+
+        // Ineligible window and inactive workspace filtering
+        assert(autoTileSrc.includes('isTrackableWindow'), 'AutoTileService must filter ineligible windows before creating scopes');
+        assert(autoTileSrc.includes('shouldScheduleAutoTileRelayout'), 'AutoTileService must gate relayouts via shouldScheduleAutoTileRelayout');
+        assert(autoTileSrc.includes('_isWindowInActiveWorkspaceTree'), 'AutoTileService must distinguish active workspace trees from inactive ones');
+
+        // GSettings caching and single clearances lookup outside per-monitor loop
+        assert(autoTileSrc.includes('_cachedGaps'), 'AutoTileService must cache GSettings gap values');
+        assert(autoTileSrc.includes('this._getMonitorLayoutInfo(monitorIndex, gaps, envClearances)'),
+            'AutoTileService must pass pre-fetched envClearances into per-monitor loop');
     });
 });
