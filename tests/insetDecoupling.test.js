@@ -83,9 +83,9 @@ function createMockRevealHarness(settingsInit = {}) {
     };
     const microChanges = [];
     const geometry = new IslandGeometryCalculator(settings, {
-        compactView: {actor: {is_finalized: () => false}},
-        microCapsuleView: {actor: {is_finalized: () => false}, getDotCount: () => 2, hasStatusDot: () => false},
-        expandedView: {actor: {is_finalized: () => false}},
+        compactView: {actor: {is_finalized: () => false, set_style: () => {}}},
+        microCapsuleView: {actor: {is_finalized: () => false, set_style: () => {}}, getDotCount: () => 2, hasStatusDot: () => false},
+        expandedView: {actor: {is_finalized: () => false, set_style: () => {}}},
         getPrimaryMonitor: () => ({x: 0, y: 0, width: 1920, height: 1080}),
         getScaleFactor: () => 1,
         isActorAlive: a => Boolean(a && !a.is_finalized?.()),
@@ -303,6 +303,101 @@ describe('Inset Decoupling: Island Top-Edge Detection & Micro-Capsule Transition
         // Inset framing OFF (e.g. edge-to-edge auto-tile active) -> back to micro-capsule
         reveal.setInsetActive(false);
         assertEqual(reveal.isMicroCapsule, true);
+
+        tracker.dispose();
+    });
+
+    test('IslandRevealController returns to micro-capsule after fullscreen enter/exit while hover-revealed (topEdgeWindowActive)', () => {
+        const {tracker, pill, reveal, microChanges} = createMockRevealHarness({
+            'micro-pill-mode': false,
+        });
+
+        // Rest in micro-capsule via top-edge tiled window with inset-enabled=false
+        reveal.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            monitorHasTopEdgeWindow: true,
+            topPanelHidden: true,
+        });
+        assertEqual(reveal.isMicroPillMode(), true);
+        assertEqual(reveal.isMicroCapsule, true);
+
+        // Hover micro-capsule to reveal full compact pill, then leave so collapse timer is pending
+        pill.hover = true;
+        reveal.revealMicroCapsuleOnHover();
+        assertEqual(reveal.isMicroCapsule, false);
+        pill.hover = false;
+        reveal.handleCompactPointerLeave();
+
+        // Enter fullscreen before collapse timer fires
+        reveal.setFullscreenState({
+            monitorInFullscreen: true,
+            hideInFullscreen: true,
+            monitorHasTopEdgeWindow: true,
+            topPanelHidden: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, true);
+
+        // Exit fullscreen back to same topEdgeWindowActive=true state with pointer away
+        reveal.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            monitorHasTopEdgeWindow: true,
+            topPanelHidden: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(reveal.isMicroPillMode(), true);
+        assertEqual(reveal.isMicroCapsule, true);
+        assertEqual(microChanges.at(-1)?.isMicroCapsule, true);
+
+        tracker.dispose();
+    });
+
+    test('IslandRevealController returns to micro-capsule after fullscreen enter/exit while hover-revealed (micro-pill-mode)', () => {
+        const {tracker, pill, reveal, microChanges} = createMockRevealHarness({
+            'micro-pill-mode': true,
+        });
+
+        assertEqual(reveal.isMicroPillMode(), true);
+        assertEqual(reveal.isMicroCapsule, true);
+
+        // Hover micro-capsule to reveal full compact pill
+        pill.hover = true;
+        reveal.revealMicroCapsuleOnHover();
+        assertEqual(reveal.isMicroCapsule, false);
+
+        // Enter fullscreen while hovered
+        reveal.setFullscreenState({
+            monitorInFullscreen: true,
+            hideInFullscreen: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, true);
+
+        // Exit fullscreen with pointer away -> must cleanly return to micro-capsule
+        pill.hover = false;
+        reveal.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(reveal.isMicroCapsule, true);
+        assertEqual(microChanges.at(-1)?.isMicroCapsule, true);
+
+        // If pointer IS still hovering on fullscreen exit, stay in full compact pill
+        pill.hover = true;
+        reveal.revealMicroCapsuleOnHover();
+        assertEqual(reveal.isMicroCapsule, false);
+        reveal.setFullscreenState({
+            monitorInFullscreen: true,
+            hideInFullscreen: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, true);
+        reveal.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(reveal.isMicroCapsule, false);
 
         tracker.dispose();
     });

@@ -32,6 +32,7 @@ export class FullscreenRevealCoordinator {
         motionEventType = 3,
         eventPropagate = false,
         onCancelAllHoverTimers = null,
+        onClearMicroReveal = null,
         onCollapseToCompact = null,
         onClearShrinking = null,
         onSyncMicroCapsule = null,
@@ -55,6 +56,7 @@ export class FullscreenRevealCoordinator {
         this._eventPropagate = eventPropagate;
 
         this._onCancelAllHoverTimers = onCancelAllHoverTimers;
+        this._onClearMicroReveal = onClearMicroReveal;
         this._onCollapseToCompact = onCollapseToCompact;
         this._onClearShrinking = onClearShrinking;
         this._onSyncMicroCapsule = onSyncMicroCapsule;
@@ -332,6 +334,8 @@ export class FullscreenRevealCoordinator {
         const {shouldHide, shouldInhibitUnredirect} = this._fullscreenState.getSnapshot();
         if (shouldHide)
             this._onCancelAllHoverTimers?.();
+        if (shouldHide)
+            this._onClearMicroReveal?.();
 
         let deferredUnredirectRelease = false;
         if (this._hiddenForFullscreen !== shouldHide) {
