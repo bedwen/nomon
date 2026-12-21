@@ -3,6 +3,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_SLUG="${1:-}"
+TMP_XDG_DIRS=()
+
+cleanup_tmp_xdg() {
+    local dir
+    for dir in "${TMP_XDG_DIRS[@]}"; do
+        [[ -n "$dir" && -d "$dir" ]] && rm -rf "$dir"
+    done
+}
+trap cleanup_tmp_xdg EXIT
 
 run_visual_test() {
     local SLUG="$1"
@@ -44,13 +53,18 @@ run_visual_test() {
     mkdir -p "$OUT_DIR"
     rm -f "$OUT_DIR"/*.png "$LOG_FILE" "$STATUS_FILE" "$METRICS_FILE"
 
-    "$ROOT_DIR/scripts/build.sh" --install "$SLUG"
+    local TMP_XDG_DATA_HOME
+    TMP_XDG_DATA_HOME="$(mktemp -d /tmp/nomon-visual-xdg.XXXXXX)"
+    TMP_XDG_DIRS+=("$TMP_XDG_DATA_HOME")
+
+    XDG_DATA_HOME="$TMP_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install "$SLUG"
 
     echo "==> Running isolated headless GNOME Shell visual test for $UUID (mode: $SCENARIO_MODE)..."
 
-    # GSETTINGS_BACKEND=memory keeps the user's real dconf settings untouched.
+    # Isolate both GSETTINGS_BACKEND and XDG_DATA_HOME so the user's real dconf
+    # settings and ~/.local/share/gnome-shell/extensions remain untouched.
     local SCENARIO_RC=0
-    GSETTINGS_BACKEND=memory dbus-run-session -- bash "$SCENARIO_FILE" "$UUID" "$OUT_DIR" "$LOG_FILE" "$SCENARIO_MODE" || SCENARIO_RC=$?
+    XDG_DATA_HOME="$TMP_XDG_DATA_HOME" GSETTINGS_BACKEND=memory dbus-run-session -- bash "$SCENARIO_FILE" "$UUID" "$OUT_DIR" "$LOG_FILE" "$SCENARIO_MODE" || SCENARIO_RC=$?
 
     echo "==> Captures:"
     shopt -s nullglob

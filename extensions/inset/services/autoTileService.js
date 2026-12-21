@@ -9,6 +9,7 @@
  * relayouts, Wayland unmaximize confirmation, and re-entrancy protection.
  */
 
+import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -17,6 +18,7 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     SWAP_DIRECTIONS,
     computeBspRects,
+    containsLeaf,
     findNeighborLeaf,
     reconcileTree,
     rotateSplitForLeaf,
@@ -27,9 +29,24 @@ import {
     computePaddedRect,
     isEligibleWindow,
     rectsMatch,
+    sanitizeScaleFactor,
+    shouldApplyDockClearance,
 } from '../logic/insetGeometry.js';
 
 const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
+const RELAYOUT_DEBOUNCE_MS = 50;
+
+function isWindowMoveOrResizeGrab(grabOp) {
+    if (grabOp === undefined || grabOp === null)
+        return false;
+    if (Meta.GrabOp?.NONE !== undefined && grabOp === Meta.GrabOp.NONE)
+        return false;
+    if (Meta.GrabOp?.COMPOSITOR !== undefined && grabOp === Meta.GrabOp.COMPOSITOR)
+        return false;
+    if (Meta.GrabOp?.WAYLAND_POPUP !== undefined && grabOp === Meta.GrabOp.WAYLAND_POPUP)
+        return false;
+    return true;
+}
 
 function isWindowMaximized(metaWindow) {
     if (typeof metaWindow.is_maximized === 'function')
@@ -105,6 +122,7 @@ export class AutoTileService {
         layoutManager = Main.layoutManager,
         getEnvironmentClearances = null,
         animateWindow = null,
+        onUnfloatWindow = null,
     } = {}) {
         this._tracker = tracker;
         this._settings = settings;
@@ -113,27 +131,54 @@ export class AutoTileService {
         this._layoutManager = layoutManager;
         this._getEnvironmentClearances = getEnvironmentClearances;
         this._animateWindow = animateWindow;
+        this._onUnfloatWindow = onUnfloatWindow;
 
         this._trees = new Map(); // key: `${wsIndex}:${monitorIndex}` -> BSP tree
         this._floatingWindowIds = new Set();
         this._windowScopes = new Map();
-        this._layoutIdleId = 0;
+        this._layoutTimerId = 0;
         this._applyingLayout = false;
+        this._relayoutPendingWhileApplying = false;
 
         this._tracker.connect(this._display, 'window-created', (_display, metaWindow) => {
+            if (!this.isEnabled())
+                return;
             this._trackWindow(metaWindow);
-            if (this.isEnabled())
-                this.scheduleRelayout();
+            this.scheduleRelayout();
         });
 
-        this._tracker.connect(this._display, 'window-entered-monitor', () => {
-            if (this.isEnabled())
+        this._tracker.connect(this._display, 'grab-op-begin', (_display, metaWindow, grabOp) => {
+            if (!this.isEnabled() || this._applyingLayout)
+                return;
+            if (!metaWindow || isObjectDisposed(metaWindow))
+                return;
+            if (!isWindowMoveOrResizeGrab(grabOp))
+                return;
+
+            const id = getWindowId(metaWindow);
+            if (id === null || this._floatingWindowIds.has(id))
+                return;
+
+            if (this._isWindowInAnyTree(id)) {
+                this._floatingWindowIds.add(id);
                 this.scheduleRelayout();
+            }
         });
 
-        this._tracker.connect(this._display, 'window-left-monitor', () => {
-            if (this.isEnabled())
-                this.scheduleRelayout();
+        this._tracker.connect(this._display, 'window-entered-monitor', (_display, _monitor, metaWindow) => {
+            if (!this.isEnabled())
+                return;
+            if (metaWindow && !this._isWindowRelevantForActiveWorkspace(metaWindow))
+                return;
+            this.scheduleRelayout();
+        });
+
+        this._tracker.connect(this._display, 'window-left-monitor', (_display, _monitor, metaWindow) => {
+            if (!this.isEnabled())
+                return;
+            if (metaWindow && !this._isWindowRelevantForActiveWorkspace(metaWindow))
+                return;
+            this.scheduleRelayout();
         });
 
         this._tracker.connect(this._display, 'workareas-changed', () => {
@@ -159,20 +204,131 @@ export class AutoTileService {
         }
 
         this._tracker.addCleanup(() => {
-            this._layoutIdleId = 0;
+            this._cancelScheduledRelayout();
             this._applyingLayout = false;
+            this._relayoutPendingWhileApplying = false;
             this._trees.clear();
             this._floatingWindowIds.clear();
-            this._windowScopes.clear();
+            this._clearWindowScopes();
         });
 
-        this._trackExistingWindows();
-        if (this.isEnabled())
+        if (this.isEnabled()) {
+            this._trackExistingWindows();
             this.scheduleRelayout();
+        }
     }
 
     isEnabled() {
         return Boolean(this._settings.get_boolean('auto-tile'));
+    }
+
+    /**
+     * Synchronizes internal per-window tracking and layout state when the
+     * `auto-tile` setting is toggled on or off.
+     */
+    syncEnabledState() {
+        if (this._tracker.disposed)
+            return;
+
+        if (this.isEnabled()) {
+            this._trackExistingWindows();
+            this.scheduleRelayout({immediate: true});
+        } else {
+            this._cancelScheduledRelayout();
+            this._trees.clear();
+            this._clearWindowScopes();
+        }
+    }
+
+    /**
+     * Marks a window as floating so Auto-Tile does not snap it back into the
+     * BSP tree (e.g. after the user invokes a manual tiling shortcut).
+     */
+    markWindowFloating(metaWindow) {
+        if (this._tracker.disposed || !this.isEnabled() || !metaWindow || isObjectDisposed(metaWindow))
+            return false;
+
+        const id = getWindowId(metaWindow);
+        if (id === null)
+            return false;
+
+        const wasFloating = this._floatingWindowIds.has(id);
+        this._floatingWindowIds.add(id);
+
+        if (!wasFloating && this._isWindowInAnyTree(id))
+            this.scheduleRelayout();
+
+        return true;
+    }
+
+    _isWindowInAnyTree(id) {
+        for (const tree of this._trees.values()) {
+            if (containsLeaf(tree, id))
+                return true;
+        }
+        return false;
+    }
+
+    _isWindowRelevantForActiveWorkspace(metaWindow) {
+        if (isObjectDisposed(metaWindow))
+            return false;
+
+        const id = getWindowId(metaWindow);
+        if (id !== null && this._isWindowInAnyTree(id))
+            return true;
+
+        if (!this._isWindowTileable(metaWindow))
+            return false;
+
+        const activeWs = this._getActiveWorkspace();
+        if (!activeWs)
+            return true;
+
+        try {
+            const winWs = metaWindow.get_workspace?.();
+            if (winWs && winWs !== activeWs)
+                return false;
+        } catch {
+            // Fall through
+        }
+
+        return true;
+    }
+
+    _cancelScheduledRelayout() {
+        if (this._layoutTimerId) {
+            this._tracker.removeSource(this._layoutTimerId);
+            this._layoutTimerId = 0;
+        }
+    }
+
+    _clearWindowScopes() {
+        for (const scope of this._windowScopes.values())
+            scope.dispose();
+        this._windowScopes.clear();
+    }
+
+    _showOsdFeedback(iconName, label, metaWindow = null) {
+        try {
+            if (!Main.osdWindowManager?.show)
+                return;
+
+            let monitorIndex = this._layoutManager?.primaryIndex ?? -1;
+            if (metaWindow && !isObjectDisposed(metaWindow)) {
+                try {
+                    const winMonitor = metaWindow.get_monitor?.();
+                    if (Number.isInteger(winMonitor) && winMonitor >= 0)
+                        monitorIndex = winMonitor;
+                } catch {
+                    // Use primary monitor fallback
+                }
+            }
+
+            const icon = new Gio.ThemedIcon({name: iconName});
+            Main.osdWindowManager.show(monitorIndex, icon, label);
+        } catch {
+            // OSD unavailable in headless or mocked environments
+        }
     }
 
     _readGapSettings() {
@@ -186,6 +342,25 @@ export class AutoTileService {
             respectDockGap: this._settings.get_boolean('respect-dock-gap'),
             dockClearance: this._settings.get_int('dock-clearance'),
         };
+    }
+
+    _getMonitorScale(monitorIndex) {
+        try {
+            const monitor = this._layoutManager.monitors?.[monitorIndex];
+            if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
+                return sanitizeScaleFactor(monitor.geometry_scale);
+        } catch {
+            // Fall through
+        }
+
+        try {
+            if (typeof this._display.get_monitor_scale === 'function')
+                return sanitizeScaleFactor(this._display.get_monitor_scale(monitorIndex));
+        } catch {
+            // Fall through
+        }
+
+        return 1;
     }
 
     _isWindowTileable(metaWindow) {
@@ -266,7 +441,7 @@ export class AutoTileService {
         }
     }
 
-    _getInnerRectForMonitor(monitorIndex, gaps) {
+    _getMonitorLayoutInfo(monitorIndex, gaps) {
         let workArea = null;
         try {
             workArea = this._layoutManager.getWorkAreaForMonitor(monitorIndex);
@@ -276,10 +451,19 @@ export class AutoTileService {
         if (!workArea)
             return null;
 
-        const isPrimaryMonitor = monitorIndex === this._layoutManager.primaryIndex;
+        const primaryIndex = this._layoutManager.primaryIndex;
+        const isPrimaryMonitor = monitorIndex === primaryIndex;
+        const scaleFactor = this._getMonitorScale(monitorIndex);
         const envClearances = this._getEnvironmentClearances?.() ?? {};
+        const dockApplies = shouldApplyDockClearance({
+            isPrimaryMonitor,
+            monitorIndex,
+            primaryIndex,
+            dockMultiMonitor: envClearances.dockMultiMonitor,
+            dockPreferredMonitor: envClearances.dockPreferredMonitor,
+        });
 
-        return computePaddedRect(
+        const innerRect = computePaddedRect(
             {
                 x: workArea.x,
                 y: workArea.y,
@@ -290,10 +474,20 @@ export class AutoTileService {
             {
                 isPrimaryMonitor,
                 detectedIslandClearance: envClearances.detectedIslandClearance,
-                dockEdge: isPrimaryMonitor ? envClearances.dockEdge : undefined,
-                detectedDockClearance: isPrimaryMonitor ? envClearances.detectedDockClearance : 0,
+                dockEdge: dockApplies ? envClearances.dockEdge : undefined,
+                detectedDockClearance: dockApplies ? envClearances.detectedDockClearance : 0,
+                scaleFactor,
             }
         );
+
+        if (!innerRect)
+            return null;
+
+        return {
+            innerRect,
+            innerGap: Math.round(gaps.innerGap * scaleFactor),
+            scaleFactor,
+        };
     }
 
     _getActiveWorkspace() {
@@ -346,15 +540,21 @@ export class AutoTileService {
         return byMonitor;
     }
 
-    scheduleRelayout() {
-        if (this._tracker.disposed || this._layoutIdleId)
+    scheduleRelayout({immediate = false} = {}) {
+        if (this._tracker.disposed)
             return;
 
-        this._layoutIdleId = this._tracker.idle(() => {
-            this._layoutIdleId = 0;
+        this._cancelScheduledRelayout();
+
+        const run = () => {
+            this._layoutTimerId = 0;
             this.relayoutActiveWorkspace();
             return false;
-        });
+        };
+
+        this._layoutTimerId = immediate
+            ? this._tracker.idle(run)
+            : this._tracker.timeout(RELAYOUT_DEBOUNCE_MS, run);
     }
 
     relayoutActiveWorkspace() {
@@ -391,9 +591,11 @@ export class AutoTileService {
                     continue;
                 }
 
-                const innerRect = this._getInnerRectForMonitor(monitorIndex, gaps);
-                if (!innerRect)
+                const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, gaps);
+                if (!layoutInfo)
                     continue;
+
+                const {innerRect, innerGap} = layoutInfo;
 
                 const windowById = new Map();
                 const activeIds = [];
@@ -409,7 +611,7 @@ export class AutoTileService {
                 const nextTree = reconcileTree(prevTree, activeIds, {
                     focusedId,
                     innerRect,
-                    innerGap: gaps.innerGap,
+                    innerGap,
                 });
 
                 if (!nextTree) {
@@ -418,7 +620,7 @@ export class AutoTileService {
                 }
 
                 this._trees.set(key, nextTree);
-                const rects = computeBspRects(nextTree, innerRect, gaps.innerGap);
+                const rects = computeBspRects(nextTree, innerRect, innerGap);
 
                 for (const [id, targetRect] of rects.entries()) {
                     const metaWindow = windowById.get(id);
@@ -526,6 +728,11 @@ export class AutoTileService {
 
         const next = !this.isEnabled();
         this._settings.set_boolean('auto-tile', next);
+        this._showOsdFeedback(
+            next ? 'view-grid-symbolic' : 'window-restore-symbolic',
+            next ? 'Auto-Tile: On' : 'Auto-Tile: Off',
+            this._getFocusedWindow()
+        );
         return true;
     }
 
@@ -541,12 +748,23 @@ export class AutoTileService {
         if (id === null)
             return false;
 
-        if (this._floatingWindowIds.has(id))
+        let nowFloating = false;
+        if (this._floatingWindowIds.has(id)) {
             this._floatingWindowIds.delete(id);
-        else
+            this._onUnfloatWindow?.(focused);
+            nowFloating = false;
+        } else {
             this._floatingWindowIds.add(id);
+            nowFloating = true;
+        }
 
-        this.scheduleRelayout();
+        this._showOsdFeedback(
+            nowFloating ? 'window-restore-symbolic' : 'view-grid-symbolic',
+            nowFloating ? 'Window: Floating' : 'Window: Tiled',
+            focused
+        );
+
+        this.scheduleRelayout({immediate: true});
         return true;
     }
 
@@ -563,7 +781,7 @@ export class AutoTileService {
             return false;
 
         this._trees.set(context.key, rotated);
-        this.scheduleRelayout();
+        this.scheduleRelayout({immediate: true});
         return true;
     }
 
@@ -576,11 +794,11 @@ export class AutoTileService {
             return false;
 
         const gaps = this._readGapSettings();
-        const innerRect = this._getInnerRectForMonitor(context.monitorIndex, gaps);
-        if (!innerRect)
+        const layoutInfo = this._getMonitorLayoutInfo(context.monitorIndex, gaps);
+        if (!layoutInfo)
             return false;
 
-        const rects = computeBspRects(context.tree, innerRect, gaps.innerGap);
+        const rects = computeBspRects(context.tree, layoutInfo.innerRect, layoutInfo.innerGap);
         const neighborId = findNeighborLeaf(rects, context.focusedId, direction);
         if (neighborId === null)
             return false;
@@ -590,7 +808,7 @@ export class AutoTileService {
             return false;
 
         this._trees.set(context.key, swapped);
-        this.scheduleRelayout();
+        this.scheduleRelayout({immediate: true});
         return true;
     }
 

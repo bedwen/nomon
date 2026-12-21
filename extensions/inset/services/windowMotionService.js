@@ -15,16 +15,41 @@ import St from 'gi://St';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-import {computeFlipTransform} from '../logic/insetGeometry.js';
+import {
+    DEFAULT_RECT_TOLERANCE_PX,
+    computeFlipTransform,
+    computeVisualRect,
+    rectsMatch,
+} from '../logic/insetGeometry.js';
 
 export const WINDOW_TRANSITION_DURATION_MS = NOMON_MOTION.transitionMs;
+const WAYLAND_SYNC_TIMEOUT_MS = 60;
+const FLIP_TRANSITION_NAMES = [
+    'translation-x',
+    'translation-y',
+    'scale-x',
+    'scale-y',
+];
+
+function removeFlipTransitions(actor) {
+    if (isObjectDisposed(actor) || typeof actor.remove_transition !== 'function')
+        return;
+
+    for (const name of FLIP_TRANSITION_NAMES) {
+        try {
+            actor.remove_transition(name);
+        } catch {
+            // Transition not active or actor destroyed
+        }
+    }
+}
 
 function resetActorTransform(actor) {
     if (isObjectDisposed(actor))
         return;
 
     try {
-        actor.remove_all_transitions();
+        removeFlipTransitions(actor);
         actor.translation_x = 0;
         actor.translation_y = 0;
         actor.scale_x = 1.0;
@@ -34,15 +59,38 @@ function resetActorTransform(actor) {
     }
 }
 
+function readWindowFrameRect(metaWindow) {
+    try {
+        const frame = metaWindow.get_frame_rect();
+        if (!frame)
+            return null;
+        return {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        };
+    } catch {
+        return null;
+    }
+}
+
 export class WindowMotionService {
     constructor(tracker) {
         this._tracker = tracker;
         this._activeActors = new Set();
+        this._actorGenerations = new Map();
+        this._pendingSyncScopes = new Map();
 
         this._tracker.addCleanup(() => {
+            for (const scope of this._pendingSyncScopes.values())
+                scope.dispose();
+            this._pendingSyncScopes.clear();
+
             for (const actor of this._activeActors)
                 resetActorTransform(actor);
             this._activeActors.clear();
+            this._actorGenerations.clear();
         });
     }
 
@@ -54,35 +102,49 @@ export class WindowMotionService {
         }
     }
 
-    /**
-     * Smoothly transitions `metaWindow`'s compositor actor from `fromRect`
-     * into `toRect` using GPU-composited FLIP transforms.
-     */
-    animateWindow(metaWindow, fromRect, toRect) {
-        if (this._tracker.disposed || isObjectDisposed(metaWindow))
+    _cancelPendingSync(actor) {
+        const scope = this._pendingSyncScopes.get(actor);
+        if (scope) {
+            this._pendingSyncScopes.delete(actor);
+            scope.dispose();
+        }
+    }
+
+    _readCurrentVisualRect(actor, fromRect) {
+        if (!this._activeActors.has(actor))
+            return fromRect;
+
+        try {
+            const visual = computeVisualRect(fromRect, {
+                translationX: actor.translation_x,
+                translationY: actor.translation_y,
+                scaleX: actor.scale_x,
+                scaleY: actor.scale_y,
+            });
+            return visual ?? fromRect;
+        } catch {
+            return fromRect;
+        }
+    }
+
+    _playFlip(actor, fromRect, toRect, generation) {
+        if (this._tracker.disposed || isObjectDisposed(actor))
             return false;
 
-        if (!this._animationsEnabled())
+        if (this._actorGenerations.get(actor) !== generation)
             return false;
 
         const transform = computeFlipTransform(fromRect, toRect);
-        if (!transform)
+        if (!transform) {
+            if (this._activeActors.has(actor)) {
+                this._activeActors.delete(actor);
+                resetActorTransform(actor);
+            }
             return false;
-
-        let actor = null;
-        try {
-            actor = typeof metaWindow.get_compositor_private === 'function'
-                ? metaWindow.get_compositor_private()
-                : null;
-        } catch {
-            actor = null;
         }
 
-        if (!actor || isObjectDisposed(actor))
-            return false;
-
         try {
-            actor.remove_all_transitions();
+            removeFlipTransitions(actor);
             actor.set_pivot_point(0, 0);
             actor.translation_x = transform.translationX;
             actor.translation_y = transform.translationY;
@@ -99,7 +161,11 @@ export class WindowMotionService {
                 duration: WINDOW_TRANSITION_DURATION_MS,
                 mode: Clutter.AnimationMode.EASE_OUT_EXPO,
                 onStopped: () => {
+                    if (this._actorGenerations.get(actor) !== generation)
+                        return;
+
                     this._activeActors.delete(actor);
+                    this._actorGenerations.delete(actor);
                     if (!isObjectDisposed(actor)) {
                         actor.translation_x = 0;
                         actor.translation_y = 0;
@@ -112,8 +178,88 @@ export class WindowMotionService {
             return true;
         } catch {
             this._activeActors.delete(actor);
+            this._actorGenerations.delete(actor);
             resetActorTransform(actor);
             return false;
         }
+    }
+
+    /**
+     * Smoothly transitions `metaWindow`'s compositor actor from `fromRect`
+     * into `toRect` using GPU-composited FLIP transforms.
+     */
+    animateWindow(metaWindow, fromRect, toRect) {
+        if (this._tracker.disposed || isObjectDisposed(metaWindow))
+            return false;
+
+        if (!this._animationsEnabled())
+            return false;
+
+        let actor = null;
+        try {
+            actor = typeof metaWindow.get_compositor_private === 'function'
+                ? metaWindow.get_compositor_private()
+                : null;
+        } catch {
+            actor = null;
+        }
+
+        if (!actor || isObjectDisposed(actor))
+            return false;
+
+        this._cancelPendingSync(actor);
+
+        const effectiveFromRect = this._readCurrentVisualRect(actor, fromRect);
+        const initialTransform = computeFlipTransform(effectiveFromRect, toRect);
+        if (!initialTransform)
+            return false;
+
+        const generation = (this._actorGenerations.get(actor) ?? 0) + 1;
+        this._actorGenerations.set(actor, generation);
+
+        // If the compositor frame has already updated synchronously, play FLIP immediately.
+        const currentFrame = readWindowFrameRect(metaWindow);
+        if (!currentFrame || rectsMatch(currentFrame, toRect, DEFAULT_RECT_TOLERANCE_PX))
+            return this._playFlip(actor, effectiveFromRect, currentFrame ?? toRect, generation);
+
+        // On Wayland, move_resize_frame() configures the client asynchronously.
+        // Wait briefly for size-changed/position-changed so the inverse FLIP
+        // transform aligns with the committed target frame without a 1-frame jump.
+        const scope = this._tracker.createScope();
+        this._pendingSyncScopes.set(actor, scope);
+
+        const flush = useCurrentFrame => {
+            this._cancelPendingSync(actor);
+            if (this._tracker.disposed || isObjectDisposed(actor) || isObjectDisposed(metaWindow))
+                return;
+            const target = useCurrentFrame
+                ? (readWindowFrameRect(metaWindow) ?? toRect)
+                : toRect;
+            this._playFlip(actor, effectiveFromRect, target, generation);
+        };
+
+        const onGeometryChanged = () => {
+            if (isObjectDisposed(metaWindow)) {
+                this._cancelPendingSync(actor);
+                return;
+            }
+            const frame = readWindowFrameRect(metaWindow);
+            if (frame && rectsMatch(frame, toRect, DEFAULT_RECT_TOLERANCE_PX))
+                flush(true);
+        };
+
+        scope.connect(metaWindow, 'size-changed', onGeometryChanged);
+        scope.connect(metaWindow, 'position-changed', onGeometryChanged);
+        scope.connect(actor, 'destroy', () => {
+            this._cancelPendingSync(actor);
+            this._activeActors.delete(actor);
+            this._actorGenerations.delete(actor);
+        });
+        scope.timeout(WAYLAND_SYNC_TIMEOUT_MS, () => {
+            flush(true);
+            return false;
+        });
+
+        return true;
     }
 }

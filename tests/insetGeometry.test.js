@@ -31,10 +31,15 @@ import {
     computeIslandClearance,
     computePaddedRect,
     computeTiledRect,
+    computeVisualRect,
+    findShortcutConflicts,
     isEligibleWindow,
     isValidTileSlot,
+    normalizeAccelerator,
     normalizeGaps,
     rectsMatch,
+    sanitizeScaleFactor,
+    shouldApplyDockClearance,
 } from '../extensions/inset/logic/insetGeometry.js';
 
 describe('insetGeometry: helpers & gap normalization', () => {
@@ -471,5 +476,195 @@ describe('insetGeometry: rectsMatch & isEligibleWindow', () => {
             src.includes('this._scheduleApply(metaWindow, deferred.slot'),
             'windowInsetService must schedule deferred slot application via _scheduleApply'
         );
+    });
+});
+
+describe('insetGeometry: HiDPI scaling, dock eligibility, FLIP visual continuity, and shortcut conflicts', () => {
+    test('sanitizeScaleFactor and normalizeGaps scale gaps and clearances on HiDPI monitors', () => {
+        assertEqual(sanitizeScaleFactor(1), 1);
+        assertEqual(sanitizeScaleFactor(2), 2);
+        assertEqual(sanitizeScaleFactor(0), 1);
+        assertEqual(sanitizeScaleFactor(NaN), 1);
+        assertEqual(sanitizeScaleFactor(8), 4);
+
+        const gaps = {
+            topGap: 12,
+            bottomGap: 12,
+            sideGap: 12,
+            innerGap: 10,
+            respectIslandTopGap: true,
+            islandTopClearance: 0,
+            respectDockGap: true,
+            dockClearance: 0,
+        };
+
+        const hidpi = normalizeGaps(gaps, {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: 40,
+            dockEdge: DOCK_EDGES.BOTTOM,
+            detectedDockClearance: 64,
+            scaleFactor: 2,
+        });
+
+        assertEqual(hidpi.topGap, 104);
+        assertEqual(hidpi.bottomGap, 152);
+        assertEqual(hidpi.leftGap, 24);
+        assertEqual(hidpi.rightGap, 24);
+        assertEqual(hidpi.innerGap, 20);
+
+        const workArea4k = {x: 0, y: 0, width: 3840, height: 2160};
+        const leftHalf = computeTiledRect(workArea4k, TILE_SLOTS.LEFT, gaps, {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: 40,
+            dockEdge: DOCK_EDGES.BOTTOM,
+            detectedDockClearance: 64,
+            scaleFactor: 2,
+        });
+        const rightHalf = computeTiledRect(workArea4k, TILE_SLOTS.RIGHT, gaps, {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: 40,
+            dockEdge: DOCK_EDGES.BOTTOM,
+            detectedDockClearance: 64,
+            scaleFactor: 2,
+        });
+
+        assertEqual(leftHalf.x, 24);
+        assertEqual(leftHalf.y, 104);
+        assertEqual(rightHalf.x - (leftHalf.x + leftHalf.width), 20);
+        assertEqual(rightHalf.x + rightHalf.width, 3840 - 24);
+        assertEqual(leftHalf.y + leftHalf.height, 2160 - 152);
+    });
+
+    test('shouldApplyDockClearance handles primary, secondary, multi-monitor, and preferred-monitor', () => {
+        assertEqual(shouldApplyDockClearance({
+            isPrimaryMonitor: true,
+            monitorIndex: 0,
+            primaryIndex: 0,
+            dockMultiMonitor: false,
+            dockPreferredMonitor: -1,
+        }), true);
+
+        assertEqual(shouldApplyDockClearance({
+            isPrimaryMonitor: false,
+            monitorIndex: 1,
+            primaryIndex: 0,
+            dockMultiMonitor: false,
+            dockPreferredMonitor: -1,
+        }), false);
+
+        assertEqual(shouldApplyDockClearance({
+            isPrimaryMonitor: false,
+            monitorIndex: 1,
+            primaryIndex: 0,
+            dockMultiMonitor: true,
+            dockPreferredMonitor: -1,
+        }), true);
+
+        assertEqual(shouldApplyDockClearance({
+            isPrimaryMonitor: false,
+            monitorIndex: 1,
+            primaryIndex: 0,
+            dockMultiMonitor: false,
+            dockPreferredMonitor: 1,
+        }), true);
+
+        assertEqual(shouldApplyDockClearance({
+            isPrimaryMonitor: true,
+            monitorIndex: 0,
+            primaryIndex: 0,
+            dockMultiMonitor: false,
+            dockPreferredMonitor: 1,
+        }), false);
+    });
+
+    test('computeVisualRect preserves current visual transform when FLIP animation is interrupted', () => {
+        const visual = computeVisualRect(
+            {x: 12, y: 52, width: 900, height: 800},
+            {translationX: 120, translationY: -20, scaleX: 0.5, scaleY: 1.25}
+        );
+        assertDeepEqual(visual, {
+            x: 132,
+            y: 32,
+            width: 450,
+            height: 1000,
+        });
+
+        // Identity transform leaves rect unchanged
+        assertDeepEqual(
+            computeVisualRect({x: 10, y: 20, width: 500, height: 400}, null),
+            {x: 10, y: 20, width: 500, height: 400}
+        );
+
+        // Invalid frame rect returns null
+        assertEqual(computeVisualRect(null, {translationX: 10}), null);
+        assertEqual(computeVisualRect({x: 0, y: 0, width: 0, height: 100}, {}), null);
+    });
+
+    test('normalizeAccelerator and findShortcutConflicts detect internal and GNOME system collisions', () => {
+        assertEqual(normalizeAccelerator('<Super><Alt>Left'), '<Alt><Super>left');
+        assertEqual(normalizeAccelerator('<Alt><Super>left'), '<Alt><Super>left');
+        assertEqual(normalizeAccelerator('<Primary><Super>Right'), '<Control><Super>right');
+        assertEqual(normalizeAccelerator('<Ctrl><Super>Right'), '<Control><Super>right');
+        assertEqual(normalizeAccelerator('disabled'), '');
+        assertEqual(normalizeAccelerator(''), '');
+
+        const conflicts = findShortcutConflicts(
+            [
+                {key: 'tile-left', label: 'Left Half', accelerators: ['<Super><Alt>Left']},
+                {key: 'tile-right', label: 'Right Half', accelerators: ['<Super><Control>Right']},
+                {key: 'tile-top', label: 'Top Half', accelerators: ['<Ctrl><Super>right']},
+            ],
+            [
+                {source: 'GNOME WM', label: 'switch-to-workspace-left', accelerators: ['<Super><Alt>Left']},
+            ]
+        );
+
+        assert(conflicts.has('tile-left'), 'Expected GNOME WM conflict for <Super><Alt>Left');
+        assertEqual(conflicts.get('tile-left')[0].type, 'system');
+        assertEqual(conflicts.get('tile-left')[0].label, 'switch-to-workspace-left');
+
+        assert(conflicts.has('tile-right'), 'Expected internal conflict for duplicate <Super><Control>Right');
+        assertEqual(conflicts.get('tile-right')[0].type, 'internal');
+        assertEqual(conflicts.get('tile-right')[0].label, 'Top Half');
+
+        assert(conflicts.has('tile-top'), 'Expected symmetric internal conflict on tile-top');
+        assertEqual(conflicts.get('tile-top')[0].label, 'Right Half');
+    });
+
+    test('P2 service, prefs, schema, and test-visual.sh contracts stay enforced', async () => {
+        const insetServiceSrc = await readTextFile('extensions/inset/services/windowInsetService.js');
+        assert(insetServiceSrc.includes('_preMaximizeBounds'), 'WindowInsetService must track pre-maximize bounds');
+        assert(insetServiceSrc.includes('grab-op-begin'), 'WindowInsetService must clear managed slots on user grab-op-begin');
+        assert(insetServiceSrc.includes('_restorePreMaximizeBounds'), 'WindowInsetService must restore pre-maximize bounds');
+
+        const autoTileSrc = await readTextFile('extensions/inset/services/autoTileService.js');
+        assert(autoTileSrc.includes('RELAYOUT_DEBOUNCE_MS'), 'AutoTileService must debounce relayouts');
+        assert(autoTileSrc.includes('syncEnabledState'), 'AutoTileService must lazily track windows when enabled');
+        assert(autoTileSrc.includes('markWindowFloating'), 'AutoTileService must support marking manually tiled windows floating');
+        assert(autoTileSrc.includes('osdWindowManager'), 'AutoTileService must show OSD feedback on toggle');
+
+        const envSyncSrc = await readTextFile('extensions/inset/services/environmentSyncService.js');
+        assert(envSyncSrc.includes('_isDockActive'), 'EnvironmentSyncService must verify dock extension is active');
+        assert(envSyncSrc.includes('dash-to-dock@micxgx.gmail.com'), 'EnvironmentSyncService must support Dash-to-Dock UUID');
+        assert(envSyncSrc.includes('multi-monitor'), 'EnvironmentSyncService must read multi-monitor dock setting');
+
+        const motionSrc = await readTextFile('extensions/inset/services/windowMotionService.js');
+        assert(!motionSrc.includes('remove_all_transitions'), 'WindowMotionService must not call blanket remove_all_transitions()');
+        assert(motionSrc.includes('remove_transition'), 'WindowMotionService must remove only FLIP property transitions');
+        assert(motionSrc.includes('computeVisualRect'), 'WindowMotionService must preserve visual transform on interruption');
+
+        const schemaSrc = await readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml');
+        assert(!schemaSrc.includes('&lt;Super&gt;&lt;Alt&gt;Left'), 'Schema must not default to conflicting <Super><Alt>Left');
+        assert(!schemaSrc.includes('&lt;Super&gt;&lt;Alt&gt;Right'), 'Schema must not default to conflicting <Super><Alt>Right');
+        assert(!schemaSrc.includes('micro-capsule'), 'Schema must not inaccurately claim to disable micro-capsule mode');
+
+        const prefsSrc = await readTextFile('extensions/inset/prefs.js');
+        assert(prefsSrc.includes('findShortcutConflicts'), 'prefs.js must detect shortcut conflicts');
+        assert(prefsSrc.includes('edit-undo-symbolic'), 'prefs.js must provide per-row reset-to-default buttons');
+        assert(prefsSrc.includes('AUTO_PAD_PAUSED_SUBTITLE'), 'prefs.js must reflect auto-tile precedence on auto-pad-maximize');
+        assert(!prefsSrc.includes('micro-capsule'), 'prefs.js must not inaccurately claim to disable micro-capsule mode');
+
+        const visualShSrc = await readTextFile('scripts/test-visual.sh');
+        assert(visualShSrc.includes('XDG_DATA_HOME="$TMP_XDG_DATA_HOME"'), 'test-visual.sh must isolate XDG_DATA_HOME');
     });
 });

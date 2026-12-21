@@ -54,8 +54,32 @@ export const MIN_FLIP_SCALE = 0.25;
 export const MAX_FLIP_SCALE = 4.0;
 export const FLIP_DELTA_THRESHOLD_PX = 2;
 export const FLIP_SCALE_THRESHOLD = 0.01;
+export const MIN_SCALE_FACTOR = 1;
+export const MAX_SCALE_FACTOR = 4;
 
 const SLOT_SET = new Set(VALID_TILE_SLOTS);
+
+const MODIFIER_ALIASES = Object.freeze({
+    ctrl: 'Control',
+    control: 'Control',
+    primary: 'Control',
+    alt: 'Alt',
+    mod1: 'Alt',
+    shift: 'Shift',
+    super: 'Super',
+    mod4: 'Super',
+    meta: 'Meta',
+    hyper: 'Hyper',
+});
+
+const CANONICAL_MODIFIER_ORDER = Object.freeze([
+    'Control',
+    'Alt',
+    'Shift',
+    'Super',
+    'Meta',
+    'Hyper',
+]);
 
 /**
  * Clamps a numeric value into [min, max]. Non-finite values fall back to min.
@@ -70,6 +94,35 @@ function sanitizeNonNegativeInt(value, fallback = 0, max = MAX_GAP_PX) {
     if (!Number.isFinite(value))
         return Math.round(clamp(fallback, 0, max));
     return Math.round(clamp(value, 0, max));
+}
+
+export function sanitizeScaleFactor(scaleFactor = 1) {
+    if (!Number.isFinite(scaleFactor) || scaleFactor <= 0)
+        return 1;
+    return clamp(scaleFactor, MIN_SCALE_FACTOR, MAX_SCALE_FACTOR);
+}
+
+/**
+ * Determines whether floating dock clearance should be applied to a given
+ * monitor based on Dash-to-Dock / Ubuntu Dock multi-monitor configuration.
+ */
+export function shouldApplyDockClearance({
+    isPrimaryMonitor = false,
+    monitorIndex = 0,
+    primaryIndex = 0,
+    dockMultiMonitor = false,
+    dockPreferredMonitor = -1,
+} = {}) {
+    if (dockMultiMonitor)
+        return true;
+
+    if (Number.isInteger(dockPreferredMonitor) && dockPreferredMonitor >= 0)
+        return monitorIndex === dockPreferredMonitor;
+
+    if (Number.isInteger(monitorIndex) && Number.isInteger(primaryIndex))
+        return isPrimaryMonitor || monitorIndex === primaryIndex;
+
+    return Boolean(isPrimaryMonitor);
 }
 
 function sanitizeWorkArea(workArea) {
@@ -127,26 +180,30 @@ export function normalizeGaps(
         detectedIslandClearance = DEFAULT_ISLAND_CLEARANCE_PX,
         dockEdge = DOCK_EDGES.NONE,
         detectedDockClearance = 0,
+        scaleFactor = 1,
     } = {}
 ) {
-    const baseTop = sanitizeNonNegativeInt(gaps.topGap, 0);
-    const baseBottom = sanitizeNonNegativeInt(gaps.bottomGap, 0);
-    const sideGap = sanitizeNonNegativeInt(gaps.sideGap, 0);
-    const innerGap = sanitizeNonNegativeInt(gaps.innerGap, 0);
+    const safeScale = sanitizeScaleFactor(scaleFactor);
+    const scalePx = value => Math.round(value * safeScale);
+
+    const baseTop = scalePx(sanitizeNonNegativeInt(gaps.topGap, 0));
+    const baseBottom = scalePx(sanitizeNonNegativeInt(gaps.bottomGap, 0));
+    const sideGap = scalePx(sanitizeNonNegativeInt(gaps.sideGap, 0));
+    const innerGap = scalePx(sanitizeNonNegativeInt(gaps.innerGap, 0));
 
     const respectIslandTopGap = Boolean(gaps.respectIslandTopGap);
     const configuredIsland = sanitizeNonNegativeInt(gaps.islandTopClearance, 0);
     const islandClearance = configuredIsland > 0
         ? configuredIsland
         : sanitizeNonNegativeInt(detectedIslandClearance, DEFAULT_ISLAND_CLEARANCE_PX);
-    const extraTop = respectIslandTopGap && isPrimaryMonitor ? islandClearance : 0;
+    const extraTop = respectIslandTopGap && isPrimaryMonitor ? scalePx(islandClearance) : 0;
 
     const respectDockGap = Boolean(gaps.respectDockGap);
     const configuredDock = sanitizeNonNegativeInt(gaps.dockClearance, 0);
     const resolvedDockClearance = configuredDock > 0
         ? configuredDock
         : sanitizeNonNegativeInt(detectedDockClearance, 0);
-    const extraDock = respectDockGap ? resolvedDockClearance : 0;
+    const extraDock = respectDockGap ? scalePx(resolvedDockClearance) : 0;
 
     const normalizedEdge = typeof dockEdge === 'string'
         ? dockEdge.toUpperCase()
@@ -292,6 +349,7 @@ export function computePaddedRect(
         detectedIslandClearance = DEFAULT_ISLAND_CLEARANCE_PX,
         dockEdge = DOCK_EDGES.NONE,
         detectedDockClearance = 0,
+        scaleFactor = 1,
         minWidth = MIN_WINDOW_WIDTH,
         minHeight = MIN_WINDOW_HEIGHT,
     } = {}
@@ -300,17 +358,19 @@ export function computePaddedRect(
     if (!safeArea)
         return null;
 
+    const safeScale = sanitizeScaleFactor(scaleFactor);
     const normalized = normalizeGaps(gaps, {
         isPrimaryMonitor,
         detectedIslandClearance,
         dockEdge,
         detectedDockClearance,
+        scaleFactor: safeScale,
     });
     const clamped = clampGapsToWorkArea(safeArea, normalized, {
         columns: 1,
         rows: 1,
-        minWidth,
-        minHeight,
+        minWidth: Math.round(minWidth * safeScale),
+        minHeight: Math.round(minHeight * safeScale),
     });
 
     if (!clamped)
@@ -358,6 +418,7 @@ export function computeTiledRect(
         detectedIslandClearance = DEFAULT_ISLAND_CLEARANCE_PX,
         dockEdge = DOCK_EDGES.NONE,
         detectedDockClearance = 0,
+        scaleFactor = 1,
         minWidth = MIN_WINDOW_WIDTH,
         minHeight = MIN_WINDOW_HEIGHT,
     } = {}
@@ -369,12 +430,15 @@ export function computeTiledRect(
     if (!safeArea)
         return null;
 
+    const safeScale = sanitizeScaleFactor(scaleFactor);
+
     if (slot === TILE_SLOTS.FILL) {
         return computePaddedRect(safeArea, gaps, {
             isPrimaryMonitor,
             detectedIslandClearance,
             dockEdge,
             detectedDockClearance,
+            scaleFactor: safeScale,
             minWidth,
             minHeight,
         });
@@ -405,12 +469,13 @@ export function computeTiledRect(
         detectedIslandClearance,
         dockEdge,
         detectedDockClearance,
+        scaleFactor: safeScale,
     });
     const clamped = clampGapsToWorkArea(safeArea, normalized, {
         columns,
         rows,
-        minWidth,
-        minHeight,
+        minWidth: Math.round(minWidth * safeScale),
+        minHeight: Math.round(minHeight * safeScale),
     });
 
     if (!clamped)
@@ -590,4 +655,174 @@ export function computeFlipTransform(fromRect, toRect) {
         scaleX,
         scaleY,
     };
+}
+
+/**
+ * Computes the current on-screen visual rectangle of a window actor given its
+ * layout `frameRect` and any active Clutter FLIP transform (assuming pivot 0,0).
+ * Used to preserve visual continuity when interrupting an in-flight animation.
+ */
+export function computeVisualRect(frameRect, transform = null) {
+    if (
+        !frameRect ||
+        !Number.isFinite(frameRect.x) ||
+        !Number.isFinite(frameRect.y) ||
+        !Number.isFinite(frameRect.width) ||
+        !Number.isFinite(frameRect.height) ||
+        frameRect.width <= 0 ||
+        frameRect.height <= 0
+    )
+        return null;
+
+    if (!transform || typeof transform !== 'object') {
+        return {
+            x: frameRect.x,
+            y: frameRect.y,
+            width: frameRect.width,
+            height: frameRect.height,
+        };
+    }
+
+    const tx = Number.isFinite(transform.translationX) ? transform.translationX : 0;
+    const ty = Number.isFinite(transform.translationY) ? transform.translationY : 0;
+    const sx = Number.isFinite(transform.scaleX) && transform.scaleX > 0
+        ? clamp(transform.scaleX, MIN_FLIP_SCALE, MAX_FLIP_SCALE)
+        : 1.0;
+    const sy = Number.isFinite(transform.scaleY) && transform.scaleY > 0
+        ? clamp(transform.scaleY, MIN_FLIP_SCALE, MAX_FLIP_SCALE)
+        : 1.0;
+
+    return {
+        x: Math.round(frameRect.x + tx),
+        y: Math.round(frameRect.y + ty),
+        width: Math.max(1, Math.round(frameRect.width * sx)),
+        height: Math.max(1, Math.round(frameRect.height * sy)),
+    };
+}
+
+/**
+ * Normalizes a GTK/GNOME accelerator string (e.g. `<Alt><Super>left`) into a
+ * canonical comparable form (`<Alt><Super>left` -> `<Alt><Super>left` with
+ * canonical modifier ordering `<Control><Alt><Shift><Super><Meta><Hyper>key`).
+ * Returns `''` for empty or invalid accelerators.
+ */
+export function normalizeAccelerator(accel) {
+    if (typeof accel !== 'string')
+        return '';
+
+    const trimmed = accel.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'disabled')
+        return '';
+
+    const modifiers = new Set();
+    let rest = trimmed;
+    const modRegex = /^<([^>]+)>/;
+    let match = modRegex.exec(rest);
+
+    while (match) {
+        const rawMod = match[1].trim().toLowerCase();
+        const canonical = MODIFIER_ALIASES[rawMod];
+        if (canonical)
+            modifiers.add(canonical);
+        else if (rawMod.length > 0)
+            modifiers.add(match[1].trim());
+        rest = rest.slice(match[0].length);
+        match = modRegex.exec(rest);
+    }
+
+    const key = rest.trim().toLowerCase();
+    if (!key)
+        return '';
+
+    const orderedMods = [];
+    for (const mod of CANONICAL_MODIFIER_ORDER) {
+        if (modifiers.has(mod)) {
+            orderedMods.push(`<${mod}>`);
+            modifiers.delete(mod);
+        }
+    }
+    for (const extraMod of Array.from(modifiers).sort())
+        orderedMods.push(`<${extraMod}>`);
+
+    return `${orderedMods.join('')}${key}`;
+}
+
+/**
+ * Detects conflicts for a set of Nomon Inset shortcuts against both sibling
+ * Inset shortcuts and external GNOME system shortcuts.
+ *
+ * @param {Array<{key: string, label: string, accelerators: string[]}>} insetBindings
+ * @param {Array<{source: string, label: string, accelerators: string[]}>} [systemBindings]
+ * @returns {Map<string, Array<{type: 'internal'|'system', label: string, source?: string}>>}
+ */
+export function findShortcutConflicts(insetBindings = [], systemBindings = []) {
+    const conflicts = new Map();
+    const insetByAccel = new Map();
+    const systemByAccel = new Map();
+
+    for (const binding of insetBindings) {
+        if (!binding || !binding.key)
+            continue;
+        for (const raw of binding.accelerators ?? []) {
+            const norm = normalizeAccelerator(raw);
+            if (!norm)
+                continue;
+            if (!insetByAccel.has(norm))
+                insetByAccel.set(norm, []);
+            insetByAccel.get(norm).push(binding);
+        }
+    }
+
+    for (const sys of systemBindings) {
+        if (!sys)
+            continue;
+        for (const raw of sys.accelerators ?? []) {
+            const norm = normalizeAccelerator(raw);
+            if (!norm)
+                continue;
+            if (!systemByAccel.has(norm))
+                systemByAccel.set(norm, []);
+            systemByAccel.get(norm).push(sys);
+        }
+    }
+
+    for (const binding of insetBindings) {
+        if (!binding || !binding.key)
+            continue;
+        const found = [];
+        const seen = new Set();
+
+        for (const raw of binding.accelerators ?? []) {
+            const norm = normalizeAccelerator(raw);
+            if (!norm)
+                continue;
+
+            for (const other of insetByAccel.get(norm) ?? []) {
+                if (other.key === binding.key)
+                    continue;
+                const sig = `internal:${other.key}`;
+                if (!seen.has(sig)) {
+                    seen.add(sig);
+                    found.push({type: 'internal', label: other.label || other.key});
+                }
+            }
+
+            for (const sys of systemByAccel.get(norm) ?? []) {
+                const sig = `system:${sys.source || ''}:${sys.label || ''}`;
+                if (!seen.has(sig)) {
+                    seen.add(sig);
+                    found.push({
+                        type: 'system',
+                        source: sys.source || 'GNOME',
+                        label: sys.label || 'System shortcut',
+                    });
+                }
+            }
+        }
+
+        if (found.length > 0)
+            conflicts.set(binding.key, found);
+    }
+
+    return conflicts;
 }
