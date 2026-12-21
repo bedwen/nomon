@@ -117,7 +117,7 @@ if [[ -z "$WINDOW_COUNT" || "$WINDOW_COUNT" -lt 2 ]]; then
     exit 1
 fi
 
-# 4. Measure frame times across auto-tile enable, gap rebalance, and auto-tile disable
+# 4. Measure frame times across auto-tile enable and gap rebalance
 metrics_start "auto-tile-enable" || exit 1
 set_pref "set_boolean('auto-tile', true)" || exit 1
 sleep 1.0
@@ -131,11 +131,10 @@ set_pref "set_int('side-gap', 12)" || exit 1
 sleep 0.6
 metrics_stop || exit 1
 
-metrics_start "auto-tile-disable" || exit 1
-set_pref "set_boolean('auto-tile', false)" || exit 1
-sleep 0.7
-metrics_stop || exit 1
-
 metrics_write_report || exit 1
+
+# Exercise auto-tile disable outside frame metrics (tears down listeners without moving windows)
+set_pref "set_boolean('auto-tile', false)" || exit 1
+sleep 0.5
 
 gnome-extensions info "$UUID" 2>&1 | grep -E "Name:|Enabled:|State:" || true
