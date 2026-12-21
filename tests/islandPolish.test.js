@@ -16,18 +16,32 @@ import {
     assertEqual,
     describe,
     runSuites,
+    sleep,
     test,
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
+import {ResourceTracker, isObjectDisposed} from '../shared/lifecycle.js';
+import {FULLSCREEN_PHASES} from '../extensions/island/logic/fullscreenPolicy.js';
 import {computeShrinkTransitionStart} from '../extensions/island/logic/motionMath.js';
+import {formatNotificationBannerText} from '../extensions/island/logic/notificationBannerLogic.js';
 import {
     computeCompactWidth,
     computeSurfaceBorderRadius,
 } from '../extensions/island/logic/pillStyleLogic.js';
 import {
+    TOOLTIP_DELAY_MS,
+    computeTooltipPosition,
+} from '../extensions/island/logic/tooltipLogic.js';
+import {
     computeTopEdgeSegment,
     isPointerInTopEdgeSegment,
 } from '../extensions/island/logic/topEdgeGeometry.js';
+import {IslandGeometryCalculator} from '../extensions/island/ui/islandGeometry.js';
+import {IslandInteractionController} from '../extensions/island/ui/islandInteractionController.js';
+import {
+    IslandRevealController,
+    MAX_PUSH_QUEUE_LENGTH,
+} from '../extensions/island/ui/islandRevealController.js';
 
 describe('1. Expanded-to-Compact Collapse Morph Smoothness', () => {
     test('computeShrinkTransitionStart() preserves exact bounds when steady and normalizes mid-FLIP transforms', () => {
@@ -550,6 +564,456 @@ describe('4. GNOME Shell 50 Shutdown Teardown & Disposed-Actor Safety', () => {
             'extension.js must notify statsService.setVisible?.(...) when compact stats visibility changes');
         assert(shellSrc.includes('_syncContentVisibility()'),
             'IslandShell must synchronize expanded and compact stats visibility');
+    });
+});
+
+describe('5. Stage-2 Island Bug Fixes & UX Polish', () => {
+    function createStage2Harness(settingOverrides = {}) {
+        const tracker = new ResourceTracker();
+        const values = {
+            'top-hugging-mode': false,
+            'micro-pill-mode': false,
+            'top-margin': 10,
+            'compact-width': 150,
+            'compact-height': 32,
+            'expanded-width': 384,
+            'hide-in-fullscreen': true,
+            'fullscreen-hover-reveal': true,
+            'expand-on-hover': false,
+            'workspace-scroll-switch': true,
+            'show-notification-banners': true,
+            ...settingOverrides,
+        };
+        const settings = {
+            get_boolean: key => Boolean(values[key]),
+            get_int: key => Number(values[key] ?? 0),
+            set: (key, val) => {
+                values[key] = val;
+            },
+        };
+
+        const createMockActor = () => {
+            let nextId = 1;
+            const handlers = new Map();
+            return {
+                hover: false,
+                visible: true,
+                mapped: true,
+                can_focus: true,
+                actions: [],
+                connect(signal, cb) {
+                    const id = nextId++;
+                    handlers.set(id, {signal, cb});
+                    return id;
+                },
+                disconnect(id) {
+                    handlers.delete(id);
+                },
+                emit(signal, ...args) {
+                    let result;
+                    for (const entry of [...handlers.values()]) {
+                        if (entry.signal === signal)
+                            result = entry.cb(this, ...args);
+                    }
+                    return result;
+                },
+                add_action(action) {
+                    this.actions.push(action);
+                },
+                set_style() {},
+                add_style_class_name() {},
+                remove_style_class_name() {},
+                get_stage: () => ({}),
+                get_preferred_width: () => [150, 160],
+                get_preferred_height: () => [32, 32],
+                is_finalized: () => false,
+            };
+        };
+
+        const pill = createMockActor();
+        const compactClickActor = createMockActor();
+        const stage = {
+            ...createMockActor(),
+            _eventActor: null,
+            get_event_actor() {
+                return this._eventActor;
+            },
+            get_key_focus: () => null,
+            set_key_focus: () => {},
+        };
+
+        const geometry = new IslandGeometryCalculator(settings, {
+            compactView: {actor: compactClickActor, getExtraWidth: () => 0},
+            expandedView: {actor: createMockActor(), getPreferredHeight: () => 280},
+            pushBannerView: {actor: createMockActor(), getPreferredHeight: () => 68},
+            getPrimaryMonitor: () => ({x: 0, y: 0, width: 1920, height: 1080}),
+            getScaleFactor: () => 1,
+            isActorAlive: a => Boolean(a) && !isObjectDisposed(a),
+        });
+        geometry.initRelayoutCache(geometry.computeTargetGeometry('compact'));
+
+        const pushItems = [];
+        const reveal = new IslandRevealController(tracker, settings, {
+            geometry,
+            hasPushBannerView: true,
+            getPill: () => pill,
+            getStage: () => stage,
+            getPointer: () => [960, 400],
+            isUiGroupDisposed: () => false,
+            isObjectDisposed,
+            onPushNotificationSet: item => pushItems.push(item),
+        });
+
+        const gestures = [];
+        const interactiveBtn = createMockActor();
+        const passiveLabel = createMockActor();
+        const interactions = new IslandInteractionController(tracker, settings, {
+            reveal,
+            getPill: () => pill,
+            compactClickActor,
+            isInteractiveCompactActor: target => target === interactiveBtn,
+            getStage: () => stage,
+            createClickGesture: () => {
+                const g = createMockActor();
+                gestures.push(g);
+                return g;
+            },
+            isObjectDisposed,
+        });
+
+        return {
+            tracker,
+            settings,
+            pill,
+            compactClickActor,
+            stage,
+            reveal,
+            interactions,
+            gestures,
+            interactiveBtn,
+            passiveLabel,
+            pushItems,
+        };
+    }
+
+    test('IslandRevealController.toggleFromShortcut() hides immediately when expanded in fullscreen', () => {
+        const {tracker, reveal} = createStage2Harness();
+
+        reveal.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        assertEqual(reveal.hiddenForFullscreen, true);
+
+        reveal.revealFromEdgeHover();
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(reveal.mode, 'compact');
+
+        reveal.setMode('expanded', {source: 'click'});
+        assertEqual(reveal.mode, 'expanded');
+
+        // Single shortcut press while expanded in fullscreen hides immediately
+        reveal.toggleFromShortcut();
+        assertEqual(reveal.hiddenForFullscreen, true);
+        assertEqual(reveal.mode, 'compact');
+        assertEqual(reveal.fullscreenState.phase, FULLSCREEN_PHASES.HIDDEN);
+
+        reveal.destroy();
+        tracker.dispose();
+    });
+
+    test('clicking compact pill header while push banner is active dismisses push and expands, while interactive buttons stay suppressed', () => {
+        const {
+            tracker,
+            compactClickActor,
+            stage,
+            reveal,
+            gestures,
+            interactiveBtn,
+            passiveLabel,
+        } = createStage2Harness();
+
+        reveal.showPushNotification({title: 'Alert 1', body: 'Body 1'});
+        reveal.showPushNotification({title: 'Alert 2', body: 'Body 2'});
+        assertEqual(reveal.mode, 'push');
+        assertEqual(reveal.pushQueueLength, 1);
+
+        // Clicking an interactive compact quick icon while push is active must NOT expand
+        stage._eventActor = interactiveBtn;
+        compactClickActor.emit('captured-event', {type: () => 2}); // BUTTON_PRESS
+        gestures[0].emit('recognize');
+        assertEqual(reveal.mode, 'push');
+
+        // Clicking passive compact header (.nomon-island-info) while push is active expands & clears queue
+        stage._eventActor = passiveLabel;
+        compactClickActor.emit('captured-event', {type: () => 2}); // BUTTON_PRESS
+        gestures[0].emit('recognize');
+        assertEqual(reveal.mode, 'expanded');
+        assertEqual(reveal.pushQueueLength, 0);
+
+        reveal.destroy();
+        tracker.dispose();
+    });
+
+    test('formatNotificationBannerText() suppresses title-only appName duplication', () => {
+        // Exact match with empty body -> hide body
+        assertDeepEqual(
+            formatNotificationBannerText({title: 'Firefox', body: '', appName: 'Firefox'}),
+            {
+                titleText: 'Firefox',
+                bodyText: '',
+                showBody: false,
+                accessibleName: 'Firefox',
+            }
+        );
+
+        // Case-insensitive trimmed match with whitespace body -> hide body
+        assertDeepEqual(
+            formatNotificationBannerText({title: '  Calendar  ', body: '   ', appName: 'CALENDAR'}),
+            {
+                titleText: 'Calendar',
+                bodyText: '',
+                showBody: false,
+                accessibleName: 'Calendar',
+            }
+        );
+
+        // Distinct appName with empty body -> keep appName as body fallback
+        assertDeepEqual(
+            formatNotificationBannerText({title: 'Download Complete', body: '', appName: 'Files'}),
+            {
+                titleText: 'Download Complete',
+                bodyText: 'Files',
+                showBody: true,
+                accessibleName: 'Download Complete: Files',
+            }
+        );
+
+        // Non-empty body -> show body even if appName equals title
+        assertDeepEqual(
+            formatNotificationBannerText({title: 'Chat', body: 'New message', appName: 'Chat'}),
+            {
+                titleText: 'Chat',
+                bodyText: 'New message',
+                showBody: true,
+                accessibleName: 'Chat: New message',
+            }
+        );
+
+        // Missing title falls back to appName without duplicating into body
+        assertDeepEqual(
+            formatNotificationBannerText({title: '', body: '', appName: 'Settings'}),
+            {
+                titleText: 'Settings',
+                bodyText: '',
+                showBody: false,
+                accessibleName: 'Settings',
+            }
+        );
+
+        // Null item returns safe defaults
+        assertDeepEqual(formatNotificationBannerText(null), {
+            titleText: '',
+            bodyText: '',
+            showBody: false,
+            accessibleName: 'Notification',
+        });
+    });
+
+    test('IslandRevealController bounded FIFO push queue advances sequentially and clears on expand, clearPushQueue, and destroy', async () => {
+        const {tracker, reveal, pushItems} = createStage2Harness();
+
+        assertEqual(MAX_PUSH_QUEUE_LENGTH, 5);
+
+        // First item shows immediately; next 6 enqueue with max capacity 5 (oldest queued 'n2' dropped)
+        reveal.showPushNotification({title: 'n1'});
+        for (let i = 2; i <= 7; i++)
+            reveal.showPushNotification({title: `n${i}`});
+
+        assertEqual(reveal.mode, 'push');
+        assertEqual(pushItems.length, 1);
+        assertEqual(pushItems[0].title, 'n1');
+        assertEqual(reveal.pushQueueLength, 5);
+
+        // Manual dismiss advances to n3 (FIFO, n2 evicted when n7 arrived)
+        assertEqual(reveal.dismissPushNotification(), true);
+        assertEqual(reveal.mode, 'push');
+        assertEqual(pushItems.at(-1).title, 'n3');
+        assertEqual(reveal.pushQueueLength, 4);
+
+        // Auto-dismiss advances to n4
+        reveal.schedulePushDismiss(15);
+        await sleep(45);
+        assertEqual(reveal.mode, 'push');
+        assertEqual(pushItems.at(-1).title, 'n4');
+        assertEqual(reveal.pushQueueLength, 3);
+
+        // Expanding clears remaining queued items
+        reveal.setMode('expanded');
+        assertEqual(reveal.pushQueueLength, 0);
+        reveal.setMode('compact');
+
+        // clearPushQueue() clears pending items so next dismiss collapses to compact
+        reveal.showPushNotification({title: 'a1'});
+        reveal.showPushNotification({title: 'a2'});
+        assertEqual(reveal.pushQueueLength, 1);
+        reveal.clearPushQueue();
+        assertEqual(reveal.pushQueueLength, 0);
+        assertEqual(reveal.dismissPushNotification(), true);
+        assertEqual(reveal.mode, 'compact');
+
+        // destroy() clears pending queue
+        reveal.showPushNotification({title: 'b1'});
+        reveal.showPushNotification({title: 'b2'});
+        assertEqual(reveal.pushQueueLength, 1);
+        reveal.destroy();
+        assertEqual(reveal.pushQueueLength, 0);
+        tracker.dispose();
+    });
+
+    test('computeTooltipPosition() centers below anchor, flips above near bottom, and clamps to monitor bounds', () => {
+        assertEqual(TOOLTIP_DELAY_MS, 350);
+        const monitor = {x: 0, y: 0, width: 1920, height: 1080};
+
+        // Centered below anchor in middle of screen
+        assertDeepEqual(
+            computeTooltipPosition({
+                anchorX: 900,
+                anchorY: 40,
+                anchorWidth: 28,
+                anchorHeight: 28,
+                tooltipWidth: 100,
+                tooltipHeight: 24,
+                monitor,
+                gap: 6,
+                margin: 8,
+            }),
+            {x: 864, y: 74}
+        );
+
+        // Clamped to left edge
+        assertDeepEqual(
+            computeTooltipPosition({
+                anchorX: 4,
+                anchorY: 40,
+                anchorWidth: 24,
+                anchorHeight: 24,
+                tooltipWidth: 120,
+                tooltipHeight: 24,
+                monitor,
+                gap: 6,
+                margin: 8,
+            }),
+            {x: 8, y: 70}
+        );
+
+        // Clamped to right edge
+        assertDeepEqual(
+            computeTooltipPosition({
+                anchorX: 1890,
+                anchorY: 40,
+                anchorWidth: 24,
+                anchorHeight: 24,
+                tooltipWidth: 120,
+                tooltipHeight: 24,
+                monitor,
+                gap: 6,
+                margin: 8,
+            }),
+            {x: 1792, y: 70}
+        );
+
+        // Flips above anchor when near bottom edge
+        assertDeepEqual(
+            computeTooltipPosition({
+                anchorX: 900,
+                anchorY: 1045,
+                anchorWidth: 28,
+                anchorHeight: 28,
+                tooltipWidth: 100,
+                tooltipHeight: 24,
+                monitor,
+                gap: 6,
+                margin: 8,
+            }),
+            {x: 864, y: 1015}
+        );
+
+        // Secondary monitor with offset coordinates
+        assertDeepEqual(
+            computeTooltipPosition({
+                anchorX: 1922,
+                anchorY: 120,
+                anchorWidth: 24,
+                anchorHeight: 24,
+                tooltipWidth: 100,
+                tooltipHeight: 24,
+                monitor: {x: 1920, y: 100, width: 1920, height: 1080},
+                gap: 6,
+                margin: 8,
+            }),
+            {x: 1928, y: 150}
+        );
+    });
+
+    test('CSS, pillDragController, and HoverTooltipController satisfy Stage-2 polish contracts', async () => {
+        const [cssSrc, dragSrc, tooltipSrc, expandedSrc, miniSrc, compactSrc, shellSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/island/stylesheet.css'),
+            readTextFile('extensions/island/ui/pillDragController.js'),
+            readTextFile('extensions/island/ui/tooltipController.js'),
+            readTextFile('extensions/island/ui/expandedView.js'),
+            readTextFile('extensions/island/ui/miniQuickActionsView.js'),
+            readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
+
+        // Split-row workspace pill compactness (at least 4-5 numbered pills fit inside 153px viewport)
+        const wsPillsRule = cssSrc.match(/\.nomon-island-workspace-pills\s*\{[^}]*\}/);
+        const wsPillRule = cssSrc.match(/\.nomon-island-workspace-pill\s*\{[^}]*\}/);
+        assert(wsPillsRule && wsPillsRule[0].includes('spacing: 4px;'),
+            '.nomon-island-workspace-pills must use compact 4px spacing');
+        assert(wsPillRule && wsPillRule[0].includes('min-width: 18px;') && wsPillRule[0].includes('padding: 2px 4px;'),
+            '.nomon-island-workspace-pill must use compact min-width/padding so 4-5 pills fit in split row');
+
+        // Tabular-nums on remaining numeric counters
+        for (const cls of [
+            '.nomon-island-stat-value',
+            '.nomon-island-quick-pct',
+            '.nomon-island-battery-label',
+            '.nomon-island-rec-label',
+        ]) {
+            const escaped = cls.replace('.', '\\.');
+            const match = cssSrc.match(new RegExp(`${escaped}\\s*\\{[^}]*\\}`));
+            assert(match && match[0].includes('font-feature-settings: "tnum";'),
+                `${cls} must declare font-feature-settings: "tnum";`);
+        }
+
+        // Pill editor dragging opacity handled in JS, ineffective CSS rule removed
+        assert(!cssSrc.includes('.nomon-island-editor-chip-dragging'),
+            'stylesheet.css must remove ineffective .nomon-island-editor-chip-dragging opacity rule');
+        assert(dragSrc.includes('const DRAGGING_SOURCE_OPACITY = 96;') &&
+            dragSrc.includes('state.sourceActor.opacity = DRAGGING_SOURCE_OPACITY;') &&
+            dragSrc.includes('state.sourceActor.opacity = 255;'),
+            'pillDragController.js must set sourceActor.opacity = 96 on drag start and restore 255 on cleanup');
+
+        // Hover tooltip helper & wiring
+        assert(cssSrc.includes('.nomon-island-tooltip'),
+            'stylesheet.css must style .nomon-island-tooltip');
+        assert(tooltipSrc.includes("'notify::hover'") &&
+            tooltipSrc.includes('actor.accessible_name') &&
+            tooltipSrc.includes('reactive: false') &&
+            tooltipSrc.includes('can_focus: false'),
+            'tooltipController.js must use notify::hover, accessible_name, and non-focusable label');
+        assert(expandedSrc.includes('this._tooltip?.attach(this._editBtn)') &&
+            expandedSrc.includes('this._tooltip?.attach(btn)'),
+            'ExpandedView must attach hover tooltips to header icon buttons');
+        assert(miniSrc.includes('this._tooltip?.attach(btn)'),
+            'MiniQuickActionsView must attach hover tooltips to mini quick action buttons');
+        assert(compactSrc.includes('this._tooltip?.attach(btn)'),
+            'CompactView must attach hover tooltips to compact quick icon buttons');
+        assert(shellSrc.includes('this._tooltip?.hide()') && shellSrc.includes('clearPushQueue()'),
+            'IslandShell must hide tooltips on transitions/teardown and expose clearPushQueue()');
+        assert(extSrc.includes('new HoverTooltipController(this._tracker)') &&
+            extSrc.includes('shell?.clearPushQueue?.()'),
+            'extension.js must instantiate HoverTooltipController and clear push queue when notifications clear');
     });
 });
 

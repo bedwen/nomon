@@ -10,6 +10,7 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {formatNotificationBannerText} from '../logic/notificationBannerLogic.js';
 import {measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_BANNER_HEIGHT = 66;
@@ -137,12 +138,15 @@ export class NotificationBannerView {
             }
         }
 
-        const titleText = item.title || item.appName || 'Notification';
-        const bodyText = item.body || item.appName || '';
-        this._titleLabel.text = titleText;
-        this._bodyLabel.text = bodyText;
-        this._bodyLabel.visible = Boolean(bodyText);
-        this._mainBtn.accessible_name = bodyText ? `${titleText}: ${bodyText}` : titleText;
+        const {titleText, bodyText, showBody, accessibleName} = formatNotificationBannerText(item);
+        if (!isObjectDisposed(this._titleLabel))
+            this._titleLabel.text = titleText;
+        if (!isObjectDisposed(this._bodyLabel)) {
+            this._bodyLabel.text = bodyText;
+            this._bodyLabel.visible = showBody;
+        }
+        if (!isObjectDisposed(this._mainBtn))
+            this._mainBtn.accessible_name = accessibleName;
     }
 
     clearNotification() {

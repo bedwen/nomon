@@ -27,8 +27,10 @@ export class MiniQuickActionsView {
         onToggleNightLight,
         onScreenshot,
         onLockScreen,
+        tooltip = null,
     } = {}) {
         this._tracker = tracker;
+        this._tooltip = tooltip;
         this._destroyed = false;
         this._sectionEnabled = true;
 
@@ -127,6 +129,7 @@ export class MiniQuickActionsView {
                 return;
             onClick?.();
         });
+        this._tooltip?.attach(btn);
         return btn;
     }
 

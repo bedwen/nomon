@@ -53,6 +53,7 @@ import {NotificationsSectionView} from './ui/notificationsSectionView.js';
 import {PillEditorView} from './ui/pillEditorView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
 import {SalahCardView} from './ui/salahCardView.js';
+import {HoverTooltipController} from './ui/tooltipController.js';
 import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
 
 export default class DynamicIslandExtension extends Extension {
@@ -98,7 +99,10 @@ export default class DynamicIslandExtension extends Extension {
             shellMenus.lockScreen();
         };
 
+        const tooltip = new HoverTooltipController(this._tracker);
+
         const compactView = new CompactView(this._tracker, {
+            tooltip,
             onStopRecording: () => {
                 shell?.cancelHoverTimers();
                 recordingService?.stop();
@@ -153,6 +157,7 @@ export default class DynamicIslandExtension extends Extension {
         });
 
         const miniQuickActionsView = new MiniQuickActionsView(this._tracker, {
+            tooltip,
             onToggleDnd: () => dndService?.toggle(),
             onToggleNightLight: () => nightLightService?.toggle(),
             onScreenshot: openScreenshot,
@@ -224,7 +229,10 @@ export default class DynamicIslandExtension extends Extension {
         };
 
         const notificationsSection = new NotificationsSectionView(this._tracker, {
-            onClearAll: () => notificationService?.clearAll(),
+            onClearAll: () => {
+                shell?.clearPushQueue?.();
+                notificationService?.clearAll();
+            },
             onOpenNotifications: openCalendarTray,
             onActivateNotification: activateNotification,
             onDismissNotification: item => notificationService?.dismiss(item),
@@ -266,6 +274,7 @@ export default class DynamicIslandExtension extends Extension {
                 notificationsSection,
             ],
             editorSection: pillEditorView,
+            tooltip,
             onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
             onToggleEditMode: () => shell?.toggleEditMode(),
@@ -291,6 +300,7 @@ export default class DynamicIslandExtension extends Extension {
             pushBannerView,
             edgeBarrier,
             unredirectInhibitor,
+            tooltip,
             onVolumeStep: delta => volumeService?.step(delta),
             onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
             onVisibilityChanged: visible => statsService?.setSuspended(!visible),
@@ -351,6 +361,8 @@ export default class DynamicIslandExtension extends Extension {
 
         notificationService = new NotificationService(this._tracker, this._settings, {
             onListChanged: notifState => {
+                if (notifState.count === 0)
+                    shell?.clearPushQueue?.();
                 compactView.updateNotifications(notifState);
                 microCapsuleView.updateNotifications(notifState);
                 notificationsSection.updateNotifications(notifState);

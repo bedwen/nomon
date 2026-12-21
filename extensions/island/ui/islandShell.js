@@ -34,6 +34,7 @@ export class IslandShell {
         pushBannerView,
         edgeBarrier,
         unredirectInhibitor = null,
+        tooltip = null,
         onVolumeStep,
         onWorkspaceStep,
         onVisibilityChanged,
@@ -48,6 +49,7 @@ export class IslandShell {
         this._expandedView = expandedView;
         this._pushBannerView = pushBannerView;
         this._edgeBarrier = edgeBarrier;
+        this._tooltip = tooltip;
         this._onVisibilityChanged = onVisibilityChanged;
         this._onCompactStatsVisibilityChanged = onCompactStatsVisibilityChanged;
         this._onGeometryChanged = onGeometryChanged;
@@ -263,6 +265,7 @@ export class IslandShell {
             return;
 
         this._destroyed = true;
+        this._tooltip?.hide();
         this._expandedView?.setEditMode?.(false);
         this._interactions?.destroy();
         this._reveal?.destroy();
@@ -413,6 +416,7 @@ export class IslandShell {
             this._syncSurfaceRadius(this._geometry.lastGeometry);
         }
         if (shouldHide) {
+            this._tooltip?.hide();
             this._interactions?.exitPushDismissScope();
             this._pushBannerView?.clearNotification?.();
         }
@@ -431,6 +435,7 @@ export class IslandShell {
     }
 
     _handleModeChanged({prevMode, nextMode, prevMicro, isMicroCapsule, focus, exitedEditMode}) {
+        this._tooltip?.hide();
         this._interactions?.resetScrollControllers();
 
         if (!isActorAlive(this._surface))
@@ -542,6 +547,7 @@ export class IslandShell {
     toggleEditMode() { return this._reveal.toggleEditMode(); }
     showPushNotification(item) { this._reveal.showPushNotification(item); }
     dismissPushNotification() { return this._reveal.dismissPushNotification(); }
+    clearPushQueue() { this._reveal.clearPushQueue(); }
     setMode(nextMode, options) { this._reveal.setMode(nextMode, options); }
 
     getHostAnchor() {
@@ -605,6 +611,7 @@ export class IslandShell {
             return;
 
         this._destroyed = true;
+        this._tooltip?.hide();
         this._expandedView?.setEditMode?.(false);
         this._interactions?.destroy();
         this._reveal?.destroy();

@@ -274,6 +274,64 @@ describe('Island Simplification: FullscreenRevealCoordinator', () => {
         scope.dispose();
         assert(inhibitedStates.includes('disposed'), 'destroy() must dispose injected UnredirectInhibitor');
     });
+
+    test('toggleShortcut() hides immediately on a single press when expanded in fullscreen', () => {
+        const scope = new ResourceTracker();
+        let currentMode = 'compact';
+        let collapsedCount = 0;
+        const visibilityChanges = [];
+
+        const fakePill = {
+            hover: false,
+            visible: true,
+        };
+        const fakeSettings = {
+            get_boolean: key => key === 'fullscreen-hover-reveal',
+        };
+
+        const coord = new FullscreenRevealCoordinator(scope, fakeSettings, {
+            geometry: {
+                getMonitor: () => ({x: 0, y: 0, width: 1280, height: 800}),
+            },
+            getPill: () => fakePill,
+            hasLivePill: () => true,
+            isUiGroupDisposed: () => false,
+            getStage: () => null,
+            getPointer: () => [600, 500],
+            getState: () => ({mode: currentMode, menuOpen: false, isMicroCapsule: false}),
+            onCollapseToCompact: () => {
+                currentMode = 'compact';
+                collapsedCount += 1;
+            },
+            onFullscreenVisibilityChanged: payload => {
+                visibilityChanges.push(payload);
+                return false;
+            },
+            isObjectDisposed: () => true,
+        });
+
+        coord.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        assertEqual(coord.hiddenForFullscreen, true);
+
+        // Reveal via edge hover, then user expands the island via click
+        assertEqual(coord.revealFromEdgeHover(), true);
+        assertEqual(coord.hiddenForFullscreen, false);
+        currentMode = 'expanded';
+        const collapsedBeforeShortcut = collapsedCount;
+
+        // Single shortcut press while expanded must hide immediately instead of collapsing to compact first
+        const result = coord.toggleShortcut();
+        assertEqual(result.handled, true);
+        assertEqual(result.revealed, false);
+        assertEqual(coord.hiddenForFullscreen, true);
+        assertEqual(currentMode, 'compact');
+        assertEqual(collapsedCount, collapsedBeforeShortcut + 1);
+        assertEqual(visibilityChanges.at(-1).shouldHide, true);
+        assertEqual(visibilityChanges.at(-1).collapsedOnHide, true);
+
+        coord.destroy();
+        scope.dispose();
+    });
 });
 
 describe('Island Simplification: Schema, Contextual UI, 3-Tab Prefs & Shared CSS Contracts', () => {

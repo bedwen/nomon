@@ -121,10 +121,12 @@ export class ExpandedView {
         onOpenQuickSettings,
         sections = [],
         editorSection = null,
+        tooltip = null,
     }) {
         this._tracker = tracker;
         this._sections = [];
         this._editorSection = editorSection;
+        this._tooltip = tooltip;
         this._editMode = false;
         this._visible = false;
         this._destroyed = false;
@@ -187,6 +189,7 @@ export class ExpandedView {
             can_focus: true,
         });
         this._tracker.connect(this._editBtn, 'clicked', () => onToggleEditMode?.());
+        this._tooltip?.attach(this._editBtn);
         actionsBox.add_child(this._editBtn);
 
         actionsBox.add_child(this._createIconActionButton(
@@ -232,6 +235,7 @@ export class ExpandedView {
             can_focus: true,
         });
         this._tracker.connect(btn, 'clicked', () => onClick?.());
+        this._tooltip?.attach(btn);
         return btn;
     }
 

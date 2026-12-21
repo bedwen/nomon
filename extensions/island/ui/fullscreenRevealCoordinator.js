@@ -287,7 +287,8 @@ export class FullscreenRevealCoordinator {
     }
 
     toggleShortcut() {
-        const result = this._fullscreenState.toggleShortcut();
+        const {mode} = this._getState();
+        const result = this._fullscreenState.toggleShortcut({mode});
         if (!result.handled)
             return result;
 

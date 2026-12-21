@@ -20,6 +20,7 @@ import {
 
 export {FULLSCREEN_PEEK_GRACE_MS, FULLSCREEN_REHIDE_DELAY_MS};
 export const PUSH_AUTO_DISMISS_MS = 4500;
+export const MAX_PUSH_QUEUE_LENGTH = 5;
 
 function defaultIsObjectDisposed(obj) {
     if (!obj)
@@ -131,6 +132,7 @@ export class IslandRevealController {
 
         this._microCollapseTimer = 0;
         this._pushDismissTimer = 0;
+        this._pushQueue = [];
         this._destroyed = false;
 
         this._state.isMicroCapsule = this.shouldBeMicroCapsule();
@@ -194,6 +196,14 @@ export class IslandRevealController {
 
     get fullscreenState() {
         return this._fullscreenState;
+    }
+
+    get pushQueueLength() {
+        return this._pushQueue.length;
+    }
+
+    clearPushQueue() {
+        this._pushQueue.length = 0;
     }
 
     getGeometryState() {
@@ -397,7 +407,7 @@ export class IslandRevealController {
         this._pushDismissTimer = this._scope.timeout(delayMs, () => {
             this._pushDismissTimer = 0;
             if (this._hasLivePill() && this._state.mode === 'push' && !this._getPill().hover)
-                this.setMode('compact');
+                this._advanceOrDismissPush();
             return false;
         });
     }
@@ -509,12 +519,23 @@ export class IslandRevealController {
         this._fullscreen.applyVisibility();
     }
 
-    dismissPushNotification() {
+    _advanceOrDismissPush() {
         if (!this._hasLivePill() || this._state.mode !== 'push')
             return false;
 
         this.cancelPushTimer();
+        if (this._pushQueue.length > 0 && this._settings.get_boolean('show-notification-banners')) {
+            const nextItem = this._pushQueue.shift();
+            this._presentPushNotification(nextItem);
+            return true;
+        }
+
+        this.clearPushQueue();
         return this.setMode('compact');
+    }
+
+    dismissPushNotification() {
+        return this._advanceOrDismissPush();
     }
 
     setExpanded(expanded) {
@@ -545,16 +566,8 @@ export class IslandRevealController {
         return this.setEditMode(!this._state.editMode);
     }
 
-    showPushNotification(item) {
-        if (!this._hasPushBannerView || !this._hasLivePill())
-            return;
-        if (!this._settings.get_boolean('show-notification-banners'))
-            return;
-
+    _presentPushNotification(item) {
         this._onPushNotificationSet?.(item);
-
-        if (this._state.mode === 'expanded')
-            return;
 
         const revealingInFullscreen = this._fullscreen.revealForNotification();
 
@@ -567,6 +580,24 @@ export class IslandRevealController {
             this.applyVisibility();
 
         this.schedulePushDismiss(PUSH_AUTO_DISMISS_MS);
+    }
+
+    showPushNotification(item) {
+        if (!item || !this._hasPushBannerView || !this._hasLivePill())
+            return;
+        if (!this._settings.get_boolean('show-notification-banners'))
+            return;
+        if (this._state.mode === 'expanded')
+            return;
+
+        if (this._state.mode === 'push') {
+            if (this._pushQueue.length >= MAX_PUSH_QUEUE_LENGTH)
+                this._pushQueue.shift();
+            this._pushQueue.push(item);
+            return;
+        }
+
+        this._presentPushNotification(item);
     }
 
     setMode(nextMode, {source = 'manual', focus = false} = {}) {
@@ -586,8 +617,10 @@ export class IslandRevealController {
             this._state.isMicroCapsule = false;
         }
 
-        if (nextMode !== 'push')
+        if (nextMode !== 'push') {
             this.cancelPushTimer();
+            this.clearPushQueue();
+        }
 
         let exitedEditMode = false;
         if (nextMode === 'expanded') {
@@ -649,6 +682,7 @@ export class IslandRevealController {
         this._fullscreen.destroy();
         this.cancelMicroCollapseTimer();
         this.cancelPushTimer();
+        this.clearPushQueue();
         this._scope.dispose();
     }
 }

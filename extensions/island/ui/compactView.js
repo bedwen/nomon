@@ -50,7 +50,9 @@ export class CompactView {
         onOpenQuickSettings,
         onScreenshot,
         onFocusToggle,
+        tooltip = null,
     } = {}) {
+        this._tooltip = tooltip;
         this._pillItems = [...DEFAULT_PILL_ITEMS];
         this._pillItemSet = new Set(this._pillItems);
         this._statsEnabled = false;
@@ -239,6 +241,7 @@ export class CompactView {
             visible: false,
         });
         tracker.connect(btn, 'clicked', () => onClick?.());
+        this._tooltip?.attach(btn);
         this._interactiveButtons.push(btn);
         return {btn, icon};
     }

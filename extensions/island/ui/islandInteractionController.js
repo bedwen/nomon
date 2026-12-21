@@ -148,7 +148,7 @@ export class IslandInteractionController {
         // DND, settings, screenshot) never competes with tap-to-expand.
         if (this._isActorAlive(this._compactClickActor)) {
             this._scope.connect(this._compactClickActor, 'captured-event', (_actor, event) => {
-                if (this._reveal.mode !== 'compact')
+                if (this._reveal.mode !== 'compact' && this._reveal.mode !== 'push')
                     return this._clutter.EVENT_PROPAGATE;
                 const eventType = event.type();
                 if (eventType === this._clutter.EventType.BUTTON_PRESS ||
@@ -173,9 +173,13 @@ export class IslandInteractionController {
                         this._suppressCompactClick = false;
                         return;
                     }
-                    if (this._reveal.mode !== 'compact')
+                    if (this._reveal.mode !== 'compact' && this._reveal.mode !== 'push')
                         return;
                     this.cancelHoverTimers();
+                    if (this._reveal.mode === 'push') {
+                        this._reveal.clearPushQueue?.();
+                        this._reveal.cancelPushTimer?.();
+                    }
                     this._reveal.setMode('expanded', {source: 'click'});
                 });
                 this._compactClickActor.add_action?.(compactClick);
