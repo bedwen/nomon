@@ -29,7 +29,15 @@ export default class NomonClipExtension extends Extension {
         this._items = [];
 
         const storage = new ClipStorageService();
-        const virtualPaste = new VirtualPasteService(this._tracker);
+        const virtualPaste = new VirtualPasteService(this._tracker, this._settings);
+        this._virtualPaste = virtualPaste;
+
+        this._tracker.connect(this._settings, 'changed::auto-paste', () => {
+            if (this._settings.get_boolean('auto-paste'))
+                this._virtualPaste?.checkAvailability();
+            else
+                this._virtualPaste?.releaseDevice();
+        });
 
         const persistDebounced = this._tracker.debounce(250, () => {
             if (!this._settings.get_boolean('persist-history'))
@@ -132,6 +140,8 @@ export default class NomonClipExtension extends Extension {
     disable() {
         this._controller?.close();
         this._controller = null;
+        this._virtualPaste?.dispose();
+        this._virtualPaste = null;
         this._tracker?.dispose();
         this._tracker = null;
         this._settings = null;

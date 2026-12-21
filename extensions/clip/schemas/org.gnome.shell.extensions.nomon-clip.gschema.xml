@@ -11,6 +11,11 @@
       <summary>Auto-paste selected item</summary>
       <description>Automatically simulate paste into the previously focused window after selecting an item. Disabled by default for safety.</description>
     </key>
+    <key name="auto-paste-status" type="s">
+      <default>''</default>
+      <summary>Auto-paste backend status</summary>
+      <description>Diagnostic message recorded when virtual keyboard input is unavailable or fails on the current backend. Empty when healthy.</description>
+    </key>
     <key name="strip-trailing-newline" type="b">
       <default>true</default>
       <summary>Strip trailing newline on paste</summary>
