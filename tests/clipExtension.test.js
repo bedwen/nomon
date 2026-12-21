@@ -14,6 +14,7 @@ import {
 } from './harness.js';
 
 import {listDirectory, readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     classifyTextContent,
     extractLocalFileUris,
@@ -52,6 +53,17 @@ import {
     resolveItemPreviewModel,
     sanitizeCssUrl,
 } from '../extensions/clip/logic/imagePreview.js';
+import {
+    AUTO_PASTE_STATUS_KEY,
+    DEFAULT_AUTO_PASTE_SUBTITLE,
+    EVDEV_KEY_LEFTCTRL,
+    EVDEV_KEY_LEFTSHIFT,
+    EVDEV_KEY_V,
+    VirtualPasteController,
+    buildPasteKeySequence,
+    formatAutoPasteStatus,
+    normalizeVirtualPasteError,
+} from '../extensions/clip/logic/virtualPaste.js';
 
 describe('Nomon Clip - privacyFilter', () => {
     test('detects password-manager MIME hints and ignored WM_CLASS entries', () => {
@@ -416,6 +428,411 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
         assert(
             extSrc.includes('resolveImagePath: imageFile => storage.getImagePath(imageFile)'),
             'extension.js must inject resolveImagePath into ClipController'
+        );
+    });
+});
+
+describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error surfacing)', () => {
+    const KEY_STATES = {RELEASED: 0, PRESSED: 1};
+
+    function createFakeSettings(initial = {}) {
+        const store = new Map(Object.entries(initial));
+        return {
+            get_string(key) {
+                return store.get(key) ?? '';
+            },
+            set_string(key, value) {
+                store.set(key, String(value));
+            },
+        };
+    }
+
+    function createManualTracker() {
+        let nextId = 1;
+        const timers = new Map();
+        const cleanups = [];
+        let disposed = false;
+
+        return {
+            get disposed() {
+                return disposed;
+            },
+            get pendingTimerCount() {
+                return timers.size;
+            },
+            timeout(_ms, cb) {
+                if (disposed)
+                    return 0;
+                const id = nextId++;
+                timers.set(id, cb);
+                return id;
+            },
+            removeSource(id) {
+                return timers.delete(id);
+            },
+            addCleanup(fn) {
+                if (disposed) {
+                    fn();
+                    return;
+                }
+                cleanups.push(fn);
+            },
+            flushTimers() {
+                const entries = Array.from(timers.entries());
+                timers.clear();
+                for (const [, cb] of entries) {
+                    if (!disposed)
+                        cb();
+                }
+            },
+            dispose() {
+                if (disposed)
+                    return;
+                disposed = true;
+                timers.clear();
+                for (let i = cleanups.length - 1; i >= 0; i--)
+                    cleanups[i]();
+                cleanups.length = 0;
+            },
+        };
+    }
+
+    function createMockDevice({throwOnKey = null} = {}) {
+        const keyCalls = [];
+        const keyvalCalls = [];
+        let disposed = false;
+        let disposeCount = 0;
+
+        return {
+            get keyCalls() {
+                return keyCalls;
+            },
+            get keyvalCalls() {
+                return keyvalCalls;
+            },
+            get disposed() {
+                return disposed;
+            },
+            get disposeCount() {
+                return disposeCount;
+            },
+            notify_key(timeUs, keycode, state) {
+                if (throwOnKey)
+                    throw throwOnKey;
+                keyCalls.push({timeUs, keycode, state});
+            },
+            notify_keyval(...args) {
+                keyvalCalls.push(args);
+            },
+            run_dispose() {
+                disposed = true;
+                disposeCount++;
+            },
+        };
+    }
+
+    test('buildPasteKeySequence emits evdev physical keycodes for Ctrl+V and Ctrl+Shift+V', () => {
+        const standard = buildPasteKeySequence(100000, {useShift: false});
+        assertDeepEqual(standard, [
+            {timeUs: 100000, keycode: EVDEV_KEY_LEFTCTRL, pressed: true},
+            {timeUs: 110000, keycode: EVDEV_KEY_V, pressed: true},
+            {timeUs: 115000, keycode: EVDEV_KEY_V, pressed: false},
+            {timeUs: 125000, keycode: EVDEV_KEY_LEFTCTRL, pressed: false},
+        ]);
+        assertEqual(EVDEV_KEY_LEFTCTRL, 29);
+        assertEqual(EVDEV_KEY_LEFTSHIFT, 42);
+        assertEqual(EVDEV_KEY_V, 47);
+
+        const terminal = buildPasteKeySequence(200000, {useShift: true});
+        assertDeepEqual(terminal, [
+            {timeUs: 200000, keycode: EVDEV_KEY_LEFTCTRL, pressed: true},
+            {timeUs: 205000, keycode: EVDEV_KEY_LEFTSHIFT, pressed: true},
+            {timeUs: 210000, keycode: EVDEV_KEY_V, pressed: true},
+            {timeUs: 215000, keycode: EVDEV_KEY_V, pressed: false},
+            {timeUs: 220000, keycode: EVDEV_KEY_LEFTSHIFT, pressed: false},
+            {timeUs: 225000, keycode: EVDEV_KEY_LEFTCTRL, pressed: false},
+        ]);
+    });
+
+    test('VirtualPasteController injects physical evdev keycodes via notify_key and never calls notify_keyval', () => {
+        const tracker = createManualTracker();
+        const settings = createFakeSettings({[AUTO_PASTE_STATUS_KEY]: 'stale error'});
+        const device = createMockDevice();
+        let activeWmClass = 'org.gnome.TextEditor';
+        let nowUs = 500000;
+
+        const controller = new VirtualPasteController({
+            tracker,
+            settings,
+            getSeat: () => ({create_virtual_device: () => device}),
+            getMonotonicTimeUs: () => nowUs,
+            getFocusWmClass: () => activeWmClass,
+            isObjectDisposed: obj => Boolean(obj?.disposed),
+            keyDeviceType: 1,
+            keyStates: KEY_STATES,
+            isTerminalWmClass,
+        });
+
+        assertEqual(controller.schedulePaste(), true);
+        tracker.flushTimers();
+
+        assertEqual(device.keyvalCalls.length, 0, 'notify_keyval must never be called');
+        assertDeepEqual(device.keyCalls, [
+            {timeUs: 500000, keycode: 29, state: 1},
+            {timeUs: 510000, keycode: 47, state: 1},
+            {timeUs: 515000, keycode: 47, state: 0},
+            {timeUs: 525000, keycode: 29, state: 0},
+        ]);
+        assertEqual(controller.isAvailable, true);
+        assertEqual(controller.lastError, null);
+        assertEqual(settings.get_string(AUTO_PASTE_STATUS_KEY), '');
+
+        // Terminal window uses Ctrl+Shift+V with physical evdev keycodes
+        device.keyCalls.length = 0;
+        activeWmClass = 'Ptyxis';
+        nowUs = 900000;
+        controller.schedulePaste();
+        tracker.flushTimers();
+
+        assertEqual(device.keyvalCalls.length, 0);
+        assertDeepEqual(device.keyCalls, [
+            {timeUs: 900000, keycode: 29, state: 1},
+            {timeUs: 905000, keycode: 42, state: 1},
+            {timeUs: 910000, keycode: 47, state: 1},
+            {timeUs: 915000, keycode: 47, state: 0},
+            {timeUs: 920000, keycode: 42, state: 0},
+            {timeUs: 925000, keycode: 29, state: 0},
+        ]);
+
+        tracker.dispose();
+        assertEqual(device.disposeCount, 1);
+    });
+
+    test('VirtualPasteController disposes VirtualInputDevice and cancels pending timers across disable/lock cycles', () => {
+        const createdDevices = [];
+
+        // Simulate 3 enable -> paste -> disable (screen lock/unlock) cycles
+        for (let cycle = 0; cycle < 3; cycle++) {
+            const tracker = new ResourceTracker();
+            const controller = new VirtualPasteController({
+                tracker,
+                getSeat: () => ({
+                    create_virtual_device: () => {
+                        const dev = createMockDevice();
+                        createdDevices.push(dev);
+                        return dev;
+                    },
+                }),
+                getMonotonicTimeUs: () => 1000 * (cycle + 1),
+                getFocusWmClass: () => 'firefox',
+                isObjectDisposed: obj => Boolean(obj?.disposed),
+                keyDeviceType: 1,
+                keyStates: KEY_STATES,
+                isTerminalWmClass,
+                pasteDelayMs: 5000,
+            });
+
+            assertEqual(controller.checkAvailability(), true);
+            assertEqual(createdDevices.length, cycle + 1);
+            assertEqual(createdDevices[cycle].disposed, false);
+
+            // Schedule a paste that will still be pending when disable() runs
+            assertEqual(controller.schedulePaste(), true);
+            assertEqual(controller.schedulePaste(), true);
+
+            // Simulates extension.disable() on screen lock
+            tracker.dispose();
+
+            assertEqual(createdDevices[cycle].disposed, true);
+            assertEqual(createdDevices[cycle].disposeCount, 1);
+            // Calling dispose again is idempotent
+            controller.dispose();
+            assertEqual(createdDevices[cycle].disposeCount, 1);
+            // Scheduling after disposal is ignored
+            assertEqual(controller.schedulePaste(), false);
+        }
+
+        // No leaked or undisposed virtual devices across all cycles
+        assertEqual(createdDevices.filter(d => !d.disposed).length, 0);
+    });
+
+    test('VirtualPasteController cancels earlier pending timer on rapid schedulePaste and recreates externally disposed device', () => {
+        const tracker = createManualTracker();
+        const devices = [];
+        const controller = new VirtualPasteController({
+            tracker,
+            getSeat: () => ({
+                create_virtual_device: () => {
+                    const dev = createMockDevice();
+                    devices.push(dev);
+                    return dev;
+                },
+            }),
+            getMonotonicTimeUs: () => 1000,
+            getFocusWmClass: () => 'gedit',
+            isObjectDisposed: obj => Boolean(obj?.disposed),
+            keyDeviceType: 1,
+            keyStates: KEY_STATES,
+            isTerminalWmClass,
+        });
+
+        controller.schedulePaste();
+        controller.schedulePaste();
+        assertEqual(tracker.pendingTimerCount, 1, 'rapid schedulePaste must cancel previous pending timer');
+
+        tracker.flushTimers();
+        assertEqual(devices.length, 1);
+        assertEqual(devices[0].keyCalls.length, 4);
+
+        // Simulate device disposed externally by compositor; next paste recreates cleanly
+        devices[0].run_dispose();
+        controller.schedulePaste();
+        tracker.flushTimers();
+        assertEqual(devices.length, 2);
+        assertEqual(devices[1].keyCalls.length, 4);
+
+        // releaseDevice() disposes active device without permanently disabling controller
+        controller.releaseDevice();
+        assertEqual(devices[1].disposed, true);
+        assertEqual(controller.checkAvailability(), true);
+        assertEqual(devices.length, 3);
+
+        tracker.dispose();
+        assertEqual(devices[2].disposed, true);
+    });
+
+    test('VirtualPasteController logs warnings and persists/clears error state on backend failures', () => {
+        const tracker = createManualTracker();
+        const settings = createFakeSettings();
+        const warnings = [];
+        let mode = 'throw-create';
+
+        const controller = new VirtualPasteController({
+            tracker,
+            settings,
+            getSeat: () => {
+                if (mode === 'no-seat')
+                    return null;
+                return {
+                    create_virtual_device: () => {
+                        if (mode === 'throw-create')
+                            throw new Error('Wayland virtual keyboard denied');
+                        if (mode === 'null-device')
+                            return null;
+                        if (mode === 'throw-notify')
+                            return createMockDevice({throwOnKey: new Error('Seat disconnected')});
+                        return createMockDevice();
+                    },
+                };
+            },
+            getMonotonicTimeUs: () => 42000,
+            getFocusWmClass: () => 'firefox',
+            isObjectDisposed: obj => Boolean(obj?.disposed),
+            keyDeviceType: 1,
+            keyStates: KEY_STATES,
+            isTerminalWmClass,
+            logWarning: msg => warnings.push(msg),
+        });
+
+        // 1. create_virtual_device throws
+        assertEqual(controller.checkAvailability(), false);
+        assertEqual(controller.isAvailable, false);
+        assertEqual(controller.lastError, 'Wayland virtual keyboard denied');
+        assertEqual(settings.get_string(AUTO_PASTE_STATUS_KEY), 'Wayland virtual keyboard denied');
+        assertEqual(warnings.length, 1);
+        assert(warnings[0].includes('Wayland virtual keyboard denied'));
+
+        // 2. Missing seat backend
+        mode = 'no-seat';
+        assertEqual(controller.checkAvailability(), false);
+        assert(controller.lastError.includes('does not support virtual keyboard'));
+        assertEqual(settings.get_string(AUTO_PASTE_STATUS_KEY), controller.lastError);
+        assertEqual(warnings.length, 2);
+
+        // 3. Null device returned
+        mode = 'null-device';
+        assertEqual(controller.checkAvailability(), false);
+        assert(controller.lastError.includes('no usable virtual keyboard'));
+        assertEqual(warnings.length, 3);
+
+        // 4. notify_key throws during paste -> releases device and records error
+        mode = 'throw-notify';
+        controller.schedulePaste();
+        tracker.flushTimers();
+        assertEqual(controller.isAvailable, false);
+        assertEqual(controller.lastError, 'Seat disconnected');
+        assertEqual(settings.get_string(AUTO_PASTE_STATUS_KEY), 'Seat disconnected');
+        assertEqual(warnings.length, 4);
+
+        // 5. Subsequent recovery clears persisted error state
+        mode = 'ok';
+        assertEqual(controller.checkAvailability(), true);
+        assertEqual(controller.isAvailable, true);
+        assertEqual(controller.lastError, null);
+        assertEqual(settings.get_string(AUTO_PASTE_STATUS_KEY), '');
+
+        tracker.dispose();
+    });
+
+    test('formatAutoPasteStatus and normalizeVirtualPasteError handle healthy, error, and long messages', () => {
+        assertDeepEqual(formatAutoPasteStatus(''), {
+            unavailable: false,
+            subtitle: DEFAULT_AUTO_PASTE_SUBTITLE,
+            tooltip: '',
+        });
+        assertDeepEqual(formatAutoPasteStatus('   '), {
+            unavailable: false,
+            subtitle: DEFAULT_AUTO_PASTE_SUBTITLE,
+            tooltip: '',
+        });
+
+        const errStatus = formatAutoPasteStatus('Virtual device unsupported on nested backend');
+        assertEqual(errStatus.unavailable, true);
+        assert(errStatus.subtitle.includes('Auto-paste unavailable on this backend:'));
+        assert(errStatus.subtitle.includes('Virtual device unsupported on nested backend'));
+        assertEqual(errStatus.tooltip, 'Virtual device unsupported on nested backend');
+
+        assertEqual(normalizeVirtualPasteError('  line1\n\tline2  '), 'line1 line2');
+        assertEqual(normalizeVirtualPasteError(new Error('boom')), 'boom');
+        assertEqual(normalizeVirtualPasteError(''), 'Virtual keyboard input is unavailable on this backend.');
+        const longErr = normalizeVirtualPasteError('x'.repeat(300));
+        assert(longErr.length <= 200 && longErr.endsWith('…'));
+    });
+
+    test('virtualPasteService, extension, prefs, and schema satisfy evdev, cleanup, and prefs status contracts', async () => {
+        const [serviceSrc, extSrc, prefsSrc, schemaSrc] = await Promise.all([
+            readTextFile('extensions/clip/services/virtualPasteService.js'),
+            readTextFile('extensions/clip/extension.js'),
+            readTextFile('extensions/clip/prefs.js'),
+            readTextFile('extensions/clip/schemas/org.gnome.shell.extensions.nomon-clip.gschema.xml'),
+        ]);
+
+        assert(!serviceSrc.includes('notify_keyval'), 'virtualPasteService must not use layout-dependent notify_keyval');
+        assert(serviceSrc.includes('VirtualPasteController'), 'virtualPasteService must delegate to VirtualPasteController');
+        assert(serviceSrc.includes('isObjectDisposed'), 'virtualPasteService must pass isObjectDisposed');
+        assert(serviceSrc.includes('console.warn'), 'virtualPasteService must log warnings via console.warn');
+
+        assert(
+            extSrc.includes('new VirtualPasteService(this._tracker, this._settings)'),
+            'extension.js must pass settings to VirtualPasteService'
+        );
+        assert(
+            extSrc.includes('this._virtualPaste?.dispose()'),
+            'extension.js must dispose virtualPaste in disable()'
+        );
+
+        assert(
+            prefsSrc.includes("'auto-paste-status'") && prefsSrc.includes('changed::auto-paste-status'),
+            'prefs.js must read and observe auto-paste-status'
+        );
+        assert(
+            prefsSrc.includes('Privacy &amp; Security'),
+            'prefs.js must escape & as &amp; in Adw.PreferencesGroup title'
+        );
+        assert(!prefsSrc.includes('dim-label'), 'prefs.js must not use deprecated dim-label CSS class');
+        assert(
+            schemaSrc.includes('name="auto-paste-status"'),
+            'nomon-clip GSettings schema must declare auto-paste-status key'
         );
     });
 });

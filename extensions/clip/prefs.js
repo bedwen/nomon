@@ -11,9 +11,12 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+import {formatAutoPasteStatus} from './logic/virtualPaste.js';
+
 const RESET_KEYS = [
     'toggle-shortcut',
     'auto-paste',
+    'auto-paste-status',
     'strip-trailing-newline',
     'max-history-items',
     'max-text-bytes',
@@ -55,8 +58,24 @@ export default class NomonClipPreferences extends ExtensionPreferences {
 
         const autoPasteRow = new Adw.SwitchRow({
             title: 'Auto-paste selected item',
-            subtitle: 'Disabled by default for safety. When enabled, sends Ctrl+V (or Ctrl+Shift+V in terminals) after closing the palette.',
+            use_markup: false,
         });
+        const autoPasteWarningIcon = new Gtk.Image({
+            icon_name: 'dialog-warning-symbolic',
+            valign: Gtk.Align.CENTER,
+            visible: false,
+            css_classes: ['warning'],
+        });
+        autoPasteRow.add_suffix(autoPasteWarningIcon);
+
+        const syncAutoPasteStatus = () => {
+            const status = formatAutoPasteStatus(settings.get_string('auto-paste-status'));
+            autoPasteRow.set_subtitle(status.subtitle);
+            autoPasteWarningIcon.visible = status.unavailable;
+            autoPasteWarningIcon.tooltip_text = status.tooltip || null;
+        };
+        syncAutoPasteStatus();
+        signalIds.push(settings.connect('changed::auto-paste-status', syncAutoPasteStatus));
         settings.bind('auto-paste', autoPasteRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         behaviorGroup.add(autoPasteRow);
 
@@ -84,7 +103,7 @@ export default class NomonClipPreferences extends ExtensionPreferences {
 
         // 2. Privacy & Security
         const privacyGroup = new Adw.PreferencesGroup({
-            title: 'Privacy & Security',
+            title: 'Privacy &amp; Security',
             description: 'Nomon Clip runs zero external commands and filters sensitive clipboard entries before saving.',
         });
         page.add(privacyGroup);
