@@ -7,6 +7,15 @@
  */
 
 import {
+    NOMON_COLORS,
+    NOMON_HIGH_CONTRAST_DARK_COLORS,
+    NOMON_HIGH_CONTRAST_LIGHT_COLORS,
+    NOMON_LIGHT_COLORS,
+    THEME_VARIANTS,
+    getNomonColors,
+    resolveThemeState,
+} from '../shared/designTokens.js';
+import {
     FOCUS_PHASES,
     FOCUS_STATUS,
     advanceTimerState,
@@ -41,6 +50,11 @@ import {
     buildChartDataset,
     formatDurationShort,
 } from '../tools/focus/logic/focusChartLogic.js';
+import {
+    getStatsChartPalette,
+    getTimerRingPalette,
+} from '../tools/focus/logic/focusThemeLogic.js';
+import {buildFocusAppCss} from '../tools/focus/ui/styles.js';
 import {AmbientAudioService} from '../tools/focus/services/ambientAudioService.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
@@ -445,5 +459,87 @@ describe('tools/focus logic and Manager preview', () => {
             emitIdx < finishedIdx,
             'FocusTimerService._onTick() must call _emitState() (restoring Auto-DND) before _onPhaseFinished()'
         );
+    });
+
+    test('resolves dark, light, and High Contrast theme states and color tokens', () => {
+        const darkState = resolveThemeState({dark: true, high_contrast: false});
+        assertEqual(darkState.variant, THEME_VARIANTS.DARK);
+        assertEqual(getNomonColors(darkState), NOMON_COLORS);
+
+        const lightState = resolveThemeState({dark: false, high_contrast: false});
+        assertEqual(lightState.variant, THEME_VARIANTS.LIGHT);
+        assertEqual(getNomonColors(lightState), NOMON_LIGHT_COLORS);
+
+        const hcDark = resolveThemeState({dark: true, high_contrast: true});
+        assertEqual(hcDark.variant, THEME_VARIANTS.HIGH_CONTRAST_DARK);
+        assertEqual(getNomonColors(hcDark), NOMON_HIGH_CONTRAST_DARK_COLORS);
+
+        const hcLight = resolveThemeState({get_dark: () => false, get_high_contrast: () => true});
+        assertEqual(hcLight.variant, THEME_VARIANTS.HIGH_CONTRAST_LIGHT);
+        assertEqual(getNomonColors(hcLight), NOMON_HIGH_CONTRAST_LIGHT_COLORS);
+    });
+
+    test('buildFocusAppCss adapts surfaces, popovers, and borders across light, dark, and High Contrast', () => {
+        const darkCss = buildFocusAppCss({dark: true, highContrast: false});
+        assert(darkCss.includes(NOMON_COLORS.surfaceBase), 'Dark CSS must use dark surfaceBase');
+        assert(darkCss.includes('#121216'), 'Dark CSS must use dark popover surface');
+
+        const lightCss = buildFocusAppCss({dark: false, highContrast: false});
+        assert(lightCss.includes(NOMON_LIGHT_COLORS.surfaceBase), 'Light CSS must use light surfaceBase');
+        assert(lightCss.includes(NOMON_LIGHT_COLORS.inkPrimary), 'Light CSS must use dark inkPrimary');
+        assert(!lightCss.includes('#121216'), 'Light CSS must not hardcode dark popover surface');
+
+        const hcLightCss = buildFocusAppCss({dark: false, highContrast: true});
+        assert(hcLightCss.includes(NOMON_HIGH_CONTRAST_LIGHT_COLORS.surfaceBase), 'HC light CSS must use pure white surface');
+        assert(hcLightCss.includes('border: 2px solid'), 'HC CSS must use crisp 2px borders');
+
+        const hcDarkCss = buildFocusAppCss({dark: true, highContrast: true});
+        assert(hcDarkCss.includes(NOMON_HIGH_CONTRAST_DARK_COLORS.surfaceBase), 'HC dark CSS must use pure black surface');
+        assert(hcDarkCss.includes('border: 2px solid'), 'HC dark CSS must use crisp 2px borders');
+    });
+
+    test('Cairo timer ring and stats chart palettes adapt cleanly across all theme variants', () => {
+        const variants = [
+            {dark: true, highContrast: false},
+            {dark: false, highContrast: false},
+            {dark: true, highContrast: true},
+            {dark: false, highContrast: true},
+        ];
+
+        for (const state of variants) {
+            const ring = getTimerRingPalette(state);
+            const chart = getStatsChartPalette(state);
+            for (const rgba of [ring.trackRgba, ring.phaseFocusRgba, ring.timeRgba, ring.subTextRgba]) {
+                assertEqual(rgba.length, 4);
+                for (const c of rgba)
+                    assert(Number.isFinite(c) && c >= 0 && c <= 1, `Invalid ring RGBA channel: ${c}`);
+            }
+            for (const rgba of [chart.gridZeroRgba, chart.gridRgba, chart.barCurrentRgba, chart.barPastRgba]) {
+                assertEqual(rgba.length, 4);
+                for (const c of rgba)
+                    assert(Number.isFinite(c) && c >= 0 && c <= 1, `Invalid chart RGBA channel: ${c}`);
+            }
+        }
+
+        const lightRing = getTimerRingPalette({dark: false, highContrast: false});
+        const darkRing = getTimerRingPalette({dark: true, highContrast: false});
+        assert(lightRing.timeRgba[0] < 0.2, 'Light mode timer digits must use dark ink');
+        assert(darkRing.timeRgba[0] > 0.9, 'Dark mode timer digits must use bright ink');
+        assert(lightRing.trackRgba[0] === 0, 'Light mode timer track must use dark translucent stroke');
+
+        const hcRing = getTimerRingPalette({dark: false, highContrast: true});
+        const hcChart = getStatsChartPalette({dark: false, highContrast: true});
+        assert(hcRing.lineWidth > lightRing.lineWidth, 'High Contrast ring must increase stroke width');
+        assert(hcChart.barStrokeRgba !== null, 'High Contrast chart bars must include an outline stroke');
+    });
+
+    test('Nomon Focus follows system ColorScheme.DEFAULT and cleans up StyleManager signals via ResourceTracker', async () => {
+        const focusSrc = await readTextFile('tools/focus.js');
+        assert(focusSrc.includes('Adw.ColorScheme.DEFAULT'), 'tools/focus.js must use Adw.ColorScheme.DEFAULT');
+        assert(!focusSrc.includes('Adw.ColorScheme.PREFER_DARK'), 'tools/focus.js must not force PREFER_DARK');
+
+        const winSrc = await readTextFile('tools/focus/ui/focusWindow.js');
+        assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::dark'"), 'focusWindow.js must track notify::dark');
+        assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::high-contrast'"), 'focusWindow.js must track notify::high-contrast');
     });
 });

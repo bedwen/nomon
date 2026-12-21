@@ -7,19 +7,8 @@
 
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {NOMON_COLORS} from '../../../shared/designTokens.js';
 import {buildChartDataset, formatDurationShort} from '../logic/focusChartLogic.js';
-
-function parseHexRgb(hex) {
-    const clean = hex.replace('#', '');
-    return [
-        parseInt(clean.slice(0, 2), 16) / 255,
-        parseInt(clean.slice(2, 4), 16) / 255,
-        parseInt(clean.slice(4, 6), 16) / 255,
-    ];
-}
-
-const ACCENT_RGB = parseHexRgb(NOMON_COLORS.focusAccent);
+import {getStatsChartPalette} from '../logic/focusThemeLogic.js';
 
 function roundedTopBar(cr, x, y, width, height, radius) {
     const r = Math.min(radius, width / 2, height);
@@ -34,7 +23,8 @@ function roundedTopBar(cr, x, y, width, height, radius) {
 }
 
 export class StatsChartWidget {
-    constructor() {
+    constructor(themeState = null) {
+        this._palette = getStatsChartPalette(themeState);
         this._dataset = buildChartDataset([], 'daily');
 
         this.widget = new Gtk.DrawingArea({
@@ -46,6 +36,11 @@ export class StatsChartWidget {
         });
     }
 
+    setTheme(themeState) {
+        this._palette = getStatsChartPalette(themeState);
+        this.widget.queue_draw();
+    }
+
     update(sessions, granularity = 'daily') {
         this._dataset = buildChartDataset(sessions, granularity);
         this.widget.queue_draw();
@@ -55,6 +50,7 @@ export class StatsChartWidget {
         if (width <= 20 || height <= 20)
             return;
 
+        const palette = this._palette;
         const padLeft = 42;
         const padRight = 14;
         const padTop = 20;
@@ -70,15 +66,15 @@ export class StatsChartWidget {
             const ratio = maxMinutes > 0 ? tick / maxMinutes : 0;
             const y = padTop + plotH * (1 - ratio);
 
-            cr.setLineWidth(1);
-            cr.setSourceRGBA(1, 1, 1, tick === 0 ? 0.14 : 0.06);
+            cr.setLineWidth(palette.gridLineWidth);
+            cr.setSourceRGBA(...(tick === 0 ? palette.gridZeroRgba : palette.gridRgba));
             cr.moveTo(padLeft, Math.round(y) + 0.5);
             cr.lineTo(padLeft + plotW, Math.round(y) + 0.5);
             cr.stroke();
 
             const tickLabel = `${tick}m`;
             const ext = cr.textExtents(tickLabel);
-            cr.setSourceRGBA(0.96, 0.96, 0.97, 0.45);
+            cr.setSourceRGBA(...palette.tickTextRgba);
             cr.moveTo(padLeft - ext.width - 8, y + ext.height / 2);
             cr.showText(tickLabel);
         }
@@ -100,30 +96,35 @@ export class StatsChartWidget {
             roundedTopBar(cr, barX, barY, barW, barH, 6);
             if (bar.minutes > 0) {
                 const isLast = i === bars.length - 1;
-                if (isLast)
-                    cr.setSourceRGBA(1, 1, 1, 0.96);
-                else
-                    cr.setSourceRGBA(ACCENT_RGB[0], ACCENT_RGB[1], ACCENT_RGB[2], 0.80);
+                cr.setSourceRGBA(...(isLast ? palette.barCurrentRgba : palette.barPastRgba));
+                if (palette.barStrokeRgba) {
+                    cr.fillPreserve();
+                    cr.setLineWidth(1.2);
+                    cr.setSourceRGBA(...palette.barStrokeRgba);
+                    cr.stroke();
+                } else {
+                    cr.fill();
+                }
             } else {
-                cr.setSourceRGBA(1, 1, 1, 0.08);
+                cr.setSourceRGBA(...palette.barEmptyRgba);
+                cr.fill();
             }
-            cr.fill();
 
             // Value above non-empty bar
             if (bar.minutes > 0) {
                 const valLabel = formatDurationShort(bar.totalSec);
                 cr.setFontSize(9.5);
                 const valExt = cr.textExtents(valLabel);
-                cr.setSourceRGBA(0.96, 0.96, 0.97, 0.72);
-                cr.moveTo(centerX - valExt.width / 2 - valExt.x_bearing, Math.max(11, barY - 6));
+                cr.setSourceRGBA(...palette.valueTextRgba);
+                cr.moveTo(centerX - valExt.width / 2 - (valExt.xBearing ?? valExt.x_bearing ?? 0), Math.max(11, barY - 6));
                 cr.showText(valLabel);
             }
 
             // X-axis label
             cr.setFontSize(10.5);
             const lblExt = cr.textExtents(bar.label);
-            cr.setSourceRGBA(0.96, 0.96, 0.97, i === bars.length - 1 ? 0.95 : 0.56);
-            cr.moveTo(centerX - lblExt.width / 2 - lblExt.x_bearing, height - 10);
+            cr.setSourceRGBA(...(i === bars.length - 1 ? palette.xLabelCurrentRgba : palette.xLabelRgba));
+            cr.moveTo(centerX - lblExt.width / 2 - (lblExt.xBearing ?? lblExt.x_bearing ?? 0), height - 10);
             cr.showText(bar.label);
         }
     }

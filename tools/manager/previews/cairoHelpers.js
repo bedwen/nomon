@@ -7,7 +7,11 @@
 
 import Cairo from 'cairo';
 
-import {NOMON_COLORS} from '../../../shared/designTokens.js';
+import {
+    NOMON_COLORS,
+    getNomonColors,
+    resolveThemeState,
+} from '../../../shared/designTokens.js';
 
 const COLOR_CACHE_MAX_ENTRIES = 256;
 const COLOR_CACHE = new Map();
@@ -103,18 +107,34 @@ export function roundedRectPath(cr, x, y, width, height, radius) {
  * @param {boolean} [options.showTopBar=false] Draws a subtle default top bar when Island is not active.
  * @param {boolean} [options.showDock=true]
  */
-export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, showDock = true} = {}) {
+export function drawDesktopBackdrop(
+    cr,
+    width,
+    height,
+    {showTopBar = false, showDock = true, theme = null} = {}
+) {
+    const {dark, highContrast} = resolveThemeState(theme);
+    const colors = getNomonColors({dark, highContrast});
     const outerRadius = Math.min(16, Math.max(10, Math.min(width, height) * 0.065));
 
     cr.save();
     roundedRectPath(cr, 0.5, 0.5, width - 1, height - 1, outerRadius);
     cr.clip();
 
-    // Deep obsidian wallpaper gradient aligned with Nomon's dark-glass palette
+    // Wallpaper gradient adapted to dark/light/high-contrast desktop themes
     const bgGrad = new Cairo.LinearGradient(0, 0, width, height);
-    bgGrad.addColorStopRGBA(0, 0.065, 0.078, 0.115, 1);
-    bgGrad.addColorStopRGBA(0.55, 0.045, 0.050, 0.072, 1);
-    bgGrad.addColorStopRGBA(1, 0.039, 0.039, 0.047, 1);
+    if (dark) {
+        bgGrad.addColorStopRGBA(0, 0.065, 0.078, 0.115, 1);
+        bgGrad.addColorStopRGBA(0.55, 0.045, 0.050, 0.072, 1);
+        bgGrad.addColorStopRGBA(1, 0.039, 0.039, 0.047, 1);
+    } else if (highContrast) {
+        bgGrad.addColorStopRGBA(0, 0.96, 0.97, 0.99, 1);
+        bgGrad.addColorStopRGBA(1, 0.90, 0.92, 0.96, 1);
+    } else {
+        bgGrad.addColorStopRGBA(0, 0.90, 0.93, 0.97, 1);
+        bgGrad.addColorStopRGBA(0.55, 0.86, 0.89, 0.94, 1);
+        bgGrad.addColorStopRGBA(1, 0.83, 0.86, 0.91, 1);
+    }
     cr.setSource(bgGrad);
     cr.paint();
 
@@ -123,8 +143,8 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
         width * 0.24, height * 0.18, 2,
         width * 0.24, height * 0.18, Math.max(width, height) * 0.55
     );
-    const [fr, fg, fb] = parseColorToRgba(NOMON_COLORS.focusAccent);
-    topGlow.addColorStopRGBA(0, fr, fg, fb, 0.14);
+    const [fr, fg, fb] = parseColorToRgba(colors.focusAccent);
+    topGlow.addColorStopRGBA(0, fr, fg, fb, dark ? 0.14 : (highContrast ? 0.10 : 0.16));
     topGlow.addColorStopRGBA(1, fr, fg, fb, 0);
     cr.setSource(topGlow);
     cr.paint();
@@ -132,7 +152,7 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
     // Optional subtle GNOME top bar (used for non-Island previews)
     if (showTopBar) {
         const barH = Math.max(12, Math.round(height * 0.075));
-        setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.86);
+        setTokenColor(cr, dark ? NOMON_COLORS.surfaceBase : colors.surfaceCard, dark ? 0.86 : 0.94);
         cr.rectangle(0, 0, width, barH);
         cr.fill();
 
@@ -140,20 +160,20 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
         const clockW = Math.max(26, width * 0.09);
         const clockH = Math.max(3, barH * 0.28);
         roundedRectPath(cr, (width - clockW) / 2, (barH - clockH) / 2, clockW, clockH, clockH / 2);
-        setTokenColor(cr, NOMON_COLORS.inkPrimary, 0.72);
+        setTokenColor(cr, colors.inkPrimary, highContrast ? 0.96 : 0.72);
         cr.fill();
 
         // Left activity pill
         const actW = Math.max(12, width * 0.038);
         roundedRectPath(cr, 10, (barH - clockH) / 2, actW, clockH, clockH / 2);
-        setTokenColor(cr, NOMON_COLORS.inkPrimary, 0.50);
+        setTokenColor(cr, colors.inkPrimary, highContrast ? 0.82 : 0.50);
         cr.fill();
 
         // Right system indicator dots
         for (let i = 0; i < 3; i++) {
             const dotR = Math.max(1.5, barH * 0.14);
             cr.arc(width - 12 - i * (dotR * 3.1), barH / 2, dotR, 0, Math.PI * 2);
-            setTokenColor(cr, NOMON_COLORS.inkPrimary, 0.55);
+            setTokenColor(cr, colors.inkPrimary, highContrast ? 0.85 : 0.55);
             cr.fill();
         }
     }
@@ -166,10 +186,14 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
         const dockY = height - dockH - Math.max(7, Math.round(height * 0.038));
 
         roundedRectPath(cr, dockX, dockY, dockW, dockH, dockH / 2);
-        setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.88);
+        setTokenColor(cr, dark ? NOMON_COLORS.surfaceBase : colors.surfaceCard, dark ? 0.88 : 0.94);
         cr.fillPreserve();
-        setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.14);
-        cr.setLineWidth(1);
+        setTokenColor(
+            cr,
+            colors.borderExpanded,
+            highContrast ? 0.90 : (dark ? 0.14 : 0.20)
+        );
+        cr.setLineWidth(highContrast ? 1.5 : 1);
         cr.stroke();
 
         // Minimalist app icons inside dock
@@ -184,11 +208,11 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
             const ix = startX + i * (iconSize + iconGap);
             roundedRectPath(cr, ix, iconY, iconSize, iconSize, iconSize * 0.28);
             if (i === 1) {
-                setTokenColor(cr, NOMON_COLORS.activeBg, 0.90);
+                setTokenColor(cr, colors.activeBg, 0.90);
             } else if (i === 2) {
-                setTokenColor(cr, NOMON_COLORS.focusAccent, 0.72);
+                setTokenColor(cr, colors.focusAccent, highContrast ? 0.96 : 0.72);
             } else {
-                setTokenColor(cr, NOMON_COLORS.inkPrimary, 0.18);
+                setTokenColor(cr, colors.inkPrimary, highContrast ? 0.40 : 0.18);
             }
             cr.fill();
         }
@@ -198,13 +222,13 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
 
     // Crisp outer hairline frame
     roundedRectPath(cr, 0.5, 0.5, width - 1, height - 1, outerRadius);
-    setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.12);
-    cr.setLineWidth(1);
+    setTokenColor(cr, colors.borderExpanded, highContrast ? 0.92 : (dark ? 0.12 : 0.22));
+    cr.setLineWidth(highContrast ? 1.8 : 1);
     cr.stroke();
 }
 
 /**
- * Draws a miniature dark-glass GNOME application window card.
+ * Draws a miniature GNOME application window card adapted to the active theme.
  *
  * @param {any} cr
  * @param {number} x
@@ -216,6 +240,7 @@ export function drawDesktopBackdrop(cr, width, height, {showTopBar = false, show
  * @param {boolean} [options.accentOutline=false]
  * @param {number} [options.radius=9]
  * @param {boolean} [options.showContentLines=true]
+ * @param {object|null} [options.theme=null]
  */
 export function drawMiniWindow(
     cr,
@@ -223,32 +248,43 @@ export function drawMiniWindow(
     y,
     width,
     height,
-    {focused = false, accentOutline = false, radius = 9, showContentLines = true} = {}
+    {focused = false, accentOutline = false, radius = 9, showContentLines = true, theme = null} = {}
 ) {
     if (width <= 8 || height <= 8)
         return;
 
+    const {dark, highContrast} = resolveThemeState(theme);
+    const colors = getNomonColors({dark, highContrast});
     const r = Math.min(radius, width / 4, height / 4);
 
     // Window body
     roundedRectPath(cr, x, y, width, height, r);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, focused ? 0.90 : 0.72);
-    cr.fillPreserve();
+    if (dark) {
+        setTokenColor(cr, NOMON_COLORS.surfaceBase, focused ? 0.90 : 0.72);
+        cr.fillPreserve();
 
-    // Subtle glass sheen overlay
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, focused ? 0.065 : 0.035);
-    cr.fillPreserve();
+        // Subtle glass sheen overlay
+        setTokenColor(cr, NOMON_COLORS.inkHighlight, focused ? 0.065 : 0.035);
+        cr.fillPreserve();
+    } else {
+        setTokenColor(cr, colors.surfaceCard, focused ? 0.98 : 0.88);
+        cr.fillPreserve();
+    }
 
     // Border hairline or active focus outline
     if (accentOutline) {
-        setTokenColor(cr, NOMON_COLORS.focusAccent, 0.85);
-        cr.setLineWidth(1.5);
+        setTokenColor(cr, colors.focusAccent, highContrast ? 1.0 : 0.85);
+        cr.setLineWidth(highContrast ? 2.0 : 1.5);
     } else if (focused) {
-        setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.22);
-        cr.setLineWidth(1.1);
+        setTokenColor(
+            cr,
+            dark ? NOMON_COLORS.inkHighlight : colors.borderExpanded,
+            highContrast ? 0.92 : (dark ? 0.22 : 0.28)
+        );
+        cr.setLineWidth(highContrast ? 1.8 : 1.1);
     } else {
-        setTokenColor(cr, NOMON_COLORS.borderCard, 0.11);
-        cr.setLineWidth(1);
+        setTokenColor(cr, colors.borderCard, highContrast ? 0.70 : (dark ? 0.11 : 0.18));
+        cr.setLineWidth(highContrast ? 1.4 : 1);
     }
     cr.stroke();
 
@@ -261,19 +297,19 @@ export function drawMiniWindow(
     const titleW = Math.min(width * 0.34, 48);
     const titleH = Math.max(2.5, dotR * 1.3);
     roundedRectPath(cr, x + (width - titleW) / 2, dotY - titleH / 2, titleW, titleH, titleH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkPrimary, focused ? 0.42 : 0.22);
+    setTokenColor(cr, colors.inkPrimary, highContrast ? (focused ? 0.88 : 0.56) : (focused ? 0.42 : 0.22));
     cr.fill();
 
     // Right close dot
     cr.arc(x + width - 8, dotY, dotR, 0, Math.PI * 2);
-    setTokenColor(cr, NOMON_COLORS.inkPrimary, focused ? 0.45 : 0.24);
+    setTokenColor(cr, colors.inkPrimary, highContrast ? (focused ? 0.90 : 0.58) : (focused ? 0.45 : 0.24));
     cr.fill();
 
     // Header hairline separator
     cr.moveTo(x + 1, y + headerH);
     cr.lineTo(x + width - 1, y + headerH);
-    setTokenColor(cr, NOMON_COLORS.borderCard, 0.10);
-    cr.setLineWidth(0.8);
+    setTokenColor(cr, colors.borderCard, highContrast ? 0.65 : (dark ? 0.10 : 0.16));
+    cr.setLineWidth(highContrast ? 1.2 : 0.8);
     cr.stroke();
 
     if (!showContentLines)
@@ -296,11 +332,9 @@ export function drawMiniWindow(
             break;
         const lw = Math.max(12, (width - padX * 2) * widths[i]);
         roundedRectPath(cr, x + padX, ly, lw, lineH, lineH / 2);
-        setTokenColor(
-            cr,
-            NOMON_COLORS.inkPrimary,
-            i === 0 ? (focused ? 0.26 : 0.14) : (focused ? 0.14 : 0.08)
-        );
+        const focusedAlpha = highContrast ? (i === 0 ? 0.62 : 0.36) : (i === 0 ? 0.26 : 0.14);
+        const unfocusedAlpha = highContrast ? (i === 0 ? 0.36 : 0.22) : (i === 0 ? 0.14 : 0.08);
+        setTokenColor(cr, colors.inkPrimary, focused ? focusedAlpha : unfocusedAlpha);
         cr.fill();
     }
 }

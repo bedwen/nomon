@@ -1,4 +1,4 @@
-#!/usr/bin/env gjs -m
+#!/usr/bin/env -S gjs -m
 /**
  * tools/manager.js
  *
@@ -33,17 +33,72 @@ export const COMMAND_TIMEOUT_MS = 60_000;
 export const STATE_CHANGE_DEBOUNCE_MS = 120;
 
 /**
+ * Resolves the Nomon repository root directory portably regardless of the
+ * caller's current working directory:
+ * 1. Explicit `argv[0]` argument (resolved relative to `cwd` if relative).
+ * 2. Parent of the `tools/` directory derived from `moduleUrl` (`import.meta.url`).
+ * 3. Fallback to `cwd` / `GLib.get_current_dir()` only when `moduleUrl` is not a local file URI.
+ *
+ * @param {object} [options]
+ * @param {string[]} [options.argv]
+ * @param {string} [options.moduleUrl]
+ * @param {string|null} [options.cwd]
+ * @returns {string}
+ */
+export function resolveManagerRootDir({
+    argv = [],
+    moduleUrl = import.meta.url,
+    cwd = null,
+} = {}) {
+    const explicit = typeof argv?.[0] === 'string' ? argv[0].trim() : '';
+    if (explicit) {
+        if (GLib.path_is_absolute(explicit))
+            return explicit;
+        const baseDir = cwd || GLib.get_current_dir();
+        return typeof GLib.canonicalize_filename === 'function'
+            ? GLib.canonicalize_filename(explicit, baseDir)
+            : GLib.build_filenamev([baseDir, explicit]);
+    }
+
+    if (typeof moduleUrl === 'string' && moduleUrl.startsWith('file://')) {
+        try {
+            const scriptPath = Gio.File.new_for_uri(moduleUrl).get_path();
+            if (scriptPath) {
+                const toolsDir = GLib.path_get_dirname(scriptPath);
+                const repoRoot = GLib.path_get_dirname(toolsDir);
+                if (repoRoot)
+                    return repoRoot;
+            }
+        } catch {
+            // Fall back to URI string decoding below
+        }
+
+        const rawPath = decodeURIComponent(moduleUrl.slice('file://'.length));
+        if (rawPath) {
+            const toolsDir = GLib.path_get_dirname(rawPath);
+            const repoRoot = GLib.path_get_dirname(toolsDir);
+            if (repoRoot)
+                return repoRoot;
+        }
+    }
+
+    return cwd || GLib.get_current_dir();
+}
+
+/**
  * Application orchestrator wiring services, pure logic, preview registry, and UI.
  */
 export class NomonManagerApp {
-    constructor(rootDir, {
+    constructor(rootDir = resolveManagerRootDir(), {
         previewRegistry = createNomonPreviewRegistry(),
         createProxy = createDbusProxy,
         exec = execCommand,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
-        this._rootDir = rootDir;
+        this._rootDir = typeof rootDir === 'string' && rootDir.trim()
+            ? rootDir.trim()
+            : resolveManagerRootDir();
         this._tracker = new ResourceTracker();
         this._previewRegistry = previewRegistry;
         this._exec = exec;
@@ -143,17 +198,21 @@ export class NomonManagerApp {
             return;
         }
 
-        // Prefer dark color scheme aligned with DESIGN.md while preserving accessibility
+        // Follow system color scheme (light, dark, and High Contrast)
         const styleManager = Adw.StyleManager.get_default();
         if (styleManager)
-            styleManager.set_color_scheme(Adw.ColorScheme.PREFER_DARK);
+            styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
 
         this._window = new NomonManagerWindow({
             application: this._app,
             tracker: this._tracker,
             previewRegistry: this._previewRegistry,
-            iconSearchPath: GLib.build_filenamev([this._rootDir, 'assets', 'icons']),
-            wordmarkPath: GLib.build_filenamev([this._rootDir, 'assets', 'nomon-wordmark-only.svg']),
+            iconSearchPath: this._rootDir
+                ? GLib.build_filenamev([this._rootDir, 'assets', 'icons'])
+                : null,
+            wordmarkPath: this._rootDir
+                ? GLib.build_filenamev([this._rootDir, 'assets', 'nomon-wordmark-only.svg'])
+                : null,
             callbacks: {
                 onSelectExtension: uuid => {
                     this._selectedUuid = uuid;
@@ -558,7 +617,7 @@ export class NomonManagerApp {
 if (System.programInvocationName?.endsWith('tools/manager.js') ||
     System.programInvocationName?.endsWith('/manager.js') ||
     System.programInvocationName === 'manager.js') {
-    const rootDir = ARGV[0] || GLib.get_current_dir();
+    const rootDir = resolveManagerRootDir({argv: ARGV, moduleUrl: import.meta.url});
     const app = new NomonManagerApp(rootDir);
     app.run();
 }

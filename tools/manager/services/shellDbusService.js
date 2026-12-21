@@ -313,16 +313,21 @@ export class ShellSettingsService {
  */
 export class RepoExtensionScanner {
     constructor(rootDir, {installBase = INSTALL_BASE} = {}) {
-        this._rootDir = rootDir;
+        this._rootDir = typeof rootDir === 'string' && rootDir.trim() ? rootDir.trim() : null;
         this._installBase = installBase;
     }
 
     get extensionsDir() {
+        if (!this._rootDir)
+            return null;
         return GLib.build_filenamev([this._rootDir, 'extensions']);
     }
 
     async scan(cancellable = null) {
         const extRoot = this.extensionsDir;
+        if (!extRoot)
+            return [];
+
         const dir = Gio.File.new_for_path(extRoot);
 
         let enumerator;
@@ -334,7 +339,10 @@ export class RepoExtensionScanner {
                 cancellable
             );
         } catch (err) {
-            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            if (
+                err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) ||
+                err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_DIRECTORY)
+            )
                 return [];
             throw err;
         }

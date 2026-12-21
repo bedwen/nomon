@@ -5,18 +5,60 @@
  * shared/designTokens.js (DESIGN.md).
  */
 
-import {NOMON_DESIGN_TOKENS} from '../../../shared/designTokens.js';
+import {
+    NOMON_DESIGN_TOKENS,
+    getNomonDesignTokens,
+    resolveThemeState,
+} from '../../../shared/designTokens.js';
 
 /**
  * Generates scoped GTK 4 CSS for Nomon Manager using shared design tokens.
  *
  * @param {typeof NOMON_DESIGN_TOKENS} [tokens=NOMON_DESIGN_TOKENS]
+ * @param {object|null} [themeState=null]
  * @returns {string}
  */
-export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS) {
+export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS, themeState = null) {
+    const resolvedTheme = resolveThemeState(themeState);
+    const {dark, highContrast} = resolvedTheme;
     const {colors, radii, spacing, motion} = tokens;
     const windowRadius = 20;
     const uiFontFamily = "'Adwaita Sans', 'Ubuntu Sans', 'Inter', sans-serif";
+    const borderWidth = highContrast ? '2px' : '1px';
+
+    const selectedRowBg = highContrast
+        ? (dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(0, 0, 0, 0.14)')
+        : (dark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.08)');
+    const selectedRowBorder = highContrast
+        ? colors.borderExpanded
+        : (dark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.18)');
+    const selectedRowHoverBg = highContrast
+        ? (dark ? 'rgba(255, 255, 255, 0.26)' : 'rgba(0, 0, 0, 0.20)')
+        : (dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.11)');
+    const selectedRowHoverBorder = highContrast
+        ? colors.borderExpanded
+        : (dark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(0, 0, 0, 0.24)');
+
+    const errorPillBg = highContrast
+        ? (dark ? 'rgba(255, 123, 114, 0.24)' : 'rgba(165, 29, 45, 0.14)')
+        : (dark ? 'rgba(255, 69, 58, 0.18)' : 'rgba(192, 28, 40, 0.12)');
+    const errorPillBorder = highContrast
+        ? colors.semanticDanger
+        : (dark ? 'rgba(255, 69, 58, 0.42)' : 'rgba(192, 28, 40, 0.44)');
+
+    const warningPillBg = highContrast
+        ? (dark ? 'rgba(255, 184, 77, 0.24)' : 'rgba(138, 69, 0, 0.14)')
+        : (dark ? 'rgba(255, 159, 10, 0.16)' : 'rgba(174, 95, 0, 0.12)');
+    const warningPillBorder = highContrast
+        ? colors.semanticWarning
+        : (dark ? 'rgba(255, 159, 10, 0.38)' : 'rgba(174, 95, 0, 0.44)');
+
+    const errorCardBg = highContrast
+        ? (dark ? 'rgba(255, 123, 114, 0.16)' : 'rgba(165, 29, 45, 0.10)')
+        : (dark ? 'rgba(255, 69, 58, 0.10)' : 'rgba(192, 28, 40, 0.08)');
+    const errorCardBorder = highContrast
+        ? colors.semanticDanger
+        : (dark ? 'rgba(255, 69, 58, 0.36)' : 'rgba(192, 28, 40, 0.38)');
 
     return `
 window.nomon-manager-window {
@@ -68,7 +110,7 @@ window.nomon-manager-window.tiled-left {
     margin-bottom: ${spacing.chipGap}px;
     padding: 10px 12px;
     background-color: transparent;
-    border: 1px solid transparent;
+    border: ${borderWidth} solid transparent;
     transition: background-color ${motion.stateMs}ms ease, border-color ${motion.stateMs}ms ease;
 }
 
@@ -78,13 +120,13 @@ window.nomon-manager-window.tiled-left {
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected {
-    background-color: rgba(255, 255, 255, 0.13);
-    border-color: rgba(255, 255, 255, 0.24);
+    background-color: ${selectedRowBg};
+    border-color: ${selectedRowBorder};
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:selected:hover {
-    background-color: rgba(255, 255, 255, 0.16);
-    border-color: rgba(255, 255, 255, 0.28);
+    background-color: ${selectedRowHoverBg};
+    border-color: ${selectedRowHoverBorder};
 }
 
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row:focus-visible {
@@ -117,21 +159,21 @@ window.nomon-manager-window.tiled-left {
 }
 
 .nomon-manager-pill-error {
-    background-color: rgba(255, 69, 58, 0.18);
+    background-color: ${errorPillBg};
     color: ${colors.semanticDanger};
-    border: 1px solid rgba(255, 69, 58, 0.42);
+    border: ${borderWidth} solid ${errorPillBorder};
 }
 
 .nomon-manager-pill-warning {
-    background-color: rgba(255, 159, 10, 0.16);
+    background-color: ${warningPillBg};
     color: ${colors.semanticWarning};
-    border: 1px solid rgba(255, 159, 10, 0.38);
+    border: ${borderWidth} solid ${warningPillBorder};
 }
 
 .nomon-manager-pill-neutral {
     background-color: ${colors.surfaceDisabled};
     color: ${colors.inkMuted};
-    border: 1px solid ${colors.borderSubtle};
+    border: ${borderWidth} solid ${highContrast ? colors.borderCard : colors.borderSubtle};
 }
 
 .nomon-manager-version-pill {
@@ -141,19 +183,19 @@ window.nomon-manager-window.tiled-left {
     font-weight: 500;
     background-color: ${colors.surfaceCard};
     color: ${colors.inkSecondary};
-    border: 1px solid ${colors.borderCard};
+    border: ${borderWidth} solid ${colors.borderCard};
 }
 
 .nomon-manager-preview-card {
     background-color: ${colors.surfaceCard};
-    border: 1px solid ${colors.borderExpanded};
+    border: ${borderWidth} solid ${colors.borderExpanded};
     border-radius: ${radii.expanded}px;
     padding: 12px;
 }
 
 .nomon-manager-hero-card {
     background-color: ${colors.surfaceCard};
-    border: 1px solid ${colors.borderCard};
+    border: ${borderWidth} solid ${colors.borderCard};
     border-radius: ${radii.compact}px;
     padding: 16px 18px;
 }
@@ -161,7 +203,7 @@ window.nomon-manager-window.tiled-left {
 .nomon-manager-window .boxed-list {
     border-radius: ${radii.compact}px;
     background-color: ${colors.surfaceCard};
-    border: 1px solid ${colors.borderCard};
+    border: ${borderWidth} solid ${colors.borderCard};
     box-shadow: none;
 }
 
@@ -194,8 +236,8 @@ window.nomon-manager-window .nomon-manager-hero-uuid {
 }
 
 .nomon-manager-error-card {
-    background-color: rgba(255, 69, 58, 0.10);
-    border: 1px solid rgba(255, 69, 58, 0.36);
+    background-color: ${errorCardBg};
+    border: ${borderWidth} solid ${errorCardBorder};
     border-radius: ${radii.card}px;
     padding: 12px 14px;
 }
@@ -234,5 +276,23 @@ window.nomon-manager-window .nomon-manager-error-body {
     font-size: 15px;
     font-weight: 500;
 }
+
+.nomon-manager-brand-wordmark {
+    color: ${colors.inkHighlight};
+    font-size: 16px;
+    font-weight: 700;
+}
 `;
+}
+
+/**
+ * Convenience helper that resolves design tokens for the given theme state
+ * and builds the matching Nomon Manager CSS.
+ *
+ * @param {object|null|undefined} [themeState=null]
+ * @returns {string}
+ */
+export function buildManagerCssForTheme(themeState = null) {
+    const resolved = resolveThemeState(themeState);
+    return buildManagerCss(getNomonDesignTokens(resolved), resolved);
 }

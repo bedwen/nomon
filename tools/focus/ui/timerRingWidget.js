@@ -7,29 +7,17 @@
 
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {NOMON_COLORS} from '../../../shared/designTokens.js';
 import {
     FOCUS_PHASES,
     FOCUS_STATUS,
     formatTimeRemaining,
     getPhaseLabel,
 } from '../../../shared/focusTimerLogic.js';
-
-function parseHexRgb(hex) {
-    const clean = hex.replace('#', '');
-    return [
-        parseInt(clean.slice(0, 2), 16) / 255,
-        parseInt(clean.slice(2, 4), 16) / 255,
-        parseInt(clean.slice(4, 6), 16) / 255,
-    ];
-}
-
-const WHITE_RGB = parseHexRgb(NOMON_COLORS.inkHighlight);
-const ACCENT_RGB = parseHexRgb(NOMON_COLORS.focusAccent);
-const PRIMARY_RGB = parseHexRgb(NOMON_COLORS.inkPrimary);
+import {getTimerRingPalette} from '../logic/focusThemeLogic.js';
 
 export class TimerRingWidget {
-    constructor() {
+    constructor(themeState = null) {
+        this._palette = getTimerRingPalette(themeState);
         this._state = {
             status: FOCUS_STATUS.IDLE,
             phase: FOCUS_PHASES.FOCUS,
@@ -50,6 +38,11 @@ export class TimerRingWidget {
         });
     }
 
+    setTheme(themeState) {
+        this._palette = getTimerRingPalette(themeState);
+        this.widget.queue_draw();
+    }
+
     updateState(state) {
         if (!state)
             return;
@@ -58,10 +51,11 @@ export class TimerRingWidget {
     }
 
     _draw(cr, width, height) {
+        const palette = this._palette;
         const cx = width / 2;
         const cy = height / 2;
         const radius = Math.max(40, Math.min(width, height) / 2 - 14);
-        const lineWidth = 8;
+        const lineWidth = palette.lineWidth;
 
         const total = Math.max(1, this._state.totalSec || 1);
         const remaining = Math.max(0, Math.min(total, this._state.remainingSec ?? 0));
@@ -72,7 +66,7 @@ export class TimerRingWidget {
 
         // Track ring
         cr.setLineWidth(lineWidth);
-        cr.setSourceRGBA(1, 1, 1, 0.08);
+        cr.setSourceRGBA(...palette.trackRgba);
         cr.arc(cx, cy, radius, 0, Math.PI * 2);
         cr.stroke();
 
@@ -80,8 +74,10 @@ export class TimerRingWidget {
         const startAngle = -Math.PI / 2;
         const displayProgress = this._state.status === FOCUS_STATUS.IDLE ? 1 : Math.max(0.005, 1 - progress);
         const endAngle = startAngle + Math.PI * 2 * displayProgress;
-        const [r, g, b] = isBreak ? ACCENT_RGB : WHITE_RGB;
-        const alpha = isPaused ? 0.45 : (isRunning ? 0.96 : 0.30);
+        const [r, g, b] = isBreak ? palette.breakArcRgb : palette.focusArcRgb;
+        const alpha = isPaused
+            ? palette.pausedAlpha
+            : (isRunning ? palette.runningAlpha : palette.idleAlpha);
 
         cr.setLineCap(1); // Cairo.LineCap.ROUND
         cr.setSourceRGBA(r, g, b, alpha);
@@ -93,8 +89,8 @@ export class TimerRingWidget {
         cr.setFontSize(12);
         const phaseText = getPhaseLabel(this._state.phase).toUpperCase();
         const phaseExt = cr.textExtents(phaseText);
-        cr.setSourceRGBA(PRIMARY_RGB[0], PRIMARY_RGB[1], PRIMARY_RGB[2], isBreak ? 0.90 : 0.56);
-        cr.moveTo(cx - phaseExt.width / 2 - phaseExt.x_bearing, cy - 34);
+        cr.setSourceRGBA(...(isBreak ? palette.phaseBreakRgba : palette.phaseFocusRgba));
+        cr.moveTo(cx - phaseExt.width / 2 - (phaseExt.xBearing ?? phaseExt.x_bearing ?? 0), cy - 34);
         cr.showText(phaseText);
 
         // Countdown time
@@ -102,8 +98,13 @@ export class TimerRingWidget {
         cr.setFontSize(46);
         const timeText = formatTimeRemaining(remaining);
         const timeExt = cr.textExtents(timeText);
-        cr.setSourceRGBA(1, 1, 1, isPaused ? 0.65 : 1.0);
-        cr.moveTo(cx - timeExt.width / 2 - timeExt.x_bearing, cy + timeExt.height / 2);
+        cr.setSourceRGBA(
+            palette.timeRgba[0],
+            palette.timeRgba[1],
+            palette.timeRgba[2],
+            isPaused ? palette.timePausedAlpha : palette.timeRgba[3]
+        );
+        cr.moveTo(cx - timeExt.width / 2 - (timeExt.xBearing ?? timeExt.x_bearing ?? 0), cy + timeExt.height / 2);
         cr.showText(timeText);
 
         // Status / tag caption (ellipsized to stay inside the ring)
@@ -119,8 +120,8 @@ export class TimerRingWidget {
             subText = `${subText.trimEnd()}…`;
             subExt = cr.textExtents(subText);
         }
-        cr.setSourceRGBA(PRIMARY_RGB[0], PRIMARY_RGB[1], PRIMARY_RGB[2], 0.56);
-        cr.moveTo(cx - subExt.width / 2 - subExt.x_bearing, cy + 44);
+        cr.setSourceRGBA(...palette.subTextRgba);
+        cr.moveTo(cx - subExt.width / 2 - (subExt.xBearing ?? subExt.x_bearing ?? 0), cy + 44);
         cr.showText(subText);
     }
 }

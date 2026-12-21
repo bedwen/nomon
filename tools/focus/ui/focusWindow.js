@@ -10,6 +10,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {resolveThemeState} from '../../../shared/designTokens.js';
 import {computeFocusStats} from '../../../shared/focusSessionsLogic.js';
 import {
     FOCUS_PHASES,
@@ -19,7 +20,7 @@ import {
 import {AMBIENT_PRESETS} from '../logic/ambientPresetsLogic.js';
 import {formatDurationShort} from '../logic/focusChartLogic.js';
 import {StatsChartWidget} from './statsChartWidget.js';
-import {installFocusAppStyles} from './styles.js';
+import {buildFocusAppCss, installFocusAppStyles} from './styles.js';
 import {TimerRingWidget} from './timerRingWidget.js';
 
 const QUICK_TAGS = ['Deep Work', 'Coding', 'Reading', 'Design', 'Planning'];
@@ -37,7 +38,9 @@ export class NomonFocusWindow {
         this._presetSelectionSeq = 0;
         this._lastState = null;
 
-        installFocusAppStyles();
+        this._styleManager = Adw.StyleManager.get_default();
+        this._themeState = resolveThemeState(this._styleManager);
+        this._cssProvider = installFocusAppStyles(this._themeState, this._tracker);
 
         this._window = new Adw.ApplicationWindow({
             application,
@@ -90,7 +93,41 @@ export class NomonFocusWindow {
 
         toolbarView.set_content(this._stack);
 
+        this._applyThemeClasses(this._themeState);
+        if (this._styleManager && this._tracker) {
+            this._tracker.connect(this._styleManager, 'notify::dark', () => this._syncTheme());
+            this._tracker.connect(this._styleManager, 'notify::high-contrast', () => this._syncTheme());
+        }
+
         this.setSyncedMode(false);
+    }
+
+    _applyThemeClasses(themeState) {
+        if (!this._window)
+            return;
+
+        if (themeState.dark) {
+            this._window.add_css_class('nomon-theme-dark');
+            this._window.remove_css_class('nomon-theme-light');
+        } else {
+            this._window.add_css_class('nomon-theme-light');
+            this._window.remove_css_class('nomon-theme-dark');
+        }
+
+        if (themeState.highContrast)
+            this._window.add_css_class('nomon-high-contrast');
+        else
+            this._window.remove_css_class('nomon-high-contrast');
+    }
+
+    _syncTheme() {
+        const nextTheme = resolveThemeState(this._styleManager);
+        this._themeState = nextTheme;
+        this._applyThemeClasses(nextTheme);
+        if (this._cssProvider)
+            this._cssProvider.load_from_string(buildFocusAppCss(nextTheme));
+        this._ring?.setTheme(nextTheme);
+        this._chart?.setTheme(nextTheme);
     }
 
     present() {
@@ -136,7 +173,7 @@ export class NomonFocusWindow {
         root.append(phaseBar);
 
         // Progress ring
-        this._ring = new TimerRingWidget();
+        this._ring = new TimerRingWidget(this._themeState);
         root.append(this._ring.widget);
 
         // Primary controls row
@@ -400,7 +437,7 @@ export class NomonFocusWindow {
         chartHeader.append(toggleBox);
         chartCard.append(chartHeader);
 
-        this._chart = new StatsChartWidget();
+        this._chart = new StatsChartWidget(this._themeState);
         chartCard.append(this._chart.widget);
         root.append(chartCard);
 

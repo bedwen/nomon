@@ -7,15 +7,18 @@
 
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {resolveThemeState} from '../../../shared/designTokens.js';
 import {formatManagerDisplayName} from '../logic/extensionModel.js';
 
 export class PreviewCard {
     /**
      * @param {import('../logic/previewRegistry.js').PreviewRegistry} registry
+     * @param {object|null} [themeState=null]
      */
-    constructor(registry) {
+    constructor(registry, themeState = null) {
         this._registry = registry;
         this._extension = null;
+        this._themeState = resolveThemeState(themeState);
         this._lastRenderKey = null;
         this._lastTooltip = null;
 
@@ -30,8 +33,9 @@ export class PreviewCard {
         this._drawingArea.set_draw_func((_area, cr, width, height) => {
             const uuid = this._extension?.uuid ?? null;
             const renderer = this._registry.resolve(uuid);
+            const theme = resolveThemeState(this._themeState);
             try {
-                renderer(cr, width, height, {extension: this._extension});
+                renderer(cr, width, height, {extension: this._extension, theme});
             } catch (err) {
                 console.error(`[Nomon Manager] Preview draw error (${uuid ?? 'fallback'}):`, err);
             }
@@ -49,11 +53,26 @@ export class PreviewCard {
         return this._frame;
     }
 
+    _buildRenderKey(extension, themeState) {
+        const uuid = extension?.uuid ?? null;
+        const isActive = Boolean(extension?.status?.isActive);
+        const theme = resolveThemeState(themeState);
+        return `${uuid ?? ''}:${isActive ? '1' : '0'}:${theme.variant}`;
+    }
+
+    setTheme(themeState) {
+        const nextTheme = resolveThemeState(themeState);
+        const prevVariant = this._themeState?.variant ?? null;
+        this._themeState = nextTheme;
+        if (nextTheme.variant !== prevVariant) {
+            this._lastRenderKey = this._buildRenderKey(this._extension, nextTheme);
+            this._drawingArea.queue_draw();
+        }
+    }
+
     setExtension(extension) {
         this._extension = extension ?? null;
-        const uuid = this._extension?.uuid ?? null;
-        const isActive = Boolean(this._extension?.status?.isActive);
-        const nextRenderKey = `${uuid ?? ''}:${isActive ? '1' : '0'}`;
+        const nextRenderKey = this._buildRenderKey(this._extension, this._themeState);
 
         let nextTooltip = 'Desktop preview';
         if (this._extension) {

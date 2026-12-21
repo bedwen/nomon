@@ -24,7 +24,14 @@ import {
     sleep,
     test,
 } from './harness.js';
-import {NOMON_COLORS, NOMON_DESIGN_TOKENS} from '../shared/designTokens.js';
+import {
+    NOMON_COLORS,
+    NOMON_DESIGN_TOKENS,
+    NOMON_HIGH_CONTRAST_DARK_COLORS,
+    NOMON_HIGH_CONTRAST_LIGHT_COLORS,
+    NOMON_LIGHT_COLORS,
+} from '../shared/designTokens.js';
+import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     EXT_STATE,
@@ -52,6 +59,7 @@ import {
 } from '../tools/manager/previews/desktopPreviews.js';
 import {
     DISABLE_USER_EXTENSIONS_KEY,
+    RepoExtensionScanner,
     SHELL_BUS_NAME,
     SHELL_INTERFACE,
     SHELL_OBJECT_PATH,
@@ -62,10 +70,11 @@ import {
     COMMAND_TIMEOUT_MS,
     NomonManagerApp,
     STATE_CHANGE_DEBOUNCE_MS,
+    resolveManagerRootDir,
 } from '../tools/manager.js';
 import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
 import {PreviewCard} from '../tools/manager/ui/previewCard.js';
-import {buildManagerCss} from '../tools/manager/ui/styles.js';
+import {buildManagerCss, buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
 
 describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping', () => {
     test('isNomonUuid() strictly matches @nomon.local ecosystem extensions', () => {
@@ -1967,6 +1976,134 @@ describe('Nomon Manager - P1/P2 Fixes (Salah Preview, Connection Sync, Narrow Ro
         assertEqual(win._installBtn.sensitive, true);
 
         tracker.dispose();
+    });
+});
+
+describe('Nomon Manager - Light Theme, High Contrast & Portability', () => {
+    test('buildManagerCssForTheme adapts light, dark, and High Contrast modes while preserving font stack and kerning', () => {
+        const lightCss = buildManagerCssForTheme({dark: false, highContrast: false});
+        assert(lightCss.includes(NOMON_LIGHT_COLORS.surfaceBase), 'Light CSS must use light surfaceBase');
+        assert(lightCss.includes(NOMON_LIGHT_COLORS.inkPrimary), 'Light CSS must use dark inkPrimary');
+        assert(
+            lightCss.includes("font-family: 'Adwaita Sans', 'Ubuntu Sans', 'Inter', sans-serif"),
+            'Light CSS must preserve UI font stack'
+        );
+        assert(!lightCss.includes('letter-spacing'), 'Light CSS must not override letter-spacing');
+        assert(
+            !lightCss.includes('rgba(255, 255, 255, 0.13)'),
+            'Light CSS must not use low-opacity white selected-row fill'
+        );
+
+        const hcLightCss = buildManagerCssForTheme({dark: false, highContrast: true});
+        assert(hcLightCss.includes(NOMON_HIGH_CONTRAST_LIGHT_COLORS.surfaceBase), 'HC light CSS must use pure white base');
+        assert(hcLightCss.includes('border: 2px solid'), 'HC light CSS must use crisp 2px borders');
+        assert(!hcLightCss.includes('letter-spacing'), 'HC light CSS must not override letter-spacing');
+
+        const hcDarkCss = buildManagerCssForTheme({dark: true, highContrast: true});
+        assert(hcDarkCss.includes(NOMON_HIGH_CONTRAST_DARK_COLORS.surfaceBase), 'HC dark CSS must use pure black base');
+        assert(hcDarkCss.includes('border: 2px solid'), 'HC dark CSS must use crisp 2px borders');
+    });
+
+    test('Cairo desktop previews render cleanly across light, dark, and High Contrast themes and PreviewCard redraws on theme change', () => {
+        const registry = createNomonPreviewRegistry();
+        const uuids = [...registry.listRegisteredUuids(), 'unknown@nomon.local'];
+        const themes = [
+            {dark: true, highContrast: false},
+            {dark: false, highContrast: false},
+            {dark: true, highContrast: true},
+            {dark: false, highContrast: true},
+        ];
+
+        for (const uuid of uuids) {
+            const renderer = registry.resolve(uuid);
+            for (const theme of themes) {
+                const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 320, 180);
+                const cr = new Cairo.Context(surface);
+                renderer(cr, 320, 180, {
+                    extension: {uuid, status: {isActive: true}},
+                    theme,
+                });
+            }
+        }
+
+        const card = Object.create(PreviewCard.prototype);
+        let drawCount = 0;
+        card._extension = createSampleExtension('focus@nomon.local', {displayName: 'Focus', isActive: true});
+        card._themeState = {dark: true, highContrast: false, variant: 'dark'};
+        card._lastRenderKey = null;
+        card._lastTooltip = null;
+        card._drawingArea = {
+            queue_draw() {
+                drawCount += 1;
+            },
+            set_tooltip_text() {},
+        };
+
+        card.setTheme({dark: true, highContrast: false});
+        assertEqual(drawCount, 0, 'Unchanged theme variant must not trigger redundant redraw');
+
+        card.setTheme({dark: false, highContrast: false});
+        assertEqual(drawCount, 1, 'Switching to light theme must queue Cairo redraw');
+
+        card.setTheme({dark: false, highContrast: true});
+        assertEqual(drawCount, 2, 'Enabling High Contrast must queue Cairo redraw');
+    });
+
+    test('resolveManagerRootDir resolves repository root from import.meta.url regardless of CWD', () => {
+        const fromModule = resolveManagerRootDir({
+            argv: [],
+            moduleUrl: 'file:///opt/workspaces/nomon/tools/manager.js',
+            cwd: '/tmp',
+        });
+        assertEqual(fromModule, '/opt/workspaces/nomon');
+
+        const withEncodedSpaces = resolveManagerRootDir({
+            argv: [],
+            moduleUrl: 'file:///home/user/My%20Projects/nomon/tools/manager.js',
+            cwd: '/var/tmp',
+        });
+        assertEqual(withEncodedSpaces, '/home/user/My Projects/nomon');
+
+        const explicitAbs = resolveManagerRootDir({
+            argv: ['/custom/repo'],
+            moduleUrl: 'file:///opt/workspaces/nomon/tools/manager.js',
+            cwd: '/tmp',
+        });
+        assertEqual(explicitAbs, '/custom/repo');
+
+        const explicitRel = resolveManagerRootDir({
+            argv: ['sub/repo'],
+            moduleUrl: 'file:///opt/workspaces/nomon/tools/manager.js',
+            cwd: '/tmp',
+        });
+        assertEqual(explicitRel, '/tmp/sub/repo');
+    });
+
+    test('RepoExtensionScanner handles missing, empty, or non-directory repository paths gracefully', async () => {
+        const missingScanner = new RepoExtensionScanner('/tmp/nomon-does-not-exist-987654');
+        assertDeepEqual(await missingScanner.scan(), []);
+
+        const emptyScanner = new RepoExtensionScanner('');
+        assertEqual(emptyScanner.extensionsDir, null);
+        assertDeepEqual(await emptyScanner.scan(), []);
+
+        const nullScanner = new RepoExtensionScanner(null);
+        assertEqual(nullScanner.extensionsDir, null);
+        assertDeepEqual(await nullScanner.scan(), []);
+    });
+
+    test('tools/manager.js uses portable env -S shebang, ColorScheme.DEFAULT, and tracks StyleManager signals', async () => {
+        const managerSrc = await readTextFile('tools/manager.js');
+        assert(
+            managerSrc.startsWith('#!/usr/bin/env -S gjs -m\n'),
+            'tools/manager.js must use portable #!/usr/bin/env -S gjs -m shebang'
+        );
+        assert(managerSrc.includes('Adw.ColorScheme.DEFAULT'), 'tools/manager.js must use Adw.ColorScheme.DEFAULT');
+        assert(!managerSrc.includes('Adw.ColorScheme.PREFER_DARK'), 'tools/manager.js must not force PREFER_DARK');
+
+        const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
+        assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::dark'"), 'managerWindow.js must track notify::dark');
+        assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::high-contrast'"), 'managerWindow.js must track notify::high-contrast');
     });
 });
 
