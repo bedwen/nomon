@@ -127,11 +127,7 @@ export class DockAutoHideService {
         this._dockSettings = null;
         this._disposed = false;
 
-        try {
-            this._dockSettings = this._openDockSettings?.() ?? null;
-        } catch {
-            this._dockSettings = null;
-        }
+        this._ensureDockSettings();
 
         if (this._insetSettings && hasKey(this._insetSettings, 'inset-enabled')) {
             this._tracker.connect(this._insetSettings, 'changed::inset-enabled', () => {
@@ -172,8 +168,21 @@ export class DockAutoHideService {
         return {sessionMode: 'user', isLocked: false};
     }
 
+    _ensureDockSettings() {
+        if (this._dockSettings)
+            return this._dockSettings;
+
+        try {
+            this._dockSettings = this._openDockSettings?.() ?? null;
+        } catch {
+            this._dockSettings = null;
+        }
+
+        return this._dockSettings;
+    }
+
     _readDockState() {
-        const dock = this._dockSettings;
+        const dock = this._ensureDockSettings();
         if (!dock)
             return null;
 

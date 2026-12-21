@@ -822,6 +822,10 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
         const src = await readTextFile('extensions/island/services/fullscreenService.js');
 
         assert(src.includes('active-workspace-changed'), 'FullscreenService should re-sync on workspace switches');
+        assert(
+            src.includes("scope.connect(win, 'workspace-changed', () => this._scheduleSync())"),
+            'FullscreenService._trackWindow should re-sync when a tracked window moves to another workspace'
+        );
         assert(src.includes('primaryIndex >= monitorCount'), 'FullscreenService should guard primaryIndex against monitors.length');
         assert(src.includes('isPrimaryMonitorFullscreen()'), 'FullscreenService should separate isPrimaryMonitorFullscreen() from hide-in-fullscreen');
         assert(src.includes('hasPrimaryMonitorCoveringWindow()'), 'FullscreenService should detect maximized/covering windows on primary monitor');

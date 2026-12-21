@@ -85,6 +85,7 @@ export class FullscreenService {
         this._windowScopes.set(win, scope);
         scope.connect(win, 'position-changed', () => this._scheduleSync());
         scope.connect(win, 'size-changed', () => this._scheduleSync());
+        scope.connect(win, 'workspace-changed', () => this._scheduleSync());
         scope.connect(win, 'unmanaged', () => {
             const existing = this._windowScopes.get(win);
             if (existing) {

@@ -419,6 +419,49 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
         tracker2.dispose();
     });
 
+    test('lazily retries openDockSettings after late Dash to Dock installation and disables/restores auto-hide cleanly', () => {
+        const tracker = new ResourceTracker();
+        const insetSettings = createInsetSettings({'inset-enabled': true});
+        let dockSettings = null;
+        let openCalls = 0;
+
+        new DockAutoHideService(tracker, insetSettings, {
+            openDockSettings: () => {
+                openCalls += 1;
+                return dockSettings;
+            },
+        });
+
+        // Initially absent -> safe no-op
+        assert(openCalls >= 1, 'Constructor should attempt opening dock settings initially');
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+
+        // Simulate Dash to Dock being installed after Inset started
+        dockSettings = new MockGSettings({'dock-fixed': false, autohide: true});
+
+        // Toggling inset-enabled picks up the newly available dock schema and disables auto-hide
+        insetSettings.set_boolean('inset-enabled', false);
+        insetSettings.set_boolean('inset-enabled', true);
+
+        assertEqual(dockSettings.get_boolean('dock-fixed'), true);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.SAVED_DOCK_FIXED), false);
+
+        // Turning Inset OFF restores original dock auto-hide state
+        insetSettings.set_boolean('inset-enabled', false);
+        assertEqual(dockSettings.get_boolean('dock-fixed'), false);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+
+        // Re-enabling Inset and disposing tracker restores cleanly
+        insetSettings.set_boolean('inset-enabled', true);
+        assertEqual(dockSettings.get_boolean('dock-fixed'), true);
+        tracker.dispose();
+        assertEqual(dockSettings.get_boolean('dock-fixed'), false);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+    });
+
     test('survives GNOME Shell restart/crash and lock-screen transitions without losing original dock state', () => {
         // Session 1: auto-hide originally ON, Inset enabled, then lock-screen disable()
         const insetSettings = createInsetSettings({'inset-enabled': true});

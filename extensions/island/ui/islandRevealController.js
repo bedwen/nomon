@@ -122,6 +122,9 @@ export class IslandRevealController {
             motionEventType,
             eventPropagate,
             onCancelAllHoverTimers: () => this._cancelAllHoverTimers(),
+            onClearMicroReveal: () => {
+                this._state.microRevealed = false;
+            },
             onCollapseToCompact: () => this.setMode('compact'),
             onClearShrinking: () => {
                 this.clearShrinkingFromExpanded();
@@ -511,7 +514,9 @@ export class IslandRevealController {
             monitorHasCoveringWindow,
             topPanelHidden,
         });
-        if (snapshot && !snapshot.effectiveFullscreenHiding && !this.hiddenForFullscreen) {
+        if (this.hiddenForFullscreen) {
+            this._state.microRevealed = false;
+        } else if (snapshot && !snapshot.effectiveFullscreenHiding) {
             if (prevTopEdge !== this._state.topEdgeWindowActive)
                 this.syncMicroPillMode();
             else
