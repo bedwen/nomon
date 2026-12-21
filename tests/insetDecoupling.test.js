@@ -1,0 +1,372 @@
+/**
+ * tests/insetDecoupling.test.js
+ *
+ * Unit and integration-contract tests covering:
+ * 1. Zero-inset edge-to-edge tiling geometry (auto-tile BSP and manual slots)
+ *    with and without inner gaps and HiDPI scaling.
+ * 2. Independent Inset framing vs. Auto-Tile / auto-pad-maximize state rules.
+ * 3. Nomon Island top-edge window detection (`isWindowTouchingTopEdge`) and
+ *    smooth micro-capsule transitions when zero-inset tiled windows touch the
+ *    top edge of the primary monitor.
+ * 4. End-to-end wiring contracts across extensions/inset and extensions/island.
+ */
+
+import GLib from 'gi://GLib';
+import System from 'system';
+
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    describe,
+    runSuites,
+    test,
+} from './harness.js';
+import {readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
+import {
+    DOCK_EDGES,
+    TILE_SLOTS,
+    computePaddedRect,
+    computeTiledRect,
+    normalizeGaps,
+    shouldWindowInsetTrackWindows,
+} from '../extensions/inset/logic/insetGeometry.js';
+import {
+    computeBspRects,
+    reconcileTree,
+} from '../extensions/inset/logic/bspLayout.js';
+import {
+    isWindowTouchingTopEdge,
+} from '../extensions/island/logic/topEdgeGeometry.js';
+import {IslandGeometryCalculator} from '../extensions/island/ui/islandGeometry.js';
+import {IslandRevealController} from '../extensions/island/ui/islandRevealController.js';
+
+class MockIslandSettings {
+    constructor(initial = {}) {
+        this._values = {
+            'top-hugging-mode': false,
+            'micro-pill-mode': false,
+            'top-margin': 10,
+            'compact-width': 150,
+            'compact-height': 32,
+            'expanded-width': 384,
+            'hide-in-fullscreen': true,
+            'fullscreen-hover-reveal': true,
+            'expand-on-hover': false,
+            'workspace-scroll-switch': true,
+            'show-notification-banners': true,
+            ...initial,
+        };
+    }
+
+    get_boolean(key) {
+        return Boolean(this._values[key]);
+    }
+
+    get_int(key) {
+        return this._values[key] ?? 0;
+    }
+
+    set(key, value) {
+        this._values[key] = value;
+    }
+}
+
+function createMockRevealHarness(settingsInit = {}) {
+    const tracker = new ResourceTracker();
+    const settings = new MockIslandSettings(settingsInit);
+    const pill = {
+        hover: false,
+        visible: true,
+        is_finalized: () => false,
+    };
+    const microChanges = [];
+    const geometry = new IslandGeometryCalculator(settings, {
+        compactView: {actor: {is_finalized: () => false}},
+        microCapsuleView: {actor: {is_finalized: () => false}, getDotCount: () => 2, hasStatusDot: () => false},
+        expandedView: {actor: {is_finalized: () => false}},
+        getPrimaryMonitor: () => ({x: 0, y: 0, width: 1920, height: 1080}),
+        getScaleFactor: () => 1,
+        isActorAlive: a => Boolean(a && !a.is_finalized?.()),
+        measurePreferredHeight: () => 32,
+    });
+
+    const reveal = new IslandRevealController(tracker, settings, {
+        geometry,
+        hasMicroCapsuleView: true,
+        getPill: () => pill,
+        getStage: () => null,
+        getPointer: () => [960, 540],
+        onMicroCapsuleChanged: info => microChanges.push(info),
+    });
+
+    return {tracker, settings, pill, reveal, microChanges};
+}
+
+describe('Inset Decoupling: Zero-Inset Edge-to-Edge Tiling Geometry', () => {
+    const workArea = {x: 0, y: 0, width: 1920, height: 1080};
+    const configuredGaps = {
+        topGap: 12,
+        bottomGap: 12,
+        sideGap: 12,
+        innerGap: 10,
+        respectIslandTopGap: true,
+        islandTopClearance: 40,
+        respectDockGap: true,
+        dockClearance: 64,
+    };
+
+    test('normalizeGaps zeroes all outer margins and clearances when insetEnabled is false while preserving innerGap', () => {
+        const zeroInset = normalizeGaps(
+            {...configuredGaps, insetEnabled: false},
+            {
+                isPrimaryMonitor: true,
+                detectedIslandClearance: 40,
+                dockEdge: DOCK_EDGES.BOTTOM,
+                detectedDockClearance: 64,
+                scaleFactor: 1,
+            }
+        );
+
+        assertDeepEqual(zeroInset, {
+            topGap: 0,
+            bottomGap: 0,
+            leftGap: 0,
+            rightGap: 0,
+            sideGap: 0,
+            innerGap: 10,
+        });
+
+        // HiDPI 2x scaling still scales innerGap cleanly while keeping outer gaps at 0
+        const zeroInsetHiDpi = normalizeGaps(
+            {...configuredGaps, insetEnabled: false},
+            {
+                isPrimaryMonitor: true,
+                detectedIslandClearance: 40,
+                dockEdge: DOCK_EDGES.LEFT,
+                detectedDockClearance: 64,
+                scaleFactor: 2,
+            }
+        );
+        assertDeepEqual(zeroInsetHiDpi, {
+            topGap: 0,
+            bottomGap: 0,
+            leftGap: 0,
+            rightGap: 0,
+            sideGap: 0,
+            innerGap: 20,
+        });
+    });
+
+    test('computePaddedRect and computeTiledRect tile edge-to-edge when insetEnabled is false', () => {
+        const opts = {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: 40,
+            dockEdge: DOCK_EDGES.BOTTOM,
+            detectedDockClearance: 64,
+        };
+        const gapsOff = {...configuredGaps, insetEnabled: false};
+
+        // Full work-area fill touches all four monitor edges
+        assertDeepEqual(computePaddedRect(workArea, gapsOff, opts), workArea);
+        assertDeepEqual(computeTiledRect(workArea, TILE_SLOTS.FILL, gapsOff, opts), workArea);
+
+        // Left & right halves touch outer edges (x=0, y=0, height=1080) with 10px inner gap
+        const left = computeTiledRect(workArea, TILE_SLOTS.LEFT, gapsOff, opts);
+        const right = computeTiledRect(workArea, TILE_SLOTS.RIGHT, gapsOff, opts);
+        assertDeepEqual(left, {x: 0, y: 0, width: 955, height: 1080});
+        assertDeepEqual(right, {x: 965, y: 0, width: 955, height: 1080});
+        assertEqual(right.x - (left.x + left.width), 10);
+        assertEqual(right.x + right.width, workArea.width);
+
+        // Zero inner gap produces flush edge-to-edge tiling
+        const flushLeft = computeTiledRect(workArea, TILE_SLOTS.LEFT, {...gapsOff, innerGap: 0}, opts);
+        const flushRight = computeTiledRect(workArea, TILE_SLOTS.RIGHT, {...gapsOff, innerGap: 0}, opts);
+        assertDeepEqual(flushLeft, {x: 0, y: 0, width: 960, height: 1080});
+        assertDeepEqual(flushRight, {x: 960, y: 0, width: 960, height: 1080});
+
+        // With insetEnabled: true, outer gaps & clearances still apply as before
+        const insetFill = computePaddedRect(workArea, {...configuredGaps, insetEnabled: true}, opts);
+        assertEqual(insetFill.x, 12);
+        assertEqual(insetFill.y, 52); // 12 topGap + 40 islandTopClearance
+        assertEqual(insetFill.width, 1920 - 24);
+        assertEqual(insetFill.height, 1080 - 52 - (12 + 64));
+    });
+
+    test('BSP auto-tiling inside a zero-inset work area tiles windows edge-to-edge with inner gaps', () => {
+        const innerRect = computePaddedRect(
+            workArea,
+            {...configuredGaps, insetEnabled: false},
+            {isPrimaryMonitor: true, detectedIslandClearance: 40}
+        );
+        const tree = reconcileTree(null, [1, 2], {innerRect, innerGap: 10});
+        const rects = computeBspRects(tree, innerRect, 10);
+
+        assertDeepEqual(rects.get(1), {x: 0, y: 0, width: 955, height: 1080});
+        assertDeepEqual(rects.get(2), {x: 965, y: 0, width: 955, height: 1080});
+    });
+
+    test('shouldWindowInsetTrackWindows gates auto-pad-maximize on insetEnabled as well as autoTileEnabled', () => {
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: false, autoPadMaximize: true, insetEnabled: true}), true);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: false, autoPadMaximize: true, insetEnabled: false}), false);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: true, autoPadMaximize: true, insetEnabled: true}), false);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: true, autoPadMaximize: true, insetEnabled: false}), false);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: false, autoPadMaximize: false, insetEnabled: true}), false);
+        assertEqual(shouldWindowInsetTrackWindows({autoTileEnabled: false, autoPadMaximize: false, insetEnabled: false}), false);
+    });
+});
+
+describe('Inset Decoupling: Island Top-Edge Detection & Micro-Capsule Transitions', () => {
+    const primaryMonitor = {x: 0, y: 0, width: 1920, height: 1080};
+
+    test('isWindowTouchingTopEdge accurately detects zero-inset tiled windows vs. inset or off-edge windows', () => {
+        // Zero-inset left-half, right-half, and full tiled windows touch top edge
+        assertEqual(isWindowTouchingTopEdge({x: 0, y: 0, width: 955, height: 1080}, primaryMonitor), true);
+        assertEqual(isWindowTouchingTopEdge({x: 965, y: 0, width: 955, height: 1080}, primaryMonitor), true);
+        assertEqual(isWindowTouchingTopEdge({x: 0, y: 2, width: 1920, height: 1078}, primaryMonitor), true);
+
+        // Inset window below Island clearance (y=52) does not touch top edge
+        assertEqual(isWindowTouchingTopEdge({x: 12, y: 52, width: 1896, height: 1016}, primaryMonitor), false);
+
+        // Bottom-half tiled window (y=545) does not touch top edge
+        assertEqual(isWindowTouchingTopEdge({x: 0, y: 545, width: 1920, height: 535}, primaryMonitor), false);
+
+        // Window on a secondary monitor to the right (x=1920) does not overlap primaryMonitor
+        assertEqual(isWindowTouchingTopEdge({x: 1920, y: 0, width: 1920, height: 1080}, primaryMonitor), false);
+
+        // Invalid inputs safely return false
+        assertEqual(isWindowTouchingTopEdge(null, primaryMonitor), false);
+        assertEqual(isWindowTouchingTopEdge({x: 0, y: 0, width: 0, height: 100}, primaryMonitor), false);
+    });
+
+    test('IslandRevealController switches to micro-capsule on zero-inset top-edge tiled windows and restores cleanly', () => {
+        const {tracker, pill, reveal, microChanges} = createMockRevealHarness({
+            'micro-pill-mode': false,
+        });
+
+        // Initially no window touches top edge -> full compact pill
+        assertEqual(reveal.isMicroPillMode(), false);
+        assertEqual(reveal.isMicroCapsule, false);
+
+        // Zero-inset tiled window touches top edge while Inset framing is off
+        reveal.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            monitorHasTopEdgeWindow: true,
+            topPanelHidden: true,
+        });
+        assertEqual(reveal.isMicroPillMode(), true);
+        assertEqual(reveal.isMicroCapsule, true);
+        assertEqual(microChanges.at(-1)?.isMicroCapsule, true);
+
+        // Hovering micro-capsule reveals full compact pill
+        pill.hover = true;
+        reveal.revealMicroCapsuleOnHover();
+        assertEqual(reveal.isMicroCapsule, false);
+
+        // Turning Inset framing ON restores normal compact pill mode even if a window is present
+        pill.hover = false;
+        reveal.setInsetActive(true);
+        assertEqual(reveal.isMicroPillMode(), false);
+        assertEqual(reveal.isMicroCapsule, false);
+
+        // Turning Inset framing OFF again while a top-edge window is present returns to micro-capsule
+        reveal.setInsetActive(false);
+        assertEqual(reveal.isMicroPillMode(), true);
+        assertEqual(reveal.isMicroCapsule, true);
+
+        // Closing/moving tiled windows away from top edge restores full compact pill
+        reveal.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            monitorHasTopEdgeWindow: false,
+            topPanelHidden: true,
+        });
+        assertEqual(reveal.isMicroPillMode(), false);
+        assertEqual(reveal.isMicroCapsule, false);
+
+        tracker.dispose();
+    });
+
+    test('IslandRevealController preserves user micro-pill-mode when Inset framing is toggled independently', () => {
+        const {tracker, reveal} = createMockRevealHarness({
+            'micro-pill-mode': true,
+        });
+
+        assertEqual(reveal.isMicroCapsule, true);
+
+        // Inset framing ON -> shows full compact pill above inset windows
+        reveal.setInsetActive(true);
+        assertEqual(reveal.isMicroCapsule, false);
+
+        // Inset framing OFF (e.g. edge-to-edge auto-tile active) -> back to micro-capsule
+        reveal.setInsetActive(false);
+        assertEqual(reveal.isMicroCapsule, true);
+
+        tracker.dispose();
+    });
+});
+
+describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
+    test('inset schema, prefs, extension, and Island controls wire inset-enabled independently from auto-tile', async () => {
+        const [
+            schemaSrc,
+            prefsSrc,
+            insetExtSrc,
+            islandInsetSvcSrc,
+            islandInsetViewSrc,
+            fullscreenSvcSrc,
+        ] = await Promise.all([
+            readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
+            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('extensions/inset/extension.js'),
+            readTextFile('extensions/island/services/insetExtensionService.js'),
+            readTextFile('extensions/island/ui/insetControlsView.js'),
+            readTextFile('extensions/island/services/fullscreenService.js'),
+        ]);
+
+        assert(
+            /<key name="inset-enabled" type="b">\s*<default>true<\/default>/.test(schemaSrc),
+            'inset schema must define inset-enabled defaulting to true'
+        );
+        assert(prefsSrc.includes("'inset-enabled'"), 'inset prefs.js must expose an inset-enabled switch');
+        assert(insetExtSrc.includes("'inset-enabled'"), 'inset extension.js must watch inset-enabled');
+        assert(insetExtSrc.includes('new DockAutoHideService('), 'inset extension.js must wire DockAutoHideService');
+
+        assert(islandInsetSvcSrc.includes("'inset-enabled'"), 'InsetExtensionService must observe and toggle inset-enabled');
+        assert(
+            !islandInsetViewSrc.includes('Auto-Tiling requires Nomon Inset'),
+            'InsetControlsView must not gate Auto-Tile on Inset framing being enabled'
+        );
+        assert(
+            islandInsetViewSrc.includes('this._autoTileBtn.reactive = isInstalled'),
+            'InsetControlsView must keep Auto-Tile reactive whenever Inset extension is installed'
+        );
+
+        assert(
+            fullscreenSvcSrc.includes('hasPrimaryMonitorTopEdgeWindow') &&
+            fullscreenSvcSrc.includes('monitorHasTopEdgeWindow'),
+            'FullscreenService must detect and emit monitorHasTopEdgeWindow'
+        );
+    });
+});
+
+if (System.programInvocationName?.endsWith('insetDecoupling.test.js')) {
+    const loop = new GLib.MainLoop(null, false);
+    let exitCode = 1;
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        runSuites()
+            .then(({failed}) => {
+                exitCode = failed === 0 ? 0 : 1;
+            })
+            .catch(err => {
+                printerr(`Fatal test error: ${err?.stack ?? err}`);
+                exitCode = 1;
+            })
+            .finally(() => loop.quit());
+        return GLib.SOURCE_REMOVE;
+    });
+    loop.run();
+    System.exit(exitCode);
+}

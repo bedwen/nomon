@@ -35,6 +35,7 @@ import {
 
 const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
 const GAP_SETTING_KEYS = [
+    'inset-enabled',
     'top-gap',
     'bottom-gap',
     'side-gap',
@@ -157,9 +158,17 @@ export class WindowInsetService {
         this._pendingWindows = new Map();
         this._flushIdleId = 0;
 
+        this._insetEnabled = this._readInsetEnabled();
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
         this._cachedGaps = null;
+
+        if (this._settings.settings_schema?.has_key('inset-enabled')) {
+            this._tracker.connect(this._settings, 'changed::inset-enabled', () => {
+                this._insetEnabled = this._readInsetEnabled();
+                this._cachedGaps = null;
+            });
+        }
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
             this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
@@ -230,9 +239,20 @@ export class WindowInsetService {
         this.syncTrackingState();
     }
 
+    _readInsetEnabled() {
+        try {
+            if (this._settings.settings_schema?.has_key('inset-enabled'))
+                return Boolean(this._settings.get_boolean('inset-enabled'));
+        } catch {
+            // Fall through to default true
+        }
+        return true;
+    }
+
     _readGapSettings() {
         if (!this._cachedGaps) {
             this._cachedGaps = {
+                insetEnabled: this._insetEnabled,
                 topGap: this._settings.get_int('top-gap'),
                 bottomGap: this._settings.get_int('bottom-gap'),
                 sideGap: this._settings.get_int('side-gap'),
@@ -260,6 +280,7 @@ export class WindowInsetService {
         return shouldWindowInsetTrackWindows({
             autoTileEnabled: this._isAutoTileEnabled(),
             autoPadMaximize: this._autoPadMaximize,
+            insetEnabled: this._insetEnabled,
         });
     }
 
@@ -309,6 +330,8 @@ export class WindowInsetService {
         if (this._tracker.disposed)
             return;
 
+        this._insetEnabled = this._readInsetEnabled();
+        this._cachedGaps = null;
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
 

@@ -7,11 +7,13 @@
  */
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {watchSettings} from './lib/shared/settings.js';
 
 import {AutoTileService} from './services/autoTileService.js';
+import {DockAutoHideService} from './services/dockAutoHideService.js';
 import {EnvironmentSyncService} from './services/environmentSyncService.js';
 import {InsetKeybindingService} from './services/insetKeybindingService.js';
 import {WindowInsetService} from './services/windowInsetService.js';
@@ -45,6 +47,13 @@ export default class NomonInsetExtension extends Extension {
 
         const environmentSync = new EnvironmentSyncService(this._tracker, this._settings, {
             onEnvironmentChanged: onLayoutChanged,
+        });
+
+        new DockAutoHideService(this._tracker, this._settings, {
+            getSessionMode: () => ({
+                sessionMode: Main.sessionMode?.currentMode ?? 'user',
+                isLocked: Boolean(Main.sessionMode?.isLocked),
+            }),
         });
 
         const getEnvironmentClearances = () => environmentSync.getDetectedClearances();
@@ -84,6 +93,17 @@ export default class NomonInsetExtension extends Extension {
             () => {
                 windowInsetService?.syncTrackingState();
                 autoTileService?.syncEnabledState();
+            },
+            {immediate: false}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['inset-enabled'],
+            () => {
+                windowInsetService?.syncTrackingState();
+                onLayoutChanged();
             },
             {immediate: false}
         );

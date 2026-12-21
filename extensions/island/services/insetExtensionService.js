@@ -14,6 +14,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export const INSET_EXTENSION_UUID = 'inset@nomon.local';
 const INSET_SCHEMA_ID = 'org.gnome.shell.extensions.nomon-inset';
+const INSET_ENABLED_KEY = 'inset-enabled';
 const AUTO_TILE_KEY = 'auto-tile';
 
 // Matches GNOME Shell's ExtensionState.ACTIVE (1).
@@ -103,20 +104,29 @@ export class InsetExtensionService {
         if (!this._insetSettings)
             return;
 
-        try {
-            if (this._insetSettings.settings_schema?.has_key(AUTO_TILE_KEY)) {
-                this._tracker.connect(this._insetSettings, `changed::${AUTO_TILE_KEY}`, () => {
-                    this._emit();
-                });
+        for (const key of [INSET_ENABLED_KEY, AUTO_TILE_KEY]) {
+            try {
+                if (this._insetSettings.settings_schema?.has_key(key)) {
+                    this._tracker.connect(this._insetSettings, `changed::${key}`, () => {
+                        this._emit();
+                    });
+                }
+            } catch {
+                // Schema key unavailable
             }
-        } catch {
-            // Schema key unavailable
         }
     }
 
     getState() {
-        if (this._disposed || !this._extensionManager)
-            return {installed: false, enabled: false, autoTile: false};
+        if (this._disposed || !this._extensionManager) {
+            return {
+                installed: false,
+                enabled: false,
+                insetEnabled: false,
+                extensionEnabled: false,
+                autoTile: false,
+            };
+        }
 
         let extension = null;
         try {
@@ -125,23 +135,45 @@ export class InsetExtensionService {
             extension = null;
         }
 
-        if (!extension)
-            return {installed: false, enabled: false, autoTile: false};
+        if (!extension) {
+            return {
+                installed: false,
+                enabled: false,
+                insetEnabled: false,
+                extensionEnabled: false,
+                autoTile: false,
+            };
+        }
 
-        const enabled = extension.state === EXTENSION_STATE_ACTIVE;
+        const extensionEnabled = extension.state === EXTENSION_STATE_ACTIVE;
+        let insetEnabled = false;
         let autoTile = false;
-        if (enabled && this._insetSettings) {
-            try {
-                if (this._insetSettings.settings_schema?.has_key(AUTO_TILE_KEY))
-                    autoTile = Boolean(this._insetSettings.get_boolean(AUTO_TILE_KEY));
-            } catch {
-                autoTile = false;
+
+        if (extensionEnabled) {
+            if (this._insetSettings) {
+                try {
+                    insetEnabled = this._insetSettings.settings_schema?.has_key(INSET_ENABLED_KEY)
+                        ? Boolean(this._insetSettings.get_boolean(INSET_ENABLED_KEY))
+                        : true;
+                } catch {
+                    insetEnabled = true;
+                }
+                try {
+                    if (this._insetSettings.settings_schema?.has_key(AUTO_TILE_KEY))
+                        autoTile = Boolean(this._insetSettings.get_boolean(AUTO_TILE_KEY));
+                } catch {
+                    autoTile = false;
+                }
+            } else {
+                insetEnabled = true;
             }
         }
 
         return {
             installed: true,
-            enabled,
+            enabled: insetEnabled,
+            insetEnabled,
+            extensionEnabled,
             autoTile,
         };
     }
@@ -150,15 +182,33 @@ export class InsetExtensionService {
         if (this._disposed || !this._extensionManager)
             return false;
 
-        const {installed, enabled} = this.getState();
+        const {installed, extensionEnabled, insetEnabled} = this.getState();
         if (!installed)
             return false;
 
+        if (!this._insetSettings)
+            this._bindInsetSettings();
+
         try {
-            if (enabled)
-                this._extensionManager.disableExtension?.(INSET_EXTENSION_UUID);
-            else
+            const hasInsetKey = Boolean(
+                this._insetSettings?.settings_schema?.has_key(INSET_ENABLED_KEY)
+            );
+
+            if (!extensionEnabled) {
+                if (hasInsetKey)
+                    this._insetSettings.set_boolean(INSET_ENABLED_KEY, true);
                 this._extensionManager.enableExtension?.(INSET_EXTENSION_UUID);
+                this._emit();
+                return true;
+            }
+
+            if (hasInsetKey) {
+                this._insetSettings.set_boolean(INSET_ENABLED_KEY, !insetEnabled);
+                this._emit();
+                return true;
+            }
+
+            this._extensionManager.disableExtension?.(INSET_EXTENSION_UUID);
             this._emit();
             return true;
         } catch (err) {
@@ -171,8 +221,8 @@ export class InsetExtensionService {
         if (this._disposed)
             return false;
 
-        const {installed, enabled, autoTile} = this.getState();
-        if (!installed || !enabled)
+        const {installed, extensionEnabled, autoTile} = this.getState();
+        if (!installed)
             return false;
 
         if (!this._insetSettings)
@@ -184,6 +234,16 @@ export class InsetExtensionService {
         try {
             if (!this._insetSettings.settings_schema?.has_key(AUTO_TILE_KEY))
                 return false;
+
+            if (!extensionEnabled) {
+                if (this._insetSettings.settings_schema?.has_key(INSET_ENABLED_KEY))
+                    this._insetSettings.set_boolean(INSET_ENABLED_KEY, false);
+                this._insetSettings.set_boolean(AUTO_TILE_KEY, true);
+                this._extensionManager?.enableExtension?.(INSET_EXTENSION_UUID);
+                this._emit();
+                return true;
+            }
+
             this._insetSettings.set_boolean(AUTO_TILE_KEY, !autoTile);
             this._emit();
             return true;

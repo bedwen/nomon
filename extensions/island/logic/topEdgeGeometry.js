@@ -8,6 +8,7 @@
 import {clamp} from './motionMath.js';
 
 export const DEFAULT_TOP_EDGE_MARGIN_RATIO = 0.18;
+export const DEFAULT_TOP_EDGE_WINDOW_TOLERANCE_PX = 4;
 
 /**
  * Computes the safe top-edge fullscreen reveal segment on the primary monitor:
@@ -149,4 +150,47 @@ export function isPointerInTopEdgeSegment(pointerX, pointerY, segment) {
         pointerY >= y &&
         pointerY <= y + height
     );
+}
+
+/**
+ * Pure hit-test for whether a window frame rectangle touches or crosses the
+ * top edge of the primary monitor (e.g. a zero-inset edge-to-edge tiled or
+ * maximized window while the top panel is hidden).
+ */
+export function isWindowTouchingTopEdge(
+    winRect,
+    monitorRect,
+    {tolerance = DEFAULT_TOP_EDGE_WINDOW_TOLERANCE_PX} = {}
+) {
+    if (!winRect || !monitorRect)
+        return false;
+
+    if (
+        !Number.isFinite(winRect.x) ||
+        !Number.isFinite(winRect.y) ||
+        !Number.isFinite(winRect.width) ||
+        !Number.isFinite(winRect.height) ||
+        winRect.width <= 0 ||
+        winRect.height <= 0 ||
+        !Number.isFinite(monitorRect.x) ||
+        !Number.isFinite(monitorRect.y) ||
+        !Number.isFinite(monitorRect.width) ||
+        !Number.isFinite(monitorRect.height) ||
+        monitorRect.width <= 0 ||
+        monitorRect.height <= 0
+    )
+        return false;
+
+    const safeTol = Number.isFinite(tolerance) && tolerance >= 0
+        ? tolerance
+        : DEFAULT_TOP_EDGE_WINDOW_TOLERANCE_PX;
+
+    const overlapsHorizontally =
+        winRect.x < monitorRect.x + monitorRect.width &&
+        winRect.x + winRect.width > monitorRect.x;
+    const touchesTop =
+        winRect.y <= monitorRect.y + safeTol &&
+        winRect.y + winRect.height > monitorRect.y;
+
+    return Boolean(overlapsHorizontally && touchesTop);
 }

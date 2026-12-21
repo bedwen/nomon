@@ -39,7 +39,7 @@ export class InsetControlsView {
         this._insetBtn = this._createChipButton(
             'window-restore-symbolic',
             'Inset',
-            'Enable Nomon Inset',
+            'Enable Inset Framing',
             onToggleInset
         );
         this.actor.add_child(this._insetBtn);
@@ -47,7 +47,7 @@ export class InsetControlsView {
         this._autoTileBtn = this._createChipButton(
             'view-grid-symbolic',
             'Auto-Tile',
-            'Auto-Tiling requires Nomon Inset',
+            'Enable Auto-Tiling',
             onToggleAutoTile
         );
         this.actor.add_child(this._autoTileBtn);
@@ -114,44 +114,39 @@ export class InsetControlsView {
         return this._syncVisibility();
     }
 
-    updateState({installed = false, enabled = false, autoTile = false} = {}) {
+    updateState({installed = false, enabled = false, insetEnabled = undefined, autoTile = false} = {}) {
         if (!this._isAlive())
             return false;
 
         const isInstalled = Boolean(installed);
-        const isEnabled = isInstalled && Boolean(enabled);
-        const isAutoTile = isEnabled && Boolean(autoTile);
+        const isInsetEnabled = isInstalled && Boolean(insetEnabled ?? enabled);
+        const isAutoTile = isInstalled && Boolean(autoTile);
         this._installed = isInstalled;
         const visibilityChanged = this._syncVisibility();
 
         if (!isObjectDisposed(this._insetBtn)) {
-            this._insetBtn.accessible_name = isEnabled
-                ? 'Disable Nomon Inset'
-                : 'Enable Nomon Inset';
-            if (isEnabled)
+            this._insetBtn.accessible_name = isInsetEnabled
+                ? 'Disable Inset Framing'
+                : 'Enable Inset Framing';
+            if (isInsetEnabled)
                 this._insetBtn.add_style_class_name('nomon-island-inset-btn-active');
             else
                 this._insetBtn.remove_style_class_name('nomon-island-inset-btn-active');
         }
 
         if (!isObjectDisposed(this._autoTileBtn)) {
-            this._autoTileBtn.reactive = isEnabled;
-            this._autoTileBtn.can_focus = isEnabled;
-            this._autoTileBtn.accessible_name = !isEnabled
-                ? 'Enable Nomon Inset to use Auto-Tiling'
-                : isAutoTile
-                    ? 'Disable Auto-Tiling'
-                    : 'Enable Auto-Tiling';
+            this._autoTileBtn.reactive = isInstalled;
+            this._autoTileBtn.can_focus = isInstalled;
+            this._autoTileBtn.accessible_name = isAutoTile
+                ? 'Disable Auto-Tiling'
+                : 'Enable Auto-Tiling';
 
             if (isAutoTile)
                 this._autoTileBtn.add_style_class_name('nomon-island-inset-btn-active');
             else
                 this._autoTileBtn.remove_style_class_name('nomon-island-inset-btn-active');
 
-            if (!isEnabled)
-                this._autoTileBtn.add_style_class_name('nomon-island-inset-btn-disabled');
-            else
-                this._autoTileBtn.remove_style_class_name('nomon-island-inset-btn-disabled');
+            this._autoTileBtn.remove_style_class_name('nomon-island-inset-btn-disabled');
         }
 
         return visibilityChanged;
