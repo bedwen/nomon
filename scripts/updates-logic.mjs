@@ -233,6 +233,11 @@ export function parseReleaseNote(prBody, context = {}) {
     // Strip HTML comments (including multiline comments)
     section = section.replace(/<!--[\s\S]*?-->/g, '');
 
+    // Stop at a Markdown horizontal rule (e.g., trailing automated PR footers)
+    const horizontalRule = /^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/m.exec(section);
+    if (horizontalRule)
+        section = section.slice(0, horizontalRule.index);
+
     const rawLines = section
         .split('\n')
         .map(line => line.trim())

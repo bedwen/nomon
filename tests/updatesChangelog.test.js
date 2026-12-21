@@ -90,6 +90,75 @@ describe('Updates Changelog — Release Note Parser', () => {
         });
     });
 
+    test('stops release note section at trailing horizontal rules and automated footers', () => {
+        const withDashRule = [
+            '## Summary',
+            'Website update.',
+            '',
+            '## Release Note',
+            'Title: Website',
+            'Description: Added a live Updates changelog feed and About section.',
+            '',
+            '---',
+            '*Automated PR from [Stitch Loop](https://example.com/loop).*',
+        ].join('\n');
+
+        const parsed = parseReleaseNote(withDashRule);
+        assertDeepEqual(parsed, {
+            title: 'Website',
+            description: 'Added a live Updates changelog feed and About section.',
+        });
+        assertDeepEqual(scanOpsecViolations(parsed.description), []);
+
+        const withStarRule = [
+            '## Release Note',
+            'Title: Island',
+            'Description: Improved fullscreen edge reveal.',
+            '***   ',
+            'Trailing footer text.',
+        ].join('\n');
+        assertDeepEqual(parseReleaseNote(withStarRule), {
+            title: 'Island',
+            description: 'Improved fullscreen edge reveal.',
+        });
+
+        const withUnderscoreRule = [
+            '## Release Note',
+            'Title: Clip',
+            'Description: Improved image paste handling.',
+            '___',
+            'Trailing footer text.',
+        ].join('\n');
+        assertDeepEqual(parseReleaseNote(withUnderscoreRule), {
+            title: 'Clip',
+            description: 'Improved image paste handling.',
+        });
+    });
+
+    test('returns null for empty or comment-only release note followed by horizontal rule footer', () => {
+        const emptyWithFooter = [
+            '## Summary',
+            'Internal test tweak.',
+            '',
+            '## Release Note',
+            '',
+            '---',
+            '*Automated PR footer*',
+        ].join('\n');
+        assertEqual(parseReleaseNote(emptyWithFooter), null);
+
+        const commentOnlyWithFooter = [
+            '## Release Note',
+            '<!--',
+            'Leave blank for internal PRs.',
+            '-->',
+            '',
+            '---',
+            '*Automated PR footer*',
+        ].join('\n');
+        assertEqual(parseReleaseNote(commentOnlyWithFooter), null);
+    });
+
     test('infers Manager and Focus titles from tools/ paths', () => {
         assertEqual(inferAreaTitle(['tools/manager/app.js']), 'Manager');
         assertEqual(inferAreaTitle(['tools/focus/app.js']), 'Focus');
