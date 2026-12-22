@@ -93,6 +93,7 @@ export class NomonManagerApp {
         previewRegistry = createNomonPreviewRegistry(),
         createProxy = createDbusProxy,
         exec = execCommand,
+        packageUpdates = null,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
@@ -107,8 +108,11 @@ export class NomonManagerApp {
         this._shell = new ShellDbusService(this._tracker, {createProxy});
         this._shellSettings = new ShellSettingsService(this._tracker);
         this._scanner = new RepoExtensionScanner(rootDir);
-        this._packageUpdates = new PackageUpdateService();
+        this._packageUpdates = packageUpdates ?? new PackageUpdateService();
         this._depCache = new Map();
+        this._depCheckInFlight = new Map();
+        this._depCheckSeq = new Map();
+        this._activePackageActions = new Set();
         this._window = null;
         this._selectedUuid = null;
         this._refreshSeq = 0;
@@ -182,10 +186,47 @@ export class NomonManagerApp {
         }
     }
 
+    _cancelDepCheck(uuid) {
+        const entry = this._depCheckInFlight.get(uuid);
+        if (!entry)
+            return;
+        this._depCheckInFlight.delete(uuid);
+        entry.scope.dispose();
+    }
+
+    _disposeDepCheckScopes() {
+        if (this._depCheckInFlight.size === 0)
+            return;
+        const entries = Array.from(this._depCheckInFlight.values());
+        this._depCheckInFlight.clear();
+        for (const entry of entries)
+            entry.scope.dispose();
+    }
+
+    _formatErrorMessage(err) {
+        const raw = err?.message ?? (err !== null && err !== undefined ? String(err) : '');
+        const trimmed = typeof raw === 'string' ? raw.trim() : String(raw).trim();
+        return trimmed || 'Unexpected error';
+    }
+
+    _formatCommandFailure(res) {
+        const stderr = typeof res?.stderr === 'string' ? res.stderr.trim() : '';
+        if (stderr)
+            return stderr;
+        const stdout = typeof res?.stdout === 'string' ? res.stdout.trim() : '';
+        if (stdout)
+            return stdout;
+        if (typeof res?.exitStatus === 'number')
+            return `process exited with status ${res.exitStatus}`;
+        return 'command failed';
+    }
+
     _onShutdown() {
         this._clearStateChangeTimer();
         this._disposeRefreshScope();
+        this._disposeDepCheckScopes();
         this._disposeCommandScopes();
+        this._activePackageActions.clear();
         this._shellSettings.dispose();
         this._shell.dispose();
         this._tracker.dispose();
@@ -342,26 +383,38 @@ export class NomonManagerApp {
 
     _ensureDependenciesChecked(uuid, {force = false} = {}) {
         if (!uuid || this._tracker.disposed)
-            return;
+            return null;
 
         if (getDependenciesForExtension(uuid).length === 0)
-            return;
+            return null;
 
-        if (!force && this._depCache.has(uuid)) {
-            this._window?.setDependencyReport(uuid, this._depCache.get(uuid));
-            return;
+        if (!force) {
+            if (this._depCache.has(uuid)) {
+                const cached = this._depCache.get(uuid);
+                this._window?.setDependencyReport?.(uuid, cached);
+                return Promise.resolve(cached);
+            }
+            const existing = this._depCheckInFlight.get(uuid);
+            if (existing)
+                return existing.promise;
+        } else {
+            this._cancelDepCheck(uuid);
         }
 
-        if (force)
-            this._window?.setDependencyReport(uuid, null);
+        const seq = (this._depCheckSeq.get(uuid) ?? 0) + 1;
+        this._depCheckSeq.set(uuid, seq);
 
-        const cancellable = this._tracker.createCancellable();
-        this._packageUpdates.checkForExtension(uuid, cancellable)
+        const depScope = this._tracker.createScope();
+        const cancellable = depScope.createCancellable();
+        this._window?.setDependencyChecking?.(uuid, true);
+
+        const entry = {scope: depScope, seq, promise: null};
+        const promise = this._packageUpdates.checkForExtension(uuid, cancellable)
             .then(report => {
-                if (this._tracker.disposed)
-                    return;
+                if (this._tracker.disposed || depScope.disposed || this._depCheckSeq.get(uuid) !== seq)
+                    return null;
                 this._depCache.set(uuid, report);
-                this._window?.setDependencyReport(uuid, report);
+                this._window?.setDependencyReport?.(uuid, report);
                 if (force) {
                     this._window?.showToast(
                         report.pendingCount > 0
@@ -369,12 +422,32 @@ export class NomonManagerApp {
                             : 'All installed CLI tools are up to date'
                     );
                 }
+                return report;
             })
             .catch(err => {
                 if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    return;
+                    return null;
+                if (this._tracker.disposed || depScope.disposed || this._depCheckSeq.get(uuid) !== seq)
+                    return null;
                 console.warn('[Nomon Manager] Offline dependency check failed:', err);
+                if (force) {
+                    this._window?.showToast(
+                        `Failed to check CLI dependencies: ${this._formatErrorMessage(err)}`
+                    );
+                }
+                return null;
+            })
+            .finally(() => {
+                depScope.dispose();
+                if (this._depCheckInFlight.get(uuid)?.seq === seq) {
+                    this._depCheckInFlight.delete(uuid);
+                    this._window?.setDependencyChecking?.(uuid, false);
+                }
             });
+
+        entry.promise = promise;
+        this._depCheckInFlight.set(uuid, entry);
+        return promise;
     }
 
     _enableUserExtensions() {
@@ -488,75 +561,103 @@ export class NomonManagerApp {
     }
 
     async _handleOpenPrefs(ext) {
-        await this._window.withActionLoading('prefs', async () => {
-            try {
-                await this._shell.openPrefs(ext.uuid);
-            } catch (err) {
-                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    return;
-                console.error(`[Nomon Manager] Failed to open preferences (${ext.uuid}):`, err);
-                this._window?.showToast(`Failed to open preferences: ${err.message}`);
-            }
-        });
-    }
-
-    async _handleInstallExtension(ext) {
-        if (!ext.slug)
+        if (!ext?.uuid)
             return;
 
+        const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name || ext.uuid;
         await this._window.withActionLoading(
-            'install',
+            'prefs',
             async () => {
-                const res = await this._runCommand([
-                    GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
-                    '--install',
-                    ext.slug,
-                ]);
-                if (this._tracker.disposed)
-                    return;
-                const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
-                this._window?.showToast(
-                    res.ok ? `Installed ${displayName}` : `Install failed: ${res.stderr.trim()}`
-                );
-                await this._refresh();
+                try {
+                    await this._shell.openPrefs(ext.uuid);
+                } catch (err) {
+                    if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        return;
+                    console.error(`[Nomon Manager] Failed to open preferences (${ext.uuid}):`, err);
+                    this._window?.showToast(
+                        `Failed to open preferences for ${displayName}: ${this._formatErrorMessage(err)}`
+                    );
+                }
             },
-            ext.installedOnDisk ? 'Updating…' : 'Installing…'
+            null,
+            {uuid: ext.uuid}
         );
     }
 
+    async _handleInstallExtension(ext) {
+        if (!ext?.slug || !ext?.uuid || this._activePackageActions.has(ext.uuid))
+            return;
+
+        const isUpdate = Boolean(ext.installedOnDisk);
+        const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
+        this._activePackageActions.add(ext.uuid);
+        try {
+            await this._window.withActionLoading(
+                'install',
+                async () => {
+                    const res = await this._runCommand([
+                        GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
+                        '--install',
+                        ext.slug,
+                    ]);
+                    if (this._tracker.disposed)
+                        return;
+                    this._window?.showToast(
+                        res.ok
+                            ? `${isUpdate ? 'Updated' : 'Installed'} ${displayName}`
+                            : `${isUpdate ? 'Update' : 'Install'} failed for ${displayName}: ${this._formatCommandFailure(res)}`
+                    );
+                    await this._refresh();
+                },
+                isUpdate ? 'Updating…' : 'Installing…',
+                {uuid: ext.uuid}
+            );
+        } finally {
+            this._activePackageActions.delete(ext.uuid);
+        }
+    }
+
     async _handleUninstallExtension(ext) {
-        if (!ext.slug)
+        if (!ext?.slug || !ext?.uuid || this._activePackageActions.has(ext.uuid))
             return;
 
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
         const confirmed = await this._window.confirmUninstall(displayName, ext.uuid);
-        if (!confirmed || this._tracker.disposed)
+        if (!confirmed || this._tracker.disposed || this._activePackageActions.has(ext.uuid))
             return;
 
-        await this._window.withActionLoading(
-            'uninstall',
-            async () => {
-                if (ext.status.isActive && this._shell.isConnected) {
-                    try {
-                        await this._shell.disableExtension(ext.uuid);
-                    } catch {
-                        // Still remove installed files if disable fails
+        this._activePackageActions.add(ext.uuid);
+        try {
+            await this._window.withActionLoading(
+                'uninstall',
+                async () => {
+                    if (ext.status.isActive && this._shell.isConnected) {
+                        try {
+                            await this._shell.disableExtension(ext.uuid);
+                        } catch {
+                            // Still remove installed files if disable fails
+                        }
                     }
-                }
-                const res = await this._runCommand([
-                    GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
-                    '--uninstall',
-                    ext.slug,
-                ]);
-                if (this._tracker.disposed)
-                    return;
-                this._window?.showToast(
-                    res.ok ? `Uninstalled ${displayName}` : `Uninstall failed: ${res.stderr.trim()}`
-                );
-                await this._refresh();
-            },
-            'Uninstalling…'
-        );
+                    const res = await this._runCommand([
+                        GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
+                        '--uninstall',
+                        ext.slug,
+                    ]);
+                    if (this._tracker.disposed)
+                        return;
+                    this._window?.showToast(
+                        res.ok
+                            ? `Uninstalled ${displayName}`
+                            : `Uninstall failed for ${displayName}: ${this._formatCommandFailure(res)}`
+                    );
+                    await this._refresh();
+                },
+                'Uninstalling…',
+                {uuid: ext.uuid}
+            );
+        } finally {
+            this._activePackageActions.delete(ext.uuid);
+        }
     }
 
     async _runInstallAll() {
@@ -568,7 +669,7 @@ export class NomonManagerApp {
             if (this._tracker.disposed)
                 return;
             this._window?.showToast(
-                res.ok ? 'All extensions installed' : `Error: ${res.stderr.trim()}`
+                res.ok ? 'All extensions installed' : `Install all failed: ${this._formatCommandFailure(res)}`
             );
             await this._refresh();
         });

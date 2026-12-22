@@ -7,11 +7,11 @@
 
 import Cairo from 'cairo';
 
-import {NOMON_COLORS} from '../../../shared/designTokens.js';
 import {PreviewRegistry} from '../logic/previewRegistry.js';
 import {
     drawDesktopBackdrop,
     drawMiniWindow,
+    getPreviewPalette,
     roundedRectPath,
     setTokenColor,
 } from './cairoHelpers.js';
@@ -32,6 +32,7 @@ export function drawIslandPreview(cr, width, height, context = {}) {
 
     const isActive = context?.extension?.status?.isActive ?? true;
     const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
 
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
@@ -59,18 +60,22 @@ export function drawIslandPreview(cr, width, height, context = {}) {
         {focused: true, radius: 10, theme}
     );
 
-    // Floating Dynamic Island dark-glass capsule centered at the top
+    // Floating Dynamic Island capsule centered at the top
     const pillH = Math.max(18, Math.min(26, height * 0.115));
     const pillW = Math.min(width * 0.48, Math.max(122, pillH * 6.2));
     const pillX = (width - pillW) / 2;
     const pillY = Math.max(8, height * 0.048);
 
-    // Monochrome obsidian surface & subtle white hairline border (no blue halo)
+    // Theme-adapted capsule surface & crisp hairline border (no blue halo)
     roundedRectPath(cr, pillX, pillY, pillW, pillH, pillH / 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.24 : 0.12);
-    cr.setLineWidth(1.1);
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? palette.overlayBorderAlpha : (palette.highContrast ? 0.60 : 0.12)
+    );
+    cr.setLineWidth(palette.overlayBorderWidth);
     cr.stroke();
 
     const centerY = pillY + pillH / 2;
@@ -82,13 +87,13 @@ export function drawIslandPreview(cr, width, height, context = {}) {
     const wsPillY = centerY - wsPillH / 2;
 
     roundedRectPath(cr, wsPillX, wsPillY, wsPillW, wsPillH, wsPillH / 2);
-    setTokenColor(cr, NOMON_COLORS.activeBg, isActive ? 0.96 : 0.42);
+    setTokenColor(cr, palette.activeBg, isActive ? 0.96 : palette.inactiveAlpha);
     cr.fill();
 
     cr.selectFontFace('Sans', Cairo.FontSlant.NORMAL, Cairo.FontWeight.BOLD);
     cr.setFontSize(Math.max(7.5, wsPillH * 0.66));
     const wsExt = cr.textExtents('1');
-    setTokenColor(cr, NOMON_COLORS.inkOnActive, isActive ? 0.96 : 0.72);
+    setTokenColor(cr, palette.inkOnActive, isActive ? 0.96 : 0.72);
     cr.moveTo(
         wsPillX + wsPillW / 2 - (wsExt.width / 2 + wsExt.xBearing),
         centerY - (wsExt.height / 2 + wsExt.yBearing)
@@ -100,7 +105,7 @@ export function drawIslandPreview(cr, width, height, context = {}) {
     cr.setFontSize(Math.max(8.5, pillH * 0.46));
     const clockText = '12:30';
     const clockExt = cr.textExtents(clockText);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.96 : 0.52);
+    setTokenColor(cr, palette.inkHighlight, isActive ? 0.96 : (palette.highContrast ? 0.70 : 0.52));
     cr.moveTo(
         pillX + pillW / 2 - (clockExt.width / 2 + clockExt.xBearing),
         centerY - (clockExt.height / 2 + clockExt.yBearing)
@@ -113,7 +118,7 @@ export function drawIslandPreview(cr, width, height, context = {}) {
     const dotCx = rightAnchor - dotR;
     cr.newPath();
     cr.arc(dotCx, centerY, dotR, 0, Math.PI * 2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.85 : 0.35);
+    setTokenColor(cr, palette.inkHighlight, isActive ? 0.85 : (palette.highContrast ? 0.60 : 0.35));
     cr.fill();
 
     // Miniature notification bell silhouette to the left of the indicator dot
@@ -130,13 +135,13 @@ export function drawIslandPreview(cr, width, height, context = {}) {
     cr.lineTo(bellCx - bellHalfW, bellRimY);
     cr.lineTo(bellCx - bellScale * 0.28, bellRimY - bellScale * 0.10);
     cr.closePath();
-    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.88 : 0.40);
+    setTokenColor(cr, palette.inkPrimary, isActive ? 0.88 : (palette.highContrast ? 0.62 : 0.40));
     cr.fill();
 
     // Bell clapper dot beneath rim
     cr.newPath();
     cr.arc(bellCx, bellRimY + bellScale * 0.15, Math.max(1.0, bellScale * 0.11), 0, Math.PI * 2);
-    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.88 : 0.40);
+    setTokenColor(cr, palette.inkPrimary, isActive ? 0.88 : (palette.highContrast ? 0.62 : 0.40));
     cr.fill();
 
     cr.restore();
@@ -158,6 +163,7 @@ export function drawInsetPreview(cr, width, height, context = {}) {
 
     const isActive = context?.extension?.status?.isActive ?? true;
     const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
 
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
@@ -168,10 +174,10 @@ export function drawInsetPreview(cr, width, height, context = {}) {
     const capX = (width - capW) / 2;
     const capY = Math.max(6, height * 0.032);
     roundedRectPath(cr, capX, capY, capW, capH, capH / 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.90);
+    setTokenColor(cr, palette.overlaySurface, palette.highContrast ? 1.0 : 0.92);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.18);
-    cr.setLineWidth(0.9);
+    setTokenColor(cr, palette.borderExpanded, palette.highContrast ? 0.90 : (palette.dark ? 0.18 : 0.28));
+    cr.setLineWidth(palette.highContrast ? 1.5 : 0.9);
     cr.stroke();
 
     // Uniform outer & inner inset layout metrics
@@ -193,8 +199,12 @@ export function drawInsetPreview(cr, width, height, context = {}) {
     // Subtle dashed outer inset boundary guide
     cr.save();
     roundedRectPath(cr, outerX - 3, topClearance - 3, availW + 6, availH + 6, 12);
-    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.22 : 0.08);
-    cr.setLineWidth(0.9);
+    setTokenColor(
+        cr,
+        palette.focusAccent,
+        isActive ? (palette.highContrast ? 0.72 : (palette.dark ? 0.22 : 0.34)) : 0.12
+    );
+    cr.setLineWidth(palette.highContrast ? 1.4 : 0.9);
     cr.setDash([3, 3], 0);
     cr.stroke();
     cr.restore();
@@ -239,6 +249,7 @@ export function drawGenericNomonPreview(cr, width, height, context = {}) {
 
     const isActive = context?.extension?.status?.isActive ?? false;
     const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
 
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
@@ -263,24 +274,28 @@ export function drawGenericNomonPreview(cr, width, height, context = {}) {
     const badgeY = winY + winH * 0.56;
 
     roundedRectPath(cr, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
-    setTokenColor(cr, isActive ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl, isActive ? 0.94 : 0.22);
+    setTokenColor(
+        cr,
+        isActive ? palette.activeBg : palette.controlSurface,
+        isActive ? 0.94 : (palette.highContrast ? 0.92 : (palette.dark ? 0.22 : 0.14))
+    );
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.20);
-    cr.setLineWidth(1);
+    setTokenColor(cr, palette.borderExpanded, palette.highContrast ? 0.92 : (palette.dark ? 0.20 : 0.28));
+    cr.setLineWidth(palette.strokeWidth);
     cr.stroke();
 
     // Inner dot + bar motif inside badge
     const dotR = Math.max(2.2, badgeH * 0.14);
     const cy = badgeY + badgeH / 2;
     cr.arc(badgeX + badgeH * 0.45, cy, dotR, 0, Math.PI * 2);
-    setTokenColor(cr, isActive ? NOMON_COLORS.inkOnActive : NOMON_COLORS.focusAccent, 0.92);
+    setTokenColor(cr, isActive ? palette.inkOnActive : palette.focusAccent, 0.92);
     cr.fill();
 
     const barX = badgeX + badgeH * 0.45 + dotR + 6;
     const barW = Math.max(12, badgeW - (barX - badgeX) - badgeH * 0.40);
     const barH = Math.max(3, badgeH * 0.20);
     roundedRectPath(cr, barX, cy - barH / 2, barW, barH, barH / 2);
-    setTokenColor(cr, isActive ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkPrimary, 0.78);
+    setTokenColor(cr, isActive ? palette.inkOnActive : palette.inkPrimary, palette.highContrast ? 0.94 : 0.78);
     cr.fill();
 
     cr.restore();
@@ -302,6 +317,7 @@ export function drawFilePreview(cr, width, height, context = {}) {
 
     const isActive = context?.extension?.status?.isActive ?? true;
     const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
 
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
@@ -339,13 +355,13 @@ export function drawFilePreview(cr, width, height, context = {}) {
     cr.arc(cx, cy, outerR, 0, Math.PI * 2);
     cr.arcNegative(cx, cy, innerR, Math.PI * 2, 0);
     cr.closePath();
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.94);
+    setTokenColor(cr, palette.overlaySurface, palette.highContrast ? 1.0 : 0.94);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.18);
-    cr.setLineWidth(0.9);
+    setTokenColor(cr, palette.borderExpanded, palette.highContrast ? 0.92 : (palette.dark ? 0.18 : 0.28));
+    cr.setLineWidth(palette.highContrast ? 1.5 : 0.9);
     cr.stroke();
 
-    // Five slices, top-right slice active in pure white
+    // Five slices, top-right slice active in high-contrast accent surface
     const sliceCount = 5;
     const step = (Math.PI * 2) / sliceCount;
     const gap = 0.05;
@@ -362,16 +378,20 @@ export function drawFilePreview(cr, width, height, context = {}) {
         cr.closePath();
 
         if (highlighted) {
-            setTokenColor(cr, NOMON_COLORS.activeBg, 0.98);
+            setTokenColor(cr, palette.activeBg, 0.98);
             cr.fillPreserve();
-            setTokenColor(cr, NOMON_COLORS.focusAccent, 0.90);
-            cr.setLineWidth(1.1);
+            setTokenColor(cr, palette.focusAccent, palette.highContrast ? 1.0 : 0.90);
+            cr.setLineWidth(palette.highContrast ? 1.6 : 1.1);
             cr.stroke();
         } else {
-            setTokenColor(cr, NOMON_COLORS.surfaceCard, 0.12);
+            setTokenColor(
+                cr,
+                palette.dark ? palette.cardSurface : palette.controlSurface,
+                palette.highContrast ? 0.85 : (palette.dark ? 0.12 : 0.14)
+            );
             cr.fillPreserve();
-            setTokenColor(cr, NOMON_COLORS.borderCard, 0.16);
-            cr.setLineWidth(0.8);
+            setTokenColor(cr, palette.cardBorder, palette.highContrast ? 0.82 : (palette.dark ? 0.16 : 0.24));
+            cr.setLineWidth(palette.thinStrokeWidth);
             cr.stroke();
         }
     }
@@ -393,28 +413,32 @@ export function drawFilePreview(cr, width, height, context = {}) {
             cr.arcNegative(cx, cy, subInnerR, e, s);
             cr.closePath();
             if (j === 1) {
-                setTokenColor(cr, NOMON_COLORS.activeBg, 0.96);
+                setTokenColor(cr, palette.activeBg, 0.96);
                 cr.fillPreserve();
-                setTokenColor(cr, NOMON_COLORS.focusAccent, 0.95);
-                cr.setLineWidth(1.0);
+                setTokenColor(cr, palette.focusAccent, palette.highContrast ? 1.0 : 0.95);
+                cr.setLineWidth(palette.strokeWidth);
                 cr.stroke();
             } else {
-                setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.92);
+                setTokenColor(cr, palette.overlaySurface, palette.highContrast ? 1.0 : 0.92);
                 cr.fillPreserve();
-                setTokenColor(cr, NOMON_COLORS.borderExpanded, 0.22);
-                cr.setLineWidth(0.8);
+                setTokenColor(cr, palette.borderExpanded, palette.highContrast ? 0.88 : (palette.dark ? 0.22 : 0.30));
+                cr.setLineWidth(palette.thinStrokeWidth);
                 cr.stroke();
             }
         }
     }
 
-    // Center obsidian pill dot
+    // Center hub pill dot
     cr.newPath();
     cr.arc(cx, cy, Math.max(4, innerR - 2), 0, Math.PI * 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.96);
+    setTokenColor(cr, palette.overlaySurface, palette.highContrast ? 1.0 : 0.96);
     cr.fillPreserve();
-    setTokenColor(cr, isActive ? NOMON_COLORS.focusAccent : NOMON_COLORS.borderExpanded, isActive ? 0.72 : 0.22);
-    cr.setLineWidth(1.0);
+    setTokenColor(
+        cr,
+        isActive ? palette.focusAccent : palette.borderExpanded,
+        isActive ? (palette.highContrast ? 1.0 : 0.72) : (palette.highContrast ? 0.80 : 0.22)
+    );
+    cr.setLineWidth(palette.strokeWidth);
     cr.stroke();
 
     // Miniature cursor triangle at the wheel center
@@ -424,10 +448,10 @@ export function drawFilePreview(cr, width, height, context = {}) {
     cr.lineTo(cx + 2.6, cy + 6.4);
     cr.lineTo(cx + 6.2, cy + 6.2);
     cr.closePath();
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.96);
+    setTokenColor(cr, palette.inkHighlight, 0.96);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.92);
-    cr.setLineWidth(0.7);
+    setTokenColor(cr, palette.overlaySurface, 0.94);
+    cr.setLineWidth(palette.highContrast ? 1.0 : 0.7);
     cr.stroke();
 
     cr.restore();
@@ -450,6 +474,7 @@ export function drawClipPreview(cr, width, height, context = {}) {
 
     const isActive = context?.extension?.status?.isActive ?? true;
     const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
 
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
@@ -459,12 +484,16 @@ export function drawClipPreview(cr, width, height, context = {}) {
     const cardX = (width - cardW) / 2;
     const cardY = (height - cardH) / 2 - height * 0.02;
 
-    // Outer obsidian palette container
+    // Outer clipboard palette container
     roundedRectPath(cr, cardX, cardY, cardW, cardH, 13);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.96);
+    setTokenColor(cr, palette.overlaySurface, palette.highContrast ? 1.0 : 0.96);
     cr.fillPreserve();
-    setTokenColor(cr, isActive ? NOMON_COLORS.borderExpanded : NOMON_COLORS.borderSubtle, 0.20);
-    cr.setLineWidth(1.0);
+    setTokenColor(
+        cr,
+        isActive ? palette.borderExpanded : palette.borderSubtle,
+        palette.highContrast ? 0.94 : (palette.dark ? 0.20 : 0.28)
+    );
+    cr.setLineWidth(palette.strokeWidth);
     cr.stroke();
 
     const pad = Math.max(8, cardW * 0.06);
@@ -474,17 +503,21 @@ export function drawClipPreview(cr, width, height, context = {}) {
     // Search input pill with focus accent border
     const searchH = Math.max(12, cardH * 0.13);
     roundedRectPath(cr, cardX + pad, curY, innerW - 18, searchH, 6);
-    setTokenColor(cr, NOMON_COLORS.surfaceCard, 0.14);
+    setTokenColor(
+        cr,
+        palette.dark ? palette.cardSurface : palette.controlSurface,
+        palette.highContrast ? 0.90 : (palette.dark ? 0.14 : 0.10)
+    );
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.85 : 0.25);
-    cr.setLineWidth(0.9);
+    setTokenColor(cr, palette.focusAccent, isActive ? (palette.highContrast ? 1.0 : 0.85) : 0.25);
+    cr.setLineWidth(palette.highContrast ? 1.5 : 0.9);
     cr.stroke();
 
     // Mini incognito icon circle
     const iconR = searchH * 0.44;
     cr.newPath();
     cr.arc(cardX + cardW - pad - iconR, curY + searchH / 2, iconR, 0, Math.PI * 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceControl, 0.28);
+    setTokenColor(cr, palette.controlSurface, palette.highContrast ? 0.92 : (palette.dark ? 0.28 : 0.16));
     cr.fill();
     curY += searchH + 6;
 
@@ -495,41 +528,61 @@ export function drawClipPreview(cr, width, height, context = {}) {
     for (let i = 0; i < chipWidths.length; i++) {
         const cw = Math.min(chipWidths[i], innerW * 0.30);
         roundedRectPath(cr, chipX, curY, cw, chipH, chipH / 2);
-        setTokenColor(cr, i === 0 && isActive ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceCard, i === 0 && isActive ? 0.96 : 0.16);
+        setTokenColor(
+            cr,
+            i === 0 && isActive
+                ? palette.activeBg
+                : (palette.dark ? palette.cardSurface : palette.controlSurface),
+            i === 0 && isActive ? 0.96 : (palette.highContrast ? 0.85 : (palette.dark ? 0.16 : 0.14))
+        );
         cr.fill();
         chipX += cw + 4;
     }
     curY += chipH + 7;
 
-    // History item rows (row 0 selected in pure white, row 1 has color swatch)
+    // History item rows (row 0 selected, row 1 has color swatch)
     const rowH = Math.max(14, (cardY + cardH - pad - curY - 12) / 3);
     for (let r = 0; r < 3; r++) {
         const ry = curY + r * (rowH + 5);
         const selected = r === 0 && isActive;
 
         roundedRectPath(cr, cardX + pad, ry, innerW, rowH, 6);
-        setTokenColor(cr, selected ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceCard, selected ? 0.98 : 0.11);
+        setTokenColor(
+            cr,
+            selected
+                ? palette.activeBg
+                : (palette.dark ? palette.cardSurface : palette.controlSurface),
+            selected ? 0.98 : (palette.highContrast ? 0.88 : (palette.dark ? 0.11 : 0.09))
+        );
         cr.fillPreserve();
-        setTokenColor(cr, selected ? NOMON_COLORS.focusAccent : NOMON_COLORS.borderCard, selected ? 0.85 : 0.14);
-        cr.setLineWidth(selected ? 0.9 : 0.7);
+        setTokenColor(
+            cr,
+            selected ? palette.focusAccent : palette.cardBorder,
+            selected ? (palette.highContrast ? 1.0 : 0.85) : (palette.highContrast ? 0.78 : (palette.dark ? 0.14 : 0.20))
+        );
+        cr.setLineWidth(selected ? (palette.highContrast ? 1.5 : 0.9) : palette.thinStrokeWidth);
         cr.stroke();
 
         // Swatch/icon square
         const sw = Math.max(6, rowH * 0.50);
         roundedRectPath(cr, cardX + pad + 5, ry + (rowH - sw) / 2, sw, sw, 2.2);
         if (r === 1)
-            setTokenColor(cr, NOMON_COLORS.focusAccent, 0.95);
+            setTokenColor(cr, palette.focusAccent, 0.95);
         else if (selected)
-            setTokenColor(cr, NOMON_COLORS.inkOnActive, 0.80);
+            setTokenColor(cr, palette.inkOnActive, 0.84);
         else
-            setTokenColor(cr, NOMON_COLORS.inkMuted, 0.50);
+            setTokenColor(cr, palette.inkMuted, palette.highContrast ? 0.85 : 0.50);
         cr.fill();
 
         // Text line bars
         const tx = cardX + pad + 5 + sw + 6;
         const barW = Math.max(14, (innerW - (tx - (cardX + pad)) - 8) * (r === 2 ? 0.62 : 0.86));
         roundedRectPath(cr, tx, ry + rowH * 0.34, barW, Math.max(2.6, rowH * 0.18), 1.5);
-        setTokenColor(cr, selected ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkPrimary, selected ? 0.88 : 0.72);
+        setTokenColor(
+            cr,
+            selected ? palette.inkOnActive : palette.inkPrimary,
+            selected ? 0.92 : (palette.highContrast ? 0.92 : 0.72)
+        );
         cr.fill();
     }
 
@@ -552,13 +605,7 @@ export function drawFocusPreview(cr, width, height, context = {}) {
 
     const isActive = context?.extension?.status?.isActive ?? true;
     const theme = context?.theme ?? null;
-    const isLight = theme ? !theme.dark : false;
-    const ringTrackColor = isLight ? '#0a0a0c' : NOMON_COLORS.inkHighlight;
-    const ringTextColor = isLight ? '#0a0a0c' : NOMON_COLORS.inkHighlight;
-    const ringMutedColor = isLight ? '#1c1c1e' : NOMON_COLORS.inkMuted;
-    const ringAccentColor = isLight ? '#1c71d8' : NOMON_COLORS.focusAccent;
-    const ringCtaBg = isLight ? '#1c1c1e' : NOMON_COLORS.activeBg;
-    const ringCtaInk = isLight ? '#ffffff' : NOMON_COLORS.inkOnActive;
+    const palette = getPreviewPalette(theme);
 
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
@@ -585,11 +632,19 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     const ringCx = width * 0.50;
     const ringR = Math.max(13, Math.min(width * 0.11, bodyH * 0.27));
     const ringCy = bodyTop + bodyH * 0.39;
-    cr.setLineWidth(3.2);
-    setTokenColor(cr, ringTrackColor, isLight ? 0.14 : 0.10);
+    cr.setLineWidth(palette.highContrast ? 3.8 : 3.2);
+    setTokenColor(
+        cr,
+        palette.inkHighlight,
+        palette.highContrast ? 0.32 : (palette.dark ? 0.10 : 0.14)
+    );
     cr.arc(ringCx, ringCy, ringR, 0, Math.PI * 2);
     cr.stroke();
-    setTokenColor(cr, isActive ? ringAccentColor : ringMutedColor, isActive ? 0.95 : 0.45);
+    setTokenColor(
+        cr,
+        isActive ? palette.focusAccent : palette.inkMuted,
+        isActive ? (palette.highContrast ? 1.0 : 0.95) : (palette.highContrast ? 0.65 : 0.45)
+    );
     cr.arc(ringCx, ringCy, ringR, -Math.PI / 2, Math.PI * 0.85);
     cr.stroke();
 
@@ -597,12 +652,12 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     const timerW = Math.max(18, ringR * 1.15);
     const timerH = Math.max(3.6, ringR * 0.22);
     roundedRectPath(cr, ringCx - timerW / 2, ringCy - timerH * 0.95, timerW, timerH, timerH / 2);
-    setTokenColor(cr, ringTextColor, isActive ? 0.92 : 0.45);
+    setTokenColor(cr, palette.inkHighlight, isActive ? 0.94 : (palette.highContrast ? 0.68 : 0.45));
     cr.fill();
     const phaseW = timerW * 0.56;
     const phaseH = Math.max(2.2, timerH * 0.55);
     roundedRectPath(cr, ringCx - phaseW / 2, ringCy + timerH * 0.45, phaseW, phaseH, phaseH / 2);
-    setTokenColor(cr, ringMutedColor, isActive ? 0.65 : 0.32);
+    setTokenColor(cr, palette.inkMuted, isActive ? (palette.highContrast ? 0.86 : 0.65) : 0.32);
     cr.fill();
 
     // Subtle Start/Pause pill button bar below the ring
@@ -610,7 +665,7 @@ export function drawFocusPreview(cr, width, height, context = {}) {
     const ctaH = Math.max(9, Math.min(13, bodyH * 0.14));
     const ctaY = Math.min(bodyBottom - ctaH - 7, ringCy + ringR + Math.max(7, bodyH * 0.08));
     roundedRectPath(cr, ringCx - ctaW / 2, ctaY, ctaW, ctaH, ctaH / 2);
-    setTokenColor(cr, isActive ? ringCtaBg : NOMON_COLORS.surfaceControl, isActive ? 0.92 : 0.55);
+    setTokenColor(cr, isActive ? palette.activeBg : palette.controlSurface, isActive ? 0.94 : 0.55);
     cr.fill();
     const ctaInnerW = ctaW * 0.46;
     const ctaInnerH = Math.max(2.4, ctaH * 0.28);
@@ -622,7 +677,7 @@ export function drawFocusPreview(cr, width, height, context = {}) {
         ctaInnerH,
         ctaInnerH / 2
     );
-    setTokenColor(cr, isActive ? ringCtaInk : ringMutedColor, 0.85);
+    setTokenColor(cr, isActive ? palette.inkOnActive : palette.inkMuted, 0.90);
     cr.fill();
 
     // Top row: Nomon Island pill + Companion Focus capsule side by side
@@ -638,46 +693,54 @@ export function drawFocusPreview(cr, width, height, context = {}) {
 
     // Island capsule
     roundedRectPath(cr, islandX, pillY, islandW, pillH, pillH / 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.20 : 0.10);
-    cr.setLineWidth(1.0);
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? (palette.highContrast ? 0.94 : (palette.dark ? 0.20 : 0.30)) : 0.14
+    );
+    cr.setLineWidth(palette.strokeWidth);
     cr.stroke();
 
     const clockW = Math.max(22, islandW * 0.28);
     const clockH = Math.max(3.8, pillH * 0.22);
     roundedRectPath(cr, islandX + (islandW - clockW) / 2, centerY - clockH / 2, clockW, clockH, clockH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, 0.82);
+    setTokenColor(cr, palette.inkHighlight, palette.highContrast ? 0.96 : 0.82);
     cr.fill();
 
     // Companion Focus capsule halo
     roundedRectPath(cr, focusX - 2, pillY - 2, focusW + 4, pillH + 4, (pillH + 4) / 2);
-    setTokenColor(cr, NOMON_COLORS.focusAccent, isActive ? 0.18 : 0.05);
+    setTokenColor(cr, palette.focusAccent, isActive ? (palette.highContrast ? 0.32 : 0.18) : 0.05);
     cr.fill();
 
     // Companion Focus capsule body
     roundedRectPath(cr, focusX, pillY, focusW, pillH, pillH / 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.28 : 0.12);
-    cr.setLineWidth(1.1);
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? (palette.highContrast ? 0.96 : (palette.dark ? 0.28 : 0.36)) : 0.14
+    );
+    cr.setLineWidth(palette.overlayBorderWidth);
     cr.stroke();
 
     // Active dot + countdown motif + mini pause/skip pills
     const dotR = Math.max(2.4, pillH * 0.14);
     const dotX = focusX + pillH * 0.42;
     cr.arc(dotX, centerY, dotR, 0, Math.PI * 2);
-    setTokenColor(cr, isActive ? NOMON_COLORS.inkHighlight : NOMON_COLORS.inkMuted, 0.95);
+    setTokenColor(cr, isActive ? palette.inkHighlight : palette.inkMuted, 0.95);
     cr.fill();
 
     const timeW = Math.max(18, focusW * 0.34);
     roundedRectPath(cr, dotX + dotR + 5, centerY - clockH / 2, timeW, clockH, clockH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.92 : 0.45);
+    setTokenColor(cr, palette.inkHighlight, isActive ? 0.92 : (palette.highContrast ? 0.65 : 0.45));
     cr.fill();
 
     const btnR = Math.max(2.6, pillH * 0.16);
     cr.arc(focusX + focusW - pillH * 0.40, centerY, btnR, 0, Math.PI * 2);
-    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.32 : 0.16);
+    setTokenColor(cr, palette.inkPrimary, isActive ? (palette.highContrast ? 0.60 : 0.32) : 0.16);
     cr.fill();
 
     cr.restore();
@@ -699,6 +762,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
 
     const isActive = context?.extension?.status?.isActive ?? true;
     const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
 
     cr.save();
     drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
@@ -724,15 +788,19 @@ export function drawSalahPreview(cr, width, height, context = {}) {
 
     // Subtle halo around active expanded Island
     roundedRectPath(cr, islX - 2, islY - 2, islW + 4, islH + 4, islR + 2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.07 : 0.02);
+    setTokenColor(cr, palette.inkHighlight, isActive ? (palette.dark ? 0.07 : 0.06) : 0.02);
     cr.fill();
 
     // Expanded Island body
     roundedRectPath(cr, islX, islY, islW, islH, islR);
-    setTokenColor(cr, NOMON_COLORS.surfaceBase, 0.98);
+    setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.borderExpanded, isActive ? 0.22 : 0.11);
-    cr.setLineWidth(1.0);
+    setTokenColor(
+        cr,
+        palette.borderExpanded,
+        isActive ? (palette.highContrast ? 0.94 : (palette.dark ? 0.22 : 0.28)) : 0.12
+    );
+    cr.setLineWidth(palette.strokeWidth);
     cr.stroke();
 
     // Compact Island header row (clock bar + tiny circular action dots)
@@ -741,7 +809,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     const hdrBarH = Math.max(4, islH * 0.045);
     const hdrBarW = Math.max(32, islW * 0.22);
     roundedRectPath(cr, islX + padX, headerY, hdrBarW, hdrBarH, hdrBarH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkHighlight, isActive ? 0.85 : 0.42);
+    setTokenColor(cr, palette.inkHighlight, isActive ? 0.85 : (palette.highContrast ? 0.62 : 0.42));
     cr.fill();
 
     const dotR = Math.max(3.0, islH * 0.038);
@@ -749,7 +817,11 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     for (let i = 0; i < 3; i++) {
         const cx = islX + islW - padX - dotR - i * (dotR * 2 + 4);
         cr.arc(cx, dotCy, dotR, 0, Math.PI * 2);
-        setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.16 : 0.08);
+        setTokenColor(
+            cr,
+            palette.controlSurface,
+            isActive ? (palette.highContrast ? 0.90 : (palette.dark ? 0.16 : 0.14)) : 0.08
+        );
         cr.fill();
     }
 
@@ -761,10 +833,18 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     const cardR = Math.min(10, cardH * 0.20);
 
     roundedRectPath(cr, cardX, cardY, cardW, cardH, cardR);
-    setTokenColor(cr, NOMON_COLORS.surfaceCard, isActive ? 0.08 : 0.04);
+    setTokenColor(
+        cr,
+        palette.dark ? palette.cardSurface : palette.controlSurface,
+        isActive ? (palette.highContrast ? 0.90 : (palette.dark ? 0.08 : 0.08)) : 0.04
+    );
     cr.fillPreserve();
-    setTokenColor(cr, NOMON_COLORS.borderCard, isActive ? 0.14 : 0.07);
-    cr.setLineWidth(1.0);
+    setTokenColor(
+        cr,
+        palette.cardBorder,
+        isActive ? (palette.highContrast ? 0.86 : (palette.dark ? 0.14 : 0.22)) : 0.07
+    );
+    cr.setLineWidth(palette.strokeWidth);
     cr.stroke();
 
     // Date row inside Prayer card: Gregorian + Hijri bars (left) & countdown pill (right)
@@ -773,14 +853,14 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     const gregH = Math.max(3.4, cardH * 0.068);
     const gregY = cardY + innerPad;
     roundedRectPath(cr, cardX + innerPad, gregY, gregW, gregH, gregH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkPrimary, isActive ? 0.88 : 0.45);
+    setTokenColor(cr, palette.inkPrimary, isActive ? 0.88 : (palette.highContrast ? 0.65 : 0.45));
     cr.fill();
 
     const hijriW = gregW * 0.78;
     const hijriH = Math.max(2.6, gregH * 0.76);
     const hijriY = gregY + gregH + Math.max(3, cardH * 0.045);
     roundedRectPath(cr, cardX + innerPad, hijriY, hijriW, hijriH, hijriH / 2);
-    setTokenColor(cr, NOMON_COLORS.inkMuted, isActive ? 0.72 : 0.36);
+    setTokenColor(cr, palette.inkMuted, isActive ? (palette.highContrast ? 0.85 : 0.72) : 0.36);
     cr.fill();
 
     // Subtle countdown pill on right
@@ -789,7 +869,11 @@ export function drawSalahPreview(cr, width, height, context = {}) {
     const badgeX = cardX + cardW - innerPad - badgeW;
     const badgeY = gregY;
     roundedRectPath(cr, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
-    setTokenColor(cr, NOMON_COLORS.surfaceControl, isActive ? 0.14 : 0.07);
+    setTokenColor(
+        cr,
+        palette.controlSurface,
+        isActive ? (palette.highContrast ? 0.92 : (palette.dark ? 0.14 : 0.12)) : 0.07
+    );
     cr.fill();
     const badgeBarW = badgeW * 0.62;
     const badgeBarH = Math.max(2.4, badgeH * 0.26);
@@ -801,7 +885,7 @@ export function drawSalahPreview(cr, width, height, context = {}) {
         badgeBarH,
         badgeBarH / 2
     );
-    setTokenColor(cr, NOMON_COLORS.inkSecondary, isActive ? 0.85 : 0.40);
+    setTokenColor(cr, palette.inkSecondary, isActive ? (palette.highContrast ? 0.94 : 0.85) : 0.40);
     cr.fill();
 
     // 5-column homogeneous prayer time tiles (Fajr, Dhuhr, Asr [active], Maghrib, Isha)
@@ -820,8 +904,8 @@ export function drawSalahPreview(cr, width, height, context = {}) {
         roundedRectPath(cr, slotX, gridTop, slotW, gridH, slotR);
         setTokenColor(
             cr,
-            isCurrent ? NOMON_COLORS.activeBg : NOMON_COLORS.surfaceControl,
-            isCurrent ? 0.98 : (isActive ? 0.11 : 0.06)
+            isCurrent ? palette.activeBg : palette.controlSurface,
+            isCurrent ? 0.98 : (isActive ? (palette.highContrast ? 0.88 : (palette.dark ? 0.11 : 0.10)) : 0.06)
         );
         cr.fill();
 
@@ -837,8 +921,8 @@ export function drawSalahPreview(cr, width, height, context = {}) {
         );
         setTokenColor(
             cr,
-            isCurrent ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkMuted,
-            isCurrent ? 0.72 : (isActive ? 0.65 : 0.35)
+            isCurrent ? palette.inkOnActive : palette.inkMuted,
+            isCurrent ? 0.78 : (isActive ? (palette.highContrast ? 0.84 : 0.65) : 0.35)
         );
         cr.fill();
 
@@ -854,8 +938,8 @@ export function drawSalahPreview(cr, width, height, context = {}) {
         );
         setTokenColor(
             cr,
-            isCurrent ? NOMON_COLORS.inkOnActive : NOMON_COLORS.inkPrimary,
-            isCurrent ? 0.96 : (isActive ? 0.88 : 0.42)
+            isCurrent ? palette.inkOnActive : palette.inkPrimary,
+            isCurrent ? 0.96 : (isActive ? (palette.highContrast ? 0.94 : 0.88) : 0.42)
         );
         cr.fill();
     }

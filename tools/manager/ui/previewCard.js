@@ -5,10 +5,24 @@
  * to the injected PreviewRegistry (Open/Closed Principle).
  */
 
+import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
 import {formatManagerDisplayName} from '../logic/extensionModel.js';
+
+function resolveInitialTheme(themeState) {
+    if (themeState !== null && themeState !== undefined)
+        return resolveThemeState(themeState);
+    try {
+        const styleManager = Adw.StyleManager?.get_default?.();
+        if (styleManager)
+            return resolveThemeState(styleManager);
+    } catch {
+        // Fall back to default theme state in headless test environments
+    }
+    return resolveThemeState(null);
+}
 
 export class PreviewCard {
     /**
@@ -18,7 +32,7 @@ export class PreviewCard {
     constructor(registry, themeState = null) {
         this._registry = registry;
         this._extension = null;
-        this._themeState = resolveThemeState(themeState);
+        this._themeState = resolveInitialTheme(themeState);
         this._lastRenderKey = null;
         this._lastTooltip = null;
 
