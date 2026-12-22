@@ -40,6 +40,7 @@ import './manager.test.js';
 import './focus.test.js';
 import './salahEngine.test.js';
 import './gnome51Compat.test.js';
+import './shellMenuAlignment.test.js';
 import './updatesChangelog.test.js';
 
 const loop = new GLib.MainLoop(null, false);

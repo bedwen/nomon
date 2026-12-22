@@ -64,7 +64,6 @@ export default class DynamicIslandExtension extends Extension {
         const panelController = new PanelController(this._tracker, this._settings);
         let shell = null;
         const shellMenus = new ShellMenuService(this._tracker, this._settings, {
-            isPanelHidden: () => panelController.isHidden(),
             onMenuOpenChanged: open => shell?.setMenuOpen(open),
         });
 

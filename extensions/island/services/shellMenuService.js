@@ -3,9 +3,9 @@
  *
  * Single responsibility: open GNOME Shell's built-in Quick Settings, Calendar/
  * Notifications menu, Activities Overview, Screenshot UI, and Screen Lock;
- * re-anchor popups cleanly beneath Nomon Island when the top panel is hidden;
- * and apply the optional scoped obsidian theme class to Quick Settings &
- * Calendar popups.
+ * re-anchor popups cleanly centered beneath Nomon Island whether the top panel
+ * is hidden or visible; and apply the optional scoped obsidian theme class to
+ * Quick Settings & Calendar popups.
  */
 
 import St from 'gi://St';
@@ -15,7 +15,11 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dbusCall} from '../lib/shared/async.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-import {shouldRestoreMenuAnchor} from '../logic/fullscreenPolicy.js';
+import {
+    shouldAnchorShellMenu,
+    shouldRepositionAnchoredMenuAfterOpen,
+    shouldRestoreMenuAnchor,
+} from '../logic/fullscreenPolicy.js';
 
 const OPEN_DELAY_MS = 50;
 const THEMED_MENU_CLASS = 'nomon-island-themed-menu';
@@ -26,10 +30,9 @@ const SCREENSAVER_INTERFACE = 'org.gnome.ScreenSaver';
 const LOCK_TIMEOUT_MS = 3000;
 
 export class ShellMenuService {
-    constructor(tracker, settings, {isPanelHidden, onMenuOpenChanged = null}) {
+    constructor(tracker, settings, {onMenuOpenChanged = null} = {}) {
         this._tracker = tracker;
         this._settings = settings;
-        this._isPanelHidden = isPanelHidden;
         this._onMenuOpenChanged = onMenuOpenChanged;
         this._stSettings = St.Settings?.get?.() ?? null;
         this._reanchoredMenus = new Map();
@@ -58,7 +61,6 @@ export class ShellMenuService {
             this._unobserveAllMenuCloses();
             this._setMenuThemeClass(false);
             this._stSettings = null;
-            this._isPanelHidden = null;
             this._onMenuOpenChanged = null;
             this._settings = null;
             this._tracker = null;
@@ -227,13 +229,13 @@ export class ShellMenuService {
     }
 
     _positionMenu(menu, anchorActor, alignment = 0.5) {
-        if (!menu || !anchorActor)
+        if (!menu || !anchorActor || isObjectDisposed(anchorActor))
             return;
 
         if (typeof menu.setSourceAlignment === 'function')
             menu.setSourceAlignment(alignment);
         const boxPointer = this._getBoxPointer(menu);
-        if (boxPointer) {
+        if (boxPointer && !isObjectDisposed(boxPointer)) {
             if (typeof menu.setSourceAlignment !== 'function')
                 boxPointer.setSourceAlignment?.(alignment);
             boxPointer.setPosition(anchorActor, alignment);
@@ -267,7 +269,10 @@ export class ShellMenuService {
             if (this._disposed)
                 return false;
 
-            const shouldAnchor = Boolean(this._isPanelHidden?.() && anchorActor);
+            const shouldAnchor = shouldAnchorShellMenu({
+                hasAnchorActor: Boolean(anchorActor),
+                anchorDisposed: Boolean(anchorActor && isObjectDisposed(anchorActor)),
+            });
             if (shouldAnchor)
                 this._anchorMenuTo(menu, anchorActor);
 
@@ -278,8 +283,12 @@ export class ShellMenuService {
                 this._unobserveMenuClose(menu);
                 if (shouldAnchor)
                     this._restoreAnchor(menu);
-            } else if (shouldAnchor && menu.sourceActor !== anchorActor) {
-                menu.sourceActor = anchorActor;
+            } else if (shouldRepositionAnchoredMenuAfterOpen({
+                shouldAnchor,
+                isOpen: Boolean(menu.isOpen),
+            })) {
+                if (menu.sourceActor !== anchorActor)
+                    menu.sourceActor = anchorActor;
                 this._positionMenu(menu, anchorActor, 0.5);
             }
             this._notifyMenuOpenState();

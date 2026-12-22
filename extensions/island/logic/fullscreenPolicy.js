@@ -476,6 +476,33 @@ export function classifyExpandedDismissEvent({
 }
 
 /**
+ * Pure policy helper deciding whether a shell popup (Quick Settings or Calendar)
+ * opened from Nomon Island should anchor beneath the Island capsule.
+ * Always anchors when a live Island anchor actor is available, regardless of
+ * whether GNOME's top panel is hidden or visible.
+ */
+export function shouldAnchorShellMenu({
+    hasAnchorActor = false,
+    anchorDisposed = false,
+} = {}) {
+    return Boolean(hasAnchorActor && !anchorDisposed);
+}
+
+/**
+ * Pure policy helper deciding whether an anchored shell popup must re-apply
+ * centered BoxPointer positioning right after menu.open().
+ * GNOME Shell's QuickSettingsMenu constructs PopupMenu with arrowAlignment = 0,
+ * and PopupMenu.open() calls boxPointer.setPosition(sourceActor, arrowAlignment),
+ * overwriting centered alignment (0.5) even when sourceActor is unchanged.
+ */
+export function shouldRepositionAnchoredMenuAfterOpen({
+    shouldAnchor = false,
+    isOpen = false,
+} = {}) {
+    return Boolean(shouldAnchor && isOpen);
+}
+
+/**
  * Pure lifecycle decision helper for ShellMenuService deferred anchor restore.
  * Prevents restoring an unmapped panel sourceActor while the BoxPointer close
  * animation is still visible, while guaranteeing restoration once closed and
