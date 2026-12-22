@@ -134,6 +134,35 @@ export class NomonFocusWindow {
         this._window.present();
     }
 
+    close() {
+        this._window?.close();
+    }
+
+    get gtkWindow() {
+        return this._window;
+    }
+
+    get selectedTag() {
+        return this._selectedTag;
+    }
+
+    isTagPopoverOpen() {
+        return Boolean(this._tagPopover?.get_visible());
+    }
+
+    dismissTagPopover() {
+        this._tagPopover?.popdown();
+    }
+
+    isTextInputFocused() {
+        const focus = this._window?.get_focus?.();
+        if (!focus)
+            return false;
+        return focus instanceof Gtk.Entry ||
+            focus instanceof Gtk.Text ||
+            typeof focus.get_editable === 'function';
+    }
+
     showToast(message) {
         if (!message)
             return;
