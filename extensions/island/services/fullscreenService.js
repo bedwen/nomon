@@ -8,7 +8,10 @@
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-import {isWindowTouchingTopEdge} from '../logic/topEdgeGeometry.js';
+import {
+    isEligibleTopEdgeWindow,
+    isWindowTouchingTopEdge,
+} from '../logic/topEdgeGeometry.js';
 
 export class FullscreenService {
     constructor(tracker, settings, onChange, {isPanelHidden = null} = {}) {
@@ -31,8 +34,12 @@ export class FullscreenService {
             this._scheduleSync();
         });
         tracker.connect(Main.layoutManager, 'monitors-changed', () => this.sync());
-        if (global.workspace_manager)
-            tracker.connect(global.workspace_manager, 'active-workspace-changed', () => this.sync());
+        if (global.workspace_manager) {
+            tracker.connect(global.workspace_manager, 'active-workspace-changed', () => {
+                this.sync();
+                this._scheduleSync();
+            });
+        }
         if (global.window_manager) {
             for (const sig of ['size-change', 'map', 'destroy', 'minimize', 'unminimize'])
                 tracker.connect(global.window_manager, sig, () => this.sync());
@@ -64,6 +71,27 @@ export class FullscreenService {
         });
     }
 
+    _extractWindowEligibilityInfo(win) {
+        return {
+            isMinimized: Boolean(win.minimized),
+            showingOnWorkspace: typeof win.showing_on_its_workspace === 'function'
+                ? Boolean(win.showing_on_its_workspace())
+                : true,
+            isSkipTaskbar: typeof win.is_skip_taskbar === 'function'
+                ? Boolean(win.is_skip_taskbar())
+                : false,
+            isOverrideRedirect: typeof win.is_override_redirect === 'function'
+                ? Boolean(win.is_override_redirect())
+                : false,
+            windowType: typeof win.get_window_type === 'function'
+                ? win.get_window_type()
+                : 0,
+            isOnAllWorkspaces: typeof win.is_on_all_workspaces === 'function'
+                ? Boolean(win.is_on_all_workspaces())
+                : false,
+        };
+    }
+
     _trackWindow(win) {
         if (!this._isShellAlive() || !win || isObjectDisposed(win))
             return;
@@ -77,6 +105,8 @@ export class FullscreenService {
                 return;
             if (typeof win.get_window_type === 'function' && win.get_window_type() !== 0)
                 return;
+            if (typeof win.is_on_all_workspaces === 'function' && win.is_on_all_workspaces())
+                return;
         } catch {
             return;
         }
@@ -86,6 +116,10 @@ export class FullscreenService {
         scope.connect(win, 'position-changed', () => this._scheduleSync());
         scope.connect(win, 'size-changed', () => this._scheduleSync());
         scope.connect(win, 'workspace-changed', () => this._scheduleSync());
+        scope.connect(win, 'notify::minimized', () => this._scheduleSync());
+        scope.connect(win, 'notify::fullscreen', () => this._scheduleSync());
+        scope.connect(win, 'notify::maximized-horizontally', () => this._scheduleSync());
+        scope.connect(win, 'notify::maximized-vertically', () => this._scheduleSync());
         scope.connect(win, 'unmanaged', () => {
             const existing = this._windowScopes.get(win);
             if (existing) {
@@ -108,20 +142,46 @@ export class FullscreenService {
         );
     }
 
+    _getPrimaryMonitorContext() {
+        const primaryIndex = Main.layoutManager.primaryIndex;
+        const monitors = Main.layoutManager.monitors;
+        const monitorCount = monitors?.length ?? 0;
+        if (primaryIndex < 0 || (monitorCount > 0 && primaryIndex >= monitorCount))
+            return null;
+
+        const primaryMonitor = monitors?.[primaryIndex] ?? Main.layoutManager.primaryMonitor ?? null;
+        return {primaryIndex, primaryMonitor};
+    }
+
+    _listActiveWorkspaceWindows() {
+        try {
+            const activeWs = global.workspace_manager?.get_active_workspace?.();
+            if (typeof activeWs?.list_windows === 'function')
+                return activeWs.list_windows() ?? [];
+            if (typeof global.get_window_actors === 'function') {
+                return (global.get_window_actors() ?? [])
+                    .map(actor => actor?.meta_window)
+                    .filter(Boolean);
+            }
+        } catch {
+            return [];
+        }
+        return [];
+    }
+
     isPrimaryMonitorFullscreen() {
         if (!this._isShellAlive())
             return false;
 
-        const primaryIndex = Main.layoutManager.primaryIndex;
-        const monitorCount = Main.layoutManager.monitors?.length ?? 0;
-        if (primaryIndex < 0 || (monitorCount > 0 && primaryIndex >= monitorCount))
+        const ctx = this._getPrimaryMonitorContext();
+        if (!ctx)
             return false;
 
         if (typeof global.display.get_monitor_in_fullscreen !== 'function')
             return false;
 
         try {
-            return Boolean(global.display.get_monitor_in_fullscreen(primaryIndex));
+            return Boolean(global.display.get_monitor_in_fullscreen(ctx.primaryIndex));
         } catch {
             return false;
         }
@@ -131,36 +191,18 @@ export class FullscreenService {
         if (!this._isShellAlive())
             return false;
 
-        const primaryIndex = Main.layoutManager.primaryIndex;
-        const monitors = Main.layoutManager.monitors;
-        const monitorCount = monitors?.length ?? 0;
-        if (primaryIndex < 0 || (monitorCount > 0 && primaryIndex >= monitorCount))
+        const ctx = this._getPrimaryMonitorContext();
+        if (!ctx)
             return false;
 
-        const primaryMonitor = monitors?.[primaryIndex] ?? Main.layoutManager.primaryMonitor ?? null;
-        let windows = [];
-        try {
-            const activeWs = global.workspace_manager?.get_active_workspace?.();
-            if (typeof activeWs?.list_windows === 'function') {
-                windows = activeWs.list_windows() ?? [];
-            } else if (typeof global.get_window_actors === 'function') {
-                windows = (global.get_window_actors() ?? [])
-                    .map(actor => actor?.meta_window)
-                    .filter(Boolean);
-            }
-        } catch {
-            return false;
-        }
+        const {primaryIndex, primaryMonitor} = ctx;
+        const windows = this._listActiveWorkspaceWindows();
 
         for (const win of windows) {
             if (!win || isObjectDisposed(win))
                 continue;
             try {
-                if (win.minimized)
-                    continue;
-                if (typeof win.showing_on_its_workspace === 'function' && !win.showing_on_its_workspace())
-                    continue;
-                if (typeof win.is_skip_taskbar === 'function' && win.is_skip_taskbar())
+                if (!isEligibleTopEdgeWindow(this._extractWindowEligibilityInfo(win)))
                     continue;
                 if (typeof win.get_monitor === 'function' && win.get_monitor() !== primaryIndex)
                     continue;
@@ -193,29 +235,12 @@ export class FullscreenService {
         if (!this._isShellAlive())
             return false;
 
-        const primaryIndex = Main.layoutManager.primaryIndex;
-        const monitors = Main.layoutManager.monitors;
-        const monitorCount = monitors?.length ?? 0;
-        if (primaryIndex < 0 || (monitorCount > 0 && primaryIndex >= monitorCount))
+        const ctx = this._getPrimaryMonitorContext();
+        if (!ctx || !ctx.primaryMonitor)
             return false;
 
-        const primaryMonitor = monitors?.[primaryIndex] ?? Main.layoutManager.primaryMonitor ?? null;
-        if (!primaryMonitor)
-            return false;
-
-        let windows = [];
-        try {
-            const activeWs = global.workspace_manager?.get_active_workspace?.();
-            if (typeof activeWs?.list_windows === 'function') {
-                windows = activeWs.list_windows() ?? [];
-            } else if (typeof global.get_window_actors === 'function') {
-                windows = (global.get_window_actors() ?? [])
-                    .map(actor => actor?.meta_window)
-                    .filter(Boolean);
-            }
-        } catch {
-            return false;
-        }
+        const {primaryIndex, primaryMonitor} = ctx;
+        const windows = this._listActiveWorkspaceWindows();
 
         let found = false;
         for (const win of windows) {
@@ -225,13 +250,7 @@ export class FullscreenService {
             if (found)
                 continue;
             try {
-                if (win.minimized)
-                    continue;
-                if (typeof win.showing_on_its_workspace === 'function' && !win.showing_on_its_workspace())
-                    continue;
-                if (typeof win.is_skip_taskbar === 'function' && win.is_skip_taskbar())
-                    continue;
-                if (typeof win.get_window_type === 'function' && win.get_window_type() !== 0)
+                if (!isEligibleTopEdgeWindow(this._extractWindowEligibilityInfo(win)))
                     continue;
                 if (typeof win.get_monitor === 'function' && win.get_monitor() !== primaryIndex)
                     continue;

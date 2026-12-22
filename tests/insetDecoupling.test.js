@@ -37,6 +37,7 @@ import {
     reconcileTree,
 } from '../extensions/inset/logic/bspLayout.js';
 import {
+    isEligibleTopEdgeWindow,
     isWindowTouchingTopEdge,
 } from '../extensions/island/logic/topEdgeGeometry.js';
 import {IslandGeometryCalculator} from '../extensions/island/ui/islandGeometry.js';
@@ -240,6 +241,41 @@ describe('Inset Decoupling: Island Top-Edge Detection & Micro-Capsule Transition
         assertEqual(isWindowTouchingTopEdge({x: 0, y: 0, width: 0, height: 100}, primaryMonitor), false);
     });
 
+    test('isEligibleTopEdgeWindow excludes sticky DING/desktop, override-redirect, minimized, off-workspace, skip-taskbar, and non-normal windows', () => {
+        const normalActive = {
+            isMinimized: false,
+            showingOnWorkspace: true,
+            isSkipTaskbar: false,
+            isOverrideRedirect: false,
+            windowType: 0,
+            isOnAllWorkspaces: false,
+        };
+
+        // Genuine normal user window on active workspace is eligible
+        assertEqual(isEligibleTopEdgeWindow(normalActive), true);
+
+        // Ubuntu Desktop Icons NG (DING): normal window type placed on all workspaces -> excluded
+        assertEqual(isEligibleTopEdgeWindow({...normalActive, isOnAllWorkspaces: true}), false);
+
+        // Override-redirect, skip-taskbar, minimized, off-workspace, and non-normal window types -> excluded
+        assertEqual(isEligibleTopEdgeWindow({...normalActive, isOverrideRedirect: true}), false);
+        assertEqual(isEligibleTopEdgeWindow({...normalActive, isSkipTaskbar: true}), false);
+        assertEqual(isEligibleTopEdgeWindow({...normalActive, isMinimized: true}), false);
+        assertEqual(isEligibleTopEdgeWindow({...normalActive, showingOnWorkspace: false}), false);
+        assertEqual(isEligibleTopEdgeWindow({...normalActive, windowType: 1}), false);
+        assertEqual(isEligibleTopEdgeWindow(null), false);
+
+        // Empty workspace with only a sticky DING window produces monitorHasTopEdgeWindow = false
+        const workspaceWindows = [
+            {...normalActive, isOnAllWorkspaces: true, rect: primaryMonitor},
+            {...normalActive, isOverrideRedirect: true, rect: primaryMonitor},
+        ];
+        const monitorHasTopEdgeWindow = workspaceWindows.some(
+            w => isEligibleTopEdgeWindow(w) && isWindowTouchingTopEdge(w.rect, primaryMonitor)
+        );
+        assertEqual(monitorHasTopEdgeWindow, false);
+    });
+
     test('IslandRevealController switches to micro-capsule on zero-inset top-edge tiled windows and restores cleanly', () => {
         const {tracker, pill, reveal, microChanges} = createMockRevealHarness({
             'micro-pill-mode': false,
@@ -401,6 +437,35 @@ describe('Inset Decoupling: Island Top-Edge Detection & Micro-Capsule Transition
 
         tracker.dispose();
     });
+
+    test('IslandRevealController exits fullscreen directly to empty workspace in normal compact pill', () => {
+        const {tracker, reveal, microChanges} = createMockRevealHarness({
+            'micro-pill-mode': false,
+        });
+
+        // Start in fullscreen with top-edge window active
+        reveal.setFullscreenState({
+            monitorInFullscreen: true,
+            hideInFullscreen: true,
+            monitorHasTopEdgeWindow: true,
+            topPanelHidden: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, true);
+
+        // Exit fullscreen directly onto an empty workspace (topEdgeWindowActive=false)
+        reveal.setFullscreenState({
+            monitorInFullscreen: false,
+            hideInFullscreen: true,
+            monitorHasTopEdgeWindow: false,
+            topPanelHidden: true,
+        });
+        assertEqual(reveal.hiddenForFullscreen, false);
+        assertEqual(reveal.isMicroPillMode(), false);
+        assertEqual(reveal.isMicroCapsule, false);
+        assertEqual(microChanges.length, 0);
+
+        tracker.dispose();
+    });
 });
 
 describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
@@ -443,6 +508,19 @@ describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
             fullscreenSvcSrc.includes('hasPrimaryMonitorTopEdgeWindow') &&
             fullscreenSvcSrc.includes('monitorHasTopEdgeWindow'),
             'FullscreenService must detect and emit monitorHasTopEdgeWindow'
+        );
+        assert(
+            fullscreenSvcSrc.includes('isEligibleTopEdgeWindow(') &&
+            fullscreenSvcSrc.includes('is_on_all_workspaces'),
+            'FullscreenService must share isEligibleTopEdgeWindow() and exclude sticky is_on_all_workspaces windows'
+        );
+        assert(
+            fullscreenSvcSrc.includes("active-workspace-changed") &&
+            fullscreenSvcSrc.includes("notify::minimized") &&
+            fullscreenSvcSrc.includes("notify::fullscreen") &&
+            fullscreenSvcSrc.includes("notify::maximized-horizontally") &&
+            fullscreenSvcSrc.includes("notify::maximized-vertically"),
+            'FullscreenService must track minimized, fullscreen, and maximize signals and schedule deferred sync on workspace switch'
         );
     });
 

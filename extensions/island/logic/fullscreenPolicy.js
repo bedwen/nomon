@@ -530,3 +530,64 @@ export function shouldRestInMicroCapsule({
         !hiddenForFullscreen
     );
 }
+
+/**
+ * Single-source-of-truth pure policy resolving effective Micro-Capsule mode,
+ * whether the island should currently rest in Micro-Capsule form, and whether
+ * transient `microRevealed` hover state must be cleared.
+ *
+ * Cleanly separates the user's explicit `micro-pill-mode` preference from
+ * environmental state (`insetActive`, `topEdgeWindowActive`, `monitorInFullscreen`):
+ * - While Nomon Inset framing is active outside fullscreen, shows the full
+ *   compact pill above inset windows without mutating `micro-pill-mode`.
+ * - Otherwise enables micro-capsule mode when `userMicroPillMode` is enabled OR
+ *   when a window touches the primary monitor's top edge outside fullscreen.
+ * - Clears `microRevealed` whenever micro-capsule mode is inactive, while hidden
+ *   or revealed in fullscreen, in Activities Overview, or outside compact mode.
+ */
+export function resolveMicroCapsuleState({
+    userMicroPillMode = false,
+    insetActive = false,
+    topEdgeWindowActive = false,
+    monitorInFullscreen = false,
+    mode = 'compact',
+    hovered = false,
+    inOverview = false,
+    menuOpen = false,
+    microRevealed = false,
+    fullscreenPeek = false,
+    fullscreenNotificationReveal = false,
+    hiddenForFullscreen = false,
+} = {}) {
+    const effectiveMicroMode = Boolean(
+        !(insetActive && !monitorInFullscreen) &&
+        (userMicroPillMode || (topEdgeWindowActive && !monitorInFullscreen))
+    );
+
+    const clearMicroRevealed = Boolean(
+        !effectiveMicroMode ||
+        hiddenForFullscreen ||
+        fullscreenPeek ||
+        fullscreenNotificationReveal ||
+        inOverview ||
+        mode !== 'compact'
+    );
+
+    const effectiveHovered = Boolean(hovered || (microRevealed && !clearMicroRevealed));
+    const shouldRestMicro = shouldRestInMicroCapsule({
+        microPillMode: effectiveMicroMode,
+        mode,
+        hovered: effectiveHovered,
+        inOverview,
+        menuOpen,
+        fullscreenPeek,
+        fullscreenNotificationReveal,
+        hiddenForFullscreen,
+    });
+
+    return {
+        effectiveMicroMode,
+        shouldRestMicro,
+        clearMicroRevealed,
+    };
+}

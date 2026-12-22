@@ -48,6 +48,7 @@ export const MIN_WINDOW_WIDTH = 64;
 export const MIN_WINDOW_HEIGHT = 64;
 export const MAX_GAP_PX = 256;
 export const DEFAULT_RECT_TOLERANCE_PX = 2;
+export const DEFAULT_WORKAREA_COVER_TOLERANCE_PX = 8;
 export const DEFAULT_ISLAND_CLEARANCE_PX = 40;
 export const DOCK_CHROME_PADDING_PX = 20;
 export const MIN_FLIP_SCALE = 0.25;
@@ -577,6 +578,49 @@ export function rectsMatch(a, b, tolerance = DEFAULT_RECT_TOLERANCE_PX) {
         Math.abs(a.width - b.width) <= tol &&
         Math.abs(a.height - b.height) <= tol
     );
+}
+
+/**
+ * Returns true if `frameRect` covers or fills `workArea` across all four edges
+ * within `tolerancePx` (e.g. an unmaximized edge-to-edge fill window left behind
+ * while Inset framing was disabled, or spanning a pre-dock work area).
+ * Returns false for invalid rectangles, small floating windows, half-tiled
+ * windows, or windows already inset beyond `tolerancePx`.
+ */
+export function isWindowCoveringWorkArea(
+    frameRect,
+    workArea,
+    tolerancePx = DEFAULT_WORKAREA_COVER_TOLERANCE_PX
+) {
+    if (!frameRect || !workArea)
+        return false;
+
+    if (
+        !Number.isFinite(frameRect.x) ||
+        !Number.isFinite(frameRect.y) ||
+        !Number.isFinite(frameRect.width) ||
+        !Number.isFinite(frameRect.height) ||
+        frameRect.width <= 0 ||
+        frameRect.height <= 0 ||
+        !Number.isFinite(workArea.x) ||
+        !Number.isFinite(workArea.y) ||
+        !Number.isFinite(workArea.width) ||
+        !Number.isFinite(workArea.height) ||
+        workArea.width <= 0 ||
+        workArea.height <= 0
+    )
+        return false;
+
+    const tol = Number.isFinite(tolerancePx) && tolerancePx >= 0
+        ? tolerancePx
+        : DEFAULT_WORKAREA_COVER_TOLERANCE_PX;
+
+    const coversLeft = frameRect.x <= workArea.x + tol;
+    const coversTop = frameRect.y <= workArea.y + tol;
+    const coversRight = frameRect.x + frameRect.width >= workArea.x + workArea.width - tol;
+    const coversBottom = frameRect.y + frameRect.height >= workArea.y + workArea.height - tol;
+
+    return Boolean(coversLeft && coversTop && coversRight && coversBottom);
 }
 
 /**
