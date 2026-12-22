@@ -16,11 +16,12 @@ gschemas.compiled
 # Local environment variables and secrets
 .env
 
-# Documentation & local agent rules (only README.md, DESIGN.md, and SECURITY.md are tracked)
+# Documentation & local agent rules (only tracked Markdown files are allowed)
 *.md
 !README.md
 !DESIGN.md
 !SECURITY.md
+!.github/pull_request_template.md
 
 # IDE, agent, and OS files
 .vscode/

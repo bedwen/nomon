@@ -582,6 +582,31 @@ while IFS= read -r -d '' css_file; do
     fi
 done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'stylesheet.css' -print0 2>/dev/null | sort -z)
 
+# 7. Validate changelog automation scripts and docs/updates.json schema/OPSEC rules
+if [[ -f "$ROOT_DIR/scripts/update-changelog.mjs" ]]; then
+    if command -v node >/dev/null 2>&1; then
+        for mjs_file in "$ROOT_DIR"/scripts/*.mjs; do
+            [[ -f "$mjs_file" ]] || continue
+            mjs_rel="${mjs_file#"$ROOT_DIR"/}"
+            if ! node --check "$mjs_file" > "$TMP_MATCHES" 2>&1; then
+                echo "[ERROR] JavaScript ESM syntax error ($mjs_rel):"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        done
+        if [[ -f "$ROOT_DIR/docs/updates.json" ]]; then
+            if ! node "$ROOT_DIR/scripts/update-changelog.mjs" --validate "$ROOT_DIR/docs/updates.json" > "$TMP_MATCHES" 2>&1; then
+                echo "[ERROR] Changelog validation failed (docs/updates.json):"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        fi
+    else
+        echo "[WARN] Skipping docs/updates.json validation (node is not installed)."
+        WARNINGS=$((WARNINGS + 1))
+    fi
+fi
+
 if [[ "$ERRORS" -gt 0 ]]; then
     echo "==> Found $ERRORS error(s) and $WARNINGS warning(s)."
     exit 1

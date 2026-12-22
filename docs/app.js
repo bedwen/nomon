@@ -1335,6 +1335,103 @@ for (const btn of document.querySelectorAll('[data-copy]')) {
     });
 }
 
+const UPDATES_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatUpdateDate(isoDate) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
+    if (!match)
+        return '';
+    const year = Number(match[1]);
+    const monthIndex = Number(match[2]) - 1;
+    const day = Number(match[3]);
+    const monthName = UPDATES_MONTHS[monthIndex];
+    if (!monthName || day < 1 || day > 31)
+        return '';
+    return `${monthName} ${day}, ${year}`;
+}
+
+function renderUpdatesMessage(container, message) {
+    container.textContent = '';
+    const li = document.createElement('li');
+    li.className = 'updates-empty';
+    li.textContent = message;
+    container.appendChild(li);
+}
+
+function renderUpdatesList(container, entries) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+        renderUpdatesMessage(container, 'No updates yet.');
+        return;
+    }
+
+    container.textContent = '';
+    let rendered = 0;
+
+    for (const entry of entries) {
+        if (!entry || typeof entry !== 'object')
+            continue;
+        const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+        const description = typeof entry.description === 'string' ? entry.description.trim() : '';
+        const formattedDate = formatUpdateDate(entry.date);
+        if (!title || !description)
+            continue;
+
+        rendered += 1;
+        const li = document.createElement('li');
+        li.className = rendered <= 5 ? `update-item is-recent-${rendered}` : 'update-item';
+
+        const head = document.createElement('div');
+        head.className = 'update-head';
+
+        const titleEl = document.createElement('span');
+        titleEl.className = 'update-title';
+        titleEl.textContent = title;
+        head.appendChild(titleEl);
+
+        if (formattedDate) {
+            const sep = document.createElement('span');
+            sep.className = 'update-sep';
+            sep.setAttribute('aria-hidden', 'true');
+            sep.textContent = '—';
+            head.appendChild(sep);
+
+            const timeEl = document.createElement('time');
+            timeEl.className = 'update-date';
+            timeEl.setAttribute('datetime', String(entry.date).trim());
+            timeEl.textContent = formattedDate;
+            head.appendChild(timeEl);
+        }
+
+        const descEl = document.createElement('p');
+        descEl.className = 'update-desc';
+        descEl.textContent = description;
+
+        li.appendChild(head);
+        li.appendChild(descEl);
+        container.appendChild(li);
+    }
+
+    if (rendered === 0)
+        renderUpdatesMessage(container, 'No updates yet.');
+}
+
+async function loadUpdates() {
+    const container = document.getElementById('updatesList');
+    if (!container)
+        return;
+
+    try {
+        const response = await fetch('./updates.json', {cache: 'no-cache'});
+        if (!response.ok)
+            throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        renderUpdatesList(container, data);
+    } catch {
+        renderUpdatesMessage(container, 'Updates unavailable.');
+    }
+}
+
 updateClock();
 window.setInterval(updateClock, 30_000);
 render();
+loadUpdates();
