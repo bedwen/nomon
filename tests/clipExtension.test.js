@@ -29,8 +29,11 @@ import {
     computeSimpleHash,
     deserializeHistory,
     filterClipItems,
+    findOrphanImageFiles,
     removeClipItem,
+    resolveEmptyStateDetails,
     resolveEmptyStateMessage,
+    resolveNextTabIndex,
     serializeHistory,
     togglePinItem,
 } from '../extensions/clip/logic/clipStore.js';
@@ -39,12 +42,14 @@ import {
     normalizeAccelerator,
     resolveKeybindingConflict,
     restoreClaimedBindings,
+    validateAccelerator,
 } from '../extensions/clip/logic/keybindingConflict.js';
 import {
     DEFAULT_IGNORED_WM_CLASSES,
     isIgnoredWmClass,
     isSensitiveMimeList,
     isTerminalWmClass,
+    selectTextMimeCandidates,
     shouldIgnoreCapture,
 } from '../extensions/clip/logic/privacyFilter.js';
 import {
@@ -850,6 +855,224 @@ describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error su
         assert(
             schemaSrc.includes('name="auto-paste-status"'),
             'nomon-clip GSettings schema must declare auto-paste-status key'
+        );
+    });
+});
+
+describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
+    test('clipStorageService uses atomic PRIVATE | REPLACE_DESTINATION writes and orphan PNG cleanup', async () => {
+        const [storageSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/clip/services/clipStorageService.js'),
+            readTextFile('extensions/clip/extension.js'),
+        ]);
+
+        assert(
+            storageSrc.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
+            'clipStorageService must combine Gio.FileCreateFlags.PRIVATE and REPLACE_DESTINATION'
+        );
+        assert(
+            !storageSrc.includes('writeTextFile('),
+            'clipStorageService must not write sensitive history via non-PRIVATE writeTextFile'
+        );
+        assert(
+            storageSrc.includes('replace_contents_bytes_async') && storageSrc.includes('OWNER_FILE_MODE'),
+            'clipStorageService must use replace_contents_bytes_async and enforce 0o600 permissions'
+        );
+        assert(
+            storageSrc.includes('OWNER_DIR_MODE = 0o700') && storageSrc.includes('ensureDirectoryAsync'),
+            'clipStorageService must keep 0o700 directory creation'
+        );
+        assert(
+            storageSrc.includes('async cleanupOrphanImages(') && storageSrc.includes('findOrphanImageFiles('),
+            'clipStorageService must implement async cleanupOrphanImages using findOrphanImageFiles'
+        );
+        assert(
+            extSrc.includes('storage.cleanupOrphanImages('),
+            'extension.js must schedule orphan PNG cleanup'
+        );
+    });
+
+    test('findOrphanImageFiles identifies unreferenced PNGs and ignores active, non-PNG, and unsafe names', () => {
+        const activeItems = [
+            {id: '1', kind: 'image', imageFile: 'keep-a.png'},
+            {id: '2', kind: 'text', imageFile: null},
+            {id: '3', kind: 'image', imageFile: 'keep-b.png'},
+        ];
+        const disk = [
+            'keep-a.png',
+            'orphan-2.png',
+            'keep-b.png',
+            'orphan-1.png',
+            'notes.txt',
+            '.DS_Store',
+            '../escape.png',
+            'sub/nested.png',
+            'bad\0name.png',
+        ];
+        assertDeepEqual(findOrphanImageFiles(disk, activeItems), ['orphan-1.png', 'orphan-2.png']);
+        assertDeepEqual(findOrphanImageFiles([], activeItems), []);
+        assertDeepEqual(findOrphanImageFiles(['stale.png'], []), ['stale.png']);
+    });
+
+    test('selectTextMimeCandidates prioritizes UTF-8 text targets and clipboardMonitorService bounds text capture & deduplicates debounce timers', async () => {
+        assertDeepEqual(
+            selectTextMimeCandidates(['text/html', 'text/plain', 'UTF8_STRING', 'text/plain;charset=utf-8']),
+            ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain']
+        );
+        assertDeepEqual(
+            selectTextMimeCandidates(['text/html', 'UTF8_STRING']),
+            ['UTF8_STRING']
+        );
+        assertDeepEqual(
+            selectTextMimeCandidates(['image/png']),
+            []
+        );
+        assertDeepEqual(
+            selectTextMimeCandidates([]),
+            ['text/plain;charset=utf-8', 'UTF8_STRING']
+        );
+
+        const src = await readTextFile('extensions/clip/services/clipboardMonitorService.js');
+        assert(
+            src.includes('this._debounceTimerId') && src.includes('this._cancelDebounceTimer()'),
+            'clipboardMonitorService must track and cancel pending 40ms debounce timer on new owner-changed events'
+        );
+        assert(
+            src.includes('selectTextMimeCandidates(') && src.includes('async _getBoundedTextAsync('),
+            'clipboardMonitorService must prefer bounded Meta.Selection.transfer_async for UTF-8 text'
+        );
+        assert(
+            src.includes('oversized: true') && src.includes('if (textResult.stale || textResult.oversized)'),
+            'clipboardMonitorService must reject oversized text transfers without falling back to unbounded get_text'
+        );
+        assert(
+            src.includes('this._getTextAsync()'),
+            'clipboardMonitorService must keep St.Clipboard.get_text fallback when bounded transfer is unavailable'
+        );
+    });
+
+    test('resolveEmptyStateDetails and resolveNextTabIndex support actionable empty states and wrap-around keyboard tab navigation', () => {
+        const emptyDefault = resolveEmptyStateDetails({query: '', tab: 'all', incognito: false});
+        assertEqual(emptyDefault.title, 'No clipboard entries yet');
+        assertEqual(emptyDefault.iconName, 'edit-paste-symbolic');
+        assert(emptyDefault.subtitle.includes('Copy text'));
+
+        const emptyIncognito = resolveEmptyStateDetails({query: '', tab: 'all', incognito: true});
+        assertEqual(emptyIncognito.title, 'No clipboard entries yet');
+        assert(emptyIncognito.subtitle.includes('Incognito mode is active'));
+
+        const emptySearch = resolveEmptyStateDetails({query: 'missing', tab: 'all'});
+        assertEqual(emptySearch.title, 'No matching entries');
+        assertEqual(emptySearch.iconName, 'edit-find-symbolic');
+        assert(emptySearch.subtitle.includes('search term'));
+
+        const emptyPinned = resolveEmptyStateDetails({query: '', tab: 'pinned'});
+        assertEqual(emptyPinned.title, 'No matching entries');
+        assertEqual(emptyPinned.iconName, 'view-pin-symbolic');
+        assert(emptyPinned.subtitle.includes('Ctrl+P'));
+
+        assertEqual(resolveNextTabIndex(0, 5, 'next'), 1);
+        assertEqual(resolveNextTabIndex(4, 5, 'next'), 0);
+        assertEqual(resolveNextTabIndex(0, 5, 'prev'), 4);
+        assertEqual(resolveNextTabIndex(2, 5, 'prev'), 1);
+        assertEqual(resolveNextTabIndex(3, 5, 'first'), 0);
+        assertEqual(resolveNextTabIndex(1, 5, 'last'), 4);
+        assertEqual(resolveNextTabIndex(0, 0, 'next'), -1);
+    });
+
+    test('clipPaletteView enforces two-step clear confirmation, keyboard-accessible filter tabs, and smooth chunked rendering', async () => {
+        const [viewSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/stylesheet.css'),
+        ]);
+
+        // Two-step clear confirmation
+        assert(
+            viewSrc.includes('this._clearArmed') &&
+            viewSrc.includes('this._setClearArmed(') &&
+            viewSrc.includes('Confirm clear unpinned items') &&
+            viewSrc.includes('nomon-clip-clear-confirm'),
+            'clipPaletteView must require two-step confirmation before clearing unpinned history'
+        );
+
+        // Keyboard-accessible filter tabs
+        assert(
+            viewSrc.includes("import Atk from 'gi://Atk'") &&
+            viewSrc.includes('accessible_role: Atk.Role.PAGE_TAB') &&
+            viewSrc.includes('can_focus: true') &&
+            viewSrc.includes('Clutter.KEY_Tab') &&
+            viewSrc.includes('Clutter.KEY_Left') &&
+            viewSrc.includes('Clutter.KEY_Right'),
+            'clipPaletteView filter tabs must be focusable with Tab and Left/Right arrow navigation and accessible roles'
+        );
+
+        // Improved empty state & smooth rendering / deferred thumbnail hydration
+        assert(
+            viewSrc.includes('resolveEmptyStateDetails(') &&
+            viewSrc.includes('nomon-clip-empty-subtitle'),
+            'clipPaletteView must render contextual empty-state subtitle'
+        );
+        assert(
+            viewSrc.includes('INITIAL_RENDER_BATCH') &&
+            viewSrc.includes('_scheduleRemainingRows(') &&
+            viewSrc.includes('_scheduleThumbnailHydration(') &&
+            viewSrc.includes('SEARCH_DEBOUNCE_MS'),
+            'clipPaletteView must use debounced search, chunked row rendering, and deferred thumbnail hydration'
+        );
+
+        assert(
+            cssSrc.includes('.nomon-clip-chip:focus') &&
+            cssSrc.includes('.nomon-clip-clear-confirm') &&
+            cssSrc.includes('.nomon-clip-empty-subtitle'),
+            'stylesheet.css must define focus, clear-confirm, and empty-subtitle styles'
+        );
+    });
+
+    test('validateAccelerator rejects invalid shortcuts and prefs.js validates before persisting', async () => {
+        assertDeepEqual(validateAccelerator('<Super>v'), {
+            valid: true,
+            normalized: '<Super>v',
+            reason: null,
+        });
+        assertDeepEqual(validateAccelerator('  <Ctrl><Alt>v  '), {
+            valid: true,
+            normalized: '<Ctrl><Alt>v',
+            reason: null,
+        });
+        assertDeepEqual(validateAccelerator('<Primary><Shift>F12'), {
+            valid: true,
+            normalized: '<Primary><Shift>F12',
+            reason: null,
+        });
+
+        assertEqual(validateAccelerator('').valid, false);
+        assertEqual(validateAccelerator('   ').valid, false);
+        assertEqual(validateAccelerator('v').valid, false);
+        assertEqual(validateAccelerator('<Super>').valid, false);
+        assertEqual(validateAccelerator('<Super> v').valid, false);
+        assertEqual(validateAccelerator('<InvalidMod>v').valid, false);
+        assertEqual(validateAccelerator('<Super><Super>v').valid, false);
+        assertEqual(validateAccelerator('<Super>v!').valid, false);
+
+        // GTK parser integration: valid 3-tuple passes, invalid 3-tuple rejects
+        assertEqual(
+            validateAccelerator('<Super>v', {parseAccelerator: () => [true, 118, 67108864]}).valid,
+            true
+        );
+        assertEqual(
+            validateAccelerator('<Super>NotARealKey', {parseAccelerator: () => [false, 0, 0]}).valid,
+            false
+        );
+
+        const prefsSrc = await readTextFile('extensions/clip/prefs.js');
+        assert(
+            prefsSrc.includes('validateAccelerator(') && prefsSrc.includes('Gtk.accelerator_parse('),
+            'prefs.js must validate shortcut input using validateAccelerator and Gtk.accelerator_parse'
+        );
+        assert(
+            prefsSrc.includes("shortcutRow.add_css_class('error')") &&
+            prefsSrc.includes("shortcutRow.remove_css_class('error')"),
+            'prefs.js must surface invalid shortcut feedback via error CSS class and toast'
         );
     });
 });

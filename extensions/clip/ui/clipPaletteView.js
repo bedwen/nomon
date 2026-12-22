@@ -7,6 +7,7 @@
  * navigation, and zero `../services/` imports.
  */
 
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import St from 'gi://St';
@@ -14,7 +15,11 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
-import {resolveEmptyStateMessage} from '../logic/clipStore.js';
+import {
+    resolveEmptyStateDetails,
+    resolveEmptyStateMessage,
+    resolveNextTabIndex,
+} from '../logic/clipStore.js';
 import {resolveItemPreviewModel} from '../logic/imagePreview.js';
 import {computePaletteRect} from '../logic/paletteGeometry.js';
 
@@ -22,6 +27,13 @@ const CHROME_OPTIONS = {
     affectsStruts: false,
     trackFullscreen: false,
 };
+
+const CLEAR_CONFIRM_TIMEOUT_MS = 4000;
+const SEARCH_DEBOUNCE_MS = 50;
+const INITIAL_RENDER_BATCH = 20;
+const RENDER_CHUNK_SIZE = 20;
+const THUMBNAIL_BATCH_SIZE = 4;
+const URI_CACHE_MAX_SIZE = 256;
 
 const FILTER_TABS = [
     {id: 'all', label: 'All'},
@@ -86,9 +98,19 @@ export class ClipPaletteView {
         this._rowActors = [];
         this._selectedIndex = 0;
         this._activeTab = 'all';
+        this._incognito = false;
         this._autoPaste = false;
+        this._clearArmed = false;
+        this._clearArmTimerId = 0;
+        this._searchDebounceId = 0;
+        this._suppressSearchSignal = false;
+        this._renderGen = 0;
+        this._pendingThumbs = [];
+        this._thumbHydrationScheduled = false;
+        this._uriCache = new Map();
         this._lastWorkArea = null;
         this._chipButtons = new Map();
+        this._tabButtons = [];
 
         this._buildActors();
         this._tracker.addCleanup(() => this._destroy());
@@ -143,13 +165,28 @@ export class ClipPaletteView {
         });
         header.add_child(this._incognitoBtn);
 
+        this._clearIcon = new St.Icon({icon_name: 'user-trash-symbolic', icon_size: 14});
+        this._clearConfirmLabel = new St.Label({
+            style_class: 'nomon-clip-clear-confirm-label',
+            text: 'Clear?',
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        const clearContent = new St.BoxLayout({
+            orientation: Clutter.Orientation.HORIZONTAL,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        clearContent.add_child(this._clearIcon);
+        clearContent.add_child(this._clearConfirmLabel);
+
         this._clearBtn = new St.Button({
             style_class: 'nomon-clip-icon-btn',
             accessible_name: 'Clear unpinned items',
-            can_focus: false,
+            can_focus: true,
             reactive: true,
             y_align: Clutter.ActorAlign.CENTER,
-            child: new St.Icon({icon_name: 'user-trash-symbolic', icon_size: 14}),
+            child: clearContent,
         });
         header.add_child(this._clearBtn);
         this._root.add_child(header);
@@ -170,21 +207,28 @@ export class ClipPaletteView {
         const chipsRow = new St.BoxLayout({
             style_class: 'nomon-clip-chips',
             orientation: Clutter.Orientation.HORIZONTAL,
+            accessible_role: Atk.Role.PAGE_TAB_LIST,
         });
-        for (const tab of FILTER_TABS) {
+        for (let tabIdx = 0; tabIdx < FILTER_TABS.length; tabIdx++) {
+            const tab = FILTER_TABS[tabIdx];
             const btn = new St.Button({
                 style_class: 'nomon-clip-chip',
                 accessible_name: `Filter by ${tab.label}`,
+                accessible_role: Atk.Role.PAGE_TAB,
                 label: tab.label,
-                can_focus: false,
+                can_focus: true,
+                track_hover: true,
+                toggle_mode: true,
                 reactive: true,
             });
             this._tracker.connect(btn, 'clicked', () => {
-                this._selectedIndex = 0;
-                this._callbacks.onTabChanged?.(tab.id);
+                this._activateTab(tab.id);
             });
+            this._tracker.connect(btn, 'key-press-event', (_actor, event) =>
+                this._onTabKeyPress(tabIdx, event));
             chipsRow.add_child(btn);
             this._chipButtons.set(tab.id, btn);
+            this._tabButtons.push(btn);
         }
         this._root.add_child(chipsRow);
 
@@ -229,17 +273,22 @@ export class ClipPaletteView {
 
         // Wire signals
         this._tracker.connect(this._searchEntry.clutter_text, 'text-changed', () => {
+            if (this._suppressSearchSignal)
+                return;
+            this._setClearArmed(false);
             this._selectedIndex = 0;
-            this._callbacks.onQueryChanged?.(this._searchEntry.get_text());
+            this._scheduleQueryChanged(this._searchEntry.get_text());
         });
         this._tracker.connect(this._searchEntry.clutter_text, 'key-press-event', (_actor, event) =>
-            this._onKeyPress(event));
+            this._onSearchKeyPress(event));
         this._tracker.connect(this._root, 'key-press-event', (_actor, event) =>
             this._onKeyPress(event));
-        this._tracker.connect(this._incognitoBtn, 'clicked', () =>
-            this._callbacks.onToggleIncognito?.());
+        this._tracker.connect(this._incognitoBtn, 'clicked', () => {
+            this._setClearArmed(false);
+            this._callbacks.onToggleIncognito?.();
+        });
         this._tracker.connect(this._clearBtn, 'clicked', () =>
-            this._callbacks.onClearUnpinned?.());
+            this._onClearClicked());
 
         try {
             const themeContext = St.ThemeContext.get_for_stage(global.stage);
@@ -288,11 +337,118 @@ export class ClipPaletteView {
         }
     }
 
+    _cancelSearchDebounce() {
+        if (this._searchDebounceId) {
+            this._tracker.removeSource(this._searchDebounceId);
+            this._searchDebounceId = 0;
+        }
+    }
+
+    _scheduleQueryChanged(query) {
+        this._cancelSearchDebounce();
+        if (!query) {
+            this._callbacks.onQueryChanged?.('');
+            return;
+        }
+        this._searchDebounceId = this._tracker.timeout(SEARCH_DEBOUNCE_MS, () => {
+            this._searchDebounceId = 0;
+            if (!this._tracker.disposed && this._visible)
+                this._callbacks.onQueryChanged?.(this._searchEntry?.get_text?.() ?? '');
+            return false;
+        });
+    }
+
+    _setClearArmed(armed) {
+        if (this._clearArmTimerId) {
+            this._tracker.removeSource(this._clearArmTimerId);
+            this._clearArmTimerId = 0;
+        }
+        const nextArmed = Boolean(armed);
+        this._clearArmed = nextArmed;
+        if (!this._clearBtn)
+            return;
+
+        if (nextArmed) {
+            this._clearBtn.add_style_class_name('nomon-clip-clear-confirm');
+            this._clearBtn.accessible_name = 'Confirm clear unpinned items';
+            if (this._clearIcon)
+                this._clearIcon.visible = false;
+            if (this._clearConfirmLabel)
+                this._clearConfirmLabel.visible = true;
+            this._clearArmTimerId = this._tracker.timeout(CLEAR_CONFIRM_TIMEOUT_MS, () => {
+                this._clearArmTimerId = 0;
+                this._setClearArmed(false);
+                return false;
+            });
+        } else {
+            this._clearBtn.remove_style_class_name('nomon-clip-clear-confirm');
+            this._clearBtn.accessible_name = 'Clear unpinned items';
+            if (this._clearIcon)
+                this._clearIcon.visible = true;
+            if (this._clearConfirmLabel)
+                this._clearConfirmLabel.visible = false;
+        }
+    }
+
+    _onClearClicked() {
+        if (!this._clearArmed) {
+            this._setClearArmed(true);
+            return;
+        }
+        this._setClearArmed(false);
+        this._callbacks.onClearUnpinned?.();
+    }
+
+    _activateTab(tabId) {
+        this._setClearArmed(false);
+        this._selectedIndex = 0;
+        this._callbacks.onTabChanged?.(tabId);
+    }
+
+    _focusSearchEntry() {
+        try {
+            this._searchEntry?.grab_key_focus();
+        } catch {
+            // Headless safety
+        }
+    }
+
+    _focusActiveTab() {
+        const activeBtn = this._chipButtons.get(this._activeTab) ?? this._tabButtons[0];
+        try {
+            activeBtn?.grab_key_focus();
+        } catch {
+            // Headless safety
+        }
+    }
+
+    _cachedPathToFileUri(imagePath) {
+        if (this._uriCache.has(imagePath))
+            return this._uriCache.get(imagePath);
+        const uri = safePathToFileUri(imagePath);
+        if (uri) {
+            if (this._uriCache.size >= URI_CACHE_MAX_SIZE) {
+                const oldestKey = this._uriCache.keys().next().value;
+                if (oldestKey !== undefined)
+                    this._uriCache.delete(oldestKey);
+            }
+            this._uriCache.set(imagePath, uri);
+        }
+        return uri;
+    }
+
     open(workArea, {incognito = false, autoPaste = false} = {}) {
         this._lastWorkArea = workArea;
         this._selectedIndex = 0;
+        this._cancelSearchDebounce();
+        this._setClearArmed(false);
         this._applyLayout(workArea);
-        this._searchEntry.set_text('');
+        this._suppressSearchSignal = true;
+        try {
+            this._searchEntry.set_text('');
+        } finally {
+            this._suppressSearchSignal = false;
+        }
         this.setIncognito(incognito);
         this.setAutoPasteLabel(autoPaste);
 
@@ -317,10 +473,15 @@ export class ClipPaletteView {
     }
 
     close() {
+        this._cancelSearchDebounce();
+        this._setClearArmed(false);
         if (!this._visible)
             return;
 
         this._visible = false;
+        this._renderGen++;
+        this._pendingThumbs = [];
+        this._thumbHydrationScheduled = false;
         this._root.remove_all_transitions();
 
         if (this._animationsEnabled()) {
@@ -344,6 +505,7 @@ export class ClipPaletteView {
 
     setIncognito(enabled) {
         const isEnabled = Boolean(enabled);
+        this._incognito = isEnabled;
         if (!this._incognitoBanner || !this._incognitoBtn)
             return;
         this._incognitoBanner.visible = isEnabled;
@@ -364,24 +526,45 @@ export class ClipPaletteView {
     setActiveTab(tabId) {
         this._activeTab = tabId;
         for (const [id, btn] of this._chipButtons.entries()) {
-            if (id === tabId)
+            const isActive = id === tabId;
+            btn.checked = isActive;
+            if (isActive) {
                 btn.add_style_class_name('nomon-clip-chip-active');
-            else
+                try {
+                    btn.add_accessible_state(Atk.StateType.SELECTED);
+                } catch {
+                    // Headless safety
+                }
+            } else {
                 btn.remove_style_class_name('nomon-clip-chip-active');
+                try {
+                    btn.remove_accessible_state(Atk.StateType.SELECTED);
+                } catch {
+                    // Headless safety
+                }
+            }
         }
     }
 
     renderItems(items = [], {query = null, tab = null} = {}) {
+        const gen = ++this._renderGen;
         this._rowScope?.dispose();
         this._rowScope = this._tracker.createScope();
         this._listBox.destroy_all_children();
         this._rowActors = [];
+        this._pendingThumbs = [];
+        this._thumbHydrationScheduled = false;
         this._items = Array.isArray(items) ? items : [];
         this._selectedIndex = Math.min(this._selectedIndex, Math.max(0, this._items.length - 1));
 
         if (this._items.length === 0) {
             const activeQuery = query !== null ? query : (this._searchEntry?.get_text?.() ?? '');
             const activeTab = tab !== null ? tab : this._activeTab;
+            const emptyState = resolveEmptyStateDetails({
+                query: activeQuery,
+                tab: activeTab,
+                incognito: this._incognito,
+            });
             const empty = new St.BoxLayout({
                 style_class: 'nomon-clip-empty',
                 orientation: Clutter.Orientation.VERTICAL,
@@ -390,7 +573,7 @@ export class ClipPaletteView {
                 x_expand: true,
             });
             empty.add_child(new St.Icon({
-                icon_name: 'edit-paste-symbolic',
+                icon_name: emptyState.iconName,
                 style_class: 'nomon-clip-empty-icon',
                 x_align: Clutter.ActorAlign.CENTER,
             }));
@@ -399,18 +582,87 @@ export class ClipPaletteView {
                 text: resolveEmptyStateMessage({query: activeQuery, tab: activeTab}),
                 x_align: Clutter.ActorAlign.CENTER,
             }));
+            empty.add_child(new St.Label({
+                style_class: 'nomon-clip-empty-subtitle',
+                text: emptyState.subtitle,
+                x_align: Clutter.ActorAlign.CENTER,
+            }));
             this._listBox.add_child(empty);
             return;
         }
 
-        for (let i = 0; i < this._items.length; i++) {
-            const item = this._items[i];
-            const row = this._buildItemRow(item, i);
+        const initialCount = Math.min(this._items.length, INITIAL_RENDER_BATCH);
+        this._appendRowRange(0, initialCount);
+        this._syncSelectionClasses();
+        this._scheduleThumbnailHydration(gen);
+
+        if (initialCount < this._items.length)
+            this._scheduleRemainingRows(gen);
+    }
+
+    _appendRowRange(startIndex, endIndex) {
+        const clampedEnd = Math.min(endIndex, this._items.length);
+        for (let i = startIndex; i < clampedEnd; i++) {
+            const row = this._buildItemRow(this._items[i], i);
             this._listBox.add_child(row);
             this._rowActors.push(row);
         }
+    }
 
-        this._syncSelectionClasses();
+    _ensureRowRendered(targetIndex) {
+        if (targetIndex < this._rowActors.length || targetIndex >= this._items.length)
+            return;
+        this._appendRowRange(this._rowActors.length, targetIndex + 1);
+        this._scheduleThumbnailHydration(this._renderGen);
+    }
+
+    _scheduleRemainingRows(gen) {
+        if (!this._rowScope || this._rowScope.disposed)
+            return;
+        this._rowScope.idle(() => {
+            if (gen !== this._renderGen || !this._visible || !this._rowScope || this._rowScope.disposed)
+                return false;
+            const start = this._rowActors.length;
+            if (start >= this._items.length)
+                return false;
+            const end = Math.min(start + RENDER_CHUNK_SIZE, this._items.length);
+            this._appendRowRange(start, end);
+            this._scheduleThumbnailHydration(gen);
+            return this._rowActors.length < this._items.length;
+        });
+    }
+
+    _scheduleThumbnailHydration(gen) {
+        if (this._thumbHydrationScheduled || this._pendingThumbs.length === 0)
+            return;
+        if (!this._rowScope || this._rowScope.disposed)
+            return;
+
+        this._thumbHydrationScheduled = true;
+        this._rowScope.idle(() => {
+            if (gen !== this._renderGen || !this._visible || !this._rowScope || this._rowScope.disposed) {
+                this._thumbHydrationScheduled = false;
+                return false;
+            }
+
+            const count = Math.min(THUMBNAIL_BATCH_SIZE, this._pendingThumbs.length);
+            for (let i = 0; i < count; i++) {
+                const entry = this._pendingThumbs.shift();
+                if (!entry?.thumb || !entry.style)
+                    continue;
+                try {
+                    entry.thumb.set_style(entry.style);
+                } catch {
+                    // Actor disposed between frames
+                }
+            }
+
+            if (this._pendingThumbs.length === 0) {
+                this._thumbHydrationScheduled = false;
+                return false;
+            }
+            return true;
+        });
     }
 
     _buildItemRow(item, index) {
@@ -425,7 +677,7 @@ export class ClipPaletteView {
         // Leading swatch (colors), thumbnail (images), or symbolic icon
         const preview = resolveItemPreviewModel(item, {
             resolveImagePath: this._callbacks.resolveImagePath,
-            pathToFileUri: safePathToFileUri,
+            pathToFileUri: imagePath => this._cachedPathToFileUri(imagePath),
         });
         if (preview.type === 'color') {
             const swatch = new St.Widget({
@@ -438,8 +690,8 @@ export class ClipPaletteView {
             const thumb = new St.Widget({
                 style_class: 'nomon-clip-thumb',
                 y_align: Clutter.ActorAlign.CENTER,
-                style: preview.style,
             });
+            this._pendingThumbs.push({thumb, style: preview.style});
             row.add_child(thumb);
         } else {
             row.add_child(new St.Icon({
@@ -551,6 +803,7 @@ export class ClipPaletteView {
     }
 
     _syncSelectionClasses() {
+        this._ensureRowRendered(this._selectedIndex);
         for (let i = 0; i < this._rowActors.length; i++) {
             const row = this._rowActors[i];
             if (i === this._selectedIndex)
@@ -559,6 +812,62 @@ export class ClipPaletteView {
                 row.remove_style_class_name('nomon-clip-item-selected');
         }
         this._scrollSelectedIntoView();
+    }
+
+    _onSearchKeyPress(event) {
+        if (!this._visible)
+            return Clutter.EVENT_PROPAGATE;
+
+        const sym = event.get_key_symbol();
+        if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+            this._focusActiveTab();
+            return Clutter.EVENT_STOP;
+        }
+
+        return this._onKeyPress(event);
+    }
+
+    _onTabKeyPress(tabIndex, event) {
+        if (!this._visible)
+            return Clutter.EVENT_PROPAGATE;
+
+        const sym = event.get_key_symbol();
+        if (sym === Clutter.KEY_Right || sym === Clutter.KEY_Left ||
+            sym === Clutter.KEY_Home || sym === Clutter.KEY_End) {
+            const dir = sym === Clutter.KEY_Right
+                ? 'next'
+                : sym === Clutter.KEY_Left
+                    ? 'prev'
+                    : sym === Clutter.KEY_Home
+                        ? 'first'
+                        : 'last';
+            const nextIdx = resolveNextTabIndex(tabIndex, FILTER_TABS.length, dir);
+            const targetTab = FILTER_TABS[nextIdx];
+            const targetBtn = this._tabButtons[nextIdx];
+            if (targetTab && targetBtn) {
+                try {
+                    targetBtn.grab_key_focus();
+                } catch {
+                    // Headless safety
+                }
+                this._activateTab(targetTab.id);
+            }
+            return Clutter.EVENT_STOP;
+        }
+
+        if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+            this._focusSearchEntry();
+            return Clutter.EVENT_STOP;
+        }
+
+        if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter || sym === Clutter.KEY_space) {
+            const targetTab = FILTER_TABS[tabIndex];
+            if (targetTab)
+                this._activateTab(targetTab.id);
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
     }
 
     _onKeyPress(event) {
@@ -570,6 +879,10 @@ export class ClipPaletteView {
         const ctrl = Boolean(state & Clutter.ModifierType.CONTROL_MASK);
 
         if (sym === Clutter.KEY_Escape) {
+            if (this._clearArmed) {
+                this._setClearArmed(false);
+                return Clutter.EVENT_STOP;
+            }
             this._callbacks.onDismiss?.();
             return Clutter.EVENT_STOP;
         }
@@ -612,6 +925,12 @@ export class ClipPaletteView {
 
     _destroy() {
         this._visible = false;
+        this._cancelSearchDebounce();
+        this._setClearArmed(false);
+        this._renderGen++;
+        this._pendingThumbs = [];
+        this._thumbHydrationScheduled = false;
+        this._uriCache.clear();
         this._rowScope?.dispose();
         this._rowScope = null;
         if (this._root) {
@@ -628,12 +947,15 @@ export class ClipPaletteView {
         this._searchEntry = null;
         this._incognitoBtn = null;
         this._clearBtn = null;
+        this._clearIcon = null;
+        this._clearConfirmLabel = null;
         this._incognitoBanner = null;
         this._scrollView = null;
         this._listBox = null;
         this._primaryHint = null;
         this._lastWorkArea = null;
         this._rowActors = [];
+        this._tabButtons = [];
         this._chipButtons.clear();
     }
 }

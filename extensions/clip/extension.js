@@ -39,10 +39,18 @@ export default class NomonClipExtension extends Extension {
                 this._virtualPaste?.releaseDevice();
         });
 
+        const storageCancellable = this._tracker.createCancellable();
+
         const persistDebounced = this._tracker.debounce(250, () => {
             if (!this._settings.get_boolean('persist-history'))
                 return;
-            storage.saveHistory(this._items).catch(() => {});
+            storage.saveHistory(this._items, storageCancellable).catch(() => {});
+        });
+
+        const cleanupOrphansDebounced = this._tracker.debounce(500, () => {
+            if (this._tracker.disposed)
+                return;
+            storage.cleanupOrphanImages(this._items, storageCancellable).catch(() => {});
         });
 
         const deleteImagesIfUnused = filenames => {
@@ -51,7 +59,8 @@ export default class NomonClipExtension extends Extension {
             const active = new Set(this._items.map(i => i.imageFile).filter(Boolean));
             const stale = filenames.filter(name => !active.has(name));
             if (stale.length > 0)
-                storage.deleteImages(stale).catch(() => {});
+                storage.deleteImages(stale, storageCancellable).catch(() => {});
+            cleanupOrphansDebounced();
         };
 
         const monitor = new ClipboardMonitorService(this._tracker, this._settings, storage, {
@@ -88,6 +97,8 @@ export default class NomonClipExtension extends Extension {
                 this._items = items;
                 if (removedImageFile)
                     deleteImagesIfUnused([removedImageFile]);
+                else
+                    cleanupOrphansDebounced();
                 persistDebounced();
             },
             onSendToNomonFile: async item => {
@@ -103,7 +114,10 @@ export default class NomonClipExtension extends Extension {
             onClearUnpinned: () => {
                 const {items, removedImageFiles} = clearUnpinnedItems(this._items);
                 this._items = items;
-                deleteImagesIfUnused(removedImageFiles);
+                if (removedImageFiles.length > 0)
+                    deleteImagesIfUnused(removedImageFiles);
+                else
+                    cleanupOrphansDebounced();
                 persistDebounced();
             },
         });
@@ -121,18 +135,20 @@ export default class NomonClipExtension extends Extension {
 
         // Load persisted history asynchronously without blocking enable()
         if (this._settings.get_boolean('persist-history')) {
-            const cancellable = this._tracker.createCancellable();
-            storage.loadHistory(cancellable).then(loaded => {
-                if (this._tracker.disposed || loaded.length === 0)
+            storage.loadHistory(storageCancellable).then(loaded => {
+                if (this._tracker.disposed)
                     return;
-                let merged = loaded;
-                for (const live of this._items) {
-                    merged = addClipItem(merged, live, {
-                        maxHistory: this._settings.get_int('max-history-items'),
-                    }).items;
+                if (loaded.length > 0) {
+                    let merged = loaded;
+                    for (const live of this._items) {
+                        merged = addClipItem(merged, live, {
+                            maxHistory: this._settings.get_int('max-history-items'),
+                        }).items;
+                    }
+                    this._items = merged;
+                    controller.refresh();
                 }
-                this._items = merged;
-                controller.refresh();
+                storage.cleanupOrphanImages(this._items, storageCancellable).catch(() => {});
             }).catch(() => {});
         }
     }

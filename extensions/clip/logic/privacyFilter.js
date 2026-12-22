@@ -102,6 +102,40 @@ export function isTerminalWmClass(wmClass) {
     return TERMINAL_WM_CLASSES.some(t => lower === t.toLowerCase() || lower.includes(t.toLowerCase()));
 }
 
+export const PREFERRED_TEXT_MIME_TYPES = Object.freeze([
+    'text/plain;charset=utf-8',
+    'UTF8_STRING',
+    'text/plain',
+]);
+
+/**
+ * Selects prioritized UTF-8 text MIME candidates for bounded Meta.Selection
+ * transfer. When advertised `mimeTypes` are known, preserves priority order
+ * among advertised candidates; when empty/unknown, tries UTF-8 defaults.
+ *
+ * @param {string[]|null|undefined} mimeTypes
+ * @returns {string[]}
+ */
+export function selectTextMimeCandidates(mimeTypes = []) {
+    if (!Array.isArray(mimeTypes) || mimeTypes.length === 0)
+        return ['text/plain;charset=utf-8', 'UTF8_STRING'];
+
+    const advertised = new Map();
+    for (const mime of mimeTypes) {
+        if (typeof mime === 'string' && mime.trim())
+            advertised.set(mime.trim().toLowerCase(), mime.trim());
+    }
+
+    const selected = [];
+    for (const preferred of PREFERRED_TEXT_MIME_TYPES) {
+        const match = advertised.get(preferred.toLowerCase());
+        if (match)
+            selected.push(match);
+    }
+
+    return selected;
+}
+
 /**
  * Single source of truth determining whether a clipboard event must be skipped.
  *

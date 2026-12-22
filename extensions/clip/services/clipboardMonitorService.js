@@ -19,7 +19,7 @@ import {
     preparePasteText,
 } from '../logic/clipClassifier.js';
 import {computeSimpleHash} from '../logic/clipStore.js';
-import {shouldIgnoreCapture} from '../logic/privacyFilter.js';
+import {selectTextMimeCandidates, shouldIgnoreCapture} from '../logic/privacyFilter.js';
 
 const textDecoder = new TextDecoder('utf-8');
 const textEncoder = new TextEncoder();
@@ -45,11 +45,22 @@ export class ClipboardMonitorService {
         this._clipboard = St.Clipboard.get_default();
         this._cancellable = this._tracker.createCancellable();
         this._transferCancellable = null;
+        this._debounceTimerId = 0;
         this._ignoreNextOwnerChange = false;
         this._captureSeq = 0;
 
-        this._tracker.addCleanup(() => this._cancelActiveTransfer());
+        this._tracker.addCleanup(() => {
+            this._cancelDebounceTimer();
+            this._cancelActiveTransfer();
+        });
         this._connectSelectionListener();
+    }
+
+    _cancelDebounceTimer() {
+        if (this._debounceTimerId) {
+            this._tracker.removeSource(this._debounceTimerId);
+            this._debounceTimerId = 0;
+        }
     }
 
     _cancelActiveTransfer() {
@@ -78,11 +89,13 @@ export class ClipboardMonitorService {
                 return;
             }
 
-            // Cancel any prior in-flight transfer and defer briefly so the
-            // source application finishes publishing MIME targets.
+            // Cancel any pending debounce timer or in-flight transfer and defer
+            // briefly so the source application finishes publishing MIME targets.
+            this._cancelDebounceTimer();
             this._cancelActiveTransfer();
             const seq = ++this._captureSeq;
-            this._tracker.timeout(40, () => {
+            this._debounceTimerId = this._tracker.timeout(40, () => {
+                this._debounceTimerId = 0;
                 if (seq === this._captureSeq && !this._tracker.disposed)
                     this._captureCurrentClipboard(seq).catch(() => {});
                 return false;
@@ -108,7 +121,11 @@ export class ClipboardMonitorService {
         return [];
     }
 
-    _getContentAsync(mimeType, maxBytes = -1, {timeoutMs = TRANSFER_TIMEOUT_MS} = {}) {
+    _getContentAsync(
+        mimeType,
+        maxBytes = -1,
+        {timeoutMs = TRANSFER_TIMEOUT_MS, allowClipboardFallback = true} = {}
+    ) {
         return new Promise(resolve => {
             if (this._tracker.disposed) {
                 resolve(null);
@@ -196,7 +213,7 @@ export class ClipboardMonitorService {
                 }
             }
 
-            if (!this._clipboard || typeof this._clipboard.get_content !== 'function') {
+            if (!allowClipboardFallback || !this._clipboard || typeof this._clipboard.get_content !== 'function') {
                 settle(null);
                 return;
             }
@@ -262,6 +279,51 @@ export class ClipboardMonitorService {
                 settle(null);
             }
         });
+    }
+
+    async _getBoundedTextAsync(mimeTypes, maxTextBytes, isStale) {
+        const selection = global.display?.get_selection?.();
+        if (selection && typeof selection.transfer_async === 'function') {
+            const candidates = selectTextMimeCandidates(mimeTypes);
+            for (const mime of candidates) {
+                const bytes = await this._getContentAsync(mime, maxTextBytes, {
+                    allowClipboardFallback: false,
+                });
+                if (isStale())
+                    return {stale: true, oversized: false, text: null, byteSize: 0};
+                if (!bytes)
+                    continue;
+
+                const size = bytes.get_size();
+                if (size <= 0)
+                    continue;
+                if (Number.isFinite(maxTextBytes) && maxTextBytes > 0 && size > maxTextBytes)
+                    return {stale: false, oversized: true, text: null, byteSize: size};
+
+                const rawData = bytes.get_data();
+                if (!rawData)
+                    continue;
+                return {
+                    stale: false,
+                    oversized: false,
+                    text: textDecoder.decode(rawData),
+                    byteSize: size,
+                };
+            }
+        }
+
+        const fallbackText = await this._getTextAsync();
+        if (isStale())
+            return {stale: true, oversized: false, text: null, byteSize: 0};
+        if (typeof fallbackText !== 'string')
+            return {stale: false, oversized: false, text: null, byteSize: 0};
+
+        return {
+            stale: false,
+            oversized: false,
+            text: fallbackText,
+            byteSize: textEncoder.encode(fallbackText).length,
+        };
     }
 
     async _captureCurrentClipboard(seq = this._captureSeq) {
@@ -375,14 +437,15 @@ export class ClipboardMonitorService {
             }
         }
 
-        // 3. Standard UTF-8 text capture
-        const text = await this._getTextAsync();
-        if (isStale())
+        // 3. Bounded UTF-8 text capture (prefers Meta.Selection.transfer_async
+        // with maxTextBytes + 1 before falling back to St.Clipboard.get_text)
+        const textResult = await this._getBoundedTextAsync(mimeTypes, maxTextBytes, isStale);
+        if (textResult.stale || textResult.oversized)
             return;
+        const {text, byteSize} = textResult;
         if (typeof text !== 'string' || !text.trim())
             return;
 
-        const byteSize = textEncoder.encode(text).length;
         if (shouldIgnoreCapture({
             incognito,
             ignorePasswordManagers,

@@ -214,6 +214,127 @@ export function resolveEmptyStateMessage({query = '', tab = 'all'} = {}) {
     return (hasQuery || hasFilter) ? 'No matching entries' : 'No clipboard entries yet';
 }
 
+const EMPTY_STATE_TAB_DETAILS = Object.freeze({
+    pinned: Object.freeze({
+        iconName: 'view-pin-symbolic',
+        subtitle: 'Press Ctrl+P or click the pin icon on any entry to keep it here.',
+    }),
+    images: Object.freeze({
+        iconName: 'image-x-generic-symbolic',
+        subtitle: 'Copy an image or screenshot to see it under Images.',
+    }),
+    links: Object.freeze({
+        iconName: 'web-browser-symbolic',
+        subtitle: 'Copy a web address to see it under Links.',
+    }),
+    colors: Object.freeze({
+        iconName: 'color-select-symbolic',
+        subtitle: 'Copy a hex or RGB color value to see it under Colors.',
+    }),
+});
+
+/**
+ * Returns icon, primary title, and actionable subtitle for the Clip palette
+ * empty state. Keeps `title` aligned with `resolveEmptyStateMessage()`.
+ *
+ * @param {object} [options]
+ * @param {string} [options.query='']
+ * @param {string} [options.tab='all']
+ * @param {boolean} [options.incognito=false]
+ * @returns {{iconName: string, title: string, subtitle: string}}
+ */
+export function resolveEmptyStateDetails({query = '', tab = 'all', incognito = false} = {}) {
+    const title = resolveEmptyStateMessage({query, tab});
+    const hasQuery = typeof query === 'string' && query.trim().length > 0;
+    const safeTab = VALID_TABS.has(tab) ? tab : 'all';
+
+    if (hasQuery) {
+        return {
+            iconName: 'edit-find-symbolic',
+            title,
+            subtitle: safeTab !== 'all'
+                ? 'Try a different search term or switch back to the All filter.'
+                : 'Try a different search term or clear the search box.',
+        };
+    }
+
+    if (safeTab !== 'all') {
+        const detail = EMPTY_STATE_TAB_DETAILS[safeTab];
+        return {
+            iconName: detail?.iconName ?? 'edit-paste-symbolic',
+            title,
+            subtitle: detail?.subtitle ?? 'Switch back to All to browse your clipboard history.',
+        };
+    }
+
+    return {
+        iconName: 'edit-paste-symbolic',
+        title,
+        subtitle: incognito
+            ? 'Incognito mode is active. Turn it off to start recording new copies.'
+            : 'Copy text, links, colors, files, or images to see them here.',
+    };
+}
+
+/**
+ * Computes the next keyboard-focused filter tab index with wrap-around support.
+ *
+ * @param {number} currentIndex
+ * @param {number} count
+ * @param {'next'|'prev'|'first'|'last'} direction
+ * @returns {number}
+ */
+export function resolveNextTabIndex(currentIndex, count, direction) {
+    if (!Number.isInteger(count) || count <= 0)
+        return -1;
+
+    if (direction === 'first')
+        return 0;
+    if (direction === 'last')
+        return count - 1;
+
+    const base = Number.isInteger(currentIndex) && currentIndex >= 0 && currentIndex < count
+        ? currentIndex
+        : 0;
+
+    if (direction === 'prev')
+        return (base - 1 + count) % count;
+    return (base + 1) % count;
+}
+
+/**
+ * Identifies unreferenced `.png` files on disk that are no longer referenced
+ * by any entry in `items`. Ignores non-PNG files and unsafe path tokens.
+ *
+ * @param {string[]} diskFilenames
+ * @param {Array<object>} items
+ * @returns {string[]}
+ */
+export function findOrphanImageFiles(diskFilenames = [], items = []) {
+    if (!Array.isArray(diskFilenames) || diskFilenames.length === 0)
+        return [];
+
+    const referenced = new Set();
+    if (Array.isArray(items)) {
+        for (const item of items) {
+            if (typeof item?.imageFile === 'string' && item.imageFile)
+                referenced.add(item.imageFile);
+        }
+    }
+
+    const orphans = [];
+    for (const name of diskFilenames) {
+        if (typeof name !== 'string' || !name.endsWith('.png'))
+            continue;
+        if (name.includes('/') || name.includes('..') || name.includes('\0'))
+            continue;
+        if (!referenced.has(name))
+            orphans.push(name);
+    }
+
+    return orphans.sort();
+}
+
 /**
  * Serializes history entries to a versioned JSON string.
  *
