@@ -49,7 +49,14 @@ import {
     isAngleInArc,
     normalizeAngle,
     normalizeScaleFactor,
+    resolveRadialKeyAction,
 } from '../extensions/file/logic/radialGeometry.js';
+import {
+    MAX_DBUS_URIS,
+    MAX_DBUS_URI_LENGTH,
+    DbusTriggerService,
+    sanitizeDbusUris,
+} from '../extensions/file/services/dbusTriggerService.js';
 import {
     buildMenuSlices,
     classifyFiles,
@@ -585,6 +592,130 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
             availableTools: ALL_TOOLS,
         }), 'Unknown action');
     });
+
+    test('commandBuilder hardens ImageMagick, FFmpeg, LibreOffice, mat2, and qpdf against injection', () => {
+        // 1. ImageMagick: guard '-', '@', ':', '[' inputs by staging to a clean path
+        const dangerousMagickInputs = [
+            '-resize.png',
+            '/tmp/-evil.png',
+            '@/etc/passwd',
+            'ephemeral:/tmp/secret.png',
+            '/tmp/photo:1.png',
+            '/tmp/frame[0].png',
+        ];
+        for (const badInput of dangerousMagickInputs) {
+            const conv = buildImageConvert({
+                inputPath: badInput,
+                stagingOut: '/tmp/stage/output.webp',
+                targetExt: 'webp',
+                availableTools: ALL_TOOLS,
+            });
+            assert(Boolean(conv.stagedInputCopy), `buildImageConvert must stage dangerous path: ${badInput}`);
+            assert(conv.stagedInputCopy.startsWith('/tmp/stage/input'), 'staged copy must live inside staging dir');
+            assert(!conv.argv.includes(badInput), `buildImageConvert argv must not contain raw dangerous path: ${badInput}`);
+            assert(conv.argv.includes(conv.stagedInputCopy), 'buildImageConvert argv must reference stagedInputCopy');
+
+            const comp = buildImageCompress({
+                inputPath: badInput,
+                stagingOut: '/tmp/stage/output.jpg',
+                preset: 'web',
+                availableTools: ALL_TOOLS,
+            });
+            assert(Boolean(comp.stagedInputCopy), `buildImageCompress must stage dangerous path: ${badInput}`);
+            assert(!comp.argv.includes(badInput), `buildImageCompress argv must not contain raw dangerous path: ${badInput}`);
+            assert(comp.argv.includes(comp.stagedInputCopy), 'buildImageCompress argv must reference stagedInputCopy');
+        }
+
+        // Safe absolute path passes directly without unnecessary staged copy
+        const safeImg = buildImageConvert({
+            inputPath: '/tmp/normal-photo.png',
+            stagingOut: '/tmp/stage/output.webp',
+            targetExt: 'webp',
+            availableTools: ALL_TOOLS,
+        });
+        assertEqual(safeImg.stagedInputCopy, undefined);
+        assert(safeImg.argv.includes('/tmp/normal-photo.png'));
+
+        // 2. FFmpeg: -protocol_whitelist file must precede -i in both convert and strip-metadata
+        const mediaConv = buildMediaConvert({
+            inputPath: '/tmp/clip.mp4',
+            stagingOut: '/tmp/stage/clip.webm',
+            targetExt: 'webm',
+            availableTools: ALL_TOOLS,
+        });
+        const protoIdxConv = mediaConv.argv.indexOf('-protocol_whitelist');
+        const inputIdxConv = mediaConv.argv.indexOf('-i');
+        assert(protoIdxConv !== -1 && mediaConv.argv[protoIdxConv + 1] === 'file', 'buildMediaConvert must set -protocol_whitelist file');
+        assert(protoIdxConv < inputIdxConv, '-protocol_whitelist file must appear before -i in buildMediaConvert');
+
+        const ffmpegStrip = buildStripMetadata({
+            inputPath: '/tmp/clip.mp4',
+            stagingDir: '/tmp/stage',
+            stagingOut: '/tmp/stage/out.mp4',
+            availableTools: {ffmpeg: true},
+        });
+        const protoIdxStrip = ffmpegStrip.argv.indexOf('-protocol_whitelist');
+        const inputIdxStrip = ffmpegStrip.argv.indexOf('-i');
+        assert(protoIdxStrip !== -1 && ffmpegStrip.argv[protoIdxStrip + 1] === 'file', 'buildStripMetadata (ffmpeg) must set -protocol_whitelist file');
+        assert(protoIdxStrip < inputIdxStrip, '-protocol_whitelist file must appear before -i in buildStripMetadata');
+
+        // 3. LibreOffice: -- before inputPath and URI-encoded profileDir
+        const loEncoded = buildLibreOfficeConvert({
+            inputPath: '-leading-dash.docx',
+            stagingDir: '/tmp/stage',
+            profileDir: '/tmp/lo prof#1?x=1%20',
+            targetExt: 'pdf',
+            availableTools: ALL_TOOLS,
+        });
+        assert(
+            loEncoded.argv.includes('-env:UserInstallation=file:///tmp/lo%20prof%231%3Fx%3D1%2520'),
+            'LibreOffice UserInstallation must URI-encode profileDir'
+        );
+        const loTermIdx = loEncoded.argv.indexOf('--');
+        assert(loTermIdx !== -1 && loEncoded.argv[loTermIdx + 1] === '-leading-dash.docx', 'LibreOffice must pass -- immediately before inputPath');
+
+        // 4. mat2: -- before stagedInputCopy
+        const mat2Hardened = buildStripMetadata({
+            inputPath: '/tmp/-dash-secret.pdf',
+            stagingDir: '/tmp/stage',
+            stagingOut: '/tmp/stage/out.pdf',
+            availableTools: {mat2: true},
+        });
+        const mat2TermIdx = mat2Hardened.argv.indexOf('--');
+        assert(
+            mat2TermIdx !== -1 && mat2Hardened.argv[mat2TermIdx + 1] === mat2Hardened.stagedInputCopy,
+            'mat2 must pass -- immediately before stagedInputCopy'
+        );
+
+        // 5. qpdf --pages: guard dash-prefixed and @-prefixed paths
+        const qpdfDash = buildMergePdf({
+            inputPaths: ['-decrypt.pdf', '@args.pdf', '/tmp/ok.pdf'],
+            stagingOut: '/tmp/stage/merged.pdf',
+            availableTools: {qpdf: true},
+        });
+        assertDeepEqual(qpdfDash.argv, [
+            'qpdf', '--empty', '--pages',
+            './-decrypt.pdf',
+            './@args.pdf',
+            '/tmp/ok.pdf',
+            '--',
+            '/tmp/stage/merged.pdf',
+        ]);
+
+        const qpdfMixedDash = buildMergePdf({
+            inputPaths: ['-evil.pdf', '/tmp/pic.png'],
+            stagingDir: '/tmp/stage',
+            stagingOut: '/tmp/stage/merged.pdf',
+            availableTools: {qpdf: true, img2pdf: true},
+        });
+        assertDeepEqual(qpdfMixedDash.argv, [
+            'qpdf', '--empty', '--pages',
+            './-evil.pdf',
+            '/tmp/stage/merge-part-1.pdf',
+            '--',
+            '/tmp/stage/merged.pdf',
+        ]);
+    });
 });
 
 describe('Nomon File - triggerPolicy & layering', () => {
@@ -665,5 +796,136 @@ describe('Nomon File - triggerPolicy & layering', () => {
         assert(!src.includes('cairo_set_source_pixbuf'), 'fileProcessorService must not call removed Gdk.cairo_set_source_pixbuf');
         assert(src.includes('new Cairo.PDFSurface('), 'fileProcessorService must use Cairo.PDFSurface');
         assert(src.includes('Cairo.ImageSurface.createFromPNG('), 'fileProcessorService must load staged PNG into Cairo.ImageSurface');
+        assert(
+            src.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
+            'fileProcessorService must use PRIVATE | REPLACE_DESTINATION when creating staged PNGs'
+        );
+        assert(
+            !src.includes('.nomon-pdf-page-'),
+            'renderImagesToPdfAsync must not write predictable .nomon-pdf-page-N.png files in shared /tmp'
+        );
+        assert(
+            src.includes('isSafeTempCleanupDir') && src.includes("includes('..')"),
+            'fileProcessorService must enforce trailing-slash tmpRoot check and reject .. segments before rm -rf'
+        );
+    });
+
+    test('DbusTriggerService caps OpenForUris array length and validates entries', () => {
+        assertEqual(MAX_DBUS_URIS, 64);
+        assertEqual(MAX_DBUS_URI_LENGTH, 4096);
+
+        // Non-array returns empty
+        assertDeepEqual(sanitizeDbusUris(null), []);
+        assertDeepEqual(sanitizeDbusUris('file:///a.png'), []);
+
+        // Filters non-strings, empty/whitespace, and oversized entries
+        const tooLong = `file:///${'a'.repeat(MAX_DBUS_URI_LENGTH)}`;
+        const exactLimit = `file:///${'b'.repeat(MAX_DBUS_URI_LENGTH - 'file:///'.length)}`;
+        assertDeepEqual(
+            sanitizeDbusUris([
+                '',
+                '   ',
+                42,
+                null,
+                tooLong,
+                exactLimit,
+                '  file:///tmp/ok.png  ',
+            ]),
+            [exactLimit, 'file:///tmp/ok.png']
+        );
+
+        // Caps at MAX_DBUS_URIS
+        const many = Array.from({length: 100}, (_, i) => `file:///tmp/file-${i}.png`);
+        const capped = sanitizeDbusUris(many);
+        assertEqual(capped.length, MAX_DBUS_URIS);
+        assertEqual(capped[0], 'file:///tmp/file-0.png');
+        assertEqual(capped[MAX_DBUS_URIS - 1], `file:///tmp/file-${MAX_DBUS_URIS - 1}.png`);
+
+        // Verify OpenForUris method enforces validation without invoking callback on empty/invalid input
+        const received = [];
+        const fakeInstance = Object.create(DbusTriggerService.prototype);
+        fakeInstance._onOpenForUris = uris => received.push(uris);
+
+        fakeInstance.OpenForUris(['', '   ', tooLong]);
+        assertEqual(received.length, 0);
+
+        fakeInstance.OpenForUris(many);
+        assertEqual(received.length, 1);
+        assertEqual(received[0].length, MAX_DBUS_URIS);
+    });
+
+    test('radial submenu keyboard navigation returns to root on Escape, Backspace, and Left', async () => {
+        const slices = [
+            {id: 'convert', subActions: [{id: 'pdf'}, {id: 'png'}, {id: 'webp'}]},
+            {id: 'compress', subActions: [{id: 'web'}, {id: 'half'}]},
+            {id: 'sha256', subActions: []},
+        ];
+
+        // Inside submenu: Escape, Backspace, and Left all exit back to parent root slice
+        for (const backKey of ['escape', 'backspace', 'left']) {
+            const res = resolveRadialKeyAction(
+                {activeSliceIndex: 0, hoveredSubIndex: 1, busy: false},
+                backKey,
+                slices
+            );
+            assertDeepEqual(res, {type: 'exit-submenu', sliceIndex: 0, subIndex: -1});
+        }
+
+        // Inside submenu: Right/Down/Tab cycle forward, Up/Shift-Tab cycle backward
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 0, hoveredSubIndex: 1, busy: false}, 'right', slices),
+            {type: 'select-sub', sliceIndex: 0, subIndex: 2}
+        );
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 0, hoveredSubIndex: 0, busy: false}, 'up', slices),
+            {type: 'select-sub', sliceIndex: 0, subIndex: 2}
+        );
+
+        // At root menu: Escape dismisses, Left moves to previous slice, Backspace is noop
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 0, hoveredSubIndex: -1, busy: false}, 'escape', slices),
+            {type: 'dismiss'}
+        );
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 0, hoveredSubIndex: -1, busy: false}, 'left', slices),
+            {type: 'select-slice', sliceIndex: 2, subIndex: -1}
+        );
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 0, hoveredSubIndex: -1, busy: false}, 'backspace', slices),
+            {type: 'noop'}
+        );
+
+        // Verify radialMenuView wires Escape, BackSpace, and Left through resolveRadialKeyAction
+        const viewSrc = await readTextFile('extensions/file/ui/radialMenuView.js');
+        assert(viewSrc.includes('resolveRadialKeyAction'), 'radialMenuView must delegate to resolveRadialKeyAction');
+        assert(viewSrc.includes('Clutter.KEY_Escape'), 'radialMenuView must handle Clutter.KEY_Escape');
+        assert(viewSrc.includes('Clutter.KEY_BackSpace'), 'radialMenuView must handle Clutter.KEY_BackSpace');
+        assert(viewSrc.includes('Clutter.KEY_Left'), 'radialMenuView must handle Clutter.KEY_Left');
+    });
+
+    test('triggerService caches GSettings and nautilusScriptService uses owner-only 0o700 permissions', async () => {
+        const triggerSrc = await readTextFile('extensions/file/services/triggerService.js');
+        assert(triggerSrc.includes('changed::trigger-modifier'), 'triggerService must subscribe to changed::trigger-modifier');
+        assert(triggerSrc.includes('changed::enable-drag-drop-capsule'), 'triggerService must subscribe to changed::enable-drag-drop-capsule');
+        const stageCaptureStart = triggerSrc.indexOf('_connectStageCapture() {');
+        assert(stageCaptureStart !== -1, 'triggerService must define _connectStageCapture()');
+        assert(
+            !triggerSrc.slice(stageCaptureStart).includes('this._settings.get_'),
+            'triggerService must not query GSettings inside pointer or DnD event handlers'
+        );
+
+        const nautilusSrc = await readTextFile('extensions/file/services/nautilusScriptService.js');
+        assert(nautilusSrc.includes('0o700'), 'nautilusScriptService must use 0o700 owner-only permissions');
+        assert(!nautilusSrc.includes("'+x'"), 'nautilusScriptService must not use chmod +x');
+        assert(
+            nautilusSrc.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
+            'nautilusScriptService must create script with PRIVATE | REPLACE_DESTINATION flags'
+        );
+
+        const prefsSrc = await readTextFile('extensions/file/prefs.js');
+        assert(
+            prefsSrc.includes('syncEnabled(') && prefsSrc.includes('changed::nautilus-integration-enabled'),
+            'prefs.js must synchronize Nautilus script state on settings reset and changes'
+        );
     });
 });

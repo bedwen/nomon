@@ -34,6 +34,62 @@ const HASH_CHUNK_BYTES = 65536;
 const BYTES_PER_MIB = 1024 * 1024;
 
 /**
+ * Validates that a temporary directory path is strictly a direct descendant
+ * under `tmpRoot/` and contains no `..` traversal segments or NUL bytes.
+ *
+ * @param {string} dir
+ * @param {string} [tmpRoot=GLib.get_tmp_dir()]
+ * @returns {boolean}
+ */
+export function isSafeTempCleanupDir(dir, tmpRoot = GLib.get_tmp_dir()) {
+    if (typeof dir !== 'string' || !dir || dir.includes('\0'))
+        return false;
+    if (typeof tmpRoot !== 'string' || !tmpRoot)
+        return false;
+    const normalizedRoot = tmpRoot === '/' ? '/' : tmpRoot.replace(/\/+$/, '');
+    const prefix = normalizedRoot === '/' ? '/' : `${normalizedRoot}/`;
+    if (!dir.startsWith(prefix) || dir.length <= prefix.length)
+        return false;
+    if (dir.split('/').includes('..'))
+        return false;
+    return true;
+}
+
+/**
+ * Creates a unique private (0700) temporary staging directory asynchronously.
+ *
+ * @param {string} prefix
+ * @param {Gio.Cancellable|null} [cancellable=null]
+ * @returns {Promise<string>}
+ */
+async function createPrivateTempDir(prefix, cancellable = null) {
+    const tmpRoot = GLib.get_tmp_dir();
+    const res = await execCommand(
+        ['mktemp', '-d', '-p', tmpRoot, `${prefix}-XXXXXX`],
+        {cancellable, timeoutMs: 5000}
+    );
+    const dirPath = res.stdout.trim();
+    if (!res.ok || !dirPath || !isSafeTempCleanupDir(dirPath, tmpRoot))
+        throw new Error('Failed to create isolated staging directory.');
+    return dirPath;
+}
+
+/**
+ * Removes temporary staging directories safely in the background.
+ *
+ * @param {string[]} dirs
+ * @returns {Promise<void>}
+ */
+async function cleanupTempDirs(dirs) {
+    const tmpRoot = GLib.get_tmp_dir();
+    for (const dir of dirs) {
+        if (!isSafeTempCleanupDir(dir, tmpRoot))
+            continue;
+        await execCommand(['rm', '-rf', '--', dir], {timeoutMs: 10000}).catch(() => {});
+    }
+}
+
+/**
  * Returns a file's size in bytes asynchronously, or -1 if inaccessible.
  *
  * @param {string} filePath
@@ -103,7 +159,7 @@ async function savePixbufAsPngAsync(pixbuf, pngPath, cancellable = null) {
     const stream = await file.replace_async(
         null,
         false,
-        Gio.FileCreateFlags.REPLACE_DESTINATION,
+        Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
         GLib.PRIORITY_DEFAULT,
         cancellable
     );
@@ -134,7 +190,7 @@ async function savePixbufAsPngAsync(pixbuf, pngPath, cancellable = null) {
  * @returns {Promise<void>}
  */
 export async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable = null) {
-    const stageDir = extractFileMetadata(outputPath).dir || GLib.get_tmp_dir();
+    const stageDir = await createPrivateTempDir('nomon-pdf-stage', cancellable);
     let surface = null;
     let pageWidth = 0;
     let pageHeight = 0;
@@ -149,7 +205,7 @@ export async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable
             const width = Math.max(1, pixbuf.get_width());
             const height = Math.max(1, pixbuf.get_height());
 
-            const tmpPngPath = joinPath(stageDir, `.nomon-pdf-page-${i}.png`);
+            const tmpPngPath = joinPath(stageDir, `page-${i}.png`);
             const tmpPngFile = Gio.File.new_for_path(tmpPngPath);
             let imgSurface = null;
 
@@ -189,6 +245,7 @@ export async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable
         }
     } finally {
         surface?.finish?.();
+        await cleanupTempDirs([stageDir]);
     }
 }
 
@@ -269,15 +326,7 @@ export class FileProcessorService {
      * @returns {Promise<string>}
      */
     async _createTempDir(prefix, cancellable) {
-        const tmpRoot = GLib.get_tmp_dir();
-        const res = await execCommand(
-            ['mktemp', '-d', '-p', tmpRoot, `${prefix}-XXXXXX`],
-            {cancellable, timeoutMs: 5000}
-        );
-        const dirPath = res.stdout.trim();
-        if (!res.ok || !dirPath)
-            throw new Error('Failed to create isolated staging directory.');
-        return dirPath;
+        return createPrivateTempDir(prefix, cancellable);
     }
 
     /**
@@ -286,11 +335,7 @@ export class FileProcessorService {
      * @param {string[]} dirs
      */
     async _cleanupTempDirs(dirs) {
-        for (const dir of dirs) {
-            if (!dir || !dir.startsWith(GLib.get_tmp_dir()))
-                continue;
-            await execCommand(['rm', '-rf', '--', dir], {timeoutMs: 10000}).catch(() => {});
-        }
+        await cleanupTempDirs(dirs);
     }
 
     /**
@@ -366,7 +411,7 @@ export class FileProcessorService {
                 availableTools,
             });
 
-            if (plan.strategy === 'mat2-staged-copy') {
+            if (plan.stagedInputCopy) {
                 const src = Gio.File.new_for_path(workPaths[0]);
                 const dst = Gio.File.new_for_path(plan.stagedInputCopy);
                 await src.copy_async(

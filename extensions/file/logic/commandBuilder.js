@@ -35,6 +35,72 @@ function joinStaging(dir, name) {
 }
 
 /**
+ * Percent-encodes a local filesystem path for use in a `file://` URI,
+ * preserving `/` separators while encoding spaces, `#`, `?`, `%`, etc.
+ *
+ * @param {string} filePath
+ * @returns {string}
+ */
+function encodeFileUriPath(filePath) {
+    return String(filePath || '')
+        .split('/')
+        .map(segment => encodeURIComponent(segment))
+        .join('/');
+}
+
+/**
+ * Checks whether an input path could trigger ImageMagick option (`-`),
+ * listfile (`@`), coder/protocol (`:`), or read-modifier (`[` / `]`) parsing.
+ *
+ * @param {string} inputPath
+ * @returns {boolean}
+ */
+function needsMagickStaging(inputPath) {
+    const str = String(inputPath || '');
+    if (!str || !str.startsWith('/'))
+        return true;
+    if (/[:[\]\0\r\n]/.test(str))
+        return true;
+    const {basename} = extractFileMetadata(str);
+    return basename.startsWith('-') || basename.startsWith('@');
+}
+
+/**
+ * Prepares a safe ImageMagick input argument. If `inputPath` could trigger
+ * option, listfile, coder, or frame-modifier injection, returns a clean
+ * staged copy path inside the staging directory.
+ *
+ * @param {string} inputPath
+ * @param {string} stagingOut
+ * @returns {{magickInput: string, stagedInputCopy: string|null}}
+ */
+function prepareMagickInput(inputPath, stagingOut) {
+    if (!needsMagickStaging(inputPath))
+        return {magickInput: inputPath, stagedInputCopy: null};
+
+    const stageDir = extractFileMetadata(stagingOut).dir;
+    const rawExt = extractFileMetadata(inputPath).ext;
+    const safeExt = rawExt.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const safeName = safeExt ? `input.${safeExt}` : 'input';
+    const stagedInputCopy = joinStaging(stageDir, safeName);
+    return {magickInput: stagedInputCopy, stagedInputCopy};
+}
+
+/**
+ * Guards a `qpdf --pages` input path against `-`-prefixed option confusion
+ * and `@`-prefixed response-file injection.
+ *
+ * @param {string} filePath
+ * @returns {string}
+ */
+function guardQpdfInputPath(filePath) {
+    const str = String(filePath || '');
+    if (str.startsWith('-') || str.startsWith('@'))
+        return `./${str}`;
+    return str;
+}
+
+/**
  * Resolves the ImageMagick binary (`magick` preferred over legacy `convert`).
  *
  * @param {Record<string, boolean>} availableTools
@@ -127,9 +193,10 @@ export function buildLibreOfficeConvert({inputPath, stagingDir, profileDir, targ
         '--nolockcheck',
         '--nodefault',
         '--nofirststartwizard',
-        `-env:UserInstallation=file://${profileDir}`,
+        `-env:UserInstallation=file://${encodeFileUriPath(profileDir)}`,
         '--convert-to', fmt,
         '--outdir', stagingDir,
+        '--',
         inputPath,
     ], availableTools);
 
@@ -145,7 +212,7 @@ export function buildLibreOfficeConvert({inputPath, stagingDir, profileDir, targ
  * @param {string} params.targetExt
  * @param {number} [params.timeoutSec=120]
  * @param {Record<string, boolean>} params.availableTools
- * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, stagedInputCopy?: string, tool: string}}
  */
 export function buildImageConvert({inputPath, stagingOut, targetExt, timeoutSec = 120, availableTools}) {
     const bin = resolveMagickBinary(availableTools);
@@ -156,17 +223,21 @@ export function buildImageConvert({inputPath, stagingOut, targetExt, timeoutSec 
     if (!ALLOWED_CONVERT_FORMATS.has(fmt))
         throw new Error(`Unsupported image target format: ${fmt}`);
 
+    const {magickInput, stagedInputCopy} = prepareMagickInput(inputPath, stagingOut);
     const qualityArgs = fmt === 'jpg' || fmt === 'webp' ? ['-quality', '90'] : [];
     const argv = wrapWithNice([
         bin,
         ...buildMagickLimitArgs(timeoutSec),
-        inputPath,
+        magickInput,
         '-auto-orient',
         ...qualityArgs,
         stagingOut,
     ], availableTools);
 
-    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: bin};
+    const plan = {strategy: 'argv', argv, expectedOutput: stagingOut, tool: bin};
+    if (stagedInputCopy)
+        plan.stagedInputCopy = stagedInputCopy;
+    return plan;
 }
 
 /**
@@ -237,6 +308,7 @@ export function buildMediaConvert({inputPath, stagingOut, targetExt, availableTo
         '-hide_banner',
         '-loglevel', 'error',
         '-y',
+        '-protocol_whitelist', 'file',
         '-i', inputPath,
         ...codecArgs,
         stagingOut,
@@ -266,6 +338,7 @@ export function buildStripMetadata({inputPath, stagingDir, stagingOut, available
         const argv = wrapWithNice([
             'mat2',
             '--inplace',
+            '--',
             stagedInputCopy,
         ], availableTools);
         return {
@@ -308,6 +381,7 @@ export function buildStripMetadata({inputPath, stagingDir, stagingOut, available
             '-hide_banner',
             '-loglevel', 'error',
             '-y',
+            '-protocol_whitelist', 'file',
             '-i', inputPath,
             '-map_metadata', '-1',
             '-c', 'copy',
@@ -344,15 +418,19 @@ export function buildImageCompress({inputPath, stagingOut, preset = 'web', timeo
     else
         presetArgs = ['-auto-orient', '-strip', '-quality', '82'];
 
+    const {magickInput, stagedInputCopy} = prepareMagickInput(inputPath, stagingOut);
     const argv = wrapWithNice([
         bin,
         ...buildMagickLimitArgs(timeoutSec),
-        inputPath,
+        magickInput,
         ...presetArgs,
         stagingOut,
     ], availableTools);
 
-    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: bin};
+    const plan = {strategy: 'argv', argv, expectedOutput: stagingOut, tool: bin};
+    if (stagedInputCopy)
+        plan.stagedInputCopy = stagedInputCopy;
+    return plan;
 }
 
 /**
@@ -441,7 +519,7 @@ export function buildMergePdf({inputPaths, stagingDir = '', stagingOut, availabl
             'qpdf',
             '--empty',
             '--pages',
-            ...inputPaths,
+            ...inputPaths.map(guardQpdfInputPath),
             '--',
             stagingOut,
         ], availableTools);
@@ -479,7 +557,7 @@ export function buildMergePdf({inputPaths, stagingDir = '', stagingOut, availabl
         'qpdf',
         '--empty',
         '--pages',
-        ...mergeInputs,
+        ...mergeInputs.map(guardQpdfInputPath),
         '--',
         stagingOut,
     ], availableTools);

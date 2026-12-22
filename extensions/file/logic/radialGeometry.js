@@ -290,3 +290,87 @@ export function clampWheelPosition(pointerX, pointerY, canvasSize, workArea, pad
         centerY: roundedY + half,
     };
 }
+
+/**
+ * Resolves a keyboard navigation event for the radial wheel and its outer
+ * submenu ring.
+ *
+ * When inside a submenu (`hoveredSubIndex >= 0` on a slice with `subActions`),
+ * `escape`, `backspace`, and `left` navigate back to the root ring instead of
+ * dismissing the menu or trapping keyboard focus. At the root ring, `escape`
+ * dismisses the menu and `left` moves to the previous root slice.
+ *
+ * @param {{activeSliceIndex: number, hoveredSubIndex: number, busy?: boolean}} state
+ * @param {'escape'|'backspace'|'left'|'right'|'up'|'down'|'tab'|'shift-tab'|'activate'|'other'} key
+ * @param {Array<{subActions?: Array<object>}>} slices
+ * @returns {{
+ *   type: 'dismiss'|'exit-submenu'|'select-slice'|'select-sub'|'activate'|'noop'|'propagate',
+ *   sliceIndex?: number,
+ *   subIndex?: number,
+ * }}
+ */
+export function resolveRadialKeyAction(state, key, slices = []) {
+    const activeSliceIndex = Number.isInteger(state?.activeSliceIndex) ? state.activeSliceIndex : -1;
+    const hoveredSubIndex = Number.isInteger(state?.hoveredSubIndex) ? state.hoveredSubIndex : -1;
+    const busy = Boolean(state?.busy);
+    const slice = activeSliceIndex >= 0 && activeSliceIndex < slices.length
+        ? slices[activeSliceIndex]
+        : null;
+    const subCount = Array.isArray(slice?.subActions) ? slice.subActions.length : 0;
+    const inSubmenu = subCount > 0 && hoveredSubIndex >= 0 && hoveredSubIndex < subCount;
+
+    if (key === 'escape') {
+        if (!busy && inSubmenu)
+            return {type: 'exit-submenu', sliceIndex: activeSliceIndex, subIndex: -1};
+        return {type: 'dismiss'};
+    }
+
+    if (busy || slices.length === 0)
+        return {type: 'noop'};
+
+    if (key === 'backspace') {
+        if (inSubmenu)
+            return {type: 'exit-submenu', sliceIndex: activeSliceIndex, subIndex: -1};
+        return {type: 'noop'};
+    }
+
+    if (key === 'left') {
+        if (inSubmenu)
+            return {type: 'exit-submenu', sliceIndex: activeSliceIndex, subIndex: -1};
+        const prev = activeSliceIndex < 0
+            ? slices.length - 1
+            : (activeSliceIndex - 1 + slices.length) % slices.length;
+        return {type: 'select-slice', sliceIndex: prev, subIndex: -1};
+    }
+
+    if (key === 'tab' || key === 'right' || key === 'down') {
+        if (inSubmenu) {
+            return {
+                type: 'select-sub',
+                sliceIndex: activeSliceIndex,
+                subIndex: (hoveredSubIndex + 1) % subCount,
+            };
+        }
+        const next = activeSliceIndex < 0 ? 0 : (activeSliceIndex + 1) % slices.length;
+        return {type: 'select-slice', sliceIndex: next, subIndex: -1};
+    }
+
+    if (key === 'shift-tab' || key === 'up') {
+        if (inSubmenu) {
+            return {
+                type: 'select-sub',
+                sliceIndex: activeSliceIndex,
+                subIndex: (hoveredSubIndex - 1 + subCount) % subCount,
+            };
+        }
+        const prev = activeSliceIndex < 0
+            ? slices.length - 1
+            : (activeSliceIndex - 1 + slices.length) % slices.length;
+        return {type: 'select-slice', sliceIndex: prev, subIndex: -1};
+    }
+
+    if (key === 'activate')
+        return {type: 'activate'};
+
+    return {type: 'propagate'};
+}

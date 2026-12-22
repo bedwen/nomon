@@ -254,6 +254,34 @@ export default class NomonFilePreferences extends ExtensionPreferences {
         integrationGroup.add(nautilusRow);
 
         let syncingSwitch = true;
+        const applyNautilusState = (want, {showToast = false} = {}) => {
+            syncingSwitch = true;
+            if (nautilusRow.get_active() !== want)
+                nautilusRow.set_active(want);
+            return nautilusService.syncEnabled(want).then(() => {
+                if (settings.get_boolean('nautilus-integration-enabled') !== want)
+                    settings.set_boolean('nautilus-integration-enabled', want);
+                if (showToast) {
+                    window.add_toast(new Adw.Toast({
+                        title: want ? 'Helper script installed' : 'Helper script removed',
+                        use_markup: false,
+                    }));
+                }
+            }).catch(async err => {
+                const actual = await nautilusService.isInstalled().catch(() => !want);
+                if (nautilusRow.get_active() !== actual)
+                    nautilusRow.set_active(actual);
+                if (settings.get_boolean('nautilus-integration-enabled') !== actual)
+                    settings.set_boolean('nautilus-integration-enabled', actual);
+                window.add_toast(new Adw.Toast({
+                    title: `Failed: ${err?.message ?? err}`,
+                    use_markup: false,
+                }));
+            }).finally(() => {
+                syncingSwitch = false;
+            });
+        };
+
         nautilusService.isInstalled().then(installed => {
             nautilusRow.set_active(installed);
             settings.set_boolean('nautilus-integration-enabled', installed);
@@ -265,25 +293,14 @@ export default class NomonFilePreferences extends ExtensionPreferences {
         nautilusRow.connect('notify::active', () => {
             if (syncingSwitch)
                 return;
-            const want = nautilusRow.get_active();
-            syncingSwitch = true;
-            const op = want ? nautilusService.install() : nautilusService.uninstall();
-            op.then(() => {
-                settings.set_boolean('nautilus-integration-enabled', want);
-                window.add_toast(new Adw.Toast({
-                    title: want ? 'Helper script installed' : 'Helper script removed',
-                    use_markup: false,
-                }));
-            }).catch(err => {
-                nautilusRow.set_active(!want);
-                window.add_toast(new Adw.Toast({
-                    title: `Failed: ${err?.message ?? err}`,
-                    use_markup: false,
-                }));
-            }).finally(() => {
-                syncingSwitch = false;
-            });
+            applyNautilusState(nautilusRow.get_active(), {showToast: true});
         });
+
+        signalIds.push(settings.connect('changed::nautilus-integration-enabled', () => {
+            if (syncingSwitch)
+                return;
+            applyNautilusState(settings.get_boolean('nautilus-integration-enabled'), {showToast: false});
+        }));
 
         // 5. Reset to Defaults
         const resetGroup = new Adw.PreferencesGroup({
@@ -319,9 +336,13 @@ export default class NomonFilePreferences extends ExtensionPreferences {
                 }
                 if (response !== 'reset')
                     return;
+                syncingSwitch = true;
                 for (const key of RESET_KEYS)
                     settings.reset(key);
-                window.add_toast(new Adw.Toast({title: 'Settings reset to defaults'}));
+                const defaultNautilus = settings.get_boolean('nautilus-integration-enabled');
+                applyNautilusState(defaultNautilus, {showToast: false}).then(() => {
+                    window.add_toast(new Adw.Toast({title: 'Settings reset to defaults'}));
+                });
             });
         });
         resetRow.add_suffix(resetBtn);
