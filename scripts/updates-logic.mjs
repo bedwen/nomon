@@ -70,6 +70,31 @@ const OPSEC_RULES = [
     },
 ];
 
+export const MIN_TITLE_LENGTH = 2;
+export const MAX_TITLE_LENGTH = 80;
+export const MIN_DESCRIPTION_LENGTH = 10;
+export const MAX_DESCRIPTION_LENGTH = 360;
+
+const KNOWN_AREA_NAMES = [
+    'Island',
+    'Inset',
+    'File',
+    'Clip',
+    'Focus',
+    'Salah',
+    'Manager',
+    'Website',
+    'Nomon Suite',
+];
+
+const KNOWN_AREA_PREFIX_PATTERN = new RegExp(
+    `^((?:Nomon\\s+)?(?:${KNOWN_AREA_NAMES.join('|')})(?:\\s*(?:&|and|,)\\s*(?:Nomon\\s+)?(?:${KNOWN_AREA_NAMES.join('|')}))*)\\s*:\\s+(.+)$`,
+    'i'
+);
+
+const BOLD_AREA_PREFIX_PATTERN = /^\*\*([A-Za-z0-9 &/+-]{2,60})\*\*\s*(?::|[—–-])\s+(.+)$/;
+const DASH_AREA_PREFIX_PATTERN = /^([A-Za-z0-9 &/+-]{2,48})\s+[—–]\s+(.+)$/;
+
 const HTML_TAG_PATTERN = /<\/?[a-z][^>]*>/i;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -101,6 +126,20 @@ function cleanSingleLine(value) {
 }
 
 /**
+ * Strips simple inline Markdown wrappers (**bold**, `code`) for plain-text changelog entries.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function stripInlineMarkdown(value) {
+    return cleanSingleLine(
+        String(value ?? '')
+            .replace(/\*\*([^*]+)\*\*/g, '$1')
+            .replace(/`([^`]+)`/g, '$1')
+    );
+}
+
+/**
  * Ensures a sentence ends with terminal punctuation.
  *
  * @param {string} text
@@ -110,7 +149,121 @@ function ensureTerminalPunctuation(text) {
     const trimmed = cleanSingleLine(text);
     if (!trimmed)
         return '';
-    return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+    return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/**
+ * Safely truncates a title to fit within maxLength on a word boundary when possible.
+ *
+ * @param {string} text
+ * @param {number} [maxLength]
+ * @returns {string}
+ */
+function truncateTitle(text, maxLength = MAX_TITLE_LENGTH) {
+    const cleaned = cleanSingleLine(text);
+    if (cleaned.length <= maxLength)
+        return cleaned;
+    if (maxLength <= 1)
+        return cleaned.slice(0, Math.max(0, maxLength));
+
+    const limit = maxLength - 1;
+    let slice = cleaned.slice(0, limit);
+    if (cleaned[limit] && !/\s/.test(cleaned[limit])) {
+        const lastSpace = slice.lastIndexOf(' ');
+        if (lastSpace >= Math.floor(limit * 0.4))
+            slice = slice.slice(0, lastSpace);
+    }
+
+    const trimmed = slice.replace(/[\s,;:\-–—(]+$/, '').trim();
+    if (!trimmed)
+        return `${cleaned.slice(0, limit).trimEnd()}…`;
+    return `${trimmed}…`;
+}
+
+/**
+ * Normalizes an area title (strips surrounding Markdown and optional "Nomon " prefix
+ * for specific areas while preserving "Nomon Suite").
+ *
+ * @param {string} rawTitle
+ * @returns {string}
+ */
+function normalizeAreaTitle(rawTitle) {
+    let cleaned = stripInlineMarkdown(rawTitle);
+    if (/^Nomon\s+/i.test(cleaned) && !/^Nomon\s+Suite$/i.test(cleaned))
+        cleaned = cleaned.replace(/^Nomon\s+/i, '').trim();
+    return truncateTitle(cleaned, MAX_TITLE_LENGTH);
+}
+
+/**
+ * Safely truncates a changelog description to fit within `maxLength` characters.
+ * Prefers a clean sentence boundary in the upper portion of the budget, otherwise
+ * truncates at a word boundary with an ellipsis (`…`).
+ *
+ * @param {string} text
+ * @param {number} [maxLength]
+ * @returns {string}
+ */
+export function truncateDescription(text, maxLength = MAX_DESCRIPTION_LENGTH) {
+    const cleaned = cleanSingleLine(text);
+    if (cleaned.length <= maxLength)
+        return cleaned;
+    if (maxLength <= 1)
+        return cleaned.slice(0, Math.max(0, maxLength));
+
+    const minSentenceEnd = Math.max(MIN_DESCRIPTION_LENGTH, Math.floor(maxLength * 0.6));
+    const head = cleaned.slice(0, maxLength);
+    let lastSentenceEnd = -1;
+    const sentenceRegex = /[.!?](?=\s|$)/g;
+    let sentenceMatch;
+    while ((sentenceMatch = sentenceRegex.exec(head)) !== null) {
+        const endIdx = sentenceMatch.index + 1;
+        if (endIdx <= maxLength)
+            lastSentenceEnd = endIdx;
+    }
+
+    if (lastSentenceEnd >= minSentenceEnd)
+        return head.slice(0, lastSentenceEnd).trim();
+
+    const limit = maxLength - 1;
+    let slice = cleaned.slice(0, limit);
+    if (cleaned[limit] && !/\s/.test(cleaned[limit])) {
+        const lastSpace = slice.lastIndexOf(' ');
+        if (lastSpace >= Math.floor(limit * 0.4))
+            slice = slice.slice(0, lastSpace);
+    }
+
+    const trimmed = slice.replace(/[\s,;:\-–—(]+$/, '').trim();
+    if (!trimmed)
+        return `${cleaned.slice(0, limit).trimEnd()}…`;
+    if (/[.!?…]$/.test(trimmed))
+        return trimmed;
+    return `${trimmed}…`;
+}
+
+/**
+ * Attempts to parse an area-prefixed release note line (e.g. `**Nomon Inset**: ...`,
+ * `Clip — ...`, or `Inset: ...`).
+ *
+ * @param {string} line
+ * @returns {{ title: string, description: string } | null}
+ */
+function parseAreaPrefixedLine(line) {
+    let match = BOLD_AREA_PREFIX_PATTERN.exec(line);
+    if (!match)
+        match = DASH_AREA_PREFIX_PATTERN.exec(line);
+    if (!match)
+        match = KNOWN_AREA_PREFIX_PATTERN.exec(line);
+    if (!match)
+        return null;
+
+    const title = normalizeAreaTitle(match[1]);
+    const description = truncateDescription(stripInlineMarkdown(match[2]), MAX_DESCRIPTION_LENGTH);
+    if (!title || !description)
+        return null;
+    if (PLACEHOLDER_PATTERNS.some(rx => rx.test(title) || rx.test(description)))
+        return null;
+
+    return {title, description};
 }
 
 /**
@@ -209,22 +362,29 @@ export function inferAreaTitle(changedFiles = [], prTitle = '') {
 }
 
 /**
- * Extracts and parses the `## Release Note` section from a PR description.
- * Returns `{ title, description }` or `null` when missing, empty, or placeholder-only.
+ * Extracts and parses the `## Release Note` section from a PR description into
+ * one or more `{ title, description }` entries. Supports:
+ * - Structured `Title:` / `Description:` blocks
+ * - Multi-bullet area-prefixed notes (e.g. `- **Nomon Inset**: ...`)
+ * - Inline `Title — Description` notes
+ * - Plain prose or plain bullet lists (with inferred area title)
+ *
+ * Every returned entry is stripped of simple inline Markdown and safely bounded
+ * within `MAX_TITLE_LENGTH` and `MAX_DESCRIPTION_LENGTH`.
  *
  * @param {string} prBody
  * @param {{ prTitle?: string, changedFiles?: string[] }} [context]
- * @returns {{ title: string, description: string } | null}
+ * @returns {Array<{ title: string, description: string }>}
  */
-export function parseReleaseNote(prBody, context = {}) {
+export function parseReleaseNotes(prBody, context = {}) {
     if (typeof prBody !== 'string' || !prBody.trim())
-        return null;
+        return [];
 
     const normalizedBody = prBody.replace(/\r\n?/g, '\n');
     const headingRegex = /^##[ \t]+Release[ \t]+Note[ \t]*$/im;
     const match = headingRegex.exec(normalizedBody);
     if (!match)
-        return null;
+        return [];
 
     const afterHeading = normalizedBody.slice(match.index + match[0].length);
     const nextHeading = /^##[ \t]+\S/m.exec(afterHeading);
@@ -244,28 +404,34 @@ export function parseReleaseNote(prBody, context = {}) {
         .filter(Boolean);
 
     if (rawLines.length === 0)
-        return null;
+        return [];
 
     const joinedCheck = cleanSingleLine(rawLines.join(' '));
     if (!joinedCheck || PLACEHOLDER_PATTERNS.some(rx => rx.test(joinedCheck)))
-        return null;
+        return [];
 
     let title = '';
+    let hasExplicitFields = false;
+    let sawBulletLine = false;
     const descLines = [];
 
     for (const rawLine of rawLines) {
+        if (/^[-*]\s+/.test(rawLine))
+            sawBulletLine = true;
         const line = rawLine.replace(/^[-*]\s+/, '').trim();
         if (!line)
             continue;
 
         const titleMatch = /^(?:\*\*)?Title(?:\*\*)?\s*:\s*(.+)$/i.exec(line);
         if (titleMatch && !title) {
-            title = cleanSingleLine(titleMatch[1].replace(/^\*\*|\*\*$/g, ''));
+            hasExplicitFields = true;
+            title = normalizeAreaTitle(titleMatch[1]);
             continue;
         }
 
         const descMatch = /^(?:\*\*)?Description(?:\*\*)?\s*:\s*(.+)$/i.exec(line);
         if (descMatch) {
+            hasExplicitFields = true;
             descLines.push(cleanSingleLine(descMatch[1]));
             continue;
         }
@@ -273,32 +439,92 @@ export function parseReleaseNote(prBody, context = {}) {
         descLines.push(line);
     }
 
-    if (!title && descLines.length === 1) {
-        const inlineMatch = /^([A-Za-z0-9 &/+-]{2,48})\s+[—–]\s+(.+)$/.exec(descLines[0]);
-        if (inlineMatch) {
-            title = cleanSingleLine(inlineMatch[1].replace(/^\*\*|\*\*$/g, ''));
-            descLines[0] = cleanSingleLine(inlineMatch[2]);
+    if (descLines.length === 0)
+        return [];
+
+    // Multi-line or single-line area-prefixed bullets (when no explicit Title/Description fields)
+    if (!hasExplicitFields) {
+        const parsedPerLine = descLines.map(parseAreaPrefixedLine);
+        if (parsedPerLine.every(Boolean)) {
+            const coalesced = [];
+            const byKey = new Map();
+            for (const entry of parsedPerLine) {
+                const key = entry.title.toLowerCase();
+                if (byKey.has(key)) {
+                    const existing = byKey.get(key);
+                    const existingLower = existing.description.toLowerCase();
+                    const incomingLower = entry.description.toLowerCase();
+                    if (existingLower !== incomingLower && !existingLower.includes(incomingLower)) {
+                        existing.description = truncateDescription(
+                            `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(entry.description)}`,
+                            MAX_DESCRIPTION_LENGTH
+                        );
+                    }
+                } else {
+                    const copy = {title: entry.title, description: entry.description};
+                    byKey.set(key, copy);
+                    coalesced.push(copy);
+                }
+            }
+            return coalesced;
         }
     }
 
-    const description = cleanSingleLine(descLines.join(' '));
+    const joinedDesc = sawBulletLine && !hasExplicitFields && descLines.length > 1
+        ? descLines.map(line => ensureTerminalPunctuation(stripInlineMarkdown(line))).join(' ')
+        : stripInlineMarkdown(descLines.join(' '));
+    const description = truncateDescription(joinedDesc, MAX_DESCRIPTION_LENGTH);
     if (!description || PLACEHOLDER_PATTERNS.some(rx => rx.test(description)))
-        return null;
+        return [];
 
-    const resolvedTitle = title || inferAreaTitle(context.changedFiles, context.prTitle);
+    const resolvedTitle = title || truncateTitle(
+        inferAreaTitle(context.changedFiles, context.prTitle),
+        MAX_TITLE_LENGTH
+    );
     if (!resolvedTitle || PLACEHOLDER_PATTERNS.some(rx => rx.test(resolvedTitle)))
-        return null;
+        return [];
 
-    return {
+    return [{
         title: resolvedTitle,
         description,
+    }];
+}
+
+/**
+ * Extracts and parses the `## Release Note` section from a PR description.
+ * Returns `{ title, description }` or `null` when missing, empty, or placeholder-only.
+ * If multiple area-prefixed bullets are present, returns a safely truncated combined summary.
+ *
+ * @param {string} prBody
+ * @param {{ prTitle?: string, changedFiles?: string[] }} [context]
+ * @returns {{ title: string, description: string } | null}
+ */
+export function parseReleaseNote(prBody, context = {}) {
+    const notes = parseReleaseNotes(prBody, context);
+    if (notes.length === 0)
+        return null;
+    if (notes.length === 1)
+        return notes[0];
+
+    const combinedTitle = truncateTitle(
+        inferAreaTitle(context.changedFiles, context.prTitle),
+        MAX_TITLE_LENGTH
+    );
+    const combinedDesc = truncateDescription(
+        notes.map(n => `${n.title}: ${ensureTerminalPunctuation(n.description)}`).join(' '),
+        MAX_DESCRIPTION_LENGTH
+    );
+    return {
+        title: combinedTitle,
+        description: combinedDesc,
     };
 }
 
 /**
  * Inserts or merges an update entry into an existing list of updates.
  * Same-day entries with the same title (case-insensitive) are merged cleanly
- * without duplicating identical descriptions. Result is sorted newest-first.
+ * without duplicating identical descriptions or exceeding `MAX_DESCRIPTION_LENGTH`.
+ * Result is sorted newest-first.
  *
  * @param {Array<{ date: string, title: string, description: string }>} entries
  * @param {{ date: string, title: string, description: string }} newEntry
@@ -315,8 +541,8 @@ export function upsertUpdateEntry(entries, newEntry) {
 
     const incoming = {
         date: String(newEntry?.date ?? '').trim(),
-        title: cleanSingleLine(newEntry?.title),
-        description: cleanSingleLine(newEntry?.description),
+        title: truncateTitle(newEntry?.title, MAX_TITLE_LENGTH),
+        description: truncateDescription(newEntry?.description, MAX_DESCRIPTION_LENGTH),
     };
 
     const targetKey = incoming.title.toLowerCase();
@@ -336,13 +562,21 @@ export function upsertUpdateEntry(entries, newEntry) {
             action = 'unchanged';
             changed = false;
         } else {
-            const mergedDesc = `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(incoming.description)}`;
-            list[existingIndex] = {
-                date: existing.date,
-                title: existing.title,
-                description: mergedDesc,
-            };
-            action = 'merged';
+            const mergedDesc = truncateDescription(
+                `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(incoming.description)}`,
+                MAX_DESCRIPTION_LENGTH
+            );
+            if (mergedDesc === existing.description) {
+                action = 'unchanged';
+                changed = false;
+            } else {
+                list[existingIndex] = {
+                    date: existing.date,
+                    title: existing.title,
+                    description: mergedDesc,
+                };
+                action = 'merged';
+            }
         }
     } else {
         list.unshift(incoming);
@@ -359,6 +593,64 @@ export function upsertUpdateEntry(entries, newEntry) {
         entries: indexed.map(x => x.item),
         changed,
         action,
+    };
+}
+
+/**
+ * Inserts or merges multiple update entries into an existing list while preserving
+ * incoming visual order for newly inserted same-day entries and forward merge order
+ * for duplicate same-day titles.
+ *
+ * @param {Array<{ date: string, title: string, description: string }>} entries
+ * @param {Array<{ date: string, title: string, description: string }>} newEntries
+ * @returns {{ entries: Array<{ date: string, title: string, description: string }>, changed: boolean, actions: Array<{ title: string, date: string, action: 'inserted' | 'merged' | 'unchanged' }> }}
+ */
+export function upsertUpdateEntries(entries, newEntries) {
+    const incomingList = Array.isArray(newEntries) ? newEntries : [];
+    const coalesced = [];
+    const byKey = new Map();
+
+    for (const raw of incomingList) {
+        const item = {
+            date: String(raw?.date ?? '').trim(),
+            title: truncateTitle(raw?.title, MAX_TITLE_LENGTH),
+            description: truncateDescription(raw?.description, MAX_DESCRIPTION_LENGTH),
+        };
+        const key = `${item.date}::${item.title.toLowerCase()}`;
+        if (byKey.has(key)) {
+            const existing = byKey.get(key);
+            const existingLower = existing.description.toLowerCase();
+            const incomingLower = item.description.toLowerCase();
+            if (existingLower !== incomingLower && !existingLower.includes(incomingLower)) {
+                existing.description = truncateDescription(
+                    `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(item.description)}`,
+                    MAX_DESCRIPTION_LENGTH
+                );
+            }
+        } else {
+            byKey.set(key, item);
+            coalesced.push(item);
+        }
+    }
+
+    let current = Array.isArray(entries) ? entries : [];
+    let anyChanged = false;
+    const actions = [];
+
+    // Apply in reverse order so newly inserted entries preserve their original top-to-bottom order
+    for (let i = coalesced.length - 1; i >= 0; i--) {
+        const item = coalesced[i];
+        const res = upsertUpdateEntry(current, item);
+        current = res.entries;
+        if (res.changed)
+            anyChanged = true;
+        actions.unshift({title: item.title, date: item.date, action: res.action});
+    }
+
+    return {
+        entries: current,
+        changed: anyChanged,
+        actions,
     };
 }
 
@@ -426,8 +718,8 @@ export function validateUpdatesData(data) {
         } else {
             if (/[\r\n]/.test(title))
                 errors.push(`${prefix}: "title" must be single-line.`);
-            if (title.trim().length < 2 || title.trim().length > 80)
-                errors.push(`${prefix}: "title" length must be between 2 and 80 characters.`);
+            if (title.trim().length < MIN_TITLE_LENGTH || title.trim().length > MAX_TITLE_LENGTH)
+                errors.push(`${prefix}: "title" length must be between ${MIN_TITLE_LENGTH} and ${MAX_TITLE_LENGTH} characters.`);
             if (HTML_TAG_PATTERN.test(title))
                 errors.push(`${prefix}: "title" must not contain raw HTML tags.`);
             for (const violation of scanOpsecViolations(title))
@@ -439,8 +731,8 @@ export function validateUpdatesData(data) {
         } else {
             if (/[\r\n]/.test(description))
                 errors.push(`${prefix}: "description" must be single-line.`);
-            if (description.trim().length < 10 || description.trim().length > 360)
-                errors.push(`${prefix}: "description" length must be between 10 and 360 characters.`);
+            if (description.trim().length < MIN_DESCRIPTION_LENGTH || description.trim().length > MAX_DESCRIPTION_LENGTH)
+                errors.push(`${prefix}: "description" length must be between ${MIN_DESCRIPTION_LENGTH} and ${MAX_DESCRIPTION_LENGTH} characters.`);
             if (HTML_TAG_PATTERN.test(description))
                 errors.push(`${prefix}: "description" must not contain raw HTML tags.`);
             for (const violation of scanOpsecViolations(description))

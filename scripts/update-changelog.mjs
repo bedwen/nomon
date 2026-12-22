@@ -21,8 +21,8 @@ import process from 'node:process';
 import {
     isInternalOnlyChange,
     isValidIsoDate,
-    parseReleaseNote,
-    upsertUpdateEntry,
+    parseReleaseNotes,
+    upsertUpdateEntries,
     validateUpdatesData,
 } from './updates-logic.mjs';
 
@@ -110,18 +110,21 @@ function runApply(args) {
         prBody = args['pr-body'];
 
     const prTitle = typeof args['pr-title'] === 'string' ? args['pr-title'] : '';
-    const note = parseReleaseNote(prBody, {prTitle, changedFiles});
-    if (!note) {
+    const notes = parseReleaseNotes(prBody, {prTitle, changedFiles});
+    if (notes.length === 0) {
         console.log('[SKIP] No non-empty ## Release Note section found in pull request description.');
         return;
     }
 
     const existing = fs.existsSync(updatesPath) ? readJsonFile(updatesPath) : [];
-    const {entries, changed, action} = upsertUpdateEntry(existing, {
-        date,
-        title: note.title,
-        description: note.description,
-    });
+    const {entries, changed, actions} = upsertUpdateEntries(
+        existing,
+        notes.map(note => ({
+            date,
+            title: note.title,
+            description: note.description,
+        }))
+    );
 
     const validation = validateUpdatesData(entries);
     if (!validation.valid) {
@@ -132,12 +135,15 @@ function runApply(args) {
     }
 
     if (!changed) {
-        console.log('[SKIP] Identical release note already present for this date and area.');
+        console.log('[SKIP] Identical release note(s) already present for this date and area.');
         return;
     }
 
     fs.writeFileSync(updatesPath, `${JSON.stringify(entries, null, 2)}\n`, 'utf8');
-    console.log(`[OK] Changelog ${action}: ${note.title} (${date}).`);
+    for (const item of actions) {
+        if (item.action !== 'unchanged')
+            console.log(`[OK] Changelog ${item.action}: ${item.title} (${item.date}).`);
+    }
 }
 
 function main() {

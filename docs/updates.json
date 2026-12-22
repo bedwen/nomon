@@ -1,6 +1,26 @@
 [
   {
     "date": "2026-12-22",
+    "title": "Inset",
+    "description": "Newly opened windows that launch already maximized now respect auto-pad-maximize immediately, and dense BSP auto-tiling launches stay balanced without overlapping tiles or overflowing margins."
+  },
+  {
+    "date": "2026-12-22",
+    "title": "Clip",
+    "description": "Empty search and filter views now clearly display \"No matching entries\", and updating keyboard shortcuts no longer logs GTK Pango markup warnings."
+  },
+  {
+    "date": "2026-12-22",
+    "title": "Salah",
+    "description": "Next-prayer and countdown calculations now resolve reliably even when configured coordinates are far east or west of the system timezone."
+  },
+  {
+    "date": "2026-12-22",
+    "title": "Manager & Focus",
+    "description": "Fixed the invisible \"nomon\" headerbar wordmark in Dark and High-Contrast Dark modes, eliminated the brief startup empty-state flash, and disabled Pango markup parsing in dynamic toast notifications."
+  },
+  {
+    "date": "2026-12-22",
     "title": "Website",
     "description": "Added a live Updates changelog feed beside the interactive desktop preview and an About section outlining each Nomon extension and app."
   },

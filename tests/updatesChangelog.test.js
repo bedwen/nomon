@@ -11,11 +11,15 @@ import GLib from 'gi://GLib';
 
 import {describe, test, assert, assertEqual, assertDeepEqual} from './harness.js';
 import {
+    MAX_DESCRIPTION_LENGTH,
     inferAreaTitle,
     isInternalOnlyChange,
     isValidIsoDate,
     parseReleaseNote,
+    parseReleaseNotes,
     scanOpsecViolations,
+    truncateDescription,
+    upsertUpdateEntries,
     upsertUpdateEntry,
     validateUpdatesData,
 } from '../scripts/updates-logic.mjs';
@@ -167,6 +171,127 @@ describe('Updates Changelog — Release Note Parser', () => {
             'Nomon Suite'
         );
     });
+
+    test('truncates long descriptions cleanly at sentence or word boundaries', () => {
+        const sentenceA = 'Improved window tiling alignment across multi-monitor setups and resolved edge spacing issues when floating panels are visible.';
+        const sentenceB = 'Added smoother keyboard focus transitions between workspace tiles without triggering layout jitter during rapid window switching.';
+        const sentenceC = 'Refined dock clearance heuristics for high-DPI displays so maximized windows stay neatly framed on every monitor configuration.';
+        const combined = `${sentenceA} ${sentenceB} ${sentenceC}`;
+        assert(combined.length > MAX_DESCRIPTION_LENGTH);
+
+        const truncatedAtSentence = truncateDescription(combined, MAX_DESCRIPTION_LENGTH);
+        assert(truncatedAtSentence.length <= MAX_DESCRIPTION_LENGTH);
+        assertEqual(truncatedAtSentence, `${sentenceA} ${sentenceB}`);
+
+        const oneLongSentence = 'Improved ' + Array(60).fill('smoothness').join(' ') + ' across all displays.';
+        const truncatedAtWord = truncateDescription(oneLongSentence, MAX_DESCRIPTION_LENGTH);
+        assert(truncatedAtWord.length <= MAX_DESCRIPTION_LENGTH);
+        assert(truncatedAtWord.endsWith('…'), 'Word-boundary truncation should end with ellipsis');
+        assert(!truncatedAtWord.slice(0, -1).endsWith(' '), 'Should not leave trailing space before ellipsis');
+
+        const unbroken = 'x'.repeat(MAX_DESCRIPTION_LENGTH + 80);
+        const truncatedUnbroken = truncateDescription(unbroken, MAX_DESCRIPTION_LENGTH);
+        assertEqual(truncatedUnbroken.length, MAX_DESCRIPTION_LENGTH);
+        assert(truncatedUnbroken.endsWith('…'));
+    });
+
+    test('caps long single-paragraph release notes so they pass schema validation', () => {
+        const longText = [
+            '## Release Note',
+            'Title: Inset',
+            `Description: ${Array(30).fill('Refined window framing and tiling spacing for dense layouts.').join(' ')}`,
+        ].join('\n');
+
+        const parsed = parseReleaseNote(longText);
+        assert(parsed !== null);
+        assertEqual(parsed.title, 'Inset');
+        assert(parsed.description.length <= MAX_DESCRIPTION_LENGTH);
+        const validation = validateUpdatesData([{date: '2026-12-22', ...parsed}]);
+        assertDeepEqual(validation.errors, []);
+        assertEqual(validation.valid, true);
+    });
+
+    test('parses multi-bullet area-prefixed release notes into separate valid entries', () => {
+        const pr59Body = [
+            '## Summary',
+            'Fixes bugs found during testing.',
+            '',
+            '## Release Note',
+            '',
+            '- **Nomon Inset**: Newly opened windows that launch already maximized now respect `auto-pad-maximize` immediately, and dense BSP auto-tiling launches stay balanced without overlapping tiles or overflowing margins.',
+            '- **Nomon Clip**: Empty search and filter views now clearly display "No matching entries", and updating keyboard shortcuts no longer logs GTK Pango markup warnings.',
+            '- **Nomon Salah**: Next-prayer and countdown calculations now resolve reliably even when configured coordinates are far east or west of the system timezone.',
+            '- **Nomon Manager & Focus**: Fixed the invisible "nomon" headerbar wordmark in Dark and High-Contrast Dark modes, eliminated the brief startup empty-state flash, and disabled Pango markup parsing in dynamic toast notifications.',
+            '',
+            '---',
+            '*Automated PR footer*',
+        ].join('\n');
+
+        const context = {
+            prTitle: 'fix(inset,clip,salah,manager,focus): resolve desktop bugs',
+            changedFiles: [
+                'extensions/inset/services/windowInsetService.js',
+                'extensions/clip/ui/clipPaletteView.js',
+                'shared/salah/salahSchedule.js',
+                'tools/manager/ui/managerWindow.js',
+                'tools/focus/ui/focusWindow.js',
+            ],
+        };
+
+        const notes = parseReleaseNotes(pr59Body, context);
+        assertEqual(notes.length, 4);
+        assertEqual(notes[0].title, 'Inset');
+        assert(notes[0].description.includes('auto-pad-maximize'));
+        assert(!notes[0].description.includes('`'), 'Inline backticks should be stripped');
+        assertEqual(notes[1].title, 'Clip');
+        assertEqual(notes[2].title, 'Salah');
+        assertEqual(notes[3].title, 'Manager & Focus');
+
+        const validation = validateUpdatesData(notes.map(n => ({date: '2026-12-22', ...n})));
+        assertDeepEqual(validation.errors, []);
+        assertEqual(validation.valid, true);
+
+        // Singular parseReleaseNote also remains valid and within MAX_DESCRIPTION_LENGTH
+        const summary = parseReleaseNote(pr59Body, context);
+        assert(summary !== null);
+        assertEqual(summary.title, 'Nomon Suite');
+        assert(summary.description.length <= MAX_DESCRIPTION_LENGTH);
+        const summaryValidation = validateUpdatesData([{date: '2026-12-22', ...summary}]);
+        assertDeepEqual(summaryValidation.errors, []);
+    });
+
+    test('handles plain multi-bullet lists and coalesces duplicate area bullets safely', () => {
+        const plainBullets = [
+            '## Release Note',
+            '- Improved top bar hover responsiveness across multi-monitor setups with fractional scaling',
+            '- Reduced animation latency when switching between compact and expanded panel layouts',
+            '- Refined notification badge spacing and typography contrast in both light and dark themes',
+            '- Fixed an edge case where fullscreen edge reveal could stall after waking from suspend',
+            '- Updated panel tooltip positioning so hints stay cleanly inside monitor bounds',
+        ].join('\n');
+
+        const plainNotes = parseReleaseNotes(plainBullets, {
+            changedFiles: ['extensions/island/ui/shell.js'],
+        });
+        assertEqual(plainNotes.length, 1);
+        assertEqual(plainNotes[0].title, 'Island');
+        assert(plainNotes[0].description.length <= MAX_DESCRIPTION_LENGTH);
+        assertEqual(validateUpdatesData([{date: '2026-12-22', ...plainNotes[0]}]).valid, true);
+
+        const duplicateAreaBullets = [
+            '## Release Note',
+            '- **Nomon Clip**: Fixed empty search placeholder text.',
+            '- **Clip**: Disabled Pango markup parsing in shortcut toast notifications.',
+        ].join('\n');
+
+        const mergedNotes = parseReleaseNotes(duplicateAreaBullets);
+        assertEqual(mergedNotes.length, 1);
+        assertEqual(mergedNotes[0].title, 'Clip');
+        assertEqual(
+            mergedNotes[0].description,
+            'Fixed empty search placeholder text. Disabled Pango markup parsing in shortcut toast notifications.'
+        );
+    });
 });
 
 describe('Updates Changelog — Internal-Only Path Filter', () => {
@@ -242,6 +367,65 @@ describe('Updates Changelog — Deduplication, Merging & Ordering', () => {
         assertEqual(res.action, 'unchanged');
         assertEqual(res.entries.length, 1);
     });
+
+    test('caps same-day merged descriptions within MAX_DESCRIPTION_LENGTH', () => {
+        const firstDesc = 'Newly opened windows that launch already maximized now respect auto-pad-maximize immediately, and dense BSP auto-tiling launches stay balanced without overlapping tiles or overflowing margins across displays.';
+        const secondDesc = 'Added smarter directional window swap fallbacks for multi-monitor setups, refined dock clearance margins during workspace switches, and improved shortcut capture responsiveness in preferences.';
+        assert(firstDesc.length + secondDesc.length > MAX_DESCRIPTION_LENGTH);
+
+        const initial = [
+            {date: '2026-12-22', title: 'Inset', description: firstDesc},
+        ];
+
+        const res = upsertUpdateEntry(initial, {
+            date: '2026-12-22',
+            title: 'Inset',
+            description: secondDesc,
+        });
+
+        assertEqual(res.changed, true);
+        assertEqual(res.action, 'merged');
+        assertEqual(res.entries.length, 1);
+        assert(res.entries[0].description.length <= MAX_DESCRIPTION_LENGTH);
+        const validation = validateUpdatesData(res.entries);
+        assertDeepEqual(validation.errors, []);
+        assertEqual(validation.valid, true);
+
+        // Merging again into a full-length entry remains valid and reports unchanged if nothing fits
+        const atLimitDesc = `${'A'.repeat(MAX_DESCRIPTION_LENGTH - 1)}.`;
+        const fullRes = upsertUpdateEntry(
+            [{date: '2026-12-22', title: 'Island', description: atLimitDesc}],
+            {date: '2026-12-22', title: 'Island', description: 'Additional polish for tooltips.'}
+        );
+        assertEqual(fullRes.entries[0].description, atLimitDesc);
+        assertEqual(fullRes.changed, false);
+        assertEqual(fullRes.action, 'unchanged');
+    });
+
+    test('upsertUpdateEntries preserves bullet order and is idempotent on re-apply', () => {
+        const initial = [
+            {date: '2026-12-22', title: 'Website', description: 'Added a live Updates changelog feed.'},
+            {date: '2026-12-21', title: 'Inset', description: 'Decoupled automatic window tiling.'},
+        ];
+
+        const batch = [
+            {date: '2026-12-22', title: 'Inset', description: 'Fixed auto-pad-maximize on newly opened maximized windows.'},
+            {date: '2026-12-22', title: 'Clip', description: 'Clarified empty search state messaging.'},
+            {date: '2026-12-22', title: 'Salah', description: 'Fixed next-prayer lookup across wide timezone offsets.'},
+        ];
+
+        const first = upsertUpdateEntries(initial, batch);
+        assertEqual(first.changed, true);
+        assertDeepEqual(
+            first.entries.map(e => `${e.date}:${e.title}`),
+            ['2026-12-22:Inset', '2026-12-22:Clip', '2026-12-22:Salah', '2026-12-22:Website', '2026-12-21:Inset']
+        );
+        assertEqual(validateUpdatesData(first.entries).valid, true);
+
+        const second = upsertUpdateEntries(first.entries, batch);
+        assertEqual(second.changed, false);
+        assertDeepEqual(second.entries, first.entries);
+    });
 });
 
 describe('Updates Changelog — Schema & OPSEC Validation', () => {
@@ -286,5 +470,15 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         const result = validateUpdatesData(parsed);
         assertDeepEqual(result.errors, [], 'docs/updates.json must have zero validation or OPSEC errors');
         assertEqual(result.valid, true);
+
+        const dec22Titles = parsed
+            .filter(entry => entry.date === '2026-12-22')
+            .map(entry => entry.title);
+        for (const expectedTitle of ['Inset', 'Clip', 'Salah', 'Manager & Focus']) {
+            assert(
+                dec22Titles.includes(expectedTitle),
+                `docs/updates.json should include 2026-12-22 entry for "${expectedTitle}"`
+            );
+        }
     });
 });
