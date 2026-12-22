@@ -1,15 +1,19 @@
 /**
  * services/artLoader.js
  *
- * Single responsibility: safely resolve local (file://) and remote (http://, https://)
- * MPRIS cover art URLs asynchronously with caching, size limits, cancellation,
- * and automatic temp-file cleanup via ResourceTracker (zero sync I/O).
+ * Single responsibility: safely resolve local (file://) and opt-in remote (https://)
+ * MPRIS cover art URLs asynchronously with caching, size limits, SSRF validation,
+ * cancellation, and automatic temp-file cleanup via ResourceTracker (zero sync I/O).
  */
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {classifyArtUrl, sanitizeCssUrl} from '../logic/artUrlLogic.js';
+import {
+    classifyArtUrl,
+    isSafeRemoteArtUrl,
+    sanitizeCssUrl,
+} from '../logic/artUrlLogic.js';
 
 // Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
 // repository-tree fallback for direct GJS unit tests (tests/mpris.test.js).
@@ -32,7 +36,7 @@ function ensureDisconnectCancellableHandler() {
     return disconnectLoaderPromise;
 }
 
-export {classifyArtUrl, sanitizeCssUrl};
+export {classifyArtUrl, isSafeRemoteArtUrl, sanitizeCssUrl};
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB
 const DEFAULT_MAX_ENTRIES = 16;
@@ -250,6 +254,7 @@ export class ArtLoader {
         timeoutMs = DEFAULT_TIMEOUT_MS,
         cacheDir = GLib.get_tmp_dir(),
         fileFactory = uri => Gio.File.new_for_uri(uri),
+        allowRemote = false,
     } = {}) {
         this._tracker = tracker;
         this._maxBytes = maxBytes;
@@ -259,6 +264,7 @@ export class ArtLoader {
             : DEFAULT_TIMEOUT_MS;
         this._cacheDir = cacheDir;
         this._fileFactory = fileFactory;
+        this._allowRemote = Boolean(allowRemote);
         this._cache = new Map(); // remoteUrl -> {file, uri}
         this._inFlight = new Map(); // remoteUrl -> {scope, cancellable, waiters, settled, promise}
         this._seq = 0;
@@ -268,9 +274,27 @@ export class ArtLoader {
         });
     }
 
+    get allowRemote() {
+        return this._allowRemote;
+    }
+
+    setAllowRemote(enabled) {
+        const next = Boolean(enabled);
+        if (this._allowRemote === next)
+            return;
+
+        this._allowRemote = next;
+        if (!next) {
+            for (const flight of this._inFlight.values())
+                flight.cancellable.cancel();
+            this._clearCache();
+        }
+    }
+
     /**
-     * Resolves an artUrl to a local file:// URI asynchronously, or null on
-     * unsupported scheme, error, oversize payload, timeout, or cancellation.
+     * Resolves an artUrl to a local file:// URI asynchronously, or null when
+     * remote fetching is disabled (default), on unsupported/blocked URL, error,
+     * oversize payload, timeout, or cancellation.
      */
     async resolve(artUrl, cancellable = null) {
         if (this._tracker.disposed || cancellable?.is_cancelled())
@@ -283,6 +307,11 @@ export class ArtLoader {
         const trimmed = artUrl.trim();
         if (kind === 'file')
             return trimmed;
+
+        // Offline by default: never fetch remote URLs unless explicitly opted in
+        // and validated as a public HTTPS URL.
+        if (!this._allowRemote || !isSafeRemoteArtUrl(trimmed))
+            return null;
 
         const cached = this._cache.get(trimmed);
         if (cached) {
@@ -383,6 +412,9 @@ export class ArtLoader {
     }
 
     async _downloadRemote(url, cancellable) {
+        if (!this._allowRemote || !isSafeRemoteArtUrl(url))
+            return null;
+
         let tempFile = null;
         try {
             const remoteFile = this._fileFactory(url);

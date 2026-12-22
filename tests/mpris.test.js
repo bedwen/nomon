@@ -495,7 +495,7 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
     test('classifyArtUrl() and sanitizeCssUrl() validate schemes and escape unsafe characters', () => {
         assertEqual(classifyArtUrl('file:///tmp/cover.png'), 'file');
         assertEqual(classifyArtUrl('https://cdn.example.com/art.jpg'), 'remote');
-        assertEqual(classifyArtUrl('http://example.com/art.png'), 'remote');
+        assertEqual(classifyArtUrl('http://example.com/art.png'), 'unsupported');
         assertEqual(classifyArtUrl('data:image/png;base64,AAAA'), 'unsupported');
         assertEqual(classifyArtUrl('javascript:alert(1)'), 'unsupported');
         assertEqual(classifyArtUrl('file:///tmp/bad\nline.png'), 'unsupported');
@@ -504,27 +504,38 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
 
         assertEqual(
             sanitizeCssUrl("file:///tmp/o'reilly(1).png"),
-            'file:///tmp/o%27reilly(1%29.png'
+            'file:///tmp/o%27reilly%281%29.png'
         );
     });
 
-    test('resolve() returns file:// URIs directly and rejects unsupported schemes', async () => {
+    test('resolve() returns file:// URIs directly and blocks remote URLs by default (offline-first)', async () => {
         const tracker = new ResourceTracker();
-        const loader = new ArtLoader(tracker);
+        let factoryCalls = 0;
+        const loader = new ArtLoader(tracker, {
+            fileFactory: () => {
+                factoryCalls += 1;
+                return createMemoryRemoteFile(new Uint8Array([1, 2, 3, 4]));
+            },
+        });
 
+        assertEqual(loader.allowRemote, false);
         assertEqual(await loader.resolve('file:///tmp/cover.jpg'), 'file:///tmp/cover.jpg');
+        assertEqual(await loader.resolve('https://cdn.example.com/album.png'), null);
+        assertEqual(await loader.resolve('http://example.com/album.png'), null);
         assertEqual(await loader.resolve('ftp://example.com/cover.jpg'), null);
         assertEqual(await loader.resolve(''), null);
+        assertEqual(factoryCalls, 0);
 
         tracker.dispose();
     });
 
-    test('resolve() downloads remote https:// artwork asynchronously, caches it, and cleans up on dispose', async () => {
+    test('resolve() downloads remote https:// artwork asynchronously when opted in, caches it, and cleans up on dispose', async () => {
         const tracker = new ResourceTracker();
         const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
         let readCalls = 0;
 
         const loader = new ArtLoader(tracker, {
+            allowRemote: true,
             fileFactory: () => createMemoryRemoteFile(payload, () => {
                 readCalls += 1;
             }),
@@ -554,6 +565,7 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
         const oversized = new Uint8Array(2048);
 
         const loader = new ArtLoader(tracker, {
+            allowRemote: true,
             maxBytes: 1024,
             fileFactory: uri => {
                 if (uri.includes('oversized'))
@@ -579,6 +591,7 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
         const payload = new Uint8Array([1, 2, 3, 4]);
 
         const loader = new ArtLoader(tracker, {
+            allowRemote: true,
             maxEntries: 2,
             fileFactory: () => createMemoryRemoteFile(payload),
         });
@@ -611,6 +624,7 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
         let capturedInternalCancellable = null;
 
         const loader = new ArtLoader(tracker, {
+            allowRemote: true,
             fileFactory: () => ({
                 read_async(_priority, cancellable, callback) {
                     readCalls += 1;
@@ -656,6 +670,7 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
         let capturedInternalCancellable = null;
 
         const loader = new ArtLoader(tracker, {
+            allowRemote: true,
             fileFactory: () => ({
                 read_async(_priority, cancellable, _callback) {
                     capturedInternalCancellable = cancellable;
@@ -688,6 +703,7 @@ describe('services/artLoader.js - Safe Async Artwork Resolution & Caching', () =
         let capturedInternalCancellable = null;
 
         const loader = new ArtLoader(tracker, {
+            allowRemote: true,
             timeoutMs: 40,
             fileFactory: () => ({
                 read_async(_priority, cancellable, _callback) {

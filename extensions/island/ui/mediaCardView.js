@@ -10,7 +10,11 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
-import {classifyArtUrl, sanitizeCssUrl} from '../logic/artUrlLogic.js';
+import {
+    classifyArtUrl,
+    computeFallbackArtPalette,
+    sanitizeCssUrl,
+} from '../logic/artUrlLogic.js';
 import {measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ACTIVE_HEIGHT = 70;
@@ -25,6 +29,7 @@ export class MediaCardView {
         onCyclePlayer,
         onRaisePlayer,
         artLoader = null,
+        allowRemoteArt = false,
     } = {}) {
         this._tracker = tracker;
         this._hasPlayer = false;
@@ -33,9 +38,15 @@ export class MediaCardView {
         this._activeBusName = null;
         this._lastArtUrl = null;
         this._pendingArtUrl = null;
+        this._currentArtUrl = '';
+        this._currentTitle = '';
+        this._currentArtist = '';
+        this._showingFallbackArt = true;
+        this._fallbackKey = null;
         this._isVisible = false;
         this._artRequestScope = null;
         this._artLoader = artLoader;
+        this._allowRemoteArt = Boolean(allowRemoteArt);
 
         this._onSelectPlayer = onSelectPlayer;
         this._onCyclePlayer = onCyclePlayer;
@@ -247,7 +258,20 @@ export class MediaCardView {
     }
 
     _clearArtDisplay() {
-        this._artBox.set_style(null);
+        this._showingFallbackArt = true;
+        if (!this._hasPlayer) {
+            this._fallbackKey = null;
+            this._artBox.set_style(null);
+            this._artFallbackIcon.set_style(null);
+            this._artFallbackIcon.visible = true;
+            return;
+        }
+
+        const key = `${this._currentTitle}\0${this._currentArtist}`;
+        const palette = computeFallbackArtPalette(this._currentTitle, this._currentArtist);
+        this._fallbackKey = key;
+        this._artBox.set_style(palette.style);
+        this._artFallbackIcon.set_style(`color: ${palette.iconColor};`);
         this._artFallbackIcon.visible = true;
     }
 
@@ -257,8 +281,25 @@ export class MediaCardView {
             this._clearArtDisplay();
             return;
         }
+        this._showingFallbackArt = false;
+        this._fallbackKey = null;
         this._artBox.set_style(`background-image: url('${safeUrl}');`);
         this._artFallbackIcon.visible = false;
+    }
+
+    setAllowRemoteArt(enabled) {
+        const next = Boolean(enabled);
+        if (this._allowRemoteArt === next)
+            return;
+
+        this._allowRemoteArt = next;
+        if (!this._hasPlayer)
+            return;
+
+        this._lastArtUrl = null;
+        this._pendingArtUrl = null;
+        this._cancelPendingArt();
+        this._updateArtwork(this._currentArtUrl);
     }
 
     setVisible(visible) {
@@ -276,10 +317,16 @@ export class MediaCardView {
 
     _updateArtwork(rawArtUrl) {
         const normalizedUrl = typeof rawArtUrl === 'string' ? rawArtUrl.trim() : '';
+        this._currentArtUrl = normalizedUrl;
 
-        // Cache hit: skip redundant set_style() and network fetches
-        if (normalizedUrl === this._lastArtUrl && this._pendingArtUrl === null)
+        // Cache hit: skip redundant set_style() and network fetches, while
+        // refreshing the deterministic fallback tint if track metadata changed.
+        if (normalizedUrl === this._lastArtUrl && this._pendingArtUrl === null) {
+            if (this._showingFallbackArt &&
+                this._fallbackKey !== `${this._currentTitle}\0${this._currentArtist}`)
+                this._clearArtDisplay();
             return;
+        }
 
         const kind = classifyArtUrl(normalizedUrl);
         if (kind === 'unsupported') {
@@ -295,6 +342,15 @@ export class MediaCardView {
             this._pendingArtUrl = null;
             this._cancelPendingArt();
             this._applyLocalArtUri(normalizedUrl);
+            return;
+        }
+
+        // Offline by default: never fetch remote artwork unless opted in
+        if (!this._allowRemoteArt) {
+            this._lastArtUrl = normalizedUrl;
+            this._pendingArtUrl = null;
+            this._cancelPendingArt();
+            this._clearArtDisplay();
             return;
         }
 
@@ -386,7 +442,10 @@ export class MediaCardView {
             this._playerRow.visible = false;
             this._cancelPendingArt();
             this._pendingArtUrl = null;
-            if (this._lastArtUrl !== null) {
+            this._currentArtUrl = '';
+            this._currentTitle = '';
+            this._currentArtist = '';
+            if (this._lastArtUrl !== null || this._fallbackKey !== null) {
                 this._lastArtUrl = null;
                 this._clearArtDisplay();
             }
@@ -423,6 +482,9 @@ export class MediaCardView {
         const nextArtistVisible = Boolean(nextArtist);
         const artistVisibleChanged = this._artistLabel.visible !== nextArtistVisible;
         this._artistLabel.visible = nextArtistVisible;
+
+        this._currentTitle = typeof title === 'string' ? title.trim() : '';
+        this._currentArtist = typeof artist === 'string' ? artist.trim() : '';
 
         // Capability-aware playback controls
         const canTogglePlayback = playing ? canPause !== false : canPlay !== false;

@@ -208,7 +208,10 @@ export default class DynamicIslandExtension extends Extension {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
         });
-        const artLoader = new ArtLoader(this._tracker);
+        const initialFetchRemoteArt = this._settings.get_boolean('fetch-remote-art');
+        const artLoader = new ArtLoader(this._tracker, {
+            allowRemote: initialFetchRemoteArt,
+        });
         const mediaCardView = new MediaCardView(this._tracker, {
             onPlayPause: () => mprisService?.playPause(),
             onNext: () => mprisService?.next(),
@@ -220,6 +223,7 @@ export default class DynamicIslandExtension extends Extension {
                 mprisService?.raisePlayer();
             },
             artLoader,
+            allowRemoteArt: initialFetchRemoteArt,
         });
         const activateNotification = item => {
             shell?.setExpanded(false);
@@ -479,8 +483,15 @@ export default class DynamicIslandExtension extends Extension {
                 'expanded-width',
                 'workspace-indicator-style',
                 'expanded-sections',
+                'fetch-remote-art',
             ],
             changedKey => {
+                if (changedKey === 'fetch-remote-art') {
+                    const allowRemoteArt = this._settings.get_boolean('fetch-remote-art');
+                    artLoader.setAllowRemote(allowRemoteArt);
+                    mediaCardView.setAllowRemoteArt(allowRemoteArt);
+                    return;
+                }
                 if (changedKey === 'expanded-sections') {
                     if (applyExpandedSections())
                         shell.relayout(true, 'resize');

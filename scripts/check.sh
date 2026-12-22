@@ -223,6 +223,15 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
             ERRORS=$((ERRORS + 1))
         fi
 
+        # Offline-by-default guard: forbid unintended network APIs and download tools.
+        # Note: extensions/island/services/artLoader.js uses Gio.File.new_for_uri
+        # strictly behind the opt-in fetch-remote-art setting (default false) for HTTPS album art.
+        if grep -E '(gi://Soup|Gio\.NetworkMonitor|Gio\.SocketClient|\bXMLHttpRequest\b|\bfetch[[:space:]]*\(|\bcurl\b|\bwget\b|\bgit[[:space:]]+(pull|fetch)\b)' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            echo "[ERROR] Unintended network API or download command detected ($rel):"
+            cat "$TMP_MATCHES"
+            ERRORS=$((ERRORS + 1))
+        fi
+
         # Deprecated St.BoxLayout vertical: true (use orientation: Clutter.Orientation.VERTICAL)
         if grep -E '\bvertical[[:space:]]*:[[:space:]]*true\b' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
             echo "[WARN] Deprecated St.BoxLayout 'vertical: true' detected ($rel). Use 'orientation: Clutter.Orientation.VERTICAL':"

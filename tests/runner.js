@@ -15,6 +15,7 @@ import './lifecycle.test.js';
 import './async.test.js';
 import './settings.test.js';
 import './mpris.test.js';
+import './artUrlLogic.test.js';
 import './animatorRelayout.test.js';
 import './batteryEfficiency.test.js';
 import './workspaceService.test.js';

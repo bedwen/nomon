@@ -367,6 +367,20 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         );
         settings.bind(SHOW_STATS_KEY, statsTempRow, 'sensitive', Gio.SettingsBindFlags.GET);
         settings.bind(SHOW_STATS_KEY, statsIntervalRow, 'sensitive', Gio.SettingsBindFlags.GET);
+
+        // Media artwork privacy / offline-by-default toggle
+        const mediaGroup = new Adw.PreferencesGroup({
+            title: 'Media Artwork',
+            description: 'Nomon runs offline by default. Local file:// album art always loads offline.',
+        });
+        page.add(mediaGroup);
+        this._addSwitch(
+            mediaGroup,
+            settings,
+            'fetch-remote-art',
+            'Fetch remote album art',
+            'Allow Nomon Island to fetch remote HTTPS MPRIS album art over the network. Disabled by default.'
+        );
     }
 
     _addContainerRow(container, row) {
