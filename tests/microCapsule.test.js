@@ -26,6 +26,7 @@ import {
 import {readTextFile} from '../shared/async.js';
 import {
     canHoverExpand,
+    resolveMicroCapsuleState,
     shouldRestInMicroCapsule,
 } from '../extensions/island/logic/fullscreenPolicy.js';
 import {
@@ -83,6 +84,155 @@ describe('ui/motionLogic.js - Micro-Capsule Resting State Transitions', () => {
                 microPillMode: false,
             }),
             true
+        );
+    });
+
+    test('resolveMicroCapsuleState handles Inset off + top-edge, empty workspace, Inset on, hover reveal, and fullscreen transitions', () => {
+        // Inset off + maximized/top-edge window -> rests in micro-capsule
+        assertDeepEqual(
+            resolveMicroCapsuleState({
+                userMicroPillMode: false,
+                insetActive: false,
+                topEdgeWindowActive: true,
+                monitorInFullscreen: false,
+                mode: 'compact',
+                hovered: false,
+                inOverview: false,
+                menuOpen: false,
+                microRevealed: false,
+                hiddenForFullscreen: false,
+            }),
+            {
+                effectiveMicroMode: true,
+                shouldRestMicro: true,
+                clearMicroRevealed: false,
+            }
+        );
+
+        // Switch to empty workspace (topEdgeWindowActive=false) -> normal compact pill & clears microRevealed
+        assertDeepEqual(
+            resolveMicroCapsuleState({
+                userMicroPillMode: false,
+                insetActive: false,
+                topEdgeWindowActive: false,
+                monitorInFullscreen: false,
+                mode: 'compact',
+                hovered: false,
+                inOverview: false,
+                menuOpen: false,
+                microRevealed: true,
+                hiddenForFullscreen: false,
+            }),
+            {
+                effectiveMicroMode: false,
+                shouldRestMicro: false,
+                clearMicroRevealed: true,
+            }
+        );
+
+        // Inset toggled on -> normal compact pill even while topEdgeWindowActive or userMicroPillMode is true
+        assertDeepEqual(
+            resolveMicroCapsuleState({
+                userMicroPillMode: true,
+                insetActive: true,
+                topEdgeWindowActive: true,
+                monitorInFullscreen: false,
+                mode: 'compact',
+                hovered: false,
+                inOverview: false,
+                menuOpen: false,
+                microRevealed: true,
+                hiddenForFullscreen: false,
+            }),
+            {
+                effectiveMicroMode: false,
+                shouldRestMicro: false,
+                clearMicroRevealed: true,
+            }
+        );
+
+        // Hover reveal while resting in micro-capsule preserves microRevealed during collapse grace window
+        assertDeepEqual(
+            resolveMicroCapsuleState({
+                userMicroPillMode: false,
+                insetActive: false,
+                topEdgeWindowActive: true,
+                monitorInFullscreen: false,
+                mode: 'compact',
+                hovered: false,
+                inOverview: false,
+                menuOpen: false,
+                microRevealed: true,
+                hiddenForFullscreen: false,
+            }),
+            {
+                effectiveMicroMode: true,
+                shouldRestMicro: false,
+                clearMicroRevealed: false,
+            }
+        );
+
+        // Fullscreen hidden -> does not rest in micro-capsule and clears stale microRevealed
+        assertDeepEqual(
+            resolveMicroCapsuleState({
+                userMicroPillMode: false,
+                insetActive: false,
+                topEdgeWindowActive: true,
+                monitorInFullscreen: true,
+                mode: 'compact',
+                hovered: false,
+                inOverview: false,
+                menuOpen: false,
+                microRevealed: true,
+                hiddenForFullscreen: true,
+            }),
+            {
+                effectiveMicroMode: false,
+                shouldRestMicro: false,
+                clearMicroRevealed: true,
+            }
+        );
+
+        // Fullscreen with hide-in-fullscreen=false and user micro-pill-mode=true -> rests in micro-capsule
+        assertDeepEqual(
+            resolveMicroCapsuleState({
+                userMicroPillMode: true,
+                insetActive: true,
+                topEdgeWindowActive: true,
+                monitorInFullscreen: true,
+                mode: 'compact',
+                hovered: false,
+                inOverview: false,
+                menuOpen: false,
+                microRevealed: false,
+                hiddenForFullscreen: false,
+            }),
+            {
+                effectiveMicroMode: true,
+                shouldRestMicro: true,
+                clearMicroRevealed: false,
+            }
+        );
+
+        // Overview or expanded mode clears microRevealed and shows full pill
+        assertDeepEqual(
+            resolveMicroCapsuleState({
+                userMicroPillMode: true,
+                insetActive: false,
+                topEdgeWindowActive: false,
+                monitorInFullscreen: false,
+                mode: 'compact',
+                hovered: false,
+                inOverview: true,
+                menuOpen: false,
+                microRevealed: true,
+                hiddenForFullscreen: false,
+            }),
+            {
+                effectiveMicroMode: true,
+                shouldRestMicro: false,
+                clearMicroRevealed: true,
+            }
         );
     });
 });
@@ -213,8 +363,12 @@ describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
             'MicroCapsuleView must set a meaningful accessible_name');
 
         // Extracted controllers + IslandShell wire 3-tier hover/click/collapse, preserve affectsStruts: false, and clean up timers
-        assert(revealSrc.includes('shouldRestInMicroCapsule('),
-            'IslandRevealController must evaluate resting state via shouldRestInMicroCapsule()');
+        assert(revealSrc.includes('resolveMicroCapsuleState('),
+            'IslandRevealController must evaluate micro-capsule policy via resolveMicroCapsuleState()');
+        assert(revealSrc.includes('_reconcileMicroCapsule('),
+            'IslandRevealController must reconcile micro-capsule state through a single idempotent _reconcileMicroCapsule() method');
+        assert(!revealSrc.includes('onClearMicroReveal'),
+            'IslandRevealController must not rely on ad-hoc onClearMicroReveal patch callbacks');
         assert(geomSrc.includes('computeMicroCapsuleStyle('),
             'IslandGeometryCalculator must compute micro-capsule styling via computeMicroCapsuleStyle()');
         assert(geomSrc.includes('computeMicroCapsuleWidth('),

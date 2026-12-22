@@ -194,3 +194,39 @@ export function isWindowTouchingTopEdge(
 
     return Boolean(overlapsHorizontally && touchesTop);
 }
+
+/**
+ * Pure window eligibility filter for primary-monitor top-edge and covering
+ * window detection.
+ *
+ * Excludes minimized windows, windows not showing on the active workspace,
+ * skip-taskbar windows, override-redirect windows, non-normal window types
+ * (docks, desktop, popups, dialogs, tooltips), and sticky desktop/overlay
+ * windows placed on all workspaces (e.g. Desktop Icons NG / DING background
+ * windows). Keeps genuine maximized, tiled, or fullscreen user windows on the
+ * active workspace eligible.
+ */
+export function isEligibleTopEdgeWindow(info, {normalWindowType = 0} = {}) {
+    if (!info || typeof info !== 'object')
+        return false;
+
+    if (info.isMinimized)
+        return false;
+
+    if (info.showingOnWorkspace === false)
+        return false;
+
+    if (info.isSkipTaskbar)
+        return false;
+
+    if (info.isOverrideRedirect)
+        return false;
+
+    if (info.windowType !== normalWindowType)
+        return false;
+
+    if (info.isOnAllWorkspaces)
+        return false;
+
+    return true;
+}

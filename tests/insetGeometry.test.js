@@ -38,6 +38,7 @@ import {
     isEligibleWindow,
     isTrackableWindow,
     isValidTileSlot,
+    isWindowCoveringWorkArea,
     normalizeAccelerator,
     normalizeGaps,
     rectsMatch,
@@ -481,6 +482,63 @@ describe('insetGeometry: rectsMatch & isEligibleWindow', () => {
             src.includes('this._scheduleApply(metaWindow, deferred.slot'),
             'windowInsetService must schedule deferred slot application via _scheduleApply'
         );
+        assert(
+            src.includes('isWindowCoveringWorkArea('),
+            'windowInsetService must detect unmaximized work-area-covering windows when re-enabling Inset'
+        );
+        assert(
+            src.includes('!this._paddedMaximized.has(metaWindow)'),
+            'windowInsetService must not drop deferred auto-maximize retries after unmaximize already ran'
+        );
+        assert(
+            src.includes('moveToTarget(false, true)'),
+            'windowInsetService must recompute fresh workArea and clearances on UNMAXIMIZE_CONFIRM_DELAY_MS'
+        );
+    });
+
+    test('isWindowCoveringWorkArea matches edge-to-edge fill windows and excludes floating, half-tiled, and already-padded windows', () => {
+        const fullWorkArea = {x: 0, y: 0, width: 1920, height: 1080};
+        const dockedWorkArea = {x: 70, y: 0, width: 1850, height: 1080};
+
+        // Exact edge-to-edge full-workarea window
+        assertEqual(
+            isWindowCoveringWorkArea({x: 0, y: 0, width: 1920, height: 1080}, fullWorkArea),
+            true
+        );
+        // Slightly inset within tolerance (e.g. fractional scaling rounding)
+        assertEqual(
+            isWindowCoveringWorkArea({x: 2, y: 2, width: 1916, height: 1076}, fullWorkArea),
+            true
+        );
+        // Pre-dock edge-to-edge window after dock appears and shrinks workArea
+        assertEqual(
+            isWindowCoveringWorkArea({x: 0, y: 0, width: 1920, height: 1080}, dockedWorkArea),
+            true
+        );
+
+        // Already padded window (y=52 below Island clearance) is not edge-to-edge
+        assertEqual(
+            isWindowCoveringWorkArea({x: 12, y: 52, width: 1896, height: 1016}, fullWorkArea),
+            false
+        );
+        // Small floating window in top-left or center is excluded
+        assertEqual(
+            isWindowCoveringWorkArea({x: 0, y: 0, width: 800, height: 600}, fullWorkArea),
+            false
+        );
+        assertEqual(
+            isWindowCoveringWorkArea({x: 200, y: 150, width: 900, height: 600}, fullWorkArea),
+            false
+        );
+        // Left-half tiled window is excluded
+        assertEqual(
+            isWindowCoveringWorkArea({x: 0, y: 0, width: 960, height: 1080}, fullWorkArea),
+            false
+        );
+        // Invalid inputs safely return false
+        assertEqual(isWindowCoveringWorkArea(null, fullWorkArea), false);
+        assertEqual(isWindowCoveringWorkArea(fullWorkArea, null), false);
+        assertEqual(isWindowCoveringWorkArea({x: 0, y: 0, width: 0, height: 1080}, fullWorkArea), false);
     });
 });
 

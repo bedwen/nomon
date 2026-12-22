@@ -9,7 +9,7 @@
 
 import {
     FULLSCREEN_PHASES,
-    shouldRestInMicroCapsule,
+    resolveMicroCapsuleState,
 } from '../logic/fullscreenPolicy.js';
 import {MICRO_CAPSULE_COLLAPSE_DELAY_MS} from '../logic/pillStyleLogic.js';
 import {
@@ -122,9 +122,6 @@ export class IslandRevealController {
             motionEventType,
             eventPropagate,
             onCancelAllHoverTimers: () => this._cancelAllHoverTimers(),
-            onClearMicroReveal: () => {
-                this._state.microRevealed = false;
-            },
             onCollapseToCompact: () => this.setMode('compact'),
             onClearShrinking: () => {
                 this.clearShrinkingFromExpanded();
@@ -230,31 +227,41 @@ export class IslandRevealController {
         return Boolean(pill) && !this._isObjectDisposed(pill);
     }
 
-    isMicroPillMode() {
-        if (!this._hasMicroCapsuleView)
-            return false;
+    _resolveMicroPolicy({ignoreReveal = false} = {}) {
+        if (!this._hasMicroCapsuleView) {
+            return {
+                effectiveMicroMode: false,
+                shouldRestMicro: false,
+                clearMicroRevealed: true,
+            };
+        }
 
-        const settingEnabled = Boolean(
+        const pill = this._getPill?.();
+        const pillHovered = Boolean(pill && !this._isObjectDisposed(pill) && pill.hover);
+        const userMicroPillMode = Boolean(
             typeof this._settings.get_boolean === 'function' &&
             this._settings.get_boolean('micro-pill-mode')
         );
 
-        // While Nomon Inset framing is active outside fullscreen, show the full
-        // compact pill above inset windows without mutating the user's
-        // micro-pill-mode preference.
-        if (this._state.insetActive && !this._fullscreenState.monitorInFullscreen)
-            return false;
+        return resolveMicroCapsuleState({
+            userMicroPillMode,
+            insetActive: this._state.insetActive,
+            topEdgeWindowActive: this._state.topEdgeWindowActive,
+            monitorInFullscreen: this._fullscreenState.monitorInFullscreen,
+            mode: this._state.mode,
+            hovered: Boolean(!ignoreReveal && pillHovered),
+            inOverview: this._state.inOverview,
+            menuOpen: this._state.menuOpen,
+            microRevealed: Boolean(!ignoreReveal && this._state.microRevealed),
+            fullscreenPeek: this._fullscreenState.isRevealed,
+            fullscreenNotificationReveal:
+                this._fullscreenState.phase === FULLSCREEN_PHASES.REVEALED_NOTIFICATION,
+            hiddenForFullscreen: this.hiddenForFullscreen,
+        });
+    }
 
-        if (settingEnabled)
-            return true;
-
-        // When a window touches the primary monitor's top edge (e.g. zero-inset
-        // edge-to-edge tiling while the top panel is hidden) and Inset framing
-        // is off, rest in micro-capsule to avoid overlapping window titlebars.
-        return Boolean(
-            this._state.topEdgeWindowActive &&
-            !this._fullscreenState.monitorInFullscreen
-        );
+    isMicroPillMode() {
+        return this._resolveMicroPolicy().effectiveMicroMode;
     }
 
     setInsetActive(active) {
@@ -262,26 +269,11 @@ export class IslandRevealController {
         if (this._state.insetActive === next)
             return;
         this._state.insetActive = next;
-        this.syncMicroPillMode();
+        this._reconcileMicroCapsule({immediate: false, relayoutIfUnchanged: true});
     }
 
     shouldBeMicroCapsule({ignoreReveal = false} = {}) {
-        const pill = this._getPill?.();
-        const pillHovered = Boolean(pill && !this._isObjectDisposed(pill) && pill.hover);
-        return shouldRestInMicroCapsule({
-            microPillMode: this.isMicroPillMode(),
-            mode: this._state.mode,
-            hovered: Boolean(
-                !ignoreReveal &&
-                (this._state.microRevealed || pillHovered)
-            ),
-            inOverview: this._state.inOverview,
-            menuOpen: this._state.menuOpen,
-            fullscreenPeek: this._fullscreenState.isRevealed,
-            fullscreenNotificationReveal:
-                this._fullscreenState.phase === FULLSCREEN_PHASES.REVEALED_NOTIFICATION,
-            hiddenForFullscreen: this.hiddenForFullscreen,
-        });
+        return this._resolveMicroPolicy({ignoreReveal}).shouldRestMicro;
     }
 
     cancelMicroCollapseTimer() {
@@ -354,19 +346,28 @@ export class IslandRevealController {
         });
     }
 
-    syncMicroCapsuleState({animate = true, kind = null} = {}) {
+    _reconcileMicroCapsule({immediate = false, kind = null, relayoutIfUnchanged = false} = {}) {
         if (!this._hasLivePill())
             return false;
 
-        const nextMicro = this.shouldBeMicroCapsule();
-        if (this._state.isMicroCapsule === nextMicro)
+        const policy = this._resolveMicroPolicy();
+        if (policy.clearMicroRevealed) {
+            this.cancelMicroCollapseTimer();
+            this._state.microRevealed = false;
+        }
+
+        const nextMicro = policy.shouldRestMicro;
+        if (this._state.isMicroCapsule === nextMicro) {
+            if (relayoutIfUnchanged)
+                this._onRelayout?.(!immediate, kind ?? 'resize');
             return false;
+        }
 
         this._state.isMicroCapsule = nextMicro;
         if (this._state.mode === 'compact') {
             this._onMicroCapsuleChanged?.({
                 isMicroCapsule: nextMicro,
-                animate: Boolean(animate && !this.hiddenForFullscreen),
+                animate: Boolean(!immediate && !this.hiddenForFullscreen),
                 kind: kind ?? (nextMicro ? 'collapse' : 'expand'),
             });
         }
@@ -374,19 +375,18 @@ export class IslandRevealController {
         return true;
     }
 
+    syncMicroCapsuleState({animate = true, kind = null} = {}) {
+        return this._reconcileMicroCapsule({immediate: !animate, kind});
+    }
+
     syncMicroPillMode() {
         if (!this._hasLivePill())
             return;
 
-        if (!this.isMicroPillMode()) {
-            this.cancelMicroCollapseTimer();
+        if (!this._getPill().hover)
             this._state.microRevealed = false;
-        } else if (!this._getPill().hover) {
-            this._state.microRevealed = false;
-        }
 
-        if (!this.syncMicroCapsuleState({animate: true}))
-            this._onRelayout?.(true, 'resize');
+        this._reconcileMicroCapsule({immediate: false, relayoutIfUnchanged: true});
     }
 
     revealMicroCapsuleOnHover() {
@@ -439,7 +439,7 @@ export class IslandRevealController {
         if (this._state.menuOpen) {
             this.cancelFullscreenHideTimer();
             this.cancelMicroCollapseTimer();
-            this.syncMicroCapsuleState({animate: true, kind: 'expand'});
+            this._reconcileMicroCapsule({immediate: false, kind: 'expand'});
             return;
         }
 
@@ -448,6 +448,8 @@ export class IslandRevealController {
             !this._getPill().hover &&
             !this._fullscreenState.isRevealed)
             this.scheduleMicroCollapse();
+        else
+            this._reconcileMicroCapsule({immediate: false});
 
         this._fullscreen.scheduleRehideIfEligible(FULLSCREEN_REHIDE_DELAY_MS);
     }
@@ -492,8 +494,11 @@ export class IslandRevealController {
 
         this._fullscreen.setOverview(inOverview);
 
-        if (!this.syncMicroCapsuleState({animate: !wasHidden, kind: 'overview'}))
-            this._onRelayout?.(!wasHidden, 'overview');
+        this._reconcileMicroCapsule({
+            immediate: wasHidden,
+            kind: 'overview',
+            relayoutIfUnchanged: true,
+        });
         this.applyVisibility();
     }
 
@@ -504,24 +509,17 @@ export class IslandRevealController {
         monitorHasTopEdgeWindow = undefined,
         topPanelHidden = undefined,
     } = {}) {
-        const prevTopEdge = this._state.topEdgeWindowActive;
         if (monitorHasTopEdgeWindow !== undefined)
             this._state.topEdgeWindowActive = Boolean(monitorHasTopEdgeWindow);
 
-        const snapshot = this._fullscreen.setFullscreenState({
+        this._fullscreen.setFullscreenState({
             monitorInFullscreen,
             hideInFullscreen,
             monitorHasCoveringWindow,
             topPanelHidden,
         });
-        if (this.hiddenForFullscreen) {
-            this._state.microRevealed = false;
-        } else if (snapshot && !snapshot.effectiveFullscreenHiding) {
-            if (prevTopEdge !== this._state.topEdgeWindowActive)
-                this.syncMicroPillMode();
-            else
-                this.syncMicroCapsuleState({animate: true});
-        }
+
+        this._reconcileMicroCapsule({immediate: false});
     }
 
     syncFullscreenHoverReveal() {

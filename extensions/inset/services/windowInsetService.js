@@ -20,12 +20,14 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     DEFAULT_RECT_TOLERANCE_PX,
+    DEFAULT_WORKAREA_COVER_TOLERANCE_PX,
     TILE_SLOTS,
     computePaddedRect,
     computeTiledRect,
     isEligibleWindow,
     isTrackableWindow,
     isValidTileSlot,
+    isWindowCoveringWorkArea,
     rectsMatch,
     sanitizeScaleFactor,
     shouldApplyDockClearance,
@@ -445,6 +447,22 @@ export class WindowInsetService {
         };
     }
 
+    _isWindowCoveringMonitorWorkArea(metaWindow) {
+        if (!this._isWindowEligible(metaWindow))
+            return false;
+
+        const context = this._getMonitorContext(metaWindow);
+        if (!context)
+            return false;
+
+        const frameRect = readFrameRect(metaWindow);
+        if (!frameRect)
+            return false;
+
+        const tolerance = Math.round(DEFAULT_WORKAREA_COVER_TOLERANCE_PX * context.scaleFactor);
+        return isWindowCoveringWorkArea(frameRect, context.workArea, tolerance);
+    }
+
     _trackExistingWindows() {
         let actors = [];
         try {
@@ -461,8 +479,15 @@ export class WindowInsetService {
                 : null;
             if (metaWindow) {
                 this._trackWindow(metaWindow);
-                if (this._isAutoPadEnabled() && isWindowMaximized(metaWindow))
+                if (!this._isAutoPadEnabled())
+                    continue;
+
+                if (isWindowMaximized(metaWindow)) {
                     this._scheduleApply(metaWindow, TILE_SLOTS.FILL, {fromAutoMaximize: true});
+                } else if (!this._managedSlots.has(metaWindow) &&
+                    this._isWindowCoveringMonitorWorkArea(metaWindow)) {
+                    this._scheduleApply(metaWindow, TILE_SLOTS.FILL, {fromAutoMaximize: false});
+                }
             }
         }
     }
@@ -721,44 +746,53 @@ export class WindowInsetService {
         if (!this._isWindowEligible(metaWindow))
             return false;
 
-        if (fromAutoMaximize && !isWindowMaximized(metaWindow))
+        if (fromAutoMaximize && !isWindowMaximized(metaWindow) && !this._paddedMaximized.has(metaWindow))
             return false;
 
-        const context = this._getMonitorContext(metaWindow);
-        if (!context)
-            return false;
+        const computeTargetRect = (useGaps = null, useClearances = null) => {
+            const ctx = this._getMonitorContext(metaWindow);
+            if (!ctx)
+                return null;
+
+            const resolvedGaps = useGaps ?? this._readGapSettings();
+            const resolvedClearances = useClearances ?? this._getEnvironmentClearances?.() ?? {};
+            const dockApplies = shouldApplyDockClearance({
+                isPrimaryMonitor: ctx.isPrimaryMonitor,
+                monitorIndex: ctx.monitorIndex,
+                primaryIndex: ctx.primaryIndex,
+                dockMultiMonitor: resolvedClearances.dockMultiMonitor,
+                dockPreferredMonitor: resolvedClearances.dockPreferredMonitor,
+            });
+            const geometryOptions = {
+                isPrimaryMonitor: ctx.isPrimaryMonitor,
+                detectedIslandClearance: resolvedClearances.detectedIslandClearance,
+                dockEdge: dockApplies ? resolvedClearances.dockEdge : undefined,
+                detectedDockClearance: dockApplies ? resolvedClearances.detectedDockClearance : 0,
+                scaleFactor: ctx.scaleFactor,
+            };
+            return slot === TILE_SLOTS.FILL
+                ? computePaddedRect(ctx.workArea, resolvedGaps, geometryOptions)
+                : computeTiledRect(ctx.workArea, slot, resolvedGaps, geometryOptions);
+        };
 
         if (!this._managedSlots.has(metaWindow) && !isWindowMaximized(metaWindow))
             this._recordPreMaximizeBounds(metaWindow);
 
-        const resolvedGaps = gaps ?? this._readGapSettings();
-        const resolvedClearances = envClearances ?? this._getEnvironmentClearances?.() ?? {};
-        const dockApplies = shouldApplyDockClearance({
-            isPrimaryMonitor: context.isPrimaryMonitor,
-            monitorIndex: context.monitorIndex,
-            primaryIndex: context.primaryIndex,
-            dockMultiMonitor: resolvedClearances.dockMultiMonitor,
-            dockPreferredMonitor: resolvedClearances.dockPreferredMonitor,
-        });
-        const geometryOptions = {
-            isPrimaryMonitor: context.isPrimaryMonitor,
-            detectedIslandClearance: resolvedClearances.detectedIslandClearance,
-            dockEdge: dockApplies ? resolvedClearances.dockEdge : undefined,
-            detectedDockClearance: dockApplies ? resolvedClearances.detectedDockClearance : 0,
-            scaleFactor: context.scaleFactor,
-        };
-        const targetRect = slot === TILE_SLOTS.FILL
-            ? computePaddedRect(context.workArea, resolvedGaps, geometryOptions)
-            : computeTiledRect(context.workArea, slot, resolvedGaps, geometryOptions);
-
-        if (!targetRect)
+        const initialTargetRect = computeTargetRect(gaps, envClearances);
+        if (!initialTargetRect)
             return false;
 
         this._adjustingWindows.add(metaWindow);
         const wasMaximized = isWindowMaximized(metaWindow);
 
-        const moveToTarget = (animate = false) => {
+        const moveToTarget = (animate = false, fresh = false) => {
             if (this._tracker.disposed || isObjectDisposed(metaWindow))
+                return;
+            if (fresh && !this._managedSlots.has(metaWindow))
+                return;
+
+            const targetRect = fresh ? computeTargetRect() : initialTargetRect;
+            if (!targetRect)
                 return;
 
             const currentRect = readFrameRect(metaWindow);
@@ -780,7 +814,7 @@ export class WindowInsetService {
         };
 
         try {
-            moveToTarget(true);
+            moveToTarget(true, false);
             this._managedSlots.set(metaWindow, slot);
             if (fromAutoMaximize)
                 this._paddedMaximized.add(metaWindow);
@@ -804,11 +838,12 @@ export class WindowInsetService {
 
             if (wasMaximized) {
                 // On Wayland, unmaximize() queues an async configure that can
-                // overwrite a same-tick move_resize_frame(). Confirm once the
-                // compositor settles, then release the re-entrancy guard.
+                // overwrite a same-tick move_resize_frame(). Recompute fresh
+                // workArea/clearances once the compositor settles, then release
+                // the re-entrancy guard.
                 this._tracker.timeout(UNMAXIMIZE_CONFIRM_DELAY_MS, () => {
                     try {
-                        moveToTarget(false);
+                        moveToTarget(false, true);
                     } catch (err) {
                         console.error('[Nomon Inset] Failed to confirm window bounds:', err);
                     } finally {
