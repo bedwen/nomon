@@ -1,6 +1,11 @@
 [
   {
     "date": "2026-12-22",
+    "title": "Island & Inset",
+    "description": "Fixed Island staying in micro-capsule mode on empty workspaces when Inset is disabled, and ensured re-enabling Inset cleanly pads both maximized and edge-to-edge windows below the pill and dock."
+  },
+  {
+    "date": "2026-12-22",
     "title": "Island",
     "description": "Fixed Quick Settings and Calendar popups aligning to the right side of the screen instead of centering cleanly beneath Nomon Island when opened from the capsule."
   },
