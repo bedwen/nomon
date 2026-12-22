@@ -182,7 +182,7 @@ export default class NomonClipPreferences extends ExtensionPreferences {
             const val = shortcutRow.get_text().trim();
             if (val) {
                 settings.set_strv(TOGGLE_SHORTCUT_KEY, [val]);
-                window.add_toast(new Adw.Toast({title: `Shortcut updated to ${val}`}));
+                window.add_toast(new Adw.Toast({title: `Shortcut updated to ${val}`, use_markup: false}));
             }
         });
         shortcutGroup.add(shortcutRow);

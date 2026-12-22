@@ -420,6 +420,21 @@ visual_harness_init() {
         return 1
     fi
 
+    local ext_registered=false
+    for _ in $(seq 1 40); do
+        if shell_eval "Boolean(Main.extensionManager && Main.extensionManager.lookup('${UUID}'))" \
+            | grep -qE "^\(true,[[:space:]]*['\"]?true['\"]?\)" \
+            || grep -q 'GNOME Shell started' "$LOG_FILE" 2>/dev/null; then
+            ext_registered=true
+            break
+        fi
+        sleep 0.25
+    done
+
+    if [[ "$ext_registered" != "true" ]]; then
+        echo "[scenario] WARN: Extension $UUID not yet registered in Main.extensionManager.lookup(); continuing with enable." >&2
+    fi
+
     gnome-extensions enable "$UUID" >/dev/null 2>&1 || true
     if ! verify_extension_enabled; then
         return 1

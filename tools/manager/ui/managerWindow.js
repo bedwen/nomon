@@ -21,7 +21,6 @@ import {
 import {PreviewCard} from './previewCard.js';
 import {buildManagerCssForTheme} from './styles.js';
 
-const WORDMARK_PIXEL_SIZE = 62;
 const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
 
 const PILL_TONE_CLASSES = [
@@ -91,6 +90,7 @@ export class NomonManagerWindow {
         this._suppressDetailSwitch = false;
         this._extensions = [];
         this._selectedUuid = null;
+        this._hasInitialRender = false;
         this._pendingToggles = new Set();
         this._pendingToggleTargets = new Map();
         this._shellConnected = false;
@@ -103,7 +103,6 @@ export class NomonManagerWindow {
         this._styleManager = Adw.StyleManager.get_default();
         this._themeState = resolveThemeState(this._styleManager);
         this._cssProvider = null;
-        this._wordmarkImage = null;
         this._wordmarkLabel = null;
         this._registerAppIcon();
         this._installCss();
@@ -136,31 +135,12 @@ export class NomonManagerWindow {
             margin_start: 10,
         });
 
-        if (this._wordmarkPath) {
-            this._wordmarkImage = Gtk.Image.new_from_file(this._wordmarkPath);
-            this._wordmarkImage.pixel_size = WORDMARK_PIXEL_SIZE;
-            this._wordmarkImage.halign = Gtk.Align.CENTER;
-            this._wordmarkImage.valign = Gtk.Align.CENTER;
-            this._wordmarkImage.margin_top = 1;
-            brandBox.append(this._wordmarkImage);
-
-            // Fallback text wordmark used in light/high-contrast modes where the
-            // dark-stroked SVG media query is not evaluated by librsvg.
-            this._wordmarkLabel = new Gtk.Label({
-                label: 'nomon',
-                css_classes: ['nomon-manager-brand-wordmark'],
-                valign: Gtk.Align.CENTER,
-                visible: false,
-            });
-            brandBox.append(this._wordmarkLabel);
-            this._syncWordmarkVisibility();
-        } else {
-            brandBox.append(new Gtk.Label({
-                label: 'nomon',
-                css_classes: ['nomon-manager-brand-wordmark'],
-                valign: Gtk.Align.CENTER,
-            }));
-        }
+        this._wordmarkLabel = new Gtk.Label({
+            label: 'nomon',
+            css_classes: ['nomon-manager-brand-wordmark'],
+            valign: Gtk.Align.CENTER,
+        });
+        brandBox.append(this._wordmarkLabel);
 
         brandBox.append(new Gtk.Label({
             label: 'manager',
@@ -196,7 +176,7 @@ export class NomonManagerWindow {
     showToast(message, timeout = 3) {
         if (!this._toastOverlay || this._tracker.disposed)
             return;
-        this._toastOverlay.add_toast(new Adw.Toast({title: message, timeout}));
+        this._toastOverlay.add_toast(new Adw.Toast({title: message, timeout, use_markup: false}));
     }
 
     setConnectionBanner(connected, errorMessage = null) {
@@ -268,11 +248,25 @@ export class NomonManagerWindow {
         if (userExtensionsDisabled !== undefined)
             this._userExtensionsDisabled = Boolean(userExtensionsDisabled);
 
+        const isInitialRender = this._hasInitialRender === false;
+        this._hasInitialRender = true;
         this._extensions = extensions;
         this._selectedUuid = selectedUuid;
 
-        this._reconcileSidebarRows();
-        this._syncSelectedDetail();
+        if (isInitialRender) {
+            this._sidebarStack?.set_transition_type?.(Gtk.StackTransitionType.NONE);
+            this._detailStack?.set_transition_type?.(Gtk.StackTransitionType.NONE);
+        }
+
+        try {
+            this._reconcileSidebarRows();
+            this._syncSelectedDetail();
+        } finally {
+            if (isInitialRender) {
+                this._sidebarStack?.set_transition_type?.(Gtk.StackTransitionType.CROSSFADE);
+                this._detailStack?.set_transition_type?.(Gtk.StackTransitionType.CROSSFADE);
+            }
+        }
     }
 
     async withActionLoading(actionKey, fn, loadingLabel = null) {
@@ -403,14 +397,6 @@ export class NomonManagerWindow {
         });
     }
 
-    _syncWordmarkVisibility() {
-        if (!this._wordmarkImage || !this._wordmarkLabel)
-            return;
-        const useSvg = Boolean(this._themeState?.dark);
-        this._wordmarkImage.visible = useSvg;
-        this._wordmarkLabel.visible = !useSvg;
-    }
-
     _applyThemeClasses(themeState) {
         if (!this._window)
             return;
@@ -442,7 +428,6 @@ export class NomonManagerWindow {
         const nextTheme = resolveThemeState(this._styleManager);
         this._themeState = nextTheme;
         this._applyThemeClasses(nextTheme);
-        this._syncWordmarkVisibility();
         if (this._cssProvider)
             this._cssProvider.load_from_string(buildManagerCssForTheme(nextTheme));
         this._previewCard?.setTheme(nextTheme);
@@ -611,6 +596,10 @@ export class NomonManagerWindow {
             transition_type: Gtk.StackTransitionType.CROSSFADE,
             vexpand: true,
         });
+
+        // Blank placeholder shown before the first renderState() completes so
+        // startup never flashes "No Nomon Extensions Found".
+        this._detailStack.add_named(new Gtk.Box(), 'loading');
 
         this._emptyDetailPage = new Adw.StatusPage({
             icon_name: 'application-x-addon-symbolic',
@@ -1173,6 +1162,8 @@ export class NomonManagerWindow {
     _syncSelectedDetail() {
         const ext = this._getSelectedExtension();
         if (!ext) {
+            if (this._hasInitialRender === false)
+                return;
             this._emptyDetailPage.description = this._shellConnected
                 ? 'Install a @nomon.local extension or run "make new NAME=sample" to scaffold one.'
                 : 'GNOME Shell D-Bus is unavailable and no local repository extensions were found.';

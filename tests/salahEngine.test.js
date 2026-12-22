@@ -626,6 +626,47 @@ describe('Prayer Engine: Timezones, Extreme Longitude & Sliding Window', () => {
         const cd = formatCountdown(afterIsha.remainingMs);
         assert(cd.hours >= 7 && cd.hours <= 10, `Unexpected overnight countdown: ${cd.label}`);
     });
+
+    test('getNextSalah never returns null for Tokyo, Sydney, or far-west coordinates evaluated on a UTC host', () => {
+        const cities = [
+            {name: 'Tokyo (UTC+9)', latitude: 35.6762, longitude: 139.6503},
+            {name: 'Sydney (UTC+11)', latitude: -33.8688, longitude: 151.2093},
+            {name: 'Honolulu (UTC-10)', latitude: 21.3069, longitude: -157.8583},
+        ];
+
+        for (const city of cities) {
+            for (let hour = 0; hour < 24; hour++) {
+                const nowMs = Date.UTC(2026, 11, 20, hour, 30, 0);
+                const next = getNextSalah(nowMs, {
+                    latitude: city.latitude,
+                    longitude: city.longitude,
+                    utcOffsetMinutes: 0,
+                    method: 'MWL',
+                });
+                assert(
+                    next !== null,
+                    `${city.name} at ${String(hour).padStart(2, '0')}:30 UTC returned null`
+                );
+                assert(
+                    next.remainingMs > 0 && next.remainingMs < 24 * 3600_000,
+                    `${city.name} at ${hour}:30 UTC had invalid remainingMs=${next.remainingMs}`
+                );
+
+                const nextNoSunrise = getNextSalah(nowMs, {
+                    latitude: city.latitude,
+                    longitude: city.longitude,
+                    utcOffsetMinutes: 0,
+                    method: 'MWL',
+                    includeSunrise: false,
+                });
+                assert(nextNoSunrise !== null, `${city.name} includeSunrise=false returned null`);
+                assert(
+                    nextNoSunrise.name !== 'sunrise',
+                    `${city.name} includeSunrise=false must skip sunrise`
+                );
+            }
+        }
+    });
 });
 
 describe('Prayer Engine: Real-World Global City Benchmark', () => {

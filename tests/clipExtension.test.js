@@ -30,6 +30,7 @@ import {
     deserializeHistory,
     filterClipItems,
     removeClipItem,
+    resolveEmptyStateMessage,
     serializeHistory,
     togglePinItem,
 } from '../extensions/clip/logic/clipStore.js';
@@ -226,6 +227,22 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
         assertDeepEqual(
             restoreClaimedBindings(['<Super>m', '<super>v'], ['<Super>v']),
             ['<Super>m', '<super>v']
+        );
+    });
+
+    test('resolveEmptyStateMessage distinguishes truly empty history from active search or filter', async () => {
+        assertEqual(resolveEmptyStateMessage(), 'No clipboard entries yet');
+        assertEqual(resolveEmptyStateMessage({query: '', tab: 'all'}), 'No clipboard entries yet');
+        assertEqual(resolveEmptyStateMessage({query: '   ', tab: 'all'}), 'No clipboard entries yet');
+        assertEqual(resolveEmptyStateMessage({query: 'needle', tab: 'all'}), 'No matching entries');
+        assertEqual(resolveEmptyStateMessage({query: '', tab: 'pinned'}), 'No matching entries');
+        assertEqual(resolveEmptyStateMessage({query: '', tab: 'images'}), 'No matching entries');
+        assertEqual(resolveEmptyStateMessage({query: 'foo', tab: 'links'}), 'No matching entries');
+
+        const viewSrc = await readTextFile('extensions/clip/ui/clipPaletteView.js');
+        assert(
+            viewSrc.includes('resolveEmptyStateMessage('),
+            'clipPaletteView.js must use resolveEmptyStateMessage() for empty state text'
         );
     });
 

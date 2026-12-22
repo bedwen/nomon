@@ -14,6 +14,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
+import {resolveEmptyStateMessage} from '../logic/clipStore.js';
 import {resolveItemPreviewModel} from '../logic/imagePreview.js';
 import {computePaletteRect} from '../logic/paletteGeometry.js';
 
@@ -370,7 +371,7 @@ export class ClipPaletteView {
         }
     }
 
-    renderItems(items = []) {
+    renderItems(items = [], {query = null, tab = null} = {}) {
         this._rowScope?.dispose();
         this._rowScope = this._tracker.createScope();
         this._listBox.destroy_all_children();
@@ -379,6 +380,8 @@ export class ClipPaletteView {
         this._selectedIndex = Math.min(this._selectedIndex, Math.max(0, this._items.length - 1));
 
         if (this._items.length === 0) {
+            const activeQuery = query !== null ? query : (this._searchEntry?.get_text?.() ?? '');
+            const activeTab = tab !== null ? tab : this._activeTab;
             const empty = new St.BoxLayout({
                 style_class: 'nomon-clip-empty',
                 orientation: Clutter.Orientation.VERTICAL,
@@ -393,7 +396,7 @@ export class ClipPaletteView {
             }));
             empty.add_child(new St.Label({
                 style_class: 'nomon-clip-empty-label',
-                text: 'No clipboard entries yet',
+                text: resolveEmptyStateMessage({query: activeQuery, tab: activeTab}),
                 x_align: Clutter.ActorAlign.CENTER,
             }));
             this._listBox.add_child(empty);

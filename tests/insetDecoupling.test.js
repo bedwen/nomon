@@ -445,6 +445,79 @@ describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
             'FullscreenService must detect and emit monitorHasTopEdgeWindow'
         );
     });
+
+    test('WindowInsetService._attachAutoPadTracking schedules auto-pad FILL for already-maximized new windows only when enabled', async () => {
+        const src = await readTextFile('extensions/inset/services/windowInsetService.js');
+        const attachMatch = src.match(/_attachAutoPadTracking\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(attachMatch, 'WindowInsetService must define _attachAutoPadTracking()');
+        const attachBody = attachMatch[0];
+
+        assert(
+            attachBody.includes("scope.connect(this._display, 'window-created'"),
+            '_attachAutoPadTracking() must connect to display window-created'
+        );
+        assert(
+            attachBody.includes('this._trackWindow(metaWindow)'),
+            'window-created handler must track the newly created window'
+        );
+        assert(
+            attachBody.includes('if (this._isAutoPadEnabled() && isWindowMaximized(metaWindow))'),
+            'window-created handler must check _isAutoPadEnabled() && isWindowMaximized(metaWindow) after _trackWindow()'
+        );
+        assert(
+            attachBody.includes('this._scheduleApply(metaWindow, TILE_SLOTS.FILL, {fromAutoMaximize: true})'),
+            'window-created handler must schedule TILE_SLOTS.FILL with {fromAutoMaximize: true}'
+        );
+
+        // Behavioral verification of the window-created auto-pad decision matrix
+        const simulateWindowCreated = ({autoTileEnabled, autoPadMaximize, insetEnabled, isMaximized}) => {
+            const scheduled = [];
+            const tracked = [];
+            const isAutoPadEnabled = () => shouldWindowInsetTrackWindows({
+                autoTileEnabled,
+                autoPadMaximize,
+                insetEnabled,
+            });
+            const metaWindow = {id: 1, is_maximized: () => isMaximized};
+
+            if (!isAutoPadEnabled())
+                return {tracked, scheduled};
+            tracked.push(metaWindow);
+            if (isAutoPadEnabled() && metaWindow.is_maximized())
+                scheduled.push({slot: TILE_SLOTS.FILL, fromAutoMaximize: true});
+            return {tracked, scheduled};
+        };
+
+        // Already-maximized new window with auto-pad-maximize + inset-enabled -> scheduled
+        const enabledMax = simulateWindowCreated({
+            autoTileEnabled: false,
+            autoPadMaximize: true,
+            insetEnabled: true,
+            isMaximized: true,
+        });
+        assertEqual(enabledMax.tracked.length, 1);
+        assertDeepEqual(enabledMax.scheduled, [{slot: TILE_SLOTS.FILL, fromAutoMaximize: true}]);
+
+        // Normal (non-maximized) new window -> tracked, not auto-padded immediately
+        const enabledNormal = simulateWindowCreated({
+            autoTileEnabled: false,
+            autoPadMaximize: true,
+            insetEnabled: true,
+            isMaximized: false,
+        });
+        assertEqual(enabledNormal.tracked.length, 1);
+        assertEqual(enabledNormal.scheduled.length, 0);
+
+        // Disabled via auto-pad-maximize=false, inset-enabled=false, or auto-tile=true -> never scheduled
+        for (const disabledCase of [
+            {autoTileEnabled: false, autoPadMaximize: false, insetEnabled: true, isMaximized: true},
+            {autoTileEnabled: false, autoPadMaximize: true, insetEnabled: false, isMaximized: true},
+            {autoTileEnabled: true, autoPadMaximize: true, insetEnabled: true, isMaximized: true},
+        ]) {
+            const res = simulateWindowCreated(disabledCase);
+            assertEqual(res.scheduled.length, 0);
+        }
+    });
 });
 
 if (System.programInvocationName?.endsWith('insetDecoupling.test.js')) {

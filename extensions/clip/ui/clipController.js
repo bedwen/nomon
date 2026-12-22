@@ -219,7 +219,10 @@ export class ClipController {
             query: this._query,
             tab: this._tab,
         });
-        this._view.renderItems(filtered);
+        this._view.renderItems(filtered, {
+            query: this._query,
+            tab: this._tab,
+        });
     }
 
     close() {

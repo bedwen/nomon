@@ -137,7 +137,7 @@ export class NomonFocusWindow {
     showToast(message) {
         if (!message)
             return;
-        this._toastOverlay.add_toast(new Adw.Toast({title: message, timeout: 3}));
+        this._toastOverlay.add_toast(new Adw.Toast({title: message, timeout: 3, use_markup: false}));
     }
 
     _buildTimerPage() {
