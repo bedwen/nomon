@@ -1,6 +1,11 @@
 [
   {
     "date": "2026-12-22",
+    "title": "Island",
+    "description": "Fixed Quick Settings and Calendar popups aligning to the right side of the screen instead of centering cleanly beneath Nomon Island when opened from the capsule."
+  },
+  {
+    "date": "2026-12-22",
     "title": "Inset",
     "description": "Newly opened windows that launch already maximized now respect auto-pad-maximize immediately, and dense BSP auto-tiling launches stay balanced without overlapping tiles or overflowing margins."
   },
