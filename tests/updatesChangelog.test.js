@@ -556,3 +556,97 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         }
     });
 });
+
+describe('Docs Website — CSP, Links, OPSEC & Parity', () => {
+    function readRepoText(...segments) {
+        const file = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, ...segments]));
+        const [, bytes] = file.load_contents(null);
+        return new TextDecoder('utf-8').decode(bytes);
+    }
+
+    test('docs/index.html declares a strict Content-Security-Policy meta tag and rel="noopener" on all external links', () => {
+        const html = readRepoText('docs', 'index.html');
+
+        const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
+        const cspMeta = metaTags.find(tag =>
+            /\bhttp-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy')/i.test(tag)
+        );
+        assert(cspMeta !== undefined, 'docs/index.html must include a Content-Security-Policy meta tag');
+        assert(cspMeta.includes("default-src 'self'"), 'CSP must restrict default-src to self');
+        assert(cspMeta.includes("script-src 'self'"), 'CSP must restrict script-src to self');
+        assert(cspMeta.includes("connect-src 'self'"), 'CSP must allow self fetch for updates.json');
+        assert(cspMeta.includes("object-src 'none'"), 'CSP must forbid plugins via object-src none');
+
+        const blankLinks = (html.match(/<a\b[^>]*>/gi) || []).filter(tag =>
+            /\btarget\s*=\s*(?:"_blank"|'_blank')/i.test(tag)
+        );
+        assert(blankLinks.length > 0, 'Expected at least one target="_blank" link in docs/index.html');
+        for (const tag of blankLinks) {
+            const relMatch = tag.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+            const relTokens = (relMatch ? (relMatch[1] ?? relMatch[2] ?? '') : '')
+                .toLowerCase()
+                .split(/\s+/)
+                .filter(Boolean);
+            assert(relTokens.includes('noopener'), `target="_blank" link must include rel="noopener": ${tag}`);
+            assert(relTokens.includes('noreferrer'), `target="_blank" link must include rel="noreferrer": ${tag}`);
+        }
+    });
+
+    test('docs/ files contain zero OPSEC-forbidden terms and match extension shell-version parity', () => {
+        const forbiddenPatterns = [
+            /\b(?:stitch|devbox|jules|sandbox|subagent|harness|xvfb|dbus-run-session|github_token|workflow_dispatch|jm\d+-[0-9a-f]{6,})\b/i,
+            /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
+            /\b(?:g\x6fd|tanr[i\u0131])\b/i,
+        ];
+
+        for (const rel of ['index.html', 'app.js', 'styles.css', 'updates.json']) {
+            const content = readRepoText('docs', rel);
+            for (const rx of forbiddenPatterns) {
+                assertEqual(rx.test(content), false, `docs/${rel} must not match forbidden pattern ${rx}`);
+            }
+        }
+
+        // Shell-version parity between extensions/*/metadata.json and docs/index.html
+        const extDir = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'extensions']));
+        const enumerator = extDir.enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NONE, null);
+        const versions = new Set();
+        let info;
+        while ((info = enumerator.next_file(null)) !== null) {
+            if (info.get_file_type() !== Gio.FileType.DIRECTORY)
+                continue;
+            const metaPath = GLib.build_filenamev([ROOT_DIR, 'extensions', info.get_name(), 'metadata.json']);
+            const metaFile = Gio.File.new_for_path(metaPath);
+            if (!metaFile.query_exists(null))
+                continue;
+            const [, bytes] = metaFile.load_contents(null);
+            const meta = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+            for (const v of meta['shell-version'] ?? [])
+                versions.add(String(v));
+        }
+        enumerator.close(null);
+
+        const sorted = Array.from(versions).sort((a, b) => Number(a) - Number(b));
+        assert(sorted.length >= 2, 'Expected extensions to declare shell-version entries');
+
+        const html = readRepoText('docs', 'index.html');
+        const rangeRx = new RegExp(`GNOME\\s+Shell\\s+${sorted[0]}\\s*(?:[\u2013\u2014-]|or|and)\\s*${sorted[sorted.length - 1]}`, 'i');
+        assert(rangeRx.test(html), `docs/index.html must advertise GNOME Shell ${sorted[0]}\u2013${sorted[sorted.length - 1]}`);
+    });
+
+    test('docs/app.js decouples Auto-Tile from Inset padding and updates only timer nodes on 1s tick', () => {
+        const appJs = readRepoText('docs', 'app.js');
+
+        // Auto-Tile must not be disabled when insetEnabled is false
+        assert(!appJs.includes('expAutoTileBtn.disabled = !state.insetEnabled'),
+            'expAutoTileBtn must not be disabled when Inset padding is toggled off');
+        assert(!appJs.includes('const autoTileActive = state.insetEnabled && state.inset'),
+            'Auto-Tile active state must be independent of state.insetEnabled');
+
+        // 1-second Focus tick must call renderFocusTick() instead of full render()
+        assert(appJs.includes('function renderFocusTick()'), 'docs/app.js must define renderFocusTick()');
+        const tickerMatch = appJs.match(/function ensureTicker\(\)[\s\S]*?\n\}/);
+        assert(tickerMatch !== null, 'Expected ensureTicker() in docs/app.js');
+        assert(tickerMatch[0].includes('renderFocusTick()'), 'ensureTicker() must call renderFocusTick() on 1s ticks');
+        assert(!tickerMatch[0].includes('render();'), 'ensureTicker() must not call full render() every second');
+    });
+});

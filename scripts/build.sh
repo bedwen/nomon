@@ -32,6 +32,70 @@ get_uuid() {
     sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1
 }
 
+bundle_shared_modules() {
+    local ext_dir="$1"
+    local out_dir="$2"
+
+    [[ -d "$SHARED_DIR" ]] || return 0
+
+    local -a queue=()
+    local -A seen=()
+    local ref
+
+    # Discover direct lib/shared/*.js imports from the extension's JS files
+    while IFS= read -r ref; do
+        [[ -n "$ref" ]] && queue+=("$ref")
+    done < <(
+        {
+            find "$ext_dir" -type f -name '*.js' -print0 2>/dev/null \
+                | xargs -0 -r grep -hEo "from[[:space:]]+['\"][^'\"]*lib/shared/[A-Za-z0-9_./-]+\.js['\"]|import[[:space:]]*\([[:space:]]*['\"][^'\"]*lib/shared/[A-Za-z0-9_./-]+\.js['\"]" 2>/dev/null \
+                | sed -nE "s|.*lib/shared/([A-Za-z0-9_./-]+\.js).*|\1|p" \
+                | sort -u
+        } || true
+    )
+
+    local idx=0
+    while [[ "$idx" -lt "${#queue[@]}" ]]; do
+        local rel="${queue[$idx]}"
+        idx=$((idx + 1))
+
+        rel="${rel#./}"
+        [[ -z "$rel" || -n "${seen[$rel]+x}" ]] && continue
+        seen["$rel"]=1
+
+        local src="$SHARED_DIR/$rel"
+        [[ -f "$src" ]] || continue
+
+        local dest="$out_dir/lib/shared/$rel"
+        mkdir -p "$(dirname "$dest")"
+        cp -a "$src" "$dest"
+
+        # Follow relative imports within shared/ (./ or ../)
+        local rel_dir
+        rel_dir="$(dirname "$rel")"
+        local dep_raw
+        while IFS= read -r dep_raw; do
+            [[ -z "$dep_raw" ]] && continue
+            local joined
+            if [[ "$rel_dir" == "." ]]; then
+                joined="$dep_raw"
+            else
+                joined="$rel_dir/$dep_raw"
+            fi
+            local norm
+            norm="$(realpath -m --relative-to="$SHARED_DIR" "$SHARED_DIR/$joined" 2>/dev/null || true)"
+            if [[ -n "$norm" && "$norm" != ../* && "$norm" != ".." && -z "${seen[$norm]+x}" ]]; then
+                queue+=("$norm")
+            fi
+        done < <(
+            {
+                grep -hEo "from[[:space:]]+['\"]\.\.?/[A-Za-z0-9_./-]+\.js['\"]|import[[:space:]]*\([[:space:]]*['\"]\.\.?/[A-Za-z0-9_./-]+\.js['\"]" "$src" 2>/dev/null \
+                    | sed -nE "s|.*['\"](\.\.?/[A-Za-z0-9_./-]+\.js)['\"].*|\1|p"
+            } || true
+        )
+    done
+}
+
 build_one() {
     local ext_dir="$1"
     local slug
@@ -68,11 +132,8 @@ build_one() {
     # Exclude development/test-only files from build and packaged artifacts
     rm -f "$out_dir/test-visual-scenario.sh"
 
-    # Bundle shared core modules independently into the extension
-    if [[ -d "$SHARED_DIR" ]]; then
-        mkdir -p "$out_dir/lib/shared"
-        cp -a "$SHARED_DIR/." "$out_dir/lib/shared/"
-    fi
+    # Bundle only shared core modules referenced by this extension
+    bundle_shared_modules "$ext_dir" "$out_dir"
 
     # Compile GSettings schemas if present
     if [[ -d "$out_dir/schemas" ]] && compgen -G "$out_dir/schemas/*.xml" > /dev/null; then

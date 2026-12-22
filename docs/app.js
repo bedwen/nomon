@@ -489,15 +489,30 @@ function renderClipList() {
 }
 
 /* --- Focus Timer & Scene State --- */
+function renderFocusTick() {
+    const timeText = formatMMSS(state.focusRemaining);
+    const isBreak = state.focusPhase !== 'focus';
+    const progress = state.focusTotal > 0 ? Math.max(0, Math.min(1, state.focusRemaining / state.focusTotal)) : 1;
+
+    fappRingArc.setAttribute('stroke-dashoffset', (RING_CIRC * (1 - progress)).toFixed(2));
+    fappRingTime.textContent = timeText;
+    inlineFocusTime.textContent = timeText;
+    capsuleFocusTime.textContent = timeText;
+    paneFocusTime.textContent = timeText;
+    expandedFocusToggle.textContent = `${isBreak ? 'Break' : 'Focus'} · ${timeText}`;
+}
+
 function ensureTicker() {
     if (state.focusStatus === 'running' && !tickTimer) {
         tickTimer = window.setInterval(() => {
             if (state.focusStatus !== 'running')
                 return;
             state.focusRemaining -= 1;
-            if (state.focusRemaining <= 0)
+            if (state.focusRemaining <= 0) {
                 skipPhase();
-            render();
+                return;
+            }
+            renderFocusTick();
         }, 1000);
     } else if (state.focusStatus !== 'running' && tickTimer) {
         window.clearInterval(tickTimer);
@@ -871,9 +886,9 @@ function render() {
     expNightBtn.setAttribute('aria-pressed', String(state.nightLight));
     expInsetBtn.classList.toggle('is-active', state.insetEnabled);
     expInsetBtn.setAttribute('aria-pressed', String(state.insetEnabled));
-    const autoTileActive = state.insetEnabled && state.inset;
-    expAutoTileBtn.disabled = !state.insetEnabled;
-    expAutoTileBtn.setAttribute('aria-disabled', String(!state.insetEnabled));
+    const autoTileActive = state.inset;
+    expAutoTileBtn.disabled = false;
+    expAutoTileBtn.removeAttribute('aria-disabled');
     expAutoTileBtn.classList.toggle('is-active', autoTileActive);
     expAutoTileBtn.setAttribute('aria-pressed', String(autoTileActive));
 
@@ -915,11 +930,8 @@ function render() {
     fappTimerView.hidden = state.focusAppTab !== 'timer';
     fappStatsView.hidden = state.focusAppTab !== 'stats';
 
-    const progress = state.focusTotal > 0 ? Math.max(0, Math.min(1, state.focusRemaining / state.focusTotal)) : 1;
-    fappRingArc.setAttribute('stroke-dashoffset', (RING_CIRC * (1 - progress)).toFixed(2));
     fappRingArc.setAttribute('stroke', isBreak ? '#78aeed' : '#ffffff');
     fappRingPhase.textContent = getPhaseLabelText(state.focusPhase).toUpperCase();
-    fappRingTime.textContent = timeText;
     fappRingTag.textContent = isPaused ? 'Paused' : state.focusTag;
     fappToggleBtn.textContent = isRunning ? 'Pause' : (isPaused ? 'Resume' : `Start ${getPhaseLabelText(state.focusPhase)}`);
     paneFocusTag.textContent = state.focusTag;
@@ -981,11 +993,8 @@ function render() {
         dot.classList.toggle('is-paused', isPaused);
     }
 
-    inlineFocusTime.textContent = timeText;
-    capsuleFocusTime.textContent = timeText;
-    paneFocusTime.textContent = timeText;
+    renderFocusTick();
     capsuleToggleIcon.innerHTML = isRunning ? ICON_PAUSE : ICON_PLAY;
-    expandedFocusToggle.textContent = `${isBreak ? 'Break' : 'Focus'} · ${timeText}`;
     expandedFocusToggle.classList.toggle('is-active', isRunning);
     expandedFocusMode.textContent = state.focusMode === 'companion' ? 'Side' : 'Inline';
 
@@ -1052,19 +1061,10 @@ expLockBtn.addEventListener('click', () => {
 });
 expInsetBtn.addEventListener('click', () => {
     state.insetEnabled = !state.insetEnabled;
-    if (!state.insetEnabled) {
-        state.inset = false;
-        if (state.scene === 'workspace')
-            state.scene = 'focus';
-        showToast('Inset padding disabled');
-    } else {
-        showToast('Inset padding active');
-    }
+    showToast(state.insetEnabled ? 'Inset padding active' : 'Inset padding disabled');
     render();
 });
 expAutoTileBtn.addEventListener('click', () => {
-    if (!state.insetEnabled)
-        return;
     state.inset = !state.inset;
     state.scene = state.inset ? 'workspace' : 'focus';
     render();

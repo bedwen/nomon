@@ -76,6 +76,7 @@ export class ResourceTracker {
         this._signals = [];
         this._sources = new Set();
         this._cancellables = new Set();
+        this._cancellableHandlers = new Map();
         this._cleanups = [];
         this._disposed = false;
     }
@@ -221,7 +222,28 @@ export class ResourceTracker {
     }
 
     /**
-     * Creates a Gio.Cancellable that is automatically cancelled on dispose().
+     * Prunes any disposed or already-cancelled cancellables from tracking.
+     */
+    _pruneCancellables() {
+        for (const existing of this._cancellables) {
+            if (isObjectDisposed(existing) || existing.is_cancelled()) {
+                this._cancellables.delete(existing);
+                const handlerId = this._cancellableHandlers.get(existing);
+                this._cancellableHandlers.delete(existing);
+                if (handlerId && !isObjectDisposed(existing)) {
+                    try {
+                        existing.disconnect(handlerId);
+                    } catch {
+                        // Already disconnected
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Creates a Gio.Cancellable that is automatically cancelled on dispose()
+     * and untracked automatically once cancelled.
      */
     createCancellable() {
         const cancellable = new Gio.Cancellable();
@@ -230,8 +252,51 @@ export class ResourceTracker {
             return cancellable;
         }
 
+        this._pruneCancellables();
         this._cancellables.add(cancellable);
+
+        const handlerId = cancellable.connect(() => {
+            this._cancellables.delete(cancellable);
+            const id = this._cancellableHandlers.get(cancellable);
+            this._cancellableHandlers.delete(cancellable);
+            if (id) {
+                // Defer disconnect outside the cancelled callback to avoid GLib mutex deadlock
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    if (!isObjectDisposed(cancellable)) {
+                        try {
+                            cancellable.disconnect(id);
+                        } catch {
+                            // Already disconnected
+                        }
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+        });
+        this._cancellableHandlers.set(cancellable, handlerId);
+
         return cancellable;
+    }
+
+    /**
+     * Stops tracking a completed or externally managed Gio.Cancellable without
+     * cancelling it. Returns true if the cancellable was tracked and removed.
+     */
+    releaseCancellable(cancellable) {
+        if (!cancellable || !this._cancellables.has(cancellable))
+            return false;
+
+        this._cancellables.delete(cancellable);
+        const handlerId = this._cancellableHandlers.get(cancellable);
+        this._cancellableHandlers.delete(cancellable);
+        if (handlerId && !isObjectDisposed(cancellable)) {
+            try {
+                cancellable.disconnect(handlerId);
+            } catch {
+                // Already disconnected
+            }
+        }
+        return true;
     }
 
     /**
@@ -326,7 +391,20 @@ export class ResourceTracker {
             }
         }
 
+        for (const [cancellable, handlerId] of this._cancellableHandlers) {
+            if (handlerId && !isObjectDisposed(cancellable)) {
+                try {
+                    cancellable.disconnect(handlerId);
+                } catch {
+                    // Already disconnected
+                }
+            }
+        }
+        this._cancellableHandlers.clear();
+
         for (const cancellable of this._cancellables) {
+            if (isObjectDisposed(cancellable))
+                continue;
             try {
                 cancellable.cancel();
             } catch {

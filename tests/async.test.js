@@ -95,6 +95,31 @@ describe('shared/async.js - Async I/O & Subprocess Helpers', () => {
 
             await assertRejects(() => readTextFile(filePath, cancelled));
             await assertRejects(() => writeTextFile(filePath, 'new', cancelled));
+            await assertRejects(() => writeTextFile(filePath, 'new', {cancellable: cancelled, privateFile: true}));
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('writeTextFile() with privateFile: true creates 0600 files atomically in both 3-arg and 4-arg forms', async () => {
+        const tmpDir = createTempDir();
+        try {
+            const path3Arg = GLib.build_filenamev([tmpDir, 'secret-3arg.json']);
+            await writeTextFile(path3Arg, '{"secret":1}', {privateFile: true});
+
+            const info3 = Gio.File.new_for_path(path3Arg).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+            assertEqual(info3.get_attribute_uint32('unix::mode') & 0o777, 0o600);
+            assertEqual(await readTextFile(path3Arg), '{"secret":1}');
+
+            // Overwriting with 4-arg (cancellable, options) keeps 0600 permissions
+            const path4Arg = GLib.build_filenamev([tmpDir, 'secret-4arg.json']);
+            const cancellable = new Gio.Cancellable();
+            await writeTextFile(path4Arg, 'first', cancellable, {privateFile: true});
+            await writeTextFile(path4Arg, 'second', cancellable, {privateFile: true});
+
+            const info4 = Gio.File.new_for_path(path4Arg).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+            assertEqual(info4.get_attribute_uint32('unix::mode') & 0o777, 0o600);
+            assertEqual(await readTextFile(path4Arg), 'second');
         } finally {
             removeDirRecursive(tmpDir);
         }
@@ -168,8 +193,21 @@ describe('shared/async.js - Async I/O & Subprocess Helpers', () => {
         const result = await execCommand(['/bin/sh', '-c', 'printf "boom" >&2; exit 7']);
         assertEqual(result.ok, false);
         assertEqual(result.exitStatus, 7);
+        assertEqual(result.termSignal, null);
         assertEqual(result.stdout, '');
         assertEqual(result.stderr, 'boom');
+    });
+
+    test('execCommand() surfaces signal-terminated exit status cleanly without hiding termination errors', async () => {
+        const sigTermResult = await execCommand(['/bin/sh', '-c', 'kill -TERM $$']);
+        assertEqual(sigTermResult.ok, false);
+        assertEqual(sigTermResult.termSignal, 15);
+        assertEqual(sigTermResult.exitStatus, 143);
+
+        const sigKillResult = await execCommand(['/bin/sh', '-c', 'kill -KILL $$']);
+        assertEqual(sigKillResult.ok, false);
+        assertEqual(sigKillResult.termSignal, 9);
+        assertEqual(sigKillResult.exitStatus, 137);
     });
 
     test('execCommand() respects cwd option', async () => {
