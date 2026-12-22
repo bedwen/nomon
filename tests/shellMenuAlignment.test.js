@@ -1,0 +1,216 @@
+/**
+ * tests/shellMenuAlignment.test.js
+ *
+ * Unit and contract tests for Nomon Island Quick Settings & Calendar popup
+ * centering, post-open alignment re-application (GNOME Shell 50/51
+ * QuickSettingsMenu arrowAlignment = 0), panel-visible + panel-hidden parity,
+ * and deferred close-animation anchor restoration.
+ */
+
+import {
+    assert,
+    assertEqual,
+    describe,
+    test,
+} from './harness.js';
+import {readTextFile} from '../shared/async.js';
+import {
+    shouldAnchorShellMenu,
+    shouldRepositionAnchoredMenuAfterOpen,
+    shouldRestoreMenuAnchor,
+} from '../extensions/island/logic/fullscreenPolicy.js';
+
+/**
+ * Mirrors GNOME Shell's BoxPointer._reposition horizontal calculation for
+ * St.Side.TOP to verify exact horizontal centering under the Island capsule.
+ */
+function computeBoxPointerX({
+    anchorX,
+    anchorWidth,
+    menuWidth,
+    sourceAlignment,
+    arrowAlignment,
+    margin = 98,
+    workareaX = 0,
+    workareaWidth = 1920,
+    padding = 4,
+}) {
+    const sourceCenterX = anchorX + anchorWidth * sourceAlignment;
+    const halfMargin = margin / 2;
+    let resX = sourceCenterX - (halfMargin + (menuWidth - margin) * arrowAlignment);
+    resX = Math.max(resX, workareaX + padding);
+    resX = Math.min(resX, workareaX + workareaWidth - (padding + menuWidth));
+    return resX;
+}
+
+describe('ShellMenuService Quick Settings & Calendar Centering', () => {
+    test('shouldAnchorShellMenu() anchors whenever a live Island anchor actor exists regardless of panel visibility', () => {
+        assertEqual(shouldAnchorShellMenu({hasAnchorActor: true, anchorDisposed: false}), true);
+        assertEqual(shouldAnchorShellMenu({hasAnchorActor: true, anchorDisposed: true}), false);
+        assertEqual(shouldAnchorShellMenu({hasAnchorActor: false, anchorDisposed: false}), false);
+        assertEqual(shouldAnchorShellMenu({}), false);
+    });
+
+    test('shouldRepositionAnchoredMenuAfterOpen() requires post-open re-centering whenever an anchored menu opens', () => {
+        assertEqual(shouldRepositionAnchoredMenuAfterOpen({shouldAnchor: true, isOpen: true}), true);
+        assertEqual(shouldRepositionAnchoredMenuAfterOpen({shouldAnchor: true, isOpen: false}), false);
+        assertEqual(shouldRepositionAnchoredMenuAfterOpen({shouldAnchor: false, isOpen: true}), false);
+        assertEqual(shouldRepositionAnchoredMenuAfterOpen({shouldAnchor: false, isOpen: false}), false);
+        assertEqual(shouldRepositionAnchoredMenuAfterOpen({}), false);
+    });
+
+    test('QuickSettingsMenu (default arrowAlignment = 0) centers under Island capsule only when re-positioned after open()', () => {
+        const monitorWidth = 1920;
+        const islandWidth = 160;
+        const islandX = (monitorWidth - islandWidth) / 2; // 880, center = 960
+        const quickSettingsWidth = 400;
+
+        // Simulate GNOME Shell QuickSettingsMenu + BoxPointer lifecycle
+        const defaultPanelButton = {name: 'panel-quickSettings', x: 1820, width: 88};
+        const islandAnchor = {name: 'nomon-island-anchor', x: islandX, width: islandWidth};
+
+        const boxPointer = {
+            sourceActor: defaultPanelButton,
+            sourceAlignment: 0.5,
+            arrowAlignment: 0,
+            visible: false,
+            setSourceAlignment(a) {
+                this.sourceAlignment = a;
+                this.setPosition(this.sourceActor, this.arrowAlignment);
+            },
+            setPosition(actor, alignment) {
+                this.sourceActor = actor;
+                this.arrowAlignment = alignment;
+            },
+        };
+
+        const quickSettingsMenu = {
+            sourceActor: defaultPanelButton,
+            defaultArrowAlignment: 0, // QuickSettingsMenu calls super(sourceActor, 0, St.Side.TOP)
+            isOpen: false,
+            setSourceAlignment(a) {
+                boxPointer.setSourceAlignment(a);
+            },
+            open() {
+                this.isOpen = true;
+                // PopupMenu.open() always resets boxPointer arrowAlignment to constructor default (0)
+                boxPointer.setPosition(this.sourceActor, this.defaultArrowAlignment);
+                boxPointer.visible = true;
+            },
+            close() {
+                this.isOpen = false;
+                // Close animation keeps boxPointer visible until menu-closed completes
+            },
+        };
+
+        // 1. Pre-open anchor to Island
+        const shouldAnchor = shouldAnchorShellMenu({hasAnchorActor: true, anchorDisposed: false});
+        assertEqual(shouldAnchor, true);
+        const savedOriginalSource = quickSettingsMenu.sourceActor;
+        quickSettingsMenu.sourceActor = islandAnchor;
+        quickSettingsMenu.setSourceAlignment(0.5);
+        boxPointer.setPosition(islandAnchor, 0.5);
+
+        // 2. menu.open() clobbers boxPointer.arrowAlignment back to 0 even though sourceActor is still islandAnchor
+        quickSettingsMenu.open();
+        assertEqual(quickSettingsMenu.sourceActor, islandAnchor);
+        assertEqual(boxPointer.arrowAlignment, 0);
+
+        const unfixedX = computeBoxPointerX({
+            anchorX: boxPointer.sourceActor.x,
+            anchorWidth: boxPointer.sourceActor.width,
+            menuWidth: quickSettingsWidth,
+            sourceAlignment: boxPointer.sourceAlignment,
+            arrowAlignment: boxPointer.arrowAlignment,
+        });
+        // Without post-open repositioning, left edge starts near center (shifted far right)
+        assert(unfixedX > 900, `Expected unfixed Quick Settings x (${unfixedX}) to be shifted right of center`);
+
+        // 3. Post-open re-centering runs unconditionally when anchored and open
+        assertEqual(
+            shouldRepositionAnchoredMenuAfterOpen({shouldAnchor, isOpen: quickSettingsMenu.isOpen}),
+            true
+        );
+        quickSettingsMenu.setSourceAlignment(0.5);
+        boxPointer.setPosition(islandAnchor, 0.5);
+
+        const centeredX = computeBoxPointerX({
+            anchorX: boxPointer.sourceActor.x,
+            anchorWidth: boxPointer.sourceActor.width,
+            menuWidth: quickSettingsWidth,
+            sourceAlignment: boxPointer.sourceAlignment,
+            arrowAlignment: boxPointer.arrowAlignment,
+        });
+        const expectedCenteredX = (monitorWidth - quickSettingsWidth) / 2; // 760
+        assertEqual(centeredX, expectedCenteredX);
+
+        // 4. Closing defers restoration while close animation keeps BoxPointer visible
+        quickSettingsMenu.close();
+        assertEqual(
+            shouldRestoreMenuAnchor({
+                event: 'open-state-changed',
+                isOpen: quickSettingsMenu.isOpen,
+                boxPointerVisible: boxPointer.visible,
+            }),
+            false
+        );
+        assertEqual(boxPointer.sourceActor, islandAnchor);
+
+        // 5. After animation completes (menu-closed + hidden), original panel sourceActor is restored
+        boxPointer.visible = false;
+        assertEqual(
+            shouldRestoreMenuAnchor({
+                event: 'menu-closed',
+                isOpen: quickSettingsMenu.isOpen,
+                boxPointerVisible: boxPointer.visible,
+            }),
+            true
+        );
+        quickSettingsMenu.sourceActor = savedOriginalSource;
+        quickSettingsMenu.setSourceAlignment(0.5);
+        boxPointer.setPosition(savedOriginalSource, 0.5);
+        assertEqual(quickSettingsMenu.sourceActor, defaultPanelButton);
+        assertEqual(boxPointer.sourceActor, defaultPanelButton);
+
+        // 6. Re-opening from GNOME's native top panel restores native right-side positioning
+        quickSettingsMenu.open();
+        assertEqual(boxPointer.sourceActor, defaultPanelButton);
+        assertEqual(boxPointer.arrowAlignment, 0);
+    });
+
+    test('shellMenuService.js anchors regardless of panel visibility and always repositions after menu.open()', async () => {
+        const [menuSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/island/services/shellMenuService.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
+
+        assert(
+            menuSrc.includes('shouldAnchorShellMenu('),
+            'ShellMenuService must decide anchoring via shouldAnchorShellMenu'
+        );
+        assert(
+            !menuSrc.includes('this._isPanelHidden?.() && anchorActor'),
+            'ShellMenuService must not skip Island anchoring when GNOME top panel is visible'
+        );
+        assert(
+            menuSrc.includes('shouldRepositionAnchoredMenuAfterOpen('),
+            'ShellMenuService must use shouldRepositionAnchoredMenuAfterOpen after menu.open()'
+        );
+        assert(
+            !menuSrc.includes('else if (shouldAnchor && menu.sourceActor !== anchorActor)'),
+            'ShellMenuService must not gate post-open repositioning on menu.sourceActor !== anchorActor'
+        );
+        assert(
+            menuSrc.includes('!anchorActor || isObjectDisposed(anchorActor)'),
+            'ShellMenuService._positionMenu must guard disposed anchorActor'
+        );
+        assert(
+            menuSrc.includes('boxPointer && !isObjectDisposed(boxPointer)'),
+            'ShellMenuService._positionMenu must guard disposed boxPointer'
+        );
+        assert(
+            !extSrc.includes('new ShellMenuService(this._tracker, this._settings, {\n            isPanelHidden:'),
+            'extension.js should not pass unused isPanelHidden to ShellMenuService'
+        );
+    });
+});
