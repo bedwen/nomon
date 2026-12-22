@@ -1410,15 +1410,39 @@ function renderUpdatesList(container, entries) {
             continue;
 
         rendered += 1;
+        const isStarred = entry.starred === true;
         const li = document.createElement('li');
-        li.className = rendered <= 5 ? `update-item is-recent-${rendered}` : 'update-item';
+        const itemClasses = ['update-item'];
+        if (rendered <= 5)
+            itemClasses.push(`is-recent-${rendered}`);
+        if (isStarred)
+            itemClasses.push('is-starred');
+        li.className = itemClasses.join(' ');
 
         const head = document.createElement('div');
         head.className = 'update-head';
 
         const titleEl = document.createElement('span');
         titleEl.className = 'update-title';
-        titleEl.textContent = title;
+        const titleText = document.createElement('span');
+        titleText.className = 'update-title-text';
+        titleText.textContent = title;
+        titleEl.appendChild(titleText);
+
+        if (isStarred) {
+            const starSvg = document.createElementNS(SVG_NS, 'svg');
+            starSvg.setAttribute('class', 'update-star');
+            starSvg.setAttribute('width', '11');
+            starSvg.setAttribute('height', '11');
+            starSvg.setAttribute('viewBox', '0 0 16 16');
+            starSvg.setAttribute('fill', 'currentColor');
+            starSvg.setAttribute('role', 'img');
+            starSvg.setAttribute('aria-label', 'Featured update');
+            const starPath = document.createElementNS(SVG_NS, 'path');
+            starPath.setAttribute('d', 'M8 1.5l1.95 4.05 4.45.62-3.23 3.12.78 4.43L8 11.6l-3.95 2.12.78-4.43L1.6 6.17l4.45-.62L8 1.5z');
+            starSvg.appendChild(starPath);
+            titleEl.appendChild(starSvg);
+        }
         head.appendChild(titleEl);
 
         if (formattedDate) {

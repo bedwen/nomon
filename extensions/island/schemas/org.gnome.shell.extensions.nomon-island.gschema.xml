@@ -126,5 +126,10 @@
       <summary>Expanded island sections</summary>
       <description>Optional sections shown inside the expanded Nomon Island view. Active media, unread notifications, and active Focus timers appear automatically.</description>
     </key>
+    <key name="fetch-remote-art" type="b">
+      <default>false</default>
+      <summary>Fetch remote album art</summary>
+      <description>Nomon runs offline by default. Enable this to allow Nomon Island to fetch remote HTTPS MPRIS album art over the network; local file:// artwork always loads offline.</description>
+    </key>
   </schema>
 </schemalist>

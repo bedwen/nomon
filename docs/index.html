@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>nomon</title>
-  <meta name="description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Local-only with zero external dependencies.">
+  <meta name="description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta property="og:title" content="nomon">
-  <meta property="og:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Local-only with zero external dependencies.">
+  <meta property="og:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://bedwen.github.io/nomon/">
   <meta property="og:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="nomon">
-  <meta name="twitter:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Local-only with zero external dependencies.">
+  <meta name="twitter:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta name="twitter:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
   <link rel="stylesheet" href="./styles.css?v=5">
@@ -42,11 +42,11 @@
         <div class="hero-intro">
           <div class="hero-copy">
             <h1>Native desktop tools for GNOME.</h1>
-            <p>Six GNOME Shell extensions and two GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Built to run locally with zero external dependencies.</p>
+            <p>Six GNOME Shell extensions and two GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Built to run offline by default with zero telemetry or external dependencies.</p>
             <ul class="hero-meta" aria-label="Project highlights">
               <li>GNOME Shell 50–51</li>
               <li>Zero dependencies</li>
-              <li>Offline</li>
+              <li>Offline by default</li>
               <li>GPL-3.0</li>
             </ul>
           </div>
@@ -637,7 +637,7 @@ make install</code></pre>
               <h3>Island</h3>
               <kbd class="suite-kbd">Super+Alt+I</kbd>
             </div>
-            <p>Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.</p>
+            <p>Floating top capsule with reorderable modules, live media controls (optional remote HTTPS album art is disabled by default), notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.</p>
             <button class="text-link" type="button" data-try="island">Preview →</button>
           </article>
           <article class="suite-row">
@@ -789,8 +789,8 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
             <p>Each extension lives in its own directory, uses public GNOME Shell 50 and 51 APIs, and communicates only over explicit D-Bus, GSettings, or JSON contracts. Enable one module or the entire suite without conflicts.</p>
           </div>
           <div class="about-block">
-            <h3>Local-first &amp; zero dependencies</h3>
-            <p>Everything runs directly on system GJS, GTK 4, Libadwaita, and GStreamer with zero network access and zero external packages. Clipboard history, focus logs, and prayer schedules stay on your machine.</p>
+            <h3>Offline by default &amp; zero dependencies</h3>
+            <p>Everything runs directly on system GJS, GTK 4, Libadwaita, and GStreamer with zero telemetry, zero background network requests, and zero external packages. Clipboard history, focus logs, and prayer schedules stay on your machine. Nomon Island's optional remote HTTPS MPRIS album art fetching is disabled by default and only runs if you opt in.</p>
           </div>
         </div>
 

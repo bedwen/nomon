@@ -521,31 +521,56 @@ export function parseReleaseNote(prBody, context = {}) {
 }
 
 /**
+ * Normalizes an update entry object while preserving optional `starred` and `pr` metadata.
+ *
+ * @param {object} item
+ * @param {{ truncate?: boolean }} [options]
+ * @returns {{ date: string, title: string, description: string, starred?: boolean, pr?: number }}
+ */
+function normalizeUpdateEntry(item, {truncate = false} = {}) {
+    const out = {
+        date: String(item?.date ?? '').trim(),
+        title: truncate
+            ? truncateTitle(item?.title, MAX_TITLE_LENGTH)
+            : cleanSingleLine(item?.title),
+        description: truncate
+            ? truncateDescription(item?.description, MAX_DESCRIPTION_LENGTH)
+            : cleanSingleLine(item?.description),
+    };
+    if (item?.starred === true)
+        out.starred = true;
+    if (Number.isInteger(item?.pr) && item.pr > 0)
+        out.pr = item.pr;
+    return out;
+}
+
+/**
  * Inserts or merges an update entry into an existing list of updates.
  * Same-day entries with the same title (case-insensitive) are merged cleanly
  * without duplicating identical descriptions or exceeding `MAX_DESCRIPTION_LENGTH`.
+ * Existing optional metadata (`starred`, `pr`) is preserved, and entries matching
+ * an already-recorded `pr` number or identical title + description are skipped.
  * Result is sorted newest-first.
  *
- * @param {Array<{ date: string, title: string, description: string }>} entries
- * @param {{ date: string, title: string, description: string }} newEntry
- * @returns {{ entries: Array<{ date: string, title: string, description: string }>, changed: boolean, action: 'inserted' | 'merged' | 'unchanged' }}
+ * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
+ * @param {{ date: string, title: string, description: string, starred?: boolean, pr?: number }} newEntry
+ * @returns {{ entries: Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>, changed: boolean, action: 'inserted' | 'merged' | 'unchanged' }}
  */
 export function upsertUpdateEntry(entries, newEntry) {
     const list = Array.isArray(entries)
-        ? entries.map(item => ({
-            date: String(item.date ?? '').trim(),
-            title: cleanSingleLine(item.title),
-            description: cleanSingleLine(item.description),
-        }))
+        ? entries.map(item => normalizeUpdateEntry(item))
         : [];
 
-    const incoming = {
-        date: String(newEntry?.date ?? '').trim(),
-        title: truncateTitle(newEntry?.title, MAX_TITLE_LENGTH),
-        description: truncateDescription(newEntry?.description, MAX_DESCRIPTION_LENGTH),
-    };
-
+    const incoming = normalizeUpdateEntry(newEntry, {truncate: true});
     const targetKey = incoming.title.toLowerCase();
+    const incomingLower = incoming.description.toLowerCase();
+
+    const samePrIndex = incoming.pr !== undefined
+        ? list.findIndex(item => item.pr === incoming.pr)
+        : -1;
+    const sameContentIndex = list.findIndex(
+        item => item.title.toLowerCase() === targetKey && item.description.toLowerCase() === incomingLower
+    );
     const existingIndex = list.findIndex(
         item => item.date === incoming.date && item.title.toLowerCase() === targetKey
     );
@@ -553,10 +578,12 @@ export function upsertUpdateEntry(entries, newEntry) {
     let action = 'inserted';
     let changed = true;
 
-    if (existingIndex !== -1) {
+    if (samePrIndex !== -1 || sameContentIndex !== -1) {
+        action = 'unchanged';
+        changed = false;
+    } else if (existingIndex !== -1) {
         const existing = list[existingIndex];
         const existingLower = existing.description.toLowerCase();
-        const incomingLower = incoming.description.toLowerCase();
 
         if (existingLower === incomingLower || existingLower.includes(incomingLower)) {
             action = 'unchanged';
@@ -570,11 +597,15 @@ export function upsertUpdateEntry(entries, newEntry) {
                 action = 'unchanged';
                 changed = false;
             } else {
-                list[existingIndex] = {
-                    date: existing.date,
-                    title: existing.title,
+                const merged = {
+                    ...existing,
                     description: mergedDesc,
                 };
+                if (incoming.starred === true)
+                    merged.starred = true;
+                if (incoming.pr !== undefined && merged.pr === undefined)
+                    merged.pr = incoming.pr;
+                list[existingIndex] = merged;
                 action = 'merged';
             }
         }
@@ -601,9 +632,9 @@ export function upsertUpdateEntry(entries, newEntry) {
  * incoming visual order for newly inserted same-day entries and forward merge order
  * for duplicate same-day titles.
  *
- * @param {Array<{ date: string, title: string, description: string }>} entries
- * @param {Array<{ date: string, title: string, description: string }>} newEntries
- * @returns {{ entries: Array<{ date: string, title: string, description: string }>, changed: boolean, actions: Array<{ title: string, date: string, action: 'inserted' | 'merged' | 'unchanged' }> }}
+ * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
+ * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} newEntries
+ * @returns {{ entries: Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>, changed: boolean, actions: Array<{ title: string, date: string, action: 'inserted' | 'merged' | 'unchanged' }> }}
  */
 export function upsertUpdateEntries(entries, newEntries) {
     const incomingList = Array.isArray(newEntries) ? newEntries : [];
@@ -611,11 +642,7 @@ export function upsertUpdateEntries(entries, newEntries) {
     const byKey = new Map();
 
     for (const raw of incomingList) {
-        const item = {
-            date: String(raw?.date ?? '').trim(),
-            title: truncateTitle(raw?.title, MAX_TITLE_LENGTH),
-            description: truncateDescription(raw?.description, MAX_DESCRIPTION_LENGTH),
-        };
+        const item = normalizeUpdateEntry(raw, {truncate: true});
         const key = `${item.date}::${item.title.toLowerCase()}`;
         if (byKey.has(key)) {
             const existing = byKey.get(key);
@@ -627,6 +654,10 @@ export function upsertUpdateEntries(entries, newEntries) {
                     MAX_DESCRIPTION_LENGTH
                 );
             }
+            if (item.starred === true)
+                existing.starred = true;
+            if (item.pr !== undefined && existing.pr === undefined)
+                existing.pr = item.pr;
         } else {
             byKey.set(key, item);
             coalesced.push(item);
@@ -687,7 +718,7 @@ export function validateUpdatesData(data) {
         };
     }
 
-    const allowedKeys = new Set(['date', 'title', 'description']);
+    const allowedKeys = new Set(['date', 'title', 'description', 'starred', 'pr']);
     const seenPairs = new Set();
     let prevDate = null;
 
@@ -703,7 +734,13 @@ export function validateUpdatesData(data) {
                 errors.push(`${prefix}: unexpected property "${key}".`);
         }
 
-        const {date, title, description} = entry;
+        const {date, title, description, starred, pr} = entry;
+
+        if (starred !== undefined && typeof starred !== 'boolean')
+            errors.push(`${prefix}: "starred" must be a boolean.`);
+
+        if (pr !== undefined && (!Number.isInteger(pr) || pr <= 0))
+            errors.push(`${prefix}: "pr" must be a positive integer.`);
 
         if (!isValidIsoDate(date)) {
             errors.push(`${prefix}: "date" must be a valid YYYY-MM-DD calendar date.`);
