@@ -13,11 +13,13 @@ import Gio from 'gi://Gio';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 
+import {createNegativeSchemaCache} from '../logic/dockAutoHideLogic.js';
 import {
     DEFAULT_ISLAND_CLEARANCE_PX,
     DOCK_EDGES,
     computeDockClearance,
     computeIslandClearance,
+    resolveDockPreferredMonitor,
 } from '../logic/insetGeometry.js';
 
 const ISLAND_SCHEMA_ID = 'org.gnome.shell.extensions.nomon-island';
@@ -40,9 +42,12 @@ const DOCK_WATCH_KEYS = [
     'dash-max-icon-size',
     'multi-monitor',
     'preferred-monitor',
+    'preferred-monitor-by-connector',
 ];
 
-function openOptionalSettings(schemaId, extensionUuids = []) {
+const _missingSchemaCache = createNegativeSchemaCache();
+
+function probeOptionalSettings(schemaId, extensionUuids = []) {
     const defaultSource = Gio.SettingsSchemaSource.get_default();
     if (defaultSource) {
         const schema = defaultSource.lookup(schemaId, true);
@@ -89,6 +94,13 @@ function openOptionalSettings(schemaId, extensionUuids = []) {
     return null;
 }
 
+function openOptionalSettings(schemaId, extensionUuids = []) {
+    return _missingSchemaCache.resolve(
+        schemaId,
+        () => probeOptionalSettings(schemaId, extensionUuids)
+    );
+}
+
 export class EnvironmentSyncService {
     constructor(tracker, insetSettings, {onEnvironmentChanged} = {}) {
         this._tracker = tracker;
@@ -113,38 +125,75 @@ export class EnvironmentSyncService {
         this._onEnvironmentChanged?.();
     }
 
-    _connectExternalSignals() {
-        if (this._islandSettings) {
-            for (const key of ISLAND_WATCH_KEYS) {
-                if (!this._hasKey(this._islandSettings, key))
-                    continue;
+    _connectSettingsKeys(settings, keys) {
+        if (!settings)
+            return;
 
-                this._tracker.connect(this._islandSettings, `changed::${key}`, () => {
-                    this._invalidateCacheAndNotify();
-                });
-            }
+        for (const key of keys) {
+            if (!this._hasKey(settings, key))
+                continue;
+
+            this._tracker.connect(settings, `changed::${key}`, () => {
+                this._invalidateCacheAndNotify();
+            });
         }
+    }
 
-        if (this._dockSettings) {
-            for (const key of DOCK_WATCH_KEYS) {
-                if (!this._hasKey(this._dockSettings, key))
-                    continue;
+    _connectExternalSignals() {
+        this._connectSettingsKeys(this._islandSettings, ISLAND_WATCH_KEYS);
+        this._connectSettingsKeys(this._dockSettings, DOCK_WATCH_KEYS);
 
-                this._tracker.connect(this._dockSettings, `changed::${key}`, () => {
-                    this._invalidateCacheAndNotify();
-                });
-            }
+        if (Main.layoutManager) {
+            this._tracker.connect(Main.layoutManager, 'monitors-changed', () => {
+                this._invalidateCacheAndNotify();
+            });
         }
 
         if (Main.extensionManager) {
             this._tracker.connect(Main.extensionManager, 'extension-state-changed', (_mgr, ext) => {
-                if (
-                    ext?.uuid === ISLAND_EXTENSION_UUID ||
-                    DOCK_EXTENSION_UUIDS.includes(ext?.uuid)
-                )
+                if (ext?.uuid === ISLAND_EXTENSION_UUID) {
+                    if (!this._islandSettings && this._isIslandActive()) {
+                        _missingSchemaCache.invalidate(ISLAND_SCHEMA_ID);
+                        this._islandSettings = openOptionalSettings(ISLAND_SCHEMA_ID, [ISLAND_EXTENSION_UUID]);
+                        this._connectSettingsKeys(this._islandSettings, ISLAND_WATCH_KEYS);
+                    }
                     this._invalidateCacheAndNotify();
+                } else if (DOCK_EXTENSION_UUIDS.includes(ext?.uuid)) {
+                    if (!this._dockSettings && this._isDockActive()) {
+                        _missingSchemaCache.invalidate(DOCK_SCHEMA_ID);
+                        this._dockSettings = openOptionalSettings(DOCK_SCHEMA_ID, DOCK_EXTENSION_UUIDS);
+                        this._connectSettingsKeys(this._dockSettings, DOCK_WATCH_KEYS);
+                    }
+                    this._invalidateCacheAndNotify();
+                }
             });
         }
+    }
+
+    _resolveMonitorForConnector(connector) {
+        try {
+            const monitorManager = global.backend?.get_monitor_manager?.();
+            if (typeof monitorManager?.get_monitor_for_connector === 'function') {
+                const index = monitorManager.get_monitor_for_connector(connector);
+                if (Number.isInteger(index) && index >= 0)
+                    return index;
+            }
+        } catch {
+            // Fall through to layoutManager lookup
+        }
+
+        try {
+            const monitors = Main.layoutManager?.monitors;
+            if (Array.isArray(monitors)) {
+                const index = monitors.findIndex(monitor => monitor?.connector === connector);
+                if (index >= 0)
+                    return index;
+            }
+        } catch {
+            // Connector unavailable
+        }
+
+        return -1;
     }
 
     _isExtensionActive(uuid) {
@@ -231,9 +280,18 @@ export class EnvironmentSyncService {
                 dockMultiMonitor = this._hasKey(this._dockSettings, 'multi-monitor')
                     ? Boolean(this._dockSettings.get_boolean('multi-monitor'))
                     : false;
-                dockPreferredMonitor = this._hasKey(this._dockSettings, 'preferred-monitor')
+                const preferredMonitor = this._hasKey(this._dockSettings, 'preferred-monitor')
                     ? this._dockSettings.get_int('preferred-monitor')
                     : -1;
+                const preferredMonitorByConnector = this._hasKey(this._dockSettings, 'preferred-monitor-by-connector')
+                    ? this._dockSettings.get_string('preferred-monitor-by-connector')
+                    : '';
+                dockPreferredMonitor = resolveDockPreferredMonitor({
+                    preferredMonitorByConnector,
+                    preferredMonitor,
+                    primaryIndex: Main.layoutManager?.primaryIndex ?? 0,
+                    resolveConnector: connector => this._resolveMonitorForConnector(connector),
+                });
             }
         }
 

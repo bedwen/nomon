@@ -200,3 +200,40 @@ export function shouldRestoreOnDisable({
         return false;
     return true;
 }
+
+/**
+ * Creates a lightweight negative cache for missing optional third-party
+ * GSettings schemas so repeated enable/unlock/settings cycles do not re-scan
+ * extension schema directories synchronously on disk.
+ */
+export function createNegativeSchemaCache() {
+    const missingSchemas = new Set();
+
+    return {
+        isMissing(schemaId) {
+            return typeof schemaId === 'string' && missingSchemas.has(schemaId);
+        },
+        markMissing(schemaId) {
+            if (typeof schemaId === 'string' && schemaId.length > 0)
+                missingSchemas.add(schemaId);
+        },
+        invalidate(schemaId) {
+            if (schemaId === undefined)
+                missingSchemas.clear();
+            else if (typeof schemaId === 'string')
+                missingSchemas.delete(schemaId);
+        },
+        resolve(schemaId, probeFn) {
+            if (typeof schemaId !== 'string' || schemaId.length === 0)
+                return null;
+            if (missingSchemas.has(schemaId))
+                return null;
+            const resolved = typeof probeFn === 'function' ? probeFn(schemaId) : null;
+            if (!resolved) {
+                missingSchemas.add(schemaId);
+                return null;
+            }
+            return resolved;
+        },
+    };
+}

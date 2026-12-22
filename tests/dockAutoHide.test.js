@@ -28,12 +28,17 @@ import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     DOCK_AUTOHIDE_KEYS,
     DOCK_SAVED_STATE_KEYS,
+    DOCK_SCHEMA_ID,
+    createNegativeSchemaCache,
     isDockAutoHideActive,
     planDisableDockAutoHide,
     planRestoreDockAutoHide,
     shouldRestoreOnDisable,
 } from '../extensions/inset/logic/dockAutoHideLogic.js';
-import {DockAutoHideService} from '../extensions/inset/services/dockAutoHideService.js';
+import {
+    DockAutoHideService,
+    resetDockSchemaCache,
+} from '../extensions/inset/services/dockAutoHideService.js';
 
 class MockGSettings {
     constructor(initial = {}, {writableKeys = null} = {}) {
@@ -511,6 +516,78 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
         assert(schemaSrc.includes('name="dock-autohide-saved-dock-fixed" type="b"'), 'schema must define dock-autohide-saved-dock-fixed');
         assert(schemaSrc.includes('name="dock-autohide-saved-autohide" type="b"'), 'schema must define dock-autohide-saved-autohide');
         assert(prefsSrc.includes('INTERNAL_STATE_KEY_SET'), 'prefs.js reset must preserve internal dock auto-hide state keys');
+    });
+
+    test('createNegativeSchemaCache negative-caches missing schemas and supports invalidation', () => {
+        const cache = createNegativeSchemaCache();
+        let probeCalls = 0;
+
+        // First lookup probes and negative-caches missing schema
+        const first = cache.resolve(DOCK_SCHEMA_ID, () => {
+            probeCalls += 1;
+            return null;
+        });
+        assertEqual(first, null);
+        assertEqual(probeCalls, 1);
+        assertEqual(cache.isMissing(DOCK_SCHEMA_ID), true);
+
+        // Subsequent lookups return null immediately without re-probing
+        const second = cache.resolve(DOCK_SCHEMA_ID, () => {
+            probeCalls += 1;
+            return {mock: true};
+        });
+        assertEqual(second, null);
+        assertEqual(probeCalls, 1);
+
+        // After invalidation, lookup probes again and returns found schema
+        cache.invalidate(DOCK_SCHEMA_ID);
+        assertEqual(cache.isMissing(DOCK_SCHEMA_ID), false);
+        const third = cache.resolve(DOCK_SCHEMA_ID, () => {
+            probeCalls += 1;
+            return {mock: true};
+        });
+        assertDeepEqual(third, {mock: true});
+        assertEqual(probeCalls, 2);
+    });
+
+    test('DockAutoHideService avoids repeated schema scans across enable/unlock/settings cycles when schema cache is active', async () => {
+        resetDockSchemaCache();
+        const sharedCache = createNegativeSchemaCache();
+        let probeCount = 0;
+        const openDockSettings = () => {
+            probeCount += 1;
+            return null;
+        };
+
+        // Cycle 1: enable + multiple settings toggles + lock-screen disable
+        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const tracker1 = new ResourceTracker();
+        new DockAutoHideService(tracker1, insetSettings, {
+            openDockSettings,
+            schemaCache: sharedCache,
+            getSessionMode: () => ({sessionMode: 'unlock-dialog', isLocked: true}),
+        });
+        insetSettings.set_boolean('inset-enabled', false);
+        insetSettings.set_boolean('inset-enabled', true);
+        tracker1.dispose();
+
+        // Cycle 2: unlock re-enable + toggle + disable
+        const tracker2 = new ResourceTracker();
+        new DockAutoHideService(tracker2, insetSettings, {
+            openDockSettings,
+            schemaCache: sharedCache,
+            getSessionMode: () => ({sessionMode: 'user', isLocked: false}),
+        });
+        insetSettings.set_boolean('inset-enabled', false);
+        insetSettings.set_boolean('inset-enabled', true);
+        tracker2.dispose();
+
+        // Missing dock schema was probed only once across all cycles
+        assertEqual(probeCount, 1);
+
+        const serviceSrc = await readTextFile('extensions/inset/services/dockAutoHideService.js');
+        assert(serviceSrc.includes('createNegativeSchemaCache('),
+            'dockAutoHideService.js must negative-cache missing third-party dock schemas');
     });
 });
 

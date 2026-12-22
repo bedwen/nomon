@@ -17,6 +17,7 @@ import {INTERNAL_INSET_STATE_KEYS} from './logic/dockAutoHideLogic.js';
 import {
     TILE_KEYBINDING_KEYS,
     findShortcutConflicts,
+    isValidAcceleratorString,
     normalizeAccelerator,
 } from './logic/insetGeometry.js';
 
@@ -99,8 +100,20 @@ function isFunctionKey(keyval) {
     return keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
 }
 
+function validateShortcutAccelerator(accelerator) {
+    if (!isValidAcceleratorString(accelerator))
+        return false;
+
+    try {
+        const [ok, keyval, mods] = Gtk.accelerator_parse(accelerator);
+        return Boolean(ok && keyval && Gtk.accelerator_valid(keyval, mods));
+    } catch {
+        return false;
+    }
+}
+
 function formatAcceleratorLabel(accelerator, disabledText = 'Disabled') {
-    if (typeof accelerator !== 'string' || accelerator.trim().length === 0)
+    if (!validateShortcutAccelerator(accelerator))
         return disabledText;
 
     try {
@@ -299,15 +312,27 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             const conflicts = findShortcutConflicts(insetBindings, systemBindings);
 
             for (const [key, entry] of shortcutRows.entries()) {
+                const rawShortcuts = settings.get_strv(key);
+                const hasInvalidShortcut = rawShortcuts.some(
+                    accel => typeof accel === 'string' && accel.trim().length > 0 && !validateShortcutAccelerator(accel)
+                );
                 const keyConflicts = conflicts.get(key) ?? [];
+                const warnings = [];
+                if (hasInvalidShortcut)
+                    warnings.push('Invalid shortcut format');
                 if (keyConflicts.length > 0) {
                     const summary = keyConflicts
                         .map(item => (item.type === 'system'
                             ? `${item.source} (${item.label})`
                             : item.label))
                         .join(', ');
-                    entry.row.subtitle = `Conflicts with ${summary}`;
-                    entry.conflictIcon.tooltip_text = `Conflicts with ${summary}`;
+                    warnings.push(`Conflicts with ${summary}`);
+                }
+
+                if (warnings.length > 0) {
+                    const message = warnings.join(' · ');
+                    entry.row.subtitle = message;
+                    entry.conflictIcon.tooltip_text = message;
                     entry.conflictIcon.visible = true;
                 } else {
                     entry.row.subtitle = '';
@@ -442,10 +467,13 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
 
         const syncShortcutUi = () => {
             const shortcuts = settings.get_strv(key);
-            const activeAccel = shortcuts.find(entry => entry && entry.trim().length > 0) ?? '';
-            const formatted = formatAcceleratorLabel(activeAccel, 'Disabled');
+            const nonEmpty = shortcuts.filter(entry => typeof entry === 'string' && entry.trim().length > 0);
+            const activeAccel = nonEmpty.find(validateShortcutAccelerator) ?? '';
+            const formatted = activeAccel ? formatAcceleratorLabel(activeAccel, 'Disabled') : 'Disabled';
             const isActive = activeAccel.length > 0 && formatted !== 'Disabled';
-            shortcutLabel.label = formatted;
+            shortcutLabel.label = isActive
+                ? formatted
+                : (nonEmpty.length > 0 ? 'Invalid' : 'Disabled');
             if (isActive) {
                 shortcutLabel.remove_css_class('dimmed');
                 shortcutLabel.add_css_class('caption');
@@ -453,7 +481,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
                 shortcutLabel.remove_css_class('caption');
                 shortcutLabel.add_css_class('dimmed');
             }
-            clearBtn.sensitive = activeAccel.length > 0;
+            clearBtn.sensitive = nonEmpty.length > 0;
             resetBtn.sensitive = !acceleratorsEqual(shortcuts, readDefaultShortcuts());
             onAnyShortcutChanged?.();
         };
@@ -603,8 +631,11 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             }
 
             const accelerator = Gtk.accelerator_name(keyval, mods);
-            if (!accelerator)
+            if (!validateShortcutAccelerator(accelerator)) {
+                errorLabel.label = 'Invalid keyboard shortcut combination.';
+                errorLabel.visible = true;
                 return Gdk.EVENT_STOP;
+            }
 
             settings.set_strv(key, [accelerator]);
             dialog.close();
