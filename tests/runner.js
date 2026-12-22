@@ -37,6 +37,7 @@ import './clipExtension.test.js';
 import './packageUpdates.test.js';
 import './packageUpdateService.test.js';
 import './manager.test.js';
+import './selfUpdate.test.js';
 import './focus.test.js';
 import './salahEngine.test.js';
 import './gnome51Compat.test.js';

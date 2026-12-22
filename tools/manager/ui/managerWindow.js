@@ -98,6 +98,9 @@ export class NomonManagerWindow {
         this._settingsAvailable = false;
         this._dependencyReports = new Map();
         this._depRows = [];
+        this._updateBusy = false;
+        this._updateBannerState = null;
+        this._reloadRequired = false;
 
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._styleManager = Adw.StyleManager.get_default();
@@ -213,6 +216,55 @@ export class NomonManagerWindow {
 
         this._globalDisabledBanner.button_label = canModify ? 'Enable Extensions' : '';
         this._globalDisabledBanner.revealed = Boolean(disabled);
+    }
+
+    setUpdateBannerState(bannerState) {
+        const nextState = bannerState ?? {
+            revealed: false,
+            title: '',
+            buttonLabel: '',
+            tooltip: null,
+            canApply: false,
+        };
+        this._updateBannerState = nextState;
+
+        if (this._updateBanner) {
+            this._updateBanner.title = nextState.title || '';
+            this._updateBanner.button_label = (!this._updateBusy && nextState.canApply)
+                ? (nextState.buttonLabel || 'Update Now')
+                : '';
+            this._updateBanner.set_tooltip_text?.(nextState.tooltip || null);
+            this._updateBanner.revealed = Boolean(nextState.revealed);
+        }
+
+        if (this._updateBtn) {
+            if (nextState.canApply)
+                this._updateBtn.add_css_class?.('suggested-action');
+            else
+                this._updateBtn.remove_css_class?.('suggested-action');
+            const tooltip = nextState.canApply
+                ? `${nextState.title} Click to re-check.`
+                : 'Check for Nomon repository updates';
+            if (typeof this._updateBtn.set_tooltip_text === 'function')
+                this._updateBtn.set_tooltip_text(tooltip);
+            else
+                this._updateBtn.tooltip_text = tooltip;
+        }
+    }
+
+    setUpdateBusy(busy) {
+        this._updateBusy = Boolean(busy);
+        if (this._updateBanner && this._updateBannerState) {
+            this._updateBanner.button_label = (!this._updateBusy && this._updateBannerState.canApply)
+                ? (this._updateBannerState.buttonLabel || 'Update Now')
+                : '';
+        }
+    }
+
+    setReloadRequiredBanner(revealed) {
+        this._reloadRequired = Boolean(revealed);
+        if (this._reloadRequiredBanner)
+            this._reloadRequiredBanner.revealed = this._reloadRequired;
     }
 
     setTogglePending(uuid, pending, desired = null) {
@@ -367,6 +419,68 @@ export class NomonManagerWindow {
             body: 'Review the output from scripts/check.sh below:',
             extra_child: scrolled,
         });
+        dialog.add_response('close', 'Close');
+        dialog.set_default_response('close');
+        dialog.set_close_response('close');
+        dialog.present();
+    }
+
+    showUpdateErrorDialog(heading, body, details = '') {
+        const safeHeading = heading || 'Nomon Update Failed';
+        const safeBody = body || 'An error occurred while updating Nomon.';
+        const trimmedDetails = typeof details === 'string' ? details.trim() : '';
+
+        let extraChild = null;
+        if (trimmedDetails) {
+            const buffer = new Gtk.TextBuffer();
+            buffer.set_text(trimmedDetails, -1);
+
+            const textView = new Gtk.TextView({
+                buffer,
+                editable: false,
+                cursor_visible: false,
+                monospace: true,
+                wrap_mode: Gtk.WrapMode.WORD_CHAR,
+                top_margin: 8,
+                bottom_margin: 8,
+                left_margin: 8,
+                right_margin: 8,
+            });
+
+            extraChild = new Gtk.ScrolledWindow({
+                min_content_width: 560,
+                min_content_height: 220,
+                hexpand: true,
+                vexpand: true,
+                has_frame: true,
+                child: textView,
+            });
+        }
+
+        if (Adw.AlertDialog) {
+            const options = {
+                heading: safeHeading,
+                body: safeBody,
+            };
+            if (extraChild)
+                options.extra_child = extraChild;
+            const dialog = new Adw.AlertDialog(options);
+            dialog.add_response('close', 'Close');
+            dialog.set_default_response('close');
+            dialog.set_close_response('close');
+            dialog.present(this._window);
+            return;
+        }
+
+        const options = {
+            transient_for: this._window,
+            modal: true,
+            heading: safeHeading,
+            body: safeBody,
+        };
+        if (extraChild)
+            options.extra_child = extraChild;
+        const dialog = new Adw.MessageDialog(options);
         dialog.add_response('close', 'Close');
         dialog.set_default_response('close');
         dialog.set_close_response('close');
@@ -570,6 +684,21 @@ export class NomonManagerWindow {
             show_title: false,
             css_classes: ['nomon-manager-headerbar'],
         });
+        this._updateBtn = new Gtk.Button({
+            child: this._createUpdateButtonContent(),
+            tooltip_text: 'Check for Nomon repository updates',
+            css_classes: ['flat', 'nomon-manager-action-btn'],
+        });
+        if (Gtk.AccessibleProperty?.LABEL !== undefined) {
+            this._updateBtn.update_property?.(
+                [Gtk.AccessibleProperty.LABEL],
+                ['Check for Nomon updates']
+            );
+        }
+        this._tracker.connect(this._updateBtn, 'clicked', () => {
+            this._callbacks.onCheckUpdates?.();
+        });
+        header.pack_end(this._updateBtn);
         toolbarView.add_top_bar(header);
 
         this._offlineBanner = new Adw.Banner({
@@ -591,6 +720,26 @@ export class NomonManagerWindow {
             this._callbacks.onEnableUserExtensions?.();
         });
         toolbarView.add_top_bar(this._globalDisabledBanner);
+
+        this._updateBanner = new Adw.Banner({
+            title: '',
+            button_label: '',
+            revealed: false,
+        });
+        this._tracker.connect(this._updateBanner, 'button-clicked', () => {
+            this._callbacks.onApplyUpdate?.();
+        });
+        toolbarView.add_top_bar(this._updateBanner);
+
+        this._reloadRequiredBanner = new Adw.Banner({
+            title: 'Nomon updated — log out and log back in (and reopen Nomon Manager) for all changes to take full effect.',
+            button_label: '',
+            revealed: false,
+        });
+        this._reloadRequiredBanner.set_tooltip_text(
+            'GNOME Shell on Wayland caches loaded extension modules in memory until your session restarts. Log out and log back in, then reopen Nomon Manager.'
+        );
+        toolbarView.add_top_bar(this._reloadRequiredBanner);
 
         this._detailStack = new Gtk.Stack({
             transition_type: Gtk.StackTransitionType.CROSSFADE,
@@ -1328,9 +1477,18 @@ export class NomonManagerWindow {
             return this._installBtn;
         case 'uninstall':
             return this._uninstallBtn;
+        case 'selfUpdate':
+            return this._updateBtn;
         default:
             return null;
         }
+    }
+
+    _createUpdateButtonContent() {
+        return new Adw.ButtonContent({
+            icon_name: 'software-update-available-symbolic',
+            label: 'Check for Updates',
+        });
     }
 
     _isWidgetAttached(widget) {
@@ -1384,7 +1542,9 @@ export class NomonManagerWindow {
                         button.width_request = saved.restoreWidthRequest;
 
                     if (button.get_child?.() === saved.loadingChild) {
-                        if (saved.iconName) {
+                        if (saved.isUpdateButton) {
+                            button.set_child(this._createUpdateButtonContent());
+                        } else if (saved.iconName) {
                             button.set_icon_name(saved.iconName);
                         } else {
                             let nextLabel = saved.label;
@@ -1430,6 +1590,7 @@ export class NomonManagerWindow {
                 this._buttonState.set(button, {
                     label: button.label,
                     iconName: button.icon_name,
+                    isUpdateButton: button === this._updateBtn,
                     sensitive: button.sensitive,
                     restoreWidthRequest,
                     loadingChild,

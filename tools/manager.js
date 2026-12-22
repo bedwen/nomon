@@ -21,7 +21,9 @@ import {
     mergeAndSortExtensions,
     resolveSelection,
 } from './manager/logic/extensionModel.js';
+import {formatUpdateBannerState} from './manager/logic/selfUpdateModel.js';
 import {createNomonPreviewRegistry} from './manager/previews/desktopPreviews.js';
+import {SelfUpdateService} from './manager/services/selfUpdateService.js';
 import {
     RepoExtensionScanner,
     ShellDbusService,
@@ -93,6 +95,7 @@ export class NomonManagerApp {
         previewRegistry = createNomonPreviewRegistry(),
         createProxy = createDbusProxy,
         exec = execCommand,
+        selfUpdateService = null,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
@@ -108,6 +111,12 @@ export class NomonManagerApp {
         this._shellSettings = new ShellSettingsService(this._tracker);
         this._scanner = new RepoExtensionScanner(rootDir);
         this._packageUpdates = new PackageUpdateService();
+        this._selfUpdate = selfUpdateService ?? new SelfUpdateService({
+            rootDir: this._rootDir,
+            exec,
+            timeoutMs: commandTimeoutMs,
+        });
+        this._selfUpdateBusy = false;
         this._depCache = new Map();
         this._window = null;
         this._selectedUuid = null;
@@ -270,6 +279,14 @@ export class NomonManagerApp {
                 onRunCheck: () => {
                     this._runCheck().catch(err =>
                         this._handleActionError('run quality checks', err));
+                },
+                onCheckUpdates: () => {
+                    this._checkForUpdates().catch(err =>
+                        this._handleActionError('check for Nomon updates', err));
+                },
+                onApplyUpdate: () => {
+                    this._applySelfUpdate().catch(err =>
+                        this._handleActionError('update Nomon', err));
                 },
             },
         });
@@ -590,6 +607,85 @@ export class NomonManagerApp {
                 this._window?.showCheckFailureDialog(combined);
             }
         });
+    }
+
+    async _runSelfUpdateTask(loadingLabel, taskFn) {
+        if (this._selfUpdateBusy || this._tracker.disposed)
+            return null;
+
+        this._selfUpdateBusy = true;
+        this._window?.setUpdateBusy?.(true);
+
+        const updateScope = this._tracker.createScope();
+        this._commandScopes.add(updateScope);
+        const cancellable = updateScope.createCancellable();
+
+        const runWork = () => taskFn(cancellable);
+
+        try {
+            if (typeof this._window?.withActionLoading === 'function')
+                return await this._window.withActionLoading('selfUpdate', runWork, loadingLabel);
+            return await runWork();
+        } finally {
+            this._commandScopes.delete(updateScope);
+            updateScope.dispose();
+            this._selfUpdateBusy = false;
+            if (!this._tracker.disposed)
+                this._window?.setUpdateBusy?.(false);
+        }
+    }
+
+    async _checkForUpdates() {
+        const result = await this._runSelfUpdateTask('Checking…', cancellable =>
+            this._selfUpdate.checkForUpdates(cancellable));
+
+        if (!result || this._tracker.disposed)
+            return null;
+
+        this._window?.setUpdateBannerState?.(formatUpdateBannerState(result));
+        this._window?.showToast?.(result.toastMessage || result.title);
+        return result;
+    }
+
+    async _applySelfUpdate() {
+        const result = await this._runSelfUpdateTask('Updating…', cancellable =>
+            this._selfUpdate.applyUpdate(cancellable));
+
+        if (!result || this._tracker.disposed)
+            return null;
+
+        if (result.ok) {
+            this._window?.setUpdateBannerState?.(formatUpdateBannerState(null));
+            this._window?.setReloadRequiredBanner?.(true);
+            const toastText = result.focusAppWarning
+                ? `${result.message} (${result.focusAppWarning})`
+                : result.message;
+            this._window?.showToast?.(toastText, 5);
+            await this._refresh();
+            return result;
+        }
+
+        if (result.stage === 'preflight') {
+            this._window?.setUpdateBannerState?.(formatUpdateBannerState(result.checkResult));
+            this._window?.showToast?.(result.message);
+            return result;
+        }
+
+        if (result.pulled)
+            this._window?.setUpdateBannerState?.(formatUpdateBannerState(null));
+
+        this._window?.showToast?.(result.message, 5);
+        if (result.details) {
+            const heading = result.stage === 'install'
+                ? 'Extension Reinstall Failed'
+                : 'Nomon Update Failed';
+            this._window?.showUpdateErrorDialog?.(heading, result.message, result.details);
+        }
+
+        if (result.pulled)
+            await this._refresh();
+
+        return result;
     }
 
     _handleActionError(action, err) {
