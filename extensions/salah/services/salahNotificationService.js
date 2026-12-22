@@ -21,7 +21,16 @@ export class SalahNotificationService {
         this._firedKeys.clear();
     }
 
-    evaluateAndNotify({nowMs, dateKey, prayerTimes, formatTime}) {
+    evaluateAndNotify({
+        nowMs,
+        dateKey,
+        prayerTimes,
+        formatTime,
+        reminderEnabled,
+        reminderMinutes,
+        notifyAtTime,
+        soundEnabled,
+    }) {
         if (this._currentDateKey !== dateKey) {
             this._firedKeys.clear();
             this._currentDateKey = dateKey;
@@ -32,22 +41,23 @@ export class SalahNotificationService {
             dateKey,
             prayerTimes,
             formatTime,
-            reminderEnabled: this._settings.get_boolean('reminder-enabled'),
-            reminderMinutes: this._settings.get_int('reminder-minutes'),
-            notifyAtTime: this._settings.get_boolean('notify-at-time'),
+            reminderEnabled: reminderEnabled ?? this._settings.get_boolean('reminder-enabled'),
+            reminderMinutes: reminderMinutes ?? this._settings.get_int('reminder-minutes'),
+            notifyAtTime: notifyAtTime ?? this._settings.get_boolean('notify-at-time'),
             firedKeys: this._firedKeys,
         });
 
         for (const item of triggered) {
             this._firedKeys.add(item.key);
-            this._dispatch(item);
+            this._dispatch(item, soundEnabled);
         }
 
         return triggered;
     }
 
-    _dispatch(item) {
-        if (this._settings.get_boolean('sound-enabled'))
+    _dispatch(item, soundEnabled) {
+        const shouldPlaySound = soundEnabled ?? this._settings.get_boolean('sound-enabled');
+        if (shouldPlaySound)
             this._playSound(item.title);
 
         try {

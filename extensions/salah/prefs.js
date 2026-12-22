@@ -7,11 +7,47 @@
 
 import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+import {formatGregorianDate, gregorianToHijri} from './lib/shared/salah/hijriCalendar.js';
+import {SALAH_NAMES, calculateSalahTimes} from './lib/shared/salah/salahCalculator.js';
 import {CALCULATION_METHODS} from './lib/shared/salah/salahMethods.js';
+import {SALAH_LABELS} from './lib/shared/salah/salahReminderLogic.js';
+import {
+    CLOCK_FORMAT_24H,
+    UNCONFIGURED_TIME_LABEL,
+    formatPrayerTimeParts,
+    normalizeClockFormat,
+} from './logic/prayerFormatter.js';
+import {
+    formatCoordinateText,
+    hasConfiguredCoordinates,
+    validateCoordinatePair,
+} from './logic/salahStateLogic.js';
+
+const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
+const CLOCK_FORMAT_KEY = 'clock-format';
+
+const PREVIEW_KEYS = [
+    'location-configured',
+    'latitude',
+    'longitude',
+    'elevation-meters',
+    'calculation-method',
+    'madhab',
+    'high-latitude-rule',
+    'rounding-mode',
+    'hijri-adjustment',
+    'offset-fajr',
+    'offset-sunrise',
+    'offset-dhuhr',
+    'offset-asr',
+    'offset-maghrib',
+    'offset-isha',
+];
 
 const METHOD_OPTIONS = Object.values(CALCULATION_METHODS).map(method => ({
     id: method.id,
@@ -103,27 +139,41 @@ function createIntSpinRow(settings, {title, subtitle, key, min, max, step = 1}) 
     return row;
 }
 
-function createDoubleSpinRow(settings, {title, subtitle, key, min, max, step = 0.01, digits = 4, onUserEdit}) {
-    const row = Adw.SpinRow.new_with_range(min, max, step);
-    row.digits = digits;
-    row.title = title;
-    if (subtitle)
-        row.subtitle = subtitle;
-    settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
-    if (onUserEdit) {
-        row.connect('changed', () => {
-            onUserEdit();
-        });
+function loadInterfaceSettings() {
+    try {
+        const schemaSource = Gio.SettingsSchemaSource.get_default();
+        const schema = schemaSource?.lookup(DESKTOP_INTERFACE_SCHEMA, true);
+        if (schema)
+            return new Gio.Settings({settings_schema: schema});
+    } catch {
+        // Desktop interface schema unavailable in this environment
     }
-    return row;
+    return null;
+}
+
+function readClockFormat(interfaceSettings) {
+    try {
+        return normalizeClockFormat(interfaceSettings?.get_string(CLOCK_FORMAT_KEY));
+    } catch {
+        return CLOCK_FORMAT_24H;
+    }
+}
+
+function formatLocalPrayerTime(epochMs, clockFormat) {
+    if (typeof epochMs !== 'number' || !Number.isFinite(epochMs))
+        return UNCONFIGURED_TIME_LABEL;
+    const dt = GLib.DateTime.new_from_unix_utc(Math.round(epochMs / 1000)).to_local();
+    return formatPrayerTimeParts(dt.get_hour(), dt.get_minute(), clockFormat);
 }
 
 export default class NomonSalahPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
+        const interfaceSettings = loadInterfaceSettings();
         const signalIds = [];
+        let interfaceSignalId = 0;
 
-        window.set_default_size(580, 700);
+        window.set_default_size(580, 740);
 
         const page = new Adw.PreferencesPage({
             title: 'Salah',
@@ -160,33 +210,132 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
         locationGroup.add(enabledRow);
 
         let isResetting = false;
-        const autoConfigure = () => {
+        let syncingCoords = false;
+        const autoConfigure = (lat, lon) => {
             if (isResetting)
+                return;
+            if (lat === 0 && lon === 0)
                 return;
             if (!settings.get_boolean('location-configured'))
                 settings.set_boolean('location-configured', true);
         };
 
-        const latRow = createDoubleSpinRow(settings, {
-            title: 'Latitude',
-            subtitle: 'Decimal degrees (-90 to +90, positive North).',
-            key: 'latitude',
-            min: -90,
-            max: 90,
-            step: 0.01,
-            digits: 4,
-            onUserEdit: autoConfigure,
+        const latRow = new Adw.EntryRow({
+            title: 'Latitude (-90 to +90, positive North)',
+            text: formatCoordinateText(settings.get_double('latitude')),
+            show_apply_button: false,
         });
-        const lonRow = createDoubleSpinRow(settings, {
-            title: 'Longitude',
-            subtitle: 'Decimal degrees (-180 to +180, positive East).',
-            key: 'longitude',
-            min: -180,
-            max: 180,
-            step: 0.01,
-            digits: 4,
-            onUserEdit: autoConfigure,
+        const lonRow = new Adw.EntryRow({
+            title: 'Longitude (-180 to +180, positive East)',
+            text: formatCoordinateText(settings.get_double('longitude')),
+            show_apply_button: false,
         });
+
+        const applyRow = new Adw.ActionRow({
+            title: 'Apply Coordinates',
+            subtitle: 'Enter valid decimal degrees and click Apply to save.',
+        });
+        const applyBtn = new Gtk.Button({
+            label: 'Apply',
+            valign: Gtk.Align.CENTER,
+            sensitive: false,
+        });
+        applyBtn.add_css_class('suggested-action');
+        applyRow.add_suffix(applyBtn);
+
+        const updateCoordinateValidation = () => {
+            const validation = validateCoordinatePair(latRow.text, lonRow.text);
+
+            if (validation.latError)
+                latRow.add_css_class('error');
+            else
+                latRow.remove_css_class('error');
+
+            if (validation.lonError)
+                lonRow.add_css_class('error');
+            else
+                lonRow.remove_css_class('error');
+
+            if (!validation.valid) {
+                applyRow.subtitle = validation.latError || validation.lonError;
+                applyBtn.sensitive = false;
+                return;
+            }
+
+            const savedLat = settings.get_double('latitude');
+            const savedLon = settings.get_double('longitude');
+            const hasChanges =
+                Math.abs(validation.latitude - savedLat) > 1e-9 ||
+                Math.abs(validation.longitude - savedLon) > 1e-9 ||
+                (!settings.get_boolean('location-configured') &&
+                    !(validation.latitude === 0 && validation.longitude === 0));
+
+            if (validation.latitude === 0 && validation.longitude === 0) {
+                applyRow.subtitle = 'Enter non-zero coordinates and click Apply to enable calculation.';
+                applyBtn.sensitive = hasChanges;
+            } else if (hasChanges) {
+                applyRow.subtitle = 'Unsaved coordinate changes — click Apply to save.';
+                applyBtn.sensitive = true;
+            } else {
+                applyRow.subtitle = 'Coordinates are saved.';
+                applyBtn.sensitive = false;
+            }
+        };
+
+        const commitCoordinates = () => {
+            const validation = validateCoordinatePair(latRow.text, lonRow.text);
+            if (!validation.valid) {
+                updateCoordinateValidation();
+                return;
+            }
+
+            syncingCoords = true;
+            try {
+                if (Math.abs(settings.get_double('latitude') - validation.latitude) > 1e-9)
+                    settings.set_double('latitude', validation.latitude);
+                if (Math.abs(settings.get_double('longitude') - validation.longitude) > 1e-9)
+                    settings.set_double('longitude', validation.longitude);
+                autoConfigure(validation.latitude, validation.longitude);
+                latRow.text = formatCoordinateText(validation.latitude);
+                lonRow.text = formatCoordinateText(validation.longitude);
+            } finally {
+                syncingCoords = false;
+            }
+
+            updateCoordinateValidation();
+            window.add_toast(new Adw.Toast({title: 'Coordinates applied'}));
+        };
+
+        const syncCoordsFromSettings = () => {
+            if (syncingCoords)
+                return;
+            syncingCoords = true;
+            try {
+                latRow.text = formatCoordinateText(settings.get_double('latitude'));
+                lonRow.text = formatCoordinateText(settings.get_double('longitude'));
+            } finally {
+                syncingCoords = false;
+            }
+            updateCoordinateValidation();
+        };
+
+        latRow.connect('changed', () => {
+            if (!syncingCoords)
+                updateCoordinateValidation();
+        });
+        lonRow.connect('changed', () => {
+            if (!syncingCoords)
+                updateCoordinateValidation();
+        });
+        latRow.connect('entry-activated', commitCoordinates);
+        lonRow.connect('entry-activated', commitCoordinates);
+        applyBtn.connect('clicked', commitCoordinates);
+
+        signalIds.push(settings.connect('changed::latitude', syncCoordsFromSettings));
+        signalIds.push(settings.connect('changed::longitude', syncCoordsFromSettings));
+        signalIds.push(settings.connect('changed::location-configured', updateCoordinateValidation));
+        updateCoordinateValidation();
+
         const elevRow = createIntSpinRow(settings, {
             title: 'Elevation (Meters)',
             subtitle: 'Applied to sunrise and sunset horizon dip only.',
@@ -198,8 +347,125 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
 
         locationGroup.add(latRow);
         locationGroup.add(lonRow);
+        locationGroup.add(applyRow);
         locationGroup.add(elevRow);
         page.add(locationGroup);
+
+        // 2b. Live Preview of Today's Prayer Times
+        const previewGroup = new Adw.PreferencesGroup({
+            title: 'Today\'s Prayer Times Preview',
+            description: 'Calculated offline for today using your saved coordinates and settings.',
+        });
+
+        const previewStatusRow = new Adw.ActionRow({
+            title: 'Location Not Configured',
+            subtitle: 'Enter valid coordinates above and click Apply to preview today\'s prayer times.',
+        });
+        previewGroup.add(previewStatusRow);
+
+        const previewDateRow = new Adw.ActionRow({
+            title: '',
+            subtitle: '',
+            visible: false,
+        });
+        previewGroup.add(previewDateRow);
+
+        const previewPrayerRows = new Map();
+        for (const id of SALAH_NAMES) {
+            const row = new Adw.ActionRow({
+                title: SALAH_LABELS[id] ?? id,
+                visible: false,
+            });
+            const timeLabel = new Gtk.Label({
+                label: UNCONFIGURED_TIME_LABEL,
+                valign: Gtk.Align.CENTER,
+                css_classes: ['numeric'],
+            });
+            row.add_suffix(timeLabel);
+            previewGroup.add(row);
+            previewPrayerRows.set(id, {row, timeLabel});
+        }
+
+        const updatePreview = () => {
+            const configured = settings.get_boolean('location-configured');
+            const latitude = settings.get_double('latitude');
+            const longitude = settings.get_double('longitude');
+            const active = hasConfiguredCoordinates(configured, latitude, longitude);
+
+            if (!active) {
+                previewStatusRow.visible = true;
+                previewDateRow.visible = false;
+                for (const {row, timeLabel} of previewPrayerRows.values()) {
+                    row.visible = false;
+                    timeLabel.label = UNCONFIGURED_TIME_LABEL;
+                }
+                return;
+            }
+
+            const nowLocal = GLib.DateTime.new_now_local();
+            const year = nowLocal.get_year();
+            const month = nowLocal.get_month();
+            const day = nowLocal.get_day_of_month();
+            const clockFormat = readClockFormat(interfaceSettings);
+
+            let times = null;
+            try {
+                times = calculateSalahTimes({
+                    year,
+                    month,
+                    day,
+                    latitude,
+                    longitude,
+                    elevationMeters: settings.get_int('elevation-meters'),
+                    method: settings.get_string('calculation-method'),
+                    madhab: settings.get_string('madhab'),
+                    highLatitudeRule: settings.get_string('high-latitude-rule'),
+                    rounding: settings.get_string('rounding-mode'),
+                    adjustments: {
+                        fajr: settings.get_int('offset-fajr'),
+                        sunrise: settings.get_int('offset-sunrise'),
+                        dhuhr: settings.get_int('offset-dhuhr'),
+                        asr: settings.get_int('offset-asr'),
+                        maghrib: settings.get_int('offset-maghrib'),
+                        isha: settings.get_int('offset-isha'),
+                    },
+                });
+            } catch {
+                times = null;
+            }
+
+            previewStatusRow.visible = false;
+            previewDateRow.title = formatGregorianDate(year, month, day);
+            previewDateRow.subtitle = gregorianToHijri(
+                year,
+                month,
+                day,
+                settings.get_int('hijri-adjustment')
+            ).formatted;
+            previewDateRow.visible = true;
+
+            for (const id of SALAH_NAMES) {
+                const entry = previewPrayerRows.get(id);
+                if (!entry)
+                    continue;
+                entry.row.visible = true;
+                entry.timeLabel.label = times
+                    ? formatLocalPrayerTime(times[id], clockFormat)
+                    : UNCONFIGURED_TIME_LABEL;
+            }
+        };
+
+        for (const key of PREVIEW_KEYS)
+            signalIds.push(settings.connect(`changed::${key}`, updatePreview));
+
+        if (interfaceSettings) {
+            interfaceSignalId = interfaceSettings.connect(
+                `changed::${CLOCK_FORMAT_KEY}`,
+                updatePreview
+            );
+        }
+        updatePreview();
+        page.add(previewGroup);
 
         // 3. Calculation & Calendar
         const calcGroup = new Adw.PreferencesGroup({
@@ -339,6 +605,10 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
             for (const id of signalIds)
                 settings.disconnect(id);
             signalIds.length = 0;
+            if (interfaceSettings && interfaceSignalId) {
+                interfaceSettings.disconnect(interfaceSignalId);
+                interfaceSignalId = 0;
+            }
         });
     }
 }

@@ -9,6 +9,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {serializeIfChanged} from '../logic/salahStateLogic.js';
+
 export const SALAH_DBUS_NAME = 'org.nomon.Salah';
 export const SALAH_DBUS_PATH = '/org/nomon/Salah';
 export const SALAH_DBUS_INTERFACE = 'org.nomon.Salah';
@@ -30,18 +32,21 @@ const DBUS_INTERFACE_XML = `
 `;
 
 export class SalahDbusService {
-    constructor(tracker, {getState, onOpenPreferences}) {
+    constructor(tracker, {getState, onOpenPreferences, exported = null, autoExport = true} = {}) {
         this._tracker = tracker;
         this._getState = getState;
         this._onOpenPreferences = onOpenPreferences;
-        this._exported = null;
+        this._exported = exported;
         this._ownerId = 0;
+        this._lastEmittedJson = null;
         this._disposed = false;
 
-        this._export();
+        if (!this._exported && autoExport)
+            this._export();
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
+            this._lastEmittedJson = null;
             if (this._ownerId) {
                 try {
                     Gio.bus_unown_name(this._ownerId);
@@ -52,7 +57,7 @@ export class SalahDbusService {
             }
             if (this._exported) {
                 try {
-                    this._exported.unexport();
+                    this._exported.unexport?.();
                 } catch {
                     // Already unexported
                 }
@@ -95,14 +100,22 @@ export class SalahDbusService {
 
     emitStateChanged(state) {
         if (this._disposed || !this._exported)
-            return;
+            return false;
+
+        const {changed, json} = serializeIfChanged(this._lastEmittedJson, state);
+        if (!changed)
+            return false;
+
         try {
             this._exported.emit_signal(
                 'StateChanged',
-                new GLib.Variant('(s)', [JSON.stringify(state)])
+                new GLib.Variant('(s)', [json])
             );
+            this._lastEmittedJson = json;
+            return true;
         } catch {
             // Ignore emit errors during teardown
+            return false;
         }
     }
 }

@@ -7,6 +7,24 @@
 
 import {describe, test, assert, assertEqual} from './harness.js';
 import {readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
+import {
+    formatPrayerTime,
+    formatPrayerTimeParts,
+    normalizeClockFormat,
+} from '../extensions/salah/logic/prayerFormatter.js';
+import {
+    addCalendarDays,
+    buildScheduleCacheKey,
+    buildSlidingWindowCandidates,
+    findNextPrayerFromCandidates,
+    formatCoordinateText,
+    hasConfiguredCoordinates,
+    serializeIfChanged,
+    validateCoordinateInput,
+    validateCoordinatePair,
+} from '../extensions/salah/logic/salahStateLogic.js';
+import {SalahDbusService} from '../extensions/salah/services/salahDbusService.js';
 import {
     interpolateAngles,
     julianDay,
@@ -889,5 +907,269 @@ describe('Prayer Engine: Hijri Calendar & Reminder Logic', () => {
             prefsSrc.includes('isResetting') && prefsSrc.includes('finally'),
             'Expected isResetting try/finally guard around settings.reset loop in extensions/salah/prefs.js'
         );
+    });
+});
+
+describe('Salah Extension: 12h/24h Clock Format Support', () => {
+    test('normalizeClockFormat accepts 12h and falls back to 24h for unknown or missing values', () => {
+        assertEqual(normalizeClockFormat('12h'), '12h');
+        assertEqual(normalizeClockFormat('24h'), '24h');
+        assertEqual(normalizeClockFormat(''), '24h');
+        assertEqual(normalizeClockFormat(null), '24h');
+        assertEqual(normalizeClockFormat(undefined), '24h');
+        assertEqual(normalizeClockFormat('invalid'), '24h');
+    });
+
+    test('formatPrayerTimeParts formats 24h and 12h across midnight, morning, noon, and evening', () => {
+        assertEqual(formatPrayerTimeParts(0, 0, '24h'), '00:00');
+        assertEqual(formatPrayerTimeParts(0, 5, '12h'), '12:05 AM');
+        assertEqual(formatPrayerTimeParts(5, 30, '24h'), '05:30');
+        assertEqual(formatPrayerTimeParts(5, 30, '12h'), '5:30 AM');
+        assertEqual(formatPrayerTimeParts(12, 0, '24h'), '12:00');
+        assertEqual(formatPrayerTimeParts(12, 0, '12h'), '12:00 PM');
+        assertEqual(formatPrayerTimeParts(13, 5, '24h'), '13:05');
+        assertEqual(formatPrayerTimeParts(13, 5, '12h'), '1:05 PM');
+        assertEqual(formatPrayerTimeParts(23, 59, '24h'), '23:59');
+        assertEqual(formatPrayerTimeParts(23, 59, '12h'), '11:59 PM');
+        assertEqual(formatPrayerTimeParts(NaN, 0, '12h'), '--:--');
+        assertEqual(formatPrayerTimeParts(12, Infinity, '24h'), '--:--');
+    });
+
+    test('formatPrayerTime formats UTC timestamps at offset in both 24h and 12h modes', () => {
+        const dhuhrUtc = Date.UTC(2026, 11, 20, 10, 6, 0);
+        assertEqual(
+            formatPrayerTime(dhuhrUtc, {clockFormat: '24h', utcOffsetMinutes: 180}),
+            '13:06'
+        );
+        assertEqual(
+            formatPrayerTime(dhuhrUtc, {clockFormat: '12h', utcOffsetMinutes: 180}),
+            '1:06 PM'
+        );
+
+        const fajrUtc = Date.UTC(2026, 11, 20, 3, 45, 0);
+        assertEqual(
+            formatPrayerTime(fajrUtc, {clockFormat: '24h', utcOffsetMinutes: 180}),
+            '06:45'
+        );
+        assertEqual(
+            formatPrayerTime(fajrUtc, {clockFormat: '12h', utcOffsetMinutes: 180}),
+            '6:45 AM'
+        );
+
+        assertEqual(formatPrayerTime(null, {clockFormat: '12h'}), '--:--');
+        assertEqual(formatPrayerTime(NaN, {clockFormat: '24h'}), '--:--');
+    });
+
+    test('evaluateSalahReminders uses 12h clock-format in notification bodies when supplied', () => {
+        const base = Date.UTC(2026, 11, 20, 12, 45);
+        const prayerTimes = {
+            fajr: base - 7 * 3600_000,
+            sunrise: base - 5 * 3600_000,
+            dhuhr: base + 15 * 60_000, // 13:00 UTC
+            asr: base + 3 * 3600_000,
+            maghrib: base + 5 * 3600_000,
+            isha: base + 7 * 3600_000,
+        };
+        const format12h = ms => formatPrayerTime(ms, {clockFormat: '12h', utcOffsetMinutes: 0});
+        const triggered = evaluateSalahReminders({
+            nowMs: base,
+            dateKey: '2026-12-20',
+            prayerTimes,
+            formatTime: format12h,
+            reminderEnabled: true,
+            reminderMinutes: 15,
+            notifyAtTime: true,
+            firedKeys: new Set(),
+        });
+        assertEqual(triggered.length, 1);
+        assertEqual(triggered[0].body, 'Dhuhr prayer begins at 1:00 PM.');
+    });
+});
+
+describe('Salah Extension: Battery Efficiency, Schedule Caching & Diffed D-Bus', () => {
+    test('hasConfiguredCoordinates skips idle timer when unconfigured, (0, 0), or invalid', () => {
+        assertEqual(hasConfiguredCoordinates(false, 41.0082, 28.9784), false);
+        assertEqual(hasConfiguredCoordinates(true, 0, 0), false);
+        assertEqual(hasConfiguredCoordinates(false, 0, 0), false);
+        assertEqual(hasConfiguredCoordinates(true, 91, 28.9784), false);
+        assertEqual(hasConfiguredCoordinates(true, 41.0082, -181), false);
+        assertEqual(hasConfiguredCoordinates(true, NaN, 28.9784), false);
+        assertEqual(hasConfiguredCoordinates(true, 41.0082, 28.9784), true);
+        assertEqual(hasConfiguredCoordinates(true, 0, 103.8198), true);
+        assertEqual(hasConfiguredCoordinates(true, 51.5074, 0), true);
+    });
+
+    test('buildScheduleCacheKey invalidates on date, coordinate, method, or offset changes', () => {
+        const baseCfg = {
+            latitude: 41.0082,
+            longitude: 28.9784,
+            elevationMeters: 0,
+            method: 'DIYANET',
+            madhab: 'STANDARD',
+            highLatitudeRule: 'AUTO',
+            rounding: 'NEAREST',
+            adjustments: {fajr: 0, sunrise: 0, dhuhr: 0, asr: 0, maghrib: 0, isha: 0},
+        };
+        const k1 = buildScheduleCacheKey('2026-12-20', baseCfg);
+        const k1Repeat = buildScheduleCacheKey('2026-12-20', {...baseCfg, adjustments: {...baseCfg.adjustments}});
+        assertEqual(k1, k1Repeat, 'Identical date + config must produce identical cache key');
+
+        const kNextDay = buildScheduleCacheKey('2026-12-21', baseCfg);
+        assert(k1 !== kNextDay, 'Date change must invalidate schedule cache key');
+
+        const kDiffMethod = buildScheduleCacheKey('2026-12-20', {...baseCfg, method: 'MWL'});
+        assert(k1 !== kDiffMethod, 'Method change must invalidate schedule cache key');
+
+        const kDiffOffset = buildScheduleCacheKey('2026-12-20', {
+            ...baseCfg,
+            adjustments: {...baseCfg.adjustments, fajr: 2},
+        });
+        assert(k1 !== kDiffOffset, 'Offset change must invalidate schedule cache key');
+    });
+
+    test('cached 3-day sliding window candidates match getNextSalah without recalculating', () => {
+        const cfg = {
+            latitude: 41.0082,
+            longitude: 28.9784,
+            method: 'DIYANET',
+        };
+        const prev = addCalendarDays(2026, 12, 20, -1);
+        const next = addCalendarDays(2026, 12, 20, 1);
+        const yTimes = calculateSalahTimes({...cfg, ...prev});
+        const tTimes = calculateSalahTimes({...cfg, year: 2026, month: 12, day: 20});
+        const tmTimes = calculateSalahTimes({...cfg, ...next});
+
+        const candidates = buildSlidingWindowCandidates(yTimes, tTimes, tmTimes, {includeSunrise: false});
+        assertEqual(candidates.some(c => c.name === 'sunrise'), false, 'Sunrise must be excluded');
+
+        const nowMs = localToUtcMs(2026, 12, 20, 14, 0, 180);
+        const fromCache = findNextPrayerFromCandidates(nowMs, candidates);
+        const direct = getNextSalah(nowMs, {
+            ...cfg,
+            year: 2026,
+            month: 12,
+            day: 20,
+            utcOffsetMinutes: 180,
+            includeSunrise: false,
+        });
+        assertEqual(fromCache.name, direct.name);
+        assertEqual(fromCache.timeMs, direct.timeMs);
+        assertEqual(fromCache.dayOffset, direct.dayOffset);
+    });
+
+    test('SalahDbusService diffs StateChanged emissions and suppresses unchanged state', () => {
+        const tracker = new ResourceTracker();
+        const emitted = [];
+        const mockExported = {
+            emit_signal(name, variant) {
+                emitted.push({name, payload: variant.deepUnpack()[0]});
+            },
+            unexport() {},
+        };
+
+        const sampleState = {
+            available: true,
+            configured: true,
+            nextPrayer: 'asr',
+            nextPrayerIn: '01:15',
+            prayers: [{id: 'asr', label: 'Asr', time: '15:25', active: true}],
+        };
+
+        const service = new SalahDbusService(tracker, {
+            getState: () => sampleState,
+            onOpenPreferences: () => {},
+            exported: mockExported,
+            autoExport: false,
+        });
+
+        assertEqual(service.emitStateChanged(sampleState), true, 'First emission should broadcast');
+        assertEqual(emitted.length, 1);
+
+        // Deeply equal new object must not re-broadcast
+        const identicalClone = JSON.parse(JSON.stringify(sampleState));
+        assertEqual(service.emitStateChanged(identicalClone), false, 'Identical state must be suppressed');
+        assertEqual(emitted.length, 1);
+
+        // Changed countdown or formatted time must broadcast
+        const updatedState = {...sampleState, nextPrayerIn: '01:14'};
+        assertEqual(service.emitStateChanged(updatedState), true, 'Changed state must broadcast');
+        assertEqual(emitted.length, 2);
+        assertEqual(emitted[1].name, 'StateChanged');
+        assertEqual(JSON.parse(emitted[1].payload).nextPrayerIn, '01:14');
+
+        // After disposal, emissions are suppressed
+        tracker.dispose();
+        assertEqual(service.emitStateChanged({...sampleState, nextPrayerIn: '01:13'}), false);
+        assertEqual(emitted.length, 2);
+
+        const diffCheck = serializeIfChanged(emitted[1].payload, updatedState);
+        assertEqual(diffCheck.changed, false);
+    });
+
+    test('salahStateService.js observes clock-format, caches settings/schedule, and gates 30s timer', async () => {
+        const src = await readTextFile('extensions/salah/services/salahStateService.js');
+        assert(src.includes('org.gnome.desktop.interface'), 'Must observe org.gnome.desktop.interface');
+        assert(src.includes('clock-format'), 'Must observe clock-format key');
+        assert(src.includes('hasConfiguredCoordinates'), 'Must check hasConfiguredCoordinates before scheduling timer');
+        assert(src.includes('_syncPeriodicTimer'), 'Must dynamically start/stop periodic timer');
+        assert(src.includes('buildScheduleCacheKey'), 'Must cache daily prayer schedule');
+        assert(src.includes('_updateCachedSetting'), 'Must cache GSettings values in memory');
+    });
+});
+
+describe('Salah Extension: Coordinate Validation & Preferences Live Preview', () => {
+    test('validateCoordinateInput rejects empty, partial mid-typing, non-numeric, and out-of-range values', () => {
+        const bounds = {min: -90, max: 90, label: 'Latitude'};
+        assertEqual(validateCoordinateInput('', bounds).valid, false);
+        assertEqual(validateCoordinateInput('   ', bounds).valid, false);
+        assertEqual(validateCoordinateInput('-', bounds).valid, false);
+        assertEqual(validateCoordinateInput('41.', bounds).valid, false);
+        assertEqual(validateCoordinateInput('41.00.82', bounds).valid, false);
+        assertEqual(validateCoordinateInput('abc', bounds).valid, false);
+        assertEqual(validateCoordinateInput('90.0001', bounds).valid, false);
+        assertEqual(validateCoordinateInput('-90.0001', bounds).valid, false);
+
+        const okPos = validateCoordinateInput(' 41.0082 ', bounds);
+        assertEqual(okPos.valid, true);
+        assertEqual(okPos.value, 41.0082);
+
+        const okNeg = validateCoordinateInput('-33.8688', bounds);
+        assertEqual(okNeg.valid, true);
+        assertEqual(okNeg.value, -33.8688);
+
+        const okBoundary = validateCoordinateInput('90', bounds);
+        assertEqual(okBoundary.valid, true);
+        assertEqual(okBoundary.value, 90);
+    });
+
+    test('validateCoordinatePair validates latitude [-90, 90] and longitude [-180, 180] together', () => {
+        const valid = validateCoordinatePair('41.0082', '28.9784');
+        assertEqual(valid.valid, true);
+        assertEqual(valid.latitude, 41.0082);
+        assertEqual(valid.longitude, 28.9784);
+        assertEqual(valid.latError, '');
+        assertEqual(valid.lonError, '');
+
+        const badLon = validateCoordinatePair('41.0082', '185');
+        assertEqual(badLon.valid, false);
+        assertEqual(badLon.latError, '');
+        assert(badLon.lonError.includes('-180') && badLon.lonError.includes('180'));
+
+        const midTyping = validateCoordinatePair('41.', '-');
+        assertEqual(midTyping.valid, false);
+        assert(midTyping.latError.length > 0);
+        assert(midTyping.lonError.length > 0);
+
+        assertEqual(formatCoordinateText(41.0082), '41.0082');
+        assertEqual(formatCoordinateText(NaN), '0.0000');
+    });
+
+    test('prefs.js uses validated EntryRows with Apply button and renders live prayer preview', async () => {
+        const prefsSrc = await readTextFile('extensions/salah/prefs.js');
+        assert(prefsSrc.includes('new Adw.EntryRow'), 'Expected Adw.EntryRow for coordinate entry');
+        assert(prefsSrc.includes('validateCoordinatePair'), 'Expected validateCoordinatePair in prefs.js');
+        assert(prefsSrc.includes('commitCoordinates'), 'Expected explicit coordinate commit handler');
+        assert(prefsSrc.includes('calculateSalahTimes'), 'Expected live prayer calculation in prefs.js');
+        assert(prefsSrc.includes('org.gnome.desktop.interface'), 'Expected clock-format observation in prefs.js');
     });
 });
