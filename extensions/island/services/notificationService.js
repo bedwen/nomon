@@ -15,6 +15,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {shouldDeliverPushNotification} from '../logic/fullscreenPolicy.js';
+import {extractNotificationActions} from '../logic/notificationBannerLogic.js';
 
 const MAX_RECENT_ITEMS = 4;
 const DESKTOP_NOTIFICATIONS_SCHEMA = 'org.gnome.desktop.notifications';
@@ -244,6 +245,7 @@ export class NotificationService {
             appName,
             gicon,
             iconName,
+            actions: extractNotificationActions(notification),
             notification,
             source,
         };
@@ -318,6 +320,33 @@ export class NotificationService {
         }
 
         return false;
+    }
+
+    invokeAction(item, action) {
+        if (!item || !action)
+            return false;
+
+        let invoked = false;
+        if (typeof action.callback === 'function') {
+            try {
+                action.callback();
+                invoked = true;
+            } catch {
+                // Action callback failed
+            }
+        } else if (action.id && typeof item.notification?.invokeAction === 'function') {
+            try {
+                item.notification.invokeAction(action.id);
+                invoked = true;
+            } catch {
+                // Action invocation unavailable
+            }
+        }
+
+        if (invoked && item.notification && !item.notification.resident)
+            this.dismiss(item);
+
+        return invoked;
     }
 
     dismiss(item) {

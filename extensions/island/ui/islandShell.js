@@ -20,6 +20,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {ISLAND_THEME_CLASSES} from '../logic/themeLogic.js';
 import {CHROME_OPTIONS, IslandGeometryCalculator} from './islandGeometry.js';
 import {IslandInteractionController} from './islandInteractionController.js';
 import {IslandRevealController} from './islandRevealController.js';
@@ -54,6 +55,8 @@ export class IslandShell {
         this._onCompactStatsVisibilityChanged = onCompactStatsVisibilityChanged;
         this._onGeometryChanged = onGeometryChanged;
         this._lastCompactStatsVisible = null;
+        this._bannerFadingOut = false;
+        this._themeState = {isLight: false, isHighContrast: false};
         this._destroyed = false;
 
         this._pill = null;
@@ -242,25 +245,18 @@ export class IslandShell {
             });
         }
         const surface = this._surface;
-        if (isActorAlive(surface)) {
-            this._tracker.connect(surface, 'destroy', () => {
-                if (this._surface === surface)
-                    this._surface = null;
-            });
-        }
+        if (isActorAlive(surface))
+            this._tracker.connect(surface, 'destroy', () => { if (this._surface === surface) this._surface = null; });
         const menuAnchor = this._menuAnchor;
-        if (isActorAlive(menuAnchor)) {
-            this._tracker.connect(menuAnchor, 'destroy', () => {
-                if (this._menuAnchor === menuAnchor)
-                    this._menuAnchor = null;
-            });
-        }
+        if (isActorAlive(menuAnchor))
+            this._tracker.connect(menuAnchor, 'destroy', () => { if (this._menuAnchor === menuAnchor) this._menuAnchor = null; });
     }
 
     _handlePillDestroyed() {
         if (this._destroyed)
             return;
         this._destroyed = true;
+        this._bannerFadingOut = false;
         this._tooltip?.hide();
         this._expandedView?.setEditMode?.(false, {animate: false});
         this._interactions?.destroy();
@@ -331,15 +327,28 @@ export class IslandShell {
         this._edgeBarrier.setEnabled(true);
     }
 
+    isCompactStatsVisible() {
+        return !this._reveal.hiddenForFullscreen &&
+            this._reveal.mode !== 'expanded' &&
+            !this._reveal.isMicroCapsule;
+    }
+
+    setThemeState({isLight = false, isHighContrast = false} = {}) {
+        this._themeState = {isLight: Boolean(isLight), isHighContrast: Boolean(isHighContrast)};
+        if (!isActorAlive(this._surface))
+            return;
+        const toggle = (cls, on) => (on
+            ? this._surface.add_style_class_name(cls)
+            : this._surface.remove_style_class_name(cls));
+        toggle(ISLAND_THEME_CLASSES.LIGHT, this._themeState.isLight);
+        toggle(ISLAND_THEME_CLASSES.HIGH_CONTRAST, this._themeState.isHighContrast);
+    }
+
     _syncContentVisibility() {
         const expandedVisible = this._reveal.mode === 'expanded' && !this._reveal.hiddenForFullscreen;
         this._expandedView?.setVisible?.(expandedVisible);
 
-        const compactStatsVisible = Boolean(
-            !this._reveal.hiddenForFullscreen &&
-            this._reveal.mode !== 'expanded' &&
-            !this._reveal.isMicroCapsule
-        );
+        const compactStatsVisible = this.isCompactStatsVisible();
         if (this._lastCompactStatsVisible !== compactStatsVisible) {
             this._lastCompactStatsVisible = compactStatsVisible;
             this._onCompactStatsVisibilityChanged?.(compactStatsVisible);
@@ -395,6 +404,8 @@ export class IslandShell {
             return false;
         }
 
+        this._bannerFadingOut = false;
+
         if (collapsedOnHide) {
             this._snapViewsToCompact();
             this.relayout(false);
@@ -436,6 +447,9 @@ export class IslandShell {
         }
 
         if (nextMode === 'expanded') {
+            this._bannerFadingOut = false;
+            if (!this._reveal.editMode && this._expandedView?.isEditMode?.())
+                this._expandedView.setEditMode(false, {animate: false});
             this._surface.add_style_class_name('nomon-island-pill-expanded');
             this._interactions?.capturePreviousFocus();
             this._interactions?.enterExpandedDismissScope({
@@ -444,7 +458,7 @@ export class IslandShell {
             });
         } else {
             if (exitedEditMode)
-                this._expandedView?.setEditMode?.(false, {animate: false});
+                this._expandedView?.cancelDrag?.();
             this._surface.remove_style_class_name('nomon-island-pill-expanded');
             this._interactions?.exitExpandedDismissScope();
             if (prevMode === 'expanded')
@@ -457,8 +471,11 @@ export class IslandShell {
             (prevMode === 'push' && nextMode === 'compact');
 
         if (isCompactPushTransition && this._pushBannerView) {
+            if (exitedEditMode)
+                this._expandedView?.setEditMode?.(false, {animate: false});
             this._resetViewActor(this._expandedView?.actor, false);
             if (nextMode === 'push') {
+                this._bannerFadingOut = false;
                 if (prevMicro && isActorAlive(this._microCapsuleView?.actor)) {
                     this._animator.crossfadeViews(
                         this._microCapsuleView.actor,
@@ -484,7 +501,9 @@ export class IslandShell {
             // Closing push banner -> compact: wait for banner fade-out to finish
             // before shrinking _pill / _contentBox so clip_to_allocation never
             // clips the banner mid-fade.
+            this._bannerFadingOut = !this._reveal.hiddenForFullscreen;
             const finishPushCollapse = () => {
+                this._bannerFadingOut = false;
                 if (this._destroyed || !this._hasLivePill() || this._reveal.mode !== 'compact')
                     return;
                 if (this._reveal.isMicroCapsule && isActorAlive(this._microCapsuleView?.actor)) {
@@ -513,6 +532,7 @@ export class IslandShell {
             );
             return;
         } else {
+            this._bannerFadingOut = false;
             if (this._pushBannerView?.actor && prevMode === 'expanded')
                 this._resetViewActor(this._pushBannerView.actor, nextMode === 'push');
             const toExpanded = nextMode === 'expanded';
@@ -532,7 +552,12 @@ export class IslandShell {
                 compactActor,
                 this._expandedView.actor,
                 toExpanded,
-                () => !this._destroyed && this._reveal.mode === nextMode
+                () => !this._destroyed && this._reveal.mode === nextMode,
+                {
+                    onOutgoingComplete: exitedEditMode
+                        ? () => this._expandedView?.setEditMode?.(false, {animate: false})
+                        : null,
+                }
             );
         }
 
@@ -591,6 +616,9 @@ export class IslandShell {
         if (!this._hasLivePill())
             return;
 
+        if (this._bannerFadingOut && this._reveal.mode === 'compact')
+            return;
+
         const geometry = this._computeTargetGeometry();
         if (!geometry)
             return;
@@ -626,6 +654,7 @@ export class IslandShell {
             return;
 
         this._destroyed = true;
+        this._bannerFadingOut = false;
         this._tooltip?.hide();
         this._expandedView?.setEditMode?.(false, {animate: false});
         this._interactions?.destroy();
@@ -633,42 +662,22 @@ export class IslandShell {
         this._animator?.destroy?.();
 
         for (const actor of [
-            this._pill,
-            this._surface,
-            this._contentBox,
-            this._microCapsuleView?.actor,
-            this._compactStack,
-            this._compactView?.actor,
-            this._expandedView?.actor,
+            this._pill, this._surface, this._contentBox, this._microCapsuleView?.actor,
+            this._compactStack, this._compactView?.actor, this._expandedView?.actor,
             this._pushBannerView?.actor,
         ]) {
-            if (!isActorAlive(actor))
-                continue;
-            try {
-                actor.remove_all_transitions();
-            } catch {
-                // Actor already destroyed
-            }
+            if (isActorAlive(actor))
+                try { actor.remove_all_transitions(); } catch { /* already destroyed */ }
         }
 
         if (this._pill) {
             const pill = this._pill;
             this._pill = null;
             if (!isObjectDisposed(pill)) {
-                if (!isObjectDisposed(Main.layoutManager?.uiGroup) && pill.get_parent?.()) {
-                    try {
-                        Main.layoutManager.removeChrome(pill);
-                    } catch {
-                        // Chrome already removed
-                    }
-                }
-                if (!isObjectDisposed(pill)) {
-                    try {
-                        pill.destroy();
-                    } catch {
-                        // Actor already destroyed
-                    }
-                }
+                if (!isObjectDisposed(Main.layoutManager?.uiGroup) && pill.get_parent?.())
+                    try { Main.layoutManager.removeChrome(pill); } catch { /* already removed */ }
+                if (!isObjectDisposed(pill))
+                    try { pill.destroy(); } catch { /* already destroyed */ }
             }
         }
 

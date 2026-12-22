@@ -16,12 +16,15 @@ import {measurePreferredHeight} from './viewUtils.js';
 const FALLBACK_BANNER_HEIGHT = 66;
 
 export class NotificationBannerView {
-    constructor(tracker, {onClick, onDismiss} = {}) {
+    constructor(tracker, {onClick, onDismiss, onAction} = {}) {
         this._tracker = tracker;
+        this._onAction = onAction;
         this._currentItem = null;
+        this._actionsScope = null;
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-push',
+            orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
             y_expand: false,
             y_align: Clutter.ActorAlign.CENTER,
@@ -29,6 +32,12 @@ export class NotificationBannerView {
             opacity: 0,
         });
         this.actor.set_pivot_point(0.5, 0.0);
+
+        const headerRow = new St.BoxLayout({
+            style_class: 'nomon-island-push-header',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
 
         const row = new St.BoxLayout({
             style_class: 'nomon-island-push-row',
@@ -85,7 +94,7 @@ export class NotificationBannerView {
             if (item)
                 onClick?.(item);
         });
-        this.actor.add_child(this._mainBtn);
+        headerRow.add_child(this._mainBtn);
 
         this._dismissBtn = new St.Button({
             style_class: 'nomon-island-push-dismiss',
@@ -103,16 +112,66 @@ export class NotificationBannerView {
             this.clearNotification();
             onDismiss?.(item);
         });
-        this.actor.add_child(this._dismissBtn);
+        headerRow.add_child(this._dismissBtn);
+        this.actor.add_child(headerRow);
+
+        this._actionsRow = new St.BoxLayout({
+            style_class: 'nomon-island-push-actions',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this.actor.add_child(this._actionsRow);
 
         this._tracker.addCleanup(() => {
+            this._clearActions();
             this._currentItem = null;
         });
+    }
+
+    _clearActions() {
+        this._actionsScope?.dispose();
+        this._actionsScope = null;
+        if (!isObjectDisposed(this._actionsRow)) {
+            this._actionsRow.destroy_all_children?.();
+            this._actionsRow.visible = false;
+        }
+    }
+
+    _renderActions(item) {
+        this._clearActions();
+        const actions = Array.isArray(item?.actions) ? item.actions : [];
+        if (actions.length === 0 || isObjectDisposed(this._actionsRow))
+            return;
+
+        this._actionsScope = this._tracker.createScope();
+        for (const action of actions) {
+            const label = String(action?.label ?? '').trim();
+            if (!label)
+                continue;
+            const btn = new St.Button({
+                style_class: 'nomon-island-push-action-btn',
+                label,
+                accessible_name: label,
+                x_expand: true,
+                reactive: true,
+                can_focus: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            this._actionsScope.connect(btn, 'clicked', () => {
+                const current = this._currentItem;
+                this.clearNotification();
+                this._onAction?.(current, action);
+            });
+            this._actionsRow.add_child(btn);
+        }
+        this._actionsRow.visible = (this._actionsRow.get_n_children?.() ?? actions.length) > 0;
     }
 
     setNotification(item) {
         this._currentItem = item ?? null;
         if (!item) {
+            this._clearActions();
             if (!isObjectDisposed(this._mainBtn))
                 this._mainBtn.accessible_name = 'Notification';
             if (!isObjectDisposed(this._icon)) {
@@ -147,9 +206,12 @@ export class NotificationBannerView {
         }
         if (!isObjectDisposed(this._mainBtn))
             this._mainBtn.accessible_name = accessibleName;
+
+        this._renderActions(item);
     }
 
     clearNotification() {
+        this._clearActions();
         this._currentItem = null;
         if (!isObjectDisposed(this._mainBtn))
             this._mainBtn.accessible_name = 'Notification';

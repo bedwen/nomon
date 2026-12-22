@@ -21,6 +21,7 @@ import {
 export {FULLSCREEN_PEEK_GRACE_MS, FULLSCREEN_REHIDE_DELAY_MS};
 export const PUSH_AUTO_DISMISS_MS = 4500;
 export const MAX_PUSH_QUEUE_LENGTH = 5;
+export const MAX_MICRO_COLLAPSE_DEAD_ZONE_RETRIES = 6;
 
 function defaultIsObjectDisposed(obj) {
     if (!obj)
@@ -41,6 +42,8 @@ export class IslandRevealController {
         unredirectInhibitor = null,
         scopedUnredirect = false,
         initialInOverview = false,
+        corridorWatchIntervalMs = undefined,
+        rehideDelayMs = undefined,
         hasMicroCapsuleView = false,
         hasPushBannerView = false,
         getPill = () => null,
@@ -106,6 +109,8 @@ export class IslandRevealController {
             unredirectInhibitor,
             scopedUnredirect,
             initialInOverview: startInOverview,
+            corridorWatchIntervalMs,
+            rehideDelayMs,
             hasLivePill: () => this._hasLivePill(),
             getPill,
             getStage,
@@ -327,18 +332,35 @@ export class IslandRevealController {
         return this._fullscreen.isPointerHoldingReveal(options);
     }
 
-    scheduleMicroCollapse(delayMs = MICRO_CAPSULE_COLLAPSE_DELAY_MS) {
+    scheduleMicroCollapse(delayMs = MICRO_CAPSULE_COLLAPSE_DELAY_MS, {retryCount = 0} = {}) {
         this.cancelMicroCollapseTimer();
-        if (!this._hasLivePill() || !this.isMicroPillMode() || this._fullscreenState.isRevealed)
+        if (!this._hasLivePill() ||
+            !this.isMicroPillMode() ||
+            this._state.mode !== 'compact' ||
+            this._state.isMicroCapsule ||
+            this._state.inOverview ||
+            this._state.menuOpen ||
+            this.hiddenForFullscreen ||
+            this._fullscreenState.isRevealed)
             return;
 
         this._microCollapseTimer = this._scope.timeout(delayMs, () => {
             this._microCollapseTimer = 0;
-            if (!this._hasLivePill() || this._getPill().hover || this._fullscreenState.isRevealed)
+            if (!this._hasLivePill() ||
+                this._getPill().hover ||
+                !this.isMicroPillMode() ||
+                this._state.mode !== 'compact' ||
+                this._state.isMicroCapsule ||
+                this._state.inOverview ||
+                this._state.menuOpen ||
+                this.hiddenForFullscreen ||
+                this._fullscreenState.isRevealed)
                 return false;
             if (this.isPointerInPillOrTopMargin()) {
-                this.scheduleMicroCollapse(delayMs);
-                return false;
+                if (retryCount + 1 < MAX_MICRO_COLLAPSE_DEAD_ZONE_RETRIES) {
+                    this.scheduleMicroCollapse(delayMs, {retryCount: retryCount + 1});
+                    return false;
+                }
             }
             this._state.microRevealed = false;
             this.syncMicroCapsuleState({animate: true, kind: 'collapse'});

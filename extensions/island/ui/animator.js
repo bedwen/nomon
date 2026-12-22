@@ -278,7 +278,9 @@ export class IslandAnimator {
         });
     }
 
-    crossfadeViews(compactActor, expandedActor, expanding, isStillTarget) {
+    crossfadeViews(compactActor, expandedActor, expanding, isStillTarget, {
+        onOutgoingComplete = null,
+    } = {}) {
         if (this._disposed || !this._isActorAlive(compactActor) ||
             !this._isActorAlive(expandedActor) || compactActor === expandedActor)
             return;
@@ -314,6 +316,7 @@ export class IslandAnimator {
             incoming.translation_y = 0;
             incoming.scale_x = 1.0;
             incoming.scale_y = 1.0;
+            onOutgoingComplete?.();
             return;
         }
 
@@ -324,6 +327,7 @@ export class IslandAnimator {
             outgoing.translation_y = 0;
             outgoing.scale_x = 1.0;
             outgoing.scale_y = 1.0;
+            onOutgoingComplete?.();
         } else {
             const outFraction = clamp(outOpacity / 255, 0.25, 1.0);
             const durOut = Math.max(40, Math.round(durOutBase * outFraction));
@@ -344,6 +348,7 @@ export class IslandAnimator {
                         outgoing.translation_y = 0;
                         outgoing.scale_x = 1.0;
                         outgoing.scale_y = 1.0;
+                        onOutgoingComplete?.();
                     }
                 },
             });
@@ -547,8 +552,16 @@ export class IslandAnimator {
 
         const durSlide = this.duration(hidden ? 260 : 460);
         const durOpacity = this.duration(hidden ? 200 : 220);
+        const wasVisible = Boolean(pill.visible);
 
         pill.remove_all_transitions();
+
+        if (!hidden && !wasVisible && (durSlide > 0 || durOpacity > 0)) {
+            pill.translation_y = slideOffset;
+            pill.scale_x = hiddenScale;
+            pill.scale_y = hiddenScale;
+            pill.opacity = 0;
+        }
 
         if (!hidden)
             pill.visible = true;
