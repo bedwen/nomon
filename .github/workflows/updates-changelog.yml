@@ -53,6 +53,7 @@ jobs:
 
       - name: Apply release note update
         env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           META_DIR: ${{ steps.pr_meta.outputs.meta_dir }}
           MERGE_DATE: ${{ steps.pr_meta.outputs.merge_date }}
@@ -61,6 +62,7 @@ jobs:
           node scripts/update-changelog.mjs --apply \
             --updates docs/updates.json \
             --date "$MERGE_DATE" \
+            --pr-number "$PR_NUMBER" \
             --pr-title "$PR_TITLE" \
             --pr-body-file "$META_DIR/body.txt" \
             --files-file "$META_DIR/files.txt"

@@ -426,6 +426,74 @@ describe('Updates Changelog — Deduplication, Merging & Ordering', () => {
         assertEqual(second.changed, false);
         assertDeepEqual(second.entries, first.entries);
     });
+
+    test('preserves starred and pr metadata when prepending or merging entries', () => {
+        const initial = [
+            {
+                date: '2026-12-22',
+                title: 'Offline Audit',
+                description: 'Remote art is now disabled by default so Nomon runs strictly offline.',
+                starred: true,
+                pr: 66,
+            },
+        ];
+
+        const prepended = upsertUpdateEntry(initial, {
+            date: '2026-12-23',
+            title: 'Inset',
+            description: 'Refined tiling spacing across secondary monitors.',
+            pr: 67,
+        });
+        assertEqual(prepended.changed, true);
+        assertEqual(prepended.entries.length, 2);
+        assertEqual(prepended.entries[0].title, 'Inset');
+        assertEqual(prepended.entries[0].pr, 67);
+        assertEqual(prepended.entries[1].title, 'Offline Audit');
+        assertEqual(prepended.entries[1].starred, true);
+        assertEqual(prepended.entries[1].pr, 66);
+
+        const merged = upsertUpdateEntry(initial, {
+            date: '2026-12-22',
+            title: 'Offline Audit',
+            description: 'Added static CI offline checks.',
+        });
+        assertEqual(merged.changed, true);
+        assertEqual(merged.action, 'merged');
+        assertEqual(merged.entries[0].starred, true);
+        assertEqual(merged.entries[0].pr, 66);
+    });
+
+    test('skips duplicate entries matching an existing pr number or identical title and description across dates', () => {
+        const initial = [
+            {
+                date: '2026-12-22',
+                title: 'Offline Audit',
+                description: 'Remote art is now disabled by default so Nomon runs strictly offline.',
+                starred: true,
+                pr: 66,
+            },
+        ];
+
+        const samePr = upsertUpdateEntry(initial, {
+            date: '2026-12-23',
+            title: 'Island',
+            description: 'Different text from same PR.',
+            pr: 66,
+        });
+        assertEqual(samePr.changed, false);
+        assertEqual(samePr.action, 'unchanged');
+        assertEqual(samePr.entries.length, 1);
+        assertEqual(samePr.entries[0].starred, true);
+
+        const sameContentLaterDate = upsertUpdateEntry(initial, {
+            date: '2026-12-23',
+            title: 'offline audit',
+            description: 'Remote art is now disabled by default so Nomon runs strictly offline.',
+        });
+        assertEqual(sameContentLaterDate.changed, false);
+        assertEqual(sameContentLaterDate.action, 'unchanged');
+        assertEqual(sameContentLaterDate.entries.length, 1);
+    });
 });
 
 describe('Updates Changelog — Schema & OPSEC Validation', () => {
@@ -452,7 +520,7 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
 
     test('rejects invalid schema, unsorted dates, duplicates, and raw HTML', () => {
         const badResult = validateUpdatesData([
-            {date: '2026-12-19', title: 'Island', description: 'Older entry placed first.'},
+            {date: '2026-12-19', title: 'Island', description: 'Older entry placed first.', starred: 'yes', pr: 0},
             {date: '2026-12-21', title: '<b>Clip</b>', description: 'Contains raw HTML tags.'},
             {date: '2026-12-21', title: '<b>Clip</b>', description: 'Duplicate date and title.'},
         ]);
@@ -460,6 +528,8 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         assert(badResult.errors.some(e => e.includes('newest-first')));
         assert(badResult.errors.some(e => e.includes('HTML')));
         assert(badResult.errors.some(e => e.includes('duplicate')));
+        assert(badResult.errors.some(e => e.includes('"starred" must be a boolean')));
+        assert(badResult.errors.some(e => e.includes('"pr" must be a positive integer')));
     });
 
     test('committed docs/updates.json passes full schema and OPSEC validation', () => {
@@ -471,10 +541,14 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         assertDeepEqual(result.errors, [], 'docs/updates.json must have zero validation or OPSEC errors');
         assertEqual(result.valid, true);
 
+        const offlineAudit = parsed.find(entry => entry.pr === 66);
+        assert(offlineAudit !== undefined, 'docs/updates.json should include the PR #66 offline audit entry');
+        assertEqual(offlineAudit.starred, true, 'Offline audit entry should be starred');
+
         const dec22Titles = parsed
             .filter(entry => entry.date === '2026-12-22')
             .map(entry => entry.title);
-        for (const expectedTitle of ['Inset', 'Clip', 'Salah', 'Manager & Focus']) {
+        for (const expectedTitle of ['Offline Audit', 'Inset', 'Clip', 'Salah', 'Manager & Focus']) {
             assert(
                 dec22Titles.includes(expectedTitle),
                 `docs/updates.json should include 2026-12-22 entry for "${expectedTitle}"`

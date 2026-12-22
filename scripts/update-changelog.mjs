@@ -110,6 +110,8 @@ function runApply(args) {
         prBody = args['pr-body'];
 
     const prTitle = typeof args['pr-title'] === 'string' ? args['pr-title'] : '';
+    const rawPrNumber = typeof args['pr-number'] === 'string' ? Number.parseInt(args['pr-number'], 10) : NaN;
+    const prNumber = Number.isInteger(rawPrNumber) && rawPrNumber > 0 ? rawPrNumber : undefined;
     const notes = parseReleaseNotes(prBody, {prTitle, changedFiles});
     if (notes.length === 0) {
         console.log('[SKIP] No non-empty ## Release Note section found in pull request description.');
@@ -119,11 +121,16 @@ function runApply(args) {
     const existing = fs.existsSync(updatesPath) ? readJsonFile(updatesPath) : [];
     const {entries, changed, actions} = upsertUpdateEntries(
         existing,
-        notes.map(note => ({
-            date,
-            title: note.title,
-            description: note.description,
-        }))
+        notes.map(note => {
+            const entry = {
+                date,
+                title: note.title,
+                description: note.description,
+            };
+            if (prNumber !== undefined)
+                entry.pr = prNumber;
+            return entry;
+        })
     );
 
     const validation = validateUpdatesData(entries);
