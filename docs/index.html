@@ -4,18 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>nomon</title>
-  <meta name="description" content="Six small GNOME Shell extensions and native apps built to stay out of your way, sharing one calm obsidian design language.">
+  <meta name="description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Local-only with zero external dependencies.">
   <meta property="og:title" content="nomon">
-  <meta property="og:description" content="Six small GNOME Shell extensions and native apps built to stay out of your way, sharing one calm obsidian design language.">
+  <meta property="og:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Local-only with zero external dependencies.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://bedwen.github.io/nomon/">
   <meta property="og:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="nomon">
-  <meta name="twitter:description" content="Six small GNOME Shell extensions and native apps built to stay out of your way, sharing one calm obsidian design language.">
+  <meta name="twitter:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Local-only with zero external dependencies.">
   <meta name="twitter:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./styles.css?v=4">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -27,7 +27,7 @@
         <img class="brand-wordmark" src="./assets/nomon-wordmark-only.svg" alt="nomon">
       </a>
       <nav class="site-nav" aria-label="Primary navigation">
-        <a href="#moments">Moments</a>
+        <a href="#moments">In practice</a>
         <a href="#suite">Suite</a>
         <a href="#install" class="hide-sm">Install</a>
         <a href="#about" class="hide-sm">About</a>
@@ -41,8 +41,9 @@
       <div class="container">
         <div class="hero-intro">
           <div class="hero-copy">
-            <h1>Quiet tools for GNOME.</h1>
-            <p>Six small extensions and native apps built to stay out of your way, sharing one calm obsidian visual language.</p>
+            <h1>Native desktop tools for GNOME.</h1>
+            <p>Six GNOME Shell extensions and two GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Built to run locally with zero external dependencies.</p>
+            <p class="hero-meta">GNOME Shell 50–51 · Zero dependencies · 100% offline · GPL-3.0</p>
           </div>
           <div class="hero-action">
             <pre><code>git clone https://github.com/bedwen/nomon.git
@@ -53,13 +54,14 @@ make install</code></pre>
         </div>
 
         <div class="hero-stage-grid">
-          <div class="stage-frame" id="stage" aria-label="Interactive Nomon desktop preview">
+          <div class="stage-column">
+            <div class="stage-frame" id="stage" aria-label="Interactive Nomon desktop preview">
           <div class="radial-toast" id="stageToast" role="status" aria-live="polite"></div>
 
           <!-- Top Cluster: Real Nomon Island + Companion Focus Capsule -->
           <div class="top-cluster">
             <div class="island-shell" id="islandShell">
-              <button class="island-compact" id="islandCompactBtn" type="button" aria-expanded="false" aria-controls="islandExpanded" title="Click to expand Nomon Island">
+              <button class="island-compact has-initial-cue" id="islandCompactBtn" type="button" aria-expanded="false" aria-controls="islandExpanded" title="Click to expand Nomon Island">
                 <span class="ws-num-pill" id="compactWsNum">1</span>
                 <span class="island-media-dot" id="compactMediaDot" title="Media playing" aria-hidden="true"></span>
                 <span class="island-inline-focus" id="islandInlineFocus">
@@ -157,7 +159,7 @@ make install</code></pre>
                 </div>
 
                 <!-- Focus Controls Bar -->
-                <div class="exp-card exp-chip-bar" id="expFocusBar" hidden>
+                <div class="exp-card exp-chip-bar" id="expFocusBar">
                   <button class="exp-chip" type="button" id="expandedFocusToggle">Focus · 25:00</button>
                   <button class="exp-chip exp-chip-icon" type="button" id="expandedFocusSkip" title="Skip phase" aria-label="Skip phase">
                     <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M2.5 3l6.5 5-6.5 5V3zm7 0h2v10h-2V3z"/></svg>
@@ -231,7 +233,7 @@ make install</code></pre>
             </div>
           </div>
 
-          <!-- Desktop Windows: authentic GNOME Libadwaita apps + Nomon Focus (obsidian) -->
+          <!-- Desktop Windows: authentic GNOME Libadwaita apps + Nomon Focus -->
           <div class="stage-windows" aria-hidden="true">
             <article class="win win-gnome win-notes">
               <div class="gnome-headerbar">
@@ -245,12 +247,12 @@ make install</code></pre>
                 <span class="gnome-close-btn" aria-hidden="true">×</span>
               </div>
               <div class="gnome-editor-body">
-                <h3>Afternoon reading</h3>
-                <p>Keep the screen quiet until the timer ends. No banners, no stacked windows, nothing asking for attention.</p>
+                <h3>GNOME 51 release checklist</h3>
+                <p>Verify each extension against Fedora 44 rawhide before tagging the release tarball.</p>
                 <ul class="gnome-checklist">
-                  <li class="is-done"><span class="gnome-check done"></span>Review chapter notes</li>
-                  <li><span class="gnome-check"></span>Sketch weekend route</li>
-                  <li><span class="gnome-check"></span>Export trip photos</li>
+                  <li class="is-done"><span class="gnome-check done"></span>Run make check &amp; make test</li>
+                  <li><span class="gnome-check"></span>Verify Wayland fullscreen edge reveal</li>
+                  <li><span class="gnome-check"></span>Package zip archives with make pack</li>
                 </ul>
               </div>
             </article>
@@ -330,7 +332,7 @@ make install</code></pre>
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 9h5.6l.7-9"/></svg>
               </button>
             </div>
-            <div class="clip-incognito-banner" id="clipIncognitoBanner">Incognito active — new copies are paused</div>
+            <div class="clip-incognito-banner" id="clipIncognitoBanner">Incognito active: new copies are paused</div>
             <div class="clip-filters" role="group" aria-label="Filter clipboard">
               <button class="clip-filter is-active" type="button" data-clip-filter="all">All</button>
               <button class="clip-filter" type="button" data-clip-filter="pinned">Pinned</button>
@@ -386,7 +388,7 @@ make install</code></pre>
                       <span class="mgr-status-pill" id="mgrDetailStatus" hidden>Disabled</span>
                     </div>
                     <div class="mgr-detail-id" id="mgrDetailId">island@nomon.local</div>
-                    <p class="mgr-detail-desc" id="mgrDetailDesc">Floating obsidian top capsule with workspaces, live media, notifications, quick toggles, and micro-capsule mode.</p>
+                    <p class="mgr-detail-desc" id="mgrDetailDesc">Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.</p>
                   </div>
 
                   <div class="mgr-boxed-list">
@@ -535,28 +537,40 @@ make install</code></pre>
           </div>
 
           <!-- Floating GNOME Dock (distinct native GNOME app colors vs Nomon Focus) -->
-          <div class="stage-dock" id="stageDock" aria-hidden="true">
-            <span class="dock-item dock-editor is-running" title="Text Editor">
+          <div class="stage-dock" id="stageDock">
+            <span class="dock-item dock-editor is-running" title="Text Editor" aria-hidden="true">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="3" y="2" width="10" height="12" rx="2"/><path d="M5.5 6h5M5.5 9h3.5"/></svg>
             </span>
-            <span class="dock-item dock-music is-running" title="Music">
+            <span class="dock-item dock-music is-running" title="Music" aria-hidden="true">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M6.5 11.5V4l6-1.5v7.5"/><circle cx="4.8" cy="11.5" r="1.7"/><circle cx="10.8" cy="10" r="1.7"/></svg>
             </span>
             <button class="dock-item dock-nomon-focus" type="button" id="dockFocusItem" title="Open Nomon Focus app" aria-label="Open Nomon Focus app">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8.5" r="4.8"/><path d="M8 6v2.6l1.8 1.2"/></svg>
             </button>
-            <span class="dock-item dock-files" title="Files">
+            <span class="dock-item dock-files" title="Files" aria-hidden="true">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7z"/></svg>
             </span>
-            <span class="dock-item dock-terminal" title="Terminal">
+            <span class="dock-item dock-terminal" title="Terminal" aria-hidden="true">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5l2.2 1.8L5 10M8.5 10h2.5"/></svg>
             </span>
-            <span class="dock-divider"></span>
-            <span class="dock-item dock-apps" title="Show Apps">
+            <span class="dock-divider" aria-hidden="true"></span>
+            <span class="dock-item dock-apps" title="Show Apps" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="3.5" r="1.2"/><circle cx="8" cy="3.5" r="1.2"/><circle cx="12.5" cy="3.5" r="1.2"/><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/><circle cx="3.5" cy="12.5" r="1.2"/><circle cx="8" cy="12.5" r="1.2"/><circle cx="12.5" cy="12.5" r="1.2"/></svg>
             </span>
           </div>
-        </div>
+          </div>
+
+          <div class="stage-bar">
+            <div class="scene-tabs" role="tablist" aria-label="Desktop scenes">
+              <button class="scene-tab" type="button" role="tab" aria-selected="true" data-scene="focus">Island &amp; Focus</button>
+              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="workspace">Inset Tiling</button>
+              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="tools">File &amp; Clip</button>
+              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="manager">Manager</button>
+              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="fullscreen">Fullscreen</button>
+            </div>
+            <p class="scene-hint" id="sceneHint" role="status" aria-live="polite">Click the timer to start, or click the bar to expand all controls.</p>
+          </div>
+          </div>
 
           <aside class="updates-panel" aria-label="Recent updates">
             <div class="updates-header">
@@ -567,25 +581,14 @@ make install</code></pre>
             </ol>
           </aside>
         </div>
-
-        <div class="stage-bar">
-          <div class="scene-tabs" role="tablist" aria-label="Desktop scenes">
-            <button class="scene-tab" type="button" role="tab" aria-selected="true" data-scene="focus">Focus</button>
-            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="workspace">Workspace</button>
-            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="tools">Quick Tools</button>
-            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="manager">Manager</button>
-            <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="fullscreen">Fullscreen</button>
-          </div>
-          <p class="scene-hint" id="sceneHint" role="status" aria-live="polite">Click the timer to start, or click the bar to expand all controls.</p>
-        </div>
       </div>
     </section>
 
     <section class="section" id="moments">
       <div class="container">
         <div class="section-header">
-          <h2>Everyday moments</h2>
-          <p>Designed around what happens during a normal day on your desktop, not a checklist of settings.</p>
+          <h2>In practice</h2>
+          <p>Jump straight to common desktop workflows in the live preview above.</p>
         </div>
 
         <div class="moments-grid">
@@ -597,19 +600,19 @@ make install</code></pre>
 
           <article class="moment">
             <h3>Stop dragging overlapping windows</h3>
-            <p>Auto-tile windows per workspace with balanced gaps that clear Nomon Island and floating docks—without reserving screen edges.</p>
+            <p>Auto-tile windows per workspace with balanced gaps that clear Nomon Island and floating docks without reserving screen edges.</p>
             <button class="text-link" type="button" data-try="workspace">Show in preview →</button>
           </article>
 
           <article class="moment">
             <h3>Convert files &amp; recall copies in place</h3>
-            <p>Open a radial menu with Super+Right-Click to convert, compress, archive, or strip metadata—and pull back text, links, colors, or images with Super+V.</p>
+            <p>Open a radial menu with Super+Right-Click to convert, compress, archive, or strip metadata. Recall text, links, colors, or images with Super+V.</p>
             <button class="text-link" type="button" data-try="tools">Show in preview →</button>
           </article>
 
           <article class="moment">
             <h3>Watch without a bar in your way</h3>
-            <p>Let the top bar rest as a quiet dot while you work, and hide the Focus capsule completely whenever a window enters fullscreen.</p>
+            <p>Let the top bar rest as a minimal dot while you work, and hide the Focus capsule completely whenever a window enters fullscreen.</p>
             <button class="text-link" type="button" data-try="fullscreen">Show in preview →</button>
           </article>
         </div>
@@ -625,37 +628,58 @@ make install</code></pre>
 
         <div class="suite-list">
           <article class="suite-row">
-            <h3>Island</h3>
-            <p>Floating obsidian top bar with reorderable modules, live media card, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.</p>
+            <div class="suite-head">
+              <h3>Island</h3>
+              <kbd class="suite-kbd">Super+Alt+I</kbd>
+            </div>
+            <p>Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.</p>
             <button class="text-link" type="button" data-try="island">Preview →</button>
           </article>
           <article class="suite-row">
-            <h3>Inset</h3>
+            <div class="suite-head">
+              <h3>Inset</h3>
+              <kbd class="suite-kbd">Super+Alt+T</kbd>
+            </div>
             <p>Automatic BSP tiling and maximized window padding with custom gaps, split rotation, directional swapping, and smart dock clearance.</p>
             <button class="text-link" type="button" data-try="workspace">Preview →</button>
           </article>
           <article class="suite-row">
-            <h3>File</h3>
+            <div class="suite-head">
+              <h3>File</h3>
+              <kbd class="suite-kbd">Super+Right-Click</kbd>
+            </div>
             <p>Cursor radial wheel for non-destructive Convert, Clean (metadata strip), Compress, Archive (ZIP / TAR.ZST), Merge PDF, and SHA-256 checksums.</p>
             <button class="text-link" type="button" data-try="file">Preview →</button>
           </article>
           <article class="suite-row">
-            <h3>Clip</h3>
+            <div class="suite-head">
+              <h3>Clip</h3>
+              <kbd class="suite-kbd">Super+V</kbd>
+            </div>
             <p>Local clipboard palette with search, category filters, pinned snippets, incognito pause, color swatches, and password-manager exclusion.</p>
             <button class="text-link" type="button" data-try="clip">Preview →</button>
           </article>
           <article class="suite-row">
-            <h3>Focus</h3>
+            <div class="suite-head">
+              <h3>Focus</h3>
+              <kbd class="suite-kbd">Super+Alt+F</kbd>
+            </div>
             <p>Pomodoro timer with companion capsule or integrated Island mode, automatic DND, plus a native GTK 4 app with stats charts and GStreamer ambient sound.</p>
             <button class="text-link" type="button" data-try="focus">Preview →</button>
           </article>
           <article class="suite-row">
-            <h3>Salah (Experimental)</h3>
+            <div class="suite-head">
+              <h3>Salah <span class="suite-badge">Experimental</span></h3>
+              <kbd class="suite-kbd">Island card</kbd>
+            </div>
             <p>Offline prayer times and Hijri calendar computed locally via the Jean Meeus astronomical ephemeris with zero network access, pre-prayer reminders, and optional Island card integration.</p>
             <button class="text-link" type="button" data-try="salah">Preview →</button>
           </article>
           <article class="suite-row">
-            <h3>Manager</h3>
+            <div class="suite-head">
+              <h3>Manager</h3>
+              <kbd class="suite-kbd">make ui</kbd>
+            </div>
             <p>Native Libadwaita control center with live extension toggles, Cairo desktop previews, quality checks, and offline CLI update checks.</p>
             <button class="text-link" type="button" data-try="manager">Preview →</button>
           </article>
@@ -667,23 +691,28 @@ make install</code></pre>
       <div class="container">
         <div class="section-header">
           <h2>Install</h2>
-          <p>Requires GNOME Shell 50 and standard system libraries only—no external package managers.</p>
+          <p>Requires GNOME Shell 50 or 51 and standard system libraries only. No external package managers needed.</p>
         </div>
 
         <div class="install-line">
           <pre><code>git clone https://github.com/bedwen/nomon.git &amp;&amp; cd nomon &amp;&amp; make install</code></pre>
           <button class="copy-btn" type="button" data-copy="git clone https://github.com/bedwen/nomon.git && cd nomon && make install">Copy</button>
         </div>
-        <p class="install-note">Then run <code>make ui</code> to open Nomon Manager, toggle the extensions you want, and log out and back in on Wayland.</p>
+        <ol class="install-steps">
+          <li>Clone the repository and install the extensions with <code>make install</code>.</li>
+          <li>Run <code>make ui</code> to open Nomon Manager and enable the modules you want.</li>
+          <li>Log out and back in on Wayland so GNOME Shell loads the installed extensions.</li>
+        </ol>
+        <p class="install-uninstall">Need to remove a module? Run <code>make uninstall EXT=&lt;slug&gt;</code> at any time for a clean uninstall.</p>
 
         <details class="tech-details">
           <summary>Technical reference &amp; architecture</summary>
           <div class="tech-body">
             <ul class="invariants">
-              <li><strong>Zero runtime dependencies</strong> — pure GJS, St, Clutter, GTK 4, Libadwaita, and GStreamer.</li>
-              <li><strong>Non-blocking main thread</strong> — async Gio/GLib I/O and D-Bus helpers enforced statically.</li>
-              <li><strong>Zero cross-extension imports</strong> — modules communicate only via D-Bus, GSettings, and JSON.</li>
-              <li><strong>GPU-composited motion</strong> — animates only translation, scale, and opacity.</li>
+              <li><strong>Zero runtime dependencies:</strong> pure GJS, St, Clutter, GTK 4, Libadwaita, and GStreamer.</li>
+              <li><strong>Non-blocking main thread:</strong> async Gio/GLib I/O and D-Bus helpers enforced statically.</li>
+              <li><strong>Zero cross-extension imports:</strong> modules communicate only via D-Bus, GSettings, and JSON.</li>
+              <li><strong>GPU-composited motion:</strong> animates only translation, scale, and opacity.</li>
             </ul>
 
             <div class="table-scroll">
@@ -746,22 +775,27 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
       <div class="container">
         <div class="section-header">
           <h2>About</h2>
-          <p>Nomon is a small set of extensions and native desktop apps for everyday work on GNOME:</p>
+          <p>Built as one cohesive desktop toolkit without background daemons, telemetry, or third-party runtimes.</p>
         </div>
 
-        <ul class="about-list">
-          <li><strong>Island</strong> replaces the GNOME top bar with a compact dynamic floating island.</li>
-          <li><strong>Inset</strong> frames windows with clean screen margins and optional automatic tiling.</li>
-          <li><strong>File</strong> opens a quick radial wheel right around your cursor to convert, compress, or archive files.</li>
-          <li><strong>Clip</strong> keeps a fast, searchable local clipboard history.</li>
-          <li><strong>Focus</strong> gives you a quiet focus/Pomodoro timer, paired with the standalone Focus desktop app.</li>
-          <li><strong>Salah</strong> calculates prayer times completely offline.</li>
-          <li><strong>Manager</strong> lets you install, update, and configure the suite from one native desktop app.</li>
-        </ul>
+        <div class="about-grid">
+          <div class="about-block">
+            <h3>Focused, isolated modules</h3>
+            <p>Each extension lives in its own directory, uses public GNOME Shell 50 and 51 APIs, and communicates only over explicit D-Bus, GSettings, or JSON contracts. Enable one module or the entire suite without conflicts.</p>
+          </div>
+          <div class="about-block">
+            <h3>Local-first &amp; zero dependencies</h3>
+            <p>Everything runs directly on system GJS, GTK 4, Libadwaita, and GStreamer with zero network access and zero external packages. Clipboard history, focus logs, and prayer schedules stay on your machine.</p>
+          </div>
+        </div>
 
-        <p class="about-note">
-          Everything runs locally with zero external dependencies on GNOME Shell 50/51 and GTK 4 / Libadwaita. Nomon is free software under <code>GPL-3.0-or-later</code>, with source code at <a class="text-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">github.com/bedwen/nomon ↗</a>.
-        </p>
+        <div class="about-note">
+          <span>Targets GNOME Shell 50–51 and GTK 4 / Libadwaita. Licensed under <code>GPL-3.0-or-later</code>.</span>
+          <span class="about-links">
+            <a class="text-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">Source on GitHub ↗</a>
+            <a class="text-link" href="https://github.com/bedwen/nomon/issues" target="_blank" rel="noreferrer">Report an issue ↗</a>
+          </span>
+        </div>
       </div>
     </section>
   </main>
@@ -769,7 +803,7 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>nomon</span>
-      <span>Built natively for GNOME</span>
+      <span>GPL-3.0-or-later · GNOME Shell 50–51 · <a class="footer-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">GitHub ↗</a></span>
     </div>
   </footer>
 

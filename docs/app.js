@@ -29,7 +29,7 @@ const DEFAULT_PILL_ITEMS = [
 const SCENE_HINTS = {
     focus: 'Click the timer to start, or click the bar to expand all controls.',
     workspace: 'Inset tiles windows cleanly between Nomon Island and the dock (micro-capsule paused).',
-    tools: 'Hover Convert, Compress, or Archive for sub-arcs — or switch to Clip Palette.',
+    tools: 'Hover Convert, Compress, or Archive for sub-arcs, or switch to Clip Palette.',
     manager: 'Select any extension to preview it, toggle it on or off, or run quality checks.',
     fullscreen: 'Inset off & fullscreen: dock hides, Focus hides, and Island rests as a micro-capsule.',
 };
@@ -39,7 +39,7 @@ const MANAGER_EXTS = [
     {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, Merge PDF, and SHA-256 checksums.', preview: 'file'},
     {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, automatic DND, and GTK 4 stats app.', preview: 'focus'},
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
-    {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating obsidian top capsule with workspaces, live media, notifications, quick toggles, and micro-capsule mode.', preview: 'island'},
+    {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
     {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
 ];
 
@@ -877,7 +877,7 @@ function render() {
     expAutoTileBtn.classList.toggle('is-active', autoTileActive);
     expAutoTileBtn.setAttribute('aria-pressed', String(autoTileActive));
 
-    expFocusBar.hidden = state.focusStatus === 'idle';
+    expFocusBar.hidden = false;
 
     const displayVol = state.muted ? 0 : state.volume;
     expVolumeRange.value = String(displayVol);
@@ -998,8 +998,13 @@ function render() {
         : (SCENE_HINTS[state.scene] || SCENE_HINTS.focus);
 }
 
+function clearInitialIslandCue() {
+    islandCompactBtn.classList.remove('has-initial-cue');
+}
+
 // Event bindings
 islandCompactBtn.addEventListener('click', () => {
+    clearInitialIslandCue();
     state.expanded = true;
     state.micro = false;
     render();
@@ -1153,7 +1158,7 @@ mgrPrefsBtn.addEventListener('click', () => {
     showToast(`Opened ${active?.name || 'Nomon'} preferences`);
 });
 mgrCheckBtn.addEventListener('click', () => {
-    showToast('make check passed — 0 errors, 0 warnings');
+    showToast('make check passed: 0 errors, 0 warnings');
 });
 
 function toggleFocusDisplayMode() {
@@ -1266,8 +1271,35 @@ radialOverlay.addEventListener('click', event => {
         applyScene('focus');
 });
 
-for (const tab of sceneTabs)
-    tab.addEventListener('click', () => applyScene(tab.dataset.scene));
+const sceneTabsList = Array.from(sceneTabs);
+for (const tab of sceneTabsList) {
+    tab.addEventListener('click', () => {
+        clearInitialIslandCue();
+        applyScene(tab.dataset.scene);
+    });
+    tab.addEventListener('keydown', event => {
+        const index = sceneTabsList.indexOf(tab);
+        if (index < 0)
+            return;
+        let nextIndex = -1;
+        if (event.key === 'ArrowRight')
+            nextIndex = (index + 1) % sceneTabsList.length;
+        else if (event.key === 'ArrowLeft')
+            nextIndex = (index - 1 + sceneTabsList.length) % sceneTabsList.length;
+        else if (event.key === 'Home')
+            nextIndex = 0;
+        else if (event.key === 'End')
+            nextIndex = sceneTabsList.length - 1;
+
+        if (nextIndex >= 0) {
+            event.preventDefault();
+            clearInitialIslandCue();
+            const nextTab = sceneTabsList[nextIndex];
+            applyScene(nextTab.dataset.scene);
+            nextTab.focus();
+        }
+    });
+}
 
 document.addEventListener('keydown', event => {
     if (event.key !== 'Escape')
@@ -1289,6 +1321,7 @@ document.addEventListener('keydown', event => {
 
 for (const btn of document.querySelectorAll('[data-try]')) {
     btn.addEventListener('click', () => {
+        clearInitialIslandCue();
         const target = btn.getAttribute('data-try');
         if (target === 'island') {
             applyScene('focus');
@@ -1310,7 +1343,7 @@ for (const btn of document.querySelectorAll('[data-try]')) {
         } else if (target === 'focus') {
             applyScene('focus', {autoStart: true});
         }
-        window.scrollTo({top: 0, behavior: 'smooth'});
+        stage.scrollIntoView({behavior: 'smooth', block: 'center'});
     });
 }
 
@@ -1389,12 +1422,6 @@ function renderUpdatesList(container, entries) {
         head.appendChild(titleEl);
 
         if (formattedDate) {
-            const sep = document.createElement('span');
-            sep.className = 'update-sep';
-            sep.setAttribute('aria-hidden', 'true');
-            sep.textContent = '—';
-            head.appendChild(sep);
-
             const timeEl = document.createElement('time');
             timeEl.className = 'update-date';
             timeEl.setAttribute('datetime', String(entry.date).trim());
