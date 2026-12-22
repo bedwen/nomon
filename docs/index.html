@@ -15,7 +15,7 @@
   <meta name="twitter:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Local-only with zero external dependencies.">
   <meta name="twitter:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=4">
+  <link rel="stylesheet" href="./styles.css?v=5">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -43,7 +43,12 @@
           <div class="hero-copy">
             <h1>Native desktop tools for GNOME.</h1>
             <p>Six GNOME Shell extensions and two GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Built to run locally with zero external dependencies.</p>
-            <p class="hero-meta">GNOME Shell 50–51 · Zero dependencies · 100% offline · GPL-3.0</p>
+            <ul class="hero-meta" aria-label="Project highlights">
+              <li>GNOME Shell 50–51</li>
+              <li>Zero dependencies</li>
+              <li>Offline</li>
+              <li>GPL-3.0</li>
+            </ul>
           </div>
           <div class="hero-action">
             <pre><code>git clone https://github.com/bedwen/nomon.git
@@ -803,7 +808,11 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>nomon</span>
-      <span>GPL-3.0-or-later · GNOME Shell 50–51 · <a class="footer-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">GitHub ↗</a></span>
+      <div class="footer-meta">
+        <span>GPL-3.0-or-later</span>
+        <span>GNOME Shell 50–51</span>
+        <a class="footer-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">GitHub ↗</a>
+      </div>
     </div>
   </footer>
 
