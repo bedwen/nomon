@@ -6,15 +6,30 @@
  * whenever GSettings change.
  */
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {watchSettings} from '../lib/shared/settings.js';
 import {calculateSalahTimes} from '../lib/shared/salah/salahCalculator.js';
 import {formatGregorianDate, gregorianToHijri} from '../lib/shared/salah/hijriCalendar.js';
 import {FIVE_SALAH, SALAH_LABELS} from '../lib/shared/salah/salahReminderLogic.js';
-import {getNextSalah} from '../lib/shared/salah/salahSchedule.js';
+import {
+    CLOCK_FORMAT_24H,
+    UNCONFIGURED_TIME_LABEL,
+    formatPrayerTimeParts,
+    normalizeClockFormat,
+} from '../logic/prayerFormatter.js';
+import {
+    addCalendarDays,
+    buildScheduleCacheKey,
+    buildSlidingWindowCandidates,
+    findNextPrayerFromCandidates,
+    hasConfiguredCoordinates,
+} from '../logic/salahStateLogic.js';
 
 const REFRESH_INTERVAL_SEC = 30;
+const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
+const CLOCK_FORMAT_KEY = 'clock-format';
 
 const WATCHED_KEYS = [
     'location-configured',
@@ -29,6 +44,7 @@ const WATCHED_KEYS = [
     'reminder-enabled',
     'reminder-minutes',
     'notify-at-time',
+    'sound-enabled',
     'offset-fajr',
     'offset-sunrise',
     'offset-dhuhr',
@@ -37,11 +53,11 @@ const WATCHED_KEYS = [
     'offset-isha',
 ];
 
-function formatLocalHHMM(epochMs) {
+function formatLocalPrayerTime(epochMs, clockFormat) {
     if (typeof epochMs !== 'number' || !Number.isFinite(epochMs))
-        return '--:--';
+        return UNCONFIGURED_TIME_LABEL;
     const dt = GLib.DateTime.new_from_unix_utc(Math.round(epochMs / 1000)).to_local();
-    return dt.format('%H:%M');
+    return formatPrayerTimeParts(dt.get_hour(), dt.get_minute(), clockFormat);
 }
 
 function formatCountdownShort(remainingMs) {
@@ -52,29 +68,53 @@ function formatCountdownShort(remainingMs) {
 }
 
 export class SalahStateService {
-    constructor(tracker, settings, notificationService, onChange) {
+    constructor(
+        tracker,
+        settings,
+        notificationService,
+        onChange,
+        {interfaceSettings = undefined, getNow = null} = {}
+    ) {
         this._tracker = tracker;
         this._settings = settings;
         this._notificationService = notificationService;
         this._onChange = onChange;
+        this._getNow = typeof getNow === 'function'
+            ? getNow
+            : () => GLib.DateTime.new_now_local();
+        this._interfaceSettings = interfaceSettings !== undefined
+            ? interfaceSettings
+            : this._loadInterfaceSettings();
+        this._clockFormat = this._readClockFormat();
+        this._config = this._loadConfig();
+        this._scheduleCache = null;
+        this._timerId = 0;
         this._state = null;
         this._disposed = false;
 
         watchSettings(this._tracker, this._settings, WATCHED_KEYS, key => {
+            this._updateCachedSetting(key);
             if (key === 'reminder-minutes' || key === 'reminder-enabled' || key === 'notify-at-time')
                 this._notificationService?.resetDeduplication();
             this.refresh();
         });
 
-        this._tracker.timeoutSeconds(REFRESH_INTERVAL_SEC, () => {
-            if (this._disposed)
-                return false;
-            this.refresh();
-            return true;
-        });
+        if (this._interfaceSettings) {
+            this._tracker.connect(this._interfaceSettings, `changed::${CLOCK_FORMAT_KEY}`, () => {
+                const nextFormat = this._readClockFormat();
+                if (nextFormat === this._clockFormat)
+                    return;
+                this._clockFormat = nextFormat;
+                this.refresh();
+            });
+        }
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
+            this._timerId = 0;
+            this._scheduleCache = null;
+            this._interfaceSettings = null;
+            this._getNow = null;
             this._onChange = null;
             this._notificationService = null;
         });
@@ -86,8 +126,29 @@ export class SalahStateService {
         return this._state;
     }
 
-    _readCalcConfig() {
+    _loadInterfaceSettings() {
+        try {
+            const schemaSource = Gio.SettingsSchemaSource.get_default();
+            const schema = schemaSource?.lookup(DESKTOP_INTERFACE_SCHEMA, true);
+            if (schema)
+                return new Gio.Settings({settings_schema: schema});
+        } catch {
+            // Desktop interface schema unavailable in this environment
+        }
+        return null;
+    }
+
+    _readClockFormat() {
+        try {
+            return normalizeClockFormat(this._interfaceSettings?.get_string(CLOCK_FORMAT_KEY));
+        } catch {
+            return CLOCK_FORMAT_24H;
+        }
+    }
+
+    _loadConfig() {
         return {
+            locationConfigured: this._settings.get_boolean('location-configured'),
             latitude: this._settings.get_double('latitude'),
             longitude: this._settings.get_double('longitude'),
             elevationMeters: this._settings.get_int('elevation-meters'),
@@ -95,6 +156,11 @@ export class SalahStateService {
             madhab: this._settings.get_string('madhab'),
             highLatitudeRule: this._settings.get_string('high-latitude-rule'),
             rounding: this._settings.get_string('rounding-mode'),
+            hijriAdjustment: this._settings.get_int('hijri-adjustment'),
+            reminderEnabled: this._settings.get_boolean('reminder-enabled'),
+            reminderMinutes: this._settings.get_int('reminder-minutes'),
+            notifyAtTime: this._settings.get_boolean('notify-at-time'),
+            soundEnabled: this._settings.get_boolean('sound-enabled'),
             adjustments: {
                 fajr: this._settings.get_int('offset-fajr'),
                 sunrise: this._settings.get_int('offset-sunrise'),
@@ -106,25 +172,171 @@ export class SalahStateService {
         };
     }
 
+    _updateCachedSetting(key) {
+        const cfg = this._config;
+        switch (key) {
+            case 'location-configured':
+                cfg.locationConfigured = this._settings.get_boolean(key);
+                break;
+            case 'latitude':
+                cfg.latitude = this._settings.get_double(key);
+                this._scheduleCache = null;
+                break;
+            case 'longitude':
+                cfg.longitude = this._settings.get_double(key);
+                this._scheduleCache = null;
+                break;
+            case 'elevation-meters':
+                cfg.elevationMeters = this._settings.get_int(key);
+                this._scheduleCache = null;
+                break;
+            case 'calculation-method':
+                cfg.method = this._settings.get_string(key);
+                this._scheduleCache = null;
+                break;
+            case 'madhab':
+                cfg.madhab = this._settings.get_string(key);
+                this._scheduleCache = null;
+                break;
+            case 'high-latitude-rule':
+                cfg.highLatitudeRule = this._settings.get_string(key);
+                this._scheduleCache = null;
+                break;
+            case 'rounding-mode':
+                cfg.rounding = this._settings.get_string(key);
+                this._scheduleCache = null;
+                break;
+            case 'hijri-adjustment':
+                cfg.hijriAdjustment = this._settings.get_int(key);
+                break;
+            case 'reminder-enabled':
+                cfg.reminderEnabled = this._settings.get_boolean(key);
+                break;
+            case 'reminder-minutes':
+                cfg.reminderMinutes = this._settings.get_int(key);
+                break;
+            case 'notify-at-time':
+                cfg.notifyAtTime = this._settings.get_boolean(key);
+                break;
+            case 'sound-enabled':
+                cfg.soundEnabled = this._settings.get_boolean(key);
+                break;
+            case 'offset-fajr':
+                cfg.adjustments.fajr = this._settings.get_int(key);
+                this._scheduleCache = null;
+                break;
+            case 'offset-sunrise':
+                cfg.adjustments.sunrise = this._settings.get_int(key);
+                this._scheduleCache = null;
+                break;
+            case 'offset-dhuhr':
+                cfg.adjustments.dhuhr = this._settings.get_int(key);
+                this._scheduleCache = null;
+                break;
+            case 'offset-asr':
+                cfg.adjustments.asr = this._settings.get_int(key);
+                this._scheduleCache = null;
+                break;
+            case 'offset-maghrib':
+                cfg.adjustments.maghrib = this._settings.get_int(key);
+                this._scheduleCache = null;
+                break;
+            case 'offset-isha':
+                cfg.adjustments.isha = this._settings.get_int(key);
+                this._scheduleCache = null;
+                break;
+            default:
+                break;
+        }
+    }
+
+    _syncPeriodicTimer(active) {
+        if (active) {
+            if (!this._timerId && !this._disposed) {
+                this._timerId = this._tracker.timeoutSeconds(REFRESH_INTERVAL_SEC, () => {
+                    if (this._disposed)
+                        return false;
+                    this.refresh();
+                    return true;
+                });
+            }
+            return;
+        }
+
+        if (this._timerId) {
+            this._tracker.removeSource(this._timerId);
+            this._timerId = 0;
+        }
+    }
+
+    _getCalcConfig() {
+        const cfg = this._config;
+        return {
+            latitude: cfg.latitude,
+            longitude: cfg.longitude,
+            elevationMeters: cfg.elevationMeters,
+            method: cfg.method,
+            madhab: cfg.madhab,
+            highLatitudeRule: cfg.highLatitudeRule,
+            rounding: cfg.rounding,
+            adjustments: {
+                fajr: cfg.adjustments.fajr,
+                sunrise: cfg.adjustments.sunrise,
+                dhuhr: cfg.adjustments.dhuhr,
+                asr: cfg.adjustments.asr,
+                maghrib: cfg.adjustments.maghrib,
+                isha: cfg.adjustments.isha,
+            },
+        };
+    }
+
+    _getOrComputeSchedule(dateKey, year, month, day, calcConfig) {
+        const cacheKey = buildScheduleCacheKey(dateKey, calcConfig);
+        if (this._scheduleCache && this._scheduleCache.key === cacheKey)
+            return this._scheduleCache;
+
+        const prevDate = addCalendarDays(year, month, day, -1);
+        const nextDate = addCalendarDays(year, month, day, 1);
+
+        const yesterdayTimes = calculateSalahTimes({...calcConfig, ...prevDate});
+        const todayTimes = calculateSalahTimes({...calcConfig, year, month, day});
+        const tomorrowTimes = calculateSalahTimes({...calcConfig, ...nextDate});
+        const candidates = buildSlidingWindowCandidates(
+            yesterdayTimes,
+            todayTimes,
+            tomorrowTimes,
+            {includeSunrise: false}
+        );
+
+        this._scheduleCache = {key: cacheKey, todayTimes, candidates};
+        return this._scheduleCache;
+    }
+
     refresh() {
         if (this._disposed)
             return;
 
-        const nowLocal = GLib.DateTime.new_now_local();
+        const nowLocal = this._getNow();
         const year = nowLocal.get_year();
         const month = nowLocal.get_month();
         const day = nowLocal.get_day_of_month();
         const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
         const nowMs = Math.floor(nowLocal.to_unix() * 1000);
-        const utcOffsetMinutes = Math.round(nowLocal.get_utc_offset() / 60_000_000);
-        const hijriAdjustment = this._settings.get_int('hijri-adjustment');
-        const configured = this._settings.get_boolean('location-configured');
+
+        const cfg = this._config;
+        const active = hasConfiguredCoordinates(
+            cfg.locationConfigured,
+            cfg.latitude,
+            cfg.longitude
+        );
+        this._syncPeriodicTimer(active);
 
         const gregorianDate = formatGregorianDate(year, month, day);
-        const hijriDate = gregorianToHijri(year, month, day, hijriAdjustment).formatted;
-        const methodId = this._settings.get_string('calculation-method');
+        const hijriDate = gregorianToHijri(year, month, day, cfg.hijriAdjustment).formatted;
+        const methodId = cfg.method;
 
-        if (!configured) {
+        if (!active) {
+            this._scheduleCache = null;
             this._state = {
                 available: true,
                 experimental: true,
@@ -138,7 +350,7 @@ export class SalahStateService {
                 prayers: FIVE_SALAH.map(id => ({
                     id,
                     label: SALAH_LABELS[id],
-                    time: '--:--',
+                    time: UNCONFIGURED_TIME_LABEL,
                     active: false,
                 })),
             };
@@ -146,31 +358,32 @@ export class SalahStateService {
             return;
         }
 
-        const calcConfig = this._readCalcConfig();
+        const calcConfig = this._getCalcConfig();
         let todayTimes = null;
         let next = null;
 
         try {
-            todayTimes = calculateSalahTimes({...calcConfig, year, month, day});
-            next = getNextSalah(nowMs, {
-                ...calcConfig,
-                year,
-                month,
-                day,
-                utcOffsetMinutes,
-                includeSunrise: false,
-            });
+            const schedule = this._getOrComputeSchedule(dateKey, year, month, day, calcConfig);
+            todayTimes = schedule.todayTimes;
+            next = findNextPrayerFromCandidates(nowMs, schedule.candidates);
         } catch {
             todayTimes = null;
             next = null;
         }
+
+        const clockFormat = this._clockFormat;
+        const formatTime = ms => formatLocalPrayerTime(ms, clockFormat);
 
         if (todayTimes) {
             this._notificationService?.evaluateAndNotify({
                 nowMs,
                 dateKey,
                 prayerTimes: todayTimes,
-                formatTime: formatLocalHHMM,
+                formatTime,
+                reminderEnabled: cfg.reminderEnabled,
+                reminderMinutes: cfg.reminderMinutes,
+                notifyAtTime: cfg.notifyAtTime,
+                soundEnabled: cfg.soundEnabled,
             });
         }
 
@@ -188,7 +401,7 @@ export class SalahStateService {
             prayers: FIVE_SALAH.map(id => ({
                 id,
                 label: SALAH_LABELS[id],
-                time: todayTimes ? formatLocalHHMM(todayTimes[id]) : '--:--',
+                time: todayTimes ? formatTime(todayTimes[id]) : UNCONFIGURED_TIME_LABEL,
                 active: id === activeId,
             })),
         };
