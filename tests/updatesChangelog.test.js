@@ -879,4 +879,25 @@ describe('Docs Website — CSP, Links, OPSEC & Parity', () => {
         assert(tickerMatch[0].includes('renderFocusTick()'), 'ensureTicker() must call renderFocusTick() on 1s ticks');
         assert(!tickerMatch[0].includes('render();'), 'ensureTicker() must not call full render() every second');
     });
+
+    test('docs/index.html and docs/app.js provide an accessible extension selector with core defaults and Releases link', () => {
+        const html = readRepoText('docs', 'index.html');
+        const appJs = readRepoText('docs', 'app.js');
+
+        // Core extensions checked by default
+        for (const slug of ['island', 'inset', 'file', 'clip', 'focus']) {
+            const checkedRx = new RegExp(`<input\\s+type="checkbox"\\s+name="install-ext"\\s+value="${slug}"\\s+checked>`);
+            assert(checkedRx.test(html), `Expected core extension "${slug}" checkbox to be checked by default`);
+        }
+
+        // Experimental salah unchecked by default
+        const salahUncheckedRx = /<input\s+type="checkbox"\s+name="install-ext"\s+value="salah">/;
+        assert(salahUncheckedRx.test(html), 'Expected experimental extension "salah" checkbox to be unchecked by default');
+
+        // GitHub Releases link and standalone zip install instructions
+        assert(html.includes('https://github.com/bedwen/nomon/releases'), 'docs/index.html must link to GitHub Releases');
+        assert(html.includes('gnome-extensions install'), 'docs/index.html must document gnome-extensions install');
+        assert(appJs.includes('function initInstallSelector()'), 'docs/app.js must define initInstallSelector()');
+        assert(appJs.includes('initInstallSelector();'), 'docs/app.js must call initInstallSelector()');
+    });
 });

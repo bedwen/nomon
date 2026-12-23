@@ -17,7 +17,7 @@
   <meta name="twitter:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta name="twitter:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=5">
+  <link rel="stylesheet" href="./styles.css?v=6">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -701,16 +701,77 @@ make install</code></pre>
           <p>Requires GNOME Shell 50 or 51 and standard system libraries only. No external package managers needed.</p>
         </div>
 
-        <div class="install-line">
-          <pre><code>git clone https://github.com/bedwen/nomon.git &amp;&amp; cd nomon &amp;&amp; make install</code></pre>
-          <button class="copy-btn" type="button" data-copy="git clone https://github.com/bedwen/nomon.git && cd nomon && make install">Copy</button>
+        <div class="install-selector" id="installSelector" role="group" aria-labelledby="installSelectorLabel">
+          <div class="install-selector-head">
+            <span id="installSelectorLabel" class="install-selector-label">Choose extensions</span>
+            <div class="install-presets" role="group" aria-label="Selection presets">
+              <button class="install-preset-btn" type="button" id="installPresetCore">Core</button>
+              <button class="install-preset-btn" type="button" id="installPresetAll">All</button>
+              <button class="install-preset-btn" type="button" id="installPresetNone">Clear</button>
+            </div>
+          </div>
+
+          <div class="install-chips">
+            <label class="install-chip">
+              <input type="checkbox" name="install-ext" value="island" checked>
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">Island</span>
+            </label>
+            <label class="install-chip">
+              <input type="checkbox" name="install-ext" value="inset" checked>
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">Inset</span>
+            </label>
+            <label class="install-chip">
+              <input type="checkbox" name="install-ext" value="file" checked>
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">File</span>
+            </label>
+            <label class="install-chip">
+              <input type="checkbox" name="install-ext" value="clip" checked>
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">Clip</span>
+            </label>
+            <label class="install-chip">
+              <input type="checkbox" name="install-ext" value="focus" checked>
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">Focus</span>
+            </label>
+            <label class="install-chip is-experimental">
+              <input type="checkbox" name="install-ext" value="salah">
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">Salah</span>
+              <span class="suite-badge">Experimental</span>
+            </label>
+          </div>
+
+          <p class="install-summary" id="installSummary" role="status" aria-live="polite">5 core extensions selected (default). Experimental extensions are opt-in.</p>
+        </div>
+
+        <div class="install-line" id="installLine">
+          <pre><code id="installCmd">git clone https://github.com/bedwen/nomon.git &amp;&amp; cd nomon &amp;&amp; make install</code></pre>
+          <button class="copy-btn" id="installCopyBtn" type="button" data-copy="git clone https://github.com/bedwen/nomon.git && cd nomon && make install">Copy</button>
         </div>
         <ol class="install-steps">
-          <li>Clone the repository and install the extensions with <code>make install</code>.</li>
+          <li>Clone the repository and run the command above. Default <code>make install</code> installs the five core extensions and skips experimental modules unless you opt in with <code>EXT=salah</code> or <code>EXTS=all</code>.</li>
           <li>Run <code>make ui</code> to open Nomon Manager and enable the modules you want.</li>
           <li>Log out and back in on Wayland so GNOME Shell loads the installed extensions.</li>
         </ol>
-        <p class="install-uninstall">Need to remove a module? Run <code>make uninstall EXT=&lt;slug&gt;</code> at any time for a clean uninstall.</p>
+        <p class="install-uninstall">Need to remove modules? Run <code>make uninstall EXT=&lt;slug&gt;</code> or <code>make uninstall EXTS="island inset"</code> at any time for a clean uninstall.</p>
+
+        <div class="install-releases">
+          <div class="install-releases-head">
+            <div>
+              <h3>Standalone release packages</h3>
+              <p>Download individual <code>.shell-extension.zip</code> archives and <code>SHA256SUMS.txt</code> from GitHub Releases if you prefer installing without cloning the repository.</p>
+            </div>
+            <a class="text-link" href="https://github.com/bedwen/nomon/releases" target="_blank" rel="noopener noreferrer">Browse GitHub Releases ↗</a>
+          </div>
+          <div class="install-line">
+            <pre><code>gnome-extensions install &lt;uuid&gt;.shell-extension.zip</code></pre>
+            <button class="copy-btn" type="button" data-copy="gnome-extensions install <uuid>.shell-extension.zip">Copy</button>
+          </div>
+        </div>
 
         <details class="tech-details">
           <summary>Technical reference &amp; architecture</summary>
@@ -818,6 +879,6 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
     </div>
   </footer>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>
