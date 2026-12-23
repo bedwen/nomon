@@ -37,11 +37,13 @@ export function canHoverExpand({
     mode = 'compact',
     microPillMode = false,
     shrinkingFromExpanded = false,
+    shelfDragActive = false,
 } = {}) {
     return Boolean(
         expandOnHover &&
         !microPillMode &&
         !shrinkingFromExpanded &&
+        !shelfDragActive &&
         !destroyed &&
         !hiddenForFullscreen &&
         !inFullscreen &&

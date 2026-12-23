@@ -28,7 +28,16 @@ export const OVERFLOW_POLICIES = Object.freeze({
 
 export const MAX_TEXT_PREVIEW_LENGTH = 48;
 export const MAX_TEXT_BYTES = 256 * 1024;
+export const MAX_LABEL_INPUT_LENGTH = 4096;
+export const MAX_FILE_URI_LENGTH = 8192;
 export const DEFAULT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_TOTAL_IMAGE_CACHE_BYTES = 50 * 1024 * 1024;
+export const IMAGE_FILE_REGEX = /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg)$/;
+
+const STRICT_BASE64_REGEX = /^[A-Za-z0-9+/=\s]+$/;
+const UNSAFE_URI_CHARS_REGEX = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
+const PNG_MAGIC = Object.freeze([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+const textEncoder = new TextEncoder();
 
 const IMAGE_EXTENSIONS = new Set([
     'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif', 'heic', 'ico', 'tiff', 'tif',
@@ -79,9 +88,15 @@ export function validateFileUri(rawUri) {
     if (typeof rawUri !== 'string')
         return {valid: false, reason: 'invalid-type'};
 
+    if (rawUri.length > MAX_FILE_URI_LENGTH)
+        return {valid: false, reason: 'uri-too-long'};
+
     const trimmed = rawUri.trim();
     if (!trimmed)
         return {valid: false, reason: 'empty'};
+
+    if (UNSAFE_URI_CHARS_REGEX.test(trimmed))
+        return {valid: false, reason: 'unsafe-characters'};
 
     if (!trimmed.toLowerCase().startsWith('file://'))
         return {valid: false, reason: 'unsupported-scheme'};
@@ -102,8 +117,12 @@ export function validateFileUri(rawUri) {
     if (decoded === null || !decoded.startsWith('/'))
         return {valid: false, reason: 'malformed-encoding'};
 
-    if (decoded.includes('\0') || decoded.includes('\r') || decoded.includes('\n'))
+    if (UNSAFE_URI_CHARS_REGEX.test(decoded))
         return {valid: false, reason: 'unsafe-characters'};
+
+    const rawSegments = decoded.split('/');
+    if (rawSegments.some(seg => seg === '..'))
+        return {valid: false, reason: 'path-traversal'};
 
     // Normalize trailing slashes (except root '/')
     const normalizedPath = decoded.length > 1
@@ -219,7 +238,10 @@ export function buildTextPreview(text, maxLen = MAX_TEXT_PREVIEW_LENGTH) {
     if (typeof text !== 'string')
         return '';
 
-    const collapsed = text.replace(/\s+/g, ' ').trim();
+    const bounded = text.length > MAX_LABEL_INPUT_LENGTH
+        ? text.slice(0, MAX_LABEL_INPUT_LENGTH)
+        : text;
+    const collapsed = bounded.replace(/\s+/g, ' ').trim();
     if (!collapsed)
         return '';
 
@@ -228,6 +250,75 @@ export function buildTextPreview(text, maxLen = MAX_TEXT_PREVIEW_LENGTH) {
         return collapsed;
 
     return `${collapsed.slice(0, cap - 1).trimEnd()}\u2026`;
+}
+
+/**
+ * Validates Base64 image input BEFORE calling GLib.base64_decode() to prevent
+ * oversized payload DoS and malformed characters.
+ *
+ * @param {string} mimeType
+ * @param {string} base64Data
+ * @param {number} [maxBytes=DEFAULT_MAX_IMAGE_BYTES]
+ * @returns {{valid: true, mimeType: string, extension: string, trimmed: string} | {valid: false, reason: string}}
+ */
+export function validateBase64ImageInput(mimeType, base64Data, maxBytes = DEFAULT_MAX_IMAGE_BYTES) {
+    const normalizedMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+    if (!SUPPORTED_IMAGE_MIMES.includes(normalizedMime))
+        return {valid: false, reason: 'unsupported-mime'};
+
+    if (typeof base64Data !== 'string')
+        return {valid: false, reason: 'empty-image'};
+
+    const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : DEFAULT_MAX_IMAGE_BYTES;
+    const maxEncodedLength = Math.ceil(limit / 3) * 4 + 1024;
+    if (base64Data.length > maxEncodedLength)
+        return {valid: false, reason: 'image-too-large'};
+
+    const trimmed = base64Data.trim();
+    if (!trimmed)
+        return {valid: false, reason: 'empty-image'};
+
+    if (!STRICT_BASE64_REGEX.test(trimmed))
+        return {valid: false, reason: 'invalid-base64'};
+
+    return {
+        valid: true,
+        mimeType: normalizedMime,
+        extension: normalizedMime === 'image/jpeg' ? 'jpg' : 'png',
+        trimmed,
+    };
+}
+
+/**
+ * Verifies decoded image bytes match the expected PNG or JPEG file signature.
+ *
+ * @param {string} mimeType
+ * @param {Uint8Array} bytes
+ * @returns {boolean}
+ */
+export function verifyImageMagicBytes(mimeType, bytes) {
+    if (!bytes || typeof bytes.length !== 'number')
+        return false;
+
+    const normalizedMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+    if (normalizedMime === 'image/png') {
+        if (bytes.length < PNG_MAGIC.length)
+            return false;
+        for (let i = 0; i < PNG_MAGIC.length; i++) {
+            if (bytes[i] !== PNG_MAGIC[i])
+                return false;
+        }
+        return true;
+    }
+
+    if (normalizedMime === 'image/jpeg') {
+        return bytes.length >= 3 &&
+            bytes[0] === 0xFF &&
+            bytes[1] === 0xD8 &&
+            bytes[2] === 0xFF;
+    }
+
+    return false;
 }
 
 /**
@@ -335,13 +426,18 @@ export function createShelfItem(input, {
         if (typeof input.text !== 'string')
             return {ok: false, reason: 'invalid-text'};
 
+        if (input.text.includes('\0'))
+            return {ok: false, reason: 'unsafe-characters'};
+
+        if (input.text.length > MAX_TEXT_BYTES)
+            return {ok: false, reason: 'text-too-large'};
+
+        if (textEncoder.encode(input.text).length > MAX_TEXT_BYTES)
+            return {ok: false, reason: 'text-too-large'};
+
         const trimmed = input.text.trim();
         if (!trimmed)
             return {ok: false, reason: 'empty-text'};
-
-        const byteLength = trimmed.length;
-        if (byteLength > MAX_TEXT_BYTES)
-            return {ok: false, reason: 'text-too-large'};
 
         const link = isLinkText(trimmed);
         return {
@@ -370,11 +466,14 @@ export function createShelfItem(input, {
             return {ok: false, reason: validation.reason};
 
         const imageFile = typeof input.imageFile === 'string' ? input.imageFile.trim() : '';
-        if (!imageFile || imageFile.includes('/') || imageFile.includes('..') || imageFile.includes('\0'))
+        if (!IMAGE_FILE_REGEX.test(imageFile))
             return {ok: false, reason: 'invalid-image-file'};
 
-        const rawLabel = typeof input.label === 'string' && input.label.trim()
-            ? buildTextPreview(input.label.trim(), 32)
+        const boundedLabel = typeof input.label === 'string'
+            ? input.label.slice(0, MAX_LABEL_INPUT_LENGTH).trim()
+            : '';
+        const rawLabel = boundedLabel
+            ? buildTextPreview(boundedLabel, 32)
             : `Image.${validation.extension}`;
 
         return {

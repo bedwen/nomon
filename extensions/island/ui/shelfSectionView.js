@@ -27,9 +27,11 @@ const SHELF_SECTION_FALLBACK_HEIGHT = 86;
 function iconNameForItem(item) {
     if (item?.missing)
         return 'dialog-warning-symbolic';
-    if (item?.type === 'file')
+    if (typeof item?.iconName === 'string' && item.iconName.trim())
+        return item.iconName.trim();
+    if (item?.type === 'file' || item?.kind === 'file')
         return 'text-x-generic-symbolic';
-    if (item?.type === 'image')
+    if (item?.type === 'image' || item?.kind === 'image')
         return 'image-x-generic-symbolic';
     if (item?.isLink)
         return 'web-browser-symbolic';
@@ -117,11 +119,44 @@ export class ShelfSectionView {
 
         this.actor.add_child(header);
 
+        this._slotsScroll = new St.ScrollView({
+            style_class: 'nomon-island-shelf-scroll',
+            x_expand: true,
+            hscrollbar_policy: St.PolicyType.EXTERNAL,
+            vscrollbar_policy: St.PolicyType.NEVER,
+            overlay_scrollbars: true,
+            enable_mouse_scrolling: true,
+        });
+        this._tracker.connect(this._slotsScroll, 'scroll-event', (_actor, event) => {
+            const hadj = this._slotsScroll?.hadjustment;
+            if (!hadj)
+                return Clutter.EVENT_PROPAGATE;
+            const dir = event.get_scroll_direction?.();
+            let delta = 0;
+            if (dir === Clutter.ScrollDirection.UP || dir === Clutter.ScrollDirection.LEFT) {
+                delta = -48;
+            } else if (dir === Clutter.ScrollDirection.DOWN || dir === Clutter.ScrollDirection.RIGHT) {
+                delta = 48;
+            } else if (dir === Clutter.ScrollDirection.SMOOTH) {
+                const [dx, dy] = event.get_scroll_delta?.() ?? [0, 0];
+                const primary = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+                delta = primary * 48;
+            }
+            if (delta === 0)
+                return Clutter.EVENT_PROPAGATE;
+            const maxVal = Math.max(hadj.lower, hadj.upper - hadj.page_size);
+            const nextVal = Math.min(maxVal, Math.max(hadj.lower, hadj.value + delta));
+            hadj.value = nextVal;
+            return Clutter.EVENT_STOP;
+        });
+
         this._slotsRow = new St.BoxLayout({
             style_class: 'nomon-island-shelf-slots-row',
             x_expand: true,
+            x_align: Clutter.ActorAlign.START,
         });
-        this.actor.add_child(this._slotsRow);
+        this._slotsScroll.set_child(this._slotsRow);
+        this.actor.add_child(this._slotsScroll);
 
         this._tracker.addCleanup(() => {
             this._destroyed = true;
@@ -191,10 +226,14 @@ export class ShelfSectionView {
     }
 
     _buildSlotWidget(item) {
+        const itemLabel = (typeof item.label === 'string' && item.label.trim())
+            ? item.label.trim()
+            : ((typeof item.preview === 'string' && item.preview.trim()) ? item.preview.trim() : 'Shelf item');
+
         const slotBox = new St.BoxLayout({
             style_class: `nomon-island-shelf-slot${item.missing ? ' nomon-island-shelf-slot-missing' : ''}${item.pinned ? ' nomon-island-shelf-slot-pinned' : ''}`,
             orientation: Clutter.Orientation.VERTICAL,
-            x_expand: true,
+            x_expand: false,
             reactive: true,
             track_hover: true,
         });
@@ -208,8 +247,8 @@ export class ShelfSectionView {
         const activateBtn = new St.Button({
             style_class: 'nomon-island-shelf-slot-main',
             accessible_name: item.missing
-                ? `Missing file: ${item.label}`
-                : `Use shelf item: ${item.label}`,
+                ? `Missing file: ${itemLabel}`
+                : `Use shelf item: ${itemLabel}`,
             reactive: true,
             can_focus: true,
             x_expand: true,
@@ -228,7 +267,7 @@ export class ShelfSectionView {
 
         const label = new St.Label({
             style_class: 'nomon-island-shelf-slot-label',
-            text: item.label || item.preview || 'Item',
+            text: itemLabel,
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -236,15 +275,18 @@ export class ShelfSectionView {
         mainInner.add_child(label);
         activateBtn.set_child(mainInner);
 
+        let isDragging = false;
         this._slotsScope.connect(activateBtn, 'clicked', () => {
-            this._onActivateItem?.(item.id);
+            if (isDragging)
+                return;
+            this._onActivateItem?.(item.id, item);
         });
         this._tooltip?.attach(activateBtn);
         topRow.add_child(activateBtn);
 
         const pinBtn = new St.Button({
             style_class: `nomon-island-shelf-slot-pin${item.pinned ? ' nomon-island-shelf-slot-pin-active' : ''}`,
-            accessible_name: item.pinned ? `Unpin ${item.label}` : `Pin ${item.label}`,
+            accessible_name: item.pinned ? `Unpin ${itemLabel}` : `Pin ${itemLabel}`,
             reactive: true,
             can_focus: true,
             child: new St.Icon({
@@ -260,7 +302,7 @@ export class ShelfSectionView {
 
         const removeBtn = new St.Button({
             style_class: 'nomon-island-shelf-slot-remove',
-            accessible_name: `Remove ${item.label} from shelf`,
+            accessible_name: `Remove ${itemLabel} from shelf`,
             reactive: true,
             can_focus: true,
             child: new St.Icon({
@@ -276,9 +318,12 @@ export class ShelfSectionView {
 
         slotBox.add_child(topRow);
 
-        // Make slot draggable out of expanded Island
-        slotBox._delegate = {
+        // Attach drag-out delegate on activateBtn (and slotBox) so dragging from
+        // the primary slot button initiates DND without click swallowing, and
+        // internal re-drops onto the Shelf itself never self-delete.
+        const slotDelegate = {
             _shelfItem: {...item},
+            _droppedOnShelf: false,
             getDragActor: () => {
                 const ghost = new St.BoxLayout({
                     style_class: 'nomon-island-shelf-drag-ghost',
@@ -289,28 +334,39 @@ export class ShelfSectionView {
                 }));
                 ghost.add_child(new St.Label({
                     style_class: 'nomon-island-shelf-slot-label',
-                    text: item.label || 'Shelf item',
+                    text: itemLabel,
                 }));
                 return ghost;
             },
             getDragActorSource: () => slotBox,
         };
+        slotBox._delegate = slotDelegate;
+        activateBtn._delegate = slotDelegate;
+        this._slotsScope.addCleanup(() => {
+            slotBox._delegate = null;
+            activateBtn._delegate = null;
+        });
 
         try {
-            const draggable = DND.makeDraggable(slotBox, {
+            const draggable = DND.makeDraggable(activateBtn, {
                 restoreOnSuccess: false,
                 manualMode: false,
             });
             this._slotsScope.connect(draggable, 'drag-begin', () => {
+                isDragging = true;
+                slotDelegate._droppedOnShelf = false;
                 this._onDragOutStarted?.(item);
             });
             this._slotsScope.connect(draggable, 'drag-end', (_d, _time, cancelled) => {
+                isDragging = false;
                 const modifiers = typeof globalThis.global?.get_pointer === 'function'
                     ? (globalThis.global.get_pointer()?.[2] ?? 0)
                     : 0;
                 const shiftPressed = Boolean(modifiers & Clutter.ModifierType.SHIFT_MASK);
-                this._onDragOutEnded?.(item, {cancelled: Boolean(cancelled), shiftPressed});
-                if (!cancelled && shouldRemoveItemOnDragOut(item, {
+                const droppedOnShelf = Boolean(slotDelegate._droppedOnShelf);
+                slotDelegate._droppedOnShelf = false;
+                this._onDragOutEnded?.(item, {cancelled: Boolean(cancelled), shiftPressed, droppedOnShelf});
+                if (!cancelled && !droppedOnShelf && shouldRemoveItemOnDragOut(item, {
                     removeOnDragOut: this._state.removeOnDragOut,
                     shiftPressed,
                 })) {

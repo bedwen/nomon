@@ -23,11 +23,16 @@ import {
     DEFAULT_SLOTS,
     isLinkText,
     ITEM_KINDS,
+    MAX_FILE_URI_LENGTH,
+    MAX_LABEL_INPUT_LENGTH,
     MAX_SLOTS,
+    MAX_TEXT_BYTES,
     MIN_SLOTS,
     parseUriList,
+    validateBase64ImageInput,
     validateFileUri,
     validateImagePayload,
+    verifyImageMagicBytes,
 } from '../extensions/shelf/logic/shelfItemLogic.js';
 import {
     addItemToShelf,
@@ -43,6 +48,7 @@ import {
     serializeStateIfChanged,
     togglePinItem,
 } from '../extensions/shelf/logic/shelfStoreLogic.js';
+import {ShelfStorageService} from '../extensions/shelf/services/shelfStorageService.js';
 import {
     computeDropShelfRect,
     isPointerInShelfDropZone,
@@ -53,6 +59,7 @@ import {
     shouldShowExpandedShelf,
 } from '../extensions/island/logic/shelfDropLogic.js';
 import {
+    canHoverExpand,
     resolveMicroCapsuleState,
     shouldRestInMicroCapsule,
 } from '../extensions/island/logic/fullscreenPolicy.js';
@@ -67,6 +74,34 @@ function readRepoFile(...segments) {
     const file = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, ...segments]));
     const [, bytes] = file.load_contents(null);
     return new TextDecoder('utf-8').decode(bytes);
+}
+
+function removeDirRecursive(dirPath) {
+    const dir = Gio.File.new_for_path(dirPath);
+    if (!dir.query_exists(null))
+        return;
+
+    const info = dir.query_info(
+        'standard::type,standard::is-symlink',
+        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+        null
+    );
+    if (!info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY) {
+        const enumerator = dir.enumerate_children(
+            'standard::name',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            null
+        );
+        try {
+            let child;
+            while ((child = enumerator.next_file(null)) !== null)
+                removeDirRecursive(GLib.build_filenamev([dirPath, child.get_name()]));
+        } finally {
+            enumerator.close(null);
+        }
+    }
+
+    dir.delete(null);
 }
 
 describe('Nomon Shelf - Pure Item Parsing & Validation Logic', () => {
@@ -126,6 +161,53 @@ describe('Nomon Shelf - Pure Item Parsing & Validation Logic', () => {
         assertEqual(validateImagePayload({mimeType: 'image/svg+xml', byteLength: 100}).valid, false);
         assertEqual(validateImagePayload({mimeType: 'image/png', byteLength: DEFAULT_MAX_IMAGE_BYTES + 1}).valid, false);
         assertEqual(validateImagePayload({mimeType: 'image/jpeg', byteLength: 0}).valid, false);
+    });
+
+    test('validateFileUri() rejects control chars, BiDi overrides, path traversal, and oversized URIs', () => {
+        assertEqual(validateFileUri('file:///tmp/bad\u0007bell.txt').valid, false);
+        assertEqual(validateFileUri('file:///tmp/bad\u007fdel.txt').valid, false);
+        assertEqual(validateFileUri('file:///tmp/bidi\u202ename.txt').valid, false);
+        assertEqual(validateFileUri('file:///tmp/a/../etc/passwd').valid, false);
+        assertEqual(validateFileUri('file:///tmp/%2e%2e/secret').valid, false);
+        assertEqual(validateFileUri(`file:///tmp/${'a'.repeat(MAX_FILE_URI_LENGTH)}`).valid, false);
+    });
+
+    test('createShelfItem() enforces untrimmed whitespace, UTF-8 byte cap, NUL rejection, and label cap', () => {
+        const oversizedWhitespace = ' '.repeat(MAX_TEXT_BYTES * 2 + 10) + 'hi';
+        assertEqual(createShelfItem({kind: ITEM_KINDS.TEXT, text: oversizedWhitespace}).ok, false);
+
+        // 4-byte UTF-8 emoji repeated exceeds MAX_TEXT_BYTES in bytes even when JS length is smaller
+        const heavyUtf8 = '🔥'.repeat(Math.floor(MAX_TEXT_BYTES / 3) + 10);
+        assertEqual(createShelfItem({kind: ITEM_KINDS.TEXT, text: heavyUtf8}).ok, false);
+
+        assertEqual(createShelfItem({kind: ITEM_KINDS.TEXT, text: 'hello\u0000world'}).ok, false);
+
+        const longLabelRes = createShelfItem({
+            kind: ITEM_KINDS.TEXT,
+            text: 'short snippet',
+            label: 'L'.repeat(MAX_LABEL_INPUT_LENGTH + 200),
+        }, {id: 'lbl1', now: 1});
+        assertEqual(longLabelRes.ok, true);
+        assert(longLabelRes.item.label.length <= 48, 'label should be safely truncated');
+    });
+
+    test('validateBase64ImageInput() and verifyImageMagicBytes() enforce pre-decode cap, charset, and PNG/JPEG magic bytes', () => {
+        const validPng = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00]);
+        const validJpeg = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+        const badBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00, 0x00]);
+
+        assertEqual(verifyImageMagicBytes('image/png', validPng), true);
+        assertEqual(verifyImageMagicBytes('image/jpeg', validJpeg), true);
+        assertEqual(verifyImageMagicBytes('image/jpeg', validPng), false);
+        assertEqual(verifyImageMagicBytes('image/png', validJpeg), false);
+        assertEqual(verifyImageMagicBytes('image/png', badBytes), false);
+        assertEqual(verifyImageMagicBytes('image/png', new Uint8Array([0x89, 0x50])), false);
+
+        const smallB64 = GLib.base64_encode(validPng);
+        assertEqual(validateBase64ImageInput('image/png', smallB64, 1024).valid, true);
+        assertEqual(validateBase64ImageInput('image/svg+xml', smallB64, 1024).valid, false);
+        assertEqual(validateBase64ImageInput('image/png', 'not!valid*base64$$', 1024).valid, false);
+        assertEqual(validateBase64ImageInput('image/png', 'A'.repeat(2000), 64).valid, false);
     });
 
     test('serializeShelfState() / deserializeShelfState() round-trip and drop malformed entries', () => {
@@ -230,6 +312,142 @@ describe('Nomon Shelf - Slot Capacity, Overflow Policies, Pinning & Orphan Clean
         const s2 = serializeStateIfChanged(s1.json, {slotCount: 5, items: []});
         assertEqual(s2.changed, false);
     });
+
+    test('addItemToShelf() handles all-pinned FIFO eviction, explicit targetSlotIndex, and duplicate refresh preserving pinned', () => {
+        let items = [
+            createShelfItem({kind: ITEM_KINDS.TEXT, text: 'one'}, {id: 'id-1', now: 1}).item,
+            createShelfItem({kind: ITEM_KINDS.TEXT, text: 'two'}, {id: 'id-2', now: 2}).item,
+            createShelfItem({kind: ITEM_KINDS.TEXT, text: 'three'}, {id: 'id-3', now: 3}).item,
+        ];
+        items = togglePinItem(items, 'id-1').items;
+        items = togglePinItem(items, 'id-2').items;
+        items = togglePinItem(items, 'id-3').items;
+
+        // All-pinned FIFO falls back to evicting the oldest item (id-1)
+        const four = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'four'}, {id: 'id-4', now: 4}).item;
+        const allPinnedRes = addItemToShelf(items, four, {slotCount: 3, overflowPolicy: 'fifo'});
+        assertEqual(allPinnedRes.ok, true);
+        assertEqual(allPinnedRes.evicted.length, 1);
+        assertEqual(allPinnedRes.evicted[0].id, 'id-1');
+        assertDeepEqual(allPinnedRes.items.map(i => i.id), ['id-4', 'id-2', 'id-3']);
+
+        // Duplicate refresh preserves pinned flag
+        const dupTwo = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'two'}, {id: 'dup-2', now: 5}).item;
+        const dupRes = addItemToShelf(allPinnedRes.items, dupTwo, {slotCount: 3, overflowPolicy: 'fifo'});
+        assertEqual(dupRes.ok, true);
+        assertEqual(dupRes.item.id, 'id-2');
+        assertEqual(dupRes.item.pinned, true);
+
+        // Explicit targetSlotIndex replaces an unpinned slot directly
+        const five = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'five'}, {id: 'id-5', now: 6}).item;
+        const targetRes = addItemToShelf(dupRes.items, five, {
+            slotCount: 3,
+            overflowPolicy: 'fifo',
+            targetSlotIndex: 0,
+        });
+        assertEqual(targetRes.ok, true);
+        assertEqual(targetRes.evicted[0].id, 'id-4');
+        assertDeepEqual(targetRes.items.map(i => i.id), ['id-5', 'id-2', 'id-3']);
+    });
+
+    test('clearShelfItems({keepPinned: true}) and resizeShelfCapacity() preserve pinned items', () => {
+        let items = [
+            createShelfItem({kind: ITEM_KINDS.TEXT, text: 'p1'}, {id: 'p1', now: 1}).item,
+            createShelfItem({kind: ITEM_KINDS.TEXT, text: 'u1'}, {id: 'u1', now: 2}).item,
+            createShelfItem({kind: ITEM_KINDS.TEXT, text: 'p2'}, {id: 'p2', now: 3}).item,
+            createShelfItem({kind: ITEM_KINDS.TEXT, text: 'u2'}, {id: 'u2', now: 4}).item,
+        ];
+        items = togglePinItem(items, 'p1').items;
+        items = togglePinItem(items, 'p2').items;
+
+        const shrunk = resizeShelfCapacity(items, 3);
+        assertEqual(shrunk.items.length, 3);
+        assertEqual(shrunk.evicted.length, 1);
+        assertEqual(shrunk.evicted[0].id, 'u1');
+        assert(shrunk.items.some(i => i.id === 'p1') && shrunk.items.some(i => i.id === 'p2'),
+            'pinned items must survive capacity shrink');
+
+        const kept = clearShelfItems(items, {keepPinned: true});
+        assertDeepEqual(kept.items.map(i => i.id), ['p1', 'p2']);
+        assertDeepEqual(kept.removed.map(i => i.id), ['u1', 'u2']);
+    });
+});
+
+describe('Nomon Shelf - ShelfStorageService Runtime Persistence & Symlink Hardening', () => {
+    test('handles missing file, save/load round-trip, corrupt JSON, symlink rejection, oversized image, path traversal, and orphan cleanup', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-test-XXXXXX');
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+
+            // Missing items.json returns []
+            const initial = await storage.loadItems();
+            assertDeepEqual(initial, []);
+
+            // Valid save + load round-trip
+            const textItem = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'persisted'}, {id: 's1', now: 10}).item;
+            await storage.saveItems([textItem]);
+            const loaded = await storage.loadItems();
+            assertEqual(loaded.length, 1);
+            assertEqual(loaded[0].id, 's1');
+            assertEqual(loaded[0].text, 'persisted');
+
+            // Corrupt JSON returns []
+            const stateFile = Gio.File.new_for_path(storage.statePath);
+            stateFile.replace_contents(
+                new TextEncoder().encode('{not valid json'),
+                null,
+                false,
+                Gio.FileCreateFlags.REPLACE_DESTINATION,
+                null
+            );
+            assertDeepEqual(await storage.loadItems(), []);
+
+            // Symlink items.json is rejected
+            stateFile.delete(null);
+            const targetPath = GLib.build_filenamev([tmpDir, 'real-items.json']);
+            Gio.File.new_for_path(targetPath).replace_contents(
+                new TextEncoder().encode(serializeShelfState([textItem])),
+                null,
+                false,
+                Gio.FileCreateFlags.REPLACE_DESTINATION,
+                null
+            );
+            stateFile.make_symbolic_link(targetPath, null);
+            assertDeepEqual(await storage.loadItems(), []);
+            stateFile.delete(null);
+
+            // Path traversal & invalid extension rejected in getImagePath and saveImageBytes
+            assertEqual(storage.getImagePath('../escape.png'), null);
+            assertEqual(storage.getImagePath('nested/img.png'), null);
+            assertEqual(storage.getImagePath('vector.svg'), null);
+            const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+            assertEqual(await storage.saveImageBytes('../escape.png', pngBytes), null);
+
+            // Save image, verify loadImageBytes, oversized cap, and symlink rejection
+            assertEqual(await storage.saveImageBytes('keep_1.png', pngBytes), 'keep_1.png');
+            assertEqual(await storage.saveImageBytes('orphan_2.jpg', pngBytes), 'orphan_2.jpg');
+
+            const okBytes = await storage.loadImageBytes('keep_1.png', 1024);
+            assert(okBytes !== null && okBytes.get_size() === pngBytes.length, 'valid image should load');
+            assertEqual(await storage.loadImageBytes('keep_1.png', 4), null, 'oversized image must be rejected');
+
+            const symImgPath = GLib.build_filenamev([storage.imagesDir, 'sym_3.png']);
+            Gio.File.new_for_path(symImgPath).make_symbolic_link(targetPath, null);
+            assertEqual(await storage.loadImageBytes('sym_3.png', 1024), null, 'symlinked image must be rejected');
+
+            // Orphan image cleanup deletes unreferenced images while keeping active ones
+            const removed = await storage.cleanupOrphanImages([{kind: ITEM_KINDS.IMAGE, imageFile: 'keep_1.png'}]);
+            assert(removed.includes('orphan_2.jpg'), 'orphan_2.jpg should be removed');
+            assert(removed.includes('sym_3.png'), 'sym_3.png should be removed');
+            assert(!removed.includes('keep_1.png'), 'keep_1.png must be retained');
+            assert(Gio.File.new_for_path(storage.getImagePath('keep_1.png')).query_exists(null),
+                'keep_1.png should remain on disk');
+            assert(!Gio.File.new_for_path(storage.getImagePath('orphan_2.jpg')).query_exists(null),
+                'orphan_2.jpg should be deleted from disk');
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
 });
 
 describe('Nomon Island - Shelf Drop Logic, Micro-Capsule Preservation & Companion Decoupling', () => {
@@ -253,11 +471,27 @@ describe('Nomon Island - Shelf Drop Logic, Micro-Capsule Preservation & Companio
         // Resting in normal compact pill -> Esc cancel returns to normal compact pill
         const b2 = machine.beginDrag({wasMicroCapsule: false, slotCount: 6});
         assertEqual(b2.revealCompactPill, false);
+        // Re-entrant beginDrag is ignored while active
+        assertEqual(machine.beginDrag({wasMicroCapsule: true, slotCount: 6}).changed, false);
+        // Out-of-range setHoveredSlot resets/ignores invalid indices
+        assertEqual(machine.setHoveredSlot(3), true);
+        assertEqual(machine.setHoveredSlot(99), true);
+        assertEqual(machine.hoveredSlotIndex, -1);
+        assertEqual(machine.setHoveredSlot(-5), false);
         const e2 = machine.endDrag('cancel');
         assertEqual(e2.restoreMicroCapsule, false);
+        // Inactive endDrag is a no-op
+        assertEqual(machine.endDrag('drop').changed, false);
+
+        // Drop reason restores micro-capsule when drag started from micro-capsule
+        assertEqual(machine.beginDrag({wasMicroCapsule: true, slotCount: 5}).changed, true);
+        const e3 = machine.endDrag('drop');
+        assertEqual(e3.changed, true);
+        assertEqual(e3.reason, 'drop');
+        assertEqual(e3.restoreMicroCapsule, true);
     });
 
-    test('fullscreenPolicy temporarily expands micro-capsule while shelfDragActive is true', () => {
+    test('fullscreenPolicy temporarily expands micro-capsule and blocks hover-expand while shelfDragActive is true', () => {
         assertEqual(
             shouldRestInMicroCapsule({microPillMode: true, mode: 'compact', shelfDragActive: false}),
             true
@@ -265,6 +499,26 @@ describe('Nomon Island - Shelf Drop Logic, Micro-Capsule Preservation & Companio
         assertEqual(
             shouldRestInMicroCapsule({microPillMode: true, mode: 'compact', shelfDragActive: true}),
             false
+        );
+        assertEqual(
+            canHoverExpand({
+                mode: 'compact',
+                hoverExpandEnabled: true,
+                hoverSuppressUntil: 0,
+                nowUs: 1000,
+                shelfDragActive: true,
+            }),
+            false
+        );
+        assertEqual(
+            canHoverExpand({
+                mode: 'compact',
+                hoverExpandEnabled: true,
+                hoverSuppressUntil: 0,
+                nowUs: 1000,
+                shelfDragActive: false,
+            }),
+            true
         );
 
         const duringDrag = resolveMicroCapsuleState({
@@ -309,6 +563,18 @@ describe('Nomon Island - Shelf Drop Logic, Micro-Capsule Preservation & Companio
         const parsedText = parseDroppedPayloadText('hello shelf');
         assertEqual(parsedText.kind, 'text');
         assertEqual(parsedText.values[0], 'hello shelf');
+
+        // computeDropShelfRect clamps width and y within narrow/low monitor bounds
+        const narrowMonitor = {x: 100, y: 50, width: 320, height: 240};
+        const lowAnchor = {x: 120, y: 260, width: 200, height: 32};
+        const clamped = computeDropShelfRect(lowAnchor, narrowMonitor, 8, 1);
+        assert(clamped.width <= narrowMonitor.width, 'drawer width must not exceed monitor width');
+        assert(clamped.x >= narrowMonitor.x, 'drawer x must stay inside monitor left bound');
+        assert(clamped.x + clamped.width <= narrowMonitor.x + narrowMonitor.width,
+            'drawer right edge must stay inside monitor right bound');
+        assert(clamped.y >= narrowMonitor.y, 'drawer y must stay inside monitor top bound');
+        assert(clamped.y + clamped.height <= narrowMonitor.y + narrowMonitor.height,
+            'drawer bottom edge must stay inside monitor bottom bound');
     });
 
     test('CompanionRegistry handles Shelf descriptor with null sectionKey cleanly', () => {

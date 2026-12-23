@@ -10,12 +10,9 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
-    ensureDirectoryAsync,
-    listDirectory,
-    readTextFile,
-    writeBytesFile,
-    writeTextFile,
-} from '../lib/shared/async.js';
+    DEFAULT_MAX_IMAGE_BYTES,
+    IMAGE_FILE_REGEX,
+} from '../logic/shelfItemLogic.js';
 import {
     deserializeShelfState,
     findOrphanImageFiles,
@@ -23,6 +20,27 @@ import {
 } from '../logic/shelfStoreLogic.js';
 
 Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
+Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
+Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
+
+// Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
+// repository-tree fallback for direct GJS unit tests (tests/shelfExtension.test.js).
+let asyncHelpers = null;
+let asyncHelpersPromise = null;
+
+function ensureAsyncHelpers() {
+    if (asyncHelpers)
+        return Promise.resolve(asyncHelpers);
+    if (!asyncHelpersPromise) {
+        asyncHelpersPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'))
+            .then(mod => {
+                asyncHelpers = mod;
+                return asyncHelpers;
+            });
+    }
+    return asyncHelpersPromise;
+}
 
 const OWNER_DIR_MODE = 0o700;
 const MAX_STATE_FILE_BYTES = 4 * 1024 * 1024;
@@ -39,7 +57,6 @@ export class ShelfStorageService {
             : GLib.build_filenamev([dataDir, 'nomon-shelf']);
         this._imagesDir = GLib.build_filenamev([this._baseDir, 'images']);
         this._statePath = GLib.build_filenamev([this._baseDir, 'items.json']);
-        this._dirsReady = false;
     }
 
     get baseDir() {
@@ -55,11 +72,32 @@ export class ShelfStorageService {
     }
 
     async _ensureDirs(cancellable = null) {
-        if (this._dirsReady)
-            return;
+        const {ensureDirectoryAsync} = await ensureAsyncHelpers();
         await ensureDirectoryAsync(this._baseDir, cancellable, OWNER_DIR_MODE);
         await ensureDirectoryAsync(this._imagesDir, cancellable, OWNER_DIR_MODE);
-        this._dirsReady = true;
+    }
+
+    /**
+     * Verifies a path is a non-symlink regular file within `maxBytes` before reading.
+     *
+     * @param {Gio.File} file
+     * @param {number} maxBytes
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<boolean>}
+     */
+    async _isSafeRegularFileAsync(file, maxBytes, cancellable = null) {
+        const info = await file.query_info_async(
+            'standard::is-symlink,standard::type,standard::size',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
+            return false;
+        const size = info.get_size();
+        if (typeof size !== 'number' || !Number.isFinite(size) || size < 0 || size > maxBytes)
+            return false;
+        return true;
     }
 
     /**
@@ -69,11 +107,13 @@ export class ShelfStorageService {
      * @returns {string|null}
      */
     getImagePath(imageFile) {
-        if (typeof imageFile !== 'string' || !imageFile)
+        if (typeof imageFile !== 'string' || !IMAGE_FILE_REGEX.test(imageFile))
             return null;
-        if (imageFile.includes('/') || imageFile.includes('..') || imageFile.includes('\0'))
+        const resolved = GLib.build_filenamev([this._imagesDir, imageFile]);
+        const prefix = this._imagesDir.endsWith('/') ? this._imagesDir : `${this._imagesDir}/`;
+        if (!resolved.startsWith(prefix))
             return null;
-        return GLib.build_filenamev([this._imagesDir, imageFile]);
+        return resolved;
     }
 
     /**
@@ -118,6 +158,11 @@ export class ShelfStorageService {
      */
     async loadItems({slotCount, maxImageBytes, cancellable = null} = {}) {
         try {
+            const file = Gio.File.new_for_path(this._statePath);
+            const safe = await this._isSafeRegularFileAsync(file, MAX_STATE_FILE_BYTES, cancellable);
+            if (!safe)
+                return [];
+            const {readTextFile} = await ensureAsyncHelpers();
             const raw = await readTextFile(this._statePath, cancellable, {
                 maxBytes: MAX_STATE_FILE_BYTES,
             });
@@ -135,6 +180,7 @@ export class ShelfStorageService {
      * @returns {Promise<void>}
      */
     async saveItems(items, cancellable = null) {
+        const {writeTextFile} = await ensureAsyncHelpers();
         await this._ensureDirs(cancellable);
         const json = serializeShelfState(items);
         await writeTextFile(this._statePath, json, cancellable, {privateOnly: true});
@@ -167,27 +213,49 @@ export class ShelfStorageService {
         if (!targetPath || !bytes)
             return null;
 
+        const {writeBytesFile} = await ensureAsyncHelpers();
         await this._ensureDirs(cancellable);
         await writeBytesFile(targetPath, bytes, cancellable, {privateOnly: true});
         return filename;
     }
 
     /**
-     * Reads a cached image back as GLib.Bytes asynchronously.
+     * Reads a cached image back as GLib.Bytes asynchronously after verifying
+     * it is a non-symlink regular file within `maxBytes`.
      *
      * @param {string} filename
-     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @param {number|Gio.Cancellable|null} [maxBytesOrCancellable=DEFAULT_MAX_IMAGE_BYTES]
+     * @param {Gio.Cancellable|null} [maybeCancellable=null]
      * @returns {Promise<GLib.Bytes|null>}
      */
-    async loadImageBytes(filename, cancellable = null) {
+    async loadImageBytes(
+        filename,
+        maxBytesOrCancellable = DEFAULT_MAX_IMAGE_BYTES,
+        maybeCancellable = null
+    ) {
         const targetPath = this.getImagePath(filename);
         if (!targetPath)
             return null;
 
+        let maxBytes = DEFAULT_MAX_IMAGE_BYTES;
+        let cancellable = maybeCancellable;
+        if (maxBytesOrCancellable instanceof Gio.Cancellable) {
+            cancellable = maxBytesOrCancellable;
+        } else if (typeof maxBytesOrCancellable === 'number' &&
+            Number.isFinite(maxBytesOrCancellable) &&
+            maxBytesOrCancellable > 0) {
+            maxBytes = maxBytesOrCancellable;
+        }
+
         try {
             const file = Gio.File.new_for_path(targetPath);
+            const safe = await this._isSafeRegularFileAsync(file, maxBytes, cancellable);
+            if (!safe)
+                return null;
             const [raw] = await file.load_contents_async(cancellable);
-            return raw ? new GLib.Bytes(raw) : null;
+            if (!raw || raw.length > maxBytes)
+                return null;
+            return new GLib.Bytes(raw);
         } catch {
             return null;
         }
@@ -229,6 +297,7 @@ export class ShelfStorageService {
 
         let entries;
         try {
+            const {listDirectory} = await ensureAsyncHelpers();
             entries = await listDirectory(this._imagesDir, cancellable);
         } catch {
             return [];

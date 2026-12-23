@@ -588,8 +588,10 @@ export class IslandShell {
     showPushNotification(item) { this._reveal.showPushNotification(item); }
     dismissPushNotification() { return this._reveal.dismissPushNotification(); }
     clearPushQueue() { this._reveal.clearPushQueue(); }
+    get editMode() { return this._reveal.editMode; }
+    get hiddenForFullscreen() { return this._reveal.hiddenForFullscreen; }
     get isMicroCapsule() { return this._reveal.isMicroCapsule; }
-    setShelfDragActive(active) { this._reveal.setShelfDragActive(active); }
+    setShelfDragActive(active, options) { this._reveal.setShelfDragActive(active, options); }
     setMode(nextMode, options) { this._reveal.setMode(nextMode, options); }
 
     getHostAnchor() {

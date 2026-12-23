@@ -46,7 +46,7 @@ export default class NomonShelfExtension extends Extension {
         };
 
         const openLocalUri = uri => {
-            if (typeof uri !== 'string' || !uri.startsWith('file://'))
+            if (typeof uri !== 'string' || !uri.startsWith('file:///'))
                 return;
             const cancellable = this._tracker?.createCancellable();
             try {

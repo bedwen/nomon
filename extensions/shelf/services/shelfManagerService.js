@@ -12,9 +12,13 @@ import {watchSettings} from '../lib/shared/settings.js';
 import {
     DEFAULT_MAX_IMAGE_BYTES,
     ITEM_KINDS,
+    MAX_TOTAL_IMAGE_CACHE_BYTES,
+    OVERFLOW_POLICIES,
     createShelfItem,
+    validateBase64ImageInput,
     validateFileUri,
     validateImagePayload,
+    verifyImageMagicBytes,
 } from '../logic/shelfItemLogic.js';
 import {
     addItemToShelf,
@@ -58,6 +62,10 @@ export class ShelfManagerService {
         this._persistItems = Boolean(settings?.get_boolean?.('persist-items') ?? true);
         this._disposed = false;
         this._seq = 0;
+        this._mutationEpoch = 0;
+        this._persistInFlight = false;
+        this._persistDirty = false;
+        this._persistPromise = Promise.resolve();
 
         if (this._settings && typeof this._settings.connect === 'function') {
             watchSettings(this._tracker, this._settings, WATCHED_KEYS, key => {
@@ -94,13 +102,17 @@ export class ShelfManagerService {
             slotCount: this._slotCount,
             overflowPolicy: this._overflowPolicy,
             removeOnDragOut: this._removeOnDragOut,
-            items: this._items.map(item => ({
-                ...item,
-                imagePath: item.kind === ITEM_KINDS.IMAGE && item.imageFile
-                    ? this._storage?.getImagePath?.(item.imageFile) ?? null
-                    : null,
-            })),
+            items: this._items.map(item => ({...item})),
         };
+    }
+
+    _totalImageCacheBytes(items = this._items) {
+        let total = 0;
+        for (const entry of items) {
+            if (entry?.kind === ITEM_KINDS.IMAGE && Number.isFinite(entry.byteLength) && entry.byteLength > 0)
+                total += entry.byteLength;
+        }
+        return total;
     }
 
     _emit() {
@@ -112,6 +124,7 @@ export class ShelfManagerService {
     async _hydrateAsync() {
         if (this._disposed || !this._storage)
             return;
+        const startEpoch = this._mutationEpoch;
         const cancellable = this._tracker.createCancellable();
         try {
             if (this._persistItems) {
@@ -120,15 +133,18 @@ export class ShelfManagerService {
                     maxImageBytes: this._maxImageBytes,
                     cancellable,
                 });
-                if (this._disposed)
+                if (this._disposed || this._mutationEpoch !== startEpoch)
                     return;
                 this._items = loaded;
             }
+            if (this._disposed || this._mutationEpoch !== startEpoch)
+                return;
             await this._storage.cleanupOrphanImages(this._items, cancellable);
-            if (this._disposed)
+            if (this._disposed || this._mutationEpoch !== startEpoch)
                 return;
             await this.refreshFileStatus();
-            this._emit();
+            if (!this._disposed)
+                this._emit();
         } catch {
             if (!this._disposed)
                 this._emit();
@@ -140,12 +156,32 @@ export class ShelfManagerService {
     _persistAsync() {
         if (this._disposed || !this._storage)
             return;
-        const cancellable = this._tracker.createCancellable();
-        const op = this._persistItems
-            ? this._storage.saveItems(this._items, cancellable)
-            : this._storage.deleteStateFile(cancellable);
-        op.catch(() => {}).finally(() => {
-            this._tracker.releaseCancellable(cancellable);
+        this._persistDirty = true;
+        if (this._persistInFlight)
+            return;
+
+        this._persistInFlight = true;
+        this._persistPromise = this._persistPromise.then(async () => {
+            try {
+                while (this._persistDirty && !this._disposed && this._storage) {
+                    this._persistDirty = false;
+                    const snapshot = this._items.map(item => ({...item}));
+                    const shouldPersist = this._persistItems;
+                    const cancellable = this._tracker.createCancellable();
+                    try {
+                        if (shouldPersist)
+                            await this._storage.saveItems(snapshot, cancellable);
+                        else
+                            await this._storage.deleteStateFile(cancellable);
+                    } catch {
+                        // Best-effort persistence
+                    } finally {
+                        this._tracker.releaseCancellable(cancellable);
+                    }
+                }
+            } finally {
+                this._persistInFlight = false;
+            }
         });
     }
 
@@ -168,6 +204,7 @@ export class ShelfManagerService {
             return;
 
         if (key === 'slot-count') {
+            this._mutationEpoch += 1;
             this._slotCount = clampSlotCount(this._settings.get_int('slot-count'));
             const resized = resizeShelfCapacity(this._items, this._slotCount);
             this._items = resized.items;
@@ -246,6 +283,7 @@ export class ShelfManagerService {
         if (!added.ok)
             return {ok: false, reason: added.reason};
 
+        this._mutationEpoch += 1;
         this._items = added.items;
         this._deleteImagesForItems(added.evicted);
         this._persistAsync();
@@ -272,6 +310,7 @@ export class ShelfManagerService {
         if (!added.ok)
             return {ok: false, reason: added.reason};
 
+        this._mutationEpoch += 1;
         this._items = added.items;
         this._deleteImagesForItems(added.evicted);
         this._persistAsync();
@@ -282,26 +321,54 @@ export class ShelfManagerService {
     async addImageBase64(mimeType, base64Data, label = '', slotIndex = -1) {
         if (this._disposed)
             return {ok: false, reason: 'disposed'};
-        if (typeof base64Data !== 'string' || !base64Data.trim())
-            return {ok: false, reason: 'empty-image'};
+
+        const precheck = validateBase64ImageInput(mimeType, base64Data, this._maxImageBytes);
+        if (!precheck.valid)
+            return {ok: false, reason: precheck.reason};
+
+        if (this._overflowPolicy === OVERFLOW_POLICIES.REJECT && this._items.length >= this._slotCount)
+            return {ok: false, reason: 'full'};
 
         let bytes;
         try {
-            bytes = GLib.base64_decode(base64Data.trim());
+            bytes = GLib.base64_decode(precheck.trimmed);
         } catch {
             return {ok: false, reason: 'invalid-base64'};
         }
 
         const validation = validateImagePayload({
-            mimeType,
+            mimeType: precheck.mimeType,
             byteLength: bytes?.length ?? 0,
             maxBytes: this._maxImageBytes,
         });
         if (!validation.valid)
             return {ok: false, reason: validation.reason};
 
+        if (!verifyImageMagicBytes(validation.mimeType, bytes))
+            return {ok: false, reason: 'invalid-image-signature'};
+
         const itemId = this._nextId('img');
         const filename = `${itemId}.${validation.extension}`;
+        const created = createShelfItem({
+            kind: ITEM_KINDS.IMAGE,
+            mimeType: validation.mimeType,
+            imageFile: filename,
+            byteLength: bytes.length,
+            label,
+        }, {id: itemId, maxImageBytes: this._maxImageBytes});
+        if (!created.ok)
+            return created;
+
+        const projected = addItemToShelf(this._items, created.item, {
+            slotCount: this._slotCount,
+            overflowPolicy: this._overflowPolicy,
+            targetSlotIndex: slotIndex,
+        });
+        if (!projected.ok)
+            return {ok: false, reason: projected.reason};
+        if (this._totalImageCacheBytes(projected.items) > MAX_TOTAL_IMAGE_CACHE_BYTES)
+            return {ok: false, reason: 'cache-limit-exceeded'};
+
         const cancellable = this._tracker.createCancellable();
         try {
             if (this._storage?.saveImageBytes)
@@ -312,20 +379,9 @@ export class ShelfManagerService {
             this._tracker.releaseCancellable(cancellable);
         }
 
-        if (this._disposed)
+        if (this._disposed) {
+            this._deleteImagesForItems([created.item]);
             return {ok: false, reason: 'disposed'};
-
-        const created = createShelfItem({
-            kind: ITEM_KINDS.IMAGE,
-            mimeType: validation.mimeType,
-            imageFile: filename,
-            byteLength: bytes.length,
-            label,
-        }, {id: itemId, maxImageBytes: this._maxImageBytes});
-
-        if (!created.ok) {
-            this._deleteImagesForItems([{kind: ITEM_KINDS.IMAGE, imageFile: filename}]);
-            return created;
         }
 
         const added = addItemToShelf(this._items, created.item, {
@@ -337,7 +393,12 @@ export class ShelfManagerService {
             this._deleteImagesForItems([created.item]);
             return {ok: false, reason: added.reason};
         }
+        if (this._totalImageCacheBytes(added.items) > MAX_TOTAL_IMAGE_CACHE_BYTES) {
+            this._deleteImagesForItems([created.item]);
+            return {ok: false, reason: 'cache-limit-exceeded'};
+        }
 
+        this._mutationEpoch += 1;
         this._items = added.items;
         this._deleteImagesForItems(added.evicted);
         this._persistAsync();
@@ -351,6 +412,7 @@ export class ShelfManagerService {
         const res = removeItemById(this._items, id);
         if (!res.removed)
             return false;
+        this._mutationEpoch += 1;
         this._items = res.items;
         this._deleteImagesForItems([res.removed]);
         this._persistAsync();
@@ -364,6 +426,7 @@ export class ShelfManagerService {
         const res = togglePinItem(this._items, id);
         if (!res.item)
             return false;
+        this._mutationEpoch += 1;
         this._items = res.items;
         this._persistAsync();
         this._emit();
@@ -376,6 +439,7 @@ export class ShelfManagerService {
         const res = clearShelfItems(this._items, {keepPinned: false});
         if (res.removed.length === 0)
             return true;
+        this._mutationEpoch += 1;
         this._items = res.items;
         this._deleteImagesForItems(res.removed);
         this._persistAsync();
@@ -400,7 +464,11 @@ export class ShelfManagerService {
                 return false;
             const cancellable = this._tracker.createCancellable();
             try {
-                const bytes = await this._storage.loadImageBytes(item.imageFile, cancellable);
+                const bytes = await this._storage.loadImageBytes(
+                    item.imageFile,
+                    this._maxImageBytes,
+                    cancellable
+                );
                 if (this._disposed || !bytes)
                     return false;
                 this._setClipboardImage?.(item.mimeType, bytes);
@@ -430,7 +498,13 @@ export class ShelfManagerService {
                 return false;
 
             if (!exists) {
-                const updated = markMissingFiles(this._items, new Set([item.id]));
+                const missingSet = new Set(
+                    this._items
+                        .filter(entry => entry.kind === ITEM_KINDS.FILE && entry.missing)
+                        .map(entry => entry.id)
+                );
+                missingSet.add(item.id);
+                const updated = markMissingFiles(this._items, missingSet);
                 if (updated.changed) {
                     this._items = updated.items;
                     this._persistAsync();

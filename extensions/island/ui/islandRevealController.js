@@ -199,6 +199,10 @@ export class IslandRevealController {
         return this._state.isMicroCapsule;
     }
 
+    get shelfDragActive() {
+        return this._state.shelfDragActive;
+    }
+
     get destroyed() {
         return this._destroyed;
     }
@@ -279,19 +283,28 @@ export class IslandRevealController {
         this._reconcileMicroCapsule({immediate: false, relayoutIfUnchanged: true});
     }
 
-    setShelfDragActive(active) {
+    setShelfDragActive(active, {restoreMicroCapsule = false} = {}) {
         const next = Boolean(active);
         if (this._state.shelfDragActive === next)
             return;
         this._state.shelfDragActive = next;
-        if (next)
-            this.cancelMicroCollapseTimer();
-        else if (!this._getPill?.()?.hover)
+        if (next) {
+            this._cancelAllHoverTimers();
+            this._reconcileMicroCapsule({
+                immediate: false,
+                kind: 'expand',
+                relayoutIfUnchanged: true,
+            });
+            return;
+        }
+        const forceCollapse = Boolean(restoreMicroCapsule);
+        if (forceCollapse || !this._getPill?.()?.hover)
             this._state.microRevealed = false;
         this._reconcileMicroCapsule({
             immediate: false,
-            kind: next ? 'expand' : 'collapse',
+            kind: 'collapse',
             relayoutIfUnchanged: true,
+            ignoreReveal: forceCollapse,
         });
     }
 
@@ -372,6 +385,7 @@ export class IslandRevealController {
                 this._state.isMicroCapsule ||
                 this._state.inOverview ||
                 this._state.menuOpen ||
+                this._state.shelfDragActive ||
                 this.hiddenForFullscreen ||
                 this._fullscreenState.isRevealed)
                 return false;
@@ -387,11 +401,16 @@ export class IslandRevealController {
         });
     }
 
-    _reconcileMicroCapsule({immediate = false, kind = null, relayoutIfUnchanged = false} = {}) {
+    _reconcileMicroCapsule({
+        immediate = false,
+        kind = null,
+        relayoutIfUnchanged = false,
+        ignoreReveal = false,
+    } = {}) {
         if (!this._hasLivePill())
             return false;
 
-        const policy = this._resolveMicroPolicy();
+        const policy = this._resolveMicroPolicy({ignoreReveal});
         if (policy.clearMicroRevealed) {
             this.cancelMicroCollapseTimer();
             this._state.microRevealed = false;

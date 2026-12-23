@@ -201,7 +201,11 @@ export default class DynamicIslandExtension extends Extension {
             }),
             createShelfView: (scope, {getService}) => new ShelfSectionView(scope, {
                 tooltip,
-                onActivateItem: id => getService()?.activateItem(id),
+                onActivateItem: (id, item) => {
+                    if (item && (item.kind === 'file' || item.type === 'file') && !item.missing)
+                        shell?.setExpanded(false);
+                    getService()?.activateItem(id);
+                },
                 onRemoveItem: id => getService()?.removeItem(id),
                 onTogglePin: id => getService()?.togglePin(id),
                 onClear: () => getService()?.clear(),
@@ -370,9 +374,13 @@ export default class DynamicIslandExtension extends Extension {
             getRestingState: () => ({
                 isMicroCapsule: Boolean(shell?.isMicroCapsule),
                 isExpanded: shell?.mode === 'expanded',
+                editMode: Boolean(shell?.editMode),
                 hiddenForFullscreen: Boolean(shell?.hiddenForFullscreen),
+                inOverview: Boolean(Main.overview?.visible),
             }),
-            onDragActiveChanged: active => shell?.setShelfDragActive(active),
+            onDragActiveChanged: (active, result) => shell?.setShelfDragActive(active, {
+                restoreMicroCapsule: Boolean(result?.restoreMicroCapsule),
+            }),
             onDropFileUri: (uri, slotIndex) => companions?.getService('shelf')?.addFileUri(uri, slotIndex),
             onDropText: (text, slotIndex) => companions?.getService('shelf')?.addText(text, slotIndex),
             onDropImageBase64: (mimeType, base64, label, slotIndex) =>

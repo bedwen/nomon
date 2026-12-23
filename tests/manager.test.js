@@ -491,6 +491,55 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
             }
         }
     });
+
+    test('drawShelfPreview() renders cleanly across dark, light, and high-contrast themes', () => {
+        const themes = [
+            {dark: true, highContrast: false},
+            {dark: false, highContrast: false},
+            {dark: true, highContrast: true},
+            {dark: false, highContrast: true},
+        ];
+
+        const lineWidthsByVariant = new Map();
+        for (const theme of themes) {
+            const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 440, 224);
+            const realCr = new Cairo.Context(surface);
+            const lineWidths = [];
+            const spyCr = new Proxy(realCr, {
+                get(target, prop) {
+                    if (prop === 'setLineWidth') {
+                        return w => {
+                            lineWidths.push(w);
+                            return target.setLineWidth(w);
+                        };
+                    }
+                    const val = target[prop];
+                    return typeof val === 'function' ? val.bind(target) : val;
+                },
+            });
+
+            drawShelfPreview(spyCr, 440, 224, {
+                extension: {uuid: 'shelf@nomon.local', status: {isActive: true}},
+                theme,
+            });
+            drawShelfPreview(realCr, 440, 224, {
+                extension: {uuid: 'shelf@nomon.local', status: {isActive: false}},
+                theme,
+            });
+
+            const key = `${theme.dark ? 'dark' : 'light'}-${theme.highContrast ? 'hc' : 'std'}`;
+            lineWidthsByVariant.set(key, Math.max(...lineWidths));
+        }
+
+        assert(
+            lineWidthsByVariant.get('dark-hc') > lineWidthsByVariant.get('dark-std'),
+            'High-contrast dark Shelf preview must use thicker borders than standard dark'
+        );
+        assert(
+            lineWidthsByVariant.get('light-hc') > lineWidthsByVariant.get('light-std'),
+            'High-contrast light Shelf preview must use thicker borders than standard light'
+        );
+    });
 });
 
 describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {

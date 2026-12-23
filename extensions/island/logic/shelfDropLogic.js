@@ -246,7 +246,13 @@ export function computeDropShelfRect(anchorRect, monitorRect, slotCount = DEFAUL
 
     const minWidth = anchorRect && Number.isFinite(anchorRect.width) ? Math.round(anchorRect.width) : 0;
     const contentWidth = count * slotWidth + Math.max(0, count - 1) * gap + padX * 2;
-    const width = Math.max(minWidth, contentWidth);
+    let width = Math.max(minWidth, contentWidth);
+
+    const margin = Math.round(12 * sf);
+    if (monitorRect && Number.isFinite(monitorRect.width) && monitorRect.width > 0) {
+        const maxMonitorWidth = Math.max(1, Math.round(monitorRect.width - margin * 2));
+        width = Math.min(width, maxMonitorWidth);
+    }
 
     const centerX = anchorRect && Number.isFinite(anchorRect.x) && Number.isFinite(anchorRect.width)
         ? anchorRect.x + anchorRect.width / 2
@@ -258,10 +264,15 @@ export function computeDropShelfRect(anchorRect, monitorRect, slotCount = DEFAUL
         : Math.round(48 * sf);
 
     if (monitorRect && Number.isFinite(monitorRect.x) && Number.isFinite(monitorRect.width)) {
-        const margin = Math.round(12 * sf);
         const minX = monitorRect.x + margin;
         const maxX = Math.max(minX, monitorRect.x + monitorRect.width - width - margin);
         x = Math.min(maxX, Math.max(minX, x));
+    }
+
+    if (monitorRect && Number.isFinite(monitorRect.y) && Number.isFinite(monitorRect.height) && monitorRect.height > 0) {
+        const minY = monitorRect.y + margin;
+        const maxY = Math.max(minY, monitorRect.y + monitorRect.height - height - margin);
+        y = Math.min(maxY, Math.max(minY, y));
     }
 
     return {x, y, width, height};

@@ -151,9 +151,16 @@ export class ShelfDbusService {
     _export() {
         try {
             const impl = {
-                GetState: () => JSON.stringify(this._getState?.() ?? {}),
+                GetState: () => {
+                    try {
+                        return JSON.stringify(this._getState?.() ?? {});
+                    } catch {
+                        return '{}';
+                    }
+                },
                 AddFileUriAsync: ([uri, slotIndex], invocation) => {
-                    Promise.resolve(this._onAddFileUri?.(uri, slotIndex))
+                    Promise.resolve()
+                        .then(() => this._onAddFileUri?.(uri, slotIndex))
                         .then(res => this._replyJson(invocation, res))
                         .catch(() => this._replyJson(invocation, {ok: false, reason: 'error'}));
                 },
@@ -165,7 +172,8 @@ export class ShelfDbusService {
                     }
                 },
                 AddImageBase64Async: ([mimeType, base64Data, label, slotIndex], invocation) => {
-                    Promise.resolve(this._onAddImageBase64?.(mimeType, base64Data, label, slotIndex))
+                    Promise.resolve()
+                        .then(() => this._onAddImageBase64?.(mimeType, base64Data, label, slotIndex))
                         .then(res => this._replyJson(invocation, res))
                         .catch(() => this._replyJson(invocation, {ok: false, reason: 'error'}));
                 },
@@ -191,12 +199,14 @@ export class ShelfDbusService {
                     }
                 },
                 ActivateItemAsync: ([id], invocation) => {
-                    Promise.resolve(this._onActivateItem?.(id))
+                    Promise.resolve()
+                        .then(() => this._onActivateItem?.(id))
                         .then(ok => this._replyBool(invocation, ok))
                         .catch(() => this._replyBool(invocation, false));
                 },
                 RefreshFileStatusAsync: (_params, invocation) => {
-                    Promise.resolve(this._onRefreshFileStatus?.())
+                    Promise.resolve()
+                        .then(() => this._onRefreshFileStatus?.())
                         .then(ok => this._replyBool(invocation, ok))
                         .catch(() => this._replyBool(invocation, false));
                 },

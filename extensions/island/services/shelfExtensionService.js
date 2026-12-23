@@ -58,7 +58,6 @@ export function normalizeShelfRemoteState(parsed) {
                     isLink: Boolean(item.isLink),
                     mimeType: typeof item.mimeType === 'string' ? item.mimeType : null,
                     imageFile: typeof item.imageFile === 'string' ? item.imageFile : null,
-                    cachePath: typeof item.cachePath === 'string' ? item.cachePath : null,
                     missing: Boolean(item.missing),
                     pinned: Boolean(item.pinned),
                     createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0,
@@ -85,6 +84,7 @@ export class ShelfExtensionService {
         this._state = {...UNAVAILABLE_STATE, items: []};
         this._proxy = null;
         this._proxyScope = null;
+        this._callCancellable = null;
         this._watchId = 0;
         this._busAvailable = false;
         this._connectScope = null;
@@ -97,7 +97,9 @@ export class ShelfExtensionService {
                 (_manager, extension) => {
                     if (extension && extension.uuid !== SHELF_EXTENSION_UUID)
                         return;
-                    if (!this._isExtensionActive())
+                    if (this._isExtensionActive())
+                        this._attach().catch(() => {});
+                    else
                         this._setUnavailable();
                 }
             );
@@ -152,12 +154,40 @@ export class ShelfExtensionService {
         if (this._disposed)
             return;
 
+        if (this._extensionManager && !this._isExtensionActive()) {
+            this._setUnavailable();
+            return;
+        }
+
         this._connectScope?.dispose();
         const scope = this._tracker.createScope();
         this._connectScope = scope;
         const cancellable = scope.createCancellable();
 
         try {
+            const localUniqueName = Gio.DBus.session?.get_unique_name?.() ?? null;
+            if (localUniqueName) {
+                const ownerReply = await dbusCall(
+                    'org.freedesktop.DBus',
+                    '/org/freedesktop/DBus',
+                    'org.freedesktop.DBus',
+                    'GetNameOwner',
+                    {
+                        parameters: new GLib.Variant('(s)', [SHELF_DBUS_NAME]),
+                        replyType: '(s)',
+                        timeoutMs: 2000,
+                        cancellable,
+                    }
+                );
+                if (this._disposed || scope.disposed)
+                    return;
+                const [owner] = ownerReply?.deepUnpack?.() ?? [''];
+                if (owner !== localUniqueName) {
+                    this._setUnavailable();
+                    return;
+                }
+            }
+
             const proxy = await createDbusProxy(
                 SHELF_DBUS_NAME,
                 SHELF_DBUS_PATH,
@@ -170,9 +200,15 @@ export class ShelfExtensionService {
             if (this._disposed || scope.disposed)
                 return;
 
+            if (localUniqueName && proxy.g_name_owner && proxy.g_name_owner !== localUniqueName) {
+                this._setUnavailable();
+                return;
+            }
+
             this._clearProxy();
             this._proxy = proxy;
             this._proxyScope = this._tracker.createScope();
+            this._callCancellable = this._proxyScope.createCancellable();
             this._proxyScope.connect(proxy, 'g-signal', (_p, _sender, signalName, params) => {
                 if (this._disposed || signalName !== 'StateChanged')
                     return;
@@ -208,6 +244,7 @@ export class ShelfExtensionService {
     _clearProxy() {
         this._proxyScope?.dispose();
         this._proxyScope = null;
+        this._callCancellable = null;
         this._proxy = null;
     }
 
@@ -246,7 +283,7 @@ export class ShelfExtensionService {
             SHELF_DBUS_PATH,
             SHELF_DBUS_INTERFACE,
             methodName,
-            {parameters, replyType: '(b)', timeoutMs: 2500}
+            {parameters, replyType: '(b)', timeoutMs: 2500, cancellable: this._callCancellable}
         ).catch(() => {});
         return true;
     }
@@ -263,6 +300,7 @@ export class ShelfExtensionService {
                 parameters: new GLib.Variant('(si)', [uri, Number.isInteger(slotIndex) ? slotIndex : -1]),
                 replyType: '(s)',
                 timeoutMs: 3000,
+                cancellable: this._callCancellable,
             }
         ).catch(() => {});
         return true;
@@ -280,6 +318,7 @@ export class ShelfExtensionService {
                 parameters: new GLib.Variant('(si)', [text, Number.isInteger(slotIndex) ? slotIndex : -1]),
                 replyType: '(s)',
                 timeoutMs: 2500,
+                cancellable: this._callCancellable,
             }
         ).catch(() => {});
         return true;
@@ -302,6 +341,7 @@ export class ShelfExtensionService {
                 ]),
                 replyType: '(s)',
                 timeoutMs: 4000,
+                cancellable: this._callCancellable,
             }
         ).catch(() => {});
         return true;

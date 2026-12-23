@@ -40,8 +40,8 @@ const MANAGER_EXTS = [
     {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, automatic DND, and GTK 4 stats app.', preview: 'focus'},
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
-    {id: 'shelf', name: 'Shelf', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
     {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
+    {id: 'shelf', name: 'Shelf', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
 ];
 
 const FILE_SLICES = [
@@ -674,15 +674,22 @@ function buildManagerPreviewSvg(kind, isActive) {
             {label: 'Slot 5', filled: false},
         ];
         const slotsSvg = slots.map((slot, i) => {
-            const sx = 66 + i * 62;
-            const bg = slot.hover
+            const sx = 68 + i * 62;
+            const isHover = isActive && Boolean(slot.hover);
+            const bg = isHover
                 ? 'rgba(120,174,237,0.22)'
                 : (slot.filled ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.04)');
-            const stroke = slot.hover ? accent : 'rgba(255,255,255,0.12)';
+            const stroke = isHover ? accent : 'rgba(255,255,255,0.12)';
+            const iconFill = isHover
+                ? accent
+                : (slot.filled ? '#f5f5f7' : 'rgba(245,245,247,0.35)');
+            const iconOpacity = isActive ? (slot.filled || isHover ? '0.88' : '0.45') : '0.32';
+            const labelFill = slot.filled || isHover ? '#f5f5f7' : 'rgba(245,245,247,0.48)';
+            const labelOpacity = isActive ? (slot.filled || isHover ? '1' : '0.68') : '0.38';
             return `
-                <rect x="${sx}" y="48" width="56" height="44" rx="8" fill="${bg}" stroke="${stroke}" stroke-width="${slot.hover ? '1.2' : '0.8'}" opacity="${a}"/>
-                <rect x="${sx + 22}" y="58" width="12" height="10" rx="2.5" fill="${slot.hover ? accent : (slot.filled ? '#f5f5f7' : 'rgba(245,245,247,0.35)')}" opacity="${slot.filled || slot.hover ? '0.88' : '0.45'}"/>
-                <text x="${sx + 28}" y="82" text-anchor="middle" fill="${slot.filled || slot.hover ? '#f5f5f7' : 'rgba(245,245,247,0.48)'}" font-size="6.8" font-weight="600" font-family="ui-sans-serif, sans-serif">${slot.label}</text>
+                <rect x="${sx}" y="48" width="56" height="44" rx="8" fill="${bg}" stroke="${stroke}" stroke-width="${isHover ? '1.2' : '0.8'}" opacity="${a}"/>
+                <rect x="${sx + 22}" y="58" width="12" height="10" rx="2.5" fill="${iconFill}" opacity="${iconOpacity}"/>
+                <text x="${sx + 28}" y="82" text-anchor="middle" fill="${labelFill}" opacity="${labelOpacity}" font-size="6.8" font-weight="600" font-family="ui-sans-serif, sans-serif">${slot.label}</text>
             `;
         }).join('');
         return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
@@ -1222,7 +1229,7 @@ mgrDetailSwitch.addEventListener('click', () => {
     renderManager();
 });
 mgrRefreshBtn.addEventListener('click', () => showToast('Refreshed extensions from GNOME Shell'));
-mgrInstallAllBtn.addEventListener('click', () => showToast('All 6 extensions are up to date'));
+mgrInstallAllBtn.addEventListener('click', () => showToast(`All ${MANAGER_EXTS.length} extensions are up to date`));
 mgrCloseBtn.addEventListener('click', () => applyScene('focus'));
 mgrUpdateBtn.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);

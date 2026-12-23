@@ -986,7 +986,11 @@ export function drawShelfPreview(cr, width, height, context = {}) {
     roundedRectPath(cr, capX, capY, capW, capH, capH / 2);
     setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
     cr.fillPreserve();
-    setTokenColor(cr, palette.overlayBorder, isActive ? palette.overlayBorderAlpha : 0.14);
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? palette.overlayBorderAlpha : palette.inactiveAlpha
+    );
     cr.setLineWidth(palette.overlayBorderWidth);
     cr.stroke();
 
@@ -1000,7 +1004,11 @@ export function drawShelfPreview(cr, width, height, context = {}) {
     roundedRectPath(cr, drawerX, drawerY, drawerW, drawerH, drawerR);
     setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
     cr.fillPreserve();
-    setTokenColor(cr, palette.overlayBorder, isActive ? palette.overlayBorderAlpha : 0.14);
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? palette.overlayBorderAlpha : palette.inactiveAlpha
+    );
     cr.setLineWidth(palette.overlayBorderWidth);
     cr.stroke();
 
@@ -1023,20 +1031,20 @@ export function drawShelfPreview(cr, width, height, context = {}) {
         if (isHovered) {
             setTokenColor(cr, palette.focusAccent, palette.highContrast ? 0.45 : 0.24);
             cr.fillPreserve();
-            setTokenColor(cr, palette.focusAccent, 0.92);
-            cr.setLineWidth(1.2);
+            setTokenColor(cr, palette.focusAccent, palette.highContrast ? 1.0 : 0.92);
+            cr.setLineWidth(palette.strokeWidth);
             cr.stroke();
         } else {
-            setTokenColor(
-                cr,
-                palette.controlSurface,
-                isFilled
-                    ? (isActive ? (palette.dark ? 0.14 : 0.12) : 0.06)
-                    : (palette.dark ? 0.05 : 0.04)
-            );
+            const fillAlpha = isFilled
+                ? (isActive ? palette.controlAlpha : palette.inactiveAlpha * 0.5)
+                : (palette.highContrast ? 0.35 : (palette.dark ? 0.05 : 0.04));
+            setTokenColor(cr, palette.controlSurface, fillAlpha);
             cr.fillPreserve();
-            setTokenColor(cr, palette.overlayBorder, isFilled ? 0.20 : 0.10);
-            cr.setLineWidth(0.8);
+            const borderAlpha = isFilled
+                ? (isActive ? palette.cardBorderAlpha : palette.inactiveAlpha * 0.7)
+                : (palette.highContrast ? palette.cardBorderAlpha * 0.75 : 0.10);
+            setTokenColor(cr, palette.cardBorder, borderAlpha);
+            cr.setLineWidth(palette.thinStrokeWidth);
             cr.stroke();
         }
 
@@ -1048,7 +1056,9 @@ export function drawShelfPreview(cr, width, height, context = {}) {
         setTokenColor(
             cr,
             isHovered ? palette.focusAccent : (isFilled ? palette.inkPrimary : palette.inkMuted),
-            isActive ? (isFilled || isHovered ? 0.85 : 0.32) : 0.25
+            isActive
+                ? (isFilled || isHovered ? (palette.highContrast ? 0.96 : 0.85) : (palette.highContrast ? 0.72 : 0.32))
+                : palette.inactiveAlpha
         );
         cr.fill();
 
@@ -1058,7 +1068,9 @@ export function drawShelfPreview(cr, width, height, context = {}) {
         setTokenColor(
             cr,
             isFilled ? palette.inkPrimary : palette.inkMuted,
-            isActive ? (isFilled ? 0.72 : 0.28) : 0.22
+            isActive
+                ? (isFilled ? (palette.highContrast ? 0.92 : 0.72) : (palette.highContrast ? 0.68 : 0.28))
+                : palette.inactiveAlpha
         );
         cr.fill();
     }

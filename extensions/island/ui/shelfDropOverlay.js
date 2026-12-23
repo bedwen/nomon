@@ -14,6 +14,9 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
@@ -33,12 +36,42 @@ import {
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
 const DRAWER_ANIM_MS = 160;
+const FALLBACK_STRIP_WIDTH = 360;
+const FALLBACK_STRIP_HEIGHT = 48;
+const FALLBACK_DRAWER_WIDTH = 360;
+const FALLBACK_DRAWER_HEIGHT = 74;
+const MAX_DND_TEXT_BYTES = 256 * 1024;
+const MAX_DND_IMAGE_BYTES = 25 * 1024 * 1024;
+const PREFERRED_DND_MIMES = Object.freeze([
+    'text/uri-list',
+    'image/png',
+    'image/jpeg',
+    'text/plain;charset=utf-8',
+    'text/plain',
+]);
+const textDecoder = new TextDecoder('utf-8');
+
+function iconNameForDropSlot(item) {
+    if (!item)
+        return 'list-add-symbolic';
+    if (item.missing)
+        return 'dialog-warning-symbolic';
+    if (typeof item.iconName === 'string' && item.iconName.trim())
+        return item.iconName.trim();
+    return 'document-open-symbolic';
+}
 
 export class ShelfDropOverlay {
     constructor(tracker, {
         getAnchorRect = () => null,
         getMonitorRect = () => Main.layoutManager?.primaryMonitor ?? null,
-        getRestingState = () => ({isMicroCapsule: false, isExpanded: false, hiddenForFullscreen: false}),
+        getRestingState = () => ({
+            isMicroCapsule: false,
+            isExpanded: false,
+            editMode: false,
+            hiddenForFullscreen: false,
+            inOverview: false,
+        }),
         onDragActiveChanged = null,
         onDropFileUri = null,
         onDropText = null,
@@ -55,6 +88,7 @@ export class ShelfDropOverlay {
 
         this._machine = new ShelfDragStateMachine();
         this._available = false;
+        this._cancelledCurrentDrag = false;
         this._state = {
             available: false,
             slotCount: DEFAULT_SHELF_SLOTS,
@@ -78,11 +112,30 @@ export class ShelfDropOverlay {
         return !this._destroyed;
     }
 
+    _isSuppressed() {
+        if (Main.overview?.visible)
+            return true;
+        const resting = this._getRestingState?.() ?? {};
+        return Boolean(
+            resting.inOverview ||
+            resting.editMode ||
+            resting.isExpanded ||
+            resting.hiddenForFullscreen
+        );
+    }
+
+    _canActivate() {
+        return this._available &&
+            this._isAlive() &&
+            !this._cancelledCurrentDrag &&
+            !this._isSuppressed();
+    }
+
     setThemeState(themeState) {
         this._themeClasses = [];
         if (themeState?.isLight)
             this._themeClasses.push('nomon-island-light');
-        if (themeState?.highContrast)
+        if (themeState?.isHighContrast)
             this._themeClasses.push('nomon-island-high-contrast');
 
         if (isActorAlive(this._drawer)) {
@@ -136,21 +189,25 @@ export class ShelfDropOverlay {
             style_class: 'nomon-island-shelf-drop-strip',
             reactive: true,
             opacity: 255,
+            width: FALLBACK_STRIP_WIDTH,
+            height: FALLBACK_STRIP_HEIGHT,
             visible: false,
         });
-        this._dropStrip._delegate = this._createDropDelegate();
+        this._dropStrip._delegate = this._createDropDelegate(this._dropStrip);
 
         // Attached drop-shelf drawer revealed beneath the compact pill during drag
         this._drawer = new St.BoxLayout({
             style_class: 'nomon-island-shelf-drop-drawer',
             reactive: true,
+            width: FALLBACK_DRAWER_WIDTH,
+            height: FALLBACK_DRAWER_HEIGHT,
             visible: false,
             opacity: 0,
         });
         this._drawer.set_pivot_point(0.5, 0.0);
         for (const cls of this._themeClasses)
             this._drawer.add_style_class_name(cls);
-        this._drawer._delegate = this._createDropDelegate();
+        this._drawer._delegate = this._createDropDelegate(this._drawer);
 
         if (!isObjectDisposed(Main.layoutManager?.uiGroup)) {
             Main.layoutManager.addTopChrome(this._dropStrip, {
@@ -174,10 +231,12 @@ export class ShelfDropOverlay {
         this._keyScope = null;
         this._slotActors = [];
         this._lastDrawerRect = null;
+        this._cancelledCurrentDrag = false;
 
         for (const actor of [this._dropStrip, this._drawer]) {
             if (!actor)
                 continue;
+            actor._delegate = null;
             if (!isObjectDisposed(actor)) {
                 try { actor.remove_all_transitions(); } catch { /* already gone */ }
                 if (!isObjectDisposed(Main.layoutManager?.uiGroup) && actor.get_parent?.()) {
@@ -191,6 +250,23 @@ export class ShelfDropOverlay {
         this._drawer = null;
     }
 
+    _handleDragStart() {
+        if (!this._canActivate())
+            return;
+        this._positionDropStrip();
+        if (isActorAlive(this._dropStrip))
+            this._dropStrip.visible = true;
+    }
+
+    _handleDragFinish() {
+        if (!this._isAlive())
+            return;
+        this._cancelledCurrentDrag = false;
+        if (isActorAlive(this._dropStrip))
+            this._dropStrip.visible = false;
+        this._endDrag('leave');
+    }
+
     _attachXdndListeners() {
         this._xdndScope?.dispose();
         this._xdndScope = this._tracker.createScope();
@@ -198,47 +274,62 @@ export class ShelfDropOverlay {
         const xdnd = Main.xdndHandler;
         if (xdnd && typeof xdnd.connect === 'function') {
             this._xdndScope.connect(xdnd, 'drag-begin', () => {
-                if (!this._available || !this._isAlive())
-                    return;
-                this._positionDropStrip();
-                if (isActorAlive(this._dropStrip))
-                    this._dropStrip.visible = true;
+                this._handleDragStart();
             });
             this._xdndScope.connect(xdnd, 'drag-end', () => {
-                if (isActorAlive(this._dropStrip))
-                    this._dropStrip.visible = false;
-                this._endDrag('leave');
+                this._handleDragFinish();
             });
-            this._xdndScope.connect(xdnd, 'xdnd-enter', () => {
-                if (!this._available || !this._isAlive())
-                    return;
-                this._positionDropStrip();
-                if (isActorAlive(this._dropStrip))
-                    this._dropStrip.visible = true;
+        }
+
+        const metaDnd = globalThis.global?.backend?.get_dnd?.() ?? null;
+        if (metaDnd && typeof metaDnd.connect === 'function') {
+            this._xdndScope.connect(metaDnd, 'dnd-enter', () => {
+                this._handleDragStart();
             });
-            this._xdndScope.connect(xdnd, 'xdnd-position-changed', (_handler, x, y) => {
+            this._xdndScope.connect(metaDnd, 'dnd-position-change', (_dnd, x, y) => {
                 this._handlePointerMove(x, y);
             });
-            this._xdndScope.connect(xdnd, 'xdnd-leave', () => {
-                if (isActorAlive(this._dropStrip))
-                    this._dropStrip.visible = false;
-                this._endDrag('leave');
+            this._xdndScope.connect(metaDnd, 'dnd-leave', () => {
+                this._handleDragFinish();
             });
         }
     }
 
-    _createDropDelegate() {
+    _toStageCoords(targetActor, localX, localY) {
+        if (isActorAlive(targetActor) &&
+            typeof targetActor.get_transformed_position === 'function' &&
+            Number.isFinite(localX) &&
+            Number.isFinite(localY)) {
+            const [posX, posY] = targetActor.get_transformed_position();
+            if (Number.isFinite(posX) && Number.isFinite(posY))
+                return [posX + localX, posY + localY];
+        }
+
+        const pointer = typeof globalThis.global?.get_pointer === 'function'
+            ? globalThis.global.get_pointer()
+            : null;
+        if (Array.isArray(pointer) && pointer.length >= 2 &&
+            Number.isFinite(pointer[0]) && Number.isFinite(pointer[1])) {
+            return [pointer[0], pointer[1]];
+        }
+
+        return [localX, localY];
+    }
+
+    _createDropDelegate(targetActor) {
         return {
             handleDragOver: (_source, _actor, x, y) => {
-                if (!this._available || !this._isAlive())
+                if (!this._canActivate())
                     return DND.DragMotionResult.CONTINUE;
-                this._handlePointerMove(x, y);
+                const [stageX, stageY] = this._toStageCoords(targetActor, x, y);
+                this._handlePointerMove(stageX, stageY);
                 return DND.DragMotionResult.COPY_DROP;
             },
-            acceptDrop: (source, _actor, x, _y) => {
-                if (!this._available || !this._isAlive())
+            acceptDrop: (source, _actor, x, y) => {
+                if (!this._canActivate())
                     return false;
-                const slotIndex = this._resolveSlotIndex(x);
+                const [stageX] = this._toStageCoords(targetActor, x, y);
+                const slotIndex = this._resolveSlotIndex(stageX);
                 const accepted = this._acceptDropPayload(source, slotIndex);
                 this._endDrag('drop');
                 return accepted;
@@ -247,8 +338,14 @@ export class ShelfDropOverlay {
     }
 
     _handlePointerMove(x, y) {
-        if (!this._available || !this._isAlive())
+        if (!this._available || !this._isAlive() || this._cancelledCurrentDrag)
             return;
+
+        if (this._isSuppressed()) {
+            if (this._machine.active)
+                this._endDrag('suppressed');
+            return;
+        }
 
         const anchor = this._getAnchorRect?.();
         const monitor = this._getMonitorRect?.();
@@ -281,6 +378,9 @@ export class ShelfDropOverlay {
     }
 
     _beginDrag() {
+        if (!this._canActivate())
+            return;
+
         const resting = this._getRestingState?.() ?? {};
         const result = this._machine.beginDrag({
             wasMicroCapsule: Boolean(resting.isMicroCapsule),
@@ -302,6 +402,12 @@ export class ShelfDropOverlay {
         this._keyScope?.dispose();
         this._keyScope = null;
 
+        if (reason === 'cancel') {
+            this._cancelledCurrentDrag = true;
+            if (isActorAlive(this._dropStrip))
+                this._dropStrip.visible = false;
+        }
+
         const result = this._machine.endDrag(reason);
         if (!result.changed)
             return;
@@ -321,7 +427,7 @@ export class ShelfDropOverlay {
                 if (event.type() === Clutter.EventType.KEY_PRESS &&
                     event.get_key_symbol() === Clutter.KEY_Escape) {
                     this._endDrag('cancel');
-                    return Clutter.EVENT_STOP;
+                    return Clutter.EVENT_PROPAGATE;
                 }
                 return Clutter.EVENT_PROPAGATE;
             });
@@ -345,12 +451,12 @@ export class ShelfDropOverlay {
                 Math.round((anchor.y - topY) + anchor.height + padBottom)
             );
         } else if (monitor) {
-            const width = Math.round(360 * sf);
+            const width = Math.round(FALLBACK_STRIP_WIDTH * sf);
             this._dropStrip.set_position(
                 Math.round(monitor.x + (monitor.width - width) / 2),
                 Math.round(monitor.y)
             );
-            this._dropStrip.set_size(width, Math.round(48 * sf));
+            this._dropStrip.set_size(width, Math.round(FALLBACK_STRIP_HEIGHT * sf));
         }
     }
 
@@ -387,7 +493,7 @@ export class ShelfDropOverlay {
             });
             slot.add_child(new St.Icon({
                 style_class: 'nomon-island-shelf-drop-slot-icon',
-                icon_name: item ? 'document-open-symbolic' : 'list-add-symbolic',
+                icon_name: iconNameForDropSlot(item),
                 x_align: Clutter.ActorAlign.CENTER,
             }));
             const lbl = new St.Label({
@@ -420,12 +526,13 @@ export class ShelfDropOverlay {
     _showDrawer() {
         if (!isActorAlive(this._drawer))
             return;
+        const offsetY = Math.round(-6 * getScaleFactor(this._drawer));
         this._drawer.remove_all_transitions();
         this._drawer.visible = true;
         this._drawer.opacity = 0;
         this._drawer.scale_x = 0.94;
         this._drawer.scale_y = 0.94;
-        this._drawer.translation_y = -6;
+        this._drawer.translation_y = offsetY;
         this._drawer.ease({
             opacity: 255,
             scale_x: 1.0,
@@ -439,12 +546,13 @@ export class ShelfDropOverlay {
     _hideDrawer() {
         if (!isActorAlive(this._drawer))
             return;
+        const offsetY = Math.round(-6 * getScaleFactor(this._drawer));
         this._drawer.remove_all_transitions();
         this._drawer.ease({
             opacity: 0,
             scale_x: 0.94,
             scale_y: 0.94,
-            translation_y: -6,
+            translation_y: offsetY,
             duration: DRAWER_ANIM_MS,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
@@ -454,13 +562,87 @@ export class ShelfDropOverlay {
         });
     }
 
+    _readSelectionDndPayload(slotIndex) {
+        const selection = globalThis.global?.display?.get_selection?.() ?? null;
+        if (!selection ||
+            typeof selection.get_mimetypes !== 'function' ||
+            typeof selection.transfer_async !== 'function') {
+            return false;
+        }
+
+        const selectionType = Meta.SelectionType?.SELECTION_DND;
+        if (selectionType === undefined)
+            return false;
+
+        let availableMimes;
+        try {
+            availableMimes = selection.get_mimetypes(selectionType) ?? [];
+        } catch {
+            return false;
+        }
+
+        const chosenMime = PREFERRED_DND_MIMES.find(mime => availableMimes.includes(mime));
+        if (!chosenMime)
+            return false;
+
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        const cancellable = this._tracker.createCancellable();
+        try {
+            selection.transfer_async(selectionType, chosenMime, stream, cancellable, (sel, res) => {
+                let rawBytes = null;
+                try {
+                    sel.transfer_finish(res);
+                    stream.close(null);
+                    const glibBytes = stream.steal_as_bytes();
+                    rawBytes = glibBytes?.get_data?.() ?? null;
+                } catch {
+                    return;
+                } finally {
+                    this._tracker.releaseCancellable(cancellable);
+                }
+
+                if (!this._isAlive() || !this._available || !rawBytes || rawBytes.length === 0)
+                    return;
+
+                if (chosenMime === 'image/png' || chosenMime === 'image/jpeg') {
+                    if (rawBytes.length > MAX_DND_IMAGE_BYTES)
+                        return;
+                    const base64Data = GLib.base64_encode(rawBytes);
+                    const label = chosenMime === 'image/jpeg' ? 'Dropped image.jpg' : 'Dropped image.png';
+                    this._onDropImageBase64?.(chosenMime, base64Data, label, slotIndex);
+                    return;
+                }
+
+                if (rawBytes.length > MAX_DND_TEXT_BYTES)
+                    return;
+                const decodedText = textDecoder.decode(rawBytes);
+                const parsed = parseDroppedPayloadText(decodedText);
+                if (parsed.kind === 'file') {
+                    for (const uri of parsed.values)
+                        this._onDropFileUri?.(uri, slotIndex);
+                } else if (parsed.kind === 'text') {
+                    this._onDropText?.(parsed.values[0], slotIndex);
+                }
+            });
+            return true;
+        } catch {
+            this._tracker.releaseCancellable(cancellable);
+            return false;
+        }
+    }
+
     _acceptDropPayload(source, slotIndex) {
         if (source?._shelfItem) {
+            source._droppedOnShelf = true;
             const item = source._shelfItem;
-            if (item.type === 'file' && item.uri)
+            const kind = item.kind ?? item.type;
+            if (kind === 'file' && item.uri)
                 return Boolean(this._onDropFileUri?.(item.uri, slotIndex));
-            if (item.type === 'text' && item.text)
+            if (kind === 'text' && item.text)
                 return Boolean(this._onDropText?.(item.text, slotIndex));
+            if (kind === 'image')
+                return true;
+            return false;
         }
 
         if (typeof source?.uri === 'string' && source.uri)
@@ -487,28 +669,7 @@ export class ShelfDropOverlay {
             ));
         }
 
-        // Fallback for external Wayland DND where payload is available on clipboard selection
-        try {
-            const clipboard = St.Clipboard.get_default();
-            if (clipboard) {
-                clipboard.get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
-                    if (!this._isAlive() || !this._available || !text)
-                        return;
-                    const parsed = parseDroppedPayloadText(text);
-                    if (parsed.kind === 'file') {
-                        for (const uri of parsed.values)
-                            this._onDropFileUri?.(uri, slotIndex);
-                    } else if (parsed.kind === 'text') {
-                        this._onDropText?.(parsed.values[0], slotIndex);
-                    }
-                });
-                return true;
-            }
-        } catch {
-            // Clipboard unavailable
-        }
-
-        return false;
+        return this._readSelectionDndPayload(slotIndex);
     }
 
     destroy() {
@@ -516,6 +677,7 @@ export class ShelfDropOverlay {
             return;
         this._destroyed = true;
         this._available = false;
+        this._cancelledCurrentDrag = false;
         this._machine.endDrag('destroy');
         this._unmountOverlay();
     }
