@@ -1481,30 +1481,41 @@ function initInstallSelector() {
         updateInstallCommand();
     });
 
+    window.addEventListener('pageshow', updateInstallCommand);
     updateInstallCommand();
 }
 
+const copyResetTimers = new WeakMap();
 for (const btn of document.querySelectorAll('[data-copy]')) {
+    btn.dataset.originalLabel = btn.textContent;
     btn.addEventListener('click', async () => {
         if (btn.disabled)
             return;
         const text = btn.getAttribute('data-copy') || '';
         if (!text)
             return;
-        const original = btn.textContent;
+        const original = btn.dataset.originalLabel || 'Copy';
+        const pendingTimer = copyResetTimers.get(btn);
+        if (pendingTimer)
+            window.clearTimeout(pendingTimer);
         try {
             await navigator.clipboard.writeText(text);
             btn.textContent = 'Copied';
             btn.classList.add('is-copied');
-            window.setTimeout(() => {
+            const timerId = window.setTimeout(() => {
                 btn.textContent = original;
                 btn.classList.remove('is-copied');
+                copyResetTimers.delete(btn);
             }, 1400);
+            copyResetTimers.set(btn, timerId);
         } catch {
             btn.textContent = 'Failed';
-            window.setTimeout(() => {
+            btn.classList.remove('is-copied');
+            const timerId = window.setTimeout(() => {
                 btn.textContent = original;
+                copyResetTimers.delete(btn);
             }, 1200);
+            copyResetTimers.set(btn, timerId);
         }
     });
 }

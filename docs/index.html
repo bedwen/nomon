@@ -701,9 +701,9 @@ make install</code></pre>
           <p>Requires GNOME Shell 50 or 51 and standard system libraries only. No external package managers needed.</p>
         </div>
 
-        <fieldset class="install-selector" id="installSelector">
+        <div class="install-selector" id="installSelector" role="group" aria-labelledby="installSelectorLabel">
           <div class="install-selector-head">
-            <legend>Choose extensions</legend>
+            <span id="installSelectorLabel" class="install-selector-label">Choose extensions</span>
             <div class="install-presets" role="group" aria-label="Selection presets">
               <button class="install-preset-btn" type="button" id="installPresetCore">Core</button>
               <button class="install-preset-btn" type="button" id="installPresetAll">All</button>
@@ -746,7 +746,7 @@ make install</code></pre>
           </div>
 
           <p class="install-summary" id="installSummary" role="status" aria-live="polite">5 core extensions selected (default). Experimental extensions are opt-in.</p>
-        </fieldset>
+        </div>
 
         <div class="install-line" id="installLine">
           <pre><code id="installCmd">git clone https://github.com/bedwen/nomon.git &amp;&amp; cd nomon &amp;&amp; make install</code></pre>
@@ -879,6 +879,6 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
     </div>
   </footer>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>

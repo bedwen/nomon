@@ -249,6 +249,7 @@ summary:focus-visible {
 }
 
 .copy-btn {
+  flex-shrink: 0;
   height: 28px;
   padding: 0 10px;
   border: 0;
@@ -3147,8 +3148,7 @@ summary:focus-visible {
   gap: 10px;
 }
 
-.install-selector legend {
-  padding: 0;
+.install-selector-label {
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-primary);
@@ -3238,11 +3238,13 @@ summary:focus-visible {
   color: var(--ink-highlight);
 }
 
+.install-chip input:checked + .install-chip-box,
 .install-chip:has(input:checked) .install-chip-box {
   border-color: var(--focus-accent);
   background-color: var(--focus-accent);
 }
 
+.install-chip input:checked + .install-chip-box::after,
 .install-chip:has(input:checked) .install-chip-box::after {
   content: "";
   width: 8px;
@@ -3276,6 +3278,7 @@ summary:focus-visible {
 }
 
 .install-line pre {
+  flex: 1 1 260px;
   margin: 0;
   min-width: 0;
   font-family: var(--font-mono);

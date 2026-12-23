@@ -1,6 +1,9 @@
 SHELL := /bin/bash
 ROOT_DIR := $(CURDIR)
 EXT_TARGETS := $(strip $(EXT) $(EXTS))
+SQUOTE := '
+# Single-quote each token for bash so globs and shell metacharacters cannot expand or inject
+EXT_ARGS = $(foreach t,$(EXT_TARGETS),'$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(t))')
 
 .PHONY: help new build install uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
 
@@ -30,17 +33,16 @@ new:
 	@./scripts/new-extension.sh "$(NAME)" "$(TITLE)"
 
 build:
-	@./scripts/build.sh --build $(if $(EXT_TARGETS),-- $(EXT_TARGETS))
+	@./scripts/build.sh --build $(if $(EXT_TARGETS),-- $(EXT_ARGS))
 
 install:
-	@./scripts/build.sh --install $(if $(EXT_TARGETS),-- $(EXT_TARGETS))
+	@./scripts/build.sh --install $(if $(EXT_TARGETS),-- $(EXT_ARGS))
 
 uninstall:
-	@if [ -z "$(EXT_TARGETS)" ]; then echo 'Usage: make uninstall EXT=slug | EXTS="slug1 slug2" | EXTS=all'; exit 1; fi
-	@./scripts/build.sh --uninstall -- $(EXT_TARGETS)
+	@$(if $(EXT_TARGETS),./scripts/build.sh --uninstall -- $(EXT_ARGS),echo 'Usage: make uninstall EXT=slug | EXTS="slug1 slug2" | EXTS=all' >&2; exit 1)
 
 pack:
-	@./scripts/build.sh --pack $(if $(EXT_TARGETS),-- $(EXT_TARGETS))
+	@./scripts/build.sh --pack $(if $(EXT_TARGETS),-- $(EXT_ARGS))
 
 check:
 	@./scripts/check.sh

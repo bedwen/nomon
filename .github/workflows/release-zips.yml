@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-zips-${{ github.ref }}
+  group: release-zips-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -36,10 +36,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Resolve and validate release inputs
         id: resolve
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_COMMIT: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
@@ -65,6 +70,28 @@ jobs:
             fi
             if [[ "$INPUT_PRERELEASE" == "true" || "$RELEASE_TAG" == *-* ]]; then
               IS_PRERELEASE="true"
+            fi
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$SHOULD_PUBLISH" == "true" ]]; then
+            tag_api_err="$(mktemp)"
+            trap 'rm -f "$tag_api_err"' EXIT
+            if ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>"$tag_api_err")"; then
+              obj_type="$(jq -er '.object.type' <<< "$ref_json")"
+              obj_sha="$(jq -er '.object.sha' <<< "$ref_json")"
+              if [[ "$obj_type" == "tag" ]]; then
+                tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}" | jq -er '.object.sha')"
+              else
+                tag_sha="$obj_sha"
+              fi
+              if [[ "$tag_sha" != "$TARGET_COMMIT" ]]; then
+                echo "Error: tag $RELEASE_TAG already exists and points to $tag_sha (current commit is $TARGET_COMMIT). Refusing to overwrite existing release assets." >&2
+                exit 1
+              fi
+            elif ! grep -q 'HTTP 404' "$tag_api_err"; then
+              cat "$tag_api_err" >&2
+              echo "Error: failed to inspect existing tag ref refs/tags/$RELEASE_TAG" >&2
+              exit 1
             fi
           fi
 
@@ -94,8 +121,7 @@ jobs:
           for meta in extensions/*/metadata.json; do
             test -f "$meta"
             found=$((found + 1))
-            uuid="$(jq -r '.uuid' "$meta")"
-            test -n "$uuid"
+            uuid="$(jq -er '.uuid' "$meta")"
             zip_path="dist/${uuid}.shell-extension.zip"
             test -s "$zip_path"
             ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'
@@ -108,6 +134,15 @@ jobs:
             sha256sum -c SHA256SUMS.txt
           )
 
+      - name: Upload verified release artifacts
+        if: steps.resolve.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-zips
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 1
+
   publish-release:
     name: Publish GitHub Release Assets
     needs: verify
@@ -119,29 +154,20 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - name: Install extension packaging tooling
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gjs gir1.2-glib-2.0 libglib2.0-bin jq make zip unzip gnome-shell
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-zips
+          path: dist/release
 
-      - name: Package per-extension zips and generate SHA256SUMS.txt
+      - name: Re-verify downloaded release checksums
         run: |
           set -euo pipefail
-          make pack
-          mkdir -p dist/release
-          for meta in extensions/*/metadata.json; do
-            test -f "$meta"
-            uuid="$(jq -r '.uuid' "$meta")"
-            test -n "$uuid"
-            zip_path="dist/${uuid}.shell-extension.zip"
-            test -s "$zip_path"
-            cp "$zip_path" "dist/release/${uuid}.shell-extension.zip"
-          done
           (
             cd dist/release
-            LC_ALL=C sha256sum ./*.shell-extension.zip | sed 's| \./| |' > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
 
@@ -159,7 +185,8 @@ jobs:
           fi
 
           NOTES_FILE="$(mktemp)"
-          trap 'rm -f "$NOTES_FILE"' EXIT
+          VIEW_ERR="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE" "$VIEW_ERR"' EXIT
           {
             echo "## Standalone Extension Packages"
             echo ""
@@ -175,15 +202,15 @@ jobs:
             echo "### Included Archives"
             echo ""
             for meta in extensions/*/metadata.json; do
-              uuid="$(jq -r '.uuid' "$meta")"
-              name="$(jq -r '.name' "$meta")"
+              uuid="$(jq -er '.uuid' "$meta")"
+              name="$(jq -er '.name' "$meta")"
               echo "- **${name}** — \`${uuid}.shell-extension.zip\`"
             done
           } > "$NOTES_FILE"
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" >/dev/null 2>"$VIEW_ERR"; then
             gh release upload "$RELEASE_TAG" dist/release/*.shell-extension.zip dist/release/SHA256SUMS.txt --clobber
-          else
+          elif grep -qiE 'release not found|HTTP 404' "$VIEW_ERR"; then
             args=(
               release create "$RELEASE_TAG"
               dist/release/*.shell-extension.zip
@@ -196,4 +223,8 @@ jobs:
               args+=(--prerelease)
             fi
             gh "${args[@]}"
+          else
+            cat "$VIEW_ERR" >&2
+            echo "Error: failed to inspect GitHub Release for $RELEASE_TAG" >&2
+            exit 1
           fi

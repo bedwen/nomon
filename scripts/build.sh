@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXTENSIONS_DIR="$ROOT_DIR/extensions"
 SHARED_DIR="$ROOT_DIR/shared"
-DIST_DIR="$ROOT_DIR/dist"
+DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 INSTALL_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
 
 MODE="build"
@@ -57,7 +57,7 @@ validate_slug() {
 
 validate_uuid() {
     local uuid="$1"
-    if [[ ! "$uuid" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]] || [[ "$uuid" == *".."* ]]; then
+    if [[ ! "$uuid" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9._-]+$ ]] || [[ "$uuid" == *".."* ]]; then
         echo "Error: invalid extension uuid in metadata.json: $uuid" >&2
         return 1
     fi
@@ -176,8 +176,9 @@ build_one() {
     validate_uuid "$uuid" || return 1
 
     if [[ "$MODE" == "uninstall" ]]; then
-        if [[ -d "$INSTALL_BASE/$uuid" ]]; then
-            rm -rf -- "$INSTALL_BASE/$uuid"
+        local target_dir="$INSTALL_BASE/$uuid"
+        if [[ -e "$target_dir" || -L "$target_dir" ]]; then
+            rm -rf -- "$target_dir"
             echo "Uninstalled: $uuid"
         else
             echo "Not installed: $uuid"
@@ -237,6 +238,14 @@ TARGETS=()
 declare -A SEEN_TARGETS=()
 
 for raw in "${RAW_TARGETS[@]}"; do
+    if [[ "$raw" == *$'\n'* || "$raw" == *$'\r'* ]]; then
+        echo "Error: invalid extension target (embedded newline not allowed)." >&2
+        exit 1
+    fi
+    if [[ -z "$raw" || "$raw" == ,* || "$raw" == *, ]]; then
+        echo "Error: empty extension target in \"$raw\"." >&2
+        exit 1
+    fi
     # Split comma-separated lists (e.g. island,inset) while rejecting empty tokens
     IFS=',' read -r -a parts <<< "$raw"
     if [[ "${#parts[@]}" -eq 0 ]]; then
@@ -267,6 +276,11 @@ for raw in "${RAW_TARGETS[@]}"; do
     done
 done
 
+if [[ "$MODE" == "pack" ]] && ! command -v gnome-extensions >/dev/null 2>&1; then
+    echo "Error: gnome-extensions command not found. Install gnome-shell to package extensions." >&2
+    exit 1
+fi
+
 if [[ "$INCLUDE_ALL" -eq 1 ]]; then
     if [[ ! -d "$EXTENSIONS_DIR" ]] || [[ -z "$(ls -A "$EXTENSIONS_DIR" 2>/dev/null)" ]]; then
         echo "No extensions found under extensions/. Run 'make new NAME=sample' to scaffold one."
@@ -279,6 +293,10 @@ elif [[ "${#TARGETS[@]}" -gt 0 ]]; then
     for slug in "${TARGETS[@]}"; do
         build_one "$EXTENSIONS_DIR/$slug"
     done
+elif [[ "$MODE" == "uninstall" ]]; then
+    echo "Error: --uninstall requires explicit extension target(s) or --all." >&2
+    usage >&2
+    exit 1
 else
     if [[ ! -d "$EXTENSIONS_DIR" ]] || [[ -z "$(ls -A "$EXTENSIONS_DIR" 2>/dev/null)" ]]; then
         echo "No extensions found under extensions/. Run 'make new NAME=sample' to scaffold one."
