@@ -1016,8 +1016,13 @@ describe('insetGeometry: GNOME 50/51 OSD, partial-maximize, connector resolution
         assert(motionSrc.includes('const liveFromRect = this._readCurrentVisualRect(actor, fromRect);'),
             'windowMotionService must recompute live visual rect at Wayland flush time');
 
-        // 5. Shortcut string validation in prefs.js
+        // 5. Shortcut string validation and sibling Nomon schema conflict scanning in prefs.js
         assert(prefsSrc.includes('isValidAcceleratorString'), 'prefs.js must validate shortcut strings using isValidAcceleratorString');
         assert(prefsSrc.includes('validateShortcutAccelerator('), 'prefs.js must validate shortcut strings before saving and displaying');
+        assert(prefsSrc.includes('org.gnome.shell.extensions.nomon-island') &&
+            prefsSrc.includes('org.gnome.shell.extensions.nomon-clip') &&
+            prefsSrc.includes('org.gnome.shell.extensions.nomon-focus') &&
+            prefsSrc.includes('org.gnome.shell.extensions.nomon-file'),
+            'Inset prefs.js must also scan sibling Nomon extension schemas for shortcut conflicts');
     });
 });
