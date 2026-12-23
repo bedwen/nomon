@@ -242,6 +242,10 @@ export default class DynamicIslandExtension extends Extension {
             onOpenNotifications: openCalendarTray,
             onActivateNotification: activateNotification,
             onDismissNotification: item => notificationService?.dismiss(item),
+            onActionNotification: (item, action) => {
+                if (item && action)
+                    notificationService?.invokeAction(item, action);
+            },
         });
         const pushBannerView = new NotificationBannerView(this._tracker, {
             onClick: item => activateNotification(item),

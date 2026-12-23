@@ -147,6 +147,9 @@ function isBlockedIpv4Int(ipv4) {
     // 192.168.0.0/16 (RFC 1918 private)
     if (b0 === 192 && b1 === 168)
         return true;
+    // 198.18.0.0/15 (RFC 2544 benchmarking / inter-network testing)
+    if (b0 === 198 && (b1 === 18 || b1 === 19))
+        return true;
     // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved/broadcast
     if (b0 >= 224)
         return true;
@@ -234,8 +237,20 @@ function isBlockedIpv6Groups(g) {
     if ((g[0] & 0xffc0) === 0xfe80)
         return true;
 
+    // fec0::/10 (deprecated site-local)
+    if ((g[0] & 0xffc0) === 0xfec0)
+        return true;
+
     // ff00::/8 (multicast)
     if ((g[0] & 0xff00) === 0xff00)
+        return true;
+
+    // 2002::/16 (6to4 tunneling)
+    if (g[0] === 0x2002)
+        return true;
+
+    // 2001::/32 (Teredo tunneling)
+    if (g[0] === 0x2001 && g[1] === 0x0000)
         return true;
 
     // IPv4-mapped IPv6 (::ffff:0:0/96)
@@ -245,12 +260,21 @@ function isBlockedIpv6Groups(g) {
         return isBlockedIpv4Int(ipv4);
     }
 
+    // IPv4-translated IPv6 (::ffff:0:0:0/96, RFC 2765)
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 &&
+        g[4] === 0xffff && g[5] === 0)
+        return true;
+
     // IPv4-compatible IPv6 (::/96, excluding :: and ::1 handled above)
     if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 &&
         g[4] === 0 && g[5] === 0) {
         const ipv4 = (((g[6] << 16) >>> 0) | g[7]) >>> 0;
         return isBlockedIpv4Int(ipv4);
     }
+
+    // Local-use NAT64 prefix (64:ff9b:1::/48, RFC 8215)
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001)
+        return true;
 
     // NAT64 well-known prefix (64:ff9b::/96)
     if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 &&
@@ -264,9 +288,9 @@ function isBlockedIpv6Groups(g) {
 
 /**
  * Extracts and validates the host from an https:// URL authority.
- * Returns `{host, isIpv6}` or null if the URL is not a valid https:// URL.
+ * Returns `{host, isIpv6, origin}` or null if the URL is not a valid https:// URL.
  */
-function parseHttpsHost(artUrl) {
+export function parseHttpsUrlHost(artUrl) {
     if (typeof artUrl !== 'string')
         return null;
 
@@ -334,7 +358,7 @@ function parseHttpsHost(artUrl) {
     if (!host)
         return null;
 
-    return {host, isIpv6};
+    return {host, isIpv6, origin: `https://${authority}`};
 }
 
 /**
@@ -385,7 +409,7 @@ export function isBlockedRemoteHost(rawHost, isIpv6 = false) {
  * link-local, localhost, and *.local).
  */
 export function isSafeRemoteArtUrl(artUrl) {
-    const parsed = parseHttpsHost(artUrl);
+    const parsed = parseHttpsUrlHost(artUrl);
     if (!parsed)
         return false;
 
@@ -393,9 +417,99 @@ export function isSafeRemoteArtUrl(artUrl) {
 }
 
 /**
+ * Returns true strictly when uri is a local file:// URI with an empty authority
+ * (`file:///...`) or explicit `localhost` authority (`file://localhost/...`).
+ * Rejects remote file:// authorities such as `file://attacker/share.png`.
+ */
+export function isLocalFileArtUrl(uri) {
+    if (typeof uri !== 'string')
+        return false;
+
+    const trimmed = uri.trim();
+    if (!trimmed || CONTROL_CHAR_RE.test(trimmed))
+        return false;
+
+    const lower = trimmed.toLowerCase();
+    return lower.startsWith('file:///') || lower.startsWith('file://localhost/');
+}
+
+/**
+ * Resolves an HTTP redirect Location header relative to a validated https:// baseUrl.
+ * Returns the resolved URL only if it passes isSafeRemoteArtUrl(), otherwise null.
+ */
+export function resolveRedirectUrl(baseUrl, location) {
+    if (typeof baseUrl !== 'string' || typeof location !== 'string')
+        return null;
+
+    const baseParsed = parseHttpsUrlHost(baseUrl);
+    if (!baseParsed)
+        return null;
+
+    const trimmedLoc = location.trim();
+    if (!trimmedLoc || CONTROL_CHAR_RE.test(trimmedLoc) || WHITESPACE_RE.test(trimmedLoc))
+        return null;
+
+    let candidate = '';
+    if (trimmedLoc.startsWith('//')) {
+        candidate = `https:${trimmedLoc}`;
+    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedLoc)) {
+        candidate = trimmedLoc;
+    } else if (trimmedLoc.startsWith('/')) {
+        candidate = `${baseParsed.origin}${trimmedLoc}`;
+    } else {
+        const trimmedBase = baseUrl.trim();
+        const withoutFrag = trimmedBase.split('#')[0].split('?')[0];
+        const schemeEnd = withoutFrag.indexOf('://') + 3;
+        const lastSlash = withoutFrag.lastIndexOf('/');
+        const baseDir = lastSlash >= schemeEnd
+            ? withoutFrag.slice(0, lastSlash + 1)
+            : `${baseParsed.origin}/`;
+        candidate = `${baseDir}${trimmedLoc}`;
+    }
+
+    return isSafeRemoteArtUrl(candidate) ? candidate : null;
+}
+
+/**
+ * Validates that a byte buffer begins with a supported raster image signature
+ * (PNG, JPEG, WebP, or GIF). Rejects SVG, HTML, plain text, and truncated buffers.
+ */
+export function hasValidRasterMagicBytes(bytes) {
+    if (!bytes || typeof bytes.length !== 'number' || bytes.length < 3)
+        return false;
+
+    // JPEG: FF D8 FF
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+        return true;
+
+    // GIF: GIF87a or GIF89a
+    if (bytes.length >= 6 &&
+        bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 &&
+        bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+        bytes[5] === 0x61)
+        return true;
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (bytes.length >= 8 &&
+        bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+        bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a)
+        return true;
+
+    // WebP: RIFF....WEBP
+    if (bytes.length >= 12 &&
+        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50)
+        return true;
+
+    return false;
+}
+
+/**
  * Classifies an MPRIS artUrl into 'file', 'remote', or 'unsupported'.
- * Only valid public https:// URLs classify as 'remote'; cleartext http://
- * and private/loopback/link-local hosts classify as 'unsupported'.
+ * Only local file:/// and file://localhost/ URIs classify as 'file';
+ * only valid public https:// URLs classify as 'remote'; cleartext http://,
+ * remote file:// authorities, and private/loopback/link-local hosts classify
+ * as 'unsupported'.
  */
 export function classifyArtUrl(artUrl) {
     if (typeof artUrl !== 'string')
@@ -405,7 +519,7 @@ export function classifyArtUrl(artUrl) {
     if (!trimmed || CONTROL_CHAR_RE.test(trimmed))
         return 'unsupported';
 
-    if (trimmed.slice(0, 7).toLowerCase() === 'file://')
+    if (isLocalFileArtUrl(trimmed))
         return 'file';
 
     if (isSafeRemoteArtUrl(trimmed))
@@ -416,7 +530,7 @@ export function classifyArtUrl(artUrl) {
 
 /**
  * Sanitizes a URI for safe embedding inside CSS `url('...')`.
- * Rejects non-file/non-https URIs and any value containing ASCII control
+ * Rejects non-local file://, non-https URIs, and any value containing ASCII control
  * characters; percent-encodes characters that could break out of url('...').
  */
 export function sanitizeCssUrl(uri) {
@@ -428,11 +542,15 @@ export function sanitizeCssUrl(uri) {
         return '';
 
     const lower = trimmed.toLowerCase();
-    if (!lower.startsWith('file://') && !lower.startsWith('https://'))
+    if (lower.startsWith('file://')) {
+        if (!isLocalFileArtUrl(trimmed))
+            return '';
+    } else if (lower.startsWith('https://')) {
+        if (!isSafeRemoteArtUrl(trimmed))
+            return '';
+    } else {
         return '';
-
-    if (lower.startsWith('https://') && !isSafeRemoteArtUrl(trimmed))
-        return '';
+    }
 
     return trimmed
         .replace(/\\/g, '%5C')

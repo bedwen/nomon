@@ -337,16 +337,8 @@ export class MediaCardView {
             return;
         }
 
-        if (kind === 'file') {
-            this._lastArtUrl = normalizedUrl;
-            this._pendingArtUrl = null;
-            this._cancelPendingArt();
-            this._applyLocalArtUri(normalizedUrl);
-            return;
-        }
-
         // Offline by default: never fetch remote artwork unless opted in
-        if (!this._allowRemoteArt) {
+        if (kind === 'remote' && !this._allowRemoteArt) {
             this._lastArtUrl = normalizedUrl;
             this._pendingArtUrl = null;
             this._cancelPendingArt();
@@ -354,7 +346,7 @@ export class MediaCardView {
             return;
         }
 
-        // Defer remote artwork fetches while the media card is hidden
+        // Defer artwork validation/fetches while the media card is hidden
         if (!this._isVisible) {
             if (this._pendingArtUrl === normalizedUrl)
                 return;
@@ -369,7 +361,7 @@ export class MediaCardView {
         this._pendingArtUrl = null;
         this._cancelPendingArt();
 
-        // Remote artwork: show fallback until async download completes
+        // Show deterministic fallback until ArtLoader validates/resolves the URI
         this._clearArtDisplay();
         if (!this._artLoader)
             return;
