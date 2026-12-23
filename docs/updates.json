@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-12-23",
+    "title": "Clip",
+    "description": "Hardened clipboard history and image storage with atomic owner-only permissions and automatic orphan image cleanup, bounded large text captures, and added two-step clear confirmation, keyboard-accessible filter tabs, smoother palette rendering, and shortcut validation.",
+    "pr": 67
+  },
+  {
     "date": "2026-12-22",
     "title": "Offline Audit",
     "description": "An offline audit found that Island could fetch remote MPRIS album art over the network. Remote art is now disabled by default so Nomon runs strictly offline, with opt-in HTTPS-only loading, SSRF and CSS hardening, and a deterministic local fallback.",
