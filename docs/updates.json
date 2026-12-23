@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-23",
+    "title": "Island",
+    "description": "Added GNOME Light and High Contrast theme support, interactive notification banner action buttons, and inline volume feedback when scrolling over the compact capsule, alongside smoother fullscreen/Overview transitions and lower idle power usage.",
+    "pr": 74
+  },
+  {
+    "date": "2026-12-23",
     "title": "Manager",
     "description": "Adapted extension desktop previews for GNOME Light and High Contrast themes, added keyboard shortcuts (Ctrl+R, Ctrl+Q, Ctrl+W, Escape) with improved narrow-window focus handling, and eliminated flicker during dependency checks and per-extension actions.",
     "pr": 73
