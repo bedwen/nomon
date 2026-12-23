@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-23",
+    "title": "Shelf & Island",
+    "description": "Added Nomon Shelf, an offline drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 configurable slots and optional Nomon Island drop-shelf integration. ### Screenshots…",
+    "pr": 81
+  },
+  {
+    "date": "2026-12-23",
     "title": "Installation & Website",
     "description": "Default installation now installs the five core extensions while keeping experimental Salah opt-in. Added multi-extension CLI selection (EXTS=\"island inset\", EXT=island,inset, EXTS=all), an interactive extension selector on the website, and automated per-extension .shell-extension.zip downloads on GitHub Releases.",
     "pr": 80
