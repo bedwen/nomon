@@ -28,6 +28,8 @@ import {
 import {
     DEFAULT_RECT_TOLERANCE_PX,
     computePaddedRect,
+    dispatchOsdFeedback,
+    hasAnyMaximizeFlag,
     isEligibleWindow,
     isTrackableWindow,
     rectsMatch,
@@ -61,14 +63,23 @@ function isWindowMoveOrResizeGrab(grabOp) {
     return true;
 }
 
-function isWindowMaximized(metaWindow) {
-    if (typeof metaWindow.is_maximized === 'function')
-        return Boolean(metaWindow.is_maximized());
+function isWindowAnyMaximized(metaWindow) {
+    let maximizedFlags = 0;
+    try {
+        if (typeof metaWindow.get_maximized === 'function')
+            maximizedFlags = metaWindow.get_maximized();
+    } catch {
+        maximizedFlags = 0;
+    }
 
-    return Boolean(
-        metaWindow.maximized_horizontally &&
-        metaWindow.maximized_vertically
-    );
+    return hasAnyMaximizeFlag({
+        isMaximized: typeof metaWindow.is_maximized === 'function'
+            ? Boolean(metaWindow.is_maximized())
+            : false,
+        maximizedFlags,
+        maximizedHorizontally: Boolean(metaWindow.maximized_horizontally),
+        maximizedVertically: Boolean(metaWindow.maximized_vertically),
+    });
 }
 
 function unmaximizeWindow(metaWindow) {
@@ -78,8 +89,9 @@ function unmaximizeWindow(metaWindow) {
     try {
         metaWindow.unmaximize();
     } catch {
-        if (Meta.MaximizeFlags?.BOTH !== undefined)
-            metaWindow.unmaximize(Meta.MaximizeFlags.BOTH);
+        const bothFlags = Meta.MaximizeFlags?.BOTH ??
+            ((Meta.MaximizeFlags?.HORIZONTAL ?? 1) | (Meta.MaximizeFlags?.VERTICAL ?? 2));
+        metaWindow.unmaximize(bothFlags);
     }
 }
 
@@ -110,7 +122,7 @@ function extractEligibilityInfo(metaWindow) {
         isFullscreen: typeof metaWindow.is_fullscreen === 'function'
             ? Boolean(metaWindow.is_fullscreen())
             : false,
-        isMaximized: isWindowMaximized(metaWindow),
+        isMaximized: isWindowAnyMaximized(metaWindow),
         isModal: typeof metaWindow.is_modal === 'function'
             ? Boolean(metaWindow.is_modal())
             : false,
@@ -217,6 +229,7 @@ export class AutoTileService {
 
             if (this._isWindowInAnyTree(id)) {
                 this._floatingWindowIds.add(id);
+                this._showOsdFeedback('window-restore-symbolic', 'Window: Floating', metaWindow);
                 if (this._isWindowInActiveWorkspaceTree(id))
                     this.scheduleRelayout();
             }
@@ -279,6 +292,7 @@ export class AutoTileService {
             return;
 
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+        this._floatingWindowIds.clear();
 
         if (this.isEnabled()) {
             this._attachEnabledListeners();
@@ -380,7 +394,8 @@ export class AutoTileService {
 
     _showOsdFeedback(iconName, label, metaWindow = null) {
         try {
-            if (!Main.osdWindowManager?.show)
+            const osdManager = Main.osdWindowManager;
+            if (!osdManager)
                 return;
 
             let monitorIndex = this._layoutManager?.primaryIndex ?? -1;
@@ -395,7 +410,7 @@ export class AutoTileService {
             }
 
             const icon = new Gio.ThemedIcon({name: iconName});
-            Main.osdWindowManager.show(monitorIndex, icon, label);
+            dispatchOsdFeedback(osdManager, {monitorIndex, icon, label});
         } catch {
             // OSD unavailable in headless or mocked environments
         }
@@ -729,7 +744,7 @@ export class AutoTileService {
                     if (!metaWindow || isObjectDisposed(metaWindow))
                         continue;
 
-                    const wasMaximized = isWindowMaximized(metaWindow);
+                    const wasMaximized = isWindowAnyMaximized(metaWindow);
                     this._applyFrameRect(metaWindow, targetRect, {animate: true});
                     if (wasMaximized)
                         pendingConfirm.push({metaWindow, targetRect});
@@ -784,7 +799,7 @@ export class AutoTileService {
                 currentRect = null;
             }
 
-            if (isWindowMaximized(metaWindow))
+            if (isWindowAnyMaximized(metaWindow))
                 unmaximizeWindow(metaWindow);
 
             if (!currentRect || !rectsMatch(currentRect, targetRect, DEFAULT_RECT_TOLERANCE_PX)) {

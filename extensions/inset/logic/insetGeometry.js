@@ -126,6 +126,93 @@ export function shouldApplyDockClearance({
     return Boolean(isPrimaryMonitor);
 }
 
+/**
+ * Resolves the preferred monitor index for Dash-to-Dock / Ubuntu Dock using
+ * `preferred-monitor-by-connector` (e.g. `'primary'`, `'DP-1'`, `'HDMI-1'`),
+ * falling back to the legacy numeric `preferred-monitor` index and finally `-1`
+ * (primary monitor).
+ */
+export function resolveDockPreferredMonitor({
+    preferredMonitorByConnector = '',
+    preferredMonitor = -1,
+    primaryIndex = 0,
+    resolveConnector = null,
+} = {}) {
+    const connector = typeof preferredMonitorByConnector === 'string'
+        ? preferredMonitorByConnector.trim()
+        : '';
+
+    if (connector.length > 0) {
+        if (connector.toLowerCase() === 'primary')
+            return Number.isInteger(primaryIndex) && primaryIndex >= 0 ? primaryIndex : -1;
+
+        if (typeof resolveConnector === 'function') {
+            try {
+                const resolved = resolveConnector(connector);
+                if (Number.isInteger(resolved) && resolved >= 0)
+                    return resolved;
+            } catch {
+                // Fall back to numeric preferred-monitor index
+            }
+        }
+    }
+
+    if (Number.isInteger(preferredMonitor) && preferredMonitor >= 0)
+        return preferredMonitor;
+
+    return -1;
+}
+
+/**
+ * Returns true if a window is fully OR partially maximized (horizontal,
+ * vertical, or both axes), so GNOME built-in half-tiled windows are detected
+ * and unmaximized cleanly before resizing.
+ */
+export function hasAnyMaximizeFlag({
+    isMaximized = false,
+    maximizedFlags = 0,
+    maximizedHorizontally = false,
+    maximizedVertically = false,
+} = {}) {
+    if (maximizedHorizontally || maximizedVertically)
+        return true;
+    if (typeof maximizedFlags === 'number' && maximizedFlags !== 0)
+        return true;
+    return Boolean(isMaximized);
+}
+
+/**
+ * Dispatches an OSD notification across GNOME Shell 50/51 (`showOne` /
+ * `showAll`) and legacy (`show`) OsdWindowManager APIs via feature detection.
+ */
+export function dispatchOsdFeedback(osdManager, {
+    monitorIndex = -1,
+    icon = null,
+    label = '',
+} = {}) {
+    if (!osdManager || typeof osdManager !== 'object')
+        return false;
+
+    const hasValidMonitor = Number.isInteger(monitorIndex) && monitorIndex >= 0;
+
+    if (hasValidMonitor && typeof osdManager.showOne === 'function') {
+        osdManager.showOne(monitorIndex, icon, label);
+        return true;
+    }
+
+    if (typeof osdManager.showAll === 'function') {
+        osdManager.showAll(icon, label);
+        return true;
+    }
+
+    if (typeof osdManager.show === 'function') {
+        osdManager.show(monitorIndex, icon, label);
+        return true;
+    }
+
+    return false;
+}
+
 function sanitizeWorkArea(workArea) {
     if (!workArea || typeof workArea !== 'object')
         return null;
@@ -804,6 +891,72 @@ export function computeVisualRect(frameRect, transform = null) {
         width: Math.max(1, Math.round(frameRect.width * sx)),
         height: Math.max(1, Math.round(frameRect.height * sy)),
     };
+}
+
+/**
+ * Rebases the starting rectangle for a new FLIP animation from the actor's
+ * live visual transform relative to its committed `baseRect` when an earlier
+ * animation is still active, preventing backward jumps during rapid Wayland
+ * tiling transitions.
+ */
+export function rebaseFlipFromRect({
+    isAnimating = false,
+    baseRect = null,
+    fallbackFromRect = null,
+    transform = null,
+} = {}) {
+    if (isAnimating) {
+        const anchor = baseRect ?? fallbackFromRect;
+        const visual = computeVisualRect(anchor, transform);
+        if (visual)
+            return visual;
+    }
+
+    return fallbackFromRect ?? baseRect ?? null;
+}
+
+const PRIMARY_MODIFIER_SET = new Set(['Control', 'Alt', 'Super', 'Meta', 'Hyper']);
+const FUNCTION_KEY_REGEX = /^f([1-9]|[12][0-9]|3[0-5])$/i;
+
+/**
+ * Validates a GTK/GNOME keyboard shortcut accelerator string.
+ * Requires known `<Modifier>` tokens, a non-empty key token without internal
+ * whitespace or stray angle brackets, and either a primary (non-Shift)
+ * modifier or a function key (`F1`–`F35`).
+ */
+export function isValidAcceleratorString(accel) {
+    if (typeof accel !== 'string')
+        return false;
+
+    const trimmed = accel.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'disabled')
+        return false;
+
+    if (/\s/.test(trimmed))
+        return false;
+
+    let rest = trimmed;
+    let hasPrimaryModifier = false;
+    const modRegex = /^<([^<>]+)>/;
+    let match = modRegex.exec(rest);
+
+    while (match) {
+        const canonical = MODIFIER_ALIASES[match[1].toLowerCase()];
+        if (!canonical)
+            return false;
+        if (PRIMARY_MODIFIER_SET.has(canonical))
+            hasPrimaryModifier = true;
+        rest = rest.slice(match[0].length);
+        match = modRegex.exec(rest);
+    }
+
+    if (!rest || rest.includes('<') || rest.includes('>'))
+        return false;
+
+    if (!hasPrimaryModifier && !FUNCTION_KEY_REGEX.test(rest))
+        return false;
+
+    return true;
 }
 
 /**

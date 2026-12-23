@@ -34,14 +34,19 @@ import {
     computePaddedRect,
     computeTiledRect,
     computeVisualRect,
+    dispatchOsdFeedback,
     findShortcutConflicts,
+    hasAnyMaximizeFlag,
     isEligibleWindow,
     isTrackableWindow,
+    isValidAcceleratorString,
     isValidTileSlot,
     isWindowCoveringWorkArea,
     normalizeAccelerator,
     normalizeGaps,
+    rebaseFlipFromRect,
     rectsMatch,
+    resolveDockPreferredMonitor,
     sanitizeScaleFactor,
     shouldApplyDockClearance,
     shouldWindowInsetHandleGeometry,
@@ -825,5 +830,194 @@ describe('insetGeometry: window tracking filter, auto-tile coordination, caching
 
         const [okEmpty, keyvalEmpty] = Gtk.accelerator_parse('');
         assertEqual(okEmpty && keyvalEmpty > 0, false);
+    });
+});
+
+describe('insetGeometry: GNOME 50/51 OSD, partial-maximize, connector resolution, FLIP rebase, and shortcut validation', () => {
+    test('dispatchOsdFeedback uses feature detection (showOne -> showAll -> legacy show)', () => {
+        const calls = [];
+
+        // GNOME 50/51 with showOne + showAll and valid monitorIndex -> calls showOne
+        const gnome50Mgr = {
+            showOne: (monitor, icon, label) => calls.push({fn: 'showOne', monitor, icon, label}),
+            showAll: (icon, label) => calls.push({fn: 'showAll', icon, label}),
+            show: (monitor, icon, label) => calls.push({fn: 'show', monitor, icon, label}),
+        };
+        assertEqual(dispatchOsdFeedback(gnome50Mgr, {monitorIndex: 1, icon: 'ico', label: 'Auto-Tile: On'}), true);
+        assertDeepEqual(calls[0], {fn: 'showOne', monitor: 1, icon: 'ico', label: 'Auto-Tile: On'});
+
+        // GNOME 50/51 with showOne + showAll and invalid monitorIndex (-1) -> falls back to showAll
+        assertEqual(dispatchOsdFeedback(gnome50Mgr, {monitorIndex: -1, icon: 'ico2', label: 'Auto-Tile: Off'}), true);
+        assertDeepEqual(calls[1], {fn: 'showAll', icon: 'ico2', label: 'Auto-Tile: Off'});
+
+        // Manager with only showAll -> calls showAll
+        const showAllOnly = {
+            showAll: (icon, label) => calls.push({fn: 'showAllOnly', icon, label}),
+        };
+        assertEqual(dispatchOsdFeedback(showAllOnly, {monitorIndex: 0, icon: 'ico3', label: 'Window: Floating'}), true);
+        assertDeepEqual(calls[2], {fn: 'showAllOnly', icon: 'ico3', label: 'Window: Floating'});
+
+        // Legacy GNOME Shell manager with only show -> calls show
+        const legacyMgr = {
+            show: (monitor, icon, label) => calls.push({fn: 'legacyShow', monitor, icon, label}),
+        };
+        assertEqual(dispatchOsdFeedback(legacyMgr, {monitorIndex: 0, icon: 'ico4', label: 'Window: Tiled'}), true);
+        assertDeepEqual(calls[3], {fn: 'legacyShow', monitor: 0, icon: 'ico4', label: 'Window: Tiled'});
+
+        // Missing or empty manager safely returns false
+        assertEqual(dispatchOsdFeedback(null, {monitorIndex: 0, icon: 'x', label: 'y'}), false);
+        assertEqual(dispatchOsdFeedback({}, {monitorIndex: 0, icon: 'x', label: 'y'}), false);
+    });
+
+    test('hasAnyMaximizeFlag detects partial horizontal/vertical maximize as well as full maximize', () => {
+        // Horizontal-only partial maximize (flag 1)
+        assertEqual(hasAnyMaximizeFlag({isMaximized: false, maximizedFlags: 1}), true);
+        assertEqual(hasAnyMaximizeFlag({isMaximized: false, maximizedHorizontally: true, maximizedVertically: false}), true);
+
+        // Vertical-only partial maximize (GNOME built-in half-tile, flag 2)
+        assertEqual(hasAnyMaximizeFlag({isMaximized: false, maximizedFlags: 2}), true);
+        assertEqual(hasAnyMaximizeFlag({isMaximized: false, maximizedHorizontally: false, maximizedVertically: true}), true);
+
+        // Full maximize (flag 3 or isMaximized=true)
+        assertEqual(hasAnyMaximizeFlag({isMaximized: true, maximizedFlags: 3}), true);
+        assertEqual(hasAnyMaximizeFlag({isMaximized: true, maximizedFlags: 0}), true);
+
+        // Unmaximized window
+        assertEqual(hasAnyMaximizeFlag({
+            isMaximized: false,
+            maximizedFlags: 0,
+            maximizedHorizontally: false,
+            maximizedVertically: false,
+        }), false);
+    });
+
+    test('resolveDockPreferredMonitor resolves preferred-monitor-by-connector with index fallback', () => {
+        const connectorMap = new Map([
+            ['eDP-1', 0],
+            ['DP-2', 1],
+            ['HDMI-A-1', 2],
+        ]);
+        const resolveConnector = name => (connectorMap.has(name) ? connectorMap.get(name) : -1);
+
+        // Connector match takes precedence over legacy index
+        assertEqual(resolveDockPreferredMonitor({
+            preferredMonitorByConnector: 'DP-2',
+            preferredMonitor: -2,
+            primaryIndex: 0,
+            resolveConnector,
+        }), 1);
+
+        // Explicit 'primary' connector resolves to primaryIndex
+        assertEqual(resolveDockPreferredMonitor({
+            preferredMonitorByConnector: 'primary',
+            preferredMonitor: -2,
+            primaryIndex: 2,
+            resolveConnector,
+        }), 2);
+
+        // Disconnected connector falls back to numeric preferred-monitor index when valid
+        assertEqual(resolveDockPreferredMonitor({
+            preferredMonitorByConnector: 'DP-9',
+            preferredMonitor: 1,
+            primaryIndex: 0,
+            resolveConnector,
+        }), 1);
+
+        // Disconnected connector with negative preferred-monitor falls back to -1 (primary)
+        assertEqual(resolveDockPreferredMonitor({
+            preferredMonitorByConnector: 'DP-9',
+            preferredMonitor: -2,
+            primaryIndex: 0,
+            resolveConnector,
+        }), -1);
+
+        // Empty connector uses numeric preferred-monitor index
+        assertEqual(resolveDockPreferredMonitor({
+            preferredMonitorByConnector: '',
+            preferredMonitor: 2,
+            primaryIndex: 0,
+            resolveConnector,
+        }), 2);
+    });
+
+    test('rebaseFlipFromRect rebases mid-animation Wayland FLIP from live visual transform instead of stale geometry', () => {
+        // Animation #1 moved from A (0,0,900,800) to baseRect B (920,0,900,800).
+        // At flush time of Animation #2 (to C), actor has eased partway so tx = -120.
+        const baseRectB = {x: 920, y: 0, width: 900, height: 800};
+        const stalePreMoveRectA = {x: 0, y: 0, width: 900, height: 800};
+
+        const rebased = rebaseFlipFromRect({
+            isAnimating: true,
+            baseRect: baseRectB,
+            fallbackFromRect: stalePreMoveRectA,
+            transform: {translationX: -120, translationY: 0, scaleX: 1.0, scaleY: 1.0},
+        });
+        assertDeepEqual(rebased, {x: 800, y: 0, width: 900, height: 800});
+
+        // When no animation is active, uses fallbackFromRect
+        const idle = rebaseFlipFromRect({
+            isAnimating: false,
+            baseRect: baseRectB,
+            fallbackFromRect: stalePreMoveRectA,
+            transform: {translationX: -120, translationY: 0, scaleX: 1.0, scaleY: 1.0},
+        });
+        assertDeepEqual(idle, stalePreMoveRectA);
+    });
+
+    test('isValidAcceleratorString validates GTK/GNOME shortcut strings strictly', () => {
+        assertEqual(isValidAcceleratorString('<Super><Alt>t'), true);
+        assertEqual(isValidAcceleratorString('<Control><Super>Left'), true);
+        assertEqual(isValidAcceleratorString('<Primary><Shift>Return'), true);
+        assertEqual(isValidAcceleratorString('F12'), true);
+        assertEqual(isValidAcceleratorString('f1'), true);
+
+        // Rejects invalid, bare, or malformed shortcuts
+        assertEqual(isValidAcceleratorString(''), false);
+        assertEqual(isValidAcceleratorString('disabled'), false);
+        assertEqual(isValidAcceleratorString('a'), false);
+        assertEqual(isValidAcceleratorString('<Shift>a'), false);
+        assertEqual(isValidAcceleratorString('<Super>'), false);
+        assertEqual(isValidAcceleratorString('<UnknownMod>a'), false);
+        assertEqual(isValidAcceleratorString('<Super>Left Right'), false);
+        assertEqual(isValidAcceleratorString('<Super><Alt>bad<key>'), false);
+        assertEqual(isValidAcceleratorString(null), false);
+    });
+
+    test('Inset services and prefs enforce GNOME 50/51 OSD, partial-maximize, monitor-move, FLIP rebase, floating reset, and shortcut validation contracts', async () => {
+        const [autoTileSrc, insetServiceSrc, envSyncSrc, motionSrc, prefsSrc] = await Promise.all([
+            readTextFile('extensions/inset/services/autoTileService.js'),
+            readTextFile('extensions/inset/services/windowInsetService.js'),
+            readTextFile('extensions/inset/services/environmentSyncService.js'),
+            readTextFile('extensions/inset/services/windowMotionService.js'),
+            readTextFile('extensions/inset/prefs.js'),
+        ]);
+
+        // 1. GNOME 50/51 OSD dispatch & floating reset + drag-to-float OSD
+        assert(autoTileSrc.includes('dispatchOsdFeedback('), 'autoTileService must use dispatchOsdFeedback for GNOME 50/51 OSD compatibility');
+        assert(autoTileSrc.includes('isWindowAnyMaximized('), 'autoTileService must detect partial maximize before resizing');
+        assert(autoTileSrc.includes('this._floatingWindowIds.clear()'), 'autoTileService must clear stale floating window IDs on toggle');
+        assert(autoTileSrc.includes("this._showOsdFeedback('window-restore-symbolic', 'Window: Floating', metaWindow)"),
+            'autoTileService must show OSD feedback when a dragged window becomes floating');
+
+        // 2. Partial-maximize unmaximize, window-entered-monitor tracking, and closed-window leak cleanup
+        assert(insetServiceSrc.includes('isWindowAnyMaximized('), 'windowInsetService must detect partial maximize before resizing');
+        assert(insetServiceSrc.includes("'window-entered-monitor'"), 'windowInsetService must track window-entered-monitor for keyboard monitor moves');
+        assert(insetServiceSrc.includes("this._tracker.connect(this._windowManager, 'destroy'"), 'windowInsetService must purge closed windows on windowManager destroy');
+        assert(insetServiceSrc.includes('this._preMaximizeBounds.delete(metaWindow)'), 'windowInsetService must purge _preMaximizeBounds when clearing window scopes');
+
+        // 3. Dock connector resolution & negative schema caching
+        assert(envSyncSrc.includes("'preferred-monitor-by-connector'"), 'environmentSyncService must watch and read preferred-monitor-by-connector');
+        assert(envSyncSrc.includes('resolveDockPreferredMonitor('), 'environmentSyncService must resolve dock monitor via connector with index fallback');
+        assert(envSyncSrc.includes('createNegativeSchemaCache('), 'environmentSyncService must negative-cache missing optional schemas');
+
+        // 4. Wayland FLIP live rebase
+        assert(motionSrc.includes('_actorBaseRects'), 'windowMotionService must track committed actor base rects for FLIP rebasing');
+        assert(motionSrc.includes('rebaseFlipFromRect('), 'windowMotionService must rebase mid-animation Wayland FLIP via rebaseFlipFromRect');
+        assert(motionSrc.includes('const liveFromRect = this._readCurrentVisualRect(actor, fromRect);'),
+            'windowMotionService must recompute live visual rect at Wayland flush time');
+
+        // 5. Shortcut string validation in prefs.js
+        assert(prefsSrc.includes('isValidAcceleratorString'), 'prefs.js must validate shortcut strings using isValidAcceleratorString');
+        assert(prefsSrc.includes('validateShortcutAccelerator('), 'prefs.js must validate shortcut strings before saving and displaying');
     });
 });

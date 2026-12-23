@@ -23,12 +23,19 @@ import {
     DOCK_EXTENSION_UUIDS,
     DOCK_SAVED_STATE_KEYS,
     DOCK_SCHEMA_ID,
+    createNegativeSchemaCache,
     planDisableDockAutoHide,
     planRestoreDockAutoHide,
     shouldRestoreOnDisable,
 } from '../logic/dockAutoHideLogic.js';
 
-function defaultOpenDockSettings() {
+const _dockSchemaCache = createNegativeSchemaCache();
+
+export function resetDockSchemaCache() {
+    _dockSchemaCache.invalidate();
+}
+
+function probeDockSettings() {
     const defaultSource = Gio.SettingsSchemaSource.get_default();
     if (defaultSource) {
         try {
@@ -75,6 +82,10 @@ function defaultOpenDockSettings() {
     return null;
 }
 
+function defaultOpenDockSettings() {
+    return _dockSchemaCache.resolve(DOCK_SCHEMA_ID, probeDockSettings);
+}
+
 function hasKey(settings, key) {
     try {
         return Boolean(settings?.settings_schema?.has_key(key));
@@ -119,15 +130,15 @@ export class DockAutoHideService {
     constructor(tracker, insetSettings, {
         openDockSettings = defaultOpenDockSettings,
         getSessionMode = null,
+        schemaCache = null,
     } = {}) {
         this._tracker = tracker;
         this._insetSettings = insetSettings;
         this._openDockSettings = openDockSettings;
         this._getSessionMode = getSessionMode;
+        this._schemaCache = schemaCache;
         this._dockSettings = null;
         this._disposed = false;
-
-        this._ensureDockSettings();
 
         if (this._insetSettings && hasKey(this._insetSettings, 'inset-enabled')) {
             this._tracker.connect(this._insetSettings, 'changed::inset-enabled', () => {
@@ -173,7 +184,14 @@ export class DockAutoHideService {
             return this._dockSettings;
 
         try {
-            this._dockSettings = this._openDockSettings?.() ?? null;
+            if (this._schemaCache) {
+                this._dockSettings = this._schemaCache.resolve(
+                    DOCK_SCHEMA_ID,
+                    () => this._openDockSettings?.() ?? null
+                );
+            } else {
+                this._dockSettings = this._openDockSettings?.() ?? null;
+            }
         } catch {
             this._dockSettings = null;
         }

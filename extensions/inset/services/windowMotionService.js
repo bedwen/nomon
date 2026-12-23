@@ -19,6 +19,7 @@ import {
     DEFAULT_RECT_TOLERANCE_PX,
     computeFlipTransform,
     computeVisualRect,
+    rebaseFlipFromRect,
     rectsMatch,
 } from '../logic/insetGeometry.js';
 
@@ -79,6 +80,7 @@ export class WindowMotionService {
     constructor(tracker) {
         this._tracker = tracker;
         this._activeActors = new Set();
+        this._actorBaseRects = new Map();
         this._actorGenerations = new Map();
         this._pendingSyncScopes = new Map();
 
@@ -90,6 +92,7 @@ export class WindowMotionService {
             for (const actor of this._activeActors)
                 resetActorTransform(actor);
             this._activeActors.clear();
+            this._actorBaseRects.clear();
             this._actorGenerations.clear();
         });
     }
@@ -111,20 +114,29 @@ export class WindowMotionService {
     }
 
     _readCurrentVisualRect(actor, fromRect) {
-        if (!this._activeActors.has(actor))
-            return fromRect;
+        const isAnimating = this._activeActors.has(actor);
+        const baseRect = this._actorBaseRects.get(actor) ?? null;
 
-        try {
-            const visual = computeVisualRect(fromRect, {
-                translationX: actor.translation_x,
-                translationY: actor.translation_y,
-                scaleX: actor.scale_x,
-                scaleY: actor.scale_y,
-            });
-            return visual ?? fromRect;
-        } catch {
-            return fromRect;
+        let transform = null;
+        if (isAnimating) {
+            try {
+                transform = {
+                    translationX: actor.translation_x,
+                    translationY: actor.translation_y,
+                    scaleX: actor.scale_x,
+                    scaleY: actor.scale_y,
+                };
+            } catch {
+                transform = null;
+            }
         }
+
+        return rebaseFlipFromRect({
+            isAnimating,
+            baseRect,
+            fallbackFromRect: fromRect,
+            transform,
+        }) ?? fromRect;
     }
 
     _playFlip(actor, fromRect, toRect, generation) {
@@ -138,6 +150,7 @@ export class WindowMotionService {
         if (!transform) {
             if (this._activeActors.has(actor)) {
                 this._activeActors.delete(actor);
+                this._actorBaseRects.delete(actor);
                 resetActorTransform(actor);
             }
             return false;
@@ -152,6 +165,7 @@ export class WindowMotionService {
             actor.scale_y = transform.scaleY;
 
             this._activeActors.add(actor);
+            this._actorBaseRects.set(actor, toRect);
 
             actor.ease({
                 translation_x: 0,
@@ -165,6 +179,7 @@ export class WindowMotionService {
                         return;
 
                     this._activeActors.delete(actor);
+                    this._actorBaseRects.delete(actor);
                     this._actorGenerations.delete(actor);
                     if (!isObjectDisposed(actor)) {
                         actor.translation_x = 0;
@@ -178,6 +193,7 @@ export class WindowMotionService {
             return true;
         } catch {
             this._activeActors.delete(actor);
+            this._actorBaseRects.delete(actor);
             this._actorGenerations.delete(actor);
             resetActorTransform(actor);
             return false;
@@ -211,8 +227,15 @@ export class WindowMotionService {
 
         const effectiveFromRect = this._readCurrentVisualRect(actor, fromRect);
         const initialTransform = computeFlipTransform(effectiveFromRect, toRect);
-        if (!initialTransform)
+        if (!initialTransform) {
+            if (this._activeActors.has(actor)) {
+                this._activeActors.delete(actor);
+                this._actorBaseRects.delete(actor);
+                this._actorGenerations.delete(actor);
+                resetActorTransform(actor);
+            }
             return false;
+        }
 
         const generation = (this._actorGenerations.get(actor) ?? 0) + 1;
         this._actorGenerations.set(actor, generation);
@@ -225,6 +248,8 @@ export class WindowMotionService {
         // On Wayland, move_resize_frame() configures the client asynchronously.
         // Wait briefly for size-changed/position-changed so the inverse FLIP
         // transform aligns with the committed target frame without a 1-frame jump.
+        // Rebase from the actor's live visual transform at flush time rather than
+        // stale pre-move geometry captured before the async configure settled.
         const scope = this._tracker.createScope();
         this._pendingSyncScopes.set(actor, scope);
 
@@ -232,10 +257,11 @@ export class WindowMotionService {
             this._cancelPendingSync(actor);
             if (this._tracker.disposed || isObjectDisposed(actor) || isObjectDisposed(metaWindow))
                 return;
+            const liveFromRect = this._readCurrentVisualRect(actor, fromRect);
             const target = useCurrentFrame
                 ? (readWindowFrameRect(metaWindow) ?? toRect)
                 : toRect;
-            this._playFlip(actor, effectiveFromRect, target, generation);
+            this._playFlip(actor, liveFromRect, target, generation);
         };
 
         const onGeometryChanged = () => {
@@ -253,6 +279,7 @@ export class WindowMotionService {
         scope.connect(actor, 'destroy', () => {
             this._cancelPendingSync(actor);
             this._activeActors.delete(actor);
+            this._actorBaseRects.delete(actor);
             this._actorGenerations.delete(actor);
         });
         scope.timeout(WAYLAND_SYNC_TIMEOUT_MS, () => {
