@@ -387,7 +387,7 @@ export function parseReleaseNotes(prBody, context = {}) {
         return [];
 
     const afterHeading = normalizedBody.slice(match.index + match[0].length);
-    const nextHeading = /^##[ \t]+\S/m.exec(afterHeading);
+    const nextHeading = /^#{1,6}[ \t]+/m.exec(afterHeading);
     let section = nextHeading ? afterHeading.slice(0, nextHeading.index) : afterHeading;
 
     // Strip HTML comments (including multiline comments)

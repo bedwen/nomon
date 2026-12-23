@@ -164,6 +164,66 @@ describe('Updates Changelog — Release Note Parser', () => {
         assertEqual(parseReleaseNote(commentOnlyWithFooter), null);
     });
 
+    test('stops release note section at any Markdown heading level including ### Screenshots', () => {
+        const withScreenshotsSubheading = [
+            '## Summary',
+            'Added Nomon Shelf extension.',
+            '',
+            '## Release Note',
+            'Title: Shelf & Island',
+            'Description: Added Nomon Shelf, an offline drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 configurable slots and optional Nomon Island drop-shelf integration.',
+            '',
+            '### Screenshots',
+            '![Shelf panel](https://example.com/shelf.png)',
+            '![Preferences](https://example.com/prefs.png)',
+        ].join('\n');
+
+        assertDeepEqual(parseReleaseNote(withScreenshotsSubheading), {
+            title: 'Shelf & Island',
+            description: 'Added Nomon Shelf, an offline drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 configurable slots and optional Nomon Island drop-shelf integration.',
+        });
+
+        for (const heading of ['# Overview', '### Details', '#### Technical Notes', '##### Appendix', '###### Footnote']) {
+            const body = [
+                '## Release Note',
+                'Title: Island',
+                'Description: Improved compact pill spacing and hover responsiveness.',
+                '',
+                heading,
+                'Trailing content that must not leak.',
+            ].join('\n');
+
+            assertDeepEqual(
+                parseReleaseNote(body),
+                {
+                    title: 'Island',
+                    description: 'Improved compact pill spacing and hover responsiveness.',
+                },
+                `Release note extractor should stop at "${heading}"`
+            );
+        }
+
+        const emptyBeforeSubheading = [
+            '## Release Note',
+            '<!-- Leave blank for internal PRs. -->',
+            '',
+            '### Screenshots',
+            '![Internal preview](https://example.com/preview.png)',
+        ].join('\n');
+        assertEqual(parseReleaseNote(emptyBeforeSubheading), null);
+
+        const hashReferenceNotHeading = [
+            '## Release Note',
+            'Title: Inset',
+            'Description: Refined edge margins.',
+            '#81 follow-up alignment polish.',
+        ].join('\n');
+        assertDeepEqual(parseReleaseNote(hashReferenceNotHeading), {
+            title: 'Inset',
+            description: 'Refined edge margins. #81 follow-up alignment polish.',
+        });
+    });
+
     test('infers Manager and Focus titles from tools/ paths', () => {
         assertEqual(inferAreaTitle(['tools/manager/app.js']), 'Manager');
         assertEqual(inferAreaTitle(['tools/focus/app.js']), 'Focus');
