@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-23",
+    "title": "File",
+    "description": "Hardened local file processing against special filenames and external protocols, tightened helper script and temporary file permissions, reduced pointer-event overhead, and enabled navigating back from radial submenus with Escape, Backspace, or Left Arrow.",
+    "pr": 70
+  },
+  {
+    "date": "2026-12-23",
     "title": "Suite & Website",
     "description": "Hardened private file writes and process lifecycle cleanup in shared core, added Ubuntu Software Updater fallback and cache-age hints for offline tool checks, and tightened website security with a strict Content Security Policy and smoother preview controls.",
     "pr": 71
