@@ -1,5 +1,6 @@
 SHELL := /bin/bash
 ROOT_DIR := $(CURDIR)
+EXT_TARGETS := $(strip $(EXT) $(EXTS))
 
 .PHONY: help new build install uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
 
@@ -7,39 +8,39 @@ help:
 	@echo "Nomon — Zero-Dependency GNOME Shell Extension Infrastructure"
 	@echo ""
 	@echo "Commands:"
-	@echo "  make new NAME=slug [TITLE=\"Name\"]  Scaffold a new extension"
-	@echo "  make build [EXT=slug]              Build extension(s) into dist/"
-	@echo "  make install [EXT=slug]            Build and install into GNOME Shell"
-	@echo "  make uninstall EXT=slug            Uninstall an installed extension"
-	@echo "  make pack [EXT=slug]               Package extension(s) as distributable .zip"
-	@echo "  make check                         Run sync I/O, monkey-patch, and schema checks"
-	@echo "  make test                          Run GJS unit test suite"
-	@echo "  make ui                            Open native GTK 4 / Libadwaita manager UI"
-	@echo "  make focus                         Open standalone GTK 4 / Libadwaita Focus app"
-	@echo "  make install-focus-app             Install ~/.local/bin/nomon-focus and .desktop entry"
-	@echo "  make uninstall-focus-app           Remove Focus launcher and .desktop entry"
-	@echo "  make site                          Serve docs/ locally on http://localhost:8080"
-	@echo "  make dev                           Start an isolated nested GNOME Shell session"
-	@echo "  make test-visual [EXT=slug]        Run isolated headless visual screenshot test"
-	@echo "  make logs                          Tail GNOME Shell logs for extensions"
-	@echo "  make clean                         Remove dist/ build artifacts"
+	@echo "  make new NAME=slug [TITLE=\"Name\"]       Scaffold a new extension"
+	@echo "  make build [EXT=slug | EXTS=\"a b\"]      Build all or selected extension(s) into dist/"
+	@echo "  make install [EXT=slug | EXTS=\"a b\"]    Install core extensions (or selected; EXTS=all includes experimental)"
+	@echo "  make uninstall EXT=slug | EXTS=\"a b\"    Uninstall selected extension(s) (or EXTS=all)"
+	@echo "  make pack [EXT=slug | EXTS=\"a b\"]       Package all or selected extension(s) as .shell-extension.zip"
+	@echo "  make check                              Run sync I/O, monkey-patch, and schema checks"
+	@echo "  make test                               Run GJS unit test suite"
+	@echo "  make ui                                 Open native GTK 4 / Libadwaita manager UI"
+	@echo "  make focus                              Open standalone GTK 4 / Libadwaita Focus app"
+	@echo "  make install-focus-app                  Install ~/.local/bin/nomon-focus and .desktop entry"
+	@echo "  make uninstall-focus-app                Remove Focus launcher and .desktop entry"
+	@echo "  make site                               Serve docs/ locally on http://localhost:8080"
+	@echo "  make dev [EXT=slug]                     Start an isolated nested GNOME Shell session"
+	@echo "  make test-visual [EXT=slug]             Run isolated headless visual screenshot test"
+	@echo "  make logs                               Tail GNOME Shell logs for extensions"
+	@echo "  make clean                              Remove dist/ build artifacts"
 
 new:
 	@if [ -z "$(NAME)" ]; then echo "Usage: make new NAME=sample-extension [TITLE=\"Sample\"]"; exit 1; fi
 	@./scripts/new-extension.sh "$(NAME)" "$(TITLE)"
 
 build:
-	@./scripts/build.sh --build $(EXT)
+	@./scripts/build.sh --build $(if $(EXT_TARGETS),-- $(EXT_TARGETS))
 
 install:
-	@./scripts/build.sh --install $(EXT)
+	@./scripts/build.sh --install $(if $(EXT_TARGETS),-- $(EXT_TARGETS))
 
 uninstall:
-	@if [ -z "$(EXT)" ]; then echo "Usage: make uninstall EXT=sample-extension"; exit 1; fi
-	@./scripts/build.sh --uninstall "$(EXT)"
+	@if [ -z "$(EXT_TARGETS)" ]; then echo 'Usage: make uninstall EXT=slug | EXTS="slug1 slug2" | EXTS=all'; exit 1; fi
+	@./scripts/build.sh --uninstall -- $(EXT_TARGETS)
 
 pack:
-	@./scripts/build.sh --pack $(EXT)
+	@./scripts/build.sh --pack $(if $(EXT_TARGETS),-- $(EXT_TARGETS))
 
 check:
 	@./scripts/check.sh

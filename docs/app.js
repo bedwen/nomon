@@ -1397,9 +1397,100 @@ for (const btn of document.querySelectorAll('[data-try]')) {
     });
 }
 
+const INSTALL_CLONE_PREFIX = 'git clone https://github.com/bedwen/nomon.git && cd nomon && ';
+const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'focus'];
+const ALL_INSTALL_EXTS = [...CORE_INSTALL_EXTS, 'salah'];
+
+function initInstallSelector() {
+    const selector = document.getElementById('installSelector');
+    const cmdEl = document.getElementById('installCmd');
+    const copyBtn = document.getElementById('installCopyBtn');
+    const summaryEl = document.getElementById('installSummary');
+    const installLine = document.getElementById('installLine');
+    const presetCoreBtn = document.getElementById('installPresetCore');
+    const presetAllBtn = document.getElementById('installPresetAll');
+    const presetNoneBtn = document.getElementById('installPresetNone');
+
+    if (!selector || !cmdEl || !copyBtn || !summaryEl || !installLine)
+        return;
+
+    const checkboxes = Array.from(selector.querySelectorAll('input[name="install-ext"]'));
+
+    const updateInstallCommand = () => {
+        const selected = checkboxes.filter(cb => cb.checked).map(cb => cb.value);
+        const isExactCore = selected.length === CORE_INSTALL_EXTS.length &&
+            CORE_INSTALL_EXTS.every(slug => selected.includes(slug));
+        const isAll = selected.length === ALL_INSTALL_EXTS.length &&
+            ALL_INSTALL_EXTS.every(slug => selected.includes(slug));
+        const includesExperimental = selected.includes('salah');
+
+        if (selected.length === 0) {
+            cmdEl.textContent = '# Select at least one extension above to generate an install command';
+            copyBtn.setAttribute('data-copy', '');
+            copyBtn.disabled = true;
+            installLine.classList.add('is-empty');
+            summaryEl.textContent = 'No extensions selected. Choose at least one module above.';
+            return;
+        }
+
+        let makeCmd;
+        if (isExactCore)
+            makeCmd = 'make install';
+        else if (isAll)
+            makeCmd = 'make install EXTS=all';
+        else if (selected.length === 1)
+            makeCmd = `make install EXT=${selected[0]}`;
+        else
+            makeCmd = `make install EXTS="${selected.join(' ')}"`;
+
+        const fullCmd = `${INSTALL_CLONE_PREFIX}${makeCmd}`;
+        cmdEl.textContent = fullCmd;
+        copyBtn.setAttribute('data-copy', fullCmd);
+        copyBtn.disabled = false;
+        installLine.classList.remove('is-empty');
+
+        if (isExactCore) {
+            summaryEl.textContent = '5 core extensions selected (default). Experimental extensions are opt-in.';
+        } else if (isAll) {
+            summaryEl.textContent = 'All 6 extensions selected, including experimental Salah.';
+        } else {
+            const noun = selected.length === 1 ? 'extension' : 'extensions';
+            const expNote = includesExperimental ? ' (includes experimental Salah)' : '';
+            summaryEl.textContent = `${selected.length} ${noun} selected${expNote}.`;
+        }
+    };
+
+    for (const cb of checkboxes)
+        cb.addEventListener('change', updateInstallCommand);
+
+    presetCoreBtn?.addEventListener('click', () => {
+        for (const cb of checkboxes)
+            cb.checked = CORE_INSTALL_EXTS.includes(cb.value);
+        updateInstallCommand();
+    });
+
+    presetAllBtn?.addEventListener('click', () => {
+        for (const cb of checkboxes)
+            cb.checked = true;
+        updateInstallCommand();
+    });
+
+    presetNoneBtn?.addEventListener('click', () => {
+        for (const cb of checkboxes)
+            cb.checked = false;
+        updateInstallCommand();
+    });
+
+    updateInstallCommand();
+}
+
 for (const btn of document.querySelectorAll('[data-copy]')) {
     btn.addEventListener('click', async () => {
+        if (btn.disabled)
+            return;
         const text = btn.getAttribute('data-copy') || '';
+        if (!text)
+            return;
         const original = btn.textContent;
         try {
             await navigator.clipboard.writeText(text);
@@ -1535,4 +1626,5 @@ async function loadUpdates() {
 updateClock();
 window.setInterval(updateClock, 30_000);
 render();
+initInstallSelector();
 loadUpdates();

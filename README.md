@@ -47,8 +47,15 @@ Written in pure GJS with zero third-party runtime dependencies:
 ## Quick Start
 
 ```bash
-# 1. Build and install all extensions into GNOME Shell (or target one with EXT=island)
+# 1. Build and install core extensions (island, inset, file, clip, focus)
+#    Experimental extensions (such as salah) are excluded by default.
 make install
+
+#    Or install specific extensions / opt in to experimental ones:
+make install EXT=island
+make install EXTS="island inset"
+make install EXT=island,salah
+make install EXTS=all
 
 # 2. Launch the native GTK 4 / Libadwaita extension manager
 make ui
@@ -56,30 +63,41 @@ make ui
 # 3. Launch the standalone GTK 4 / Libadwaita Focus app
 make focus
 
-# 4. Run static quality checks and GJS unit tests
+# 4. Run static quality checks and GJS unit tests (covers all extensions, including experimental)
 make check && make test
+```
+
+### Standalone Release Downloads
+
+Pre-packaged per-extension `.shell-extension.zip` archives and `SHA256SUMS.txt` checksums are published automatically on [GitHub Releases](https://github.com/bedwen/nomon/releases) for every version tag:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS.txt
+gnome-extensions install <uuid>.shell-extension.zip
 ```
 
 ### All `Makefile` Commands
 
 ```bash
-make new NAME=slug [TITLE="Name"]  # Scaffold a new extension
-make build [EXT=slug]              # Build extension(s) into dist/
-make install [EXT=slug]            # Build and install into GNOME Shell
-make uninstall EXT=slug            # Uninstall an installed extension
-make pack [EXT=slug]               # Package extension(s) as distributable .zip
-make check                         # Run sync I/O, monkey-patch, layering, and schema checks
-make test                          # Run GJS unit test suite
-make ui                            # Open native GTK 4 / Libadwaita manager UI
-make focus                         # Open standalone GTK 4 / Libadwaita Focus app
-make install-focus-app             # Install ~/.local/bin/nomon-focus and .desktop entry
-make uninstall-focus-app           # Remove Focus launcher and .desktop entry
-make site                          # Serve docs/ locally on http://localhost:8080
-make dev [EXT=slug]                # Start an isolated nested GNOME Shell session
-make test-visual [EXT=slug]        # Run isolated headless visual screenshot test
-make logs                          # Tail GNOME Shell logs for extensions
-make clean                         # Remove dist/ build artifacts
+make new NAME=slug [TITLE="Name"]       # Scaffold a new extension
+make build [EXT=slug | EXTS="a b"]      # Build all (including experimental) or selected extension(s) into dist/
+make install [EXT=slug | EXTS="a b"]    # Install core extensions (opt in via EXT=salah, EXTS="island salah", or EXTS=all)
+make uninstall EXT=slug | EXTS="a b"    # Uninstall selected extension(s) (or EXTS=all)
+make pack [EXT=slug | EXTS="a b"]       # Package all (including experimental) or selected extension(s) as .shell-extension.zip
+make check                              # Run sync I/O, monkey-patch, layering, docs, and schema checks across all extensions
+make test                               # Run GJS unit test suite across all extensions
+make ui                                 # Open native GTK 4 / Libadwaita manager UI
+make focus                              # Open standalone GTK 4 / Libadwaita Focus app
+make install-focus-app                  # Install ~/.local/bin/nomon-focus and .desktop entry
+make uninstall-focus-app                # Remove Focus launcher and .desktop entry
+make site                               # Serve docs/ locally on http://localhost:8080
+make dev [EXT=slug]                     # Start an isolated nested GNOME Shell session
+make test-visual [EXT=slug]             # Run isolated headless visual screenshot test
+make logs                               # Tail GNOME Shell logs for extensions
+make clean                              # Remove dist/ build artifacts
 ```
+
+`EXT` also accepts comma-separated slugs (for example, `make install EXT=island,inset`), and `make check`, `make test`, `make build`, and `make pack` always cover all extensions—including experimental ones—when run without `EXT`/`EXTS` arguments.
 
 ## Performance & Architecture Principles
 

@@ -8,11 +8,15 @@ DIST_DIR="$ROOT_DIR/dist"
 INSTALL_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
 
 MODE="build"
-TARGET=""
+INCLUDE_ALL=0
+RAW_TARGETS=()
 
 usage() {
     cat <<EOF
-Usage: $0 [--build|--install|--pack|--uninstall] [extension-slug]
+Usage: $0 [--build|--install|--pack|--uninstall] [--all] [extension-slug ...]
+       $0 --install island inset
+       $0 --install island,inset
+       $0 --install all
 EOF
 }
 
@@ -22,21 +26,14 @@ while [[ $# -gt 0 ]]; do
         --install)   MODE="install"; shift ;;
         --pack)      MODE="pack"; shift ;;
         --uninstall) MODE="uninstall"; shift ;;
+        --all)       INCLUDE_ALL=1; shift ;;
         -h|--help)   usage; exit 0 ;;
         --)
             shift
-            if [[ $# -gt 1 ]]; then
-                echo "Error: unexpected extra arguments." >&2
-                exit 1
-            fi
-            if [[ $# -eq 1 ]]; then
-                if [[ -n "$TARGET" ]]; then
-                    echo "Error: multiple extension targets specified." >&2
-                    exit 1
-                fi
-                TARGET="$1"
+            while [[ $# -gt 0 ]]; do
+                RAW_TARGETS+=("$1")
                 shift
-            fi
+            done
             ;;
         -*)
             echo "Error: unknown option: $1" >&2
@@ -44,11 +41,7 @@ while [[ $# -gt 0 ]]; do
             exit 1
             ;;
         *)
-            if [[ -n "$TARGET" ]]; then
-                echo "Error: multiple extension targets specified." >&2
-                exit 1
-            fi
-            TARGET="$1"
+            RAW_TARGETS+=("$1")
             shift
             ;;
     esac
@@ -73,6 +66,31 @@ validate_uuid() {
 get_uuid() {
     local meta="$1/metadata.json"
     sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1
+}
+
+is_experimental() {
+    local meta="$1/metadata.json"
+    [[ -f "$meta" ]] || return 1
+
+    if command -v jq >/dev/null 2>&1; then
+        jq -e '(.experimental == true) or ((.name // "") | test("\\(Experimental\\)"; "i"))' "$meta" >/dev/null 2>&1
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import json, sys
+try:
+    m = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+is_exp = (m.get("experimental") is True) or ("(experimental)" in str(m.get("name", "")).lower())
+sys.exit(0 if is_exp else 1)
+' "$meta" 2>/dev/null
+        return $?
+    else
+        grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true\b' "$meta" \
+            || grep -Eiq '"name"[[:space:]]*:[[:space:]]*"[^"]*\(Experimental\)[^"]*"' "$meta"
+        return $?
+    fi
 }
 
 bundle_shared_modules() {
@@ -215,19 +233,64 @@ build_one() {
     fi
 }
 
-if [[ -n "$TARGET" ]]; then
-    validate_slug "$TARGET" || exit 1
-    if [[ ! -d "$EXTENSIONS_DIR/$TARGET" ]]; then
-        echo "Error: extensions/$TARGET not found." >&2
+TARGETS=()
+declare -A SEEN_TARGETS=()
+
+for raw in "${RAW_TARGETS[@]}"; do
+    # Split comma-separated lists (e.g. island,inset) while rejecting empty tokens
+    IFS=',' read -r -a parts <<< "$raw"
+    if [[ "${#parts[@]}" -eq 0 ]]; then
+        echo "Error: empty extension target." >&2
         exit 1
     fi
-    build_one "$EXTENSIONS_DIR/$TARGET"
-else
+    for part in "${parts[@]}"; do
+        # Trim leading/trailing whitespace
+        part="${part#"${part%%[![:space:]]*}"}"
+        part="${part%"${part##*[![:space:]]}"}"
+        if [[ -z "$part" ]]; then
+            echo "Error: empty extension target in \"$raw\"." >&2
+            exit 1
+        fi
+        if [[ "$part" == "all" ]]; then
+            INCLUDE_ALL=1
+            continue
+        fi
+        validate_slug "$part" || exit 1
+        if [[ ! -d "$EXTENSIONS_DIR/$part" ]]; then
+            echo "Error: extensions/$part not found." >&2
+            exit 1
+        fi
+        if [[ -z "${SEEN_TARGETS[$part]+x}" ]]; then
+            SEEN_TARGETS["$part"]=1
+            TARGETS+=("$part")
+        fi
+    done
+done
+
+if [[ "$INCLUDE_ALL" -eq 1 ]]; then
     if [[ ! -d "$EXTENSIONS_DIR" ]] || [[ -z "$(ls -A "$EXTENSIONS_DIR" 2>/dev/null)" ]]; then
         echo "No extensions found under extensions/. Run 'make new NAME=sample' to scaffold one."
         exit 0
     fi
     for dir in "$EXTENSIONS_DIR"/*; do
         [[ -d "$dir" ]] && build_one "$dir"
+    done
+elif [[ "${#TARGETS[@]}" -gt 0 ]]; then
+    for slug in "${TARGETS[@]}"; do
+        build_one "$EXTENSIONS_DIR/$slug"
+    done
+else
+    if [[ ! -d "$EXTENSIONS_DIR" ]] || [[ -z "$(ls -A "$EXTENSIONS_DIR" 2>/dev/null)" ]]; then
+        echo "No extensions found under extensions/. Run 'make new NAME=sample' to scaffold one."
+        exit 0
+    fi
+    for dir in "$EXTENSIONS_DIR"/*; do
+        [[ -d "$dir" ]] || continue
+        if [[ "$MODE" == "install" ]] && is_experimental "$dir"; then
+            slug="$(basename "$dir")"
+            echo "Skipping experimental extension by default: $slug (opt in with EXT=$slug or EXTS=all)"
+            continue
+        fi
+        build_one "$dir"
     done
 fi
