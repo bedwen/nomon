@@ -994,6 +994,24 @@ export function drawShelfPreview(cr, width, height, context = {}) {
     cr.setLineWidth(palette.overlayBorderWidth);
     cr.stroke();
 
+    // Subtle Island capsule indicators (workspace pill, clock bar, status dot)
+    const capMidY = capY + capH / 2;
+    const capWsW = Math.max(8, capW * 0.11);
+    const capBarH = Math.max(2.6, capH * 0.24);
+    roundedRectPath(cr, capX + 8, capMidY - capBarH / 2, capWsW, capBarH, capBarH / 2);
+    setTokenColor(cr, palette.inkPrimary, isActive ? (palette.highContrast ? 0.92 : 0.72) : palette.inactiveAlpha);
+    cr.fill();
+
+    const capClockW = Math.max(22, capW * 0.28);
+    roundedRectPath(cr, capX + (capW - capClockW) / 2, capMidY - capBarH / 2, capClockW, capBarH, capBarH / 2);
+    setTokenColor(cr, palette.inkHighlight, isActive ? (palette.highContrast ? 0.98 : 0.88) : palette.inactiveAlpha);
+    cr.fill();
+
+    const capDotR = Math.max(1.8, capH * 0.14);
+    cr.arc(capX + capW - 9, capMidY, capDotR, 0, Math.PI * 2);
+    setTokenColor(cr, palette.focusAccent, isActive ? (palette.highContrast ? 1.0 : 0.92) : palette.inactiveAlpha);
+    cr.fill();
+
     // Attached 5-slot obsidian drop shelf drawer beneath the capsule
     const drawerW = Math.min(width * 0.78, Math.max(168, width * 0.72));
     const drawerH = Math.max(40, Math.min(58, height * 0.27));
@@ -1029,7 +1047,10 @@ export function drawShelfPreview(cr, width, height, context = {}) {
 
         roundedRectPath(cr, sx, sy, slotW, slotH, slotR);
         if (isHovered) {
-            setTokenColor(cr, palette.focusAccent, palette.highContrast ? 0.45 : 0.24);
+            const hoverFillAlpha = palette.highContrast
+                ? (palette.dark ? 0.26 : 0.20)
+                : (palette.dark ? 0.22 : 0.16);
+            setTokenColor(cr, palette.focusAccent, hoverFillAlpha);
             cr.fillPreserve();
             setTokenColor(cr, palette.focusAccent, palette.highContrast ? 1.0 : 0.92);
             cr.setLineWidth(palette.strokeWidth);
@@ -1057,19 +1078,19 @@ export function drawShelfPreview(cr, width, height, context = {}) {
             cr,
             isHovered ? palette.focusAccent : (isFilled ? palette.inkPrimary : palette.inkMuted),
             isActive
-                ? (isFilled || isHovered ? (palette.highContrast ? 0.96 : 0.85) : (palette.highContrast ? 0.72 : 0.32))
+                ? (isFilled || isHovered ? (palette.highContrast ? 0.98 : 0.88) : (palette.highContrast ? 0.72 : 0.32))
                 : palette.inactiveAlpha
         );
         cr.fill();
 
-        const barW = slotW * (isFilled ? 0.64 : 0.42);
+        const barW = slotW * (isFilled || isHovered ? 0.64 : 0.42);
         const barH = Math.max(2.2, slotH * 0.10);
         roundedRectPath(cr, sx + (slotW - barW) / 2, sy + slotH * 0.68, barW, barH, barH / 2);
         setTokenColor(
             cr,
-            isFilled ? palette.inkPrimary : palette.inkMuted,
+            isHovered ? palette.inkPrimary : (isFilled ? palette.inkPrimary : palette.inkMuted),
             isActive
-                ? (isFilled ? (palette.highContrast ? 0.92 : 0.72) : (palette.highContrast ? 0.68 : 0.28))
+                ? (isFilled || isHovered ? (palette.highContrast ? 0.94 : 0.78) : (palette.highContrast ? 0.68 : 0.28))
                 : palette.inactiveAlpha
         );
         cr.fill();

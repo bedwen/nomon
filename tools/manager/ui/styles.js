@@ -53,6 +53,13 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS, themeState = null)
         ? colors.semanticWarning
         : (dark ? 'rgba(255, 159, 10, 0.38)' : 'rgba(174, 95, 0, 0.44)');
 
+    const badgePillBg = highContrast
+        ? (dark ? 'rgba(120, 174, 237, 0.24)' : 'rgba(28, 113, 216, 0.14)')
+        : (dark ? 'rgba(120, 174, 237, 0.14)' : 'rgba(28, 113, 216, 0.10)');
+    const badgePillBorder = highContrast
+        ? colors.focusAccent
+        : (dark ? 'rgba(120, 174, 237, 0.36)' : 'rgba(28, 113, 216, 0.34)');
+
     const errorCardBg = highContrast
         ? (dark ? 'rgba(255, 123, 114, 0.16)' : 'rgba(165, 29, 45, 0.10)')
         : (dark ? 'rgba(255, 69, 58, 0.10)' : 'rgba(192, 28, 40, 0.08)');
@@ -184,6 +191,16 @@ window.nomon-manager-window.tiled-left {
     background-color: ${colors.surfaceCard};
     color: ${colors.inkSecondary};
     border: ${borderWidth} solid ${colors.borderCard};
+}
+
+.nomon-manager-badge-pill {
+    border-radius: ${radii.pill}px;
+    padding: 2px 8px;
+    font-size: 8pt;
+    font-weight: 600;
+    background-color: ${badgePillBg};
+    color: ${colors.focusAccent};
+    border: ${borderWidth} solid ${badgePillBorder};
 }
 
 .nomon-manager-preview-card {

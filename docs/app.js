@@ -41,7 +41,7 @@ const MANAGER_EXTS = [
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
     {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
-    {id: 'shelf', name: 'Shelf', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
+    {id: 'shelf', name: 'Shelf', badge: 'Beta', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
 ];
 
 const FILE_SLICES = [
@@ -181,6 +181,7 @@ const fappAudioBtns = Array.from(document.querySelectorAll('[data-faudio]'));
 const managerOverlay = document.getElementById('managerOverlay');
 const mgrList = document.getElementById('mgrList');
 const mgrDetailTitle = document.getElementById('mgrDetailTitle');
+const mgrBadgePill = document.getElementById('mgrBadgePill');
 const mgrDetailId = document.getElementById('mgrDetailId');
 const mgrDetailStatus = document.getElementById('mgrDetailStatus');
 const mgrPreviewBox = document.getElementById('mgrPreviewBox');
@@ -770,6 +771,12 @@ function renderManager() {
             status.textContent = 'Disabled';
             meta.appendChild(status);
         }
+        if (ext.badge) {
+            const badge = document.createElement('span');
+            badge.className = 'mgr-badge-pill';
+            badge.textContent = ext.badge;
+            meta.appendChild(badge);
+        }
         const version = document.createElement('span');
         version.className = 'mgr-row-version';
         version.textContent = 'v1';
@@ -801,6 +808,8 @@ function renderManager() {
 
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId) || MANAGER_EXTS[0];
     mgrDetailTitle.textContent = active.name;
+    mgrBadgePill.hidden = !active.badge;
+    mgrBadgePill.textContent = active.badge || '';
     mgrDetailId.textContent = active.uuid;
     mgrDetailStatus.hidden = active.enabled;
     mgrDetailStatus.textContent = active.enabled ? '' : 'Disabled';

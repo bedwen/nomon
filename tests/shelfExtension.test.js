@@ -603,6 +603,7 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         const meta = JSON.parse(readRepoFile('extensions', 'shelf', 'metadata.json'));
         assertEqual(meta.uuid, 'shelf@nomon.local');
         assertDeepEqual(meta['shell-version'], ['50', '51']);
+        assertEqual(meta.beta, true);
         assertEqual(Boolean(meta.experimental), false);
     });
 

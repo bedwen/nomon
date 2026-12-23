@@ -43,6 +43,17 @@ function setLabelIfChanged(label, nextText) {
     label.set_label(nextText);
 }
 
+function applyBadgePill(label, badgeLabel) {
+    if (!label)
+        return;
+    const text = typeof badgeLabel === 'string' ? badgeLabel.trim() : '';
+    const visible = text.length > 0;
+    if (label.visible !== visible)
+        label.visible = visible;
+    if (visible)
+        setLabelIfChanged(label, text);
+}
+
 function applyStatusPill(label, status) {
     const visible = shouldShowStatusPill(status);
     if (label.visible !== visible)
@@ -916,6 +927,11 @@ export class NomonManagerWindow {
             ellipsize: Pango.EllipsizeMode.END,
             css_classes: ['nomon-manager-hero-title'],
         });
+        this._heroBadgePill = new Gtk.Label({
+            visible: false,
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-manager-badge-pill'],
+        });
         this._heroVersionPill = new Gtk.Label({
             label: 'v1',
             valign: Gtk.Align.CENTER,
@@ -927,6 +943,7 @@ export class NomonManagerWindow {
             css_classes: ['nomon-manager-pill'],
         });
         heroHeader.append(this._heroName);
+        heroHeader.append(this._heroBadgePill);
         heroHeader.append(this._heroVersionPill);
         heroHeader.append(this._heroStatusPill);
         heroBox.append(heroHeader);
@@ -1283,6 +1300,7 @@ export class NomonManagerWindow {
             entry.titleLabel.set_label(displayName);
 
         applyStatusPill(entry.statusPill, ext.status);
+        applyBadgePill(entry.badgePill, ext.badgeLabel);
 
         if (entry.versionLabel.get_label?.() !== ext.versionLabel)
             entry.versionLabel.set_label(ext.versionLabel);
@@ -1365,6 +1383,13 @@ export class NomonManagerWindow {
         applyStatusPill(statusPill, ext.status);
         metaRow.append(statusPill);
 
+        const badgePill = new Gtk.Label({
+            visible: false,
+            css_classes: ['nomon-manager-badge-pill'],
+        });
+        applyBadgePill(badgePill, ext.badgeLabel);
+        metaRow.append(badgePill);
+
         const versionLabel = new Gtk.Label({
             label: ext.versionLabel,
             css_classes: ['nomon-manager-row-meta'],
@@ -1390,6 +1415,7 @@ export class NomonManagerWindow {
             scope: rowScope,
             titleLabel,
             statusPill,
+            badgePill,
             versionLabel,
             quickSwitch,
             ext,
@@ -1470,6 +1496,7 @@ export class NomonManagerWindow {
         const isPackageBusy = isInstalling || isUninstalling;
 
         setLabelIfChanged(this._heroName, getExtensionDisplayName(ext));
+        applyBadgePill(this._heroBadgePill, ext.badgeLabel);
         setLabelIfChanged(this._heroVersionPill, ext.versionLabel);
         applyStatusPill(this._heroStatusPill, ext.status);
         setLabelIfChanged(this._heroUuid, ext.uuid);

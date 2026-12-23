@@ -39,6 +39,7 @@ import {
     formatVersion,
     isNomonUuid,
     mergeAndSortExtensions,
+    resolveExtensionBadge,
     resolveExtensionStatus,
     resolvePrefsAvailability,
     resolveSelection,
@@ -133,6 +134,45 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         assertEqual(formatVersion(1, '1.4.0'), 'v1.4.0');
         assertEqual(formatVersion(1, 'v2.0'), 'v2.0');
         assertEqual(formatVersion(null, null), 'v1');
+    });
+
+    test('resolveExtensionBadge() resolves Beta badge from repo metadata or GNOME Shell info without requiring experimental', () => {
+        assertEqual(resolveExtensionBadge({beta: true}), 'Beta');
+        assertEqual(resolveExtensionBadge({beta: false}), null);
+        assertEqual(resolveExtensionBadge({experimental: true}), null);
+        assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', true)}), 'Beta');
+        assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', false)}), null);
+        assertEqual(resolveExtensionBadge(null, null), null);
+
+        const merged = mergeAndSortExtensions(
+            [
+                {
+                    slug: 'shelf',
+                    installedOnDisk: true,
+                    meta: {
+                        uuid: 'shelf@nomon.local',
+                        name: 'Nomon Shelf',
+                        beta: true,
+                        version: 1,
+                    },
+                },
+                {
+                    slug: 'island',
+                    installedOnDisk: true,
+                    meta: {
+                        uuid: 'island@nomon.local',
+                        name: 'Nomon Island',
+                        version: 1,
+                    },
+                },
+            ],
+            {},
+            {shellConnected: false}
+        );
+        const shelf = merged.find(ext => ext.uuid === 'shelf@nomon.local');
+        const island = merged.find(ext => ext.uuid === 'island@nomon.local');
+        assertEqual(shelf.badgeLabel, 'Beta');
+        assertEqual(island.badgeLabel, null);
     });
 
     test('resolveExtensionStatus() maps all GNOME Shell states, errors, offline, and global disable', () => {
@@ -561,6 +601,7 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
         assert(css.includes('.nomon-manager-pill-error'), 'CSS must include error pill class');
         assert(css.includes('.nomon-manager-pill-warning'), 'CSS must include warning pill class');
         assert(css.includes('.nomon-manager-pill-neutral'), 'CSS must include neutral pill class');
+        assert(css.includes('.nomon-manager-badge-pill'), 'CSS must include subtle badge pill class');
         assert(!css.includes('.nomon-manager-pill-enabled'), 'CSS must omit redundant enabled pill class');
         assert(!css.includes('.nomon-manager-pill-disabled'), 'CSS must omit redundant disabled pill class');
         assert(!css.includes('.nomon-manager-row-indicator'), 'CSS must omit left row indicator bar');
