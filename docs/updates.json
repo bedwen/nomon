@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-23",
+    "title": "Focus",
+    "description": "Hardened local session privacy and timer controls, improved Wayland app raising, reduced background power usage when ambient sound is muted, stabilized countdown digits and capsule animations, and added configurable and desktop keyboard shortcuts.",
+    "pr": 72
+  },
+  {
+    "date": "2026-12-23",
     "title": "File",
     "description": "Hardened local file processing against special filenames and external protocols, tightened helper script and temporary file permissions, reduced pointer-event overhead, and enabled navigating back from radial submenus with Escape, Backspace, or Left Arrow.",
     "pr": 70
