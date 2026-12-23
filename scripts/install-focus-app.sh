@@ -11,13 +11,16 @@ DESKTOP_PATH="$APP_DIR/local.nomon.Focus.desktop"
 case "$MODE" in
     --install)
         mkdir -p "$BIN_DIR" "$APP_DIR"
-        cat > "$WRAPPER_PATH" <<EOF
-#!/usr/bin/env bash
-exec gjs -m "$ROOT_DIR/tools/focus.js" "\$@"
-EOF
+        FOCUS_ENTRY_ESCAPED="$(printf '%q' "$ROOT_DIR/tools/focus.js")"
+        printf '#!/usr/bin/env bash\nexec gjs -m %s "$@"\n' "$FOCUS_ENTRY_ESCAPED" > "$WRAPPER_PATH"
         chmod +x "$WRAPPER_PATH"
 
-        sed "s|@EXEC@|$WRAPPER_PATH|g" "$ROOT_DIR/assets/local.nomon.Focus.desktop.in" > "$DESKTOP_PATH"
+        awk -v rep="$WRAPPER_PATH" '{
+            while ((i = index($0, "@EXEC@")) > 0) {
+                $0 = substr($0, 1, i - 1) rep substr($0, i + 6)
+            }
+            print
+        }' "$ROOT_DIR/assets/local.nomon.Focus.desktop.in" > "$DESKTOP_PATH"
         if command -v update-desktop-database >/dev/null 2>&1; then
             update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
         fi
@@ -25,7 +28,7 @@ EOF
         echo "Installed desktop entry: $DESKTOP_PATH"
         ;;
     --uninstall)
-        rm -f "$WRAPPER_PATH" "$DESKTOP_PATH"
+        rm -f -- "$WRAPPER_PATH" "$DESKTOP_PATH"
         if command -v update-desktop-database >/dev/null 2>&1; then
             update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
         fi

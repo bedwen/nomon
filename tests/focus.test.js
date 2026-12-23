@@ -694,8 +694,8 @@ describe('Nomon Focus hardening, efficiency, and UX', () => {
             ['focusSessionFileService.js', sessionFileSrc],
         ]) {
             assert(
-                src.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
-                `${label} must use Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION`
+                src.includes('writeTextFile(') && src.includes('{privateOnly: true}'),
+                `${label} must use shared writeTextFile(..., {privateOnly: true})`
             );
             assert(
                 !src.includes('setModeAsync'),
@@ -957,5 +957,52 @@ describe('Nomon Focus hardening, efficiency, and UX', () => {
         assert(focusAppSrc.includes('Gdk.KEY_Escape'), 'tools/focus.js must handle Escape close shortcut');
         assert(focusAppSrc.includes('Gdk.KEY_space'), 'tools/focus.js must handle Space toggle shortcut');
         assert(capsuleSrc.includes('_transitionSeq'), 'FocusCapsuleView must guard rapid transitions with _transitionSeq');
+    });
+
+    test('deserializeSessions enforces item/size bounds and FocusDbusService rate-limits OpenApp()', () => {
+        // 1. deserializeSessions caps item count and rejects oversized raw payloads
+        const sessions = Array.from({length: 10}, (_, i) => ({
+            id: `sess-${i}-${'x'.repeat(200)}`,
+            startedAt: `2026-12-20T09:${String(i).padStart(2, '0')}:00.000Z`,
+            endedAt: `2026-12-20T09:${String(i + 1).padStart(2, '0')}:00.000Z`,
+            durationSec: 60,
+            phase: 'focus',
+            tag: 'Work',
+            completed: true,
+        }));
+        const raw = JSON.stringify({version: 1, sessions});
+        const capped = deserializeSessions(raw, {maxSessions: 3});
+        assertEqual(capped.length, 3);
+        assert(capped[0].id.startsWith('sess-7-'), 'Should retain most recent sessions when capped');
+        assert(capped[0].id.length <= 128, 'Session id length must be bounded');
+        assertEqual(deserializeSessions(raw, {maxRawBytes: 32}).length, 0);
+
+        // 2. FocusDbusService rate-limits OpenApp() during cooldown window
+        const tracker = new ResourceTracker();
+        let nowMs = 5000;
+        let launchCount = 0;
+        const svc = new FocusDbusService(tracker, {
+            autoExport: false,
+            openAppCooldownMs: 1500,
+            nowFn: () => nowMs,
+            getState: () => ({}),
+            onOpenApp: () => {
+                launchCount += 1;
+                return true;
+            },
+        });
+
+        assertEqual(svc.OpenApp(), true);
+        assertEqual(launchCount, 1);
+
+        nowMs += 500;
+        assertEqual(svc.OpenApp(), false, 'OpenApp() must return false within cooldown window');
+        assertEqual(launchCount, 1);
+
+        nowMs += 1100;
+        assertEqual(svc.OpenApp(), true, 'OpenApp() must succeed again after cooldown expires');
+        assertEqual(launchCount, 2);
+
+        tracker.dispose();
     });
 });

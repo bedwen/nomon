@@ -590,6 +590,10 @@ export class NomonManagerApp {
 
         const isUpdate = Boolean(ext.installedOnDisk);
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
+        if (typeof ext.slug !== 'string' || !/^[a-z][a-z0-9-]*$/.test(ext.slug)) {
+            this._window?.showToast(`Invalid extension identifier for ${displayName}.`);
+            return;
+        }
         this._activePackageActions.add(ext.uuid);
         try {
             await this._window.withActionLoading(
@@ -598,6 +602,7 @@ export class NomonManagerApp {
                     const res = await this._runCommand([
                         GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
                         '--install',
+                        '--',
                         ext.slug,
                     ]);
                     if (this._tracker.disposed)
@@ -622,6 +627,10 @@ export class NomonManagerApp {
             return;
 
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
+        if (typeof ext.slug !== 'string' || !/^[a-z][a-z0-9-]*$/.test(ext.slug)) {
+            this._window?.showToast(`Invalid extension identifier for ${displayName}.`);
+            return;
+        }
         const confirmed = await this._window.confirmUninstall(displayName, ext.uuid);
         if (!confirmed || this._tracker.disposed || this._activePackageActions.has(ext.uuid))
             return;
@@ -641,6 +650,7 @@ export class NomonManagerApp {
                     const res = await this._runCommand([
                         GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
                         '--uninstall',
+                        '--',
                         ext.slug,
                     ]);
                     if (this._tracker.disposed)

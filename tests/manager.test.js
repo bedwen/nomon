@@ -31,7 +31,7 @@ import {
     NOMON_HIGH_CONTRAST_LIGHT_COLORS,
     NOMON_LIGHT_COLORS,
 } from '../shared/designTokens.js';
-import {readTextFile} from '../shared/async.js';
+import {execCommand, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     EXT_STATE,
@@ -2653,6 +2653,92 @@ describe('Nomon Manager - Polish (Light/HC Palettes, Narrow Nav & Shortcuts, Bus
         assertEqual(win._depsUpdatesBtn.visible, false);
 
         tracker.dispose();
+    });
+
+    test('managerWindow disables Pango markup on dependency rows and manager/build/install scripts harden inputs', async () => {
+        // 1. managerWindow.js sets use_markup: false on dependency ActionRows
+        const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
+        const depRowIdx = winSrc.indexOf('_createDependencyRow(item)');
+        assert(depRowIdx !== -1, 'Expected _createDependencyRow in managerWindow.js');
+        const depRowSnippet = winSrc.slice(depRowIdx, depRowIdx + 260);
+        assert(
+            depRowSnippet.includes('use_markup: false'),
+            '_createDependencyRow must set use_markup: false on Adw.ActionRow'
+        );
+
+        // 2. tools/manager.js validates ext.slug and passes -- terminator to build.sh
+        const execCalls = [];
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            exec: async argv => {
+                execCalls.push(argv);
+                return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+            },
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+
+        await app._handleInstallExtension({
+            slug: '../evil',
+            uuid: 'evil@nomon.local',
+            name: 'Evil',
+            installedOnDisk: false,
+            status: {isActive: false},
+        });
+        assertEqual(execCalls.length, 0, 'Invalid slug must not invoke build.sh');
+        assert(mockWindow.toasts.some(t => t.includes('Invalid extension identifier')));
+
+        await app._handleInstallExtension({
+            slug: 'clip',
+            uuid: 'clip@nomon.local',
+            name: 'Nomon Clip',
+            installedOnDisk: false,
+            status: {isActive: false},
+        });
+        assertEqual(execCalls.length, 1);
+        assertDeepEqual(execCalls[0].slice(-3), ['--install', '--', 'clip']);
+
+        await app._handleUninstallExtension({
+            slug: 'clip',
+            uuid: 'clip@nomon.local',
+            name: 'Nomon Clip',
+            installedOnDisk: true,
+            status: {isActive: false},
+        });
+        assertEqual(execCalls.length, 2);
+        assertDeepEqual(execCalls[1].slice(-3), ['--uninstall', '--', 'clip']);
+        app._onShutdown();
+
+        // 3. scripts/build.sh rejects invalid TARGET slugs and unknown options
+        const badSlugRes = await execCommand(['./scripts/build.sh', '--build', '--', '../evil']);
+        assertEqual(badSlugRes.ok, false, 'build.sh must reject traversal TARGET');
+        const badFlagRes = await execCommand(['./scripts/build.sh', '--unknown-flag']);
+        assertEqual(badFlagRes.ok, false, 'build.sh must reject unknown flags');
+
+        // 4. scripts/install-focus-app.sh safely handles spaces, $, and & in paths
+        const tmpHome = GLib.dir_make_tmp('nomon-install-test-XXXXXX');
+        try {
+            const trickyHome = GLib.build_filenamev([tmpHome, 'home dir & $USER']);
+            GLib.mkdir_with_parents(trickyHome, 0o700);
+            const res = await execCommand([
+                '/usr/bin/env',
+                `HOME=${trickyHome}`,
+                `XDG_DATA_HOME=${GLib.build_filenamev([trickyHome, '.local', 'share'])}`,
+                './scripts/install-focus-app.sh',
+                '--install',
+            ]);
+            assertEqual(res.ok, true, `install-focus-app.sh failed: ${res.stderr}`);
+            const wrapperPath = GLib.build_filenamev([trickyHome, '.local', 'bin', 'nomon-focus']);
+            const desktopPath = GLib.build_filenamev([trickyHome, '.local', 'share', 'applications', 'local.nomon.Focus.desktop']);
+            const desktopContent = await readTextFile(desktopPath);
+            assert(
+                desktopContent.includes(`Exec=${wrapperPath}`),
+                `Desktop Exec line must contain literal wrapper path without & expansion: ${desktopContent}`
+            );
+            const syntaxCheck = await execCommand(['bash', '-n', wrapperPath]);
+            assertEqual(syntaxCheck.ok, true, `Generated wrapper script must have valid bash syntax: ${syntaxCheck.stderr}`);
+        } finally {
+            await execCommand(['rm', '-rf', '--', tmpHome]);
+        }
     });
 });
 

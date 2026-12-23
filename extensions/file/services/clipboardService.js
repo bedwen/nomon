@@ -17,6 +17,10 @@ Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.OutputStream.prototype, 'close_async', 'close_finish');
 
 const textDecoder = new TextDecoder('utf-8');
+const textEncoder = new TextEncoder();
+
+export const MAX_CLIPBOARD_BYTES = 256 * 1024;
+export const TRANSFER_TIMEOUT_MS = 2000;
 
 const URI_MIME_CANDIDATES = [
     'x-special/gnome-copied-files',
@@ -76,53 +80,199 @@ export class ClipboardService {
     }
 
     /**
-     * Reads raw content for a single MIME type from St.Clipboard asynchronously.
+     * Reads raw content for a single MIME type from St.Clipboard asynchronously
+     * with byte-size and timeout bounds.
      *
      * @param {string} mimeType
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @param {object} [options]
+     * @param {number} [options.maxBytes=MAX_CLIPBOARD_BYTES]
+     * @param {number} [options.timeoutMs=TRANSFER_TIMEOUT_MS]
      * @returns {Promise<string|null>}
      */
-    _getContent(mimeType) {
+    _getContent(
+        mimeType,
+        cancellable = null,
+        {maxBytes = MAX_CLIPBOARD_BYTES, timeoutMs = TRANSFER_TIMEOUT_MS} = {}
+    ) {
         return new Promise(resolve => {
-            if (!this._clipboard || typeof this._clipboard.get_content !== 'function') {
+            if (
+                cancellable?.is_cancelled() ||
+                this._tracker?.disposed ||
+                !this._clipboard ||
+                typeof this._clipboard.get_content !== 'function'
+            ) {
                 resolve(null);
                 return;
             }
+
+            let settled = false;
+            let timeoutId = 0;
+            let cancelHandlerId = 0;
+
+            const cleanup = () => {
+                if (timeoutId) {
+                    if (typeof this._tracker?.removeSource === 'function')
+                        this._tracker.removeSource(timeoutId);
+                    else
+                        GLib.Source.remove(timeoutId);
+                    timeoutId = 0;
+                }
+                if (cancelHandlerId && cancellable) {
+                    const id = cancelHandlerId;
+                    cancelHandlerId = 0;
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        try {
+                            cancellable.disconnect(id);
+                        } catch {
+                            // Already disconnected
+                        }
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+            };
+
+            const settle = value => {
+                if (settled)
+                    return;
+                settled = true;
+                cleanup();
+                resolve(value);
+            };
+
+            if (cancellable)
+                cancelHandlerId = cancellable.connect(() => settle(null));
+
+            if (timeoutMs > 0) {
+                const onTimeout = () => {
+                    timeoutId = 0;
+                    settle(null);
+                    return false;
+                };
+                timeoutId = typeof this._tracker?.timeout === 'function'
+                    ? this._tracker.timeout(timeoutMs, onTimeout)
+                    : GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+                        onTimeout();
+                        return GLib.SOURCE_REMOVE;
+                    });
+            }
+
             try {
                 this._clipboard.get_content(St.ClipboardType.CLIPBOARD, mimeType, (_cb, bytes) => {
-                    if (!bytes) {
-                        resolve(null);
+                    if (!bytes || cancellable?.is_cancelled() || this._tracker?.disposed) {
+                        settle(null);
                         return;
                     }
                     try {
+                        const size = bytes.get_size?.() ?? 0;
+                        if (size <= 0 || (Number.isFinite(maxBytes) && maxBytes > 0 && size > maxBytes)) {
+                            settle(null);
+                            return;
+                        }
                         const data = bytes.get_data();
-                        resolve(data ? textDecoder.decode(data) : null);
+                        settle(data ? textDecoder.decode(data) : null);
                     } catch {
-                        resolve(null);
+                        settle(null);
                     }
                 });
             } catch {
-                resolve(null);
+                settle(null);
             }
         });
     }
 
     /**
-     * Reads plain clipboard text as a fallback when MIME content is unavailable.
+     * Reads plain clipboard text as a fallback when MIME content is unavailable,
+     * with byte-size and timeout bounds.
      *
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @param {object} [options]
+     * @param {number} [options.maxBytes=MAX_CLIPBOARD_BYTES]
+     * @param {number} [options.timeoutMs=TRANSFER_TIMEOUT_MS]
      * @returns {Promise<string|null>}
      */
-    _getText() {
+    _getText(
+        cancellable = null,
+        {maxBytes = MAX_CLIPBOARD_BYTES, timeoutMs = TRANSFER_TIMEOUT_MS} = {}
+    ) {
         return new Promise(resolve => {
-            if (!this._clipboard || typeof this._clipboard.get_text !== 'function') {
+            if (
+                cancellable?.is_cancelled() ||
+                this._tracker?.disposed ||
+                !this._clipboard ||
+                typeof this._clipboard.get_text !== 'function'
+            ) {
                 resolve(null);
                 return;
             }
+
+            let settled = false;
+            let timeoutId = 0;
+            let cancelHandlerId = 0;
+
+            const cleanup = () => {
+                if (timeoutId) {
+                    if (typeof this._tracker?.removeSource === 'function')
+                        this._tracker.removeSource(timeoutId);
+                    else
+                        GLib.Source.remove(timeoutId);
+                    timeoutId = 0;
+                }
+                if (cancelHandlerId && cancellable) {
+                    const id = cancelHandlerId;
+                    cancelHandlerId = 0;
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        try {
+                            cancellable.disconnect(id);
+                        } catch {
+                            // Already disconnected
+                        }
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+            };
+
+            const settle = value => {
+                if (settled)
+                    return;
+                settled = true;
+                cleanup();
+                resolve(value);
+            };
+
+            if (cancellable)
+                cancelHandlerId = cancellable.connect(() => settle(null));
+
+            if (timeoutMs > 0) {
+                const onTimeout = () => {
+                    timeoutId = 0;
+                    settle(null);
+                    return false;
+                };
+                timeoutId = typeof this._tracker?.timeout === 'function'
+                    ? this._tracker.timeout(timeoutMs, onTimeout)
+                    : GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+                        onTimeout();
+                        return GLib.SOURCE_REMOVE;
+                    });
+            }
+
             try {
                 this._clipboard.get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
-                    resolve(typeof text === 'string' ? text : null);
+                    if (typeof text !== 'string' || cancellable?.is_cancelled() || this._tracker?.disposed) {
+                        settle(null);
+                        return;
+                    }
+                    if (Number.isFinite(maxBytes) && maxBytes > 0) {
+                        if (text.length > maxBytes || textEncoder.encode(text).length > maxBytes) {
+                            settle(null);
+                            return;
+                        }
+                    }
+                    settle(text);
                 });
             } catch {
-                resolve(null);
+                settle(null);
             }
         });
     }
@@ -137,7 +287,7 @@ export class ClipboardService {
         for (const mime of URI_MIME_CANDIDATES) {
             if (cancellable?.is_cancelled())
                 return [];
-            const raw = await this._getContent(mime);
+            const raw = await this._getContent(mime, cancellable);
             const parsed = parseUriList(raw);
             if (parsed.length > 0) {
                 const existing = await filterExistingFiles(parsed, cancellable);
@@ -149,7 +299,7 @@ export class ClipboardService {
         if (cancellable?.is_cancelled())
             return [];
 
-        const text = await this._getText();
+        const text = await this._getText(cancellable);
         const fallbackPaths = parseUriList(text);
         if (fallbackPaths.length > 0)
             return filterExistingFiles(fallbackPaths, cancellable);
@@ -159,38 +309,131 @@ export class ClipboardService {
 
     /**
      * Reads raw content for a single MIME type from Mutter's SELECTION_DND
-     * offer asynchronously (Wayland and X11 Nautilus drags).
+     * offer asynchronously (Wayland and X11 Nautilus drags) with an explicit
+     * byte cap and timeout.
      *
      * @param {Meta.Selection} selection
      * @param {string} mimeType
-     * @param {Gio.Cancellable|null} cancellable
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @param {object} [options]
+     * @param {number} [options.maxBytes=MAX_CLIPBOARD_BYTES]
+     * @param {number} [options.timeoutMs=TRANSFER_TIMEOUT_MS]
      * @returns {Promise<string|null>}
      */
-    async _transferDndSelection(selection, mimeType, cancellable = null) {
+    async _transferDndSelection(
+        selection,
+        mimeType,
+        cancellable = null,
+        {maxBytes = MAX_CLIPBOARD_BYTES, timeoutMs = TRANSFER_TIMEOUT_MS} = {}
+    ) {
+        if (cancellable?.is_cancelled() || this._tracker?.disposed)
+            return null;
+
         const stream = Gio.MemoryOutputStream.new_resizable();
+        const transferCancellable = new Gio.Cancellable();
+        const byteLimit = Number.isFinite(maxBytes) && maxBytes > 0
+            ? Math.floor(maxBytes)
+            : MAX_CLIPBOARD_BYTES;
+
+        let timeoutId = 0;
+        let cancelHandlerId = 0;
+
+        const cleanup = () => {
+            if (timeoutId) {
+                if (typeof this._tracker?.removeSource === 'function')
+                    this._tracker.removeSource(timeoutId);
+                else
+                    GLib.Source.remove(timeoutId);
+                timeoutId = 0;
+            }
+            if (cancelHandlerId && cancellable) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    try {
+                        cancellable.disconnect(id);
+                    } catch {
+                        // Already disconnected
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+        };
+
         try {
+            if (cancellable) {
+                cancelHandlerId = cancellable.connect(() => {
+                    try {
+                        transferCancellable.cancel();
+                    } catch {
+                        // Already cancelled
+                    }
+                });
+            }
+
             await new Promise((resolve, reject) => {
+                let settled = false;
+                const finish = (ok, err = null) => {
+                    if (settled)
+                        return;
+                    settled = true;
+                    cleanup();
+                    if (ok)
+                        resolve();
+                    else
+                        reject(err ?? new Error('DnD transfer failed'));
+                };
+
+                if (timeoutMs > 0) {
+                    const onTimeout = () => {
+                        timeoutId = 0;
+                        try {
+                            transferCancellable.cancel();
+                        } catch {
+                            // Already cancelled
+                        }
+                        finish(false, new Error('DnD transfer timed out'));
+                        return false;
+                    };
+                    timeoutId = typeof this._tracker?.timeout === 'function'
+                        ? this._tracker.timeout(timeoutMs, onTimeout)
+                        : GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+                            onTimeout();
+                            return GLib.SOURCE_REMOVE;
+                        });
+                }
+
                 selection.transfer_async(
                     Meta.SelectionType.SELECTION_DND,
                     mimeType,
-                    -1,
+                    byteLimit + 1,
                     stream,
-                    cancellable,
+                    transferCancellable,
                     (_sel, res) => {
                         try {
                             selection.transfer_finish(res);
-                            resolve();
+                            finish(true);
                         } catch (err) {
-                            reject(err);
+                            finish(false, err);
                         }
                     }
                 );
             });
+
+            if (cancellable?.is_cancelled() || transferCancellable.is_cancelled() || this._tracker?.disposed) {
+                await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+                return null;
+            }
+
             await stream.close_async(GLib.PRIORITY_DEFAULT, null);
             const bytes = stream.steal_as_bytes();
-            const data = bytes?.get_data?.();
+            const size = bytes?.get_size?.() ?? 0;
+            if (size <= 0 || size > byteLimit)
+                return null;
+            const data = bytes.get_data();
             return data ? textDecoder.decode(data) : null;
         } catch {
+            cleanup();
             await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
             return null;
         }

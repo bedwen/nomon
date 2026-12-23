@@ -8,33 +8,15 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {ensureDirectoryAsync, readTextFile} from '../../../shared/async.js';
+import {ensureDirectoryAsync, readTextFile, writeTextFile} from '../../../shared/async.js';
 import {
     appendSession,
     deserializeSessions,
     serializeSessions,
 } from '../../../shared/focusSessionsLogic.js';
 
-Gio._promisify(
-    Gio.File.prototype,
-    'replace_contents_bytes_async',
-    'replace_contents_finish'
-);
-
 const OWNER_DIR_MODE = 0o700;
-const textEncoder = new TextEncoder();
-
-async function writePrivateTextFile(path, content, cancellable = null) {
-    const file = Gio.File.new_for_path(path);
-    const bytes = new GLib.Bytes(textEncoder.encode(content));
-    await file.replace_contents_bytes_async(
-        bytes,
-        null,
-        false,
-        Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
-        cancellable
-    );
-}
+const MAX_SESSIONS_FILE_BYTES = 4 * 1024 * 1024;
 
 export class FocusSessionFileService {
     constructor(tracker, {onChanged = null, baseDir = null} = {}) {
@@ -100,7 +82,9 @@ export class FocusSessionFileService {
 
     async loadSessions(cancellable = null) {
         try {
-            const raw = await readTextFile(this._sessionsPath, cancellable);
+            const raw = await readTextFile(this._sessionsPath, cancellable, {
+                maxBytes: MAX_SESSIONS_FILE_BYTES,
+            });
             return deserializeSessions(raw);
         } catch {
             return [];
@@ -120,7 +104,7 @@ export class FocusSessionFileService {
                 const current = await this.loadSessions();
                 const updated = appendSession(current, sessionRecord);
                 latest = updated;
-                await writePrivateTextFile(this._sessionsPath, serializeSessions(updated));
+                await writeTextFile(this._sessionsPath, serializeSessions(updated), {privateOnly: true});
             } catch (err) {
                 console.error('[Nomon Focus App] Failed to save session:', err);
             }

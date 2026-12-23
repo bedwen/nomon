@@ -26,6 +26,8 @@ import {
     execCommand,
     listDirectory,
     readTextFile,
+    setModeNoFollowAsync,
+    writeBytesFile,
     writeTextFile,
 } from '../shared/async.js';
 
@@ -120,6 +122,74 @@ describe('shared/async.js - Async I/O & Subprocess Helpers', () => {
             const info4 = Gio.File.new_for_path(path4Arg).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
             assertEqual(info4.get_attribute_uint32('unix::mode') & 0o777, 0o600);
             assertEqual(await readTextFile(path4Arg), 'second');
+
+            // privateOnly alias and writeBytesFile create 0600 files atomically
+            const pathPrivateOnly = GLib.build_filenamev([tmpDir, 'secret-only.json']);
+            await writeTextFile(pathPrivateOnly, '{"ok":true}', null, {privateOnly: true});
+            const infoPrivateOnly = Gio.File.new_for_path(pathPrivateOnly).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+            assertEqual(infoPrivateOnly.get_attribute_uint32('unix::mode') & 0o777, 0o600);
+
+            const binPath = GLib.build_filenamev([tmpDir, 'secret.bin']);
+            await writeBytesFile(binPath, new Uint8Array([0x89, 0x50, 0x4e, 0x47]), null, {privateOnly: true});
+            const infoBin = Gio.File.new_for_path(binPath).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+            assertEqual(infoBin.get_attribute_uint32('unix::mode') & 0o777, 0o600);
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('readTextFile() enforces maxBytes limit before loading oversized files', async () => {
+        const tmpDir = createTempDir();
+        try {
+            const filePath = GLib.build_filenamev([tmpDir, 'bounded.txt']);
+            await writeTextFile(filePath, '0123456789');
+
+            assertEqual(await readTextFile(filePath, {maxBytes: 10}), '0123456789');
+            assertEqual(await readTextFile(filePath, null, {maxBytes: 16}), '0123456789');
+
+            const tooLargeErr = await assertRejects(() => readTextFile(filePath, {maxBytes: 5}));
+            assert(tooLargeErr instanceof RangeError, `Expected RangeError, got ${tooLargeErr}`);
+
+            const badLimitErr = await assertRejects(() => readTextFile(filePath, {maxBytes: -1}));
+            assert(badLimitErr instanceof RangeError, `Expected RangeError for invalid maxBytes, got ${badLimitErr}`);
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('setModeNoFollowAsync() and ensureDirectoryAsync() tighten existing dirs and refuse symlinks', async () => {
+        const tmpDir = createTempDir();
+        try {
+            // Pre-existing 0755 directory is tightened to 0700 on EXISTS
+            const existingDir = GLib.build_filenamev([tmpDir, 'existing-loose']);
+            const dirFile = Gio.File.new_for_path(existingDir);
+            dirFile.make_directory(null);
+            const looseAttr = new Gio.FileInfo();
+            looseAttr.set_attribute_uint32('unix::mode', 0o755);
+            dirFile.set_attributes_from_info(looseAttr, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+
+            await ensureDirectoryAsync(existingDir, null, 0o700);
+            const tightenedInfo = dirFile.query_info('unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            assertEqual(tightenedInfo.get_attribute_uint32('unix::mode') & 0o777, 0o700);
+
+            // Symlink pointing to a 0755 directory must be rejected without altering target mode
+            const realTarget = GLib.build_filenamev([tmpDir, 'real-target']);
+            const realTargetFile = Gio.File.new_for_path(realTarget);
+            realTargetFile.make_directory(null);
+            realTargetFile.set_attributes_from_info(looseAttr, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+
+            const linkPath = GLib.build_filenamev([tmpDir, 'link-to-target']);
+            Gio.File.new_for_path(linkPath).make_symbolic_link(realTarget, null);
+
+            await assertRejects(() => setModeNoFollowAsync(linkPath, 0o700));
+            await assertRejects(() => ensureDirectoryAsync(linkPath, null, 0o700));
+
+            const afterInfo = realTargetFile.query_info('unix::mode', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            assertEqual(afterInfo.get_attribute_uint32('unix::mode') & 0o777, 0o755);
+
+            // Missing path propagates error instead of silently swallowing
+            const missingPath = GLib.build_filenamev([tmpDir, 'does-not-exist']);
+            await assertRejects(() => setModeNoFollowAsync(missingPath, 0o600));
         } finally {
             removeDirRecursive(tmpDir);
         }

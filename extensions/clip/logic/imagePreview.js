@@ -5,6 +5,8 @@
  * Zero GI/Shell/service dependencies.
  */
 
+import {parseColorLiteral} from './clipClassifier.js';
+
 export const KIND_ICONS = Object.freeze({
     text: 'text-x-generic-symbolic',
     code: 'utilities-terminal-symbolic',
@@ -88,11 +90,14 @@ export function buildImageThumbnailStyle(fileUri) {
  *   | {type: 'icon', iconName: string}}
  */
 export function resolveItemPreviewModel(item, {resolveImagePath, pathToFileUri} = {}) {
-    if (item?.kind === 'color' && item.colorValue) {
-        return {
-            type: 'color',
-            colorValue: item.colorValue,
-        };
+    if (item?.kind === 'color' && typeof item.colorValue === 'string') {
+        const safeColor = parseColorLiteral(item.colorValue.trim());
+        if (safeColor) {
+            return {
+                type: 'color',
+                colorValue: safeColor,
+            };
+        }
     }
 
     if (item?.kind === 'image') {
