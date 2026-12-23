@@ -23,7 +23,7 @@ jobs:
 
     steps:
       - name: Checkout main branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 1
@@ -60,12 +60,12 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/update-changelog.mjs --apply \
-            --updates docs/updates.json \
-            --date "$MERGE_DATE" \
-            --pr-number "$PR_NUMBER" \
-            --pr-title "$PR_TITLE" \
-            --pr-body-file "$META_DIR/body.txt" \
-            --files-file "$META_DIR/files.txt"
+            --updates=docs/updates.json \
+            --date="$MERGE_DATE" \
+            --pr-number="$PR_NUMBER" \
+            --pr-title="$PR_TITLE" \
+            --pr-body-file="$META_DIR/body.txt" \
+            --files-file="$META_DIR/files.txt"
 
       - name: Validate docs/updates.json schema and OPSEC rules
         run: node scripts/update-changelog.mjs --validate docs/updates.json

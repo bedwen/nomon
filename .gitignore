@@ -30,8 +30,6 @@ gschemas.compiled
 .agents/
 .agent/
 .gemini/
-.stitch/
-.stitch.json
 .DS_Store
 Thumbs.db
 *.swp
