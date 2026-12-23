@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>nomon</title>
   <meta name="description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta property="og:title" content="nomon">
@@ -31,7 +32,7 @@
         <a href="#suite">Suite</a>
         <a href="#install" class="hide-sm">Install</a>
         <a href="#about" class="hide-sm">About</a>
-        <a href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">GitHub ↗</a>
+        <a href="https://github.com/bedwen/nomon" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       </nav>
     </div>
   </header>
@@ -797,8 +798,8 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
         <div class="about-note">
           <span>Targets GNOME Shell 50–51 and GTK 4 / Libadwaita. Licensed under <code>GPL-3.0-or-later</code>.</span>
           <span class="about-links">
-            <a class="text-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">Source on GitHub ↗</a>
-            <a class="text-link" href="https://github.com/bedwen/nomon/issues" target="_blank" rel="noreferrer">Report an issue ↗</a>
+            <a class="text-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noopener noreferrer">Source on GitHub ↗</a>
+            <a class="text-link" href="https://github.com/bedwen/nomon/issues" target="_blank" rel="noopener noreferrer">Report an issue ↗</a>
           </span>
         </div>
       </div>
@@ -811,7 +812,7 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
       <div class="footer-meta">
         <span>GPL-3.0-or-later</span>
         <span>GNOME Shell 50–51</span>
-        <a class="footer-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noreferrer">GitHub ↗</a>
+        <a class="footer-link" href="https://github.com/bedwen/nomon" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       </div>
     </div>
   </footer>

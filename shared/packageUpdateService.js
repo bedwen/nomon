@@ -15,6 +15,7 @@ import GLib from 'gi://GLib';
 import {dbusCall, disconnectCancellableHandler, execCommand} from './async.js';
 import {
     SECURITY_TOOL_SPECS,
+    WEEKLY_CHECK_INTERVAL_SEC,
     evaluateToolUpdateStatus,
     getDependenciesForExtension,
     parseAptUpgradable,
@@ -23,6 +24,8 @@ import {
     parsePacmanQu,
     parseZypperUpdates,
 } from './packageUpdatesLogic.js';
+
+Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 
 const PK_BUS_NAME = 'org.freedesktop.PackageKit';
 const PK_ROOT_PATH = '/org/freedesktop/PackageKit';
@@ -33,13 +36,127 @@ const DEFAULT_PK_CREATE_TIMEOUT_MS = 4000;
 const DEFAULT_PK_GET_UPDATES_TIMEOUT_MS = 5000;
 const DEFAULT_PK_TOTAL_TIMEOUT_MS = 6000;
 
-function createEmptyResult() {
+const CACHE_STAMP_PATHS = Object.freeze({
+    apt: [
+        '/var/lib/apt/periodic/update-success-stamp',
+        '/var/cache/apt/pkgcache.bin',
+        '/var/lib/apt/lists',
+    ],
+    dnf: [
+        '/var/cache/dnf',
+        '/var/cache/libdnf5',
+    ],
+    pacman: [
+        '/var/lib/pacman/sync',
+    ],
+    zypper: [
+        '/var/cache/zypp/raw',
+    ],
+    packagekit: [
+        '/var/lib/PackageKit/transactions.db',
+        '/var/lib/apt/periodic/update-success-stamp',
+        '/var/cache/apt/pkgcache.bin',
+        '/var/cache/dnf',
+        '/var/cache/libdnf5',
+        '/var/lib/pacman/sync',
+        '/var/cache/zypp/raw',
+    ],
+});
+
+const SOFTWARE_UPDATER_CANDIDATES = Object.freeze([
+    Object.freeze({id: 'gnome-software', binary: 'gnome-software', args: ['--mode=updates']}),
+    Object.freeze({id: 'update-manager', binary: 'update-manager', args: []}),
+]);
+
+function formatCacheAge(ageSeconds) {
+    if (!Number.isFinite(ageSeconds) || ageSeconds < 0)
+        return null;
+    if (ageSeconds < 60)
+        return 'just now';
+    if (ageSeconds < 3600)
+        return `${Math.floor(ageSeconds / 60)}m ago`;
+    if (ageSeconds < 86400)
+        return `${Math.floor(ageSeconds / 3600)}h ago`;
+    return `${Math.floor(ageSeconds / 86400)}d ago`;
+}
+
+function buildCacheHint({backend, cacheQueryFailed, cacheAgeSeconds, cacheStale}) {
+    if (backend === 'local-only') {
+        if (cacheQueryFailed)
+            return 'Local package cache query failed — checked offline against local version baselines only';
+        return 'Checked offline against local version baselines only (no local package cache available)';
+    }
+
+    const ageLabel = formatCacheAge(cacheAgeSeconds);
+    if (ageLabel) {
+        return cacheStale
+            ? `Checked offline via ${backend} local cache (updated ${ageLabel} — cache may be stale)`
+            : `Checked offline via ${backend} local cache (updated ${ageLabel})`;
+    }
+
+    return `Checked offline via ${backend} local cache (cache age unknown)`;
+}
+
+async function probeCacheAgeSeconds(backend, nowSec, cancellable = null, deps = {}) {
+    if (cancellable?.is_cancelled() || backend === 'local-only')
+        return null;
+
+    if (typeof deps.getCacheTimestampSec === 'function') {
+        try {
+            const ts = await deps.getCacheTimestampSec(backend, cancellable);
+            if (Number.isFinite(ts) && ts > 0)
+                return Math.max(0, Math.floor(nowSec - ts));
+            return null;
+        } catch {
+            return null;
+        }
+    }
+
+    const paths = CACHE_STAMP_PATHS[backend] ?? [];
+    let newestSec = null;
+
+    for (const cachePath of paths) {
+        if (cancellable?.is_cancelled())
+            return null;
+        try {
+            const file = Gio.File.new_for_path(cachePath);
+            const info = await file.query_info_async(
+                'time::modified',
+                Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+            const dt = info?.get_modification_date_time?.();
+            const mtimeSec = dt ? dt.to_unix() : null;
+            if (Number.isFinite(mtimeSec) && mtimeSec > 0 && mtimeSec <= nowSec + 60) {
+                if (newestSec === null || mtimeSec > newestSec)
+                    newestSec = mtimeSec;
+            }
+        } catch {
+            // Missing or unreadable cache path — continue checking remaining candidates
+        }
+    }
+
+    return newestSec !== null ? Math.max(0, Math.floor(nowSec - newestSec)) : null;
+}
+
+function createEmptyResult(cacheQueryFailed = false) {
     return {
         backend: 'local-only',
         reports: [],
         pendingCount: 0,
         securityPendingCount: 0,
         checkedAt: Math.floor(Date.now() / 1000),
+        offline: true,
+        cacheQueryFailed,
+        cacheAgeSeconds: null,
+        cacheStale: false,
+        cacheHint: buildCacheHint({
+            backend: 'local-only',
+            cacheQueryFailed,
+            cacheAgeSeconds: null,
+            cacheStale: false,
+        }),
     };
 }
 
@@ -49,15 +166,15 @@ function createEmptyResult() {
  *
  * @param {Gio.Cancellable|null} cancellable
  * @param {object} deps
- * @returns {Promise<Map<string, object>|null>}
+ * @returns {Promise<{updates: Map<string, object>|null, failed: boolean}>}
  */
 async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
     if (cancellable?.is_cancelled())
-        return null;
+        return {updates: null, failed: false};
 
     const systemBus = deps.getSystemBus ? deps.getSystemBus() : Gio.DBus.system;
     if (!systemBus)
-        return null;
+        return {updates: null, failed: false};
 
     const callDbus = deps.dbusCallFn ?? dbusCall;
     const pkCreateTimeoutMs = deps.pkCreateTimeoutMs ?? DEFAULT_PK_CREATE_TIMEOUT_MS;
@@ -81,13 +198,13 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
         const unpacked = reply?.deepUnpack?.();
         txPath = Array.isArray(unpacked) ? unpacked[0] : null;
     } catch {
-        return null;
+        return {updates: null, failed: !cancellable?.is_cancelled()};
     }
 
     if (!txPath || cancellable?.is_cancelled())
-        return null;
+        return {updates: null, failed: !cancellable?.is_cancelled()};
 
-    return new Promise(resolve => {
+    const updates = await new Promise(resolve => {
         const entries = [];
         let pkgSubId = 0;
         let finishSubId = 0;
@@ -195,6 +312,11 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
             }
         ).catch(() => done(null, false));
     });
+
+    return {
+        updates,
+        failed: updates === null && !cancellable?.is_cancelled(),
+    };
 }
 
 /**
@@ -202,70 +324,75 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
  *
  * @param {Gio.Cancellable|null} cancellable
  * @param {object} deps
- * @returns {Promise<{backend: string, updates: Map<string, object>}>}
+ * @returns {Promise<{backend: string, updates: Map<string, object>, failed: boolean}>}
  */
 async function queryDistroCliCacheOnly(cancellable = null, deps = {}) {
     const findProgram = deps.findProgramInPath ?? (name => GLib.find_program_in_path(name));
     const runCommand = deps.execCommandFn ?? execCommand;
+    let attempted = false;
 
     if (cancellable?.is_cancelled())
-        return {backend: 'local-only', updates: new Map()};
+        return {backend: 'local-only', updates: new Map(), failed: false};
 
     if (findProgram('apt')) {
+        attempted = true;
         try {
             const res = await runCommand(['apt', 'list', '--upgradable'], {cancellable, timeoutMs: 8000});
             if (res.ok)
-                return {backend: 'apt', updates: parseAptUpgradable(res.stdout)};
+                return {backend: 'apt', updates: parseAptUpgradable(res.stdout), failed: false};
         } catch {
             // Fall through
         }
     }
 
     if (cancellable?.is_cancelled())
-        return {backend: 'local-only', updates: new Map()};
+        return {backend: 'local-only', updates: new Map(), failed: false};
 
     if (findProgram('dnf')) {
+        attempted = true;
         try {
             // dnf check-update exits with 100 when updates are available, 0 when none
             const res = await runCommand(['dnf', 'check-update', '--cacheonly', '-q'], {cancellable, timeoutMs: 8000});
             if (res.exitStatus === 0 || res.exitStatus === 100)
-                return {backend: 'dnf', updates: parseDnfCheckUpdate(res.stdout)};
+                return {backend: 'dnf', updates: parseDnfCheckUpdate(res.stdout), failed: false};
         } catch {
             // Fall through
         }
     }
 
     if (cancellable?.is_cancelled())
-        return {backend: 'local-only', updates: new Map()};
+        return {backend: 'local-only', updates: new Map(), failed: false};
 
     if (findProgram('pacman')) {
+        attempted = true;
         try {
             const res = await runCommand(['pacman', '-Qu'], {cancellable, timeoutMs: 6000});
             // pacman -Qu exits 0 when updates exist, 1 when up to date
             if (res.exitStatus === 0 || res.exitStatus === 1)
-                return {backend: 'pacman', updates: parsePacmanQu(res.stdout)};
+                return {backend: 'pacman', updates: parsePacmanQu(res.stdout), failed: false};
         } catch {
             // Fall through
         }
     }
 
     if (cancellable?.is_cancelled())
-        return {backend: 'local-only', updates: new Map()};
+        return {backend: 'local-only', updates: new Map(), failed: false};
 
     if (findProgram('zypper')) {
+        attempted = true;
         try {
             const res = await runCommand(
                 ['zypper', '--non-interactive', '--no-refresh', 'list-updates'],
                 {cancellable, timeoutMs: 8000}
             );
             if (res.ok)
-                return {backend: 'zypper', updates: parseZypperUpdates(res.stdout)};
+                return {backend: 'zypper', updates: parseZypperUpdates(res.stdout), failed: false};
         } catch {
             // Fall through
         }
     }
 
-    return {backend: 'local-only', updates: new Map()};
+    return {backend: 'local-only', updates: new Map(), failed: attempted && !cancellable?.is_cancelled()};
 }
 
 /**
@@ -405,6 +532,8 @@ export class PackageUpdateService {
             pkTimeoutMs: options.pkTimeoutMs ?? DEFAULT_PK_TOTAL_TIMEOUT_MS,
             pkCreateTimeoutMs: options.pkCreateTimeoutMs ?? DEFAULT_PK_CREATE_TIMEOUT_MS,
             pkGetUpdatesTimeoutMs: options.pkGetUpdatesTimeoutMs ?? DEFAULT_PK_GET_UPDATES_TIMEOUT_MS,
+            getCacheTimestampSec: options.getCacheTimestampSec ?? null,
+            nowSec: options.nowSec ?? (() => Math.floor(Date.now() / 1000)),
             spawnDetached: options.spawnDetached ?? (argv => {
                 const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
                 launcher.spawnv(argv);
@@ -418,7 +547,7 @@ export class PackageUpdateService {
      *
      * @param {Array<object>} [specs=SECURITY_TOOL_SPECS]
      * @param {Gio.Cancellable|null} [cancellable=null]
-     * @returns {Promise<{backend: string, reports: Array<object>, pendingCount: number, securityPendingCount: number, checkedAt: number}>}
+     * @returns {Promise<{backend: string, reports: Array<object>, pendingCount: number, securityPendingCount: number, checkedAt: number, offline: boolean, cacheQueryFailed: boolean, cacheAgeSeconds: number|null, cacheStale: boolean, cacheHint: string}>}
      */
     async checkSpecs(specs = SECURITY_TOOL_SPECS, cancellable = null) {
         if (!Array.isArray(specs) || specs.length === 0 || cancellable?.is_cancelled())
@@ -432,7 +561,7 @@ export class PackageUpdateService {
         if (cancellable?.is_cancelled())
             return createEmptyResult();
 
-        const [installedVersions, pkUpdates] = await Promise.all([
+        const [installedVersions, pkResult] = await Promise.all([
             probeLocalVersions(specs, installedBinaries, cancellable, this._deps),
             queryPackageKitCacheOnly(cancellable, this._deps),
         ]);
@@ -440,7 +569,8 @@ export class PackageUpdateService {
             return createEmptyResult();
 
         let backend = 'packagekit';
-        let pendingUpdates = pkUpdates;
+        let pendingUpdates = pkResult.updates;
+        let cacheQueryFailed = false;
 
         if (!pendingUpdates) {
             const fallback = await queryDistroCliCacheOnly(cancellable, this._deps);
@@ -448,7 +578,21 @@ export class PackageUpdateService {
                 return createEmptyResult();
             backend = fallback.backend;
             pendingUpdates = fallback.updates;
+            cacheQueryFailed = backend === 'local-only' && (pkResult.failed || fallback.failed);
         }
+
+        const checkedAt = this._deps.nowSec();
+        const cacheAgeSeconds = await probeCacheAgeSeconds(backend, checkedAt, cancellable, this._deps);
+        if (cancellable?.is_cancelled())
+            return createEmptyResult();
+
+        const cacheStale = cacheAgeSeconds !== null && cacheAgeSeconds >= WEEKLY_CHECK_INTERVAL_SEC;
+        const cacheHint = buildCacheHint({
+            backend,
+            cacheQueryFailed,
+            cacheAgeSeconds,
+            cacheStale,
+        });
 
         const reports = evaluateToolUpdateStatus(specs, {
             installedBinaries,
@@ -468,7 +612,12 @@ export class PackageUpdateService {
             reports,
             pendingCount,
             securityPendingCount,
-            checkedAt: Math.floor(Date.now() / 1000),
+            checkedAt,
+            offline: true,
+            cacheQueryFailed,
+            cacheAgeSeconds,
+            cacheStale,
+            cacheHint,
         };
     }
 
@@ -484,20 +633,45 @@ export class PackageUpdateService {
     }
 
     /**
-     * Launches GNOME Software directly on the Updates page if installed.
+     * Detects the preferred graphical software updater available on PATH
+     * (GNOME Software first, then Ubuntu's update-manager fallback).
      *
-     * @returns {boolean} True if launched, false if GNOME Software is unavailable.
+     * @returns {{id: string, binary: string, path: string, argv: string[]}|null}
+     */
+    detectSoftwareUpdater() {
+        for (const candidate of SOFTWARE_UPDATER_CANDIDATES) {
+            const bin = this._deps.findProgramInPath(candidate.binary);
+            if (bin) {
+                return {
+                    id: candidate.id,
+                    binary: candidate.binary,
+                    path: bin,
+                    argv: [bin, ...candidate.args],
+                };
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Launches GNOME Software on the Updates page or falls back to Ubuntu's
+     * Software Updater (`update-manager`) if installed.
+     *
+     * @returns {boolean} True if an updater was launched, false otherwise.
      */
     openSoftwareUpdates() {
-        const bin = this._deps.findProgramInPath('gnome-software');
-        if (!bin)
-            return false;
+        for (const candidate of SOFTWARE_UPDATER_CANDIDATES) {
+            const bin = this._deps.findProgramInPath(candidate.binary);
+            if (!bin)
+                continue;
 
-        try {
-            this._deps.spawnDetached([bin, '--mode=updates']);
-            return true;
-        } catch {
-            return false;
+            try {
+                this._deps.spawnDetached([bin, ...candidate.args]);
+                return true;
+            } catch {
+                // Fall through to next available updater candidate
+            }
         }
+        return false;
     }
 }

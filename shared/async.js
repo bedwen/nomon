@@ -360,19 +360,43 @@ export async function readTextFile(path, cancellable = null) {
 /**
  * Writes a UTF-8 text file atomically and asynchronously.
  *
+ * Accepts either `(path, content, cancellable, options)` or
+ * `(path, content, options)`. When `options.privateFile` is true, creates the
+ * file with `Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION`
+ * (mode 0600) to avoid a 0644 TOCTOU window.
+ *
  * @param {string} path File path to write.
  * @param {string} content UTF-8 text content.
- * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @param {Gio.Cancellable|{cancellable?: Gio.Cancellable|null, privateFile?: boolean}|null} [cancellableOrOptions=null]
+ * @param {object} [options]
+ * @param {boolean} [options.privateFile=false] Whether to create the file with 0600 permissions.
  * @returns {Promise<void>}
  */
-export async function writeTextFile(path, content, cancellable = null) {
+export async function writeTextFile(path, content, cancellableOrOptions = null, options = {}) {
+    let cancellable = null;
+    let privateFile = false;
+
+    if (cancellableOrOptions instanceof Gio.Cancellable) {
+        cancellable = cancellableOrOptions;
+        privateFile = Boolean(options?.privateFile);
+    } else if (cancellableOrOptions && typeof cancellableOrOptions === 'object') {
+        cancellable = cancellableOrOptions.cancellable ?? null;
+        privateFile = Boolean(cancellableOrOptions.privateFile);
+    } else {
+        privateFile = Boolean(options?.privateFile);
+    }
+
+    const flags = privateFile
+        ? (Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION)
+        : Gio.FileCreateFlags.REPLACE_DESTINATION;
+
     const file = Gio.File.new_for_path(path);
     const bytes = new GLib.Bytes(textEncoder.encode(content));
     await file.replace_contents_bytes_async(
         bytes,
         null,
         false,
-        Gio.FileCreateFlags.REPLACE_DESTINATION,
+        flags,
         cancellable
     );
 }
@@ -387,7 +411,7 @@ export async function writeTextFile(path, content, cancellable = null) {
  * @param {Gio.Cancellable|null} [options.cancellable=null] Optional cancellable.
  * @param {string|null} [options.cwd=null] Optional working directory.
  * @param {number} [options.timeoutMs=0] Optional timeout in milliseconds (0 = no timeout).
- * @returns {Promise<{ok: boolean, exitStatus: number, stdout: string, stderr: string}>}
+ * @returns {Promise<{ok: boolean, exitStatus: number, termSignal: number|null, stdout: string, stderr: string}>}
  */
 export async function execCommand(argv, {cancellable = null, cwd = null, timeoutMs = 0} = {}) {
     const normalizedTimeout = validateTimeoutMs(timeoutMs);
@@ -419,11 +443,22 @@ export async function execCommand(argv, {cancellable = null, cwd = null, timeout
     );
 
     const ok = proc.get_successful();
-    const exitStatus = proc.get_exit_status();
+    let exitStatus;
+    let termSignal = null;
+
+    if (proc.get_if_exited()) {
+        exitStatus = proc.get_exit_status();
+    } else if (proc.get_if_signaled()) {
+        termSignal = proc.get_term_sig();
+        exitStatus = 128 + termSignal;
+    } else {
+        exitStatus = ok ? 0 : -1;
+    }
 
     return {
         ok,
         exitStatus,
+        termSignal,
         stdout: stdout ?? '',
         stderr: stderr ?? '',
     };

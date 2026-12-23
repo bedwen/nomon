@@ -256,6 +256,53 @@ describe('shared/lifecycle.js - ResourceTracker', () => {
         assertEqual(timerFired, false);
     });
 
+    test('createCancellable() automatically untracks cancelled cancellables and prunes disposed ones', async () => {
+        const tracker = new ResourceTracker();
+
+        for (let i = 0; i < 25; i++) {
+            const c = tracker.createCancellable();
+            assertEqual(tracker._cancellables.size, 1);
+            c.cancel();
+            assertEqual(tracker._cancellables.size, 0, 'Cancelled cancellable should be removed immediately');
+            assertEqual(tracker._cancellableHandlers.size, 0, 'Cancelled cancellable handler should be cleared');
+        }
+
+        // Flush deferred idle disconnects
+        await sleep(30);
+
+        // Disposed cancellables are pruned cleanly without criticals
+        const disposedCancellable = tracker.createCancellable();
+        assertEqual(tracker._cancellables.size, 1);
+        disposedCancellable.run_dispose();
+
+        const liveCancellable = tracker.createCancellable();
+        assertEqual(tracker._cancellables.size, 1, 'Disposed cancellable should be pruned on next createCancellable()');
+        assertEqual(tracker._cancellables.has(liveCancellable), true);
+
+        tracker.dispose();
+        assertEqual(liveCancellable.is_cancelled(), true);
+        assertEqual(tracker._cancellables.size, 0);
+        assertEqual(tracker._cancellableHandlers.size, 0);
+    });
+
+    test('releaseCancellable() untracks a completed cancellable without cancelling it', () => {
+        const tracker = new ResourceTracker();
+        const completed = tracker.createCancellable();
+        const active = tracker.createCancellable();
+        assertEqual(tracker._cancellables.size, 2);
+
+        assertEqual(tracker.releaseCancellable(completed), true);
+        assertEqual(tracker.releaseCancellable(completed), false);
+        assertEqual(tracker.releaseCancellable(null), false);
+        assertEqual(completed.is_cancelled(), false, 'releaseCancellable() must not cancel a completed cancellable');
+        assertEqual(tracker._cancellables.size, 1);
+        assertEqual(tracker._cancellableHandlers.size, 1);
+
+        tracker.dispose();
+        assertEqual(completed.is_cancelled(), false, 'Released cancellable must remain uncancelled after tracker.dispose()');
+        assertEqual(active.is_cancelled(), true, 'Active cancellable must be cancelled on tracker.dispose()');
+    });
+
     test('addCleanup() runs in reverse order and runs immediately if already disposed', () => {
         const tracker = new ResourceTracker();
         const order = [];

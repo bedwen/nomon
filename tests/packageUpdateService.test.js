@@ -456,4 +456,119 @@ describe('shared/packageUpdateService.js - Distro CLI Fallbacks, Extensions & So
         });
         assertEqual(failSvc.openSoftwareUpdates(), false);
     });
+
+    test('detectSoftwareUpdater() and openSoftwareUpdates() fall back to Ubuntu update-manager', () => {
+        // Default Ubuntu desktop without gnome-software: uses update-manager
+        let launchedArgv = null;
+        const ubuntuSvc = new PackageUpdateService({
+            findProgramInPath: name => (name === 'update-manager' ? '/usr/bin/update-manager' : null),
+            spawnDetached: argv => {
+                launchedArgv = argv;
+            },
+        });
+        const detected = ubuntuSvc.detectSoftwareUpdater();
+        assertDeepEqual(detected, {
+            id: 'update-manager',
+            binary: 'update-manager',
+            path: '/usr/bin/update-manager',
+            argv: ['/usr/bin/update-manager'],
+        });
+        assertEqual(ubuntuSvc.openSoftwareUpdates(), true);
+        assertDeepEqual(launchedArgv, ['/usr/bin/update-manager']);
+
+        // When both are installed and gnome-software fails to spawn, falls back to update-manager
+        const attempted = [];
+        const fallbackSvc = new PackageUpdateService({
+            findProgramInPath: name => {
+                if (name === 'gnome-software')
+                    return '/usr/bin/gnome-software';
+                if (name === 'update-manager')
+                    return '/usr/bin/update-manager';
+                return null;
+            },
+            spawnDetached: argv => {
+                attempted.push(argv[0]);
+                if (argv[0] === '/usr/bin/gnome-software')
+                    throw new Error('gnome-software unavailable');
+            },
+        });
+        assertEqual(fallbackSvc.openSoftwareUpdates(), true);
+        assertDeepEqual(attempted, ['/usr/bin/gnome-software', '/usr/bin/update-manager']);
+    });
+
+    test('checkSpecs() surfaces accurate offline, cache-age, stale, and cache-failure hints', async () => {
+        const spec = [SAMPLE_SPECS[0]];
+        const fixedNow = 1_760_000_000;
+
+        // 1. Fresh apt cache (2 hours old)
+        const freshSvc = new PackageUpdateService({
+            systemBus: null,
+            nowSec: () => fixedNow,
+            getCacheTimestampSec: () => fixedNow - 7200,
+            findProgramInPath: name => (name === 'apt' || name === 'gs' ? `/usr/bin/${name}` : null),
+            execCommandFn: async argv => {
+                if (argv[0] === 'gs')
+                    return {ok: true, exitStatus: 0, stdout: '10.02.1\n', stderr: ''};
+                return {ok: true, exitStatus: 0, stdout: 'Listing... Done\n', stderr: ''};
+            },
+        });
+        const freshRes = await freshSvc.checkSpecs(spec);
+        assertEqual(freshRes.offline, true);
+        assertEqual(freshRes.cacheQueryFailed, false);
+        assertEqual(freshRes.cacheAgeSeconds, 7200);
+        assertEqual(freshRes.cacheStale, false);
+        assert(freshRes.cacheHint.includes('apt local cache'), `Unexpected hint: ${freshRes.cacheHint}`);
+        assert(freshRes.cacheHint.includes('2h ago'), `Unexpected hint: ${freshRes.cacheHint}`);
+
+        // 2. Stale apt cache (10 days old)
+        const staleSvc = new PackageUpdateService({
+            systemBus: null,
+            nowSec: () => fixedNow,
+            getCacheTimestampSec: () => fixedNow - (10 * 86400),
+            findProgramInPath: name => (name === 'apt' || name === 'gs' ? `/usr/bin/${name}` : null),
+            execCommandFn: async argv => {
+                if (argv[0] === 'gs')
+                    return {ok: true, exitStatus: 0, stdout: '10.02.1\n', stderr: ''};
+                return {ok: true, exitStatus: 0, stdout: 'Listing... Done\n', stderr: ''};
+            },
+        });
+        const staleRes = await staleSvc.checkSpecs(spec);
+        assertEqual(staleRes.cacheStale, true);
+        assert(staleRes.cacheHint.includes('10d ago'), `Unexpected stale hint: ${staleRes.cacheHint}`);
+        assert(staleRes.cacheHint.includes('may be stale'), `Unexpected stale hint: ${staleRes.cacheHint}`);
+
+        // 3. Failed cache query (PackageKit D-Bus error and no distro CLI fallback)
+        const bus = new StubSystemBus();
+        const pkFailSvc = new PackageUpdateService({
+            systemBus: bus,
+            nowSec: () => fixedNow,
+            findProgramInPath: name => (name === 'gs' ? '/usr/bin/gs' : null),
+            execCommandFn: async () => ({ok: true, exitStatus: 0, stdout: '10.02.1\n', stderr: ''}),
+            dbusCallFn: async () => {
+                throw new Error('org.freedesktop.DBus.Error.ServiceUnknown');
+            },
+        });
+        const pkFailRes = await pkFailSvc.checkSpecs(spec);
+        assertEqual(pkFailRes.backend, 'local-only');
+        assertEqual(pkFailRes.offline, true);
+        assertEqual(pkFailRes.cacheQueryFailed, true);
+        assertEqual(pkFailRes.cacheAgeSeconds, null);
+        assert(pkFailRes.cacheHint.includes('query failed'), `Expected failure hint, got: ${pkFailRes.cacheHint}`);
+
+        // 4. Failed distro CLI cache query (apt throws)
+        const cliFailSvc = new PackageUpdateService({
+            systemBus: null,
+            nowSec: () => fixedNow,
+            findProgramInPath: name => (name === 'apt' || name === 'gs' ? `/usr/bin/${name}` : null),
+            execCommandFn: async argv => {
+                if (argv[0] === 'gs')
+                    return {ok: true, exitStatus: 0, stdout: '10.02.1\n', stderr: ''};
+                throw new Error('apt cache locked');
+            },
+        });
+        const cliFailRes = await cliFailSvc.checkSpecs(spec);
+        assertEqual(cliFailRes.backend, 'local-only');
+        assertEqual(cliFailRes.cacheQueryFailed, true);
+        assert(cliFailRes.cacheHint.includes('query failed'), `Expected CLI failure hint, got: ${cliFailRes.cacheHint}`);
+    });
 });

@@ -616,6 +616,145 @@ if [[ -f "$ROOT_DIR/scripts/update-changelog.mjs" ]]; then
     fi
 fi
 
+# 8. Validate docs/ website security (CSP, noopener), OPSEC hygiene, and shell-version parity
+if [[ -f "$ROOT_DIR/docs/index.html" ]]; then
+    if command -v node >/dev/null 2>&1; then
+        if ! node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const rootDir = process.argv[1];
+            const errors = [];
+
+            const indexPath = path.join(rootDir, "docs", "index.html");
+            const indexHtml = fs.readFileSync(indexPath, "utf8");
+
+            // 8a. Require Content-Security-Policy meta tag
+            const metaTags = indexHtml.match(/<meta\b[^>]*>/gi) || [];
+            const hasCspMeta = metaTags.some(tag =>
+                /\bhttp-equiv\s*=\s*(?:"Content-Security-Policy"|\x27Content-Security-Policy\x27)/i.test(tag) &&
+                /\bcontent\s*=\s*(?:"[^"]+"|\x27[^\x27]+\x27)/i.test(tag)
+            );
+            if (!hasCspMeta) {
+                errors.push("docs/index.html is missing a <meta http-equiv=\"Content-Security-Policy\" content=\"...\"> tag.");
+            }
+
+            // 8b. Require rel="... noopener ..." on all target="_blank" links
+            const anchorTags = indexHtml.match(/<a\b[^>]*>/gi) || [];
+            for (const tag of anchorTags) {
+                if (/\btarget\s*=\s*(?:"_blank"|\x27_blank\x27)/i.test(tag)) {
+                    const relMatch = tag.match(/\brel\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/i);
+                    const relTokens = (relMatch ? (relMatch[1] ?? relMatch[2] ?? "") : "")
+                        .toLowerCase()
+                        .split(/\s+/)
+                        .filter(Boolean);
+                    if (!relTokens.includes("noopener")) {
+                        errors.push(`docs/index.html has target="_blank" link without rel="noopener": ${tag}`);
+                    }
+                }
+            }
+
+            // 8c. Scan docs/ files for OPSEC-forbidden terms, secrets, local paths, and prohibited words
+            const opsecRules = [
+                {
+                    name: "local absolute filesystem path",
+                    pattern: /(?:^|[\s(`"\x27])(?:\/(?:home|tmp|Users|var|etc|root|app|opt|mnt)\/|[A-Za-z]:\\)/,
+                },
+                {
+                    name: "GitHub token",
+                    pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
+                },
+                {
+                    name: "cloud or API secret",
+                    pattern: /\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/,
+                },
+                {
+                    name: "private key block",
+                    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+                },
+                {
+                    name: "bearer credential",
+                    pattern: /\bBearer\s+[A-Za-z0-9._-]{20,}\b/,
+                },
+                {
+                    name: "internal automation or session term",
+                    pattern: /\b(?:stitch|devbox|jules|sandbox|subagent|harness|xvfb|dbus-run-session|github_token|workflow_dispatch|jm\d+-[0-9a-f]{6,})\b/i,
+                },
+                {
+                    name: "prohibited word",
+                    pattern: /\b(?:g\x6fd|tanr[i\u0131])\b/i,
+                },
+            ];
+
+            for (const relDoc of ["docs/index.html", "docs/app.js", "docs/styles.css", "docs/updates.json"]) {
+                const fullPath = path.join(rootDir, relDoc);
+                if (!fs.existsSync(fullPath))
+                    continue;
+                const content = fs.readFileSync(fullPath, "utf8");
+                for (const rule of opsecRules) {
+                    const m = rule.pattern.exec(content);
+                    if (m) {
+                        errors.push(`OPSEC violation (${rule.name}) in ${relDoc}: ${m[0].trim()}`);
+                    }
+                }
+            }
+
+            // 8d. Verify shell-version parity between extensions/*/metadata.json and docs/index.html
+            const extRoot = path.join(rootDir, "extensions");
+            const declaredVersions = new Set();
+            if (fs.existsSync(extRoot)) {
+                for (const entry of fs.readdirSync(extRoot, {withFileTypes: true})) {
+                    if (!entry.isDirectory())
+                        continue;
+                    const metaPath = path.join(extRoot, entry.name, "metadata.json");
+                    if (!fs.existsSync(metaPath))
+                        continue;
+                    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+                    if (Array.isArray(meta["shell-version"])) {
+                        for (const v of meta["shell-version"])
+                            declaredVersions.add(String(v));
+                    }
+                }
+            }
+
+            if (declaredVersions.size > 0) {
+                const sorted = Array.from(declaredVersions).sort((a, b) => Number(a) - Number(b));
+                const minVer = sorted[0];
+                const maxVer = sorted[sorted.length - 1];
+                const rangePattern = sorted.length > 1
+                    ? new RegExp(`GNOME\\s+Shell\\s+${minVer}\\s*(?:[\u2013\u2014-]|or|and)\\s*${maxVer}`, "i")
+                    : new RegExp(`GNOME\\s+Shell\\s+${minVer}\\b`, "i");
+                if (!rangePattern.test(indexHtml)) {
+                    errors.push(`Shell-version parity mismatch: extensions declare [${sorted.join(", ")}] but docs/index.html does not advertise GNOME Shell ${minVer}${sorted.length > 1 ? "\u2013" + maxVer : ""}.`);
+                }
+
+                // Also ensure no unsupported GNOME Shell version is advertised in docs/index.html
+                const shellMentions = indexHtml.matchAll(/GNOME\s+Shell\s+(\d+)(?:\s*(?:[\u2013\u2014-]|or|and)\s*(\d+))?/gi);
+                for (const m of shellMentions) {
+                    const v1 = m[1];
+                    const v2 = m[2];
+                    if (v1 && !declaredVersions.has(v1))
+                        errors.push(`Shell-version parity mismatch: docs/index.html mentions GNOME Shell ${v1}, not in extensions/*/metadata.json [${sorted.join(", ")}].`);
+                    if (v2 && !declaredVersions.has(v2))
+                        errors.push(`Shell-version parity mismatch: docs/index.html mentions GNOME Shell ${v2}, not in extensions/*/metadata.json [${sorted.join(", ")}].`);
+                }
+            }
+
+            if (errors.length > 0) {
+                for (const err of errors)
+                    console.error("[ERROR] " + err);
+                process.exit(1);
+            }
+        ' "$ROOT_DIR" > "$TMP_MATCHES" 2>&1; then
+            cat "$TMP_MATCHES"
+            ERRORS=$((ERRORS + 1))
+        fi
+    else
+        echo "[WARN] Skipping docs/ security and parity checks (node is not installed)."
+        WARNINGS=$((WARNINGS + 1))
+    fi
+fi
+
 if [[ "$ERRORS" -gt 0 ]]; then
     echo "==> Found $ERRORS error(s) and $WARNINGS warning(s)."
     exit 1
