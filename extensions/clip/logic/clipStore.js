@@ -6,8 +6,16 @@
  * filtering, and safe JSON serialization. Zero GI/Shell dependencies.
  */
 
+import {parseColorLiteral} from './clipClassifier.js';
+
 export const VALID_KINDS = new Set(['text', 'code', 'url', 'color', 'files', 'image']);
 export const VALID_TABS = new Set(['all', 'pinned', 'images', 'links', 'colors']);
+export const MAX_DESERIALIZED_ITEMS = 1000;
+export const MAX_DESERIALIZED_RAW_BYTES = 16 * 1024 * 1024;
+export const MAX_DESERIALIZED_TEXT_LENGTH = 1024 * 1024;
+export const MAX_DESERIALIZED_PREVIEW_LENGTH = 512;
+export const MAX_DESERIALIZED_URIS = 256;
+export const MAX_DESERIALIZED_URI_LENGTH = 4096;
 
 /**
  * Deterministic 32-bit FNV-1a hex hash for fast local content deduplication.
@@ -350,13 +358,31 @@ export function serializeHistory(items = []) {
 
 /**
  * Safely parses and validates persisted history JSON. Returns an empty array
- * on malformed or corrupted files.
+ * on malformed, oversized, or corrupted files. Re-validates `colorValue`
+ * strictly via `parseColorLiteral()` and enforces item and field bounds.
  *
  * @param {string|null|undefined} rawJson
+ * @param {object} [options]
+ * @param {number} [options.maxItems=MAX_DESERIALIZED_ITEMS]
+ * @param {number} [options.maxTextLength=MAX_DESERIALIZED_TEXT_LENGTH]
+ * @param {number} [options.maxRawBytes=MAX_DESERIALIZED_RAW_BYTES]
  * @returns {Array<object>}
  */
-export function deserializeHistory(rawJson) {
+export function deserializeHistory(
+    rawJson,
+    {
+        maxItems = MAX_DESERIALIZED_ITEMS,
+        maxTextLength = MAX_DESERIALIZED_TEXT_LENGTH,
+        maxRawBytes = MAX_DESERIALIZED_RAW_BYTES,
+    } = {}
+) {
     if (typeof rawJson !== 'string' || !rawJson.trim())
+        return [];
+
+    const rawLimit = Number.isFinite(maxRawBytes) && maxRawBytes > 0
+        ? Math.floor(maxRawBytes)
+        : MAX_DESERIALIZED_RAW_BYTES;
+    if (rawJson.length > rawLimit)
         return [];
 
     let parsed;
@@ -370,30 +396,62 @@ export function deserializeHistory(rawJson) {
     if (!Array.isArray(list))
         return [];
 
+    const itemLimit = Number.isFinite(maxItems) && maxItems > 0
+        ? Math.floor(maxItems)
+        : MAX_DESERIALIZED_ITEMS;
+    const textLimit = Number.isFinite(maxTextLength) && maxTextLength > 0
+        ? Math.floor(maxTextLength)
+        : MAX_DESERIALIZED_TEXT_LENGTH;
+
     const valid = [];
     for (const entry of list) {
+        if (valid.length >= itemLimit)
+            break;
         if (!entry || typeof entry !== 'object')
             continue;
-        if (typeof entry.id !== 'string' || !entry.id)
+        if (typeof entry.id !== 'string' || !entry.id || entry.id.length > 256)
             continue;
         if (!VALID_KINDS.has(entry.kind))
             continue;
-        if (typeof entry.hash !== 'string' || !entry.hash)
+        if (typeof entry.hash !== 'string' || !entry.hash || entry.hash.length > 256)
             continue;
+
+        const text = typeof entry.text === 'string'
+            ? (entry.text.length > textLimit ? entry.text.slice(0, textLimit) : entry.text)
+            : '';
+        const preview = typeof entry.preview === 'string'
+            ? (entry.preview.length > MAX_DESERIALIZED_PREVIEW_LENGTH
+                ? entry.preview.slice(0, MAX_DESERIALIZED_PREVIEW_LENGTH)
+                : entry.preview)
+            : '';
+        const colorValue = typeof entry.colorValue === 'string'
+            ? parseColorLiteral(entry.colorValue.trim())
+            : null;
+        const host = typeof entry.host === 'string'
+            ? entry.host.slice(0, 255)
+            : null;
+        const uris = Array.isArray(entry.uris)
+            ? entry.uris
+                .filter(u => typeof u === 'string' && u.length > 0 && u.length <= MAX_DESERIALIZED_URI_LENGTH)
+                .slice(0, MAX_DESERIALIZED_URIS)
+            : [];
 
         valid.push({
             id: entry.id,
             kind: entry.kind,
-            text: typeof entry.text === 'string' ? entry.text : '',
-            preview: typeof entry.preview === 'string' ? entry.preview : '',
-            colorValue: typeof entry.colorValue === 'string' ? entry.colorValue : null,
-            host: typeof entry.host === 'string' ? entry.host : null,
-            imageFile: typeof entry.imageFile === 'string' && !entry.imageFile.includes('..') && !entry.imageFile.includes('/')
+            text,
+            preview,
+            colorValue,
+            host,
+            imageFile: typeof entry.imageFile === 'string' &&
+                !entry.imageFile.includes('..') &&
+                !entry.imageFile.includes('/') &&
+                !entry.imageFile.includes('\0')
                 ? entry.imageFile
                 : null,
             imageWidth: Number.isFinite(entry.imageWidth) ? entry.imageWidth : 0,
             imageHeight: Number.isFinite(entry.imageHeight) ? entry.imageHeight : 0,
-            uris: Array.isArray(entry.uris) ? entry.uris.filter(u => typeof u === 'string') : [],
+            uris,
             pinned: Boolean(entry.pinned),
             createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : 0,
             updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0,

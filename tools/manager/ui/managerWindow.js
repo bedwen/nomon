@@ -1650,6 +1650,7 @@ export class NomonManagerWindow {
         const row = new Adw.ActionRow({
             title: item.label,
             subtitle: item.summary,
+            use_markup: false,
         });
         const pill = new Gtk.Label({
             valign: Gtk.Align.CENTER,

@@ -38,8 +38,19 @@ function safeDecodeUriPath(rawPath) {
 }
 
 /**
+ * Returns true if the path contains any `..` parent-directory traversal segment.
+ *
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+function hasParentTraversalSegment(filePath) {
+    return filePath.split('/').includes('..');
+}
+
+/**
  * Converts a single `file://` URI into a normalized local absolute path.
- * Rejects non-file schemes and remote hostnames (accepts empty or `localhost`).
+ * Rejects non-file schemes, remote hostnames (accepts empty or `localhost`),
+ * embedded NUL bytes, and `..` traversal segments.
  *
  * @param {string} entry
  * @returns {string|null}
@@ -60,7 +71,7 @@ export function fileUriToPath(entry) {
         rawPath = trimmed.slice('file://localhost'.length);
     } else if (trimmed.startsWith('/')) {
         // Direct absolute path fallback (used only when no scheme is present)
-        if (trimmed.includes('\0'))
+        if (trimmed.includes('\0') || hasParentTraversalSegment(trimmed))
             return null;
         return normalizeTrailingSlash(trimmed);
     } else {
@@ -76,7 +87,7 @@ export function fileUriToPath(entry) {
         rawPath = rawPath.slice(0, hIdx);
 
     const decoded = safeDecodeUriPath(rawPath);
-    if (!decoded || !decoded.startsWith('/'))
+    if (!decoded || !decoded.startsWith('/') || hasParentTraversalSegment(decoded))
         return null;
 
     return normalizeTrailingSlash(decoded);

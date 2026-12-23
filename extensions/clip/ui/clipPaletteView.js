@@ -15,12 +15,13 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
+import {parseColorLiteral} from '../logic/clipClassifier.js';
 import {
     resolveEmptyStateDetails,
     resolveEmptyStateMessage,
     resolveNextTabIndex,
 } from '../logic/clipStore.js';
-import {resolveItemPreviewModel} from '../logic/imagePreview.js';
+import {KIND_ICONS, resolveItemPreviewModel} from '../logic/imagePreview.js';
 import {computePaletteRect} from '../logic/paletteGeometry.js';
 
 const CHROME_OPTIONS = {
@@ -680,12 +681,21 @@ export class ClipPaletteView {
             pathToFileUri: imagePath => this._cachedPathToFileUri(imagePath),
         });
         if (preview.type === 'color') {
-            const swatch = new St.Widget({
-                style_class: 'nomon-clip-swatch',
-                y_align: Clutter.ActorAlign.CENTER,
-                style: `background-color: ${preview.colorValue};`,
-            });
-            row.add_child(swatch);
+            const safeColor = parseColorLiteral(preview.colorValue);
+            if (safeColor) {
+                const swatch = new St.Widget({
+                    style_class: 'nomon-clip-swatch',
+                    y_align: Clutter.ActorAlign.CENTER,
+                    style: `background-color: ${safeColor};`,
+                });
+                row.add_child(swatch);
+            } else {
+                row.add_child(new St.Icon({
+                    icon_name: KIND_ICONS.color,
+                    style_class: 'nomon-clip-item-icon',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            }
         } else if (preview.type === 'image') {
             const thumb = new St.Widget({
                 style_class: 'nomon-clip-thumb',

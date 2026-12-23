@@ -22,6 +22,7 @@ Gio._promisify(
 
 Gio._promisify(Gio.File.prototype, 'enumerate_children_async', 'enumerate_children_finish');
 Gio._promisify(Gio.File.prototype, 'make_directory_async', 'make_directory_finish');
+Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'set_attributes_async', 'set_attributes_finish');
 Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async', 'next_files_finish');
 Gio._promisify(Gio.FileEnumerator.prototype, 'close_async', 'close_finish');
@@ -240,9 +241,76 @@ function runWithCancellableAndTimeout(
 }
 
 /**
+ * Applies POSIX mode bits asynchronously without following symbolic links.
+ * Rejects if the target path is a symbolic link, propagates cancellation and
+ * unexpected I/O errors, and returns `false` only when the filesystem reports
+ * `Gio.IOErrorEnum.NOT_SUPPORTED`.
+ *
+ * @param {Gio.File|string} fileOrPath Target file or filesystem path.
+ * @param {number} mode POSIX permission bits (e.g. 0o700 or 0o600).
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @returns {Promise<boolean>} True if mode was applied, false if unsupported by filesystem.
+ */
+export async function setModeNoFollowAsync(fileOrPath, mode, cancellable = null) {
+    if (typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0)
+        throw new RangeError(`Invalid POSIX mode value: ${mode}`);
+
+    let file;
+    if (typeof fileOrPath === 'string') {
+        if (!fileOrPath)
+            throw new TypeError('Path must be a non-empty string');
+        file = Gio.File.new_for_path(fileOrPath);
+    } else if (fileOrPath && typeof fileOrPath.query_info_async === 'function') {
+        file = fileOrPath;
+    } else {
+        throw new TypeError('Target must be a Gio.File or non-empty path string');
+    }
+
+    const label = file.get_path?.() ?? String(fileOrPath);
+    if (cancellable?.is_cancelled())
+        throw createCancelledError(`Mode update cancelled: ${label}`);
+
+    const currentInfo = await file.query_info_async(
+        'standard::is-symlink,standard::type',
+        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+        GLib.PRIORITY_DEFAULT,
+        cancellable
+    );
+
+    if (
+        currentInfo.get_is_symlink() ||
+        currentInfo.get_file_type() === Gio.FileType.SYMBOLIC_LINK
+    ) {
+        throw new Gio.IOErrorEnum({
+            code: Gio.IOErrorEnum.PERMISSION_DENIED,
+            message: `Refusing to change permissions on symbolic link: ${label}`,
+        });
+    }
+
+    try {
+        const attrInfo = new Gio.FileInfo();
+        attrInfo.set_attribute_uint32('unix::mode', mode);
+        await file.set_attributes_async(
+            attrInfo,
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        return true;
+    } catch (err) {
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            throw err;
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_SUPPORTED))
+            return false;
+        throw err;
+    }
+}
+
+/**
  * Ensures a directory and any missing parent directories exist asynchronously
- * without blocking the main loop. Optionally applies POSIX mode bits to newly
- * created directories (best effort).
+ * without blocking the main loop. When `mode` is provided, applies POSIX mode
+ * bits safely (without following symlinks) to newly created directories and
+ * also tightens the target directory when it already exists.
  *
  * @param {string} dirPath Directory path to create.
  * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
@@ -259,23 +327,10 @@ export async function ensureDirectoryAsync(dirPath, cancellable = null, mode = n
     const applyMode = async file => {
         if (typeof mode !== 'number')
             return;
-        try {
-            const info = new Gio.FileInfo();
-            info.set_attribute_uint32('unix::mode', mode);
-            await file.set_attributes_async(
-                info,
-                Gio.FileQueryInfoFlags.NONE,
-                GLib.PRIORITY_DEFAULT,
-                cancellable
-            );
-        } catch (err) {
-            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                throw err;
-            // Ignore on filesystems without POSIX mode support
-        }
+        await setModeNoFollowAsync(file, mode, cancellable);
     };
 
-    const ensureFile = async file => {
+    const ensureFile = async (file, isTarget) => {
         if (cancellable?.is_cancelled())
             throw createCancelledError(`Directory creation cancelled: ${file.get_path() ?? dirPath}`);
 
@@ -284,22 +339,28 @@ export async function ensureDirectoryAsync(dirPath, cancellable = null, mode = n
             await applyMode(file);
             return;
         } catch (err) {
-            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
+                if (isTarget)
+                    await applyMode(file);
                 return;
+            }
 
             if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) {
                 const parent = file.get_parent();
                 if (!parent || parent.equal(file))
                     throw err;
 
-                await ensureFile(parent);
+                await ensureFile(parent, false);
 
                 try {
                     await file.make_directory_async(GLib.PRIORITY_DEFAULT, cancellable);
                     await applyMode(file);
                 } catch (retryErr) {
-                    if (retryErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS))
+                    if (retryErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
+                        if (isTarget)
+                            await applyMode(file);
                         return;
+                    }
                     throw retryErr;
                 }
                 return;
@@ -309,7 +370,7 @@ export async function ensureDirectoryAsync(dirPath, cancellable = null, mode = n
         }
     };
 
-    await ensureFile(Gio.File.new_for_path(dirPath));
+    await ensureFile(Gio.File.new_for_path(dirPath), true);
 }
 
 /**
@@ -345,60 +406,134 @@ export async function listDirectory(path, cancellable = null) {
 }
 
 /**
- * Reads a UTF-8 text file asynchronously.
+ * Reads a UTF-8 text file asynchronously with an optional pre-read byte cap.
+ *
+ * Accepts either `(path, cancellable, options)` or `(path, options)`.
+ * When `options.maxBytes` is provided, checks `standard::size` via
+ * `query_info_async` before reading contents into memory and re-validates the
+ * loaded byte length after reading.
  *
  * @param {string} path File path to read.
- * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @param {Gio.Cancellable|{cancellable?: Gio.Cancellable|null, maxBytes?: number|null}|null} [cancellableOrOptions=null]
+ * @param {object} [options]
+ * @param {number|null} [options.maxBytes=null] Maximum allowed file size in bytes.
  * @returns {Promise<string>}
  */
-export async function readTextFile(path, cancellable = null) {
+export async function readTextFile(path, cancellableOrOptions = null, options = {}) {
+    let cancellable = null;
+    let maxBytes = null;
+
+    if (cancellableOrOptions instanceof Gio.Cancellable) {
+        cancellable = cancellableOrOptions;
+        maxBytes = options?.maxBytes ?? null;
+    } else if (cancellableOrOptions && typeof cancellableOrOptions === 'object') {
+        cancellable = cancellableOrOptions.cancellable ?? null;
+        maxBytes = cancellableOrOptions.maxBytes ?? null;
+    } else {
+        maxBytes = options?.maxBytes ?? null;
+    }
+
+    if (maxBytes !== null && maxBytes !== undefined) {
+        if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes <= 0)
+            throw new RangeError(`Invalid maxBytes value: ${maxBytes}`);
+    }
+
     const file = Gio.File.new_for_path(path);
+    if (maxBytes !== null && maxBytes !== undefined) {
+        const info = await file.query_info_async(
+            'standard::size',
+            Gio.FileQueryInfoFlags.NONE,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        const size = info.get_size();
+        if (size > maxBytes)
+            throw new RangeError(`File exceeds maximum allowed size (${size} > ${maxBytes} bytes): ${path}`);
+    }
+
     const [bytes] = await file.load_contents_async(cancellable);
+    if (maxBytes !== null && maxBytes !== undefined && bytes.length > maxBytes)
+        throw new RangeError(`File exceeds maximum allowed size (${bytes.length} > ${maxBytes} bytes): ${path}`);
+
     return textDecoder.decode(bytes);
+}
+
+/**
+ * Resolves write options for `writeTextFile` / `writeBytesFile`.
+ *
+ * @param {Gio.Cancellable|object|null} cancellableOrOptions
+ * @param {object} options
+ * @returns {{cancellable: Gio.Cancellable|null, flags: Gio.FileCreateFlags}}
+ */
+function resolveWriteOptions(cancellableOrOptions, options) {
+    let cancellable = null;
+    let privateOnly = false;
+
+    if (cancellableOrOptions instanceof Gio.Cancellable) {
+        cancellable = cancellableOrOptions;
+        privateOnly = Boolean(options?.privateOnly ?? options?.privateFile);
+    } else if (cancellableOrOptions && typeof cancellableOrOptions === 'object') {
+        cancellable = cancellableOrOptions.cancellable ?? null;
+        privateOnly = Boolean(cancellableOrOptions.privateOnly ?? cancellableOrOptions.privateFile);
+    } else {
+        privateOnly = Boolean(options?.privateOnly ?? options?.privateFile);
+    }
+
+    const flags = privateOnly
+        ? (Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION)
+        : Gio.FileCreateFlags.REPLACE_DESTINATION;
+
+    return {cancellable, flags};
+}
+
+/**
+ * Writes raw bytes to a file atomically and asynchronously.
+ *
+ * Accepts either `(path, bytes, cancellable, options)` or
+ * `(path, bytes, options)`. When `options.privateOnly` (or `options.privateFile`)
+ * is true, creates the file with `Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION`
+ * (mode 0600) so it is never transiently world-readable.
+ *
+ * @param {string} path File path to write.
+ * @param {GLib.Bytes|Uint8Array} bytes Binary payload to write.
+ * @param {Gio.Cancellable|{cancellable?: Gio.Cancellable|null, privateOnly?: boolean, privateFile?: boolean}|null} [cancellableOrOptions=null]
+ * @param {object} [options]
+ * @param {boolean} [options.privateOnly=false] Whether to create the file with 0600 permissions.
+ * @param {boolean} [options.privateFile=false] Alias for `privateOnly`.
+ * @returns {Promise<void>}
+ */
+export async function writeBytesFile(path, bytes, cancellableOrOptions = null, options = {}) {
+    const {cancellable, flags} = resolveWriteOptions(cancellableOrOptions, options);
+    const payload = bytes instanceof GLib.Bytes ? bytes : new GLib.Bytes(bytes);
+    const file = Gio.File.new_for_path(path);
+    await file.replace_contents_bytes_async(
+        payload,
+        null,
+        false,
+        flags,
+        cancellable
+    );
 }
 
 /**
  * Writes a UTF-8 text file atomically and asynchronously.
  *
  * Accepts either `(path, content, cancellable, options)` or
- * `(path, content, options)`. When `options.privateFile` is true, creates the
- * file with `Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION`
+ * `(path, content, options)`. When `options.privateOnly` (or `options.privateFile`)
+ * is true, creates the file with `Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION`
  * (mode 0600) to avoid a 0644 TOCTOU window.
  *
  * @param {string} path File path to write.
  * @param {string} content UTF-8 text content.
- * @param {Gio.Cancellable|{cancellable?: Gio.Cancellable|null, privateFile?: boolean}|null} [cancellableOrOptions=null]
+ * @param {Gio.Cancellable|{cancellable?: Gio.Cancellable|null, privateOnly?: boolean, privateFile?: boolean}|null} [cancellableOrOptions=null]
  * @param {object} [options]
- * @param {boolean} [options.privateFile=false] Whether to create the file with 0600 permissions.
+ * @param {boolean} [options.privateOnly=false] Whether to create the file with 0600 permissions.
+ * @param {boolean} [options.privateFile=false] Alias for `privateOnly`.
  * @returns {Promise<void>}
  */
 export async function writeTextFile(path, content, cancellableOrOptions = null, options = {}) {
-    let cancellable = null;
-    let privateFile = false;
-
-    if (cancellableOrOptions instanceof Gio.Cancellable) {
-        cancellable = cancellableOrOptions;
-        privateFile = Boolean(options?.privateFile);
-    } else if (cancellableOrOptions && typeof cancellableOrOptions === 'object') {
-        cancellable = cancellableOrOptions.cancellable ?? null;
-        privateFile = Boolean(cancellableOrOptions.privateFile);
-    } else {
-        privateFile = Boolean(options?.privateFile);
-    }
-
-    const flags = privateFile
-        ? (Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION)
-        : Gio.FileCreateFlags.REPLACE_DESTINATION;
-
-    const file = Gio.File.new_for_path(path);
     const bytes = new GLib.Bytes(textEncoder.encode(content));
-    await file.replace_contents_bytes_async(
-        bytes,
-        null,
-        false,
-        flags,
-        cancellable
-    );
+    await writeBytesFile(path, bytes, cancellableOrOptions, options);
 }
 
 /**

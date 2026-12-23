@@ -49,8 +49,27 @@ function encodeFileUriPath(filePath) {
 }
 
 /**
+ * Validates that a filesystem path is a non-empty string without embedded NUL
+ * bytes, newlines, or `..` parent-directory traversal segments.
+ *
+ * @param {unknown} filePath
+ * @param {string} [label='path']
+ * @returns {string}
+ */
+export function assertSafePath(filePath, label = 'path') {
+    if (typeof filePath !== 'string' || !filePath.trim())
+        throw new Error(`Invalid ${label}: must be a non-empty path.`);
+    if (/[\0\r\n]/.test(filePath))
+        throw new Error(`Invalid ${label}: contains NUL or newline characters.`);
+    if (filePath.split('/').includes('..'))
+        throw new Error(`Invalid ${label}: parent directory traversal ("..") is not allowed.`);
+    return filePath;
+}
+
+/**
  * Checks whether an input path could trigger ImageMagick option (`-`),
- * listfile (`@`), coder/protocol (`:`), or read-modifier (`[` / `]`) parsing.
+ * listfile (`@`), coder/protocol (`:`), glob (`*` / `?`), or read-modifier
+ * (`[` / `]`) parsing.
  *
  * @param {string} inputPath
  * @returns {boolean}
@@ -59,7 +78,7 @@ function needsMagickStaging(inputPath) {
     const str = String(inputPath || '');
     if (!str || !str.startsWith('/'))
         return true;
-    if (/[:[\]\0\r\n]/.test(str))
+    if (/[:[\]*?\0\r\n]/.test(str))
         return true;
     const {basename} = extractFileMetadata(str);
     return basename.startsWith('-') || basename.startsWith('@');
@@ -175,6 +194,10 @@ export function buildMagickLimitArgs(timeoutSec = 120) {
  * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
  */
 export function buildLibreOfficeConvert({inputPath, stagingDir, profileDir, targetExt, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingDir, 'stagingDir');
+    assertSafePath(profileDir, 'profileDir');
+
     const bin = resolveLibreOfficeBinary(availableTools);
     if (!bin)
         throw new Error('LibreOffice is not installed.');
@@ -215,6 +238,9 @@ export function buildLibreOfficeConvert({inputPath, stagingDir, profileDir, targ
  * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, stagedInputCopy?: string, tool: string}}
  */
 export function buildImageConvert({inputPath, stagingOut, targetExt, timeoutSec = 120, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
     const bin = resolveMagickBinary(availableTools);
     if (!bin)
         throw new Error('ImageMagick is not installed.');
@@ -251,6 +277,12 @@ export function buildImageConvert({inputPath, stagingOut, targetExt, timeoutSec 
  * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}|{strategy: 'gjs-cairo-pdf', inputPaths: string[], expectedOutput: string, tool: string}}
  */
 export function buildImageToPdf({inputPaths, stagingOut, availableTools}) {
+    if (!Array.isArray(inputPaths) || inputPaths.length === 0)
+        throw new Error('At least one image is required to build a PDF.');
+    for (const fp of inputPaths)
+        assertSafePath(fp, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
     if (availableTools?.img2pdf) {
         const argv = wrapWithNice([
             'img2pdf',
@@ -280,6 +312,9 @@ export function buildImageToPdf({inputPaths, stagingOut, availableTools}) {
  * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
  */
 export function buildMediaConvert({inputPath, stagingOut, targetExt, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
     if (!availableTools?.ffmpeg)
         throw new Error('FFmpeg is not installed.');
 
@@ -331,6 +366,10 @@ export function buildMediaConvert({inputPath, stagingOut, targetExt, availableTo
  * @returns {{strategy: 'argv'|'mat2-staged-copy', argv: string[], expectedOutput: string, stagedInputCopy?: string, tool: string}}
  */
 export function buildStripMetadata({inputPath, stagingDir, stagingOut, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingDir, 'stagingDir');
+    assertSafePath(stagingOut, 'stagingOut');
+
     const {ext, basename} = extractFileMetadata(inputPath);
 
     if (availableTools?.mat2) {
@@ -405,6 +444,9 @@ export function buildStripMetadata({inputPath, stagingDir, stagingOut, available
  * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
  */
 export function buildImageCompress({inputPath, stagingOut, preset = 'web', timeoutSec = 120, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
     const bin = resolveMagickBinary(availableTools);
     if (!bin)
         throw new Error('ImageMagick is not installed.');
@@ -445,6 +487,9 @@ export function buildImageCompress({inputPath, stagingOut, preset = 'web', timeo
  * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
  */
 export function buildPdfCompress({inputPath, stagingOut, preset = 'ebook', availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
     const safePreset = ALLOWED_PDF_PRESETS.has(preset) ? preset : 'ebook';
 
     if (availableTools?.gs) {
@@ -495,10 +540,14 @@ export function buildPdfCompress({inputPath, stagingOut, preset = 'ebook', avail
 export function buildMergePdf({inputPaths, stagingDir = '', stagingOut, availableTools}) {
     if (!Array.isArray(inputPaths) || inputPaths.length === 0)
         throw new Error('At least one file is required to merge PDFs.');
+    assertSafePath(stagingOut, 'stagingOut');
+    if (stagingDir)
+        assertSafePath(stagingDir, 'stagingDir');
 
     let hasPdf = false;
     let hasImage = false;
     for (const fp of inputPaths) {
+        assertSafePath(fp, 'inputPath');
         const {ext} = extractFileMetadata(fp);
         if (PDF_EXTS.has(ext))
             hasPdf = true;
@@ -582,11 +631,17 @@ export function buildMergePdf({inputPaths, stagingDir = '', stagingOut, availabl
  * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
  */
 export function buildArchive({inputPaths, stagingOut, targetExt = 'zip', availableTools}) {
+    if (!Array.isArray(inputPaths) || inputPaths.length === 0)
+        throw new Error('At least one file is required to create an archive.');
+    for (const fp of inputPaths)
+        assertSafePath(fp, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
     if (targetExt === 'tar.zst') {
         if (!hasTarZstd(availableTools))
             throw new Error('tar and zstd are required to create .tar.zst archives.');
 
-        const argv = ['tar', '--zstd', '-cf', stagingOut];
+        const argv = ['tar', '--force-local', '--zstd', '-cf', stagingOut];
         for (const fp of inputPaths) {
             const meta = extractFileMetadata(fp);
             argv.push('-C', meta.dir || '.', `--add-file=${meta.basename}`);

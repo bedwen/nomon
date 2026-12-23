@@ -867,16 +867,16 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
         ]);
 
         assert(
-            storageSrc.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
-            'clipStorageService must combine Gio.FileCreateFlags.PRIVATE and REPLACE_DESTINATION'
+            storageSrc.includes('writeTextFile(') && storageSrc.includes('writeBytesFile('),
+            'clipStorageService must delegate atomic private writes to shared writeTextFile/writeBytesFile'
         );
         assert(
-            !storageSrc.includes('writeTextFile('),
-            'clipStorageService must not write sensitive history via non-PRIVATE writeTextFile'
+            storageSrc.includes('{privateOnly: true}'),
+            'clipStorageService must pass {privateOnly: true} to shared writers'
         );
         assert(
-            storageSrc.includes('replace_contents_bytes_async') && storageSrc.includes('OWNER_FILE_MODE'),
-            'clipStorageService must use replace_contents_bytes_async and enforce 0o600 permissions'
+            !storageSrc.includes('function setModeAsync'),
+            'clipStorageService must not keep a local setModeAsync copy'
         );
         assert(
             storageSrc.includes('OWNER_DIR_MODE = 0o700') && storageSrc.includes('ensureDirectoryAsync'),
@@ -1074,5 +1074,61 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
             prefsSrc.includes("shortcutRow.remove_css_class('error')"),
             'prefs.js must surface invalid shortcut feedback via error CSS class and toast'
         );
+    });
+
+    test('deserializeHistory and resolveItemPreviewModel reject CSS injection colorValue and enforce bounds', async () => {
+        const maliciousJson = JSON.stringify({
+            version: 1,
+            items: [
+                {
+                    id: 'evil-color',
+                    kind: 'color',
+                    text: '#ff0000',
+                    preview: '#ff0000',
+                    colorValue: 'red; background-image: url("file:///etc/passwd")',
+                    hash: 'h-evil',
+                },
+                {
+                    id: 'valid-color',
+                    kind: 'color',
+                    text: '#3584E4',
+                    preview: '#3584E4',
+                    colorValue: '  #3584E4  ',
+                    hash: 'h-ok',
+                },
+            ],
+        });
+
+        const parsed = deserializeHistory(maliciousJson);
+        assertEqual(parsed.length, 2);
+        assertEqual(parsed[0].colorValue, null, 'CSS injection colorValue must be normalized to null');
+        assertEqual(parsed[1].colorValue, '#3584e4', 'Valid colorValue must be preserved and normalized');
+
+        // resolveItemPreviewModel must fall back to icon for invalid colorValue
+        assertDeepEqual(
+            resolveItemPreviewModel({kind: 'color', colorValue: 'red; background-image: url(x)'}),
+            {type: 'icon', iconName: 'color-select-symbolic'}
+        );
+
+        // deserializeHistory enforces maxItems and maxTextLength bounds
+        const manyItems = Array.from({length: 10}, (_, i) => ({
+            id: `id-${i}`,
+            kind: 'text',
+            text: 'x'.repeat(200),
+            preview: 'x'.repeat(200),
+            hash: `h-${i}`,
+        }));
+        const bounded = deserializeHistory(JSON.stringify({version: 1, items: manyItems}), {
+            maxItems: 3,
+            maxTextLength: 50,
+        });
+        assertEqual(bounded.length, 3);
+        assertEqual(bounded[0].text.length, 50);
+
+        // clipboardMonitorService guards decodeURIComponent and uses GLib.filename_to_uri
+        const monitorSrc = await readTextFile('extensions/clip/services/clipboardMonitorService.js');
+        assert(monitorSrc.includes('safeDecodeUriComponent('), 'clipboardMonitorService must wrap decodeURIComponent safely');
+        assert(monitorSrc.includes('GLib.filename_to_uri('), 'clipboardMonitorService must use GLib.filename_to_uri');
+        assert(!monitorSrc.includes('`file://${path}`'), 'clipboardMonitorService must not build raw file:// URI strings');
     });
 });

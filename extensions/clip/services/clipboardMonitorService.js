@@ -29,6 +29,16 @@ function generateItemId() {
     return `${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffff).toString(16)}`;
 }
 
+function safeDecodeUriComponent(raw) {
+    if (typeof raw !== 'string')
+        return '';
+    try {
+        return decodeURIComponent(raw);
+    } catch {
+        return raw;
+    }
+}
+
 export class ClipboardMonitorService {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
@@ -226,6 +236,11 @@ export class ClipboardMonitorService {
                         return;
                     }
                     try {
+                        const size = bytes.get_size?.() ?? 0;
+                        if (size <= 0 || (Number.isFinite(maxBytes) && maxBytes > 0 && size > maxBytes)) {
+                            settle(null);
+                            return;
+                        }
                         const data = bytes.get_data();
                         settle(data ? GLib.Bytes.new(data) : null);
                     } catch {
@@ -317,12 +332,18 @@ export class ClipboardMonitorService {
             return {stale: true, oversized: false, text: null, byteSize: 0};
         if (typeof fallbackText !== 'string')
             return {stale: false, oversized: false, text: null, byteSize: 0};
+        if (Number.isFinite(maxTextBytes) && maxTextBytes > 0 && fallbackText.length > maxTextBytes)
+            return {stale: false, oversized: true, text: null, byteSize: fallbackText.length};
+
+        const encodedLength = textEncoder.encode(fallbackText).length;
+        if (Number.isFinite(maxTextBytes) && maxTextBytes > 0 && encodedLength > maxTextBytes)
+            return {stale: false, oversized: true, text: null, byteSize: encodedLength};
 
         return {
             stale: false,
             oversized: false,
             text: fallbackText,
-            byteSize: textEncoder.encode(fallbackText).length,
+            byteSize: encodedLength,
         };
     }
 
@@ -416,7 +437,7 @@ export class ClipboardMonitorService {
             const classified = classifyTextContent(raw);
             if (classified.kind === 'files' && classified.uris.length > 0) {
                 const label = classified.uris.length === 1
-                    ? decodeURIComponent(classified.uris[0].split('/').pop() || classified.uris[0])
+                    ? safeDecodeUriComponent(classified.uris[0].split('/').pop() || classified.uris[0])
                     : `${classified.uris.length} files`;
                 this._onItemCaptured?.({
                     id: generateItemId(),
@@ -519,8 +540,13 @@ export class ClipboardMonitorService {
             uris = item.uris;
         } else if (item.kind === 'image' && item.imageFile) {
             const path = this._storage.getImagePath(item.imageFile);
-            if (path)
-                uris = [`file://${path}`];
+            if (path) {
+                try {
+                    uris = [GLib.filename_to_uri(path, null)];
+                } catch {
+                    uris = [];
+                }
+            }
         }
 
         if (uris.length === 0)

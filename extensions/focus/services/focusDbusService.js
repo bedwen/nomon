@@ -19,6 +19,7 @@ import {
 export const FOCUS_DBUS_NAME = 'org.nomon.Focus';
 export const FOCUS_DBUS_PATH = '/org/nomon/Focus';
 export const FOCUS_DBUS_INTERFACE = 'org.nomon.Focus';
+export const OPEN_APP_COOLDOWN_MS = 1500;
 
 const DBUS_INTERFACE_XML = `
 <node>
@@ -84,6 +85,8 @@ export class FocusDbusService {
         onOpenApp,
         onHostAnchor,
         autoExport = true,
+        openAppCooldownMs = OPEN_APP_COOLDOWN_MS,
+        nowFn = () => Math.floor(GLib.get_monotonic_time() / 1000),
     }) {
         this._tracker = tracker;
         this._getState = getState;
@@ -96,6 +99,11 @@ export class FocusDbusService {
         this._onSetPhase = onSetPhase;
         this._onOpenApp = onOpenApp;
         this._onHostAnchor = onHostAnchor;
+        this._openAppCooldownMs = Number.isFinite(openAppCooldownMs) && openAppCooldownMs >= 0
+            ? openAppCooldownMs
+            : OPEN_APP_COOLDOWN_MS;
+        this._nowFn = typeof nowFn === 'function' ? nowFn : () => Date.now();
+        this._lastOpenAppAtMs = -Infinity;
         this._dbusImpl = null;
         this._ownerId = 0;
         this._lastEmittedStateJson = null;
@@ -145,6 +153,18 @@ export class FocusDbusService {
     }
 
     OpenApp() {
+        const now = typeof this._nowFn === 'function'
+            ? this._nowFn()
+            : Math.floor(GLib.get_monotonic_time() / 1000);
+        const cooldownMs = typeof this._openAppCooldownMs === 'number'
+            ? this._openAppCooldownMs
+            : OPEN_APP_COOLDOWN_MS;
+        const lastOpenAppAtMs = typeof this._lastOpenAppAtMs === 'number'
+            ? this._lastOpenAppAtMs
+            : -Infinity;
+        if (cooldownMs > 0 && (now - lastOpenAppAtMs) < cooldownMs)
+            return false;
+        this._lastOpenAppAtMs = now;
         return Boolean(this._onOpenApp?.());
     }
 

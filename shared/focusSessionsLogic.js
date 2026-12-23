@@ -9,6 +9,8 @@ import {DEFAULT_FOCUS_CONFIG, FOCUS_PHASES, isValidPhase, normalizeTag} from './
 
 export const SESSIONS_SCHEMA_VERSION = 1;
 export const DEFAULT_MAX_SESSIONS = 2000;
+export const MAX_SESSIONS_RAW_BYTES = 4 * 1024 * 1024;
+const MAX_SESSION_ID_LENGTH = 128;
 
 const DAY_LABELS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -70,7 +72,7 @@ export function normalizeSessionRecord(raw) {
 
     const phase = isValidPhase(raw.phase) ? raw.phase : FOCUS_PHASES.FOCUS;
     const id = typeof raw.id === 'string' && raw.id.trim()
-        ? raw.id.trim()
+        ? raw.id.trim().slice(0, MAX_SESSION_ID_LENGTH)
         : `${endedAtDate.getTime()}-${durationSec}`;
 
     return {
@@ -85,14 +87,31 @@ export function normalizeSessionRecord(raw) {
 }
 
 /**
- * Deserializes sessions JSON safely, returning `[]` on missing or corrupt input.
+ * Deserializes sessions JSON safely, returning `[]` on missing, oversized, or
+ * corrupt input. Caps the number of retained records to `maxSessions`.
  *
  * @param {string|null|undefined} rawJson
+ * @param {object} [options]
+ * @param {number} [options.maxSessions=DEFAULT_MAX_SESSIONS]
+ * @param {number} [options.maxRawBytes=MAX_SESSIONS_RAW_BYTES]
  * @returns {Array<object>}
  */
-export function deserializeSessions(rawJson) {
+export function deserializeSessions(
+    rawJson,
+    {maxSessions = DEFAULT_MAX_SESSIONS, maxRawBytes = MAX_SESSIONS_RAW_BYTES} = {}
+) {
     if (typeof rawJson !== 'string' || !rawJson.trim())
         return [];
+
+    const rawLimit = Number.isFinite(maxRawBytes) && maxRawBytes > 0
+        ? Math.floor(maxRawBytes)
+        : MAX_SESSIONS_RAW_BYTES;
+    if (rawJson.length > rawLimit)
+        return [];
+
+    const limit = Number.isFinite(maxSessions) && maxSessions > 0
+        ? Math.floor(maxSessions)
+        : DEFAULT_MAX_SESSIONS;
 
     try {
         const parsed = JSON.parse(rawJson);
@@ -100,9 +119,10 @@ export function deserializeSessions(rawJson) {
             ? parsed
             : (Array.isArray(parsed?.sessions) ? parsed.sessions : []);
 
+        const startIdx = list.length > limit ? list.length - limit : 0;
         const normalized = [];
-        for (const item of list) {
-            const record = normalizeSessionRecord(item);
+        for (let i = startIdx; i < list.length; i++) {
+            const record = normalizeSessionRecord(list[i]);
             if (record)
                 normalized.push(record);
         }

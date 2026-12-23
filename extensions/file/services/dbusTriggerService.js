@@ -7,12 +7,14 @@
  */
 
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
 const DBUS_NAME = 'org.nomon.File';
 const DBUS_PATH = '/org/nomon/File';
 
 export const MAX_DBUS_URIS = 64;
 export const MAX_DBUS_URI_LENGTH = 4096;
+export const OPEN_FOR_URIS_COOLDOWN_MS = 250;
 
 /**
  * Validates and caps an incoming D-Bus URI array from `OpenForUris`.
@@ -57,22 +59,49 @@ export class DbusTriggerService {
      * @param {object} callbacks
      * @param {(uris: string[]) => void} callbacks.onOpenForUris
      * @param {() => void} callbacks.onClose
+     * @param {boolean} [callbacks.autoExport=true]
+     * @param {number} [callbacks.cooldownMs=OPEN_FOR_URIS_COOLDOWN_MS]
+     * @param {() => number} [callbacks.nowFn]
      */
-    constructor(tracker, {onOpenForUris, onClose}) {
+    constructor(tracker, {
+        onOpenForUris,
+        onClose,
+        autoExport = true,
+        cooldownMs = OPEN_FOR_URIS_COOLDOWN_MS,
+        nowFn = () => Math.floor(GLib.get_monotonic_time() / 1000),
+    }) {
         this._tracker = tracker;
         this._onOpenForUris = onOpenForUris;
         this._onClose = onClose;
+        this._cooldownMs = Number.isFinite(cooldownMs) && cooldownMs >= 0
+            ? cooldownMs
+            : OPEN_FOR_URIS_COOLDOWN_MS;
+        this._nowFn = typeof nowFn === 'function' ? nowFn : () => Date.now();
+        this._lastOpenAtMs = -Infinity;
         this._dbusImpl = null;
         this._ownerId = 0;
 
-        this._export();
+        if (autoExport)
+            this._export();
         this._tracker.addCleanup(() => this._unexport());
     }
 
     OpenForUris(uris) {
+        const now = typeof this._nowFn === 'function'
+            ? this._nowFn()
+            : Math.floor(GLib.get_monotonic_time() / 1000);
+        const cooldownMs = typeof this._cooldownMs === 'number'
+            ? this._cooldownMs
+            : OPEN_FOR_URIS_COOLDOWN_MS;
+        const lastOpenAtMs = typeof this._lastOpenAtMs === 'number'
+            ? this._lastOpenAtMs
+            : -Infinity;
+        if (cooldownMs > 0 && (now - lastOpenAtMs) < cooldownMs)
+            return;
         const safeUris = sanitizeDbusUris(uris);
         if (safeUris.length === 0)
             return;
+        this._lastOpenAtMs = now;
         this._onOpenForUris?.(safeUris);
     }
 

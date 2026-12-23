@@ -538,7 +538,7 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
         assertDeepEqual(
             tarSameDir.argv.slice(tarSameDir.argv.indexOf('tar')),
             [
-                'tar', '--zstd', '-cf', '/tmp/stage/arch.tar.zst',
+                'tar', '--force-local', '--zstd', '-cf', '/tmp/stage/arch.tar.zst',
                 '-C', '/tmp', '--add-file=a.txt',
                 '-C', '/tmp', '--add-file=b.txt',
             ]
@@ -553,7 +553,7 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
         assertDeepEqual(
             tarDiffDirs.argv.slice(tarDiffDirs.argv.indexOf('tar')),
             [
-                'tar', '--zstd', '-cf', '/tmp/stage/multi.tar.zst',
+                'tar', '--force-local', '--zstd', '-cf', '/tmp/stage/multi.tar.zst',
                 '-C', '/tmp', '--add-file=a.txt',
                 '-C', '/var/data', '--add-file=b.txt',
                 '-C', '/home/user', '--add-file=c.pdf',
@@ -569,7 +569,7 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
         assertDeepEqual(
             tarDashNames.argv.slice(tarDashNames.argv.indexOf('tar')),
             [
-                'tar', '--zstd', '-cf', '/tmp/stage/dash.tar.zst',
+                'tar', '--force-local', '--zstd', '-cf', '/tmp/stage/dash.tar.zst',
                 '-C', '/tmp', '--add-file=-flag.txt',
                 '-C', '/var', '--add-file=--double-dash.txt',
             ]
@@ -927,5 +927,81 @@ describe('Nomon File - triggerPolicy & layering', () => {
             prefsSrc.includes('syncEnabled(') && prefsSrc.includes('changed::nautilus-integration-enabled'),
             'prefs.js must synchronize Nautilus script state on settings reset and changes'
         );
+    });
+
+    test('uriParser and commandBuilder reject traversal segments, stage ImageMagick globs, and bound D-Bus/DnD inputs', async () => {
+        // 1. fileUriToPath rejects .. traversal in both URI and direct path forms
+        assertEqual(fileUriToPath('file:///tmp/../etc/passwd'), null);
+        assertEqual(fileUriToPath('file:///tmp/%2e%2e/etc/passwd'), null);
+        assertEqual(fileUriToPath('/tmp/../etc/passwd'), null);
+        assertEqual(fileUriToPath('/tmp/..'), null);
+        assertEqual(fileUriToPath('/tmp/valid..name.png'), '/tmp/valid..name.png');
+
+        // 2. commandBuilder rejects .. traversal and NUL bytes across builders
+        assertThrows(() => buildImageConvert({
+            inputPath: '/tmp/../etc/passwd',
+            stagingOut: '/tmp/stage/out.webp',
+            targetExt: 'webp',
+            availableTools: {magick: true},
+        }), 'parent directory traversal');
+        assertThrows(() => buildMergePdf({
+            inputPaths: ['/tmp/ok.pdf', '/tmp/../secret.pdf'],
+            stagingOut: '/tmp/stage/merged.pdf',
+            availableTools: {qpdf: true},
+        }), 'parent directory traversal');
+        assertThrows(() => buildArchive({
+            inputPaths: ['/tmp/a.txt\0evil'],
+            stagingOut: '/tmp/stage/out.zip',
+            targetExt: 'zip',
+            availableTools: {zip: true},
+        }), 'NUL');
+
+        // 3. ImageMagick stages glob wildcard paths (* and ?)
+        for (const globInput of ['/tmp/photo*.png', '/tmp/photo?.png', '/tmp/photo[1]*.png']) {
+            const conv = buildImageConvert({
+                inputPath: globInput,
+                stagingOut: '/tmp/stage/out.webp',
+                targetExt: 'webp',
+                availableTools: {magick: true},
+            });
+            assert(Boolean(conv.stagedInputCopy), `buildImageConvert must stage glob path: ${globInput}`);
+            assert(!conv.argv.includes(globInput), `argv must not include raw glob path: ${globInput}`);
+
+            const comp = buildImageCompress({
+                inputPath: globInput,
+                stagingOut: '/tmp/stage/out.jpg',
+                preset: 'web',
+                availableTools: {magick: true},
+            });
+            assert(Boolean(comp.stagedInputCopy), `buildImageCompress must stage glob path: ${globInput}`);
+            assert(!comp.argv.includes(globInput), `argv must not include raw glob path: ${globInput}`);
+        }
+
+        // 4. DbusTriggerService enforces cooldown rate limiting on OpenForUris
+        let nowMs = 1000;
+        const received = [];
+        const trigger = new DbusTriggerService(
+            {addCleanup: () => {}},
+            {
+                autoExport: false,
+                cooldownMs: 250,
+                nowFn: () => nowMs,
+                onOpenForUris: uris => received.push(uris),
+                onClose: () => {},
+            }
+        );
+        trigger.OpenForUris(['file:///tmp/a.png']);
+        assertEqual(received.length, 1);
+        nowMs += 100;
+        trigger.OpenForUris(['file:///tmp/b.png']);
+        assertEqual(received.length, 1, 'OpenForUris must ignore calls within cooldown window');
+        nowMs += 200;
+        trigger.OpenForUris(['file:///tmp/c.png']);
+        assertEqual(received.length, 2, 'OpenForUris must accept calls after cooldown elapses');
+
+        // 5. clipboardService uses bounded transfer limit instead of -1
+        const clipSrc = await readTextFile('extensions/file/services/clipboardService.js');
+        assert(clipSrc.includes('byteLimit + 1'), 'clipboardService must pass explicit byteLimit + 1 to transfer_async');
+        assert(!clipSrc.includes('Meta.SelectionType.SELECTION_DND,\n                    mimeType,\n                    -1,'), 'clipboardService must not pass -1 to SELECTION_DND transfer_async');
     });
 });

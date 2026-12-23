@@ -23,9 +23,52 @@ while [[ $# -gt 0 ]]; do
         --pack)      MODE="pack"; shift ;;
         --uninstall) MODE="uninstall"; shift ;;
         -h|--help)   usage; exit 0 ;;
-        *)           TARGET="$1"; shift ;;
+        --)
+            shift
+            if [[ $# -gt 1 ]]; then
+                echo "Error: unexpected extra arguments." >&2
+                exit 1
+            fi
+            if [[ $# -eq 1 ]]; then
+                if [[ -n "$TARGET" ]]; then
+                    echo "Error: multiple extension targets specified." >&2
+                    exit 1
+                fi
+                TARGET="$1"
+                shift
+            fi
+            ;;
+        -*)
+            echo "Error: unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            if [[ -n "$TARGET" ]]; then
+                echo "Error: multiple extension targets specified." >&2
+                exit 1
+            fi
+            TARGET="$1"
+            shift
+            ;;
     esac
 done
+
+validate_slug() {
+    local slug="$1"
+    if [[ ! "$slug" =~ ^[a-z][a-z0-9-]*$ ]]; then
+        echo "Error: invalid extension slug: $slug" >&2
+        return 1
+    fi
+}
+
+validate_uuid() {
+    local uuid="$1"
+    if [[ ! "$uuid" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]] || [[ "$uuid" == *".."* ]]; then
+        echo "Error: invalid extension uuid in metadata.json: $uuid" >&2
+        return 1
+    fi
+}
 
 get_uuid() {
     local meta="$1/metadata.json"
@@ -112,10 +155,11 @@ build_one() {
         echo "Error: uuid not found in $slug/metadata.json." >&2
         return 1
     fi
+    validate_uuid "$uuid" || return 1
 
     if [[ "$MODE" == "uninstall" ]]; then
         if [[ -d "$INSTALL_BASE/$uuid" ]]; then
-            rm -rf "$INSTALL_BASE/$uuid"
+            rm -rf -- "$INSTALL_BASE/$uuid"
             echo "Uninstalled: $uuid"
         else
             echo "Not installed: $uuid"
@@ -124,13 +168,13 @@ build_one() {
     fi
 
     local out_dir="$DIST_DIR/$uuid"
-    rm -rf "$out_dir"
+    rm -rf -- "$out_dir"
     mkdir -p "$out_dir"
 
     cp -a "$ext_dir/." "$out_dir/"
 
     # Exclude development/test-only files from build and packaged artifacts
-    rm -f "$out_dir/test-visual-scenario.sh"
+    rm -f -- "$out_dir/test-visual-scenario.sh"
 
     # Bundle only shared core modules referenced by this extension
     bundle_shared_modules "$ext_dir" "$out_dir"
@@ -144,12 +188,12 @@ build_one() {
 
     if [[ "$MODE" == "install" ]]; then
         mkdir -p "$INSTALL_BASE"
-        rm -rf "$INSTALL_BASE/$uuid"
+        rm -rf -- "$INSTALL_BASE/$uuid"
         cp -a "$out_dir" "$INSTALL_BASE/$uuid"
         echo "Installed: $INSTALL_BASE/$uuid"
     elif [[ "$MODE" == "pack" ]]; then
         local pack_out="$DIST_DIR/${uuid}.shell-extension.zip"
-        rm -f "$pack_out"
+        rm -f -- "$pack_out"
         local extra_args=()
         for entry in "$out_dir"/*; do
             [[ -e "$entry" ]] || continue
@@ -172,6 +216,7 @@ build_one() {
 }
 
 if [[ -n "$TARGET" ]]; then
+    validate_slug "$TARGET" || exit 1
     if [[ ! -d "$EXTENSIONS_DIR/$TARGET" ]]; then
         echo "Error: extensions/$TARGET not found." >&2
         exit 1
