@@ -11,6 +11,35 @@ import Gio from 'gi://Gio';
 const DBUS_NAME = 'org.nomon.File';
 const DBUS_PATH = '/org/nomon/File';
 
+export const MAX_DBUS_URIS = 64;
+export const MAX_DBUS_URI_LENGTH = 4096;
+
+/**
+ * Validates and caps an incoming D-Bus URI array from `OpenForUris`.
+ * Inspects at most `MAX_DBUS_URIS` entries and retains only non-empty strings
+ * within `MAX_DBUS_URI_LENGTH`.
+ *
+ * @param {unknown} uris
+ * @returns {string[]}
+ */
+export function sanitizeDbusUris(uris) {
+    if (!Array.isArray(uris))
+        return [];
+
+    const limit = Math.min(uris.length, MAX_DBUS_URIS);
+    const valid = [];
+    for (let i = 0; i < limit; i++) {
+        const entry = uris[i];
+        if (typeof entry !== 'string')
+            continue;
+        const trimmed = entry.trim();
+        if (!trimmed || trimmed.length > MAX_DBUS_URI_LENGTH)
+            continue;
+        valid.push(trimmed);
+    }
+    return valid;
+}
+
 const DBUS_INTERFACE_XML = `
 <node>
   <interface name="org.nomon.File">
@@ -41,9 +70,10 @@ export class DbusTriggerService {
     }
 
     OpenForUris(uris) {
-        if (!Array.isArray(uris))
+        const safeUris = sanitizeDbusUris(uris);
+        if (safeUris.length === 0)
             return;
-        this._onOpenForUris?.(uris);
+        this._onOpenForUris?.(safeUris);
     }
 
     Close() {

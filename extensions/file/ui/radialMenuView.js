@@ -31,6 +31,7 @@ import {
     hitTestRadial,
     normalizeScaleFactor,
     polarToCartesian,
+    resolveRadialKeyAction,
 } from '../logic/radialGeometry.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
 
@@ -593,55 +594,70 @@ export class RadialMenuView {
         return Clutter.EVENT_STOP;
     }
 
+    _mapKeySymbol(sym) {
+        if (sym === Clutter.KEY_Escape)
+            return 'escape';
+        if (sym === Clutter.KEY_BackSpace)
+            return 'backspace';
+        if (sym === Clutter.KEY_Left)
+            return 'left';
+        if (sym === Clutter.KEY_Right)
+            return 'right';
+        if (sym === Clutter.KEY_Up)
+            return 'up';
+        if (sym === Clutter.KEY_Down)
+            return 'down';
+        if (sym === Clutter.KEY_Tab)
+            return 'tab';
+        if (sym === Clutter.KEY_ISO_Left_Tab)
+            return 'shift-tab';
+        if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter || sym === Clutter.KEY_space)
+            return 'activate';
+        return 'other';
+    }
+
     _onKeyPress(event) {
         if (!this._visible)
             return Clutter.EVENT_PROPAGATE;
 
-        const sym = event.get_key_symbol();
-        if (sym === Clutter.KEY_Escape) {
+        const key = this._mapKeySymbol(event.get_key_symbol());
+        const action = resolveRadialKeyAction(
+            {
+                activeSliceIndex: this._activeSliceIndex,
+                hoveredSubIndex: this._hoveredSubIndex,
+                busy: this._busy,
+            },
+            key,
+            this._slices
+        );
+
+        switch (action.type) {
+        case 'dismiss':
             this._onDismiss?.();
             return Clutter.EVENT_STOP;
-        }
-
-        if (this._busy || this._slices.length === 0)
+        case 'exit-submenu':
+            this._hoveredSubIndex = -1;
+            this._keyboardFocus = true;
+            this._updateTooltip();
+            this._canvas.queue_repaint();
             return Clutter.EVENT_STOP;
-
-        if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_Right || sym === Clutter.KEY_Down) {
-            const slice = this._slices[this._activeSliceIndex];
-            if (slice?.subActions?.length > 0 && this._hoveredSubIndex >= 0) {
-                this._hoveredSubIndex = (this._hoveredSubIndex + 1) % slice.subActions.length;
-                this._keyboardFocus = true;
-                this._updateTooltip();
-                this._canvas.queue_repaint();
-            } else {
-                const next = this._activeSliceIndex < 0 ? 0 : (this._activeSliceIndex + 1) % this._slices.length;
-                this.setActiveSlice(next, {keyboard: true});
-            }
+        case 'select-slice':
+            this.setActiveSlice(action.sliceIndex, {keyboard: true});
             return Clutter.EVENT_STOP;
-        }
-
-        if (sym === Clutter.KEY_ISO_Left_Tab || sym === Clutter.KEY_Left || sym === Clutter.KEY_Up) {
-            const slice = this._slices[this._activeSliceIndex];
-            if (slice?.subActions?.length > 0 && this._hoveredSubIndex >= 0) {
-                this._hoveredSubIndex = (this._hoveredSubIndex - 1 + slice.subActions.length) % slice.subActions.length;
-                this._keyboardFocus = true;
-                this._updateTooltip();
-                this._canvas.queue_repaint();
-            } else {
-                const prev = this._activeSliceIndex < 0
-                    ? this._slices.length - 1
-                    : (this._activeSliceIndex - 1 + this._slices.length) % this._slices.length;
-                this.setActiveSlice(prev, {keyboard: true});
-            }
+        case 'select-sub':
+            this._hoveredSubIndex = action.subIndex;
+            this._keyboardFocus = true;
+            this._updateTooltip();
+            this._canvas.queue_repaint();
             return Clutter.EVENT_STOP;
-        }
-
-        if (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter || sym === Clutter.KEY_space) {
+        case 'activate':
             this._activateCurrentSelection();
             return Clutter.EVENT_STOP;
+        case 'noop':
+            return Clutter.EVENT_STOP;
+        default:
+            return Clutter.EVENT_PROPAGATE;
         }
-
-        return Clutter.EVENT_PROPAGATE;
     }
 
     _onRepaint(area) {

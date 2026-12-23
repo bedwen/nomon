@@ -38,9 +38,21 @@ export class TriggerService {
         this._onDragEnd = onDragEnd;
         this._suppressNextRightRelease = false;
         this._modifierMasks = getModifierMasks();
+        this._triggerModifier = this._settings.get_string('trigger-modifier');
+        this._enableDragDropCapsule = this._settings.get_boolean('enable-drag-drop-capsule');
 
+        this._connectSettings();
         this._connectStageCapture();
         this._connectBackendDnd();
+    }
+
+    _connectSettings() {
+        this._tracker.connect(this._settings, 'changed::trigger-modifier', () => {
+            this._triggerModifier = this._settings.get_string('trigger-modifier');
+        });
+        this._tracker.connect(this._settings, 'changed::enable-drag-drop-capsule', () => {
+            this._enableDragDropCapsule = this._settings.get_boolean('enable-drag-drop-capsule');
+        });
     }
 
     _connectStageCapture() {
@@ -50,7 +62,7 @@ export class TriggerService {
             if (type === Clutter.EventType.BUTTON_PRESS) {
                 const button = event.get_button();
                 const state = event.get_state();
-                const preset = this._settings.get_string('trigger-modifier');
+                const preset = this._triggerModifier;
 
                 if (isTriggerButtonPress(button, state, preset, this._modifierMasks)) {
                     this._suppressNextRightRelease = true;
@@ -78,14 +90,14 @@ export class TriggerService {
             return;
 
         this._tracker.connect(dnd, 'dnd-enter', () => {
-            if (!this._settings.get_boolean('enable-drag-drop-capsule'))
+            if (!this._enableDragDropCapsule)
                 return;
             const [x, y] = global.get_pointer();
             this._onDragBegin?.(x, y);
         });
 
         this._tracker.connect(dnd, 'dnd-position-change', (_dnd, x, y) => {
-            if (!this._settings.get_boolean('enable-drag-drop-capsule'))
+            if (!this._enableDragDropCapsule)
                 return;
             this._onDragMotion?.(x, y);
         });
