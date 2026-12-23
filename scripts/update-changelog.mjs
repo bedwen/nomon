@@ -21,30 +21,11 @@ import process from 'node:process';
 import {
     isInternalOnlyChange,
     isValidIsoDate,
+    parseCliArgs,
     parseReleaseNotes,
     upsertUpdateEntries,
     validateUpdatesData,
 } from './updates-logic.mjs';
-
-function parseArgs(argv) {
-    const args = {_: []};
-    for (let i = 0; i < argv.length; i++) {
-        const token = argv[i];
-        if (token.startsWith('--')) {
-            const key = token.slice(2);
-            const next = argv[i + 1];
-            if (next !== undefined && !next.startsWith('--')) {
-                args[key] = next;
-                i += 1;
-            } else {
-                args[key] = true;
-            }
-        } else {
-            args._.push(token);
-        }
-    }
-    return args;
-}
 
 function readJsonFile(filePath) {
     const raw = fs.readFileSync(filePath, 'utf8');
@@ -109,7 +90,9 @@ function runApply(args) {
     else if (typeof args['pr-body'] === 'string')
         prBody = args['pr-body'];
 
-    const prTitle = typeof args['pr-title'] === 'string' ? args['pr-title'] : '';
+    const prTitle = typeof args['pr-title'] === 'string'
+        ? args['pr-title']
+        : (typeof process.env.PR_TITLE === 'string' ? process.env.PR_TITLE : '');
     const rawPrNumber = typeof args['pr-number'] === 'string' ? Number.parseInt(args['pr-number'], 10) : NaN;
     const prNumber = Number.isInteger(rawPrNumber) && rawPrNumber > 0 ? rawPrNumber : undefined;
     const notes = parseReleaseNotes(prBody, {prTitle, changedFiles});
@@ -154,7 +137,7 @@ function runApply(args) {
 }
 
 function main() {
-    const args = parseArgs(process.argv.slice(2));
+    const args = parseCliArgs(process.argv.slice(2));
     if (args.validate) {
         const target = typeof args.validate === 'string'
             ? args.validate

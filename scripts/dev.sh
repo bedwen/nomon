@@ -4,8 +4,21 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:-}"
 
-# Ensure latest build is installed before launching the nested session
-"$ROOT_DIR/scripts/build.sh" --install ${TARGET:+"$TARGET"}
+# Isolate XDG directories so local development sessions never mutate ~/.local or dconf
+TMP_XDG_ROOT="$(mktemp -d /tmp/nomon-dev-xdg.XXXXXX)"
+DEV_XDG_DATA_HOME="$TMP_XDG_ROOT/data"
+DEV_XDG_CONFIG_HOME="$TMP_XDG_ROOT/config"
+DEV_XDG_CACHE_HOME="$TMP_XDG_ROOT/cache"
+DEV_XDG_STATE_HOME="$TMP_XDG_ROOT/state"
+mkdir -p "$DEV_XDG_DATA_HOME" "$DEV_XDG_CONFIG_HOME" "$DEV_XDG_CACHE_HOME" "$DEV_XDG_STATE_HOME"
+
+cleanup_dev_xdg() {
+    [[ -n "${TMP_XDG_ROOT:-}" && -d "$TMP_XDG_ROOT" ]] && rm -rf "$TMP_XDG_ROOT"
+}
+trap cleanup_dev_xdg EXIT INT TERM
+
+# Ensure latest build is installed into the isolated XDG_DATA_HOME before launching
+XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install ${TARGET:+"$TARGET"}
 
 # Collect UUIDs to auto-enable inside the nested GNOME Shell session
 UUIDS=()
@@ -56,23 +69,67 @@ if ! MUTTER_DEVKIT="$(find_mutter_devkit)"; then
     exit 1
 fi
 
-echo "==> Starting nested GNOME Shell (--devkit --wayland) using $MUTTER_DEVKIT..."
+echo "==> Starting isolated nested GNOME Shell (--devkit --wayland) using $MUTTER_DEVKIT..."
+echo "==> Isolated XDG root: $TMP_XDG_ROOT (GSETTINGS_BACKEND=memory)"
 echo "==> Auto-enabling: ${UUIDS[*]:-(none)}"
 
-exec dbus-run-session -- bash -c '
+XDG_DATA_HOME="$DEV_XDG_DATA_HOME" \
+XDG_CONFIG_HOME="$DEV_XDG_CONFIG_HOME" \
+XDG_CACHE_HOME="$DEV_XDG_CACHE_HOME" \
+XDG_STATE_HOME="$DEV_XDG_STATE_HOME" \
+GSETTINGS_BACKEND=memory \
+dbus-run-session -- bash -c '
+    set -uo pipefail
     uuids=("$@")
+    POLL_PID=0
+    GS_PID=0
+
+    cleanup_session() {
+        if [[ "$POLL_PID" -gt 0 ]]; then
+            kill "$POLL_PID" 2>/dev/null || true
+            wait "$POLL_PID" 2>/dev/null || true
+        fi
+        if [[ "$GS_PID" -gt 0 ]]; then
+            kill "$GS_PID" 2>/dev/null || true
+            wait "$GS_PID" 2>/dev/null || true
+        fi
+    }
+    trap cleanup_session EXIT INT TERM
+
     (
+        ready=false
         for _ in $(seq 1 30); do
             if gdbus introspect --session --dest org.gnome.Shell --object-path /org/gnome/Shell 2>/dev/null \
                 | grep -q "interface org\.gnome\.Shell\.Extensions"; then
+                ready=true
                 for uuid in "${uuids[@]}"; do
-                    gnome-extensions enable "$uuid" >/dev/null 2>&1 || true
-                    echo "[dev] Enabled $uuid"
+                    if enable_out="$(gnome-extensions enable "$uuid" 2>&1)"; then
+                        echo "[dev] Enabled $uuid"
+                    else
+                        rc=$?
+                        echo "[dev] ERROR: Failed to enable $uuid (exit $rc): ${enable_out:-<no output>}" >&2
+                    fi
                 done
                 break
             fi
             sleep 0.5
         done
+        if [[ "$ready" != "true" && "${#uuids[@]}" -gt 0 ]]; then
+            echo "[dev] ERROR: Timed out waiting for org.gnome.Shell.Extensions before enabling extensions." >&2
+        fi
     ) &
-    exec gnome-shell --devkit --wayland
+    POLL_PID=$!
+
+    gnome-shell --devkit --wayland &
+    GS_PID=$!
+    wait "$GS_PID"
+    rc=$?
+
+    if [[ "$POLL_PID" -gt 0 ]]; then
+        kill "$POLL_PID" 2>/dev/null || true
+        wait "$POLL_PID" 2>/dev/null || true
+        POLL_PID=0
+    fi
+    GS_PID=0
+    exit "$rc"
 ' _ "${UUIDS[@]}"

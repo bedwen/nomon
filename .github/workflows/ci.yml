@@ -16,13 +16,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install GJS, GLib, and extension packaging tooling
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gjs gir1.2-glib-2.0 libglib2.0-bin jq make zip gnome-shell
+            gjs gir1.2-glib-2.0 libglib2.0-bin jq make zip unzip gnome-shell
 
       - name: Run static quality checks
         run: make check
@@ -59,9 +59,7 @@ jobs:
             test -n "$uuid"
             zip_path="dist/${uuid}.shell-extension.zip"
             test -s "$zip_path"
-            if command -v unzip >/dev/null 2>&1; then
-              ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'
-            fi
+            ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'
           done
           test "$found" -gt 0
 
@@ -84,9 +82,7 @@ jobs:
           ./scripts/build.sh --pack "$slug"
           zip_path="dist/${uuid}.shell-extension.zip"
           test -s "$zip_path"
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -Z1 "$zip_path" | grep -qx 'extension.js'
-            unzip -Z1 "$zip_path" | grep -qx 'helper.js'
-            unzip -Z1 "$zip_path" | grep -qx 'lib/shared/lifecycle.js'
-            ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'
-          fi
+          unzip -Z1 "$zip_path" | grep -qx 'extension.js'
+          unzip -Z1 "$zip_path" | grep -qx 'helper.js'
+          unzip -Z1 "$zip_path" | grep -qx 'lib/shared/lifecycle.js'
+          ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'

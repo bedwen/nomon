@@ -8,18 +8,47 @@ TMP_STRIPPED="$(mktemp /tmp/nomon_stripped.XXXXXX)"
 TMP_MATCHES="$(mktemp /tmp/nomon_lint.XXXXXX)"
 trap 'rm -f "$TMP_STRIPPED" "$TMP_MATCHES"' EXIT
 
-# Strips // and /* ... */ comments from JS while preserving string literals and
-# 1-based line numbers (output format: "<line>:<code-without-comments>").
+# Strips // and /* ... */ comments from JS while preserving string literals,
+# template literals (including nested ${...}), regex literals (including [...] classes),
+# and 1-based line numbers (output format: "<line>:<code-without-comments>").
 strip_js_comments() {
     awk '
-    BEGIN { in_block = 0 }
+    function is_ident_char(ch) {
+        return (ch ~ /[A-Za-z0-9_$]/)
+    }
+    function can_start_regex(sig, word) {
+        if (sig == "" || sig ~ /[(\[{,;:=!&|?+\-*%^~<>]/)
+            return 1
+        if (sig == "W" && (word == "return" || word == "case" || word == "throw" || word == "in" || word == "of" || word == "typeof" || word == "void" || word == "delete" || word == "new" || word == "yield" || word == "await" || word == "else" || word == "do"))
+            return 1
+        return 0
+    }
+    BEGIN {
+        in_block = 0
+        in_str = ""
+        in_regex = 0
+        in_regex_class = 0
+        escaped = 0
+        tmpl_depth = 0
+        prev_sig = ""
+        prev_word = ""
+        cur_word = ""
+    }
     {
         line = $0
         n = length(line)
         out = ""
-        in_str = ""
-        escaped = 0
         i = 1
+        # Non-template strings and regex literals do not span unescaped newlines
+        if (in_str == "\"" || in_str == "\x27") {
+            in_str = ""
+            escaped = 0
+        }
+        if (in_regex) {
+            in_regex = 0
+            in_regex_class = 0
+            escaped = 0
+        }
         while (i <= n) {
             c = substr(line, i, 1)
             next_c = (i < n) ? substr(line, i + 1, 1) : ""
@@ -34,22 +63,46 @@ strip_js_comments() {
                 continue
             }
 
+            if (in_regex) {
+                out = out c
+                if (escaped) {
+                    escaped = 0
+                } else if (c == "\\") {
+                    escaped = 1
+                } else if (c == "[" && !in_regex_class) {
+                    in_regex_class = 1
+                } else if (c == "]" && in_regex_class) {
+                    in_regex_class = 0
+                } else if (c == "/" && !in_regex_class) {
+                    in_regex = 0
+                    prev_sig = ")"
+                    prev_word = ""
+                }
+                i += 1
+                continue
+            }
+
             if (in_str != "") {
                 out = out c
                 if (escaped) {
                     escaped = 0
                 } else if (c == "\\") {
                     escaped = 1
+                } else if (in_str == "`" && c == "$" && next_c == "{") {
+                    out = out "{"
+                    tmpl_depth += 1
+                    tmpl_brace[tmpl_depth] = 1
+                    in_str = ""
+                    prev_sig = "{"
+                    prev_word = ""
+                    cur_word = ""
+                    i += 2
+                    continue
                 } else if (c == in_str) {
                     in_str = ""
+                    prev_sig = ")"
+                    prev_word = ""
                 }
-                i += 1
-                continue
-            }
-
-            if (c == "\"" || c == "\x27" || c == "`") {
-                in_str = c
-                out = out c
                 i += 1
                 continue
             }
@@ -62,6 +115,51 @@ strip_js_comments() {
                 in_block = 1
                 i += 2
                 continue
+            }
+
+            if (c == "\"" || c == "\x27" || c == "`") {
+                in_str = c
+                out = out c
+                cur_word = ""
+                i += 1
+                continue
+            }
+
+            if (c == "/" && can_start_regex(prev_sig, prev_word)) {
+                in_regex = 1
+                in_regex_class = 0
+                out = out c
+                cur_word = ""
+                i += 1
+                continue
+            }
+
+            if (tmpl_depth > 0) {
+                if (c == "{") {
+                    tmpl_brace[tmpl_depth] += 1
+                } else if (c == "}") {
+                    tmpl_brace[tmpl_depth] -= 1
+                    if (tmpl_brace[tmpl_depth] == 0) {
+                        tmpl_depth -= 1
+                        in_str = "`"
+                        out = out c
+                        cur_word = ""
+                        i += 1
+                        continue
+                    }
+                }
+            }
+
+            if (is_ident_char(c)) {
+                cur_word = cur_word c
+                prev_sig = "W"
+                prev_word = cur_word
+            } else if (c ~ /[[:space:]]/) {
+                cur_word = ""
+            } else {
+                cur_word = ""
+                prev_sig = c
+                prev_word = ""
             }
 
             out = out c
@@ -217,26 +315,42 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         fi
 
         # Direct prototype monkey-patching is forbidden (use InjectionManager instead)
-        if grep -E '\.prototype\.[A-Za-z0-9_]+[[:space:]]*=' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+        if grep -E '\.prototype\.[A-Za-z0-9_]+[[:space:]]*=([^=]|$)' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
             echo "[ERROR] Direct prototype monkey-patch detected ($rel). Use InjectionManager:"
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
         fi
 
-        # Offline-by-default guard: forbid unintended network APIs and download tools.
-        # Note: extensions/island/services/artLoader.js uses Gio.File.new_for_uri
-        # strictly behind the opt-in fetch-remote-art setting (default false) for HTTPS album art.
+        # Gate 1: Offline-by-default guard: forbid unintended network APIs and download tools.
         if grep -E '(gi://Soup|Gio\.NetworkMonitor|Gio\.SocketClient|\bXMLHttpRequest\b|\bfetch[[:space:]]*\(|\bcurl\b|\bwget\b|\bgit[[:space:]]+(pull|fetch)\b)' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
             echo "[ERROR] Unintended network API or download command detected ($rel):"
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
         fi
 
-        # Deprecated St.BoxLayout vertical: true (use orientation: Clutter.Orientation.VERTICAL)
-        if grep -E '\bvertical[[:space:]]*:[[:space:]]*true\b' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
-            echo "[WARN] Deprecated St.BoxLayout 'vertical: true' detected ($rel). Use 'orientation: Clutter.Orientation.VERTICAL':"
+        # Gio.File.new_for_uri is allowed only in audited files:
+        # - extensions/island/services/artLoader.js (strictly behind opt-in fetch-remote-art, default false)
+        # - tools/manager.js (local file:// import.meta.url path resolution)
+        if [[ "$rel" != "extensions/island/services/artLoader.js" && "$rel" != "tools/manager.js" ]]; then
+            if grep -E 'Gio\.File\.new_for_uri[[:space:]]*\(' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Unallowlisted Gio.File.new_for_uri() detected ($rel). Use Gio.File.new_for_path() or document in offline allowlist:"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        fi
+
+        # Gate 4 (subprocess): Forbid shell-invocation patterns susceptible to command injection
+        if grep -E "(\b(sh|bash)[[:space:]]+-c\b|['\"](sh|bash)['\"][[:space:]]*,[[:space:]]*['\"]-c['\"])" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            echo "[ERROR] Shell subprocess invocation ('sh -c' / 'bash -c') detected ($rel). Pass explicit argv arrays instead:"
             cat "$TMP_MATCHES"
-            WARNINGS=$((WARNINGS + 1))
+            ERRORS=$((ERRORS + 1))
+        fi
+
+        # Removed in GNOME 50/51: St.BoxLayout vertical: true (use orientation: Clutter.Orientation.VERTICAL)
+        if grep -E '\bvertical[[:space:]]*:[[:space:]]*true\b' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            echo "[ERROR] Removed St.BoxLayout 'vertical: true' detected ($rel). Use 'orientation: Clutter.Orientation.VERTICAL':"
+            cat "$TMP_MATCHES"
+            ERRORS=$((ERRORS + 1))
         fi
 
         # Layout-triggering .ease() properties (x, y, width, height) cause per-frame Clutter relayouts
@@ -264,10 +378,10 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
             fi
         fi
 
-        # Enforce pure neutral logic/ layer: zero gi://, ui/, or services/ imports
-        if [[ "$rel" == extensions/*/logic/*.js || "$rel" == tools/*/logic/*.js ]]; then
-            if grep -E "from[[:space:]]+['\"](gi://|\.\./ui/|\.\./services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
-                echo "[ERROR] Architectural violation: logic/ must remain pure (no gi://, ui/, or services/ imports) ($rel):"
+        # Enforce pure neutral logic layer: zero gi://, resource:///, ui/, or services/ imports
+        if [[ "$rel" == extensions/*/logic/*.js || "$rel" == tools/*/logic/*.js || "$rel" == shared/*Logic.js || "$rel" == shared/*/*Logic.js ]]; then
+            if grep -E "from[[:space:]]+['\"](gi://|resource:///|\.\./ui/|\.\./services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Architectural violation: pure logic module must not import gi://, resource:///, ui/, or services/ ($rel):"
                 cat "$TMP_MATCHES"
                 ERRORS=$((ERRORS + 1))
             fi
@@ -311,14 +425,29 @@ if [[ "${#SYNTAX_DIRS[@]}" -gt 0 ]]; then
                 ERRORS=$((ERRORS + 1))
             fi
         elif command -v node >/dev/null 2>&1; then
-            for file in "${JS_FILES[@]}"; do
-                rel="${file#"$ROOT_DIR"/}"
-                if ! node --input-type=module --check < "$file" > "$TMP_MATCHES" 2>&1; then
-                    echo "[ERROR] JavaScript ESM syntax error ($rel):"
-                    cat "$TMP_MATCHES"
-                    ERRORS=$((ERRORS + 1))
-                fi
-            done
+            SYNTAX_RC=0
+            node --no-warnings --experimental-vm-modules -e '
+                const fs = require("node:fs");
+                const vm = require("node:vm");
+                const rootPrefix = process.argv[1].endsWith("/") ? process.argv[1] : process.argv[1] + "/";
+                let failed = 0;
+                for (let i = 2; i < process.argv.length; i++) {
+                    const file = process.argv[i];
+                    const rel = file.startsWith(rootPrefix) ? file.slice(rootPrefix.length) : file;
+                    try {
+                        const code = fs.readFileSync(file, "utf8");
+                        new vm.SourceTextModule(code, {identifier: rel});
+                    } catch (err) {
+                        console.error(`[ERROR] JavaScript ESM syntax error (${rel}): ${err?.message ?? err}`);
+                        failed += 1;
+                    }
+                }
+                if (failed > 0)
+                    process.exit(1);
+            ' "$ROOT_DIR" "${JS_FILES[@]}" || SYNTAX_RC=$?
+            if [[ "$SYNTAX_RC" -ne 0 ]]; then
+                ERRORS=$((ERRORS + 1))
+            fi
         else
             echo "[WARN] Skipping JavaScript syntax validation (neither gjs nor node is installed)."
             WARNINGS=$((WARNINGS + 1))
@@ -326,11 +455,11 @@ if [[ "${#SYNTAX_DIRS[@]}" -gt 0 ]]; then
     fi
 fi
 
-# 2b. Validate showcase script syntax (docs/app.js)
+# 2b. Validate showcase script ESM syntax (docs/app.js is loaded with type="module")
 if [[ -f "$ROOT_DIR/docs/app.js" ]]; then
     if command -v node >/dev/null 2>&1; then
-        if ! node --check "$ROOT_DIR/docs/app.js" > "$TMP_MATCHES" 2>&1; then
-            echo "[ERROR] JavaScript syntax error (docs/app.js):"
+        if ! node --input-type=module --check < "$ROOT_DIR/docs/app.js" > "$TMP_MATCHES" 2>&1; then
+            echo "[ERROR] JavaScript ESM syntax error (docs/app.js):"
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
         fi
@@ -341,9 +470,9 @@ if [[ -f "$ROOT_DIR/docs/app.js" ]]; then
             const decoder = new TextDecoder('utf-8');
             try {
                 const [, bytes] = GLib.file_get_contents(ARGV[0]);
-                Reflect.parse(decoder.decode(bytes), {target: 'script', source: 'docs/app.js'});
+                Reflect.parse(decoder.decode(bytes), {target: 'module', source: 'docs/app.js'});
             } catch (err) {
-                print('[ERROR] JavaScript syntax error (docs/app.js): ' + (err?.message ?? err));
+                print('[ERROR] JavaScript ESM syntax error (docs/app.js): ' + (err?.message ?? err));
                 imports.system.exit(1);
             }
         " "$ROOT_DIR/docs/app.js" || SYNTAX_RC=$?
@@ -377,17 +506,27 @@ fi
 
 # 4. Validate metadata.json files (gjs -> jq -> python3 fallback) and check for duplicate UUIDs
 declare -A SEEN_UUIDS=()
+declare -A DECLARED_EXT_SCHEMAS=()
 while IFS= read -r -d '' meta; do
     rel="${meta#"$ROOT_DIR"/}"
+    ext_slug="$(basename "$(dirname "$meta")")"
     validate_metadata_json "$meta" "$rel"
 
     uuid=""
+    settings_schema=""
     if command -v jq >/dev/null 2>&1; then
         uuid="$(jq -r '.uuid // empty' "$meta" 2>/dev/null || true)"
+        settings_schema="$(jq -r '."settings-schema" // empty' "$meta" 2>/dev/null || true)"
     elif command -v python3 >/dev/null 2>&1; then
         uuid="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('uuid', ''))" "$meta" 2>/dev/null || true)"
+        settings_schema="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('settings-schema', ''))" "$meta" 2>/dev/null || true)"
     else
         uuid="$(sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
+        settings_schema="$(sed -nE 's/.*"settings-schema"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
+    fi
+
+    if [[ -n "$settings_schema" ]]; then
+        DECLARED_EXT_SCHEMAS["$ext_slug"]="$settings_schema"
     fi
 
     if [[ -n "$uuid" ]]; then
@@ -400,14 +539,17 @@ while IFS= read -r -d '' meta; do
     fi
 done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' -print0 2>/dev/null | sort -z)
 
-# 5. Validate GSettings XML schemas and check for duplicate schema IDs/paths
+# 5. Validate GSettings XML schemas, check for duplicate schema IDs/paths, and cross-check metadata settings-schema
 declare -A SEEN_SCHEMA_IDS=()
 declare -A SEEN_SCHEMA_PATHS=()
+declare -A EXT_SCHEMA_IDS=()
 while IFS= read -r -d '' schema_dir; do
+    ext_slug="$(basename "$(dirname "$schema_dir")")"
     if compgen -G "$schema_dir/*.xml" > /dev/null; then
         if command -v glib-compile-schemas >/dev/null 2>&1; then
-            if ! glib-compile-schemas --strict --dry-run "$schema_dir" 2>/dev/null; then
+            if ! glib-compile-schemas --strict --dry-run "$schema_dir" > "$TMP_MATCHES" 2>&1; then
                 echo "[ERROR] Invalid GSettings schema: ${schema_dir#"$ROOT_DIR"/}"
+                cat "$TMP_MATCHES"
                 ERRORS=$((ERRORS + 1))
             fi
         else
@@ -465,6 +607,7 @@ except Exception:
 
             while IFS=$'\t' read -r sid spath; do
                 if [[ -n "$sid" ]]; then
+                    EXT_SCHEMA_IDS["${ext_slug}::${sid}"]="$xml_rel"
                     if [[ -n "${SEEN_SCHEMA_IDS[$sid]+x}" ]]; then
                         echo "[ERROR] Duplicate GSettings schema ID \"$sid\" found in ${SEEN_SCHEMA_IDS[$sid]} and $xml_rel"
                         ERRORS=$((ERRORS + 1))
@@ -484,6 +627,14 @@ except Exception:
         done
     fi
 done < <(find "$ROOT_DIR/extensions" -type d -name 'schemas' -print0 2>/dev/null | sort -z)
+
+for ext_slug in "${!DECLARED_EXT_SCHEMAS[@]}"; do
+    declared_sid="${DECLARED_EXT_SCHEMAS[$ext_slug]}"
+    if [[ -z "${EXT_SCHEMA_IDS[${ext_slug}::${declared_sid}]+x}" ]]; then
+        echo "[ERROR] metadata.json settings-schema mismatch: extensions/$ext_slug/metadata.json declares \"$declared_sid\" which is not defined in extensions/$ext_slug/schemas/*.xml"
+        ERRORS=$((ERRORS + 1))
+    fi
+done
 
 # 6. Validate extension stylesheet.css files (balanced braces, closed comments, .nomon-<slug>- prefix scoping)
 while IFS= read -r -d '' css_file; do
@@ -616,143 +767,138 @@ if [[ -f "$ROOT_DIR/scripts/update-changelog.mjs" ]]; then
     fi
 fi
 
-# 8. Validate docs/ website security (CSP, noopener), OPSEC hygiene, and shell-version parity
-if [[ -f "$ROOT_DIR/docs/index.html" ]]; then
+# 7b. Validate Bash syntax across scripts/*.sh and extensions/*/test-visual-scenario.sh
+while IFS= read -r -d '' sh_file; do
+    sh_rel="${sh_file#"$ROOT_DIR"/}"
+    if ! bash -n "$sh_file" > "$TMP_MATCHES" 2>&1; then
+        echo "[ERROR] Bash syntax error ($sh_rel):"
+        cat "$TMP_MATCHES"
+        ERRORS=$((ERRORS + 1))
+    fi
+done < <(find "$ROOT_DIR/scripts" "$ROOT_DIR/extensions" -maxdepth 2 -type f -name '*.sh' -print0 2>/dev/null | sort -z)
+
+# 8. Validate docs/ website security (CSP, noopener, offline assets, XSS sinks), DOM/links, OPSEC, and metadata parity
+if [[ -f "$ROOT_DIR/scripts/check-docs.mjs" && -f "$ROOT_DIR/docs/index.html" ]]; then
     if command -v node >/dev/null 2>&1; then
-        if ! node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-
-            const rootDir = process.argv[1];
-            const errors = [];
-
-            const indexPath = path.join(rootDir, "docs", "index.html");
-            const indexHtml = fs.readFileSync(indexPath, "utf8");
-
-            // 8a. Require Content-Security-Policy meta tag
-            const metaTags = indexHtml.match(/<meta\b[^>]*>/gi) || [];
-            const hasCspMeta = metaTags.some(tag =>
-                /\bhttp-equiv\s*=\s*(?:"Content-Security-Policy"|\x27Content-Security-Policy\x27)/i.test(tag) &&
-                /\bcontent\s*=\s*(?:"[^"]+"|\x27[^\x27]+\x27)/i.test(tag)
-            );
-            if (!hasCspMeta) {
-                errors.push("docs/index.html is missing a <meta http-equiv=\"Content-Security-Policy\" content=\"...\"> tag.");
-            }
-
-            // 8b. Require rel="... noopener ..." on all target="_blank" links
-            const anchorTags = indexHtml.match(/<a\b[^>]*>/gi) || [];
-            for (const tag of anchorTags) {
-                if (/\btarget\s*=\s*(?:"_blank"|\x27_blank\x27)/i.test(tag)) {
-                    const relMatch = tag.match(/\brel\s*=\s*(?:"([^"]*)"|\x27([^\x27]*)\x27)/i);
-                    const relTokens = (relMatch ? (relMatch[1] ?? relMatch[2] ?? "") : "")
-                        .toLowerCase()
-                        .split(/\s+/)
-                        .filter(Boolean);
-                    if (!relTokens.includes("noopener")) {
-                        errors.push(`docs/index.html has target="_blank" link without rel="noopener": ${tag}`);
-                    }
-                }
-            }
-
-            // 8c. Scan docs/ files for OPSEC-forbidden terms, secrets, local paths, and prohibited words
-            const opsecRules = [
-                {
-                    name: "local absolute filesystem path",
-                    pattern: /(?:^|[\s(`"\x27])(?:\/(?:home|tmp|Users|var|etc|root|app|opt|mnt)\/|[A-Za-z]:\\)/,
-                },
-                {
-                    name: "GitHub token",
-                    pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
-                },
-                {
-                    name: "cloud or API secret",
-                    pattern: /\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/,
-                },
-                {
-                    name: "private key block",
-                    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-                },
-                {
-                    name: "bearer credential",
-                    pattern: /\bBearer\s+[A-Za-z0-9._-]{20,}\b/,
-                },
-                {
-                    name: "internal automation or session term",
-                    pattern: /\b(?:stitch|devbox|jules|sandbox|subagent|harness|xvfb|dbus-run-session|github_token|workflow_dispatch|jm\d+-[0-9a-f]{6,})\b/i,
-                },
-                {
-                    name: "prohibited word",
-                    pattern: /\b(?:g\x6fd|tanr[i\u0131])\b/i,
-                },
-            ];
-
-            for (const relDoc of ["docs/index.html", "docs/app.js", "docs/styles.css", "docs/updates.json"]) {
-                const fullPath = path.join(rootDir, relDoc);
-                if (!fs.existsSync(fullPath))
-                    continue;
-                const content = fs.readFileSync(fullPath, "utf8");
-                for (const rule of opsecRules) {
-                    const m = rule.pattern.exec(content);
-                    if (m) {
-                        errors.push(`OPSEC violation (${rule.name}) in ${relDoc}: ${m[0].trim()}`);
-                    }
-                }
-            }
-
-            // 8d. Verify shell-version parity between extensions/*/metadata.json and docs/index.html
-            const extRoot = path.join(rootDir, "extensions");
-            const declaredVersions = new Set();
-            if (fs.existsSync(extRoot)) {
-                for (const entry of fs.readdirSync(extRoot, {withFileTypes: true})) {
-                    if (!entry.isDirectory())
-                        continue;
-                    const metaPath = path.join(extRoot, entry.name, "metadata.json");
-                    if (!fs.existsSync(metaPath))
-                        continue;
-                    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-                    if (Array.isArray(meta["shell-version"])) {
-                        for (const v of meta["shell-version"])
-                            declaredVersions.add(String(v));
-                    }
-                }
-            }
-
-            if (declaredVersions.size > 0) {
-                const sorted = Array.from(declaredVersions).sort((a, b) => Number(a) - Number(b));
-                const minVer = sorted[0];
-                const maxVer = sorted[sorted.length - 1];
-                const rangePattern = sorted.length > 1
-                    ? new RegExp(`GNOME\\s+Shell\\s+${minVer}\\s*(?:[\u2013\u2014-]|or|and)\\s*${maxVer}`, "i")
-                    : new RegExp(`GNOME\\s+Shell\\s+${minVer}\\b`, "i");
-                if (!rangePattern.test(indexHtml)) {
-                    errors.push(`Shell-version parity mismatch: extensions declare [${sorted.join(", ")}] but docs/index.html does not advertise GNOME Shell ${minVer}${sorted.length > 1 ? "\u2013" + maxVer : ""}.`);
-                }
-
-                // Also ensure no unsupported GNOME Shell version is advertised in docs/index.html
-                const shellMentions = indexHtml.matchAll(/GNOME\s+Shell\s+(\d+)(?:\s*(?:[\u2013\u2014-]|or|and)\s*(\d+))?/gi);
-                for (const m of shellMentions) {
-                    const v1 = m[1];
-                    const v2 = m[2];
-                    if (v1 && !declaredVersions.has(v1))
-                        errors.push(`Shell-version parity mismatch: docs/index.html mentions GNOME Shell ${v1}, not in extensions/*/metadata.json [${sorted.join(", ")}].`);
-                    if (v2 && !declaredVersions.has(v2))
-                        errors.push(`Shell-version parity mismatch: docs/index.html mentions GNOME Shell ${v2}, not in extensions/*/metadata.json [${sorted.join(", ")}].`);
-                }
-            }
-
-            if (errors.length > 0) {
-                for (const err of errors)
-                    console.error("[ERROR] " + err);
-                process.exit(1);
-            }
-        ' "$ROOT_DIR" > "$TMP_MATCHES" 2>&1; then
+        if ! node "$ROOT_DIR/scripts/check-docs.mjs" "$ROOT_DIR" > "$TMP_MATCHES" 2>&1; then
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
+        else
+            grep -E '^\[WARN\]' "$TMP_MATCHES" || true
         fi
     else
         echo "[WARN] Skipping docs/ security and parity checks (node is not installed)."
         WARNINGS=$((WARNINGS + 1))
     fi
+fi
+
+# 9. Gate 2: Repo-wide OPSEC scan (secrets, internal tool leaks, and prohibited words across tracked files)
+if command -v node >/dev/null 2>&1; then
+    if ! node -e '
+        const {execFileSync} = require("node:child_process");
+        const fs = require("node:fs");
+        const path = require("node:path");
+
+        const rootDir = process.argv[1];
+        const excludedFiles = new Set([
+            "scripts/updates-logic.mjs",
+            "scripts/check.sh",
+            "scripts/check-docs.mjs",
+            "tests/updatesChangelog.test.js",
+        ]);
+        const binaryExts = new Set([".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".zip", ".mo", ".compiled"]);
+
+        let files = [];
+        try {
+            const out = execFileSync("git", ["ls-files", "-z"], {cwd: rootDir, encoding: "utf8", maxBuffer: 16 * 1024 * 1024});
+            files = out.split("\0").filter(Boolean);
+        } catch {
+            // Fallback when running outside a git worktree
+            const walk = dir => {
+                for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+                    if (entry.name === ".git" || entry.name === "dist")
+                        continue;
+                    const full = path.join(dir, entry.name);
+                    if (entry.isDirectory())
+                        walk(full);
+                    else
+                        files.push(path.relative(rootDir, full));
+                }
+            };
+            walk(rootDir);
+        }
+
+        const repoRules = [
+            {name: "GitHub token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/},
+            {name: "cloud or API secret", pattern: /\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/},
+            {name: "private key block", pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/},
+            {name: "bearer credential", pattern: /\bBearer\s+[A-Za-z0-9._-]{20,}\b/},
+            {name: "internal tool or session leak", pattern: /\b(?:stitch|devbox|jules|subagent|jm\d+-[0-9a-f]{6,})\b/i},
+            {name: "prohibited word", pattern: /\b(?:g\x6fd|tanr[i\u0131])\b/i},
+        ];
+
+        const errors = [];
+        for (const rel of files) {
+            if (excludedFiles.has(rel))
+                continue;
+            if (binaryExts.has(path.extname(rel).toLowerCase()))
+                continue;
+            const full = path.join(rootDir, rel);
+            if (!fs.existsSync(full) || !fs.statSync(full).isFile())
+                continue;
+            const content = fs.readFileSync(full, "utf8");
+            if (content.includes("\0"))
+                continue;
+            for (const rule of repoRules) {
+                const m = rule.pattern.exec(content);
+                if (m)
+                    errors.push(`Repo OPSEC violation (${rule.name}) in ${rel}: ${m[0].trim()}`);
+            }
+        }
+
+        if (errors.length > 0) {
+            for (const err of errors)
+                console.error("[ERROR] " + err);
+            process.exit(1);
+        }
+    ' "$ROOT_DIR" > "$TMP_MATCHES" 2>&1; then
+        cat "$TMP_MATCHES"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
+# 10. Gate 3: GitHub Actions workflow permissions & 40-char commit SHA pinning
+if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
+    while IFS= read -r -d '' wf_file; do
+        wf_rel="${wf_file#"$ROOT_DIR"/}"
+        if ! grep -Eq '^[[:space:]]*permissions[[:space:]]*:' "$wf_file"; then
+            echo "[ERROR] Workflow missing explicit permissions block ($wf_rel)"
+            ERRORS=$((ERRORS + 1))
+        fi
+        if grep -Eq '^[[:space:]]*pull_request_target([[:space:]]*:|$)' "$wf_file"; then
+            echo "[ERROR] Workflow uses dangerous pull_request_target trigger ($wf_rel)"
+            ERRORS=$((ERRORS + 1))
+        fi
+        if ! awk -v wf="$wf_rel" '
+            BEGIN { bad = 0 }
+            /^[[:space:]]*(-[[:space:]]*)?uses[[:space:]]*:/ {
+                line = $0
+                sub(/^[[:space:]]*(-[[:space:]]*)?uses[[:space:]]*:[[:space:]]*/, "", line)
+                sub(/[[:space:]]*#.*$/, "", line)
+                gsub(/^["\x27]|["\x27]$/, "", line)
+                gsub(/[[:space:]]+$/, "", line)
+                if (line ~ /^\.\// || line ~ /^docker:\/\//)
+                    next
+                if (line !~ /@[0-9a-f]{40}$/) {
+                    printf "[ERROR] Unpinned GitHub Action in %s (line %d): %s (pin to full 40-char commit SHA)\n", wf, NR, line
+                    bad = 1
+                }
+            }
+            END { exit (bad ? 1 : 0) }
+        ' "$wf_file"; then
+            ERRORS=$((ERRORS + 1))
+        fi
+    done < <(find "$ROOT_DIR/.github/workflows" -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print0 2>/dev/null | sort -z)
 fi
 
 if [[ "$ERRORS" -gt 0 ]]; then

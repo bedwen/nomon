@@ -35,7 +35,7 @@ const AREA_DISPLAY_NAMES = new Map([
     ['manager', 'Manager'],
 ]);
 
-const OPSEC_RULES = [
+export const OPSEC_RULES = [
     {
         name: 'local filesystem path',
         pattern: /(?:^|[\s(`"'])(?:\/(?:home|tmp|Users|var|etc|root|app|opt|mnt)\/|~\/|[A-Za-z]:\\)/,
@@ -544,19 +544,100 @@ function normalizeUpdateEntry(item, {truncate = false} = {}) {
     return out;
 }
 
+const CLI_VALUE_OPTIONS = new Set([
+    'updates',
+    'date',
+    'pr-number',
+    'pr-title',
+    'pr-body',
+    'pr-body-file',
+    'files',
+    'files-file',
+]);
+
+const CLI_BOOLEAN_FLAGS = new Set([
+    'apply',
+    'validate',
+    'help',
+]);
+
 /**
- * Inserts or merges an update entry into an existing list of updates.
- * Same-day entries with the same title (case-insensitive) are merged cleanly
- * without duplicating identical descriptions or exceeding `MAX_DESCRIPTION_LENGTH`.
- * Existing optional metadata (`starred`, `pr`) is preserved, and entries matching
- * an already-recorded `pr` number or identical title + description are skipped.
- * Result is sorted newest-first.
+ * Parses update-changelog CLI arguments safely without allowing option-like
+ * values (such as `--pr-title "--validate"`) to be misinterpreted as flags.
+ *
+ * Supports `--key value`, `--key=value`, boolean flags, and `--` end-of-options.
+ *
+ * @param {string[]} argv
+ * @returns {Record<string, string | boolean | string[]> & { _: string[] }}
+ */
+export function parseCliArgs(argv) {
+    const tokens = Array.isArray(argv) ? argv : [];
+    const args = {_: []};
+    let endOfOptions = false;
+
+    for (let i = 0; i < tokens.length; i++) {
+        const token = String(tokens[i]);
+        if (endOfOptions) {
+            args._.push(token);
+            continue;
+        }
+        if (token === '--') {
+            endOfOptions = true;
+            continue;
+        }
+        if (!token.startsWith('--') || token.length === 2) {
+            args._.push(token);
+            continue;
+        }
+
+        const raw = token.slice(2);
+        const eqIndex = raw.indexOf('=');
+        if (eqIndex !== -1) {
+            const key = raw.slice(0, eqIndex);
+            const value = raw.slice(eqIndex + 1);
+            args[key] = value;
+            continue;
+        }
+
+        const key = raw;
+        if (CLI_VALUE_OPTIONS.has(key)) {
+            if (i + 1 < tokens.length) {
+                args[key] = String(tokens[i + 1]);
+                i += 1;
+            } else {
+                args[key] = '';
+            }
+            continue;
+        }
+
+        if (CLI_BOOLEAN_FLAGS.has(key)) {
+            args[key] = true;
+            continue;
+        }
+
+        const next = tokens[i + 1];
+        if (next !== undefined && !String(next).startsWith('--')) {
+            args[key] = String(next);
+            i += 1;
+        } else {
+            args[key] = true;
+        }
+    }
+
+    return args;
+}
+
+/**
+ * Internal single-entry upsert helper. When `checkExistingPr` is false,
+ * sibling entries from the same PR in a batch can all be inserted without
+ * overwriting or suppressing one another.
  *
  * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
  * @param {{ date: string, title: string, description: string, starred?: boolean, pr?: number }} newEntry
+ * @param {{ checkExistingPr?: boolean }} [options]
  * @returns {{ entries: Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>, changed: boolean, action: 'inserted' | 'merged' | 'unchanged' }}
  */
-export function upsertUpdateEntry(entries, newEntry) {
+function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
     const list = Array.isArray(entries)
         ? entries.map(item => normalizeUpdateEntry(item))
         : [];
@@ -565,7 +646,7 @@ export function upsertUpdateEntry(entries, newEntry) {
     const targetKey = incoming.title.toLowerCase();
     const incomingLower = incoming.description.toLowerCase();
 
-    const samePrIndex = incoming.pr !== undefined
+    const samePrIndex = checkExistingPr && incoming.pr !== undefined
         ? list.findIndex(item => item.pr === incoming.pr)
         : -1;
     const sameContentIndex = list.findIndex(
@@ -628,9 +709,29 @@ export function upsertUpdateEntry(entries, newEntry) {
 }
 
 /**
+ * Inserts or merges an update entry into an existing list of updates.
+ * Same-day entries with the same title (case-insensitive) are merged cleanly
+ * without duplicating identical descriptions or exceeding `MAX_DESCRIPTION_LENGTH`.
+ * Existing optional metadata (`starred`, `pr`) is preserved, and entries matching
+ * an already-recorded `pr` number or identical title + description are skipped.
+ * Result is sorted newest-first.
+ *
+ * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
+ * @param {{ date: string, title: string, description: string, starred?: boolean, pr?: number }} newEntry
+ * @returns {{ entries: Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>, changed: boolean, action: 'inserted' | 'merged' | 'unchanged' }}
+ */
+export function upsertUpdateEntry(entries, newEntry) {
+    return upsertSingleEntry(entries, newEntry, {checkExistingPr: true});
+}
+
+/**
  * Inserts or merges multiple update entries into an existing list while preserving
  * incoming visual order for newly inserted same-day entries and forward merge order
  * for duplicate same-day titles.
+ *
+ * PR deduplication is snapshotted against the initial `entries` list so all bullets
+ * from a newly merged PR are preserved while re-applying an already-recorded PR
+ * remains idempotent.
  *
  * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
  * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} newEntries
@@ -664,14 +765,25 @@ export function upsertUpdateEntries(entries, newEntries) {
         }
     }
 
-    let current = Array.isArray(entries) ? entries : [];
+    const initialEntries = Array.isArray(entries) ? entries : [];
+    const existingPrs = new Set();
+    for (const entry of initialEntries) {
+        if (Number.isInteger(entry?.pr) && entry.pr > 0)
+            existingPrs.add(entry.pr);
+    }
+
+    let current = initialEntries;
     let anyChanged = false;
     const actions = [];
 
     // Apply in reverse order so newly inserted entries preserve their original top-to-bottom order
     for (let i = coalesced.length - 1; i >= 0; i--) {
         const item = coalesced[i];
-        const res = upsertUpdateEntry(current, item);
+        if (item.pr !== undefined && existingPrs.has(item.pr)) {
+            actions.unshift({title: item.title, date: item.date, action: 'unchanged'});
+            continue;
+        }
+        const res = upsertSingleEntry(current, item, {checkExistingPr: false});
         current = res.entries;
         if (res.changed)
             anyChanged = true;
