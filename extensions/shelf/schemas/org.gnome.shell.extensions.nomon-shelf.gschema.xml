@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.nomon-shelf" path="/org/gnome/shell/extensions/nomon-shelf/">
+    <key name="slot-count" type="i">
+      <default>5</default>
+      <range min="3" max="8"/>
+      <summary>Staging slot count</summary>
+      <description>Number of staging slots available on the shelf (3 to 8).</description>
+    </key>
+    <key name="overflow-policy" type="s">
+      <choices>
+        <choice value="fifo"/>
+        <choice value="reject"/>
+      </choices>
+      <default>'fifo'</default>
+      <summary>Overflow policy when full</summary>
+      <description>Choose whether dropping into a full shelf replaces the oldest unpinned item ('fifo') or rejects the drop ('reject').</description>
+    </key>
+    <key name="remove-on-drag-out" type="b">
+      <default>true</default>
+      <summary>Remove item on drag-out</summary>
+      <description>Automatically remove unpinned items after dragging them out to another app. Holding Shift always copies without removing.</description>
+    </key>
+    <key name="max-image-size-mb" type="i">
+      <default>10</default>
+      <range min="1" max="25"/>
+      <summary>Maximum cached image size (MB)</summary>
+      <description>Maximum byte size in megabytes for locally cached PNG or JPEG image drops.</description>
+    </key>
+    <key name="persist-items" type="b">
+      <default>true</default>
+      <summary>Persist shelf items across sessions</summary>
+      <description>Save staged shelf items locally with owner-only permissions so they survive session restarts.</description>
+    </key>
+  </schema>
+</schemalist>

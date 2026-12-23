@@ -34,6 +34,7 @@ import {PanelController} from './services/panelController.js';
 import {PillSettingsCoordinator} from './services/pillSettingsCoordinator.js';
 import {SalahExtensionService} from './services/salahExtensionService.js';
 import {ScreenRecordingService} from './services/screenRecordingService.js';
+import {ShelfExtensionService} from './services/shelfExtensionService.js';
 import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
 import {ThemeService} from './services/themeService.js';
@@ -56,6 +57,8 @@ import {NotificationsSectionView} from './ui/notificationsSectionView.js';
 import {PillEditorView} from './ui/pillEditorView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
 import {SalahCardView} from './ui/salahCardView.js';
+import {ShelfDropOverlay} from './ui/shelfDropOverlay.js';
+import {ShelfSectionView} from './ui/shelfSectionView.js';
 import {HoverTooltipController} from './ui/tooltipController.js';
 import {WorkspaceSectionView} from './ui/workspaceSectionView.js';
 
@@ -79,6 +82,7 @@ export default class DynamicIslandExtension extends Extension {
         let statsService = null;
         let workspaceService = null;
         let companions = null;
+        let shelfDropOverlay = null;
 
         const openCalendarTray = () => {
             shell?.setExpanded(false);
@@ -176,6 +180,7 @@ export default class DynamicIslandExtension extends Extension {
             InsetServiceClass: InsetExtensionService,
             FocusServiceClass: FocusExtensionService,
             SalahServiceClass: SalahExtensionService,
+            ShelfServiceClass: ShelfExtensionService,
             createInsetView: (scope, {getService}) => new InsetControlsView(scope, {
                 onToggleInset: () => getService()?.toggle(),
                 onToggleAutoTile: () => getService()?.toggleAutoTile(),
@@ -194,6 +199,14 @@ export default class DynamicIslandExtension extends Extension {
                     getService()?.openPreferences();
                 },
             }),
+            createShelfView: (scope, {getService}) => new ShelfSectionView(scope, {
+                tooltip,
+                onActivateItem: id => getService()?.activateItem(id),
+                onRemoveItem: id => getService()?.removeItem(id),
+                onTogglePin: id => getService()?.togglePin(id),
+                onClear: () => getService()?.clear(),
+                onRefreshStatus: () => getService()?.refreshFileStatus(),
+            }),
             onInsetState: insetState => {
                 shell?.setInsetActive(Boolean(insetState.installed && insetState.enabled));
                 return false;
@@ -204,8 +217,14 @@ export default class DynamicIslandExtension extends Extension {
                     service?.reportHostAnchor(shell?.getHostAnchor());
                 return pillChanged;
             },
+            onShelfState: shelfState => {
+                shelfDropOverlay?.updateShelfState(shelfState);
+                return false;
+            },
         }));
-        const companionViews = companions.initViews();
+        companions.initViews();
+        const shelfView = companions.getView('shelf');
+        const upperCompanionViews = companions.getViews().filter(v => v !== shelfView);
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
@@ -290,10 +309,11 @@ export default class DynamicIslandExtension extends Extension {
         const expandedView = new ExpandedView(this._tracker, {
             sections: [
                 topActionsRow,
-                ...companionViews,
+                ...upperCompanionViews,
                 quickControlsSection,
                 mediaCardView,
                 notificationsSection,
+                ...(shelfView ? [shelfView] : []),
             ],
             editorSection: pillEditorView,
             tooltip,
@@ -338,12 +358,31 @@ export default class DynamicIslandExtension extends Extension {
                     statsService?.setVisible?.(shell?.isCompactStatsVisible?.() ?? true);
             },
             onCompactStatsVisibilityChanged: visible => statsService?.setVisible?.(visible),
-            onGeometryChanged: rect => companions?.getService('focus')?.reportHostAnchor(rect),
+            onGeometryChanged: rect => {
+                companions?.getService('focus')?.reportHostAnchor(rect);
+                shelfDropOverlay?.syncAnchor();
+            },
+        });
+
+        shelfDropOverlay = new ShelfDropOverlay(this._tracker, {
+            getAnchorRect: () => shell?.getHostAnchor(),
+            getMonitorRect: () => Main.layoutManager?.primaryMonitor ?? null,
+            getRestingState: () => ({
+                isMicroCapsule: Boolean(shell?.isMicroCapsule),
+                isExpanded: shell?.mode === 'expanded',
+                hiddenForFullscreen: Boolean(shell?.hiddenForFullscreen),
+            }),
+            onDragActiveChanged: active => shell?.setShelfDragActive(active),
+            onDropFileUri: (uri, slotIndex) => companions?.getService('shelf')?.addFileUri(uri, slotIndex),
+            onDropText: (text, slotIndex) => companions?.getService('shelf')?.addText(text, slotIndex),
+            onDropImageBase64: (mimeType, base64, label, slotIndex) =>
+                companions?.getService('shelf')?.addImageBase64(mimeType, base64, label, slotIndex),
         });
 
         new ThemeService(this._tracker, themeState => {
             shell.setThemeState(themeState);
             tooltip.setThemeState(themeState);
+            shelfDropOverlay.setThemeState(themeState);
         }, {
             stSettings: St.Settings?.get?.() ?? null,
             preferLightEnum: St.SystemColorScheme?.PREFER_LIGHT ?? null,

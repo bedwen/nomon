@@ -1,0 +1,522 @@
+/**
+ * extensions/island/ui/shelfDropOverlay.js
+ *
+ * Wayland external and internal drag-and-drop coordinator + attached drop
+ * shelf drawer for Nomon Island.
+ *
+ * - Strictly decoupled from extensions/shelf/ (zero cross-extension imports).
+ * - Completely inert when shelf@nomon.local is not installed/enabled.
+ * - Uses Main.xdndHandler + reactive addTopChrome drop strip (opacity: 255,
+ *   background-color: transparent — never opacity: 0) with DND handleDragOver
+ *   and acceptDrop.
+ * - Animates exclusively with GPU-composited properties (opacity, scale_x,
+ *   scale_y, translation_y) — never eases x, y, width, or height.
+ */
+
+import Clutter from 'gi://Clutter';
+import Pango from 'gi://Pango';
+import St from 'gi://St';
+
+import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {
+    clampShelfSlotCount,
+    computeDropShelfRect,
+    DEFAULT_SHELF_SLOTS,
+    isPointerInShelfDropZone,
+    parseDroppedPayloadText,
+    resolveSlotIndexAtX,
+    ShelfDragStateMachine,
+} from '../logic/shelfDropLogic.js';
+import {getScaleFactor, isActorAlive} from './viewUtils.js';
+
+const DRAWER_ANIM_MS = 160;
+
+export class ShelfDropOverlay {
+    constructor(tracker, {
+        getAnchorRect = () => null,
+        getMonitorRect = () => Main.layoutManager?.primaryMonitor ?? null,
+        getRestingState = () => ({isMicroCapsule: false, isExpanded: false, hiddenForFullscreen: false}),
+        onDragActiveChanged = null,
+        onDropFileUri = null,
+        onDropText = null,
+        onDropImageBase64 = null,
+    } = {}) {
+        this._tracker = tracker;
+        this._getAnchorRect = getAnchorRect;
+        this._getMonitorRect = getMonitorRect;
+        this._getRestingState = getRestingState;
+        this._onDragActiveChanged = onDragActiveChanged;
+        this._onDropFileUri = onDropFileUri;
+        this._onDropText = onDropText;
+        this._onDropImageBase64 = onDropImageBase64;
+
+        this._machine = new ShelfDragStateMachine();
+        this._available = false;
+        this._state = {
+            available: false,
+            slotCount: DEFAULT_SHELF_SLOTS,
+            items: [],
+        };
+        this._themeClasses = [];
+        this._xdndScope = null;
+        this._keyScope = null;
+        this._dropStrip = null;
+        this._drawer = null;
+        this._slotActors = [];
+        this._lastDrawerRect = null;
+        this._destroyed = false;
+
+        this._tracker.addCleanup(() => {
+            this.destroy();
+        });
+    }
+
+    _isAlive() {
+        return !this._destroyed;
+    }
+
+    setThemeState(themeState) {
+        this._themeClasses = [];
+        if (themeState?.isLight)
+            this._themeClasses.push('nomon-island-light');
+        if (themeState?.highContrast)
+            this._themeClasses.push('nomon-island-high-contrast');
+
+        if (isActorAlive(this._drawer)) {
+            this._drawer.remove_style_class_name('nomon-island-light');
+            this._drawer.remove_style_class_name('nomon-island-high-contrast');
+            for (const cls of this._themeClasses)
+                this._drawer.add_style_class_name(cls);
+        }
+    }
+
+    updateShelfState(state) {
+        if (!this._isAlive())
+            return;
+
+        const nextAvailable = Boolean(state?.available);
+        const nextSlots = clampShelfSlotCount(state?.slotCount);
+        this._state = {
+            available: nextAvailable,
+            slotCount: nextSlots,
+            items: Array.isArray(state?.items) ? state.items : [],
+        };
+        this._machine.setSlotCount(nextSlots);
+
+        if (nextAvailable && !this._available) {
+            this._available = true;
+            this._mountOverlay();
+        } else if (!nextAvailable && this._available) {
+            this._available = false;
+            this._endDrag('unavailable');
+            this._unmountOverlay();
+        } else if (this._available && this._machine.active) {
+            this._rebuildDrawerSlots();
+            this._positionDrawer();
+        }
+    }
+
+    syncAnchor() {
+        if (!this._available || !this._isAlive())
+            return;
+        this._positionDropStrip();
+        if (this._machine.active)
+            this._positionDrawer();
+    }
+
+    _mountOverlay() {
+        if (!this._isAlive() || this._dropStrip)
+            return;
+
+        // Reactive transparent drop strip over the pill corridor (opacity: 255, never 0)
+        this._dropStrip = new St.Widget({
+            style_class: 'nomon-island-shelf-drop-strip',
+            reactive: true,
+            opacity: 255,
+            visible: false,
+        });
+        this._dropStrip._delegate = this._createDropDelegate();
+
+        // Attached drop-shelf drawer revealed beneath the compact pill during drag
+        this._drawer = new St.BoxLayout({
+            style_class: 'nomon-island-shelf-drop-drawer',
+            reactive: true,
+            visible: false,
+            opacity: 0,
+        });
+        this._drawer.set_pivot_point(0.5, 0.0);
+        for (const cls of this._themeClasses)
+            this._drawer.add_style_class_name(cls);
+        this._drawer._delegate = this._createDropDelegate();
+
+        if (!isObjectDisposed(Main.layoutManager?.uiGroup)) {
+            Main.layoutManager.addTopChrome(this._dropStrip, {
+                affectsStruts: false,
+                trackFullscreen: false,
+            });
+            Main.layoutManager.addTopChrome(this._drawer, {
+                affectsStruts: false,
+                trackFullscreen: false,
+            });
+        }
+
+        this._positionDropStrip();
+        this._attachXdndListeners();
+    }
+
+    _unmountOverlay() {
+        this._xdndScope?.dispose();
+        this._xdndScope = null;
+        this._keyScope?.dispose();
+        this._keyScope = null;
+        this._slotActors = [];
+        this._lastDrawerRect = null;
+
+        for (const actor of [this._dropStrip, this._drawer]) {
+            if (!actor)
+                continue;
+            if (!isObjectDisposed(actor)) {
+                try { actor.remove_all_transitions(); } catch { /* already gone */ }
+                if (!isObjectDisposed(Main.layoutManager?.uiGroup) && actor.get_parent?.()) {
+                    try { Main.layoutManager.removeChrome(actor); } catch { /* already removed */ }
+                }
+                if (!isObjectDisposed(actor))
+                    try { actor.destroy(); } catch { /* already destroyed */ }
+            }
+        }
+        this._dropStrip = null;
+        this._drawer = null;
+    }
+
+    _attachXdndListeners() {
+        this._xdndScope?.dispose();
+        this._xdndScope = this._tracker.createScope();
+
+        const xdnd = Main.xdndHandler;
+        if (xdnd && typeof xdnd.connect === 'function') {
+            this._xdndScope.connect(xdnd, 'drag-begin', () => {
+                if (!this._available || !this._isAlive())
+                    return;
+                this._positionDropStrip();
+                if (isActorAlive(this._dropStrip))
+                    this._dropStrip.visible = true;
+            });
+            this._xdndScope.connect(xdnd, 'drag-end', () => {
+                if (isActorAlive(this._dropStrip))
+                    this._dropStrip.visible = false;
+                this._endDrag('leave');
+            });
+            this._xdndScope.connect(xdnd, 'xdnd-enter', () => {
+                if (!this._available || !this._isAlive())
+                    return;
+                this._positionDropStrip();
+                if (isActorAlive(this._dropStrip))
+                    this._dropStrip.visible = true;
+            });
+            this._xdndScope.connect(xdnd, 'xdnd-position-changed', (_handler, x, y) => {
+                this._handlePointerMove(x, y);
+            });
+            this._xdndScope.connect(xdnd, 'xdnd-leave', () => {
+                if (isActorAlive(this._dropStrip))
+                    this._dropStrip.visible = false;
+                this._endDrag('leave');
+            });
+        }
+    }
+
+    _createDropDelegate() {
+        return {
+            handleDragOver: (_source, _actor, x, y) => {
+                if (!this._available || !this._isAlive())
+                    return DND.DragMotionResult.CONTINUE;
+                this._handlePointerMove(x, y);
+                return DND.DragMotionResult.COPY_DROP;
+            },
+            acceptDrop: (source, _actor, x, _y) => {
+                if (!this._available || !this._isAlive())
+                    return false;
+                const slotIndex = this._resolveSlotIndex(x);
+                const accepted = this._acceptDropPayload(source, slotIndex);
+                this._endDrag('drop');
+                return accepted;
+            },
+        };
+    }
+
+    _handlePointerMove(x, y) {
+        if (!this._available || !this._isAlive())
+            return;
+
+        const anchor = this._getAnchorRect?.();
+        const monitor = this._getMonitorRect?.();
+        const inZone = isPointerInShelfDropZone(x, y, anchor, this._lastDrawerRect, {
+            monitorY: monitor?.y ?? 0,
+            marginX: Math.round(40 * getScaleFactor(this._drawer)),
+            marginY: Math.round(28 * getScaleFactor(this._drawer)),
+        });
+
+        if (inZone) {
+            if (!this._machine.active)
+                this._beginDrag();
+            const slotIdx = this._resolveSlotIndex(x);
+            if (this._machine.setHoveredSlot(slotIdx))
+                this._syncSlotHighlights();
+        } else if (this._machine.active) {
+            this._endDrag('leave');
+        }
+    }
+
+    _resolveSlotIndex(pointerX) {
+        if (!this._lastDrawerRect)
+            return -1;
+        return resolveSlotIndexAtX(
+            pointerX,
+            this._lastDrawerRect.x,
+            this._lastDrawerRect.width,
+            this._state.slotCount
+        );
+    }
+
+    _beginDrag() {
+        const resting = this._getRestingState?.() ?? {};
+        const result = this._machine.beginDrag({
+            wasMicroCapsule: Boolean(resting.isMicroCapsule),
+            wasExpanded: Boolean(resting.isExpanded),
+            wasHiddenForFullscreen: Boolean(resting.hiddenForFullscreen),
+            slotCount: this._state.slotCount,
+        });
+        if (!result.changed)
+            return;
+
+        this._onDragActiveChanged?.(true, result);
+        this._rebuildDrawerSlots();
+        this._positionDrawer();
+        this._showDrawer();
+        this._attachEscapeListener();
+    }
+
+    _endDrag(reason) {
+        this._keyScope?.dispose();
+        this._keyScope = null;
+
+        const result = this._machine.endDrag(reason);
+        if (!result.changed)
+            return;
+
+        this._hideDrawer();
+        this._onDragActiveChanged?.(false, result);
+    }
+
+    _attachEscapeListener() {
+        this._keyScope?.dispose();
+        this._keyScope = this._tracker.createScope();
+        const stage = globalThis.global?.stage ?? null;
+        if (stage && !isObjectDisposed(stage)) {
+            this._keyScope.connect(stage, 'captured-event', (_s, event) => {
+                if (!this._machine.active)
+                    return Clutter.EVENT_PROPAGATE;
+                if (event.type() === Clutter.EventType.KEY_PRESS &&
+                    event.get_key_symbol() === Clutter.KEY_Escape) {
+                    this._endDrag('cancel');
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            });
+        }
+    }
+
+    _positionDropStrip() {
+        if (!isActorAlive(this._dropStrip))
+            return;
+        const anchor = this._getAnchorRect?.();
+        const monitor = this._getMonitorRect?.();
+        const sf = getScaleFactor(this._dropStrip);
+        const padX = Math.round(32 * sf);
+        const padBottom = Math.round(16 * sf);
+
+        if (anchor && anchor.width > 0 && anchor.height > 0) {
+            const topY = monitor ? Math.min(monitor.y, anchor.y) : anchor.y;
+            this._dropStrip.set_position(Math.round(anchor.x - padX), Math.round(topY));
+            this._dropStrip.set_size(
+                Math.round(anchor.width + padX * 2),
+                Math.round((anchor.y - topY) + anchor.height + padBottom)
+            );
+        } else if (monitor) {
+            const width = Math.round(360 * sf);
+            this._dropStrip.set_position(
+                Math.round(monitor.x + (monitor.width - width) / 2),
+                Math.round(monitor.y)
+            );
+            this._dropStrip.set_size(width, Math.round(48 * sf));
+        }
+    }
+
+    _positionDrawer() {
+        if (!isActorAlive(this._drawer))
+            return;
+        const anchor = this._getAnchorRect?.();
+        const monitor = this._getMonitorRect?.();
+        const sf = getScaleFactor(this._drawer);
+        const rect = computeDropShelfRect(anchor, monitor, this._state.slotCount, sf);
+        this._lastDrawerRect = rect;
+        this._drawer.set_position(rect.x, rect.y);
+        this._drawer.set_size(rect.width, rect.height);
+    }
+
+    _rebuildDrawerSlots() {
+        if (!isActorAlive(this._drawer))
+            return;
+        this._drawer.destroy_all_children();
+        this._slotActors = [];
+
+        const count = clampShelfSlotCount(this._state.slotCount);
+        const items = this._state.items;
+
+        for (let i = 0; i < count; i++) {
+            const item = items[i] ?? null;
+            const slot = new St.BoxLayout({
+                style_class: `nomon-island-shelf-drop-slot${item ? ' nomon-island-shelf-drop-slot-filled' : ''}`,
+                orientation: Clutter.Orientation.VERTICAL,
+                x_expand: true,
+                y_expand: true,
+                x_align: Clutter.ActorAlign.FILL,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            slot.add_child(new St.Icon({
+                style_class: 'nomon-island-shelf-drop-slot-icon',
+                icon_name: item ? 'document-open-symbolic' : 'list-add-symbolic',
+                x_align: Clutter.ActorAlign.CENTER,
+            }));
+            const lbl = new St.Label({
+                style_class: 'nomon-island-shelf-drop-slot-label',
+                text: item ? (item.label || 'Item') : `Slot ${i + 1}`,
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+            lbl.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            slot.add_child(lbl);
+
+            this._drawer.add_child(slot);
+            this._slotActors.push(slot);
+        }
+        this._syncSlotHighlights();
+    }
+
+    _syncSlotHighlights() {
+        const hovered = this._machine.hoveredSlotIndex;
+        for (let i = 0; i < this._slotActors.length; i++) {
+            const actor = this._slotActors[i];
+            if (!isActorAlive(actor))
+                continue;
+            if (i === hovered)
+                actor.add_style_class_name('nomon-island-shelf-drop-slot-hover');
+            else
+                actor.remove_style_class_name('nomon-island-shelf-drop-slot-hover');
+        }
+    }
+
+    _showDrawer() {
+        if (!isActorAlive(this._drawer))
+            return;
+        this._drawer.remove_all_transitions();
+        this._drawer.visible = true;
+        this._drawer.opacity = 0;
+        this._drawer.scale_x = 0.94;
+        this._drawer.scale_y = 0.94;
+        this._drawer.translation_y = -6;
+        this._drawer.ease({
+            opacity: 255,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            translation_y: 0,
+            duration: DRAWER_ANIM_MS,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+        });
+    }
+
+    _hideDrawer() {
+        if (!isActorAlive(this._drawer))
+            return;
+        this._drawer.remove_all_transitions();
+        this._drawer.ease({
+            opacity: 0,
+            scale_x: 0.94,
+            scale_y: 0.94,
+            translation_y: -6,
+            duration: DRAWER_ANIM_MS,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            onComplete: () => {
+                if (isActorAlive(this._drawer) && !this._machine.active)
+                    this._drawer.visible = false;
+            },
+        });
+    }
+
+    _acceptDropPayload(source, slotIndex) {
+        if (source?._shelfItem) {
+            const item = source._shelfItem;
+            if (item.type === 'file' && item.uri)
+                return Boolean(this._onDropFileUri?.(item.uri, slotIndex));
+            if (item.type === 'text' && item.text)
+                return Boolean(this._onDropText?.(item.text, slotIndex));
+        }
+
+        if (typeof source?.uri === 'string' && source.uri)
+            return Boolean(this._onDropFileUri?.(source.uri, slotIndex));
+
+        if (typeof source?.text === 'string' && source.text.trim()) {
+            const parsed = parseDroppedPayloadText(source.text);
+            if (parsed.kind === 'file') {
+                let any = false;
+                for (const uri of parsed.values)
+                    any = Boolean(this._onDropFileUri?.(uri, slotIndex)) || any;
+                return any;
+            }
+            if (parsed.kind === 'text')
+                return Boolean(this._onDropText?.(parsed.values[0], slotIndex));
+        }
+
+        if (source?.imageBase64 && typeof source.imageBase64 === 'string') {
+            return Boolean(this._onDropImageBase64?.(
+                source.mimeType || 'image/png',
+                source.imageBase64,
+                source.label || 'Dropped image',
+                slotIndex
+            ));
+        }
+
+        // Fallback for external Wayland DND where payload is available on clipboard selection
+        try {
+            const clipboard = St.Clipboard.get_default();
+            if (clipboard) {
+                clipboard.get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
+                    if (!this._isAlive() || !this._available || !text)
+                        return;
+                    const parsed = parseDroppedPayloadText(text);
+                    if (parsed.kind === 'file') {
+                        for (const uri of parsed.values)
+                            this._onDropFileUri?.(uri, slotIndex);
+                    } else if (parsed.kind === 'text') {
+                        this._onDropText?.(parsed.values[0], slotIndex);
+                    }
+                });
+                return true;
+            }
+        } catch {
+            // Clipboard unavailable
+        }
+
+        return false;
+    }
+
+    destroy() {
+        if (this._destroyed)
+            return;
+        this._destroyed = true;
+        this._available = false;
+        this._machine.endDrag('destroy');
+        this._unmountOverlay();
+    }
+}

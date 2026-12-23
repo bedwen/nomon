@@ -17,14 +17,17 @@ export function createCompanionDescriptors({
     InsetServiceClass = null,
     FocusServiceClass = null,
     SalahServiceClass = null,
+    ShelfServiceClass = null,
     createInsetView,
     createFocusView,
     createSalahView,
+    createShelfView = null,
     onInsetState = null,
     onFocusState = null,
     onSalahState = null,
+    onShelfState = null,
 } = {}) {
-    return [
+    const descriptors = [
         {
             id: 'inset',
             sectionKey: 'inset',
@@ -47,6 +50,18 @@ export function createCompanionDescriptors({
             onState: onSalahState,
         },
     ];
+
+    if (ShelfServiceClass || createShelfView || onShelfState) {
+        descriptors.push({
+            id: 'shelf',
+            sectionKey: null,
+            ServiceClass: ShelfServiceClass,
+            createView: createShelfView,
+            onState: onShelfState,
+        });
+    }
+
+    return descriptors;
 }
 
 export class CompanionRegistry {
@@ -60,7 +75,7 @@ export class CompanionRegistry {
                 continue;
             const entry = {
                 id: desc.id,
-                sectionKey: desc.sectionKey ?? desc.id,
+                sectionKey: desc.sectionKey === undefined ? desc.id : desc.sectionKey,
                 ServiceClass: desc.ServiceClass ?? null,
                 createService: desc.createService ?? null,
                 createView: desc.createView ?? null,
@@ -123,6 +138,8 @@ export class CompanionRegistry {
     applyExpandedSections(enabledSectionSet) {
         let changed = false;
         for (const entry of this._entries) {
+            if (!entry.sectionKey)
+                continue;
             const enabled = Boolean(enabledSectionSet?.has?.(entry.sectionKey));
             if (entry.view?.setSectionEnabled?.(enabled))
                 changed = true;

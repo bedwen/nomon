@@ -40,6 +40,7 @@ const MANAGER_EXTS = [
     {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, automatic DND, and GTK 4 stats app.', preview: 'focus'},
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
+    {id: 'shelf', name: 'Shelf', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
     {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
 ];
 
@@ -662,6 +663,34 @@ function buildManagerPreviewSvg(kind, isActive) {
             <rect x="156" y="91" width="10" height="10" rx="2.5" fill="${accent}"/>
             <rect x="172" y="94" width="76" height="4" rx="2" fill="#f5f5f7" opacity="0.7"/>
             <rect x="148" y="112" width="144" height="18" rx="6" fill="rgba(255,255,255,0.06)"/>
+        </svg>`;
+    }
+    if (kind === 'shelf') {
+        const slots = [
+            {label: 'spec.pdf', filled: true},
+            {label: 'gnome.org', filled: true},
+            {label: 'shot.png', filled: true},
+            {label: 'Drop here', hover: true},
+            {label: 'Slot 5', filled: false},
+        ];
+        const slotsSvg = slots.map((slot, i) => {
+            const sx = 66 + i * 62;
+            const bg = slot.hover
+                ? 'rgba(120,174,237,0.22)'
+                : (slot.filled ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.04)');
+            const stroke = slot.hover ? accent : 'rgba(255,255,255,0.12)';
+            return `
+                <rect x="${sx}" y="48" width="56" height="44" rx="8" fill="${bg}" stroke="${stroke}" stroke-width="${slot.hover ? '1.2' : '0.8'}" opacity="${a}"/>
+                <rect x="${sx + 22}" y="58" width="12" height="10" rx="2.5" fill="${slot.hover ? accent : (slot.filled ? '#f5f5f7' : 'rgba(245,245,247,0.35)')}" opacity="${slot.filled || slot.hover ? '0.88' : '0.45'}"/>
+                <text x="${sx + 28}" y="82" text-anchor="middle" fill="${slot.filled || slot.hover ? '#f5f5f7' : 'rgba(245,245,247,0.48)'}" font-size="6.8" font-weight="600" font-family="ui-sans-serif, sans-serif">${slot.label}</text>
+            `;
+        }).join('');
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="34" y="102" width="230" height="48" rx="9" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.07)"/>
+            <rect x="160" y="10" width="120" height="22" rx="11" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
+            <rect x="196" y="18" width="48" height="5" rx="2.5" fill="#ffffff" opacity="${isActive ? '0.88' : '0.42'}"/>
+            <rect x="54" y="38" width="332" height="64" rx="13" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
+            ${slotsSvg}
         </svg>`;
     }
     if (kind === 'salah') {
@@ -1385,6 +1414,9 @@ for (const btn of document.querySelectorAll('[data-try]')) {
             applyScene('tools', {tool: 'clip'});
         } else if (target === 'manager') {
             applyScene('manager');
+        } else if (target === 'shelf') {
+            state.selectedMgrId = 'shelf';
+            applyScene('manager');
         } else if (target === 'salah') {
             state.selectedMgrId = 'salah';
             applyScene('manager');
@@ -1398,7 +1430,7 @@ for (const btn of document.querySelectorAll('[data-try]')) {
 }
 
 const INSTALL_CLONE_PREFIX = 'git clone https://github.com/bedwen/nomon.git && cd nomon && ';
-const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'focus'];
+const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'focus', 'shelf'];
 const ALL_INSTALL_EXTS = [...CORE_INSTALL_EXTS, 'salah'];
 
 function initInstallSelector() {
@@ -1450,9 +1482,9 @@ function initInstallSelector() {
         installLine.classList.remove('is-empty');
 
         if (isExactCore) {
-            summaryEl.textContent = '5 core extensions selected (default). Experimental extensions are opt-in.';
+            summaryEl.textContent = '6 core extensions selected (default). Experimental extensions are opt-in.';
         } else if (isAll) {
-            summaryEl.textContent = 'All 6 extensions selected, including experimental Salah.';
+            summaryEl.textContent = 'All 7 extensions selected, including experimental Salah.';
         } else {
             const noun = selected.length === 1 ? 'extension' : 'extensions';
             const expNote = includesExperimental ? ' (includes experimental Salah)' : '';

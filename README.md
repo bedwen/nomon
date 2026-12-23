@@ -17,6 +17,7 @@ All extensions target **GNOME Shell 50**, live in isolated directories under `ex
 | **Nomon File** (`extensions/file`) | `file@nomon.local` | Cursor-centered radial action wheel for non-destructive local conversion, metadata stripping, compression, archiving (ZIP / TAR.ZST), PDF merging, and SHA-256 checksum inspection without overwriting originals. |
 | **Nomon Clip** (`extensions/clip`) | `clip@nomon.local` | Local clipboard history and pinned snippet vault with search, category filters, color swatches, incognito pause, password-manager exclusion, and optional auto-paste with zero external daemons. |
 | **Nomon Focus** (`extensions/focus`) | `focus@nomon.local` | Decoupled Pomodoro focus timer (`org.nomon.Focus`) with companion capsule or integrated Island mode, automatic Do Not Disturb, and session tracking. |
+| **Nomon Shelf** (`extensions/shelf`) | `shelf@nomon.local` | Offline temporary drag-and-drop staging shelf (`org.nomon.Shelf`) for local files, text snippets, links, and images with configurable slots (3–8), FIFO/reject overflow policy, and optional Nomon Island drop-shelf integration. |
 | **Nomon Salah (Experimental)** (`extensions/salah`) | `salah@nomon.local` | Experimental offline prayer times and Hijri calendar (`org.nomon.Salah`) using the Jean Meeus astronomical ephemeris with zero network access, configurable pre-prayer reminders, and optional Nomon Island card integration. |
 
 ## Native GTK 4 + Libadwaita Applications
@@ -47,7 +48,7 @@ Written in pure GJS with zero third-party runtime dependencies:
 ## Quick Start
 
 ```bash
-# 1. Build and install core extensions (island, inset, file, clip, focus)
+# 1. Build and install core extensions (island, inset, file, clip, focus, shelf)
 #    Experimental extensions (such as salah) are excluded by default.
 make install
 

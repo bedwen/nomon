@@ -102,6 +102,7 @@ export class IslandRevealController {
             isMicroCapsule: false,
             insetActive: false,
             topEdgeWindowActive: false,
+            shelfDragActive: false,
         };
 
         this._fullscreen = new FullscreenRevealCoordinator(this._scope, settings, {
@@ -262,6 +263,7 @@ export class IslandRevealController {
             fullscreenNotificationReveal:
                 this._fullscreenState.phase === FULLSCREEN_PHASES.REVEALED_NOTIFICATION,
             hiddenForFullscreen: this.hiddenForFullscreen,
+            shelfDragActive: this._state.shelfDragActive,
         });
     }
 
@@ -275,6 +277,22 @@ export class IslandRevealController {
             return;
         this._state.insetActive = next;
         this._reconcileMicroCapsule({immediate: false, relayoutIfUnchanged: true});
+    }
+
+    setShelfDragActive(active) {
+        const next = Boolean(active);
+        if (this._state.shelfDragActive === next)
+            return;
+        this._state.shelfDragActive = next;
+        if (next)
+            this.cancelMicroCollapseTimer();
+        else if (!this._getPill?.()?.hover)
+            this._state.microRevealed = false;
+        this._reconcileMicroCapsule({
+            immediate: false,
+            kind: next ? 'expand' : 'collapse',
+            relayoutIfUnchanged: true,
+        });
     }
 
     shouldBeMicroCapsule({ignoreReveal = false} = {}) {
@@ -340,6 +358,7 @@ export class IslandRevealController {
             this._state.isMicroCapsule ||
             this._state.inOverview ||
             this._state.menuOpen ||
+            this._state.shelfDragActive ||
             this.hiddenForFullscreen ||
             this._fullscreenState.isRevealed)
             return;

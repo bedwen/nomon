@@ -697,6 +697,12 @@ run_coexistence_scenario() {
             return 1
         }
     fi
+    if [[ ",$uuid_csv," == *",shelf@nomon.local,"* ]]; then
+        gdbus introspect --session --dest org.gnome.Shell --object-path /org/nomon/Shelf >/dev/null 2>&1 || {
+            echo "[scenario] ERROR: org.nomon.Shelf D-Bus object missing in coexistence mode" >&2
+            return 1
+        }
+    fi
     if [[ ",$uuid_csv," == *",island@nomon.local,"* ]]; then
         assert_actor_visible "a.has_style_class_name?.('nomon-island-pill')" "coexistence island pill" || return 1
     fi

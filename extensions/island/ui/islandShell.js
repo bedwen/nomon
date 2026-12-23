@@ -588,6 +588,8 @@ export class IslandShell {
     showPushNotification(item) { this._reveal.showPushNotification(item); }
     dismissPushNotification() { return this._reveal.dismissPushNotification(); }
     clearPushQueue() { this._reveal.clearPushQueue(); }
+    get isMicroCapsule() { return this._reveal.isMicroCapsule; }
+    setShelfDragActive(active) { this._reveal.setShelfDragActive(active); }
     setMode(nextMode, options) { this._reveal.setMode(nextMode, options); }
 
     getHostAnchor() {

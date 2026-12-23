@@ -1798,3 +1798,211 @@
     border: 2px solid #000000;
     color: #000000;
 }
+
+/* Optional Nomon Shelf expanded bottom strip & Wayland drop-shelf drawer */
+.nomon-island-shelf-section {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 8px;
+    spacing: 6px;
+}
+
+.nomon-island-shelf-header {
+    spacing: 6px;
+}
+
+.nomon-island-shelf-title {
+    font-size: 8.5pt;
+    font-weight: 700;
+    color: #f5f5f7;
+}
+
+.nomon-island-shelf-count {
+    font-size: 8pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.62);
+    font-feature-settings: "tnum";
+}
+
+.nomon-island-shelf-clear-btn {
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 7.5pt;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.08);
+    color: rgba(245, 245, 247, 0.88);
+    transition-duration: 120ms;
+}
+
+.nomon-island-shelf-clear-btn:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+}
+
+.nomon-island-shelf-clear-btn:focus {
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-shelf-slots-row {
+    spacing: 6px;
+}
+
+.nomon-island-shelf-slot {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 4px 6px;
+    transition-duration: 120ms;
+}
+
+.nomon-island-shelf-slot:hover {
+    background-color: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.16);
+}
+
+.nomon-island-shelf-slot-pinned {
+    border-color: rgba(120, 174, 237, 0.45);
+}
+
+.nomon-island-shelf-slot-missing {
+    border-color: rgba(255, 69, 58, 0.55);
+}
+
+.nomon-island-shelf-slot-top,
+.nomon-island-shelf-slot-content {
+    spacing: 4px;
+}
+
+.nomon-island-shelf-slot-main {
+    padding: 2px 4px;
+    border-radius: 6px;
+}
+
+.nomon-island-shelf-slot-main:focus {
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-shelf-slot-icon {
+    icon-size: 13px;
+    color: rgba(245, 245, 247, 0.88);
+}
+
+.nomon-island-shelf-slot-label {
+    font-size: 8pt;
+    font-weight: 600;
+    color: #f5f5f7;
+}
+
+.nomon-island-shelf-slot-pin,
+.nomon-island-shelf-slot-remove {
+    border-radius: 6px;
+    padding: 3px;
+    background-color: transparent;
+    color: rgba(245, 245, 247, 0.62);
+    transition-duration: 120ms;
+}
+
+.nomon-island-shelf-slot-pin:hover,
+.nomon-island-shelf-slot-remove:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+}
+
+.nomon-island-shelf-slot-pin-active {
+    color: #78aeed;
+}
+
+.nomon-island-shelf-slot-action-icon {
+    icon-size: 11px;
+}
+
+.nomon-island-shelf-drag-ghost {
+    background-color: rgba(16, 16, 20, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    padding: 6px 10px;
+    spacing: 6px;
+    color: #f5f5f7;
+}
+
+.nomon-island-shelf-drop-strip {
+    background-color: transparent;
+}
+
+.nomon-island-shelf-drop-drawer {
+    background-color: rgba(12, 12, 14, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+    padding: 8px 10px;
+    spacing: 6px;
+    color: #f5f5f7;
+}
+
+.nomon-island-shelf-drop-slot {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    padding: 6px;
+    spacing: 4px;
+    transition-duration: 120ms;
+}
+
+.nomon-island-shelf-drop-slot-filled {
+    background-color: rgba(255, 255, 255, 0.09);
+}
+
+.nomon-island-shelf-drop-slot-hover {
+    background-color: rgba(120, 174, 237, 0.22);
+    border-color: rgba(120, 174, 237, 0.85);
+}
+
+.nomon-island-shelf-drop-slot-icon {
+    icon-size: 16px;
+    color: rgba(245, 245, 247, 0.86);
+}
+
+.nomon-island-shelf-drop-slot-label {
+    font-size: 7.5pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.80);
+}
+
+.nomon-island-theme-light .nomon-island-shelf-section,
+.nomon-island-shelf-drop-drawer.nomon-island-light {
+    background-color: rgba(246, 246, 248, 0.96);
+    border-color: rgba(0, 0, 0, 0.12);
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-shelf-slot,
+.nomon-island-shelf-drop-drawer.nomon-island-light .nomon-island-shelf-drop-slot {
+    background-color: rgba(0, 0, 0, 0.05);
+    border-color: rgba(0, 0, 0, 0.10);
+}
+
+.nomon-island-theme-light .nomon-island-shelf-title,
+.nomon-island-theme-light .nomon-island-shelf-slot-label,
+.nomon-island-theme-light .nomon-island-shelf-slot-icon,
+.nomon-island-shelf-drop-drawer.nomon-island-light .nomon-island-shelf-drop-slot-icon,
+.nomon-island-shelf-drop-drawer.nomon-island-light .nomon-island-shelf-drop-slot-label {
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-shelf-count,
+.nomon-island-theme-light .nomon-island-shelf-slot-pin,
+.nomon-island-theme-light .nomon-island-shelf-slot-remove {
+    color: rgba(29, 29, 31, 0.65);
+}
+
+.nomon-island-theme-light .nomon-island-shelf-clear-btn {
+    background-color: rgba(0, 0, 0, 0.07);
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-shelf-section,
+.nomon-island-theme-high-contrast .nomon-island-shelf-slot,
+.nomon-island-shelf-drop-drawer.nomon-island-high-contrast {
+    border: 1px solid #ffffff;
+}
+
