@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-23",
+    "title": "Inset",
+    "description": "Fixed GNOME Shell 50 and 51 OSD notifications, unmaximized half-tiled windows cleanly before resizing, improved multi-monitor keyboard move and dock connector tracking, eliminated backward jumps during rapid Wayland tiling animations, cached missing dock schemas, and added Auto-Tile floating reset with shortcut validation.",
+    "pr": 68
+  },
+  {
+    "date": "2026-12-23",
     "title": "Clip",
     "description": "Hardened clipboard history and image storage with atomic owner-only permissions and automatic orphan image cleanup, bounded large text captures, and added two-step clear confirmation, keyboard-accessible filter tabs, smoother palette rendering, and shortcut validation.",
     "pr": 67
