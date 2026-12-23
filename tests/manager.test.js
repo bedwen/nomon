@@ -46,7 +46,7 @@ import {
     unpackVariant,
 } from '../tools/manager/logic/extensionModel.js';
 import {PreviewRegistry} from '../tools/manager/logic/previewRegistry.js';
-import {drawMiniWindow, parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
+import {drawMiniWindow, getPreviewPalette, parseColorToRgba} from '../tools/manager/previews/cairoHelpers.js';
 import {
     createNomonPreviewRegistry,
     drawClipPreview,
@@ -2145,6 +2145,512 @@ describe('Nomon Manager - Light Theme, High Contrast & Portability', () => {
         // After initial render, an empty list properly shows the empty state
         win.renderState([], null, {shellConnected: true});
         assertEqual(win._detailStack.visibleChild, 'empty');
+
+        tracker.dispose();
+    });
+});
+
+describe('Nomon Manager - Polish (Light/HC Palettes, Narrow Nav & Shortcuts, Busy States, Dep Deduplication)', () => {
+    test('getPreviewPalette() adapts Dark, Light, High Contrast Dark, and High Contrast Light palettes and Cairo renderers apply them', () => {
+        const dark = getPreviewPalette({dark: true, high_contrast: false});
+        const light = getPreviewPalette({dark: false, high_contrast: false});
+        const hcDark = getPreviewPalette({dark: true, high_contrast: true});
+        const hcLight = getPreviewPalette({dark: false, high_contrast: true});
+
+        assertEqual(Object.isFrozen(light), true);
+        assertEqual(dark.overlaySurface, NOMON_COLORS.surfaceBase);
+        assertEqual(light.overlaySurface, NOMON_LIGHT_COLORS.surfaceCard);
+        assertEqual(light.activeBg, NOMON_LIGHT_COLORS.activeBg);
+        assertEqual(light.focusAccent, NOMON_LIGHT_COLORS.focusAccent);
+        assertEqual(light.inkPrimary, NOMON_LIGHT_COLORS.inkPrimary);
+
+        assertEqual(hcDark.overlaySurface, NOMON_HIGH_CONTRAST_DARK_COLORS.surfaceBase);
+        assertEqual(hcDark.borderExpanded, NOMON_HIGH_CONTRAST_DARK_COLORS.borderExpanded);
+        assertEqual(hcDark.focusAccent, NOMON_HIGH_CONTRAST_DARK_COLORS.focusAccent);
+        assert(hcDark.overlayBorderWidth > dark.overlayBorderWidth, 'HC dark must use thicker borders');
+        assert(hcDark.strokeWidth > dark.strokeWidth, 'HC dark must use thicker strokes');
+
+        assertEqual(hcLight.overlaySurface, NOMON_HIGH_CONTRAST_LIGHT_COLORS.surfaceCard);
+        assertEqual(hcLight.activeBg, NOMON_HIGH_CONTRAST_LIGHT_COLORS.activeBg);
+        assertEqual(hcLight.borderExpanded, NOMON_HIGH_CONTRAST_LIGHT_COLORS.borderExpanded);
+        assert(hcLight.overlayBorderWidth > light.overlayBorderWidth, 'HC light must use thicker borders');
+
+        // Verify drawIslandPreview emits light-surface fills and thicker HC strokes instead of hardcoded dark colors
+        const captureRender = theme => {
+            const fills = [];
+            const lineWidths = [];
+            let lastRgba = [0, 0, 0, 0];
+            const spyCr = {
+                save() {},
+                restore() {},
+                clip() {},
+                paint() {},
+                newSubPath() {},
+                newPath() {},
+                closePath() {},
+                arc() {},
+                rectangle() {},
+                moveTo() {},
+                lineTo() {},
+                setLineWidth(w) {
+                    lineWidths.push(w);
+                },
+                setSource() {},
+                selectFontFace() {},
+                setFontSize() {},
+                textExtents(text) {
+                    return {width: text.length * 6, height: 8, xBearing: 0, yBearing: -8};
+                },
+                showText() {},
+                setSourceRGBA(r, g, b, a) {
+                    lastRgba = [r, g, b, a];
+                },
+                fill() {
+                    fills.push([...lastRgba]);
+                },
+                fillPreserve() {
+                    fills.push([...lastRgba]);
+                },
+                stroke() {},
+            };
+            drawIslandPreview(spyCr, 440, 224, {
+                extension: {uuid: 'island@nomon.local', status: {isActive: true}},
+                theme,
+            });
+            return {fills, lineWidths};
+        };
+
+        const lightCapture = captureRender({dark: false, high_contrast: false});
+        const [lr, lg, lb] = parseColorToRgba(NOMON_LIGHT_COLORS.surfaceCard);
+        const lightCardFills = lightCapture.fills.filter(
+            ([r, g, b, a]) => Math.abs(r - lr) < 0.01 && Math.abs(g - lg) < 0.01 && Math.abs(b - lb) < 0.01 && a >= 0.90
+        );
+        assert(lightCardFills.length >= 1, 'Light Island preview must render light card/capsule fills');
+
+        const hcCapture = captureRender({dark: false, high_contrast: true});
+        assert(
+            Math.max(...hcCapture.lineWidths) >= 1.8,
+            'High Contrast preview must render crisp >= 1.8px borders'
+        );
+    });
+
+    test('narrow-layout keyboard navigation separates row selection from activation, restores focus, and wires desktop shortcuts', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        let focusedWidget = null;
+        let closeCalls = 0;
+        let refreshCalls = 0;
+        const selectedCalls = [];
+
+        win._window = {
+            get_focus: () => focusedWidget,
+            close: () => {
+                closeCalls += 1;
+            },
+        };
+        win._callbacks = {
+            onSelectExtension: uuid => selectedCalls.push(uuid),
+            onRefresh: () => {
+                refreshCalls += 1;
+            },
+        };
+
+        const islandRow = {
+            _nomonUuid: 'island@nomon.local',
+            grab_focus() {
+                focusedWidget = this;
+            },
+        };
+        const fileRow = {
+            _nomonUuid: 'file@nomon.local',
+            grab_focus() {
+                focusedWidget = this;
+            },
+        };
+        win._rowMap = new Map([
+            ['island@nomon.local', {row: islandRow}],
+            ['file@nomon.local', {row: fileRow}],
+        ]);
+        win._enableSwitchRow.grab_focus = () => {
+            focusedWidget = win._enableSwitchRow;
+        };
+        win._splitView = {collapsed: true, show_content: false};
+        win._extensions = [
+            createSampleExtension('island@nomon.local', {displayName: 'Island'}),
+            createSampleExtension('file@nomon.local', {displayName: 'File'}),
+        ];
+        win._selectedUuid = 'island@nomon.local';
+
+        // Arrow-key row-selected in collapsed mode must NOT yank into detail pane
+        win._handleSidebarRowSelect(fileRow);
+        assertEqual(win._selectedUuid, 'file@nomon.local');
+        assertEqual(win._splitView.show_content, false);
+        assertDeepEqual(selectedCalls, ['file@nomon.local']);
+
+        // Pressing Enter / clicking row-activated opens detail pane and moves focus to detail
+        win._handleSidebarRowActivate(fileRow);
+        assertEqual(win._splitView.show_content, true);
+        assertEqual(focusedWidget, win._enableSwitchRow);
+
+        // Escape / Alt+Left back shortcut returns to sidebar and restores focus to selected row
+        assertEqual(win._handleShortcutAction('back'), true);
+        assertEqual(win._splitView.show_content, false);
+        assertEqual(focusedWidget, fileRow);
+
+        // Escape when already on sidebar is not consumed
+        assertEqual(win._handleShortcutAction('back'), false);
+
+        // Ctrl+R refresh and Ctrl+Q/W close shortcuts
+        assertEqual(win._handleShortcutAction('refresh'), true);
+        assertEqual(refreshCalls, 1);
+        assertEqual(win._handleShortcutAction('close'), true);
+        assertEqual(closeCalls, 1);
+
+        const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
+        assert(winSrc.includes('<Control>r'), 'managerWindow.js must register Ctrl+R shortcut');
+        assert(winSrc.includes('<Control>q'), 'managerWindow.js must register Ctrl+Q shortcut');
+        assert(winSrc.includes('<Control>w'), 'managerWindow.js must register Ctrl+W shortcut');
+        assert(winSrc.includes('Escape'), 'managerWindow.js must register Escape back shortcut');
+
+        tracker.dispose();
+    });
+
+    test('setTogglePending preserves focus on sidebar and detail switches without stealing unrelated focus', () => {
+        const env = createMockWindowForSidebarReconciliation();
+        const {win, tracker, mockWindow} = env;
+        const ext = createSampleExtension('island@nomon.local', {
+            displayName: 'Island',
+            isActive: false,
+            canToggle: true,
+        });
+
+        win.renderState([ext], ext.uuid, {shellConnected: true});
+        const entry = win._rowMap.get(ext.uuid);
+
+        // 1. Focus sidebar quickSwitch -> pending disables it (GTK drops focus to null) -> completion restores focus
+        mockWindow.setFocus(entry.quickSwitch);
+        win.setTogglePending(ext.uuid, true, true);
+        assertEqual(entry.quickSwitch.sensitive, false);
+        mockWindow.setFocus(null);
+        win.setTogglePending(ext.uuid, false);
+        assertEqual(entry.quickSwitch.sensitive, true);
+        assertEqual(mockWindow.get_focus(), entry.quickSwitch);
+
+        // 2. If user moves focus to an unrelated widget while pending, do NOT steal focus
+        const otherButton = {get_parent: () => null};
+        mockWindow.setFocus(entry.quickSwitch);
+        win.setTogglePending(ext.uuid, true, true);
+        mockWindow.setFocus(otherButton);
+        win.setTogglePending(ext.uuid, false);
+        assertEqual(mockWindow.get_focus(), otherButton);
+
+        // 3. Detail switch row focus preservation
+        const detailEnv = createMockWindowForDetailActions();
+        let detailFocus = null;
+        detailEnv.win._window = {get_focus: () => detailFocus};
+        detailEnv.win._enableSwitchRow.get_parent = () => null;
+        detailEnv.win._enableSwitchRow.grab_focus = () => {
+            detailFocus = detailEnv.win._enableSwitchRow;
+        };
+        detailEnv.win._extensions = [ext];
+        detailEnv.win._selectedUuid = ext.uuid;
+        detailEnv.win._syncSelectedDetail();
+
+        detailFocus = detailEnv.win._enableSwitchRow;
+        detailEnv.win.setTogglePending(ext.uuid, true, true);
+        assertEqual(detailEnv.win._enableSwitchRow.sensitive, false);
+        detailFocus = null;
+        detailEnv.win.setTogglePending(ext.uuid, false);
+        assertEqual(detailEnv.win._enableSwitchRow.sensitive, true);
+        assertEqual(detailFocus, detailEnv.win._enableSwitchRow);
+
+        detailEnv.tracker.dispose();
+        tracker.dispose();
+    });
+
+    test('per-extension async busy state isolates spinners by UUID and always clears on error', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        const island = createSampleExtension('island@nomon.local', {
+            slug: 'island',
+            displayName: 'Island',
+            installedOnDisk: false,
+            statusKey: 'not-installed',
+            statusLabel: 'Not Installed',
+            tone: 'neutral',
+            isActive: false,
+            canToggle: false,
+        });
+        const inset = createSampleExtension('inset@nomon.local', {
+            slug: 'inset',
+            displayName: 'Inset',
+            installedOnDisk: true,
+            isActive: true,
+            canToggle: true,
+        });
+
+        win._extensions = [island, inset];
+        win._selectedUuid = island.uuid;
+        win._syncSelectedDetail();
+        assertEqual(win._installBtn.label, 'Install');
+
+        let releaseInstall = null;
+        const installPromise = win.withActionLoading(
+            'install',
+            () => new Promise((_resolve, reject) => {
+                releaseInstall = reject;
+            }),
+            'Installing…',
+            {uuid: island.uuid}
+        );
+
+        // Island shows busy spinner and accurate status detail
+        assertEqual(win.getExtensionBusyState(island.uuid).action, 'install');
+        assertEqual(win._installBtn.sensitive, false);
+        assertEqual(win._installBtn.get_child().type, 'spinner');
+        assertEqual(win._installBtn.get_child().loadingLabel, 'Installing…');
+        assert(win._heroStatusDetail.get_label().includes('Installing'), 'Expected installing status detail');
+
+        // Switching to Inset must NOT show Island's spinner or busy state
+        win._selectedUuid = inset.uuid;
+        win._syncSelectedDetail();
+        assertEqual(win.getExtensionBusyState(inset.uuid), null);
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._installBtn.label, 'Update');
+        assertEqual(win._installBtn.get_child().type, 'label');
+        assertEqual(win._enableSwitchRow.sensitive, true);
+
+        // Switching back to Island restores Island's in-flight spinner
+        win._selectedUuid = island.uuid;
+        win._syncSelectedDetail();
+        assertEqual(win._installBtn.sensitive, false);
+        assertEqual(win._installBtn.get_child().type, 'spinner');
+
+        // Failing the action clears busy state cleanly with no stale progress
+        let caught = null;
+        releaseInstall(new Error('build failed'));
+        try {
+            await installPromise;
+        } catch (err) {
+            caught = err;
+        }
+        assert(caught && caught.message === 'build failed', 'Expected error to propagate');
+        assertEqual(win.getExtensionBusyState(island.uuid), null);
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._installBtn.label, 'Install');
+        assertEqual(win._heroStatusDetail.get_label(), island.status.detail);
+
+        tracker.dispose();
+    });
+
+    test('openPrefs and package actions surface clear contextual error feedback including empty-stderr fallback', async () => {
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            exec: async () => ({ok: false, exitStatus: 2, stdout: '', stderr: ''}),
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+        app._refresh = async () => {};
+        app._shell.openPrefs = async () => {
+            throw new Error('D-Bus method OpenExtensionPrefs failed');
+        };
+
+        const ext = createSampleExtension('island@nomon.local', {
+            slug: 'island',
+            name: 'Nomon Island',
+            displayName: 'Island',
+            installedOnDisk: true,
+        });
+
+        await app._handleOpenPrefs(ext);
+        assert(
+            mockWindow.toasts[0].includes('Island') &&
+            mockWindow.toasts[0].includes('OpenExtensionPrefs failed'),
+            `Unexpected prefs error toast: ${mockWindow.toasts[0]}`
+        );
+
+        await app._handleInstallExtension(ext);
+        assert(
+            mockWindow.toasts[1].includes('Update failed for Island') &&
+            mockWindow.toasts[1].includes('status 2'),
+            `Unexpected update failure toast: ${mockWindow.toasts[1]}`
+        );
+
+        app._onShutdown();
+    });
+
+    test('dependency checks deduplicate overlapping calls, cancel superseded forced refreshes, and preserve cached list without flicker', async () => {
+        const invocations = [];
+        const mockPackageUpdates = {
+            checkForExtension(uuid, cancellable) {
+                return new Promise((resolve, reject) => {
+                    invocations.push({uuid, cancellable, resolve, reject});
+                    cancellable.connect(() => {
+                        reject(new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Cancelled',
+                        }));
+                    });
+                });
+            },
+        };
+
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            packageUpdates: mockPackageUpdates,
+        });
+        const mockWindow = createMockManagerWindow();
+        const depReportCalls = [];
+        const depCheckingCalls = [];
+        mockWindow.setDependencyReport = (uuid, report) => depReportCalls.push({uuid, report});
+        mockWindow.setDependencyChecking = (uuid, checking) => depCheckingCalls.push({uuid, checking});
+        app._window = mockWindow;
+
+        // 1. Rapid non-force calls deduplicate to a single checkForExtension() invocation
+        const p1 = app._ensureDependenciesChecked('file@nomon.local');
+        const p2 = app._ensureDependenciesChecked('file@nomon.local');
+        assertEqual(invocations.length, 1);
+        assertEqual(p1, p2);
+
+        const reportV1 = {
+            backend: 'apt',
+            pendingCount: 0,
+            reports: [{id: 'ffmpeg', label: 'FFmpeg', status: 'up-to-date', summary: '6.1'}],
+        };
+        invocations[0].resolve(reportV1);
+        await p1;
+        assertEqual(depReportCalls.length, 1);
+        assertEqual(depReportCalls[0].report, reportV1);
+        assertDeepEqual(depCheckingCalls, [
+            {uuid: 'file@nomon.local', checking: true},
+            {uuid: 'file@nomon.local', checking: false},
+        ]);
+
+        // 2. Rapid forced refreshes cancel the previous check and NEVER wipe cached report to null
+        const f1 = app._ensureDependenciesChecked('file@nomon.local', {force: true});
+        assertEqual(invocations.length, 2);
+        assertEqual(invocations[1].cancellable.is_cancelled(), false);
+        assert(
+            depReportCalls.every(call => call.report !== null),
+            'Forced refresh must not wipe cached report to null'
+        );
+
+        const f2 = app._ensureDependenciesChecked('file@nomon.local', {force: true});
+        assertEqual(invocations.length, 3);
+        assertEqual(invocations[1].cancellable.is_cancelled(), true, 'Overlapping force check must cancel prior check');
+        assertEqual(invocations[2].cancellable.is_cancelled(), false);
+
+        const reportV2 = {
+            backend: 'apt',
+            pendingCount: 1,
+            reports: [{id: 'ffmpeg', label: 'FFmpeg', status: 'update-available', summary: '6.1 -> 6.2'}],
+        };
+        invocations[2].resolve(reportV2);
+        await Promise.all([f1, f2]);
+        assertEqual(depReportCalls.at(-1).report, reportV2);
+        assertEqual(mockWindow.toasts.length, 1);
+        assert(mockWindow.toasts[0].includes('1 CLI update(s)'), `Unexpected toast: ${mockWindow.toasts[0]}`);
+
+        // 3. Shutdown cancels any in-flight dependency check cleanly
+        const f3 = app._ensureDependenciesChecked('file@nomon.local', {force: true});
+        assertEqual(invocations.length, 4);
+        assertEqual(invocations[3].cancellable.is_cancelled(), false);
+        app._onShutdown();
+        assertEqual(invocations[3].cancellable.is_cancelled(), true);
+        await f3;
+    });
+
+    test('_syncDependencyGroup updates rows in place without widget churn and rebuilds only when keys change', () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        const groupOps = [];
+        const addedRows = [];
+        win._depsGroup = {
+            visible: false,
+            description: '',
+            add(row) {
+                groupOps.push({op: 'add', row});
+                addedRows.push(row);
+            },
+            remove(row) {
+                groupOps.push({op: 'remove', row});
+                const idx = addedRows.indexOf(row);
+                if (idx !== -1)
+                    addedRows.splice(idx, 1);
+            },
+        };
+        win._depsUpdatesBtn = {visible: false};
+        win._depsRefreshBtn = createMockActionButton({iconName: 'view-refresh-symbolic', sensitive: true});
+
+        let createdDepRows = 0;
+        win._createDependencyLoadingRow = () => ({type: 'loading'});
+        win._createDependencyRow = item => {
+            createdDepRows += 1;
+            const row = {title: item.label, subtitle: item.summary};
+            const pill = createMockLabel('');
+            const entry = {row, pill, toneClass: null};
+            win._updateDependencyRow(entry, item);
+            return entry;
+        };
+
+        const fileExt = createSampleExtension('file@nomon.local', {displayName: 'File'});
+        win._extensions = [fileExt];
+        win._selectedUuid = fileExt.uuid;
+
+        // Initial loading state: repeated syncs must NOT recreate the loading row
+        win._syncDependencyGroup(fileExt);
+        win._syncDependencyGroup(fileExt);
+        assertEqual(groupOps.length, 1);
+        assertEqual(addedRows[0].type, 'loading');
+
+        // First report replaces loading row with 2 tool rows
+        groupOps.length = 0;
+        const report1 = {
+            backend: 'apt',
+            pendingCount: 0,
+            reports: [
+                {id: 'ffmpeg', label: 'FFmpeg', status: 'up-to-date', summary: '6.1 installed'},
+                {id: 'qpdf', label: 'qpdf', status: 'up-to-date', summary: '11.9 installed'},
+            ],
+        };
+        win.setDependencyReport(fileExt.uuid, report1);
+        assertEqual(createdDepRows, 2);
+        assertEqual(addedRows.length, 2);
+        const ffmpegRowRef = addedRows[0];
+        const qpdfRowRef = addedRows[1];
+
+        // Identical refresh causes ZERO add/remove operations and zero row recreations
+        groupOps.length = 0;
+        win.setDependencyReport(fileExt.uuid, report1);
+        assertEqual(groupOps.length, 0);
+        assertEqual(createdDepRows, 2);
+
+        // Updated status/summary for same keys mutates existing row and pill IN PLACE
+        const report2 = {
+            backend: 'apt',
+            pendingCount: 1,
+            reports: [
+                {id: 'ffmpeg', label: 'FFmpeg', status: 'update-available', summary: '6.1 -> 6.2'},
+                {id: 'qpdf', label: 'qpdf', status: 'up-to-date', summary: '11.9 installed'},
+            ],
+        };
+        win.setDependencyReport(fileExt.uuid, report2);
+        assertEqual(groupOps.length, 0, 'Same-key update must not remove or re-add rows');
+        assertEqual(createdDepRows, 2);
+        assertEqual(addedRows[0], ffmpegRowRef);
+        assertEqual(addedRows[1], qpdfRowRef);
+        assertEqual(ffmpegRowRef.subtitle, '6.1 -> 6.2');
+        assertEqual(win._depRowEntries.get('ffmpeg').pill.get_label(), 'Update');
+        assertEqual(win._depRowEntries.get('ffmpeg').pill.hasCssClass('nomon-manager-pill-warning'), true);
+        assertEqual(win._depsUpdatesBtn.visible, true);
+
+        // Structural change (new tool key) rebuilds cleanly
+        const report3 = {
+            backend: 'apt',
+            pendingCount: 0,
+            reports: [
+                {id: 'ffmpeg', label: 'FFmpeg', status: 'up-to-date', summary: '6.2 installed'},
+            ],
+        };
+        win.setDependencyReport(fileExt.uuid, report3);
+        assertEqual(addedRows.length, 1);
+        assertEqual(createdDepRows, 3);
+        assertEqual(win._depsUpdatesBtn.visible, false);
 
         tracker.dispose();
     });

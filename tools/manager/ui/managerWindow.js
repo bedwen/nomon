@@ -86,6 +86,8 @@ export class NomonManagerWindow {
         this._listScope = this._tracker.createScope();
         this._rowMap = new Map();
         this._buttonState = new WeakMap();
+        this._perExtButtonState = new WeakMap();
+        this._extensionBusyActions = new Map();
         this._suppressSidebarSelect = false;
         this._suppressDetailSwitch = false;
         this._extensions = [];
@@ -93,11 +95,18 @@ export class NomonManagerWindow {
         this._hasInitialRender = false;
         this._pendingToggles = new Set();
         this._pendingToggleTargets = new Map();
+        this._pendingToggleFocus = new Map();
         this._shellConnected = false;
         this._userExtensionsDisabled = false;
         this._settingsAvailable = false;
         this._dependencyReports = new Map();
+        this._depCheckingUuids = new Set();
         this._depRows = [];
+        this._depRowEntries = new Map();
+        this._depRowOrder = [];
+        this._depLoadingRow = null;
+        this._depMode = 'none';
+        this._lastDepsDescription = null;
 
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._styleManager = Adw.StyleManager.get_default();
@@ -164,9 +173,120 @@ export class NomonManagerWindow {
     setDependencyReport(uuid, report) {
         if (!uuid)
             return;
+        if (!this._dependencyReports)
+            this._dependencyReports = new Map();
         this._dependencyReports.set(uuid, report);
         if (uuid === this._selectedUuid)
             this._syncDependencyGroup(this._getSelectedExtension());
+    }
+
+    /**
+     * Tracks whether an offline CLI dependency check is currently in flight for a given extension.
+     *
+     * @param {string} uuid
+     * @param {boolean} checking
+     */
+    setDependencyChecking(uuid, checking) {
+        if (!uuid)
+            return;
+        if (!this._depCheckingUuids)
+            this._depCheckingUuids = new Set();
+        if (checking)
+            this._depCheckingUuids.add(uuid);
+        else
+            this._depCheckingUuids.delete(uuid);
+
+        if (uuid === this._selectedUuid)
+            this._syncDepsRefreshButton(uuid);
+    }
+
+    /**
+     * Returns the current per-extension async busy state descriptor, or null when idle.
+     *
+     * @param {string|null|undefined} uuid
+     * @returns {{action: string, label: string, detail: string}|null}
+     */
+    getExtensionBusyState(uuid) {
+        if (!uuid)
+            return null;
+
+        const actions = this._extensionBusyActions?.get(uuid);
+        if (actions && actions.size > 0) {
+            if (actions.has('install')) {
+                const label = actions.get('install') || 'Installing…';
+                const isUpdate = typeof label === 'string' && label.startsWith('Updating');
+                return {
+                    action: isUpdate ? 'update' : 'install',
+                    label,
+                    detail: isUpdate
+                        ? 'Updating extension from repository…'
+                        : 'Installing extension from repository…',
+                };
+            }
+            if (actions.has('uninstall')) {
+                const label = actions.get('uninstall') || 'Uninstalling…';
+                return {
+                    action: 'uninstall',
+                    label,
+                    detail: 'Uninstalling extension…',
+                };
+            }
+            if (actions.has('prefs')) {
+                const label = actions.get('prefs') || 'Opening…';
+                return {
+                    action: 'prefs',
+                    label,
+                    detail: 'Opening extension preferences…',
+                };
+            }
+        }
+
+        if (this._pendingToggles?.has(uuid)) {
+            const desired = this._pendingToggleTargets?.get(uuid);
+            const disabling = desired === false;
+            return {
+                action: disabling ? 'disabling' : 'enabling',
+                label: disabling ? 'Disabling…' : 'Enabling…',
+                detail: disabling ? 'Disabling extension…' : 'Enabling extension…',
+            };
+        }
+
+        return null;
+    }
+
+    /**
+     * Sets or clears a per-extension async action busy state and refreshes affected widgets.
+     *
+     * @param {string} uuid
+     * @param {'install'|'uninstall'|'prefs'} actionKey
+     * @param {boolean} busy
+     * @param {string|null} [loadingLabel=null]
+     */
+    setExtensionActionBusy(uuid, actionKey, busy, loadingLabel = null) {
+        if (!uuid || !actionKey)
+            return;
+        if (!this._extensionBusyActions)
+            this._extensionBusyActions = new Map();
+
+        if (busy) {
+            let actions = this._extensionBusyActions.get(uuid);
+            if (!actions) {
+                actions = new Map();
+                this._extensionBusyActions.set(uuid, actions);
+            }
+            actions.set(actionKey, loadingLabel);
+        } else {
+            const actions = this._extensionBusyActions.get(uuid);
+            if (actions) {
+                actions.delete(actionKey);
+                if (actions.size === 0)
+                    this._extensionBusyActions.delete(uuid);
+            }
+        }
+
+        this._syncSidebarRowSensitivity(uuid);
+        if (this._detailStack)
+            this._syncSelectedDetail();
     }
 
     present() {
@@ -218,8 +338,23 @@ export class NomonManagerWindow {
     setTogglePending(uuid, pending, desired = null) {
         if (!this._pendingToggleTargets)
             this._pendingToggleTargets = new Map();
+        if (!this._pendingToggleFocus)
+            this._pendingToggleFocus = new Map();
 
         if (pending) {
+            const focusWidget = this._window?.get_focus?.() ?? null;
+            if (focusWidget) {
+                const entry = this._rowMap?.get(uuid);
+                if (entry?.quickSwitch && this._isDescendantOf(focusWidget, entry.quickSwitch)) {
+                    this._pendingToggleFocus.set(uuid, 'sidebar-switch');
+                } else if (
+                    uuid === this._selectedUuid &&
+                    this._enableSwitchRow &&
+                    this._isDescendantOf(focusWidget, this._enableSwitchRow)
+                ) {
+                    this._pendingToggleFocus.set(uuid, 'detail-switch');
+                }
+            }
             this._pendingToggles.add(uuid);
             if (typeof desired === 'boolean')
                 this._pendingToggleTargets.set(uuid, desired);
@@ -230,6 +365,40 @@ export class NomonManagerWindow {
 
         this._syncSelectedDetail();
         this._syncSidebarRowSensitivity(uuid);
+
+        if (!pending && this._pendingToggleFocus.has(uuid)) {
+            const savedTarget = this._pendingToggleFocus.get(uuid);
+            this._pendingToggleFocus.delete(uuid);
+            this._restorePendingToggleFocus(uuid, savedTarget);
+        }
+    }
+
+    _restorePendingToggleFocus(uuid, savedTarget) {
+        const currentFocus = this._window?.get_focus?.() ?? null;
+
+        if (savedTarget === 'sidebar-switch') {
+            const entry = this._rowMap?.get(uuid);
+            if (!entry?.quickSwitch?.sensitive)
+                return;
+            if (
+                !currentFocus ||
+                currentFocus === entry.row ||
+                this._isDescendantOf(currentFocus, entry.row)
+            ) {
+                if (currentFocus !== entry.quickSwitch)
+                    entry.quickSwitch.grab_focus?.();
+            }
+            return;
+        }
+
+        if (savedTarget === 'detail-switch') {
+            if (uuid !== this._selectedUuid || !this._enableSwitchRow?.sensitive)
+                return;
+            if (!currentFocus || this._isDescendantOf(currentFocus, this._enableSwitchRow)) {
+                if (currentFocus !== this._enableSwitchRow)
+                    this._enableSwitchRow.grab_focus?.();
+            }
+        }
     }
 
     /**
@@ -269,7 +438,18 @@ export class NomonManagerWindow {
         }
     }
 
-    async withActionLoading(actionKey, fn, loadingLabel = null) {
+    async withActionLoading(actionKey, fn, loadingLabel = null, {uuid = null} = {}) {
+        const isPerExtensionAction =
+            actionKey === 'install' || actionKey === 'uninstall' || actionKey === 'prefs';
+        if (uuid && isPerExtensionAction) {
+            this.setExtensionActionBusy(uuid, actionKey, true, loadingLabel);
+            try {
+                return await fn();
+            } finally {
+                this.setExtensionActionBusy(uuid, actionKey, false);
+            }
+        }
+
         const button = this._getActionButton(actionKey);
         if (!button)
             return fn();
@@ -468,12 +648,113 @@ export class NomonManagerWindow {
         this._splitView.set_sidebar(this._buildSidebarPage());
         this._splitView.set_content(this._buildDetailPage(previewRegistry));
 
+        this._tracker.connect(this._splitView, 'notify::show-content', () => {
+            this._handleSplitViewShowContentChanged();
+        });
+
+        this._installShortcuts();
+
         this._tracker.addCleanup(() => {
             this._rowMap?.clear();
+            this._extensionBusyActions?.clear();
+            this._pendingToggleFocus?.clear();
+            this._depCheckingUuids?.clear();
+            this._depRowEntries?.clear();
             this._listScope?.dispose();
             this._listScope = null;
             this._previewCard?.dispose();
         });
+    }
+
+    _installShortcuts() {
+        if (!this._window || typeof Gtk.ShortcutController !== 'function')
+            return;
+
+        const controller = new Gtk.ShortcutController({
+            scope: Gtk.ShortcutScope.LOCAL,
+        });
+
+        const addShortcut = (triggerStr, action) => {
+            const trigger = Gtk.ShortcutTrigger.parse_string(triggerStr);
+            if (!trigger)
+                return;
+            const callbackAction = Gtk.CallbackAction.new(() => this._handleShortcutAction(action));
+            controller.add_shortcut(new Gtk.Shortcut({
+                trigger,
+                action: callbackAction,
+            }));
+        };
+
+        addShortcut('<Control>r|F5', 'refresh');
+        addShortcut('<Control>q|<Control>w', 'close');
+        addShortcut('Escape|<Alt>Left', 'back');
+
+        this._window.add_controller(controller);
+    }
+
+    _handleShortcutAction(action) {
+        if (this._tracker?.disposed)
+            return false;
+
+        switch (action) {
+        case 'refresh':
+            this._callbacks?.onRefresh?.();
+            return true;
+        case 'close':
+            this._window?.close?.();
+            return true;
+        case 'back':
+            return this.navigateBack();
+        default:
+            return false;
+        }
+    }
+
+    /**
+     * Navigates back from the detail pane to the sidebar when in collapsed narrow layout.
+     *
+     * @returns {boolean} True when back navigation was handled.
+     */
+    navigateBack() {
+        if (!this._splitView?.collapsed || !this._splitView.show_content)
+            return false;
+
+        this._splitView.show_content = false;
+        this._focusSelectedSidebarRow();
+        return true;
+    }
+
+    _handleSplitViewShowContentChanged() {
+        if (!this._splitView?.collapsed)
+            return;
+
+        if (this._splitView.show_content)
+            this._focusDetailPane();
+        else
+            this._focusSelectedSidebarRow();
+    }
+
+    _focusDetailPane() {
+        const candidates = [
+            this._enableSwitchRow?.sensitive ? this._enableSwitchRow : null,
+            this._openPrefsBtn?.sensitive ? this._openPrefsBtn : null,
+            this._repoGroup?.visible && this._installBtn?.sensitive ? this._installBtn : null,
+            this._depsGroup?.visible && this._depsRefreshBtn?.sensitive ? this._depsRefreshBtn : null,
+            this._detailStack ?? null,
+        ];
+        const target = candidates.find(Boolean) ?? null;
+        if (target && this._window?.get_focus?.() !== target)
+            target.grab_focus?.();
+    }
+
+    _focusSelectedSidebarRow() {
+        const entry = this._selectedUuid ? this._rowMap?.get(this._selectedUuid) : null;
+        const target = entry?.row ??
+            this._listBox?.get_selected_row?.() ??
+            this._listBox?.get_first_child?.() ??
+            null;
+        if (target && this._window?.get_focus?.() !== target)
+            target.grab_focus?.();
     }
 
     _buildSidebarPage() {
@@ -490,7 +771,7 @@ export class NomonManagerWindow {
 
         this._refreshBtn = new Gtk.Button({
             icon_name: 'view-refresh-symbolic',
-            tooltip_text: 'Refresh extensions',
+            tooltip_text: 'Refresh extensions (Ctrl+R)',
             css_classes: ['flat', 'nomon-manager-action-btn'],
         });
         this._tracker.connect(this._refreshBtn, 'clicked', () => {
@@ -836,8 +1117,6 @@ export class NomonManagerWindow {
         this._selectedUuid = uuid;
         this._callbacks.onSelectExtension?.(uuid);
         this._syncSelectedDetail();
-        if (this._splitView?.collapsed)
-            this._splitView.show_content = true;
     }
 
     _handleSidebarRowActivate(row) {
@@ -851,8 +1130,12 @@ export class NomonManagerWindow {
             this._callbacks.onSelectExtension?.(uuid);
             this._syncSelectedDetail();
         }
-        if (this._splitView?.collapsed)
+        if (this._splitView?.collapsed) {
+            const wasShown = Boolean(this._splitView.show_content);
             this._splitView.show_content = true;
+            if (!wasShown)
+                this._focusDetailPane();
+        }
     }
 
     _isDescendantOf(widget, ancestor) {
@@ -1005,12 +1288,14 @@ export class NomonManagerWindow {
             entry.versionLabel.set_label(ext.versionLabel);
 
         const isPending = this._pendingToggles.has(ext.uuid);
+        const busyActions = this._extensionBusyActions?.get(ext.uuid);
+        const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
         const hasPendingTarget = isPending && this._pendingToggleTargets?.has(ext.uuid);
         const targetActive = hasPendingTarget
             ? this._pendingToggleTargets.get(ext.uuid)
             : ext.status.isActive;
         const canInteract = this._shellConnected && ext.status.canToggle;
-        const nextSensitive = canInteract && !isPending;
+        const nextSensitive = canInteract && !isPending && !isPackageBusy;
         const nextTooltip = canInteract
             ? `Toggle ${displayName}`
             : (this._shellConnected ? ext.status.detail : 'GNOME Shell is unavailable.');
@@ -1131,6 +1416,8 @@ export class NomonManagerWindow {
             return;
 
         const isPending = this._pendingToggles.has(uuid);
+        const busyActions = this._extensionBusyActions?.get(uuid);
+        const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
         const hasPendingTarget = isPending && this._pendingToggleTargets?.has(uuid);
         const targetActive = hasPendingTarget
             ? this._pendingToggleTargets.get(uuid)
@@ -1148,7 +1435,7 @@ export class NomonManagerWindow {
             entry.suppressSwitch = false;
         }
 
-        const nextSensitive = this._shellConnected && ext.status.canToggle && !isPending;
+        const nextSensitive = this._shellConnected && ext.status.canToggle && !isPending && !isPackageBusy;
         if (entry.quickSwitch.sensitive !== nextSensitive)
             entry.quickSwitch.sensitive = nextSensitive;
     }
@@ -1175,12 +1462,19 @@ export class NomonManagerWindow {
 
         this._previewCard.setExtension(ext);
 
+        const busyState = this.getExtensionBusyState(ext.uuid);
+        const busyActions = this._extensionBusyActions?.get(ext.uuid);
+        const isInstalling = Boolean(busyActions?.has('install'));
+        const isUninstalling = Boolean(busyActions?.has('uninstall'));
+        const isOpeningPrefs = Boolean(busyActions?.has('prefs'));
+        const isPackageBusy = isInstalling || isUninstalling;
+
         setLabelIfChanged(this._heroName, getExtensionDisplayName(ext));
         setLabelIfChanged(this._heroVersionPill, ext.versionLabel);
         applyStatusPill(this._heroStatusPill, ext.status);
         setLabelIfChanged(this._heroUuid, ext.uuid);
         setLabelIfChanged(this._heroDescription, ext.description);
-        setLabelIfChanged(this._heroStatusDetail, ext.status.detail);
+        setLabelIfChanged(this._heroStatusDetail, busyState ? busyState.detail : ext.status.detail);
 
         this._errorBox.visible = ext.status.hasError;
         if (ext.status.hasError)
@@ -1191,10 +1485,12 @@ export class NomonManagerWindow {
         const targetActive = hasPendingTarget
             ? this._pendingToggleTargets.get(ext.uuid)
             : ext.status.isActive;
-        const nextSwitchSensitive = this._shellConnected && ext.status.canToggle && !isPending;
-        const nextSwitchSubtitle = this._shellConnected
-            ? ext.status.detail
-            : 'Unavailable while disconnected from GNOME Shell.';
+        const nextSwitchSensitive = this._shellConnected && ext.status.canToggle && !isPending && !isPackageBusy;
+        const nextSwitchSubtitle = busyState
+            ? busyState.detail
+            : (this._shellConnected
+                ? ext.status.detail
+                : 'Unavailable while disconnected from GNOME Shell.');
 
         this._suppressDetailSwitch = true;
         try {
@@ -1213,13 +1509,15 @@ export class NomonManagerWindow {
         const prefsState = resolvePrefsAvailability(ext, {
             shellConnected: this._shellConnected,
         });
+        const prefsSensitive = prefsState.sensitive && !isUninstalling;
         this._prefsRow.subtitle = prefsState.subtitle;
-        this._prefsRow.sensitive = prefsState.sensitive;
-        const prefsBtnState = this._buttonState?.get(this._openPrefsBtn);
-        if (prefsBtnState)
-            prefsBtnState.sensitive = prefsState.sensitive;
-        else
-            this._openPrefsBtn.sensitive = prefsState.sensitive;
+        this._prefsRow.sensitive = prefsSensitive;
+        this._applyPerExtensionButtonState(this._openPrefsBtn, {
+            busy: isOpeningPrefs,
+            loadingLabel: isOpeningPrefs ? busyActions.get('prefs') : null,
+            label: 'Open',
+            sensitive: prefsSensitive,
+        });
 
         this._repoGroup.visible = ext.inRepo;
         if (ext.inRepo) {
@@ -1228,30 +1526,206 @@ export class NomonManagerWindow {
                 ? 'Update from Repository'
                 : 'Install from Repository';
             this._installRow.subtitle = `Source: extensions/${ext.slug}`;
-            const installBtnState = this._buttonState?.get(this._installBtn);
-            if (installBtnState) {
-                installBtnState.label = installLabel;
-                installBtnState.sensitive = true;
-            } else {
-                this._installBtn.set_label(installLabel);
-                this._installBtn.sensitive = true;
-            }
+            this._applyPerExtensionButtonState(this._installBtn, {
+                busy: isInstalling,
+                loadingLabel: isInstalling ? busyActions.get('install') : null,
+                label: installLabel,
+                sensitive: !isUninstalling,
+            });
             this._uninstallRow.visible = ext.installedOnDisk;
             if (this._uninstallBtn) {
-                const uninstallBtnState = this._buttonState?.get(this._uninstallBtn);
-                if (uninstallBtnState)
-                    uninstallBtnState.sensitive = true;
-                else
-                    this._uninstallBtn.sensitive = true;
+                this._applyPerExtensionButtonState(this._uninstallBtn, {
+                    busy: isUninstalling,
+                    loadingLabel: isUninstalling ? busyActions.get('uninstall') : null,
+                    label: 'Uninstall',
+                    sensitive: !isInstalling,
+                });
             }
         }
 
         this._syncDependencyGroup(ext);
     }
 
+    _applyPerExtensionButtonState(button, {busy, loadingLabel = null, label = null, iconName = null, sensitive = true}) {
+        if (!button)
+            return;
+
+        // Preserve legacy non-UUID withActionLoading callers
+        const legacyState = this._buttonState?.get(button);
+        if (legacyState) {
+            if (label !== null)
+                legacyState.label = label;
+            legacyState.sensitive = sensitive;
+            return;
+        }
+
+        if (!this._perExtButtonState)
+            this._perExtButtonState = new WeakMap();
+
+        const current = this._perExtButtonState.get(button);
+        if (busy) {
+            if (current && current.loadingLabel === loadingLabel) {
+                if (button.sensitive !== false)
+                    button.sensitive = false;
+                return;
+            }
+            if (!this._isWidgetAttached(button))
+                return;
+            try {
+                const loadingChild = this._createLoadingChild(loadingLabel);
+                let restoreWidthRequest = current?.restoreWidthRequest;
+                if (!current) {
+                    const currentWidth = button.get_width?.() ?? 0;
+                    const prevWidthRequest = typeof button.width_request === 'number'
+                        ? button.width_request
+                        : -1;
+                    if (currentWidth > 0 && prevWidthRequest < currentWidth) {
+                        button.width_request = currentWidth;
+                        restoreWidthRequest = prevWidthRequest;
+                    }
+                }
+                this._perExtButtonState.set(button, {
+                    loadingLabel,
+                    loadingChild,
+                    restoreWidthRequest,
+                });
+                button.sensitive = false;
+                button.set_child(loadingChild);
+            } catch (err) {
+                this._perExtButtonState.delete(button);
+                console.warn('[Nomon Manager] Failed to set per-extension button busy state:', err);
+            }
+            return;
+        }
+
+        if (current) {
+            this._perExtButtonState.delete(button);
+            if (this._isWidgetAttached(button)) {
+                try {
+                    if (current.restoreWidthRequest !== undefined)
+                        button.width_request = current.restoreWidthRequest;
+                    if (button.get_child?.() === current.loadingChild) {
+                        if (iconName)
+                            button.set_icon_name(iconName);
+                        else if (label !== null)
+                            button.set_label(label);
+                    }
+                } catch (err) {
+                    console.warn('[Nomon Manager] Failed to restore per-extension button:', err);
+                }
+            }
+        } else if (iconName) {
+            if (button.icon_name !== iconName)
+                button.set_icon_name(iconName);
+        } else if (label !== null && button.label !== label) {
+            button.set_label(label);
+        }
+
+        if (button.sensitive !== sensitive)
+            button.sensitive = sensitive;
+    }
+
+    _syncDepsRefreshButton(uuid) {
+        if (!this._depsRefreshBtn)
+            return;
+        const isChecking = Boolean(uuid && this._depCheckingUuids?.has(uuid));
+        this._applyPerExtensionButtonState(this._depsRefreshBtn, {
+            busy: isChecking,
+            loadingLabel: null,
+            iconName: 'view-refresh-symbolic',
+            sensitive: !isChecking,
+        });
+    }
+
+    _createDependencyLoadingRow() {
+        const loadingRow = new Adw.ActionRow({
+            title: 'Scanning local CLI tools…',
+            subtitle: 'Reading installed versions and local distro cache (offline).',
+        });
+        loadingRow.add_suffix(new Gtk.Spinner({spinning: true, valign: Gtk.Align.CENTER}));
+        return loadingRow;
+    }
+
+    _createDependencyRow(item) {
+        const row = new Adw.ActionRow({
+            title: item.label,
+            subtitle: item.summary,
+        });
+        const pill = new Gtk.Label({
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-manager-pill'],
+        });
+        const entry = {row, pill, toneClass: null};
+        this._updateDependencyRow(entry, item);
+        row.add_suffix(pill);
+        return entry;
+    }
+
+    _updateDependencyRow(entry, item) {
+        const {row, pill} = entry;
+        if (row.title !== item.label)
+            row.title = item.label;
+        if (row.subtitle !== item.summary)
+            row.subtitle = item.summary;
+
+        let pillLabel;
+        let targetClass;
+        if (item.status === 'update-available') {
+            pillLabel = 'Update';
+            targetClass = 'nomon-manager-pill-warning';
+        } else if (item.status === 'outdated-floor') {
+            pillLabel = 'Outdated';
+            targetClass = 'nomon-manager-pill-error';
+        } else if (item.status === 'up-to-date') {
+            pillLabel = 'Up to date';
+            targetClass = 'nomon-manager-pill-neutral';
+        } else {
+            pillLabel = 'Missing';
+            targetClass = 'nomon-manager-pill-neutral';
+        }
+
+        setLabelIfChanged(pill, pillLabel);
+        if (entry.toneClass !== targetClass) {
+            for (const cls of PILL_TONE_CLASSES) {
+                if (cls === targetClass)
+                    continue;
+                if (typeof pill.has_css_class !== 'function' || pill.has_css_class(cls))
+                    pill.remove_css_class(cls);
+            }
+            if (typeof pill.has_css_class !== 'function' || !pill.has_css_class(targetClass))
+                pill.add_css_class(targetClass);
+            entry.toneClass = targetClass;
+        }
+    }
+
+    _clearDependencyRows() {
+        if (this._depLoadingRow) {
+            this._depsGroup.remove(this._depLoadingRow);
+            this._depLoadingRow = null;
+        }
+        if (this._depRows?.length) {
+            for (const row of this._depRows)
+                this._depsGroup.remove(row);
+            this._depRows.length = 0;
+        }
+        this._depRowEntries?.clear();
+        if (this._depRowOrder)
+            this._depRowOrder.length = 0;
+        this._depMode = 'none';
+    }
+
     _syncDependencyGroup(ext) {
         if (!this._depsGroup)
             return;
+
+        if (!this._dependencyReports)
+            this._dependencyReports = new Map();
+        if (!this._depRows)
+            this._depRows = [];
+        if (!this._depRowEntries)
+            this._depRowEntries = new Map();
+        if (!this._depRowOrder)
+            this._depRowOrder = [];
 
         const specs = ext ? getDependenciesForExtension(ext.uuid) : [];
         if (!ext || specs.length === 0) {
@@ -1260,58 +1734,71 @@ export class NomonManagerWindow {
         }
 
         this._depsGroup.visible = true;
-        for (const row of this._depRows)
-            this._depsGroup.remove(row);
-        this._depRows.length = 0;
+        this._syncDepsRefreshButton(ext.uuid);
 
         const report = this._dependencyReports.get(ext.uuid);
         if (!report) {
-            this._depsUpdatesBtn.visible = false;
-            this._depsGroup.description = 'Checking local package cache and tool versions…';
-            const loadingRow = new Adw.ActionRow({
-                title: 'Scanning local CLI tools…',
-                subtitle: 'Reading installed versions and local distro cache (offline).',
-            });
-            loadingRow.add_suffix(new Gtk.Spinner({spinning: true, valign: Gtk.Align.CENTER}));
-            this._depsGroup.add(loadingRow);
-            this._depRows.push(loadingRow);
+            if (this._depsUpdatesBtn)
+                this._depsUpdatesBtn.visible = false;
+            const loadingDesc = 'Checking local package cache and tool versions…';
+            if (this._lastDepsDescription !== loadingDesc) {
+                this._lastDepsDescription = loadingDesc;
+                this._depsGroup.description = loadingDesc;
+            }
+            if (this._depMode === 'loading' && this._depLoadingRow)
+                return;
+
+            this._clearDependencyRows();
+            this._depLoadingRow = this._createDependencyLoadingRow();
+            this._depsGroup.add(this._depLoadingRow);
+            this._depMode = 'loading';
             return;
         }
 
-        this._depsUpdatesBtn.visible = report.pendingCount > 0;
+        if (this._depsUpdatesBtn)
+            this._depsUpdatesBtn.visible = report.pendingCount > 0;
         const sourceLabel = report.backend === 'local-only'
             ? 'local version baseline'
             : `${report.backend} local cache`;
-        this._depsGroup.description = report.pendingCount > 0
+        const nextDesc = report.pendingCount > 0
             ? `${report.pendingCount} CLI tool update(s) detected via ${sourceLabel} (offline).`
             : `All installed CLI tools are up to date via ${sourceLabel} (offline).`;
-
-        for (const item of report.reports) {
-            const row = new Adw.ActionRow({
-                title: item.label,
-                subtitle: item.summary,
-            });
-            const pill = new Gtk.Label({
-                valign: Gtk.Align.CENTER,
-                css_classes: ['nomon-manager-pill'],
-            });
-            if (item.status === 'update-available') {
-                pill.set_label('Update');
-                pill.add_css_class('nomon-manager-pill-warning');
-            } else if (item.status === 'outdated-floor') {
-                pill.set_label('Outdated');
-                pill.add_css_class('nomon-manager-pill-error');
-            } else if (item.status === 'up-to-date') {
-                pill.set_label('Up to date');
-                pill.add_css_class('nomon-manager-pill-neutral');
-            } else {
-                pill.set_label('Missing');
-                pill.add_css_class('nomon-manager-pill-neutral');
-            }
-            row.add_suffix(pill);
-            this._depsGroup.add(row);
-            this._depRows.push(row);
+        if (this._lastDepsDescription !== nextDesc) {
+            this._lastDepsDescription = nextDesc;
+            this._depsGroup.description = nextDesc;
         }
+
+        if (this._depLoadingRow) {
+            this._depsGroup.remove(this._depLoadingRow);
+            this._depLoadingRow = null;
+        }
+
+        const items = Array.isArray(report.reports) ? report.reports : [];
+        const nextKeys = items.map((item, idx) => item.id || item.label || String(idx));
+        const sameOrder =
+            this._depMode === 'report' &&
+            nextKeys.length === this._depRowOrder.length &&
+            nextKeys.every((key, idx) => key === this._depRowOrder[idx]);
+
+        if (sameOrder) {
+            for (let i = 0; i < items.length; i++) {
+                const entry = this._depRowEntries.get(nextKeys[i]);
+                if (entry)
+                    this._updateDependencyRow(entry, items[i]);
+            }
+            return;
+        }
+
+        this._clearDependencyRows();
+        for (let i = 0; i < items.length; i++) {
+            const key = nextKeys[i];
+            const entry = this._createDependencyRow(items[i]);
+            this._depsGroup.add(entry.row);
+            this._depRows.push(entry.row);
+            this._depRowEntries.set(key, entry);
+            this._depRowOrder.push(key);
+        }
+        this._depMode = 'report';
     }
 
     _getActionButton(actionKey) {

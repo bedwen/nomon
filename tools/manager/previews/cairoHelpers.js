@@ -62,6 +62,82 @@ export function parseColorToRgba(colorStr) {
 }
 
 /**
+ * Resolves a frozen, semantic Cairo drawing palette adapted to the active
+ * Adwaita theme state (Dark, Light, High Contrast Dark, High Contrast Light).
+ *
+ * @param {object|null|undefined} [themeState=null]
+ * @returns {Readonly<{
+ *   dark: boolean,
+ *   highContrast: boolean,
+ *   variant: string,
+ *   colors: typeof NOMON_COLORS,
+ *   overlaySurface: string,
+ *   overlaySurfaceAlpha: number,
+ *   overlayBorder: string,
+ *   overlayBorderAlpha: number,
+ *   overlayBorderWidth: number,
+ *   cardSurface: string,
+ *   cardSurfaceAlpha: number,
+ *   cardBorder: string,
+ *   cardBorderAlpha: number,
+ *   controlSurface: string,
+ *   controlAlpha: number,
+ *   activeBg: string,
+ *   inkOnActive: string,
+ *   inkHighlight: string,
+ *   inkPrimary: string,
+ *   inkSecondary: string,
+ *   inkMuted: string,
+ *   focusAccent: string,
+ *   borderExpanded: string,
+ *   borderSubtle: string,
+ *   strokeWidth: number,
+ *   thinStrokeWidth: number,
+ *   inactiveAlpha: number,
+ * }>}
+ */
+export function getPreviewPalette(themeState = null) {
+    const {dark, highContrast, variant} = resolveThemeState(themeState);
+    const colors = getNomonColors({dark, highContrast});
+
+    return Object.freeze({
+        dark,
+        highContrast,
+        variant,
+        colors,
+        overlaySurface: dark ? colors.surfaceBase : colors.surfaceCard,
+        overlaySurfaceAlpha: highContrast ? 1.0 : 0.98,
+        overlayBorder: dark
+            ? (highContrast ? colors.borderExpanded : colors.inkHighlight)
+            : colors.borderExpanded,
+        overlayBorderAlpha: highContrast ? 0.96 : (dark ? 0.24 : 0.34),
+        overlayBorderWidth: highContrast ? 1.8 : 1.1,
+        cardSurface: colors.surfaceCard,
+        cardSurfaceAlpha: highContrast
+            ? (dark ? 0.92 : 0.96)
+            : (dark ? 0.08 : 0.94),
+        cardBorder: colors.borderCard,
+        cardBorderAlpha: highContrast ? 0.88 : (dark ? 0.14 : 0.24),
+        controlSurface: colors.surfaceControl,
+        controlAlpha: highContrast
+            ? (dark ? 0.92 : 0.96)
+            : (dark ? 0.14 : 0.10),
+        activeBg: colors.activeBg,
+        inkOnActive: colors.inkOnActive,
+        inkHighlight: colors.inkHighlight,
+        inkPrimary: colors.inkPrimary,
+        inkSecondary: colors.inkSecondary,
+        inkMuted: colors.inkMuted,
+        focusAccent: colors.focusAccent,
+        borderExpanded: colors.borderExpanded,
+        borderSubtle: colors.borderSubtle,
+        strokeWidth: highContrast ? 1.6 : 1.0,
+        thinStrokeWidth: highContrast ? 1.3 : 0.8,
+        inactiveAlpha: highContrast ? 0.65 : 0.42,
+    });
+}
+
+/**
  * Sets the Cairo source color from a design token string with optional alpha override.
  *
  * @param {any} cr
