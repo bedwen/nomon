@@ -652,9 +652,11 @@ function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
     const sameContentIndex = list.findIndex(
         item => item.title.toLowerCase() === targetKey && item.description.toLowerCase() === incomingLower
     );
-    const existingIndex = list.findIndex(
-        item => item.date === incoming.date && item.title.toLowerCase() === targetKey
-    );
+    const sameDaySameTitleIndices = [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i].date === incoming.date && list[i].title.toLowerCase() === targetKey)
+            sameDaySameTitleIndices.push(i);
+    }
 
     let action = 'inserted';
     let changed = true;
@@ -662,33 +664,39 @@ function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
     if (samePrIndex !== -1 || sameContentIndex !== -1) {
         action = 'unchanged';
         changed = false;
-    } else if (existingIndex !== -1) {
-        const existing = list[existingIndex];
-        const existingLower = existing.description.toLowerCase();
-
-        if (existingLower === incomingLower || existingLower.includes(incomingLower)) {
-            action = 'unchanged';
-            changed = false;
-        } else {
-            const mergedDesc = truncateDescription(
-                `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(incoming.description)}`,
-                MAX_DESCRIPTION_LENGTH
-            );
-            if (mergedDesc === existing.description) {
-                action = 'unchanged';
-                changed = false;
-            } else {
-                const merged = {
-                    ...existing,
-                    description: mergedDesc,
-                };
-                if (incoming.starred === true)
-                    merged.starred = true;
-                if (incoming.pr !== undefined && merged.pr === undefined)
-                    merged.pr = incoming.pr;
-                list[existingIndex] = merged;
-                action = 'merged';
+    } else if (sameDaySameTitleIndices.some(idx => {
+        const existingLower = list[idx].description.toLowerCase();
+        return existingLower === incomingLower || existingLower.includes(incomingLower);
+    })) {
+        action = 'unchanged';
+        changed = false;
+    } else if (sameDaySameTitleIndices.length > 0) {
+        let mergeIndex = -1;
+        let combinedDesc = '';
+        for (const idx of sameDaySameTitleIndices) {
+            const candidate = `${ensureTerminalPunctuation(list[idx].description)} ${ensureTerminalPunctuation(incoming.description)}`;
+            if (candidate.length <= MAX_DESCRIPTION_LENGTH) {
+                mergeIndex = idx;
+                combinedDesc = candidate;
+                break;
             }
+        }
+
+        if (mergeIndex !== -1) {
+            const existing = list[mergeIndex];
+            const merged = {
+                ...existing,
+                description: combinedDesc,
+            };
+            if (incoming.starred === true)
+                merged.starred = true;
+            if (incoming.pr !== undefined && merged.pr === undefined)
+                merged.pr = incoming.pr;
+            list[mergeIndex] = merged;
+            action = 'merged';
+        } else {
+            list.unshift(incoming);
+            action = 'inserted';
         }
     } else {
         list.unshift(incoming);
@@ -710,11 +718,12 @@ function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
 
 /**
  * Inserts or merges an update entry into an existing list of updates.
- * Same-day entries with the same title (case-insensitive) are merged cleanly
- * without duplicating identical descriptions or exceeding `MAX_DESCRIPTION_LENGTH`.
- * Existing optional metadata (`starred`, `pr`) is preserved, and entries matching
- * an already-recorded `pr` number or identical title + description are skipped.
- * Result is sorted newest-first.
+ * Same-day entries with the same title (case-insensitive) are merged when the
+ * combined description fits within `MAX_DESCRIPTION_LENGTH`; otherwise the
+ * incoming update is inserted as a separate entry so release notes are never
+ * silently dropped or truncated. Existing optional metadata (`starred`, `pr`)
+ * is preserved, and entries matching an already-recorded `pr` number or
+ * identical title + description are skipped. Result is sorted newest-first.
  *
  * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
  * @param {{ date: string, title: string, description: string, starred?: boolean, pr?: number }} newEntry
@@ -745,22 +754,47 @@ export function upsertUpdateEntries(entries, newEntries) {
     for (const raw of incomingList) {
         const item = normalizeUpdateEntry(raw, {truncate: true});
         const key = `${item.date}::${item.title.toLowerCase()}`;
-        if (byKey.has(key)) {
-            const existing = byKey.get(key);
-            const existingLower = existing.description.toLowerCase();
+        const bucket = byKey.get(key);
+        if (bucket) {
             const incomingLower = item.description.toLowerCase();
-            if (existingLower !== incomingLower && !existingLower.includes(incomingLower)) {
-                existing.description = truncateDescription(
-                    `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(item.description)}`,
+            if (bucket.some(existing => {
+                const existingLower = existing.description.toLowerCase();
+                return existingLower === incomingLower || existingLower.includes(incomingLower);
+            }))
+                continue;
+
+            const samePrExisting = item.pr !== undefined
+                ? bucket.find(existing => existing.pr === item.pr)
+                : undefined;
+            if (samePrExisting) {
+                samePrExisting.description = truncateDescription(
+                    `${ensureTerminalPunctuation(samePrExisting.description)} ${ensureTerminalPunctuation(item.description)}`,
                     MAX_DESCRIPTION_LENGTH
                 );
+                if (item.starred === true)
+                    samePrExisting.starred = true;
+                continue;
             }
-            if (item.starred === true)
-                existing.starred = true;
-            if (item.pr !== undefined && existing.pr === undefined)
-                existing.pr = item.pr;
+
+            let mergedIntoExisting = false;
+            for (const existing of bucket) {
+                const candidate = `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(item.description)}`;
+                if (candidate.length <= MAX_DESCRIPTION_LENGTH) {
+                    existing.description = candidate;
+                    if (item.starred === true)
+                        existing.starred = true;
+                    if (item.pr !== undefined && existing.pr === undefined)
+                        existing.pr = item.pr;
+                    mergedIntoExisting = true;
+                    break;
+                }
+            }
+            if (!mergedIntoExisting) {
+                bucket.push(item);
+                coalesced.push(item);
+            }
         } else {
-            byKey.set(key, item);
+            byKey.set(key, [item]);
             coalesced.push(item);
         }
     }
@@ -831,7 +865,8 @@ export function validateUpdatesData(data) {
     }
 
     const allowedKeys = new Set(['date', 'title', 'description', 'starred', 'pr']);
-    const seenPairs = new Set();
+    const seenEntries = new Set();
+    const seenPrTitles = new Set();
     let prevDate = null;
 
     data.forEach((entry, index) => {
@@ -888,11 +923,22 @@ export function validateUpdatesData(data) {
                 errors.push(`${prefix}: OPSEC violation in description (${violation}).`);
         }
 
-        if (typeof date === 'string' && typeof title === 'string' && title.trim()) {
-            const pairKey = `${date}::${title.trim().toLowerCase()}`;
-            if (seenPairs.has(pairKey))
-                errors.push(`${prefix}: duplicate same-day entry for "${title.trim()}" on ${date}.`);
-            seenPairs.add(pairKey);
+        if (
+            typeof date === 'string' &&
+            typeof title === 'string' && title.trim() &&
+            typeof description === 'string' && description.trim()
+        ) {
+            const contentKey = `${date}::${title.trim().toLowerCase()}::${description.trim().toLowerCase()}`;
+            if (seenEntries.has(contentKey))
+                errors.push(`${prefix}: duplicate entry for "${title.trim()}" on ${date}.`);
+            seenEntries.add(contentKey);
+        }
+
+        if (Number.isInteger(pr) && pr > 0 && typeof title === 'string' && title.trim()) {
+            const prTitleKey = `${pr}::${title.trim().toLowerCase()}`;
+            if (seenPrTitles.has(prTitleKey))
+                errors.push(`${prefix}: duplicate entry for PR #${pr} and "${title.trim()}".`);
+            seenPrTitles.add(prTitleKey);
         }
     });
 
