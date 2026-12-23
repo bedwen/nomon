@@ -369,38 +369,122 @@ describe('Updates Changelog — Deduplication, Merging & Ordering', () => {
         assertEqual(res.entries.length, 1);
     });
 
-    test('caps same-day merged descriptions within MAX_DESCRIPTION_LENGTH', () => {
+    test('inserts a separate entry instead of truncating or dropping when same-day merge would exceed MAX_DESCRIPTION_LENGTH', () => {
         const firstDesc = 'Newly opened windows that launch already maximized now respect auto-pad-maximize immediately, and dense BSP auto-tiling launches stay balanced without overlapping tiles or overflowing margins across displays.';
         const secondDesc = 'Added smarter directional window swap fallbacks for multi-monitor setups, refined dock clearance margins during workspace switches, and improved shortcut capture responsiveness in preferences.';
         assert(firstDesc.length + secondDesc.length > MAX_DESCRIPTION_LENGTH);
 
         const initial = [
-            {date: '2026-12-22', title: 'Inset', description: firstDesc},
+            {date: '2026-12-22', title: 'Inset', description: firstDesc, pr: 65},
         ];
 
         const res = upsertUpdateEntry(initial, {
             date: '2026-12-22',
             title: 'Inset',
             description: secondDesc,
+            pr: 68,
         });
 
         assertEqual(res.changed, true);
-        assertEqual(res.action, 'merged');
-        assertEqual(res.entries.length, 1);
-        assert(res.entries[0].description.length <= MAX_DESCRIPTION_LENGTH);
+        assertEqual(res.action, 'inserted');
+        assertEqual(res.entries.length, 2);
+        assertEqual(res.entries[0].description, secondDesc);
+        assertEqual(res.entries[0].pr, 68);
+        assertEqual(res.entries[1].description, firstDesc);
+        assertEqual(res.entries[1].pr, 65);
         const validation = validateUpdatesData(res.entries);
         assertDeepEqual(validation.errors, []);
         assertEqual(validation.valid, true);
 
-        // Merging again into a full-length entry remains valid and reports unchanged if nothing fits
+        // Re-applying the same PR remains idempotent
+        const reapplyPr = upsertUpdateEntry(res.entries, {
+            date: '2026-12-22',
+            title: 'Inset',
+            description: secondDesc,
+            pr: 68,
+        });
+        assertEqual(reapplyPr.changed, false);
+        assertEqual(reapplyPr.action, 'unchanged');
+        assertEqual(reapplyPr.entries.length, 2);
+
+        // Adding a note alongside an entry already at MAX_DESCRIPTION_LENGTH inserts cleanly rather than dropping
         const atLimitDesc = `${'A'.repeat(MAX_DESCRIPTION_LENGTH - 1)}.`;
         const fullRes = upsertUpdateEntry(
-            [{date: '2026-12-22', title: 'Island', description: atLimitDesc}],
-            {date: '2026-12-22', title: 'Island', description: 'Additional polish for tooltips.'}
+            [{date: '2026-12-22', title: 'Island', description: atLimitDesc, pr: 74}],
+            {date: '2026-12-22', title: 'Island', description: 'Additional polish for tooltips.', pr: 77}
         );
-        assertEqual(fullRes.entries[0].description, atLimitDesc);
-        assertEqual(fullRes.changed, false);
-        assertEqual(fullRes.action, 'unchanged');
+        assertEqual(fullRes.changed, true);
+        assertEqual(fullRes.action, 'inserted');
+        assertEqual(fullRes.entries.length, 2);
+        assertEqual(fullRes.entries[0].description, 'Additional polish for tooltips.');
+        assertEqual(fullRes.entries[1].description, atLimitDesc);
+        assertEqual(validateUpdatesData(fullRes.entries).valid, true);
+
+        // Re-applying identical content without a PR number remains idempotent
+        const reapplyContent = upsertUpdateEntry(fullRes.entries, {
+            date: '2026-12-22',
+            title: 'island',
+            description: 'Additional polish for tooltips.',
+        });
+        assertEqual(reapplyContent.changed, false);
+        assertEqual(reapplyContent.action, 'unchanged');
+        assertEqual(reapplyContent.entries.length, 2);
+    });
+
+    test('preserves new PR release notes when existing same-day/same-area entry is 250-325 chars near MAX_DESCRIPTION_LENGTH', () => {
+        const existingIsland = 'Added GNOME Light and High Contrast theme support, interactive notification banner action buttons, and inline volume feedback when scrolling over the compact capsule, alongside smoother fullscreen/Overview transitions and lower idle power usage.';
+        const existingInset = 'Fixed GNOME Shell 50 and 51 OSD notifications, unmaximized half-tiled windows cleanly before resizing, improved multi-monitor keyboard move and dock connector tracking, eliminated backward jumps during rapid Wayland tiling animations, cached missing dock schemas, and added Auto-Tile floating reset with shortcut validation.';
+        assert(existingIsland.length >= 245 && existingIsland.length <= 325);
+        assert(existingInset.length >= 245 && existingInset.length <= 325);
+
+        const initial = [
+            {date: '2026-12-23', title: 'Island', description: existingIsland, pr: 74},
+            {date: '2026-12-23', title: 'Inset', description: existingInset, pr: 68},
+        ];
+
+        const pr77Batch = [
+            {
+                date: '2026-12-23',
+                title: 'Island',
+                description: 'Hardened local and opt-in remote album art loading with file-type, DNS, redirect, and image-header checks, added interactive action buttons to the expanded notification list, and added shortcut reset and conflict warnings in preferences.',
+                pr: 77,
+            },
+            {
+                date: '2026-12-23',
+                title: 'Inset',
+                description: 'Extended keyboard shortcut conflict detection in preferences to check sibling Nomon extensions in addition to GNOME system shortcuts.',
+                pr: 77,
+            },
+        ];
+
+        const applied = upsertUpdateEntries(initial, pr77Batch);
+        assertEqual(applied.changed, true);
+        assertDeepEqual(
+            applied.actions.map(a => `${a.title}:${a.action}`),
+            ['Island:inserted', 'Inset:inserted']
+        );
+        assertEqual(applied.entries.length, 4);
+        assertDeepEqual(
+            applied.entries.map(e => `${e.title}:${e.pr}`),
+            ['Island:77', 'Inset:77', 'Island:74', 'Inset:68']
+        );
+        assertEqual(applied.entries[0].description, pr77Batch[0].description);
+        assertEqual(applied.entries[1].description, pr77Batch[1].description);
+        assertEqual(applied.entries[2].description, existingIsland);
+        assertEqual(applied.entries[3].description, existingInset);
+
+        const validation = validateUpdatesData(applied.entries);
+        assertDeepEqual(validation.errors, []);
+        assertEqual(validation.valid, true);
+
+        // Re-applying PR #77 is completely idempotent
+        const reapplied = upsertUpdateEntries(applied.entries, pr77Batch);
+        assertEqual(reapplied.changed, false);
+        assertDeepEqual(
+            reapplied.actions.map(a => `${a.title}:${a.action}`),
+            ['Island:unchanged', 'Inset:unchanged']
+        );
+        assertDeepEqual(reapplied.entries, applied.entries);
     });
 
     test('upsertUpdateEntries preserves bullet order and is idempotent on re-apply', () => {
@@ -643,18 +727,29 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         assertDeepEqual(scanOpsecViolations('Improved Island animations and fullscreen reveal.'), []);
     });
 
-    test('rejects invalid schema, unsorted dates, duplicates, and raw HTML', () => {
+    test('rejects invalid schema, unsorted dates, exact/same-PR duplicates, and raw HTML', () => {
         const badResult = validateUpdatesData([
             {date: '2026-12-19', title: 'Island', description: 'Older entry placed first.', starred: 'yes', pr: 0},
             {date: '2026-12-21', title: '<b>Clip</b>', description: 'Contains raw HTML tags.'},
-            {date: '2026-12-21', title: '<b>Clip</b>', description: 'Duplicate date and title.'},
+            {date: '2026-12-21', title: '<b>Clip</b>', description: 'Contains raw HTML tags.'},
+            {date: '2026-12-21', title: 'Focus', description: 'First bullet for PR #99.', pr: 99},
+            {date: '2026-12-21', title: 'focus', description: 'Second conflicting bullet for PR #99.', pr: 99},
         ]);
         assertEqual(badResult.valid, false);
         assert(badResult.errors.some(e => e.includes('newest-first')));
         assert(badResult.errors.some(e => e.includes('HTML')));
-        assert(badResult.errors.some(e => e.includes('duplicate')));
+        assert(badResult.errors.some(e => e.includes('duplicate entry for')));
+        assert(badResult.errors.some(e => e.includes('duplicate entry for PR #99')));
         assert(badResult.errors.some(e => e.includes('"starred" must be a boolean')));
         assert(badResult.errors.some(e => e.includes('"pr" must be a positive integer')));
+
+        // Distinct same-day/same-area entries from different PRs are valid
+        const distinctSameDay = validateUpdatesData([
+            {date: '2026-12-23', title: 'Island', description: 'Hardened album art loading and notification actions.', pr: 77},
+            {date: '2026-12-23', title: 'Island', description: 'Added Light and High Contrast theme support.', pr: 74},
+        ]);
+        assertDeepEqual(distinctSameDay.errors, []);
+        assertEqual(distinctSameDay.valid, true);
     });
 
     test('committed docs/updates.json passes full schema and OPSEC validation', () => {
@@ -669,6 +764,16 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         const offlineAudit = parsed.find(entry => entry.pr === 66);
         assert(offlineAudit !== undefined, 'docs/updates.json should include the PR #66 offline audit entry');
         assertEqual(offlineAudit.starred, true, 'Offline audit entry should be starred');
+
+        const pr77Titles = parsed
+            .filter(entry => entry.date === '2026-12-23' && entry.pr === 77)
+            .map(entry => entry.title);
+        assertDeepEqual(pr77Titles, ['Island', 'Inset']);
+
+        const pr78Titles = parsed
+            .filter(entry => entry.date === '2026-12-23' && entry.pr === 78)
+            .map(entry => entry.title);
+        assertDeepEqual(pr78Titles, ['Clip', 'File', 'Focus', 'Manager']);
 
         const dec22Titles = parsed
             .filter(entry => entry.date === '2026-12-22')

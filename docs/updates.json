@@ -1,6 +1,42 @@
 [
   {
     "date": "2026-12-23",
+    "title": "Clip",
+    "description": "Hardened clipboard history and image preview storage with owner-only permissions, bounded reads, and strict color validation.",
+    "pr": 78
+  },
+  {
+    "date": "2026-12-23",
+    "title": "File",
+    "description": "Strengthened URI and file path validation, bounded clipboard transfers, rate-limited D-Bus triggers, and hardened archive and image conversion commands.",
+    "pr": 78
+  },
+  {
+    "date": "2026-12-23",
+    "title": "Focus",
+    "description": "Enforced owner-only permissions and size limits on saved focus sessions and added rate limiting to the Focus app D-Bus trigger.",
+    "pr": 78
+  },
+  {
+    "date": "2026-12-23",
+    "title": "Manager",
+    "description": "Disabled markup parsing on dependency status rows and hardened extension build and Focus app install scripts against unsafe arguments and paths.",
+    "pr": 78
+  },
+  {
+    "date": "2026-12-23",
+    "title": "Island",
+    "description": "Hardened local and opt-in remote album art loading with file-type, DNS, redirect, and image-header checks, added interactive action buttons to the expanded notification list, and added shortcut reset and conflict warnings in preferences.",
+    "pr": 77
+  },
+  {
+    "date": "2026-12-23",
+    "title": "Inset",
+    "description": "Extended keyboard shortcut conflict detection in preferences to check sibling Nomon extensions in addition to GNOME system shortcuts.",
+    "pr": 77
+  },
+  {
+    "date": "2026-12-23",
     "title": "Island",
     "description": "Added GNOME Light and High Contrast theme support, interactive notification banner action buttons, and inline volume feedback when scrolling over the compact capsule, alongside smoother fullscreen/Overview transitions and lower idle power usage.",
     "pr": 74
