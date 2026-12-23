@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-23",
+    "title": "Manager",
+    "description": "Adapted extension desktop previews for GNOME Light and High Contrast themes, added keyboard shortcuts (Ctrl+R, Ctrl+Q, Ctrl+W, Escape) with improved narrow-window focus handling, and eliminated flicker during dependency checks and per-extension actions.",
+    "pr": 73
+  },
+  {
+    "date": "2026-12-23",
     "title": "Focus",
     "description": "Hardened local session privacy and timer controls, improved Wayland app raising, reduced background power usage when ambient sound is muted, stabilized countdown digits and capsule animations, and added configurable and desktop keyboard shortcuts.",
     "pr": 72
