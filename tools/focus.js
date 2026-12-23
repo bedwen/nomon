@@ -9,7 +9,9 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
+import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
 import {FOCUS_STATUS, getPhaseLabel} from '../shared/focusTimerLogic.js';
@@ -36,6 +38,78 @@ export class NomonFocusApp {
 
         this._tracker.connect(this._app, 'activate', () => this._onActivate());
         this._tracker.connect(this._app, 'shutdown', () => this._onShutdown());
+        this._registerAppActions();
+    }
+
+    _registerAppActions() {
+        const closeAction = new Gio.SimpleAction({name: 'close-window'});
+        this._tracker.connect(closeAction, 'activate', () => {
+            this._window?.close();
+        });
+        this._app.add_action(closeAction);
+        this._app.set_accels_for_action('app.close-window', ['<Primary>w']);
+
+        const quitAction = new Gio.SimpleAction({name: 'quit'});
+        this._tracker.connect(quitAction, 'activate', () => {
+            this._app.quit();
+        });
+        this._app.add_action(quitAction);
+        this._app.set_accels_for_action('app.quit', ['<Primary>q']);
+
+        const toggleAction = new Gio.SimpleAction({name: 'toggle-timer'});
+        this._tracker.connect(toggleAction, 'activate', () => {
+            this._toggleTimer(this._window?.selectedTag);
+        });
+        this._app.add_action(toggleAction);
+        this._app.set_accels_for_action('app.toggle-timer', ['<Primary>space']);
+    }
+
+    _attachWindowShortcuts(window) {
+        const gtkWin = window?.gtkWindow;
+        if (!gtkWin)
+            return;
+
+        const keyController = new Gtk.EventControllerKey();
+        this._tracker.connect(keyController, 'key-pressed', (_ctrl, keyval, _keycode, state) => {
+            const mods = state & Gtk.accelerator_get_default_mod_mask();
+            if (mods !== 0)
+                return false;
+
+            if (keyval === Gdk.KEY_Escape) {
+                if (window.isTagPopoverOpen()) {
+                    window.dismissTagPopover();
+                    return true;
+                }
+                window.close();
+                return true;
+            }
+
+            if (keyval === Gdk.KEY_space) {
+                if (window.isTagPopoverOpen() || window.isTextInputFocused())
+                    return false;
+                this._toggleTimer(window.selectedTag);
+                return true;
+            }
+
+            return false;
+        });
+        gtkWin.add_controller(keyController);
+    }
+
+    _toggleTimer(tag) {
+        if (this._dbus?.isConnected) {
+            this._dbus.getState().then(state => {
+                if (state?.status === FOCUS_STATUS.RUNNING)
+                    return this._dbus.pause();
+                return this._dbus.start(tag);
+            }).catch(() => {});
+        } else if (this._localTimer) {
+            const local = this._localTimer.getState();
+            if (local.status === FOCUS_STATUS.RUNNING)
+                this._localTimer.pause();
+            else
+                this._localTimer.start(tag);
+        }
     }
 
     run(argv = []) {
@@ -107,21 +181,7 @@ export class NomonFocusApp {
             application: this._app,
             tracker: this._tracker,
             callbacks: {
-                onToggle: tag => {
-                    if (this._dbus.isConnected) {
-                        this._dbus.getState().then(state => {
-                            if (state?.status === FOCUS_STATUS.RUNNING)
-                                return this._dbus.pause();
-                            return this._dbus.start(tag);
-                        }).catch(() => {});
-                    } else {
-                        const local = this._localTimer.getState();
-                        if (local.status === FOCUS_STATUS.RUNNING)
-                            this._localTimer.pause();
-                        else
-                            this._localTimer.start(tag);
-                    }
-                },
+                onToggle: tag => this._toggleTimer(tag),
                 onStop: () => {
                     if (this._dbus.isConnected)
                         this._dbus.stop();
@@ -158,6 +218,7 @@ export class NomonFocusApp {
             },
         });
 
+        this._attachWindowShortcuts(this._window);
         this._window.setSyncedMode(this._dbus.isConnected);
         this._window.updateTimerState(this._localTimer.getState());
         this._reloadSessions();

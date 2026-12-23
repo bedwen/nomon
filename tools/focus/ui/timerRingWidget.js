@@ -15,6 +15,47 @@ import {
 } from '../../../shared/focusTimerLogic.js';
 import {getTimerRingPalette} from '../logic/focusThemeLogic.js';
 
+/**
+ * Renders a countdown string (e.g. `25:00`) using fixed-width tabular Cairo
+ * cells so proportional digits never jitter horizontally or vertically.
+ *
+ * @param {object} cr Cairo context
+ * @param {number} cx Horizontal center
+ * @param {number} cy Vertical center
+ * @param {string} timeText Formatted countdown string
+ */
+export function drawTabularTime(cr, cx, cy, timeText) {
+    const refExt = cr.textExtents('0');
+    let digitAdvance = Math.max(refExt.xAdvance ?? refExt.x_advance ?? 0, refExt.width);
+    for (let d = 1; d <= 9; d++) {
+        const ext = cr.textExtents(String(d));
+        const adv = Math.max(ext.xAdvance ?? ext.x_advance ?? 0, ext.width);
+        if (adv > digitAdvance)
+            digitAdvance = adv;
+    }
+    const colonExt = cr.textExtents(':');
+    const colonAdvance = Math.max(colonExt.xAdvance ?? colonExt.x_advance ?? 0, colonExt.width);
+
+    let totalWidth = 0;
+    const cells = [];
+    for (const ch of timeText) {
+        const cellWidth = ch === ':' ? colonAdvance : digitAdvance;
+        cells.push({ch, cellWidth});
+        totalWidth += cellWidth;
+    }
+
+    const baselineY = cy + refExt.height / 2;
+    let cursorX = cx - totalWidth / 2;
+    for (const {ch, cellWidth} of cells) {
+        const ext = cr.textExtents(ch);
+        const xBearing = ext.xBearing ?? ext.x_bearing ?? 0;
+        const drawX = cursorX + (cellWidth - ext.width) / 2 - xBearing;
+        cr.moveTo(drawX, baselineY);
+        cr.showText(ch);
+        cursorX += cellWidth;
+    }
+}
+
 export class TimerRingWidget {
     constructor(themeState = null) {
         this._palette = getTimerRingPalette(themeState);
@@ -93,19 +134,17 @@ export class TimerRingWidget {
         cr.moveTo(cx - phaseExt.width / 2 - (phaseExt.xBearing ?? phaseExt.x_bearing ?? 0), cy - 34);
         cr.showText(phaseText);
 
-        // Countdown time
+        // Countdown time (fixed-width tabular glyph layout to prevent per-second jitter)
         cr.selectFontFace('Sans', 0, 1);
         cr.setFontSize(46);
         const timeText = formatTimeRemaining(remaining);
-        const timeExt = cr.textExtents(timeText);
         cr.setSourceRGBA(
             palette.timeRgba[0],
             palette.timeRgba[1],
             palette.timeRgba[2],
             isPaused ? palette.timePausedAlpha : palette.timeRgba[3]
         );
-        cr.moveTo(cx - timeExt.width / 2 - (timeExt.xBearing ?? timeExt.x_bearing ?? 0), cy + timeExt.height / 2);
-        cr.showText(timeText);
+        drawTabularTime(cr, cx, cy, timeText);
 
         // Status / tag caption (ellipsized to stay inside the ring)
         cr.selectFontFace('Sans', 0, 0);

@@ -6,6 +6,9 @@
  * and Nomon Manager preview registration.
  */
 
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
 import {
     NOMON_COLORS,
     NOMON_HIGH_CONTRAST_DARK_COLORS,
@@ -42,6 +45,16 @@ import {
     resolveCapsulePresentation,
 } from '../extensions/focus/logic/focusGeometryLogic.js';
 import {
+    MAX_TAG_LENGTH,
+    sanitizeDbusTag,
+    serializeTimerState,
+    validateDbusPhase,
+    validateHostAnchor,
+    validateShortcutAccelerator,
+} from '../extensions/focus/logic/focusValidationLogic.js';
+import {FocusAppLauncherService} from '../extensions/focus/services/focusAppLauncherService.js';
+import {FocusDbusService} from '../extensions/focus/services/focusDbusService.js';
+import {
     AMBIENT_PRESETS,
     clampVolume,
     computeEffectiveGain,
@@ -55,7 +68,9 @@ import {
     getTimerRingPalette,
 } from '../tools/focus/logic/focusThemeLogic.js';
 import {buildFocusAppCss} from '../tools/focus/ui/styles.js';
+import {drawTabularTime} from '../tools/focus/ui/timerRingWidget.js';
 import {AmbientAudioService} from '../tools/focus/services/ambientAudioService.js';
+import {FocusSessionFileService} from '../tools/focus/services/focusSessionFileService.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {createNomonPreviewRegistry} from '../tools/manager/previews/desktopPreviews.js';
@@ -541,5 +556,406 @@ describe('tools/focus logic and Manager preview', () => {
         const winSrc = await readTextFile('tools/focus/ui/focusWindow.js');
         assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::dark'"), 'focusWindow.js must track notify::dark');
         assert(winSrc.includes("this._tracker.connect(this._styleManager, 'notify::high-contrast'"), 'focusWindow.js must track notify::high-contrast');
+    });
+});
+
+describe('Nomon Focus hardening, efficiency, and UX', () => {
+    test('validates and bounds D-Bus tag, phase, and host anchor inputs', () => {
+        // Tag sanitization: strip control chars, trim, cap to 64 chars
+        assertEqual(sanitizeDbusTag('  Deep\x00\x07\nWork\x1b\x7f  '), 'DeepWork');
+        assertEqual(sanitizeDbusTag('a'.repeat(100)).length, MAX_TAG_LENGTH);
+        assertEqual(sanitizeDbusTag('\x00\x01\t  '), '');
+        assertEqual(sanitizeDbusTag(null), '');
+
+        // Phase validation: canonical values + hyphenated aliases
+        assertEqual(validateDbusPhase('focus'), 'focus');
+        assertEqual(validateDbusPhase('work'), 'focus');
+        assertEqual(validateDbusPhase('WORK'), 'focus');
+        assertEqual(validateDbusPhase('short_break'), 'short_break');
+        assertEqual(validateDbusPhase('short-break'), 'short_break');
+        assertEqual(validateDbusPhase('long_break'), 'long_break');
+        assertEqual(validateDbusPhase('long-break'), 'long_break');
+        assertEqual(validateDbusPhase('invalid'), null);
+        assertEqual(validateDbusPhase(''), null);
+        assertEqual(validateDbusPhase(null), null);
+
+        // Host anchor validation: finite numbers within sensible bounds
+        assertDeepEqual(validateHostAnchor(860.4, 8.2, 200.1, 32.6, 1, 0), {
+            x: 860,
+            y: 8,
+            width: 200,
+            height: 33,
+            visible: true,
+            expanded: false,
+        });
+        assertDeepEqual(validateHostAnchor(-1920, 0, 200, 32, true, false), {
+            x: -1920,
+            y: 0,
+            width: 200,
+            height: 32,
+            visible: true,
+            expanded: false,
+        });
+        assertEqual(validateHostAnchor(NaN, 0, 200, 32, true, false), null);
+        assertEqual(validateHostAnchor(Infinity, 0, 200, 32, true, false), null);
+        assertEqual(validateHostAnchor(100000, 0, 200, 32, true, false), null);
+        assertEqual(validateHostAnchor(0, 0, -10, 32, true, false), null);
+        assertEqual(validateHostAnchor(0, 0, 200, 99999, true, false), null);
+    });
+
+    test('FocusDbusService enforces input validation and diffs StateChanged emissions', () => {
+        const tracker = new ResourceTracker();
+        const received = {
+            starts: [],
+            tags: [],
+            phases: [],
+            anchors: [],
+            signals: [],
+        };
+
+        const svc = new FocusDbusService(tracker, {
+            autoExport: false,
+            getState: () => ({status: 'idle', remainingSec: 1500}),
+            onStart: tag => {
+                received.starts.push(tag);
+                return true;
+            },
+            onSetTag: tag => {
+                received.tags.push(tag);
+                return true;
+            },
+            onSetPhase: phase => {
+                received.phases.push(phase);
+                return true;
+            },
+            onHostAnchor: anchor => {
+                received.anchors.push(anchor);
+            },
+        });
+
+        // Attach mock D-Bus implementation to inspect emitted signals
+        svc._dbusImpl = {
+            emit_signal: (name, variant) => {
+                received.signals.push({name, payload: variant.deepUnpack()[0]});
+            },
+            unexport: () => {},
+        };
+
+        // Start & SetTag sanitize control characters and length
+        assertEqual(svc.Start(`  Coding\x00\n${'x'.repeat(80)}`), true);
+        assertEqual(received.starts[0].length, MAX_TAG_LENGTH);
+        assert(!received.starts[0].includes('\x00') && !received.starts[0].includes('\n'));
+
+        assertEqual(svc.SetTag('\x00\x07   '), false);
+        assertEqual(received.tags.length, 0);
+        assertEqual(svc.SetTag('  Design\r\n '), true);
+        assertEqual(received.tags[0], 'Design');
+
+        // SetPhase rejects invalid phases and normalizes valid aliases
+        assertEqual(svc.SetPhase('bogus'), false);
+        assertEqual(svc.SetPhase(''), false);
+        assertEqual(svc.SetPhase('work'), true);
+        assertEqual(svc.SetPhase('short-break'), true);
+        assertEqual(svc.SetPhase('long-break'), true);
+        assertDeepEqual(received.phases, ['focus', 'short_break', 'long_break']);
+
+        // ReportHostAnchor drops invalid bounds/NaN and accepts valid anchors
+        svc.ReportHostAnchor(NaN, 8, 200, 32, true, false);
+        svc.ReportHostAnchor(99999, 8, 200, 32, true, false);
+        svc.ReportHostAnchor(0, 0, -5, 32, true, false);
+        assertEqual(received.anchors.length, 0);
+
+        svc.ReportHostAnchor(800, 10, 220, 34, true, false);
+        assertEqual(received.anchors.length, 1);
+        assertEqual(received.anchors[0].x, 800);
+
+        // Diffed StateChanged emission: identical payloads are not re-broadcast
+        const stateA = {status: 'running', remainingSec: 1500, phase: 'focus'};
+        assertEqual(svc.emitStateChanged(stateA), true);
+        assertEqual(svc.emitStateChanged({...stateA}), false);
+        assertEqual(received.signals.length, 1);
+        assertEqual(received.signals[0].payload, serializeTimerState(stateA));
+
+        const stateB = {status: 'running', remainingSec: 1499, phase: 'focus'};
+        assertEqual(svc.emitStateChanged(stateB), true);
+        assertEqual(received.signals.length, 2);
+
+        tracker.dispose();
+    });
+
+    test('session storage writes atomically with PRIVATE | REPLACE_DESTINATION (0600 mode)', async () => {
+        const [storageSrc, sessionFileSrc] = await Promise.all([
+            readTextFile('extensions/focus/services/focusStorageService.js'),
+            readTextFile('tools/focus/services/focusSessionFileService.js'),
+        ]);
+
+        for (const [label, src] of [
+            ['focusStorageService.js', storageSrc],
+            ['focusSessionFileService.js', sessionFileSrc],
+        ]) {
+            assert(
+                src.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
+                `${label} must use Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION`
+            );
+            assert(
+                !src.includes('setModeAsync'),
+                `${label} must not rely on a post-write setModeAsync TOCTOU chmod`
+            );
+        }
+
+        // Functional test on real filesystem using a temporary directory
+        const tmpDir = GLib.dir_make_tmp('nomon-focus-private-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const service = new FocusSessionFileService(tracker, {baseDir: tmpDir});
+            const saved = await service.recordSession({
+                id: 'priv-1',
+                startedAt: '2026-12-20T09:00:00.000Z',
+                endedAt: '2026-12-20T09:25:00.000Z',
+                durationSec: 1500,
+                phase: 'focus',
+                tag: 'Deep Work',
+                completed: true,
+            });
+            assertEqual(saved.length, 1);
+
+            const file = Gio.File.new_for_path(service.path);
+            const info = file.query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+            const mode = info.get_attribute_uint32('unix::mode') & 0o777;
+            assertEqual(mode, 0o600, `Expected 0600 permissions, got 0${mode.toString(8)}`);
+
+            // Verify overwriting an existing 0644 file atomically tightens it to 0600
+            const looseInfo = new Gio.FileInfo();
+            looseInfo.set_attribute_uint32('unix::mode', 0o644);
+            file.set_attributes_from_info(looseInfo, Gio.FileQueryInfoFlags.NONE, null);
+
+            await service.recordSession({
+                id: 'priv-2',
+                startedAt: '2026-12-20T10:00:00.000Z',
+                endedAt: '2026-12-20T10:25:00.000Z',
+                durationSec: 1500,
+                phase: 'focus',
+                tag: 'Coding',
+                completed: true,
+            });
+            const infoAfter = file.query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+            const modeAfter = infoAfter.get_attribute_uint32('unix::mode') & 0o777;
+            assertEqual(modeAfter, 0o600, `Expected 0600 after overwrite, got 0${modeAfter.toString(8)}`);
+        } finally {
+            tracker.dispose();
+            try {
+                const f = Gio.File.new_for_path(GLib.build_filenamev([tmpDir, 'sessions.json']));
+                if (f.query_exists(null))
+                    f.delete(null);
+                Gio.File.new_for_path(tmpDir).delete(null);
+            } catch {
+                // Best-effort temp cleanup
+            }
+        }
+    });
+
+    test('FocusAppLauncherService passes Wayland activation context and XDG_ACTIVATION_TOKEN', () => {
+        const launchCalls = [];
+        const envSet = {};
+        const spawned = [];
+        let createdWithTimestamp = null;
+
+        const mockContext = {
+            get_startup_notify_id: () => 'wayland-token-xyz',
+        };
+        const mockGlobal = {
+            get_current_time: () => 0,
+            display: {
+                get_current_time_roundtrip: () => 424242,
+            },
+            create_app_launch_context: (ts, ws) => {
+                createdWithTimestamp = {ts, ws};
+                return mockContext;
+            },
+        };
+
+        // 1. Desktop entry launch receives Meta.LaunchContext
+        const launcherDesktop = new FocusAppLauncherService({
+            shellGlobal: mockGlobal,
+            desktopAppInfoLoader: () => ({
+                launch: (files, ctx) => launchCalls.push({files, ctx}),
+            }),
+        });
+        assertEqual(launcherDesktop.open(), true);
+        assertDeepEqual(createdWithTimestamp, {ts: 424242, ws: -1});
+        assertEqual(launchCalls.length, 1);
+        assertEqual(launchCalls[0].ctx, mockContext);
+
+        // 2. Subprocess fallback propagates XDG_ACTIVATION_TOKEN and DESKTOP_STARTUP_ID
+        const launcherSubproc = new FocusAppLauncherService({
+            shellGlobal: mockGlobal,
+            desktopAppInfoLoader: () => null,
+            findProgramInPath: () => '/usr/local/bin/nomon-focus',
+            subprocessLauncherFactory: () => ({
+                setenv: (k, v) => {
+                    envSet[k] = v;
+                },
+                spawnv: argv => spawned.push(argv),
+            }),
+        });
+        assertEqual(launcherSubproc.open(), true);
+        assertEqual(envSet.XDG_ACTIVATION_TOKEN, 'wayland-token-xyz');
+        assertEqual(envSet.DESKTOP_STARTUP_ID, 'wayland-token-xyz');
+        assertDeepEqual(spawned, [['/usr/local/bin/nomon-focus']]);
+    });
+
+    test('FocusTimerService caches GSettings reads and diffs emitted state payloads', async () => {
+        const src = await readTextFile('extensions/focus/services/focusTimerService.js');
+        assert(src.includes('_refreshSettingsCache()'), 'FocusTimerService must cache GSettings reads');
+        assert(src.includes('_lastEmittedStateJson'), 'FocusTimerService must diff emitted state payloads');
+
+        const getStateMatch = src.match(/getState\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(getStateMatch !== null, 'Expected getState() in focusTimerService.js');
+        assert(
+            !getStateMatch[0].includes('this._settings.get_'),
+            'FocusTimerService.getState() must read cached values instead of calling GSettings on every tick'
+        );
+
+        const onTickMatch = src.match(/_onTick\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(onTickMatch !== null, 'Expected _onTick() in focusTimerService.js');
+        assert(
+            !onTickMatch[0].includes('this._settings.get_'),
+            'FocusTimerService._onTick() must use cached GSettings config'
+        );
+    });
+
+    test('AmbientAudioService stops pipeline at 0 volume and resumes when volume rises above 0', async () => {
+        const tracker = new ResourceTracker();
+        const pipelineStates = [];
+        let pipelinesCreated = 0;
+
+        class MockElement {
+            constructor(factoryName, name) {
+                this.factoryName = factoryName;
+                this.name = name;
+            }
+
+            set_property() {}
+            link() {
+                return true;
+            }
+        }
+
+        class MockPipeline {
+            constructor({name}) {
+                this.name = name;
+                pipelinesCreated++;
+            }
+
+            add() {}
+            set_state(state) {
+                pipelineStates.push(state);
+            }
+        }
+
+        const mockGst = {
+            State: {NULL: 1, PLAYING: 4},
+            init: () => {},
+            Pipeline: MockPipeline,
+            ElementFactory: {
+                make: (factoryName, name) => new MockElement(factoryName, name),
+                find: () => true,
+            },
+            util_set_object_arg: () => {},
+        };
+
+        const service = new AmbientAudioService(tracker, {
+            gstLoader: async () => ({default: mockGst}),
+        });
+
+        // Start brown noise at default volume -> PLAYING
+        assertEqual(await service.setPreset('brown'), true);
+        assertEqual(pipelineStates[pipelineStates.length - 1], mockGst.State.PLAYING);
+
+        // Set volume to 0 -> stops pipeline to NULL so audio hardware can sleep
+        service.setVolume(0);
+        assertEqual(pipelineStates[pipelineStates.length - 1], mockGst.State.NULL);
+
+        // Repeated 0 volume does not emit redundant NULL transitions
+        const countAtZero = pipelineStates.length;
+        service.setVolume(0);
+        assertEqual(pipelineStates.length, countAtZero);
+
+        // Raising volume above 0 resumes pipeline to PLAYING
+        service.setVolume(0.4);
+        assertEqual(pipelineStates[pipelineStates.length - 1], mockGst.State.PLAYING);
+
+        // Selecting a new preset while muted at volume 0 does not open a pipeline
+        service.setVolume(0);
+        const createdBefore = pipelinesCreated;
+        assertEqual(await service.setPreset('pink'), true);
+        assertEqual(service.presetId, 'pink');
+        assertEqual(pipelinesCreated, createdBefore);
+
+        tracker.dispose();
+    });
+
+    test('TimerRingWidget renders tabular numerals with zero horizontal jitter', () => {
+        const drawn = [];
+        // Mock proportional font where '1' is much narrower than '8'
+        const mockWidths = {
+            '0': 26, '1': 14, '2': 25, '3': 25, '4': 26,
+            '5': 25, '6': 26, '7': 24, '8': 28, '9': 26,
+            ':': 10,
+        };
+        let lastX = 0;
+        let lastY = 0;
+        const mockCr = {
+            textExtents: str => {
+                const w = mockWidths[str] ?? 26;
+                return {width: w, height: 34, xBearing: 1, xAdvance: w + 2};
+            },
+            moveTo: (x, y) => {
+                lastX = x;
+                lastY = y;
+            },
+            showText: ch => {
+                drawn.push({ch, x: lastX, y: lastY});
+            },
+        };
+
+        drawn.length = 0;
+        drawTabularTime(mockCr, 120, 120, '11:11');
+        const colon11 = drawn.find(d => d.ch === ':');
+
+        drawn.length = 0;
+        drawTabularTime(mockCr, 120, 120, '88:88');
+        const colon88 = drawn.find(d => d.ch === ':');
+
+        assert(colon11 && colon88, 'Expected colon glyph to be drawn');
+        assertEqual(colon11.x, colon88.x, 'Colon X coordinate must stay fixed between 11:11 and 88:88');
+        assertEqual(colon11.y, colon88.y, 'Baseline Y coordinate must stay fixed between 11:11 and 88:88');
+    });
+
+    test('validates keyboard shortcuts and wires prefs.js and tools/focus.js shortcuts', async () => {
+        assertEqual(validateShortcutAccelerator('<Super><Alt>f').valid, true);
+        assertEqual(validateShortcutAccelerator('<Primary><Shift>p').valid, true);
+        assertEqual(validateShortcutAccelerator('').valid, true);
+        assertEqual(validateShortcutAccelerator('   ').value, '');
+
+        assertEqual(validateShortcutAccelerator('f').valid, false);
+        assertEqual(validateShortcutAccelerator('space').valid, false);
+        assertEqual(validateShortcutAccelerator('<Unknown>f').valid, false);
+        assertEqual(validateShortcutAccelerator('<Super>').valid, false);
+        assertEqual(validateShortcutAccelerator('<Super>f\n').valid, false);
+        assertEqual(validateShortcutAccelerator(`<Super>${'a'.repeat(70)}`).valid, false);
+
+        const [prefsSrc, focusAppSrc, capsuleSrc] = await Promise.all([
+            readTextFile('extensions/focus/prefs.js'),
+            readTextFile('tools/focus.js'),
+            readTextFile('extensions/focus/ui/focusCapsuleView.js'),
+        ]);
+
+        assert(prefsSrc.includes('validateShortcutAccelerator'), 'prefs.js must validate shortcut input');
+        assert(prefsSrc.includes('Gtk.accelerator_parse'), 'prefs.js must validate GTK accelerator syntax');
+        assert(focusAppSrc.includes("'<Primary>w'"), 'tools/focus.js must bind Ctrl+W close shortcut');
+        assert(focusAppSrc.includes('Gdk.KEY_Escape'), 'tools/focus.js must handle Escape close shortcut');
+        assert(focusAppSrc.includes('Gdk.KEY_space'), 'tools/focus.js must handle Space toggle shortcut');
+        assert(capsuleSrc.includes('_transitionSeq'), 'FocusCapsuleView must guard rapid transitions with _transitionSeq');
     });
 });

@@ -11,6 +11,11 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+import {validateShortcutAccelerator} from './logic/focusValidationLogic.js';
+
+const TOGGLE_SHORTCUT_KEY = 'toggle-focus-shortcut';
+const DEFAULT_TOGGLE_SHORTCUT = '<Super><Alt>f';
+
 const DISPLAY_MODES = [
     {id: 'companion', label: 'Companion Capsule'},
     {id: 'integrated', label: 'Integrated in Island'},
@@ -167,7 +172,87 @@ export default class NomonFocusPreferences extends ExtensionPreferences {
 
         page.add(behaviorGroup);
 
-        // 4. Reset
+        // 4. Keyboard Shortcut
+        const shortcutGroup = new Adw.PreferencesGroup({
+            title: 'Keyboard Shortcut',
+            description: 'Configure the global shortcut to start or pause the focus timer (leave blank to disable).',
+        });
+
+        const shortcutRow = new Adw.EntryRow({
+            title: 'Toggle Focus Timer (GTK accelerator)',
+        });
+        shortcutRow.set_show_apply_button(true);
+
+        const syncShortcutRow = () => {
+            const current = settings.get_strv(TOGGLE_SHORTCUT_KEY)[0] ?? '';
+            if (shortcutRow.get_text() !== current)
+                shortcutRow.set_text(current);
+            shortcutRow.remove_css_class('error');
+        };
+        syncShortcutRow();
+        signalIds.push(settings.connect(`changed::${TOGGLE_SHORTCUT_KEY}`, syncShortcutRow));
+
+        shortcutRow.connect('changed', () => {
+            shortcutRow.remove_css_class('error');
+        });
+
+        shortcutRow.connect('apply', () => {
+            const raw = shortcutRow.get_text();
+            const result = validateShortcutAccelerator(raw);
+            if (!result.valid) {
+                shortcutRow.add_css_class('error');
+                window.add_toast(new Adw.Toast({
+                    title: result.reason || `Invalid shortcut. Example: ${DEFAULT_TOGGLE_SHORTCUT}`,
+                    use_markup: false,
+                }));
+                return;
+            }
+
+            if (result.value === '') {
+                shortcutRow.remove_css_class('error');
+                settings.set_strv(TOGGLE_SHORTCUT_KEY, []);
+                window.add_toast(new Adw.Toast({
+                    title: 'Focus toggle shortcut disabled',
+                    use_markup: false,
+                }));
+                return;
+            }
+
+            let canonical = result.value;
+            try {
+                const parsed = Gtk.accelerator_parse(result.value);
+                const ok = Array.isArray(parsed) && parsed.length >= 3 ? Boolean(parsed[0]) : false;
+                const keyval = Array.isArray(parsed) && parsed.length >= 3 ? parsed[1] : 0;
+                const mods = Array.isArray(parsed) && parsed.length >= 3 ? parsed[2] : 0;
+                if (!ok || !keyval || !mods) {
+                    shortcutRow.add_css_class('error');
+                    window.add_toast(new Adw.Toast({
+                        title: `Invalid GTK accelerator. Example: ${DEFAULT_TOGGLE_SHORTCUT}`,
+                        use_markup: false,
+                    }));
+                    return;
+                }
+                const formatted = Gtk.accelerator_name(keyval, mods);
+                if (formatted)
+                    canonical = formatted;
+            } catch {
+                // Fall back to validated string if GTK parse helper is unavailable
+            }
+
+            shortcutRow.remove_css_class('error');
+            settings.set_strv(TOGGLE_SHORTCUT_KEY, [canonical]);
+            if (shortcutRow.get_text() !== canonical)
+                shortcutRow.set_text(canonical);
+            window.add_toast(new Adw.Toast({
+                title: `Shortcut updated to ${canonical}`,
+                use_markup: false,
+            }));
+        });
+
+        shortcutGroup.add(shortcutRow);
+        page.add(shortcutGroup);
+
+        // 5. Reset
         const resetGroup = new Adw.PreferencesGroup({
             title: 'Reset',
         });

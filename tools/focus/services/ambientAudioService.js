@@ -28,6 +28,7 @@ export class AmbientAudioService {
         this._gstReady = false;
         this._pipeline = null;
         this._volumeEl = null;
+        this._pipelineActive = false;
         this._chimePipeline = null;
         this._chimeTimerId = 0;
         this._presetId = 'off';
@@ -91,6 +92,7 @@ export class AmbientAudioService {
             this._pipeline = null;
             this._volumeEl = null;
         }
+        this._pipelineActive = false;
     }
 
     _stopChime() {
@@ -122,6 +124,12 @@ export class AmbientAudioService {
             return true;
         }
 
+        const effectiveGain = computeEffectiveGain(preset.id, this._volume);
+        if (effectiveGain <= 0) {
+            this._presetId = preset.id;
+            return true;
+        }
+
         const Gst = await this._ensureGst();
         if (this._disposed || requestId !== this._presetRequestId)
             return false;
@@ -132,6 +140,9 @@ export class AmbientAudioService {
         }
 
         this._presetId = preset.id;
+
+        if (computeEffectiveGain(preset.id, this._volume) <= 0)
+            return true;
 
         try {
             const pipeline = new Gst.Pipeline({name: `nomon-focus-${preset.id}`});
@@ -196,6 +207,7 @@ export class AmbientAudioService {
             pipeline.set_state(Gst.State.PLAYING);
             this._pipeline = pipeline;
             this._volumeEl = volume;
+            this._pipelineActive = true;
             return true;
         } catch (err) {
             console.warn('[Nomon Focus App] Failed to start ambient audio:', err?.message ?? err);
@@ -207,12 +219,42 @@ export class AmbientAudioService {
 
     setVolume(value) {
         this._volume = clampVolume(value);
-        if (this._volumeEl && !this._disposed) {
+        if (this._disposed)
+            return;
+
+        const gain = computeEffectiveGain(this._presetId, this._volume);
+
+        if (gain <= 0) {
+            if (this._volumeEl) {
+                try {
+                    this._volumeEl.set_property('volume', 0);
+                } catch {
+                    // Pipeline transitioning
+                }
+            }
+            if (this._pipeline && this._pipelineActive && this._gst) {
+                try {
+                    this._pipeline.set_state(this._gst.State.NULL);
+                } catch {
+                    // Already stopped
+                }
+                this._pipelineActive = false;
+            }
+            return;
+        }
+
+        if (this._pipeline && this._volumeEl) {
             try {
-                this._volumeEl.set_property('volume', computeEffectiveGain(this._presetId, this._volume));
+                this._volumeEl.set_property('volume', gain);
+                if (!this._pipelineActive && this._gst) {
+                    this._pipeline.set_state(this._gst.State.PLAYING);
+                    this._pipelineActive = true;
+                }
             } catch {
                 // Pipeline transitioning
             }
+        } else if (this._presetId !== 'off') {
+            this.setPreset(this._presetId).catch(() => {});
         }
     }
 

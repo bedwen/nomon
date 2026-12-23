@@ -8,40 +8,40 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {ensureDirectoryAsync, readTextFile, writeTextFile} from '../../../shared/async.js';
+import {ensureDirectoryAsync, readTextFile} from '../../../shared/async.js';
 import {
     appendSession,
     deserializeSessions,
     serializeSessions,
 } from '../../../shared/focusSessionsLogic.js';
 
-Gio._promisify(Gio.File.prototype, 'set_attributes_async', 'set_attributes_finish');
+Gio._promisify(
+    Gio.File.prototype,
+    'replace_contents_bytes_async',
+    'replace_contents_finish'
+);
 
 const OWNER_DIR_MODE = 0o700;
-const OWNER_FILE_MODE = 0o600;
+const textEncoder = new TextEncoder();
 
-async function setModeAsync(path, mode) {
-    try {
-        const file = Gio.File.new_for_path(path);
-        const info = new Gio.FileInfo();
-        info.set_attribute_uint32('unix::mode', mode);
-        await file.set_attributes_async(
-            info,
-            Gio.FileQueryInfoFlags.NONE,
-            GLib.PRIORITY_DEFAULT,
-            null
-        );
-    } catch {
-        // Ignore on filesystems without POSIX mode support
-    }
+async function writePrivateTextFile(path, content, cancellable = null) {
+    const file = Gio.File.new_for_path(path);
+    const bytes = new GLib.Bytes(textEncoder.encode(content));
+    await file.replace_contents_bytes_async(
+        bytes,
+        null,
+        false,
+        Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
+        cancellable
+    );
 }
 
 export class FocusSessionFileService {
-    constructor(tracker, {onChanged = null} = {}) {
+    constructor(tracker, {onChanged = null, baseDir = null} = {}) {
         this._tracker = tracker;
         this._onChanged = onChanged;
         const dataDir = GLib.get_user_data_dir();
-        this._baseDir = GLib.build_filenamev([dataDir, 'nomon-focus']);
+        this._baseDir = baseDir || GLib.build_filenamev([dataDir, 'nomon-focus']);
         this._sessionsPath = GLib.build_filenamev([this._baseDir, 'sessions.json']);
         this._dirReady = false;
         this._queue = Promise.resolve();
@@ -120,8 +120,7 @@ export class FocusSessionFileService {
                 const current = await this.loadSessions();
                 const updated = appendSession(current, sessionRecord);
                 latest = updated;
-                await writeTextFile(this._sessionsPath, serializeSessions(updated));
-                await setModeAsync(this._sessionsPath, OWNER_FILE_MODE);
+                await writePrivateTextFile(this._sessionsPath, serializeSessions(updated));
             } catch (err) {
                 console.error('[Nomon Focus App] Failed to save session:', err);
             }

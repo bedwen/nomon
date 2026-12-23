@@ -19,6 +19,7 @@ import {
     startTimerState,
     stopTimerState,
 } from '../lib/shared/focusTimerLogic.js';
+import {serializeTimerState} from '../logic/focusValidationLogic.js';
 
 const WATCHED_KEYS = [
     'focus-duration-min',
@@ -46,15 +47,21 @@ export class FocusTimerService {
         this._disposed = false;
         this._tickSourceId = 0;
         this._lastTickUs = 0;
+        this._lastEmittedStateJson = null;
 
-        this._state = createInitialTimerState(this._readConfig());
+        this._cachedConfig = null;
+        this._cachedDisplayMode = 'companion';
+        this._cachedAutoDnd = true;
+        this._refreshSettingsCache();
+
+        this._state = createInitialTimerState(this._cachedConfig);
 
         for (const key of WATCHED_KEYS) {
             this._tracker.connect(this._settings, `changed::${key}`, () => {
                 if (this._disposed)
                     return;
-                const config = this._readConfig();
-                this._state = applyConfigToTimerState(this._state, config);
+                this._refreshSettingsCache();
+                this._state = applyConfigToTimerState(this._state, this._cachedConfig);
                 this._emitState();
             });
         }
@@ -68,8 +75,8 @@ export class FocusTimerService {
         });
     }
 
-    _readConfig() {
-        return {
+    _refreshSettingsCache() {
+        this._cachedConfig = {
             focusDurationMin: this._settings.get_int('focus-duration-min'),
             shortBreakMin: this._settings.get_int('short-break-min'),
             longBreakMin: this._settings.get_int('long-break-min'),
@@ -78,6 +85,8 @@ export class FocusTimerService {
             autoStartFocus: this._settings.get_boolean('auto-start-focus'),
             defaultTag: this._settings.get_string('default-tag'),
         };
+        this._cachedDisplayMode = this._settings.get_string('display-mode');
+        this._cachedAutoDnd = this._settings.get_boolean('auto-dnd');
     }
 
     getState() {
@@ -85,8 +94,8 @@ export class FocusTimerService {
             ...this._state,
             remainingSec: Math.max(0, Math.ceil(this._state.remainingSec)),
             running: this._state.status === FOCUS_STATUS.RUNNING,
-            displayMode: this._settings.get_string('display-mode'),
-            autoDnd: this._settings.get_boolean('auto-dnd'),
+            displayMode: this._cachedDisplayMode,
+            autoDnd: this._cachedAutoDnd,
         };
     }
 
@@ -124,8 +133,7 @@ export class FocusTimerService {
             : 1;
         this._lastTickUs = nowUs;
 
-        const config = this._readConfig();
-        const result = advanceTimerState(this._state, elapsedSec, config);
+        const result = advanceTimerState(this._state, elapsedSec, this._cachedConfig);
         this._state = result.state;
 
         if (result.phaseFinished && this._state.status !== FOCUS_STATUS.RUNNING)
@@ -147,15 +155,20 @@ export class FocusTimerService {
 
     _emitState() {
         if (this._disposed)
-            return;
-        this._onStateChanged?.(this.getState());
+            return false;
+        const nextState = this.getState();
+        const serialized = serializeTimerState(nextState);
+        if (serialized === this._lastEmittedStateJson)
+            return false;
+        this._lastEmittedStateJson = serialized;
+        this._onStateChanged?.(nextState);
+        return true;
     }
 
     start(tag) {
         if (this._disposed)
             return false;
-        const config = this._readConfig();
-        this._state = startTimerState(this._state, config, {tag});
+        this._state = startTimerState(this._state, this._cachedConfig, {tag});
         this._startTicker();
         this._emitState();
         return true;
@@ -184,7 +197,7 @@ export class FocusTimerService {
         if (this._disposed)
             return false;
         this._stopTicker();
-        this._state = stopTimerState(this._state, this._readConfig());
+        this._state = stopTimerState(this._state, this._cachedConfig);
         this._emitState();
         return true;
     }
@@ -193,7 +206,7 @@ export class FocusTimerService {
         if (this._disposed)
             return false;
         this._stopTicker();
-        const {state} = skipPhaseState(this._state, this._readConfig());
+        const {state} = skipPhaseState(this._state, this._cachedConfig);
         this._state = state;
         this._emitState();
         return true;
@@ -202,7 +215,7 @@ export class FocusTimerService {
     setTag(tag) {
         if (this._disposed)
             return false;
-        this._state = setTagState(this._state, tag, this._readConfig());
+        this._state = setTagState(this._state, tag, this._cachedConfig);
         this._emitState();
         return true;
     }
@@ -211,7 +224,7 @@ export class FocusTimerService {
         if (this._disposed)
             return false;
         this._stopTicker();
-        this._state = setPhaseState(this._state, phase, this._readConfig());
+        this._state = setPhaseState(this._state, phase, this._cachedConfig);
         this._emitState();
         return true;
     }

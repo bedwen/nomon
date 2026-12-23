@@ -46,6 +46,7 @@ export class FocusCapsuleView {
         this._onOpenApp = onOpenApp;
         this._destroyed = false;
         this._visible = false;
+        this._transitionSeq = 0;
         this._lastMode = FOCUS_PRESENTATION_MODES.STANDALONE;
         this._lastX = null;
         this._lastY = null;
@@ -240,7 +241,9 @@ export class FocusCapsuleView {
         const isPaused = this._timerState.status === FOCUS_STATUS.PAUSED;
         const isBreak = this._timerState.phase !== FOCUS_PHASES.FOCUS;
 
-        this._timeLabel.text = formatTimeRemaining(this._timerState.remainingSec);
+        const nextTimeText = formatTimeRemaining(this._timerState.remainingSec);
+        if (this._timeLabel.text !== nextTimeText)
+            this._timeLabel.text = nextTimeText;
 
         if (isPaused) {
             this._container.add_style_class_name('nomon-focus-capsule-paused');
@@ -341,6 +344,9 @@ export class FocusCapsuleView {
 
         const prevX = this._lastX;
         const prevY = this._lastY;
+        if (prevX === pos.x && prevY === pos.y)
+            return;
+
         this._lastX = pos.x;
         this._lastY = pos.y;
 
@@ -354,10 +360,17 @@ export class FocusCapsuleView {
             prevX !== pos.x &&
             this._animationsEnabled()
         ) {
-            this._container.remove_all_transitions();
+            if (typeof this._container.remove_transition === 'function')
+                this._container.remove_transition('translation-x');
+            else
+                this._container.remove_all_transitions();
+
             this._container.translation_x = prevX - pos.x;
             this._container.ease({
                 translation_x: 0,
+                opacity: 255,
+                scale_x: 1.0,
+                scale_y: 1.0,
                 duration: NOMON_MOTION.transitionMs,
                 mode: Clutter.AnimationMode.EASE_OUT_EXPO,
             });
@@ -365,10 +378,14 @@ export class FocusCapsuleView {
     }
 
     _showAnimated(mode) {
+        const seq = ++this._transitionSeq;
+        const alreadyVisible = this._container.visible && this._container.opacity > 0;
         this._container.remove_all_transitions();
         this._container.visible = true;
-        this._lastX = null;
-        this._lastY = null;
+        if (!alreadyVisible) {
+            this._lastX = null;
+            this._lastY = null;
+        }
         this._syncPosition(false);
 
         if (!this._animationsEnabled()) {
@@ -379,14 +396,16 @@ export class FocusCapsuleView {
             return;
         }
 
-        const startOffsetX = mode === FOCUS_PRESENTATION_MODES.COMPANION
-            ? -Math.round(ENTER_SLIDE_PX * this._getScaleFactor())
-            : 0;
+        if (!alreadyVisible) {
+            const startOffsetX = mode === FOCUS_PRESENTATION_MODES.COMPANION
+                ? -Math.round(ENTER_SLIDE_PX * this._getScaleFactor())
+                : 0;
 
-        this._container.opacity = 0;
-        this._container.translation_x = startOffsetX;
-        this._container.scale_x = 0.94;
-        this._container.scale_y = 0.94;
+            this._container.opacity = 0;
+            this._container.translation_x = startOffsetX;
+            this._container.scale_x = 0.94;
+            this._container.scale_y = 0.94;
+        }
 
         this._container.ease({
             opacity: 255,
@@ -395,10 +414,24 @@ export class FocusCapsuleView {
             scale_y: 1.0,
             duration: NOMON_MOTION.transitionMs,
             mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+            onComplete: () => {
+                if (
+                    seq === this._transitionSeq &&
+                    !this._destroyed &&
+                    this._visible &&
+                    !isObjectDisposed(this._container)
+                ) {
+                    this._container.opacity = 255;
+                    this._container.translation_x = 0;
+                    this._container.scale_x = 1.0;
+                    this._container.scale_y = 1.0;
+                }
+            },
         });
     }
 
     _hideAnimated(mode) {
+        const seq = ++this._transitionSeq;
         this._container.remove_all_transitions();
 
         if (!this._animationsEnabled()) {
@@ -422,7 +455,13 @@ export class FocusCapsuleView {
             duration: NOMON_MOTION.stateMs,
             mode: Clutter.AnimationMode.EASE_OUT_EXPO,
             onComplete: () => {
-                if (!this._destroyed && !this._visible && !isObjectDisposed(this._container)) {
+                if (
+                    seq === this._transitionSeq &&
+                    !this._destroyed &&
+                    !this._visible &&
+                    !isObjectDisposed(this._container)
+                ) {
+                    this._container.opacity = 0;
                     this._container.visible = false;
                     this._container.translation_x = 0;
                     this._container.scale_x = 1.0;

@@ -9,6 +9,13 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {
+    sanitizeDbusTag,
+    serializeTimerState,
+    validateDbusPhase,
+    validateHostAnchor,
+} from '../logic/focusValidationLogic.js';
+
 export const FOCUS_DBUS_NAME = 'org.nomon.Focus';
 export const FOCUS_DBUS_PATH = '/org/nomon/Focus';
 export const FOCUS_DBUS_INTERFACE = 'org.nomon.Focus';
@@ -76,6 +83,7 @@ export class FocusDbusService {
         onSetPhase,
         onOpenApp,
         onHostAnchor,
+        autoExport = true,
     }) {
         this._tracker = tracker;
         this._getState = getState;
@@ -90,21 +98,20 @@ export class FocusDbusService {
         this._onHostAnchor = onHostAnchor;
         this._dbusImpl = null;
         this._ownerId = 0;
+        this._lastEmittedStateJson = null;
 
-        this._export();
+        if (autoExport)
+            this._export();
         this._tracker.addCleanup(() => this._unexport());
     }
 
     GetState() {
-        try {
-            return JSON.stringify(this._getState?.() ?? {});
-        } catch {
-            return '{}';
-        }
+        return serializeTimerState(this._getState?.());
     }
 
     Start(tag) {
-        return Boolean(this._onStart?.(tag));
+        const cleanTag = sanitizeDbusTag(tag);
+        return Boolean(this._onStart?.(cleanTag));
     }
 
     Pause() {
@@ -124,11 +131,17 @@ export class FocusDbusService {
     }
 
     SetTag(tag) {
-        return Boolean(this._onSetTag?.(tag));
+        const cleanTag = sanitizeDbusTag(tag);
+        if (!cleanTag)
+            return false;
+        return Boolean(this._onSetTag?.(cleanTag));
     }
 
     SetPhase(phase) {
-        return Boolean(this._onSetPhase?.(phase));
+        const validPhase = validateDbusPhase(phase);
+        if (!validPhase)
+            return false;
+        return Boolean(this._onSetPhase?.(validPhase));
     }
 
     OpenApp() {
@@ -136,26 +149,28 @@ export class FocusDbusService {
     }
 
     ReportHostAnchor(x, y, width, height, visible, expanded) {
-        this._onHostAnchor?.({
-            x: Math.round(x),
-            y: Math.round(y),
-            width: Math.round(width),
-            height: Math.round(height),
-            visible: Boolean(visible),
-            expanded: Boolean(expanded),
-        });
+        const anchor = validateHostAnchor(x, y, width, height, visible, expanded);
+        if (!anchor)
+            return;
+        this._onHostAnchor?.(anchor);
     }
 
     emitStateChanged(state) {
         if (!this._dbusImpl)
-            return;
+            return false;
+        const payload = serializeTimerState(state);
+        if (payload === this._lastEmittedStateJson)
+            return false;
+        this._lastEmittedStateJson = payload;
         try {
             this._dbusImpl.emit_signal(
                 'StateChanged',
-                new GLib.Variant('(s)', [JSON.stringify(state ?? {})])
+                new GLib.Variant('(s)', [payload])
             );
+            return true;
         } catch {
             // Unexported during teardown
+            return false;
         }
     }
 
