@@ -1,0 +1,9 @@
+{
+  "uuid": "shelf@nomon.local",
+  "name": "Nomon Shelf",
+  "description": "Offline drag-and-drop staging shelf for local files, text snippets, and images with owner-only persistence and Nomon Island integration.",
+  "shell-version": ["50", "51"],
+  "settings-schema": "org.gnome.shell.extensions.nomon-shelf",
+  "beta": true,
+  "version": 1
+}

@@ -39,6 +39,7 @@ import {
     formatVersion,
     isNomonUuid,
     mergeAndSortExtensions,
+    resolveExtensionBadge,
     resolveExtensionStatus,
     resolvePrefsAvailability,
     resolveSelection,
@@ -56,6 +57,7 @@ import {
     drawInsetPreview,
     drawIslandPreview,
     drawSalahPreview,
+    drawShelfPreview,
 } from '../tools/manager/previews/desktopPreviews.js';
 import {
     DISABLE_USER_EXTENSIONS_KEY,
@@ -132,6 +134,45 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         assertEqual(formatVersion(1, '1.4.0'), 'v1.4.0');
         assertEqual(formatVersion(1, 'v2.0'), 'v2.0');
         assertEqual(formatVersion(null, null), 'v1');
+    });
+
+    test('resolveExtensionBadge() resolves Beta badge from repo metadata or GNOME Shell info without requiring experimental', () => {
+        assertEqual(resolveExtensionBadge({beta: true}), 'Beta');
+        assertEqual(resolveExtensionBadge({beta: false}), null);
+        assertEqual(resolveExtensionBadge({experimental: true}), null);
+        assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', true)}), 'Beta');
+        assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', false)}), null);
+        assertEqual(resolveExtensionBadge(null, null), null);
+
+        const merged = mergeAndSortExtensions(
+            [
+                {
+                    slug: 'shelf',
+                    installedOnDisk: true,
+                    meta: {
+                        uuid: 'shelf@nomon.local',
+                        name: 'Nomon Shelf',
+                        beta: true,
+                        version: 1,
+                    },
+                },
+                {
+                    slug: 'island',
+                    installedOnDisk: true,
+                    meta: {
+                        uuid: 'island@nomon.local',
+                        name: 'Nomon Island',
+                        version: 1,
+                    },
+                },
+            ],
+            {},
+            {shellConnected: false}
+        );
+        const shelf = merged.find(ext => ext.uuid === 'shelf@nomon.local');
+        const island = merged.find(ext => ext.uuid === 'island@nomon.local');
+        assertEqual(shelf.badgeLabel, 'Beta');
+        assertEqual(island.badgeLabel, null);
     });
 
     test('resolveExtensionStatus() maps all GNOME Shell states, errors, offline, and global disable', () => {
@@ -408,6 +449,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
         assertEqual(registry.has('file@nomon.local'), true);
         assertEqual(registry.has('clip@nomon.local'), true);
         assertEqual(registry.has('focus@nomon.local'), true);
+        assertEqual(registry.has('shelf@nomon.local'), true);
         assertEqual(registry.has('salah@nomon.local'), true);
         assertEqual(registry.has('future@nomon.local'), false);
 
@@ -416,6 +458,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
         assertEqual(registry.resolve('file@nomon.local'), drawFilePreview);
         assertEqual(registry.resolve('clip@nomon.local'), drawClipPreview);
         assertEqual(registry.resolve('focus@nomon.local'), drawFocusPreview);
+        assertEqual(registry.resolve('shelf@nomon.local'), drawShelfPreview);
         assertEqual(registry.resolve('salah@nomon.local'), drawSalahPreview);
         assertEqual(registry.resolve('future@nomon.local'), drawGenericNomonPreview);
         assertEqual(registry.resolve(null), drawGenericNomonPreview);
@@ -431,6 +474,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
             'file@nomon.local',
             'clip@nomon.local',
             'focus@nomon.local',
+            'shelf@nomon.local',
             'salah@nomon.local',
             'hud@nomon.local',
         ]);
@@ -487,6 +531,55 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
             }
         }
     });
+
+    test('drawShelfPreview() renders cleanly across dark, light, and high-contrast themes', () => {
+        const themes = [
+            {dark: true, highContrast: false},
+            {dark: false, highContrast: false},
+            {dark: true, highContrast: true},
+            {dark: false, highContrast: true},
+        ];
+
+        const lineWidthsByVariant = new Map();
+        for (const theme of themes) {
+            const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 440, 224);
+            const realCr = new Cairo.Context(surface);
+            const lineWidths = [];
+            const spyCr = new Proxy(realCr, {
+                get(target, prop) {
+                    if (prop === 'setLineWidth') {
+                        return w => {
+                            lineWidths.push(w);
+                            return target.setLineWidth(w);
+                        };
+                    }
+                    const val = target[prop];
+                    return typeof val === 'function' ? val.bind(target) : val;
+                },
+            });
+
+            drawShelfPreview(spyCr, 440, 224, {
+                extension: {uuid: 'shelf@nomon.local', status: {isActive: true}},
+                theme,
+            });
+            drawShelfPreview(realCr, 440, 224, {
+                extension: {uuid: 'shelf@nomon.local', status: {isActive: false}},
+                theme,
+            });
+
+            const key = `${theme.dark ? 'dark' : 'light'}-${theme.highContrast ? 'hc' : 'std'}`;
+            lineWidthsByVariant.set(key, Math.max(...lineWidths));
+        }
+
+        assert(
+            lineWidthsByVariant.get('dark-hc') > lineWidthsByVariant.get('dark-std'),
+            'High-contrast dark Shelf preview must use thicker borders than standard dark'
+        );
+        assert(
+            lineWidthsByVariant.get('light-hc') > lineWidthsByVariant.get('light-std'),
+            'High-contrast light Shelf preview must use thicker borders than standard light'
+        );
+    });
 });
 
 describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
@@ -508,6 +601,7 @@ describe('Nomon Manager - Design-Token CSS & Services Contracts', () => {
         assert(css.includes('.nomon-manager-pill-error'), 'CSS must include error pill class');
         assert(css.includes('.nomon-manager-pill-warning'), 'CSS must include warning pill class');
         assert(css.includes('.nomon-manager-pill-neutral'), 'CSS must include neutral pill class');
+        assert(css.includes('.nomon-manager-badge-pill'), 'CSS must include subtle badge pill class');
         assert(!css.includes('.nomon-manager-pill-enabled'), 'CSS must omit redundant enabled pill class');
         assert(!css.includes('.nomon-manager-pill-disabled'), 'CSS must omit redundant disabled pill class');
         assert(!css.includes('.nomon-manager-row-indicator'), 'CSS must omit left row indicator bar');

@@ -41,6 +41,7 @@ const MANAGER_EXTS = [
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
     {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
+    {id: 'shelf', name: 'Shelf', badge: 'Beta', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
 ];
 
 const FILE_SLICES = [
@@ -180,6 +181,7 @@ const fappAudioBtns = Array.from(document.querySelectorAll('[data-faudio]'));
 const managerOverlay = document.getElementById('managerOverlay');
 const mgrList = document.getElementById('mgrList');
 const mgrDetailTitle = document.getElementById('mgrDetailTitle');
+const mgrBadgePill = document.getElementById('mgrBadgePill');
 const mgrDetailId = document.getElementById('mgrDetailId');
 const mgrDetailStatus = document.getElementById('mgrDetailStatus');
 const mgrPreviewBox = document.getElementById('mgrPreviewBox');
@@ -664,6 +666,41 @@ function buildManagerPreviewSvg(kind, isActive) {
             <rect x="148" y="112" width="144" height="18" rx="6" fill="rgba(255,255,255,0.06)"/>
         </svg>`;
     }
+    if (kind === 'shelf') {
+        const slots = [
+            {label: 'spec.pdf', filled: true},
+            {label: 'gnome.org', filled: true},
+            {label: 'shot.png', filled: true},
+            {label: 'Drop here', hover: true},
+            {label: 'Slot 5', filled: false},
+        ];
+        const slotsSvg = slots.map((slot, i) => {
+            const sx = 68 + i * 62;
+            const isHover = isActive && Boolean(slot.hover);
+            const bg = isHover
+                ? 'rgba(120,174,237,0.22)'
+                : (slot.filled ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.04)');
+            const stroke = isHover ? accent : 'rgba(255,255,255,0.12)';
+            const iconFill = isHover
+                ? accent
+                : (slot.filled ? '#f5f5f7' : 'rgba(245,245,247,0.35)');
+            const iconOpacity = isActive ? (slot.filled || isHover ? '0.88' : '0.45') : '0.32';
+            const labelFill = slot.filled || isHover ? '#f5f5f7' : 'rgba(245,245,247,0.48)';
+            const labelOpacity = isActive ? (slot.filled || isHover ? '1' : '0.68') : '0.38';
+            return `
+                <rect x="${sx}" y="48" width="56" height="44" rx="8" fill="${bg}" stroke="${stroke}" stroke-width="${isHover ? '1.2' : '0.8'}" opacity="${a}"/>
+                <rect x="${sx + 22}" y="58" width="12" height="10" rx="2.5" fill="${iconFill}" opacity="${iconOpacity}"/>
+                <text x="${sx + 28}" y="82" text-anchor="middle" fill="${labelFill}" opacity="${labelOpacity}" font-size="6.8" font-weight="600" font-family="ui-sans-serif, sans-serif">${slot.label}</text>
+            `;
+        }).join('');
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="34" y="102" width="230" height="48" rx="9" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.07)"/>
+            <rect x="160" y="10" width="120" height="22" rx="11" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
+            <rect x="196" y="18" width="48" height="5" rx="2.5" fill="#ffffff" opacity="${isActive ? '0.88' : '0.42'}"/>
+            <rect x="54" y="38" width="332" height="64" rx="13" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
+            ${slotsSvg}
+        </svg>`;
+    }
     if (kind === 'salah') {
         const prayers = [
             {name: 'Fajr', time: '05:14'},
@@ -734,6 +771,12 @@ function renderManager() {
             status.textContent = 'Disabled';
             meta.appendChild(status);
         }
+        if (ext.badge) {
+            const badge = document.createElement('span');
+            badge.className = 'mgr-badge-pill';
+            badge.textContent = ext.badge;
+            meta.appendChild(badge);
+        }
         const version = document.createElement('span');
         version.className = 'mgr-row-version';
         version.textContent = 'v1';
@@ -765,6 +808,8 @@ function renderManager() {
 
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId) || MANAGER_EXTS[0];
     mgrDetailTitle.textContent = active.name;
+    mgrBadgePill.hidden = !active.badge;
+    mgrBadgePill.textContent = active.badge || '';
     mgrDetailId.textContent = active.uuid;
     mgrDetailStatus.hidden = active.enabled;
     mgrDetailStatus.textContent = active.enabled ? '' : 'Disabled';
@@ -1193,7 +1238,7 @@ mgrDetailSwitch.addEventListener('click', () => {
     renderManager();
 });
 mgrRefreshBtn.addEventListener('click', () => showToast('Refreshed extensions from GNOME Shell'));
-mgrInstallAllBtn.addEventListener('click', () => showToast('All 6 extensions are up to date'));
+mgrInstallAllBtn.addEventListener('click', () => showToast(`All ${MANAGER_EXTS.length} extensions are up to date`));
 mgrCloseBtn.addEventListener('click', () => applyScene('focus'));
 mgrUpdateBtn.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
@@ -1385,6 +1430,9 @@ for (const btn of document.querySelectorAll('[data-try]')) {
             applyScene('tools', {tool: 'clip'});
         } else if (target === 'manager') {
             applyScene('manager');
+        } else if (target === 'shelf') {
+            state.selectedMgrId = 'shelf';
+            applyScene('manager');
         } else if (target === 'salah') {
             state.selectedMgrId = 'salah';
             applyScene('manager');
@@ -1398,7 +1446,7 @@ for (const btn of document.querySelectorAll('[data-try]')) {
 }
 
 const INSTALL_CLONE_PREFIX = 'git clone https://github.com/bedwen/nomon.git && cd nomon && ';
-const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'focus'];
+const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'focus', 'shelf'];
 const ALL_INSTALL_EXTS = [...CORE_INSTALL_EXTS, 'salah'];
 
 function initInstallSelector() {
@@ -1450,9 +1498,9 @@ function initInstallSelector() {
         installLine.classList.remove('is-empty');
 
         if (isExactCore) {
-            summaryEl.textContent = '5 core extensions selected (default). Experimental extensions are opt-in.';
+            summaryEl.textContent = '6 core extensions selected (default). Experimental extensions are opt-in.';
         } else if (isAll) {
-            summaryEl.textContent = 'All 6 extensions selected, including experimental Salah.';
+            summaryEl.textContent = 'All 7 extensions selected, including experimental Salah.';
         } else {
             const noun = selected.length === 1 ? 'extension' : 'extensions';
             const expNote = includesExperimental ? ' (includes experimental Salah)' : '';

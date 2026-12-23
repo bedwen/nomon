@@ -211,6 +211,7 @@ export class IslandInteractionController {
             mode: this._reveal.mode,
             microPillMode: this._reveal.isMicroPillMode(),
             shrinkingFromExpanded: this._reveal.shrinkingFromExpanded,
+            shelfDragActive: Boolean(this._reveal.shelfDragActive),
         });
     }
 

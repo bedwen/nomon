@@ -37,11 +37,13 @@ export function canHoverExpand({
     mode = 'compact',
     microPillMode = false,
     shrinkingFromExpanded = false,
+    shelfDragActive = false,
 } = {}) {
     return Boolean(
         expandOnHover &&
         !microPillMode &&
         !shrinkingFromExpanded &&
+        !shelfDragActive &&
         !destroyed &&
         !hiddenForFullscreen &&
         !inFullscreen &&
@@ -545,6 +547,7 @@ export function shouldRestInMicroCapsule({
     fullscreenPeek = false,
     fullscreenNotificationReveal = false,
     hiddenForFullscreen = false,
+    shelfDragActive = false,
 } = {}) {
     return Boolean(
         microPillMode &&
@@ -554,7 +557,8 @@ export function shouldRestInMicroCapsule({
         !menuOpen &&
         !fullscreenPeek &&
         !fullscreenNotificationReveal &&
-        !hiddenForFullscreen
+        !hiddenForFullscreen &&
+        !shelfDragActive
     );
 }
 
@@ -585,6 +589,7 @@ export function resolveMicroCapsuleState({
     fullscreenPeek = false,
     fullscreenNotificationReveal = false,
     hiddenForFullscreen = false,
+    shelfDragActive = false,
 } = {}) {
     const effectiveMicroMode = Boolean(
         !(insetActive && !monitorInFullscreen) &&
@@ -610,6 +615,7 @@ export function resolveMicroCapsuleState({
         fullscreenPeek,
         fullscreenNotificationReveal,
         hiddenForFullscreen,
+        shelfDragActive,
     });
 
     return {

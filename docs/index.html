@@ -6,18 +6,18 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="referrer" content="no-referrer">
   <title>nomon</title>
-  <meta name="description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
+  <meta name="description" content="Seven GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, drag-and-drop shelf, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta property="og:title" content="nomon">
-  <meta property="og:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
+  <meta property="og:description" content="Seven GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, drag-and-drop shelf, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://bedwen.github.io/nomon/">
   <meta property="og:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="nomon">
-  <meta name="twitter:description" content="Six GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
+  <meta name="twitter:description" content="Seven GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, drag-and-drop shelf, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta name="twitter:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="./styles.css?v=7">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -44,7 +44,7 @@
         <div class="hero-intro">
           <div class="hero-copy">
             <h1>Native desktop tools for GNOME.</h1>
-            <p>Six GNOME Shell extensions and two GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, focus sessions, and offline prayer times. Built to run offline by default with zero telemetry or external dependencies.</p>
+            <p>Seven GNOME Shell extensions and two GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, drag-and-drop shelf, focus sessions, and offline prayer times. Built to run offline by default with zero telemetry or external dependencies.</p>
             <ul class="hero-meta" aria-label="Project highlights">
               <li>GNOME Shell 50–51</li>
               <li>Zero dependencies</li>
@@ -391,6 +391,7 @@ make install</code></pre>
                   <div class="mgr-hero-card">
                     <div class="mgr-hero-top">
                       <h3 id="mgrDetailTitle">Island</h3>
+                      <span class="mgr-badge-pill" id="mgrBadgePill" hidden></span>
                       <span class="mgr-version-pill" id="mgrVersionPill">v1</span>
                       <span class="mgr-status-pill" id="mgrDetailStatus" hidden>Disabled</span>
                     </div>
@@ -676,6 +677,14 @@ make install</code></pre>
           </article>
           <article class="suite-row">
             <div class="suite-head">
+              <h3>Shelf <span class="suite-badge suite-badge--beta">Beta</span></h3>
+              <kbd class="suite-kbd">Drop on Island</kbd>
+            </div>
+            <p>Offline temporary drag-and-drop shelf for local files, text snippets, links, and images with 3–8 configurable slots, FIFO or reject overflow, and optional Island drop-shelf integration.</p>
+            <button class="text-link" type="button" data-try="shelf">Preview →</button>
+          </article>
+          <article class="suite-row">
+            <div class="suite-head">
               <h3>Salah <span class="suite-badge">Experimental</span></h3>
               <kbd class="suite-kbd">Island card</kbd>
             </div>
@@ -737,6 +746,12 @@ make install</code></pre>
               <span class="install-chip-box" aria-hidden="true"></span>
               <span class="install-chip-name">Focus</span>
             </label>
+            <label class="install-chip">
+              <input type="checkbox" name="install-ext" value="shelf" checked>
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">Shelf</span>
+              <span class="suite-badge suite-badge--beta">Beta</span>
+            </label>
             <label class="install-chip is-experimental">
               <input type="checkbox" name="install-ext" value="salah">
               <span class="install-chip-box" aria-hidden="true"></span>
@@ -745,7 +760,7 @@ make install</code></pre>
             </label>
           </div>
 
-          <p class="install-summary" id="installSummary" role="status" aria-live="polite">5 core extensions selected (default). Experimental extensions are opt-in.</p>
+          <p class="install-summary" id="installSummary" role="status" aria-live="polite">6 core extensions selected (default). Experimental extensions are opt-in.</p>
         </div>
 
         <div class="install-line" id="installLine">
@@ -753,7 +768,7 @@ make install</code></pre>
           <button class="copy-btn" id="installCopyBtn" type="button" data-copy="git clone https://github.com/bedwen/nomon.git && cd nomon && make install">Copy</button>
         </div>
         <ol class="install-steps">
-          <li>Clone the repository and run the command above. Default <code>make install</code> installs the five core extensions and skips experimental modules unless you opt in with <code>EXT=salah</code> or <code>EXTS=all</code>.</li>
+          <li>Clone the repository and run the command above. Default <code>make install</code> installs the six core extensions and skips experimental modules unless you opt in with <code>EXT=salah</code> or <code>EXTS=all</code>.</li>
           <li>Run <code>make ui</code> to open Nomon Manager and enable the modules you want.</li>
           <li>Log out and back in on Wayland so GNOME Shell loads the installed extensions.</li>
         </ol>
@@ -799,6 +814,7 @@ make install</code></pre>
                   <tr><td>File</td><td>file@nomon.local</td><td>org.nomon.File</td><td>Super + Right-Click</td></tr>
                   <tr><td>Clip</td><td>clip@nomon.local</td><td>org.nomon.Clip</td><td>&lt;Super&gt;v</td></tr>
                   <tr><td>Focus</td><td>focus@nomon.local</td><td>org.nomon.Focus</td><td>&lt;Super&gt;&lt;Alt&gt;f</td></tr>
+                  <tr><td>Shelf</td><td>shelf@nomon.local</td><td>org.nomon.Shelf</td><td>Drag &amp; drop / Island</td></tr>
                   <tr><td>Salah (Experimental)</td><td>salah@nomon.local</td><td>org.nomon.Salah</td><td>D-Bus / Island card</td></tr>
                   <tr><td>Manager</td><td>local.nomon.Manager</td><td>GTK 4 / Adw</td><td>make ui</td></tr>
                 </tbody>
@@ -879,6 +895,6 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
     </div>
   </footer>
 
-  <script type="module" src="./app.js?v=6"></script>
+  <script type="module" src="./app.js?v=8"></script>
 </body>
 </html>

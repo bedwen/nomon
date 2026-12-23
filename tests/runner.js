@@ -43,6 +43,7 @@ import './salahEngine.test.js';
 import './gnome51Compat.test.js';
 import './shellMenuAlignment.test.js';
 import './updatesChangelog.test.js';
+import './shelfExtension.test.js';
 import './buildInstall.test.js';
 
 const loop = new GLib.MainLoop(null, false);

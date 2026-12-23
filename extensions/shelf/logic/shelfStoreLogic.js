@@ -1,0 +1,379 @@
+/**
+ * extensions/shelf/logic/shelfStoreLogic.js
+ *
+ * Pure, GI/UI/service-free store operations for Nomon Shelf:
+ * - Capacity clamping (3–8 slots, default 5)
+ * - Configurable overflow policy ('fifo' vs 'reject')
+ * - Pinned item preservation, deduplication, removal, and clearing
+ * - Missing-file flagging, JSON persistence, orphan image pruning, and D-Bus diffing
+ */
+
+import {
+    DEFAULT_SLOTS,
+    ITEM_KINDS,
+    MAX_SLOTS,
+    MIN_SLOTS,
+    OVERFLOW_POLICIES,
+    createShelfItem,
+} from './shelfItemLogic.js';
+
+const PERSISTENCE_VERSION = 1;
+
+/**
+ * Clamps slot count to the supported [3, 8] range (default 5).
+ *
+ * @param {number} value
+ * @returns {number}
+ */
+export function clampSlotCount(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value))
+        return DEFAULT_SLOTS;
+    return Math.min(MAX_SLOTS, Math.max(MIN_SLOTS, Math.round(value)));
+}
+
+/**
+ * Normalizes the overflow policy to 'fifo' or 'reject'.
+ *
+ * @param {string} value
+ * @returns {'fifo'|'reject'}
+ */
+export function normalizeOverflowPolicy(value) {
+    return value === OVERFLOW_POLICIES.REJECT
+        ? OVERFLOW_POLICIES.REJECT
+        : OVERFLOW_POLICIES.FIFO;
+}
+
+/**
+ * Finds an existing duplicate item index (same file URI or identical text).
+ *
+ * @param {Array<object>} items
+ * @param {object} candidate
+ * @returns {number}
+ */
+function findDuplicateIndex(items, candidate) {
+    if (!candidate)
+        return -1;
+    if (candidate.kind === ITEM_KINDS.FILE && candidate.uri)
+        return items.findIndex(item => item.kind === ITEM_KINDS.FILE && item.uri === candidate.uri);
+    if (candidate.kind === ITEM_KINDS.TEXT && typeof candidate.text === 'string')
+        return items.findIndex(item => item.kind === ITEM_KINDS.TEXT && item.text === candidate.text);
+    return -1;
+}
+
+/**
+ * Finds the index of the oldest item eligible for FIFO eviction.
+ * Prefers the oldest unpinned item; falls back to the oldest item overall if
+ * every slot is pinned.
+ *
+ * @param {Array<object>} items
+ * @returns {number}
+ */
+function findFifoEvictionIndex(items) {
+    if (!items.length)
+        return -1;
+
+    let oldestUnpinnedIdx = -1;
+    let oldestUnpinnedTs = Infinity;
+    let oldestAnyIdx = 0;
+    let oldestAnyTs = Infinity;
+
+    for (let i = 0; i < items.length; i++) {
+        const ts = Number.isFinite(items[i].createdAt) ? items[i].createdAt : i;
+        if (ts < oldestAnyTs) {
+            oldestAnyTs = ts;
+            oldestAnyIdx = i;
+        }
+        if (!items[i].pinned && ts < oldestUnpinnedTs) {
+            oldestUnpinnedTs = ts;
+            oldestUnpinnedIdx = i;
+        }
+    }
+
+    return oldestUnpinnedIdx >= 0 ? oldestUnpinnedIdx : oldestAnyIdx;
+}
+
+/**
+ * Adds a validated item to the shelf, respecting capacity, target slot index,
+ * deduplication, and overflow policy ('fifo' vs 'reject').
+ *
+ * @param {Array<object>} currentItems
+ * @param {object} newItem
+ * @param {object} [options]
+ * @param {number} [options.slotCount=DEFAULT_SLOTS]
+ * @param {'fifo'|'reject'} [options.overflowPolicy='fifo']
+ * @param {number} [options.targetSlotIndex=-1]
+ * @returns {{ok: boolean, reason?: string, items: Array<object>, evicted: Array<object>, item?: object}}
+ */
+export function addItemToShelf(currentItems, newItem, {
+    slotCount = DEFAULT_SLOTS,
+    overflowPolicy = OVERFLOW_POLICIES.FIFO,
+    targetSlotIndex = -1,
+} = {}) {
+    const items = Array.isArray(currentItems) ? currentItems.map(item => ({...item})) : [];
+    const cap = clampSlotCount(slotCount);
+    const policy = normalizeOverflowPolicy(overflowPolicy);
+
+    if (!newItem || typeof newItem !== 'object' || !newItem.id)
+        return {ok: false, reason: 'invalid-item', items, evicted: []};
+
+    // Deduplicate identical file URI or text content by refreshing in place
+    const dupIdx = findDuplicateIndex(items, newItem);
+    if (dupIdx >= 0) {
+        const existing = items[dupIdx];
+        const refreshed = {
+            ...newItem,
+            id: existing.id,
+            pinned: existing.pinned || Boolean(newItem.pinned),
+        };
+        items[dupIdx] = refreshed;
+        return {ok: true, items, evicted: [], item: refreshed};
+    }
+
+    const evicted = [];
+
+    // Explicit drop onto an occupied slot when under or at capacity
+    const validTarget =
+        Number.isInteger(targetSlotIndex) &&
+        targetSlotIndex >= 0 &&
+        targetSlotIndex < cap;
+
+    if (items.length >= cap) {
+        if (policy === OVERFLOW_POLICIES.REJECT)
+            return {ok: false, reason: 'full', items, evicted: []};
+
+        const evictIdx = validTarget && targetSlotIndex < items.length && !items[targetSlotIndex].pinned
+            ? targetSlotIndex
+            : findFifoEvictionIndex(items);
+
+        if (evictIdx >= 0) {
+            const [removed] = items.splice(evictIdx, 1);
+            if (removed)
+                evicted.push(removed);
+            items.splice(evictIdx, 0, {...newItem});
+            return {ok: true, items, evicted, item: items[evictIdx]};
+        }
+    }
+
+    if (validTarget && targetSlotIndex <= items.length) {
+        items.splice(targetSlotIndex, 0, {...newItem});
+        return {ok: true, items, evicted, item: items[targetSlotIndex]};
+    }
+
+    items.push({...newItem});
+    return {ok: true, items, evicted, item: items[items.length - 1]};
+}
+
+/**
+ * Removes an item by ID.
+ *
+ * @param {Array<object>} currentItems
+ * @param {string} id
+ * @returns {{items: Array<object>, removed: object|null}}
+ */
+export function removeItemById(currentItems, id) {
+    const items = Array.isArray(currentItems) ? currentItems.map(item => ({...item})) : [];
+    const idx = items.findIndex(item => item.id === id);
+    if (idx < 0)
+        return {items, removed: null};
+
+    const [removed] = items.splice(idx, 1);
+    return {items, removed: removed ?? null};
+}
+
+/**
+ * Toggles the pinned flag on a shelf item.
+ *
+ * @param {Array<object>} currentItems
+ * @param {string} id
+ * @returns {{items: Array<object>, item: object|null}}
+ */
+export function togglePinItem(currentItems, id) {
+    const items = Array.isArray(currentItems) ? currentItems.map(item => ({...item})) : [];
+    const target = items.find(item => item.id === id);
+    if (!target)
+        return {items, item: null};
+
+    target.pinned = !target.pinned;
+    return {items, item: target};
+}
+
+/**
+ * Clears all items (or only unpinned items when `keepPinned` is true).
+ *
+ * @param {Array<object>} currentItems
+ * @param {object} [options]
+ * @param {boolean} [options.keepPinned=false]
+ * @returns {{items: Array<object>, removed: Array<object>}}
+ */
+export function clearShelfItems(currentItems, {keepPinned = false} = {}) {
+    const items = Array.isArray(currentItems) ? currentItems : [];
+    if (!keepPinned)
+        return {items: [], removed: items.map(item => ({...item}))};
+
+    const kept = [];
+    const removed = [];
+    for (const item of items) {
+        if (item.pinned)
+            kept.push({...item});
+        else
+            removed.push({...item});
+    }
+    return {items: kept, removed};
+}
+
+/**
+ * Updates the `missing` status on file items based on an async existence check.
+ *
+ * @param {Array<object>} currentItems
+ * @param {Set<string>} missingIdSet
+ * @returns {{items: Array<object>, changed: boolean}}
+ */
+export function markMissingFiles(currentItems, missingIdSet) {
+    const items = Array.isArray(currentItems) ? currentItems : [];
+    const missingSet = missingIdSet instanceof Set ? missingIdSet : new Set();
+    let changed = false;
+
+    const next = items.map(item => {
+        if (item.kind !== ITEM_KINDS.FILE)
+            return {...item};
+        const isMissing = missingSet.has(item.id);
+        if (Boolean(item.missing) !== isMissing)
+            changed = true;
+        return {
+            ...item,
+            missing: isMissing,
+            subtitle: isMissing ? 'Missing file' : (item.isDirectory ? 'Folder' : 'File'),
+        };
+    });
+
+    return {items: next, changed};
+}
+
+/**
+ * Shrinks the item list if the configured slot capacity decreased.
+ * Evicts oldest unpinned items first, returning any evicted items for cleanup.
+ *
+ * @param {Array<object>} currentItems
+ * @param {number} slotCount
+ * @returns {{items: Array<object>, evicted: Array<object>}}
+ */
+export function resizeShelfCapacity(currentItems, slotCount) {
+    const cap = clampSlotCount(slotCount);
+    const items = Array.isArray(currentItems) ? currentItems.map(item => ({...item})) : [];
+    const evicted = [];
+
+    while (items.length > cap) {
+        const idx = findFifoEvictionIndex(items);
+        if (idx < 0)
+            break;
+        const [removed] = items.splice(idx, 1);
+        if (removed)
+            evicted.push(removed);
+    }
+
+    return {items, evicted};
+}
+
+/**
+ * Serializes shelf items to versioned JSON for owner-only local persistence.
+ *
+ * @param {Array<object>} items
+ * @returns {string}
+ */
+export function serializeShelfState(items) {
+    const safeItems = Array.isArray(items) ? items : [];
+    return JSON.stringify({
+        version: PERSISTENCE_VERSION,
+        items: safeItems,
+    }, null, 2);
+}
+
+/**
+ * Deserializes and validates persisted shelf items JSON.
+ * Drops invalid entries and clamps to `slotCount`.
+ *
+ * @param {string} rawJson
+ * @param {object} [options]
+ * @param {number} [options.slotCount=DEFAULT_SLOTS]
+ * @param {number} [options.maxImageBytes]
+ * @returns {Array<object>}
+ */
+export function deserializeShelfState(rawJson, {slotCount = DEFAULT_SLOTS, maxImageBytes} = {}) {
+    if (typeof rawJson !== 'string' || !rawJson.trim())
+        return [];
+
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJson);
+    } catch {
+        return [];
+    }
+
+    const rawItems = Array.isArray(parsed)
+        ? parsed
+        : (parsed && typeof parsed === 'object' && Array.isArray(parsed.items) ? parsed.items : []);
+
+    const cap = clampSlotCount(slotCount);
+    const result = [];
+    const seenIds = new Set();
+
+    for (const raw of rawItems) {
+        if (result.length >= cap)
+            break;
+        if (!raw || typeof raw !== 'object')
+            continue;
+        const built = createShelfItem(raw, {
+            id: typeof raw.id === 'string' ? raw.id : null,
+            now: Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now(),
+            maxImageBytes,
+        });
+        if (!built.ok || seenIds.has(built.item.id))
+            continue;
+        seenIds.add(built.item.id);
+        result.push(built.item);
+    }
+
+    return result;
+}
+
+/**
+ * Returns image cache filenames not referenced by any active shelf item.
+ *
+ * @param {string[]} dirEntries
+ * @param {Array<object>} activeItems
+ * @returns {string[]}
+ */
+export function findOrphanImageFiles(dirEntries = [], activeItems = []) {
+    const referenced = new Set();
+    for (const item of activeItems) {
+        if (item?.kind === ITEM_KINDS.IMAGE && typeof item.imageFile === 'string' && item.imageFile)
+            referenced.add(item.imageFile);
+    }
+
+    const orphans = [];
+    for (const name of dirEntries) {
+        if (typeof name !== 'string' || !name)
+            continue;
+        if (!/\.(png|jpg|jpeg)$/i.test(name))
+            continue;
+        if (!referenced.has(name))
+            orphans.push(name);
+    }
+    return orphans;
+}
+
+/**
+ * Serializes D-Bus state JSON and reports whether it changed from the previous
+ * emission so redundant StateChanged signals are suppressed.
+ *
+ * @param {string|null} prevJson
+ * @param {object} state
+ * @returns {{changed: boolean, json: string}}
+ */
+export function serializeStateIfChanged(prevJson, state) {
+    const json = JSON.stringify(state ?? {});
+    return {
+        changed: json !== prevJson,
+        json,
+    };
+}

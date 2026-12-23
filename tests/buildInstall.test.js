@@ -20,6 +20,7 @@ const CORE_UUIDS = [
     'focus@nomon.local',
     'inset@nomon.local',
     'island@nomon.local',
+    'shelf@nomon.local',
 ];
 const ALL_UUIDS = [...CORE_UUIDS, 'salah@nomon.local'].sort();
 
@@ -238,7 +239,7 @@ describe('Build & Selective Install CLI', () => {
             assertEqual(uninstallRes.ok, true, `make uninstall EXTS="island salah" failed: ${uninstallRes.stderr}`);
             assertDeepEqual(
                 listInstalledUuids(tmpDir),
-                ['clip@nomon.local', 'file@nomon.local', 'focus@nomon.local', 'inset@nomon.local']
+                CORE_UUIDS.filter(uuid => uuid !== 'island@nomon.local')
             );
 
             // Broken symlink at extension install path must also be removed cleanly

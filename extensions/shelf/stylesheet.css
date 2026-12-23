@@ -1,0 +1,25 @@
+/* Nomon Shelf (shelf@nomon.local) — strictly scoped .nomon-shelf-* styles */
+
+.nomon-shelf-surface {
+    background-color: rgba(12, 12, 14, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 8px;
+}
+
+.nomon-shelf-slot {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px;
+    padding: 6px 8px;
+}
+
+.nomon-shelf-slot-label {
+    color: #f5f5f7;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.nomon-shelf-slot-missing {
+    border-color: rgba(246, 97, 81, 0.55);
+}

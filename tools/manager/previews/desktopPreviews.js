@@ -948,6 +948,158 @@ export function drawSalahPreview(cr, width, height, context = {}) {
 }
 
 /**
+ * Renders the mini GNOME desktop preview for Nomon Shelf (shelf@nomon.local):
+ * floating top Island capsule with an attached 5-slot obsidian drop shelf
+ * drawer holding file, link, image, and highlighted active drop slot cards.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawShelfPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: false, showDock: true, theme});
+
+    // Background miniature window
+    const winW = width * 0.56;
+    const winH = height * 0.44;
+    drawMiniWindow(cr, width * 0.08, height * 0.44, winW, winH, {
+        focused: false,
+        radius: 9,
+        theme,
+    });
+
+    // Top compact Island capsule
+    const capH = Math.max(12, Math.min(18, height * 0.08));
+    const capW = Math.min(width * 0.34, 108);
+    const capX = (width - capW) / 2;
+    const capY = Math.max(8, height * 0.05);
+
+    roundedRectPath(cr, capX, capY, capW, capH, capH / 2);
+    setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
+    cr.fillPreserve();
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? palette.overlayBorderAlpha : palette.inactiveAlpha
+    );
+    cr.setLineWidth(palette.overlayBorderWidth);
+    cr.stroke();
+
+    // Subtle Island capsule indicators (workspace pill, clock bar, status dot)
+    const capMidY = capY + capH / 2;
+    const capWsW = Math.max(8, capW * 0.11);
+    const capBarH = Math.max(2.6, capH * 0.24);
+    roundedRectPath(cr, capX + 8, capMidY - capBarH / 2, capWsW, capBarH, capBarH / 2);
+    setTokenColor(cr, palette.inkPrimary, isActive ? (palette.highContrast ? 0.92 : 0.72) : palette.inactiveAlpha);
+    cr.fill();
+
+    const capClockW = Math.max(22, capW * 0.28);
+    roundedRectPath(cr, capX + (capW - capClockW) / 2, capMidY - capBarH / 2, capClockW, capBarH, capBarH / 2);
+    setTokenColor(cr, palette.inkHighlight, isActive ? (palette.highContrast ? 0.98 : 0.88) : palette.inactiveAlpha);
+    cr.fill();
+
+    const capDotR = Math.max(1.8, capH * 0.14);
+    cr.arc(capX + capW - 9, capMidY, capDotR, 0, Math.PI * 2);
+    setTokenColor(cr, palette.focusAccent, isActive ? (palette.highContrast ? 1.0 : 0.92) : palette.inactiveAlpha);
+    cr.fill();
+
+    // Attached 5-slot obsidian drop shelf drawer beneath the capsule
+    const drawerW = Math.min(width * 0.78, Math.max(168, width * 0.72));
+    const drawerH = Math.max(40, Math.min(58, height * 0.27));
+    const drawerX = (width - drawerW) / 2;
+    const drawerY = capY + capH + Math.max(4, height * 0.025);
+    const drawerR = Math.min(12, drawerH * 0.25);
+
+    roundedRectPath(cr, drawerX, drawerY, drawerW, drawerH, drawerR);
+    setTokenColor(cr, palette.overlaySurface, palette.overlaySurfaceAlpha);
+    cr.fillPreserve();
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? palette.overlayBorderAlpha : palette.inactiveAlpha
+    );
+    cr.setLineWidth(palette.overlayBorderWidth);
+    cr.stroke();
+
+    // Five horizontal shelf slots inside the drawer (3 populated, 1 hovered target, 1 empty)
+    const padX = Math.max(6, drawerW * 0.035);
+    const padY = Math.max(6, drawerH * 0.15);
+    const gap = Math.max(4, drawerW * 0.022);
+    const slotCount = 5;
+    const slotW = (drawerW - padX * 2 - gap * (slotCount - 1)) / slotCount;
+    const slotH = drawerH - padY * 2;
+    const slotR = Math.min(7, slotH * 0.22);
+
+    for (let i = 0; i < slotCount; i++) {
+        const sx = drawerX + padX + i * (slotW + gap);
+        const sy = drawerY + padY;
+        const isFilled = i < 3;
+        const isHovered = isActive && i === 3;
+
+        roundedRectPath(cr, sx, sy, slotW, slotH, slotR);
+        if (isHovered) {
+            const hoverFillAlpha = palette.highContrast
+                ? (palette.dark ? 0.26 : 0.20)
+                : (palette.dark ? 0.22 : 0.16);
+            setTokenColor(cr, palette.focusAccent, hoverFillAlpha);
+            cr.fillPreserve();
+            setTokenColor(cr, palette.focusAccent, palette.highContrast ? 1.0 : 0.92);
+            cr.setLineWidth(palette.strokeWidth);
+            cr.stroke();
+        } else {
+            const fillAlpha = isFilled
+                ? (isActive ? palette.controlAlpha : palette.inactiveAlpha * 0.5)
+                : (palette.highContrast ? 0.35 : (palette.dark ? 0.05 : 0.04));
+            setTokenColor(cr, palette.controlSurface, fillAlpha);
+            cr.fillPreserve();
+            const borderAlpha = isFilled
+                ? (isActive ? palette.cardBorderAlpha : palette.inactiveAlpha * 0.7)
+                : (palette.highContrast ? palette.cardBorderAlpha * 0.75 : 0.10);
+            setTokenColor(cr, palette.cardBorder, borderAlpha);
+            cr.setLineWidth(palette.thinStrokeWidth);
+            cr.stroke();
+        }
+
+        // Miniature icon glyph + label bar inside each slot
+        const iconSize = Math.max(5, Math.min(9, slotH * 0.28));
+        const iconX = sx + (slotW - iconSize) / 2;
+        const iconY = sy + slotH * 0.24;
+        roundedRectPath(cr, iconX, iconY, iconSize, iconSize, 2);
+        setTokenColor(
+            cr,
+            isHovered ? palette.focusAccent : (isFilled ? palette.inkPrimary : palette.inkMuted),
+            isActive
+                ? (isFilled || isHovered ? (palette.highContrast ? 0.98 : 0.88) : (palette.highContrast ? 0.72 : 0.32))
+                : palette.inactiveAlpha
+        );
+        cr.fill();
+
+        const barW = slotW * (isFilled || isHovered ? 0.64 : 0.42);
+        const barH = Math.max(2.2, slotH * 0.10);
+        roundedRectPath(cr, sx + (slotW - barW) / 2, sy + slotH * 0.68, barW, barH, barH / 2);
+        setTokenColor(
+            cr,
+            isHovered ? palette.inkPrimary : (isFilled ? palette.inkPrimary : palette.inkMuted),
+            isActive
+                ? (isFilled || isHovered ? (palette.highContrast ? 0.94 : 0.78) : (palette.highContrast ? 0.68 : 0.28))
+                : palette.inactiveAlpha
+        );
+        cr.fill();
+    }
+
+    cr.restore();
+}
+
+/**
  * Factory creating the default Nomon Manager PreviewRegistry pre-populated
  * with built-in ecosystem renderers.
  *
@@ -960,5 +1112,6 @@ export function createNomonPreviewRegistry() {
         .register('file@nomon.local', drawFilePreview)
         .register('clip@nomon.local', drawClipPreview)
         .register('focus@nomon.local', drawFocusPreview)
+        .register('shelf@nomon.local', drawShelfPreview)
         .register('salah@nomon.local', drawSalahPreview);
 }

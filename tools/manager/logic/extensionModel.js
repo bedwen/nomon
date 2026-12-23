@@ -103,6 +103,23 @@ export function formatVersion(version, versionName = null) {
 }
 
 /**
+ * Resolves an optional subtle release-channel badge label (e.g. "Beta") for an extension.
+ *
+ * @param {object|null|undefined} meta
+ * @param {object|null|undefined} [shellInfo=null]
+ * @returns {string|null}
+ */
+export function resolveExtensionBadge(meta = null, shellInfo = null) {
+    const rawBeta = meta?.beta !== undefined
+        ? meta.beta
+        : (shellInfo ? unpackVariant(shellInfo.beta) : false);
+    if (rawBeta === true)
+        return 'Beta';
+
+    return null;
+}
+
+/**
  * Resolves the UI status pill, detail message, and toggle eligibility for an extension.
  *
  * @param {object} params
@@ -397,6 +414,7 @@ export function mergeAndSortExtensions(
             meta.version ?? shellVersion,
             meta['version-name'] ?? shellVersionName
         );
+        const badgeLabel = resolveExtensionBadge(meta, shellInfo);
 
         const status = resolveExtensionStatus({
             installedOnDisk: entry.installedOnDisk,
@@ -412,6 +430,7 @@ export function mergeAndSortExtensions(
             displayName,
             description,
             versionLabel,
+            badgeLabel,
             inRepo: Boolean(entry.repoMeta),
             inShell: Boolean(shellInfo),
             installedOnDisk: entry.installedOnDisk,

@@ -1,0 +1,560 @@
+/**
+ * extensions/shelf/services/shelfManagerService.js
+ *
+ * Orchestrates Nomon Shelf items, GSettings options, async owner-only storage,
+ * bounded image caching, missing-file verification, and item activation.
+ * Zero static GNOME Shell imports so it can be unit-tested in standalone GJS.
+ */
+
+import GLib from 'gi://GLib';
+
+import {watchSettings} from '../lib/shared/settings.js';
+import {
+    DEFAULT_MAX_IMAGE_BYTES,
+    ITEM_KINDS,
+    MAX_TOTAL_IMAGE_CACHE_BYTES,
+    OVERFLOW_POLICIES,
+    createShelfItem,
+    validateBase64ImageInput,
+    validateFileUri,
+    validateImagePayload,
+    verifyImageMagicBytes,
+} from '../logic/shelfItemLogic.js';
+import {
+    addItemToShelf,
+    clampSlotCount,
+    clearShelfItems,
+    markMissingFiles,
+    normalizeOverflowPolicy,
+    removeItemById,
+    resizeShelfCapacity,
+    togglePinItem,
+} from '../logic/shelfStoreLogic.js';
+
+const WATCHED_KEYS = [
+    'slot-count',
+    'overflow-policy',
+    'remove-on-drag-out',
+    'max-image-size-mb',
+    'persist-items',
+];
+
+export class ShelfManagerService {
+    constructor(tracker, settings, storage, {
+        onStateChanged = null,
+        setClipboardText = null,
+        setClipboardImage = null,
+        openLocalUri = null,
+    } = {}) {
+        this._tracker = tracker;
+        this._settings = settings;
+        this._storage = storage;
+        this._onStateChanged = onStateChanged;
+        this._setClipboardText = setClipboardText;
+        this._setClipboardImage = setClipboardImage;
+        this._openLocalUri = openLocalUri;
+
+        this._items = [];
+        this._slotCount = clampSlotCount(settings?.get_int?.('slot-count'));
+        this._overflowPolicy = normalizeOverflowPolicy(settings?.get_string?.('overflow-policy'));
+        this._removeOnDragOut = Boolean(settings?.get_boolean?.('remove-on-drag-out') ?? true);
+        this._maxImageBytes = this._readMaxImageBytes();
+        this._persistItems = Boolean(settings?.get_boolean?.('persist-items') ?? true);
+        this._disposed = false;
+        this._seq = 0;
+        this._mutationEpoch = 0;
+        this._persistInFlight = false;
+        this._persistDirty = false;
+        this._persistPromise = Promise.resolve();
+
+        if (this._settings && typeof this._settings.connect === 'function') {
+            watchSettings(this._tracker, this._settings, WATCHED_KEYS, key => {
+                this._handleSettingChanged(key);
+            }, {immediate: false});
+        }
+
+        this._tracker.addCleanup(() => {
+            this._disposed = true;
+            this._onStateChanged = null;
+            this._setClipboardText = null;
+            this._setClipboardImage = null;
+            this._openLocalUri = null;
+        });
+
+        this._hydrateAsync().catch(() => {});
+    }
+
+    _readMaxImageBytes() {
+        const mb = this._settings?.get_int?.('max-image-size-mb');
+        if (typeof mb !== 'number' || !Number.isFinite(mb) || mb < 1)
+            return DEFAULT_MAX_IMAGE_BYTES;
+        return Math.min(25, Math.max(1, Math.round(mb))) * 1024 * 1024;
+    }
+
+    _nextId(prefix = 'item') {
+        this._seq += 1;
+        return `${prefix}-${Date.now()}-${this._seq}`;
+    }
+
+    getState() {
+        return {
+            available: true,
+            slotCount: this._slotCount,
+            overflowPolicy: this._overflowPolicy,
+            removeOnDragOut: this._removeOnDragOut,
+            items: this._items.map(item => ({...item})),
+        };
+    }
+
+    _totalImageCacheBytes(items = this._items) {
+        let total = 0;
+        for (const entry of items) {
+            if (entry?.kind === ITEM_KINDS.IMAGE && Number.isFinite(entry.byteLength) && entry.byteLength > 0)
+                total += entry.byteLength;
+        }
+        return total;
+    }
+
+    _emit() {
+        if (this._disposed)
+            return;
+        this._onStateChanged?.(this.getState());
+    }
+
+    async _hydrateAsync() {
+        if (this._disposed || !this._storage)
+            return;
+        const startEpoch = this._mutationEpoch;
+        const cancellable = this._tracker.createCancellable();
+        try {
+            if (this._persistItems) {
+                const loaded = await this._storage.loadItems({
+                    slotCount: this._slotCount,
+                    maxImageBytes: this._maxImageBytes,
+                    cancellable,
+                });
+                if (this._disposed || this._mutationEpoch !== startEpoch)
+                    return;
+                this._items = loaded;
+            }
+            if (this._disposed || this._mutationEpoch !== startEpoch)
+                return;
+            await this._storage.cleanupOrphanImages(this._items, cancellable);
+            if (this._disposed || this._mutationEpoch !== startEpoch)
+                return;
+            await this.refreshFileStatus();
+            if (!this._disposed)
+                this._emit();
+        } catch {
+            if (!this._disposed)
+                this._emit();
+        } finally {
+            this._tracker.releaseCancellable(cancellable);
+        }
+    }
+
+    _persistAsync() {
+        if (this._disposed || !this._storage)
+            return;
+        this._persistDirty = true;
+        if (this._persistInFlight)
+            return;
+
+        this._persistInFlight = true;
+        this._persistPromise = this._persistPromise.then(async () => {
+            try {
+                while (this._persistDirty && !this._disposed && this._storage) {
+                    this._persistDirty = false;
+                    const snapshot = this._items.map(item => ({...item}));
+                    const shouldPersist = this._persistItems;
+                    const cancellable = this._tracker.createCancellable();
+                    try {
+                        if (shouldPersist)
+                            await this._storage.saveItems(snapshot, cancellable);
+                        else
+                            await this._storage.deleteStateFile(cancellable);
+                    } catch {
+                        // Best-effort persistence
+                    } finally {
+                        this._tracker.releaseCancellable(cancellable);
+                    }
+                }
+            } finally {
+                this._persistInFlight = false;
+            }
+        });
+    }
+
+    _deleteImagesForItems(removedItems = []) {
+        if (this._disposed || !this._storage)
+            return;
+        const filenames = removedItems
+            .filter(item => item?.kind === ITEM_KINDS.IMAGE && item.imageFile)
+            .map(item => item.imageFile);
+        if (filenames.length === 0)
+            return;
+        const cancellable = this._tracker.createCancellable();
+        this._storage.deleteImages(filenames, cancellable)
+            .catch(() => {})
+            .finally(() => this._tracker.releaseCancellable(cancellable));
+    }
+
+    _handleSettingChanged(key) {
+        if (this._disposed || !this._settings)
+            return;
+
+        if (key === 'slot-count') {
+            this._mutationEpoch += 1;
+            this._slotCount = clampSlotCount(this._settings.get_int('slot-count'));
+            const resized = resizeShelfCapacity(this._items, this._slotCount);
+            this._items = resized.items;
+            this._deleteImagesForItems(resized.evicted);
+            this._persistAsync();
+            this._emit();
+            return;
+        }
+
+        if (key === 'overflow-policy') {
+            this._overflowPolicy = normalizeOverflowPolicy(this._settings.get_string('overflow-policy'));
+            this._emit();
+            return;
+        }
+
+        if (key === 'remove-on-drag-out') {
+            this._removeOnDragOut = Boolean(this._settings.get_boolean('remove-on-drag-out'));
+            this._emit();
+            return;
+        }
+
+        if (key === 'max-image-size-mb') {
+            this._maxImageBytes = this._readMaxImageBytes();
+            return;
+        }
+
+        if (key === 'persist-items') {
+            this._persistItems = Boolean(this._settings.get_boolean('persist-items'));
+            this._persistAsync();
+        }
+    }
+
+    async addFileUri(rawUri, slotIndex = -1) {
+        if (this._disposed)
+            return {ok: false, reason: 'disposed'};
+
+        const validated = validateFileUri(rawUri);
+        if (!validated.valid)
+            return {ok: false, reason: validated.reason};
+
+        const cancellable = this._tracker.createCancellable();
+        let exists = true;
+        let isDirectory = false;
+        try {
+            if (this._storage?.checkFileExistsAsync) {
+                const probe = await this._storage.checkFileExistsAsync(validated.path, cancellable);
+                exists = probe.exists;
+                isDirectory = probe.isDirectory;
+            }
+        } catch {
+            if (this._disposed)
+                return {ok: false, reason: 'disposed'};
+            exists = false;
+        } finally {
+            this._tracker.releaseCancellable(cancellable);
+        }
+
+        if (this._disposed)
+            return {ok: false, reason: 'disposed'};
+
+        const created = createShelfItem({
+            kind: ITEM_KINDS.FILE,
+            uri: validated.uri,
+            isDirectory,
+            missing: !exists,
+        }, {id: this._nextId('file')});
+
+        if (!created.ok)
+            return created;
+
+        const added = addItemToShelf(this._items, created.item, {
+            slotCount: this._slotCount,
+            overflowPolicy: this._overflowPolicy,
+            targetSlotIndex: slotIndex,
+        });
+        if (!added.ok)
+            return {ok: false, reason: added.reason};
+
+        this._mutationEpoch += 1;
+        this._items = added.items;
+        this._deleteImagesForItems(added.evicted);
+        this._persistAsync();
+        this._emit();
+        return {ok: true, item: added.item};
+    }
+
+    addText(text, slotIndex = -1) {
+        if (this._disposed)
+            return {ok: false, reason: 'disposed'};
+
+        const created = createShelfItem({
+            kind: ITEM_KINDS.TEXT,
+            text,
+        }, {id: this._nextId('text')});
+        if (!created.ok)
+            return created;
+
+        const added = addItemToShelf(this._items, created.item, {
+            slotCount: this._slotCount,
+            overflowPolicy: this._overflowPolicy,
+            targetSlotIndex: slotIndex,
+        });
+        if (!added.ok)
+            return {ok: false, reason: added.reason};
+
+        this._mutationEpoch += 1;
+        this._items = added.items;
+        this._deleteImagesForItems(added.evicted);
+        this._persistAsync();
+        this._emit();
+        return {ok: true, item: added.item};
+    }
+
+    async addImageBase64(mimeType, base64Data, label = '', slotIndex = -1) {
+        if (this._disposed)
+            return {ok: false, reason: 'disposed'};
+
+        const precheck = validateBase64ImageInput(mimeType, base64Data, this._maxImageBytes);
+        if (!precheck.valid)
+            return {ok: false, reason: precheck.reason};
+
+        if (this._overflowPolicy === OVERFLOW_POLICIES.REJECT && this._items.length >= this._slotCount)
+            return {ok: false, reason: 'full'};
+
+        let bytes;
+        try {
+            bytes = GLib.base64_decode(precheck.trimmed);
+        } catch {
+            return {ok: false, reason: 'invalid-base64'};
+        }
+
+        const validation = validateImagePayload({
+            mimeType: precheck.mimeType,
+            byteLength: bytes?.length ?? 0,
+            maxBytes: this._maxImageBytes,
+        });
+        if (!validation.valid)
+            return {ok: false, reason: validation.reason};
+
+        if (!verifyImageMagicBytes(validation.mimeType, bytes))
+            return {ok: false, reason: 'invalid-image-signature'};
+
+        const itemId = this._nextId('img');
+        const filename = `${itemId}.${validation.extension}`;
+        const created = createShelfItem({
+            kind: ITEM_KINDS.IMAGE,
+            mimeType: validation.mimeType,
+            imageFile: filename,
+            byteLength: bytes.length,
+            label,
+        }, {id: itemId, maxImageBytes: this._maxImageBytes});
+        if (!created.ok)
+            return created;
+
+        const projected = addItemToShelf(this._items, created.item, {
+            slotCount: this._slotCount,
+            overflowPolicy: this._overflowPolicy,
+            targetSlotIndex: slotIndex,
+        });
+        if (!projected.ok)
+            return {ok: false, reason: projected.reason};
+        if (this._totalImageCacheBytes(projected.items) > MAX_TOTAL_IMAGE_CACHE_BYTES)
+            return {ok: false, reason: 'cache-limit-exceeded'};
+
+        const cancellable = this._tracker.createCancellable();
+        try {
+            if (this._storage?.saveImageBytes)
+                await this._storage.saveImageBytes(filename, bytes, cancellable);
+        } catch {
+            return {ok: false, reason: 'storage-error'};
+        } finally {
+            this._tracker.releaseCancellable(cancellable);
+        }
+
+        if (this._disposed) {
+            this._deleteImagesForItems([created.item]);
+            return {ok: false, reason: 'disposed'};
+        }
+
+        const added = addItemToShelf(this._items, created.item, {
+            slotCount: this._slotCount,
+            overflowPolicy: this._overflowPolicy,
+            targetSlotIndex: slotIndex,
+        });
+        if (!added.ok) {
+            this._deleteImagesForItems([created.item]);
+            return {ok: false, reason: added.reason};
+        }
+        if (this._totalImageCacheBytes(added.items) > MAX_TOTAL_IMAGE_CACHE_BYTES) {
+            this._deleteImagesForItems([created.item]);
+            return {ok: false, reason: 'cache-limit-exceeded'};
+        }
+
+        this._mutationEpoch += 1;
+        this._items = added.items;
+        this._deleteImagesForItems(added.evicted);
+        this._persistAsync();
+        this._emit();
+        return {ok: true, item: added.item};
+    }
+
+    removeItem(id) {
+        if (this._disposed)
+            return false;
+        const res = removeItemById(this._items, id);
+        if (!res.removed)
+            return false;
+        this._mutationEpoch += 1;
+        this._items = res.items;
+        this._deleteImagesForItems([res.removed]);
+        this._persistAsync();
+        this._emit();
+        return true;
+    }
+
+    togglePin(id) {
+        if (this._disposed)
+            return false;
+        const res = togglePinItem(this._items, id);
+        if (!res.item)
+            return false;
+        this._mutationEpoch += 1;
+        this._items = res.items;
+        this._persistAsync();
+        this._emit();
+        return true;
+    }
+
+    clear() {
+        if (this._disposed)
+            return false;
+        const res = clearShelfItems(this._items, {keepPinned: false});
+        if (res.removed.length === 0)
+            return true;
+        this._mutationEpoch += 1;
+        this._items = res.items;
+        this._deleteImagesForItems(res.removed);
+        this._persistAsync();
+        this._emit();
+        return true;
+    }
+
+    async activateItem(id) {
+        if (this._disposed)
+            return false;
+        const item = this._items.find(entry => entry.id === id);
+        if (!item)
+            return false;
+
+        if (item.kind === ITEM_KINDS.TEXT) {
+            this._setClipboardText?.(item.text);
+            return true;
+        }
+
+        if (item.kind === ITEM_KINDS.IMAGE) {
+            if (!this._storage?.loadImageBytes || !item.imageFile)
+                return false;
+            const cancellable = this._tracker.createCancellable();
+            try {
+                const bytes = await this._storage.loadImageBytes(
+                    item.imageFile,
+                    this._maxImageBytes,
+                    cancellable
+                );
+                if (this._disposed || !bytes)
+                    return false;
+                this._setClipboardImage?.(item.mimeType, bytes);
+                return true;
+            } catch {
+                return false;
+            } finally {
+                this._tracker.releaseCancellable(cancellable);
+            }
+        }
+
+        if (item.kind === ITEM_KINDS.FILE) {
+            const cancellable = this._tracker.createCancellable();
+            let exists = !item.missing;
+            try {
+                if (this._storage?.checkFileExistsAsync && item.path) {
+                    const probe = await this._storage.checkFileExistsAsync(item.path, cancellable);
+                    exists = probe.exists;
+                }
+            } catch {
+                exists = false;
+            } finally {
+                this._tracker.releaseCancellable(cancellable);
+            }
+
+            if (this._disposed)
+                return false;
+
+            if (!exists) {
+                const missingSet = new Set(
+                    this._items
+                        .filter(entry => entry.kind === ITEM_KINDS.FILE && entry.missing)
+                        .map(entry => entry.id)
+                );
+                missingSet.add(item.id);
+                const updated = markMissingFiles(this._items, missingSet);
+                if (updated.changed) {
+                    this._items = updated.items;
+                    this._persistAsync();
+                    this._emit();
+                }
+                this._setClipboardText?.(item.path || item.uri);
+                return false;
+            }
+
+            this._setClipboardText?.(item.path || item.uri);
+            this._openLocalUri?.(item.uri);
+            return true;
+        }
+
+        return false;
+    }
+
+    async refreshFileStatus() {
+        if (this._disposed || !this._storage?.checkFileExistsAsync)
+            return false;
+
+        const fileItems = this._items.filter(item => item.kind === ITEM_KINDS.FILE && item.path);
+        if (fileItems.length === 0)
+            return true;
+
+        const cancellable = this._tracker.createCancellable();
+        const missingIds = new Set();
+        try {
+            for (const item of fileItems) {
+                if (this._disposed || cancellable.is_cancelled())
+                    return false;
+                const probe = await this._storage.checkFileExistsAsync(item.path, cancellable);
+                if (!probe.exists)
+                    missingIds.add(item.id);
+            }
+        } catch {
+            return false;
+        } finally {
+            this._tracker.releaseCancellable(cancellable);
+        }
+
+        if (this._disposed)
+            return false;
+
+        const updated = markMissingFiles(this._items, missingIds);
+        if (updated.changed) {
+            this._items = updated.items;
+            this._persistAsync();
+            this._emit();
+        }
+        return true;
+    }
+}
