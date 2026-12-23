@@ -226,6 +226,23 @@ const ICON_PAUSE = '<rect x="3.5" y="2.5" width="3" height="11" rx="0.9"/><rect 
 const ICON_VOLUME = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/>';
 const ICON_VOLUME_MUTED = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M10.8 6l3.4 4M14.2 6l-3.4 4"/>';
 
+function updateSvgIcon(container, iconState, innerMarkup, svgAttrs) {
+    if (!container)
+        return;
+    let svg = container.querySelector('svg');
+    if (container.dataset.iconState === iconState && svg)
+        return;
+    if (!svg) {
+        svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        for (const [attr, value] of Object.entries(svgAttrs))
+            svg.setAttribute(attr, value);
+        container.textContent = '';
+        container.appendChild(svg);
+    }
+    svg.innerHTML = innerMarkup;
+    container.dataset.iconState = iconState;
+}
+
 function formatMMSS(totalSec) {
     const safe = Math.max(0, Math.round(totalSec));
     const m = Math.floor(safe / 60);
@@ -400,7 +417,8 @@ function renderClipList() {
     if (filtered.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'clip-empty';
-        empty.textContent = 'No clipboard entries match.';
+        const hasFilter = state.clipFilter !== 'all' || q.length > 0;
+        empty.textContent = hasFilter ? 'No matching entries' : 'No clipboard entries yet';
         clipList.appendChild(empty);
         return;
     }
@@ -416,6 +434,11 @@ function renderClipList() {
             swatch.className = 'clip-swatch';
             swatch.style.backgroundColor = item.color;
             row.appendChild(swatch);
+        } else if (item.kind === 'image') {
+            const thumb = document.createElement('span');
+            thumb.className = 'clip-thumb';
+            thumb.setAttribute('aria-hidden', 'true');
+            row.appendChild(thumb);
         } else {
             const icon = document.createElement('span');
             icon.className = 'clip-lead-icon';
@@ -888,7 +911,7 @@ function render() {
     expInsetBtn.setAttribute('aria-pressed', String(state.insetEnabled));
     const autoTileActive = state.inset;
     expAutoTileBtn.disabled = false;
-    expAutoTileBtn.removeAttribute('aria-disabled');
+    expAutoTileBtn.setAttribute('aria-disabled', 'false');
     expAutoTileBtn.classList.toggle('is-active', autoTileActive);
     expAutoTileBtn.setAttribute('aria-pressed', String(autoTileActive));
 
@@ -900,7 +923,20 @@ function render() {
     expMuteBtn.setAttribute('aria-pressed', String(state.muted));
     expMuteBtn.setAttribute('aria-label', state.muted ? 'Unmute audio' : 'Mute audio');
     expMuteBtn.title = state.muted ? 'Unmute audio' : 'Mute audio';
-    expMuteBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">${state.muted ? ICON_VOLUME_MUTED : ICON_VOLUME}</svg>`;
+    updateSvgIcon(
+        expMuteBtn,
+        state.muted ? 'muted' : 'unmuted',
+        state.muted ? ICON_VOLUME_MUTED : ICON_VOLUME,
+        {
+            width: '14',
+            height: '14',
+            viewBox: '0 0 16 16',
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-width': '1.4',
+            'stroke-linecap': 'round',
+        }
+    );
 
     expNotifCard.style.display = state.notifCount > 0 ? '' : 'none';
     expNotifCount.textContent = `Notifications (${state.notifCount})`;
@@ -909,12 +945,24 @@ function render() {
     // Stage modes
     stage.classList.toggle('is-fullscreen', state.fullscreen);
     stage.classList.toggle('is-inset', autoTileActive && !state.fullscreen);
+    stage.classList.toggle('is-inset-off', !state.insetEnabled && !state.fullscreen);
     dockFocusItem?.classList.toggle('is-running', autoTileActive || isRunning || isPaused);
 
     // Media play/pause + track sync across Island and GNOME Music
     const mediaIcon = state.mediaPlaying ? ICON_PAUSE : ICON_PLAY;
-    expMediaPlayBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">${mediaIcon}</svg>`;
-    gnomePlayCircle.innerHTML = `<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">${mediaIcon}</svg>`;
+    const mediaState = state.mediaPlaying ? 'playing' : 'paused';
+    updateSvgIcon(expMediaPlayBtn, mediaState, mediaIcon, {
+        width: '12',
+        height: '12',
+        viewBox: '0 0 16 16',
+        fill: 'currentColor',
+    });
+    updateSvgIcon(gnomePlayCircle, mediaState, mediaIcon, {
+        width: '10',
+        height: '10',
+        viewBox: '0 0 16 16',
+        fill: 'currentColor',
+    });
     expMediaTitle.textContent = track.title;
     expMediaArtist.textContent = track.artist;
     gnomeMusicTitle.textContent = track.title;
@@ -1121,12 +1169,14 @@ expPillResetBtn.addEventListener('click', () => {
     render();
 });
 stage.addEventListener('click', event => {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    const isInside = el => Boolean(el && (path.length ? path.includes(el) : el.contains(event.target)));
     let dirty = false;
-    if (state.focusTagMenuOpen && !fappTagDropdown.contains(event.target)) {
+    if (state.focusTagMenuOpen && !isInside(fappTagDropdown)) {
         state.focusTagMenuOpen = false;
         dirty = true;
     }
-    if (state.expanded && !islandShell.contains(event.target)) {
+    if (state.expanded && !isInside(islandShell)) {
         state.expanded = false;
         state.editPillOpen = false;
         dirty = true;
