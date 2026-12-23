@@ -7,6 +7,8 @@
  * teardown in disable().
  */
 
+import St from 'gi://St';
+
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -34,6 +36,7 @@ import {SalahExtensionService} from './services/salahExtensionService.js';
 import {ScreenRecordingService} from './services/screenRecordingService.js';
 import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
+import {ThemeService} from './services/themeService.js';
 import {TopEdgeBarrier} from './services/topEdgeBarrier.js';
 import {UnredirectInhibitor} from './services/unredirectInhibitor.js';
 import {VolumeService} from './services/volumeService.js';
@@ -247,6 +250,11 @@ export default class DynamicIslandExtension extends Extension {
                     notificationService?.dismiss(item);
                 shell?.dismissPushNotification?.();
             },
+            onAction: (item, action) => {
+                if (item && action)
+                    notificationService?.invokeAction(item, action);
+                shell?.dismissPushNotification?.();
+            },
         });
 
         pillEditorView = new PillEditorView(this._tracker, {
@@ -311,11 +319,30 @@ export default class DynamicIslandExtension extends Extension {
             edgeBarrier,
             unredirectInhibitor,
             tooltip,
-            onVolumeStep: delta => volumeService?.step(delta),
+            onVolumeStep: delta => {
+                const state = volumeService?.step(delta);
+                if (state && compactView.showVolumeFeedback(state, {
+                    onHide: () => shell?.relayout(true, 'resize'),
+                }))
+                    shell?.relayout(true, 'resize');
+            },
             onWorkspaceStep: delta => workspaceService?.switchRelative(delta),
-            onVisibilityChanged: visible => statsService?.setSuspended(!visible),
+            onVisibilityChanged: visible => {
+                if (!visible)
+                    statsService?.setSuspended(true);
+                else
+                    statsService?.setVisible?.(shell?.isCompactStatsVisible?.() ?? true);
+            },
             onCompactStatsVisibilityChanged: visible => statsService?.setVisible?.(visible),
             onGeometryChanged: rect => companions?.getService('focus')?.reportHostAnchor(rect),
+        });
+
+        new ThemeService(this._tracker, themeState => {
+            shell.setThemeState(themeState);
+            tooltip.setThemeState(themeState);
+        }, {
+            stSettings: St.Settings?.get?.() ?? null,
+            preferLightEnum: St.SystemColorScheme?.PREFER_LIGHT ?? null,
         });
 
         workspaceService = new WorkspaceService(this._tracker, workspaceState => {
@@ -331,6 +358,7 @@ export default class DynamicIslandExtension extends Extension {
             if (compactView.updateStats(statsState))
                 shell.relayout(true, 'resize');
         });
+        statsService.setVisible(shell.isCompactStatsVisible());
 
         volumeService = new VolumeService(this._tracker, volumeState => {
             quickControlsSection.updateVolume(volumeState);
@@ -420,6 +448,11 @@ export default class DynamicIslandExtension extends Extension {
             fullscreenService.sync();
         });
         this._tracker.connect(Main.overview, 'hiding', () => {
+            shell.setOverviewActive(false);
+            fullscreenService.sync();
+        });
+        this._tracker.connect(Main.overview, 'hidden', () => {
+            panelController.sync(false);
             shell.setOverviewActive(false);
             fullscreenService.sync();
         });

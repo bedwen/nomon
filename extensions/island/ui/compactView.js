@@ -38,6 +38,8 @@ const WORKSPACE_BADGE_EXTRA_WIDTH = 32;
 const WORKSPACE_DOTS_BASE_EXTRA_WIDTH = 24;
 const WORKSPACE_DOT_STEP_WIDTH = 10;
 const QUICK_ICON_EXTRA_WIDTH = 26;
+const VOLUME_FEEDBACK_EXTRA_WIDTH = 56;
+const VOLUME_FEEDBACK_DURATION_MS = 1200;
 const HOT_THRESHOLD_PERCENT = 85;
 const HOT_THRESHOLD_CELSIUS = 85;
 
@@ -52,6 +54,7 @@ export class CompactView {
         onFocusToggle,
         tooltip = null,
     } = {}) {
+        this._tracker = tracker;
         this._tooltip = tooltip;
         this._pillItems = [...DEFAULT_PILL_ITEMS];
         this._pillItemSet = new Set(this._pillItems);
@@ -76,6 +79,9 @@ export class CompactView {
         this._dndEnabled = false;
         this._interactiveButtons = [];
         this._itemActors = new Map();
+        this._volumeFeedbackTimer = 0;
+        this._volumeFeedbackVisible = false;
+        this._volumeFeedbackTextLength = 0;
         this._destroyed = false;
 
         this.actor = new St.BoxLayout({
@@ -88,6 +94,7 @@ export class CompactView {
         this.actor.set_pivot_point(0.5, 0.5);
         tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
+            this._cancelVolumeFeedbackTimer();
         });
 
         this._liveActivity = new CompactLiveActivityView(tracker, {
@@ -188,6 +195,7 @@ export class CompactView {
             workspaceExtra +
             (this._pillItemSet.has('battery') && this._batteryPresent ? BATTERY_EXTRA_WIDTH : 0) +
             (this._pillItemSet.has('notifications') && this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0) +
+            (this._volumeFeedbackVisible ? VOLUME_FEEDBACK_EXTRA_WIDTH : 0) +
             this._liveActivity.getExtraWidth() +
             quickIconsExtra;
         return Math.round(logicalExtra * safeScale);
@@ -394,6 +402,27 @@ export class CompactView {
         // Attach all persistent item actors to _infoRow once
         for (const actor of this._itemActors.values())
             this._infoRow.add_child(actor);
+
+        // Transient inline volume-scroll feedback badge (hidden until wheel scroll)
+        this._volumeFeedbackBox = new St.BoxLayout({
+            style_class: 'nomon-island-volume-feedback',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._volumeFeedbackIcon = new St.Icon({
+            style_class: 'nomon-island-volume-feedback-icon',
+            icon_name: 'audio-volume-high-symbolic',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._volumeFeedbackLabel = new St.Label({
+            style_class: 'nomon-island-volume-feedback-label',
+            text: '',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._volumeFeedbackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        this._volumeFeedbackBox.add_child(this._volumeFeedbackIcon);
+        this._volumeFeedbackBox.add_child(this._volumeFeedbackLabel);
+        this._infoRow.add_child(this._volumeFeedbackBox);
 
         this._infoGroup.add_child(this._infoRow);
         this.actor.add_child(this._infoGroup);
@@ -669,6 +698,60 @@ export class CompactView {
         const nextVisible = this._pillItemSet.has('volume');
         this._volumeBtn.visible = nextVisible;
         return prevVisible !== nextVisible;
+    }
+
+    _cancelVolumeFeedbackTimer() {
+        if (this._volumeFeedbackTimer) {
+            this._tracker?.removeSource?.(this._volumeFeedbackTimer);
+            this._volumeFeedbackTimer = 0;
+        }
+    }
+
+    /**
+     * Briefly shows an inline volume percentage indicator inside the compact
+     * capsule after scrolling the wheel over the pill, then auto-hides.
+     * Returns true when layout width/visibility changed.
+     */
+    showVolumeFeedback({percentage = 0, muted = false, iconName = null} = {}, {
+        onHide = null,
+        durationMs = VOLUME_FEEDBACK_DURATION_MS,
+    } = {}) {
+        if (!this._isAlive() || isObjectDisposed(this._volumeFeedbackBox))
+            return false;
+
+        const safePct = Math.max(0, Math.min(100, Math.round(Number(percentage) || 0)));
+        const isMuted = Boolean(muted) || safePct <= 0;
+        const resolvedIcon = iconName || (isMuted
+            ? 'audio-volume-muted-symbolic'
+            : 'audio-volume-high-symbolic');
+        const nextText = isMuted ? 'Mute' : `${safePct}%`;
+
+        const prevVisible = this._volumeFeedbackVisible;
+        const prevLength = this._volumeFeedbackTextLength;
+
+        if (!isObjectDisposed(this._volumeFeedbackIcon))
+            this._volumeFeedbackIcon.icon_name = resolvedIcon;
+        if (!isObjectDisposed(this._volumeFeedbackLabel))
+            this._volumeFeedbackLabel.text = nextText;
+
+        this._volumeFeedbackVisible = true;
+        this._volumeFeedbackTextLength = nextText.length;
+        this._volumeFeedbackBox.visible = true;
+
+        this._cancelVolumeFeedbackTimer();
+        const timeoutMs = Math.max(100, Number(durationMs) || VOLUME_FEEDBACK_DURATION_MS);
+        this._volumeFeedbackTimer = this._tracker.timeout(timeoutMs, () => {
+            this._volumeFeedbackTimer = 0;
+            if (!this._isAlive() || isObjectDisposed(this._volumeFeedbackBox))
+                return false;
+            this._volumeFeedbackVisible = false;
+            this._volumeFeedbackTextLength = 0;
+            this._volumeFeedbackBox.visible = false;
+            onHide?.();
+            return false;
+        });
+
+        return !prevVisible || prevLength !== nextText.length;
     }
 
     updateDnd({available = true, enabled = false} = {}) {

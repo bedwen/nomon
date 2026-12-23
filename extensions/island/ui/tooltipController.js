@@ -14,6 +14,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {ISLAND_THEME_CLASSES} from '../logic/themeLogic.js';
 import {
     TOOLTIP_DELAY_MS,
     TOOLTIP_EDGE_MARGIN_PX,
@@ -32,6 +33,7 @@ export class HoverTooltipController {
         this._pendingActor = null;
         this._activeActor = null;
         this._label = null;
+        this._themeState = {isLight: false, isHighContrast: false};
         this._destroyed = false;
 
         this._scope.addCleanup(() => {
@@ -141,7 +143,31 @@ export class HoverTooltipController {
             this._label = null;
         });
         uiGroup.add_child(this._label);
+        this._applyThemeToLabel();
         return this._label;
+    }
+
+    setThemeState({isLight = false, isHighContrast = false} = {}) {
+        this._themeState = {
+            isLight: Boolean(isLight),
+            isHighContrast: Boolean(isHighContrast),
+        };
+        this._applyThemeToLabel();
+    }
+
+    _applyThemeToLabel() {
+        if (!isActorAlive(this._label))
+            return;
+
+        if (this._themeState.isLight)
+            this._label.add_style_class_name(ISLAND_THEME_CLASSES.LIGHT);
+        else
+            this._label.remove_style_class_name(ISLAND_THEME_CLASSES.LIGHT);
+
+        if (this._themeState.isHighContrast)
+            this._label.add_style_class_name(ISLAND_THEME_CLASSES.HIGH_CONTRAST);
+        else
+            this._label.remove_style_class_name(ISLAND_THEME_CLASSES.HIGH_CONTRAST);
     }
 
     _findMonitorForPoint(x, y) {

@@ -148,16 +148,17 @@ export class VolumeService {
 
     setLevel(level) {
         if (this._disposed || !this._control || isObjectDisposed(this._control))
-            return;
+            return null;
 
         const maxNorm = this._control.get_vol_max_norm();
         if (!this._stream || isObjectDisposed(this._stream) || !maxNorm)
-            return;
+            return null;
 
         const clamped = Math.max(0, Math.min(1, level));
         const targetVolume = Math.round(clamped * maxNorm);
+        const muted = targetVolume <= 0;
 
-        if (targetVolume <= 0) {
+        if (muted) {
             if (this._stream.volume > 0)
                 this._lastNonZeroVolume = this._stream.volume;
             this._stream.volume = 0;
@@ -170,18 +171,27 @@ export class VolumeService {
                 this._stream.change_is_muted(false);
         }
         this._stream.push_volume();
+
+        const effectiveLevel = muted ? 0 : targetVolume / maxNorm;
+        return {
+            available: true,
+            level: effectiveLevel,
+            percentage: Math.round(effectiveLevel * 100),
+            muted,
+            iconName: this._iconFor(effectiveLevel, muted),
+        };
     }
 
     step(delta) {
         if (this._disposed || !this._control || isObjectDisposed(this._control))
-            return;
+            return null;
 
         const maxNorm = this._control.get_vol_max_norm();
         if (!this._stream || isObjectDisposed(this._stream) || !maxNorm)
-            return;
+            return null;
 
         const current = this._stream.is_muted ? 0 : this._stream.volume / maxNorm;
-        this.setLevel(current + delta);
+        return this.setLevel(current + delta);
     }
 
     toggleMute() {

@@ -13,6 +13,7 @@ import {FullscreenStateMachine} from '../logic/fullscreenPolicy.js';
 
 export const FULLSCREEN_PEEK_GRACE_MS = 1800;
 export const FULLSCREEN_REHIDE_DELAY_MS = 500;
+export const CORRIDOR_WATCH_INTERVAL_MS = 250;
 
 export class FullscreenRevealCoordinator {
     constructor(scope, settings, {
@@ -20,6 +21,8 @@ export class FullscreenRevealCoordinator {
         unredirectInhibitor = null,
         scopedUnredirect = false,
         initialInOverview = false,
+        corridorWatchIntervalMs = CORRIDOR_WATCH_INTERVAL_MS,
+        rehideDelayMs = FULLSCREEN_REHIDE_DELAY_MS,
         hasLivePill = () => false,
         getPill = () => null,
         getStage = () => globalThis.global?.stage ?? null,
@@ -42,6 +45,8 @@ export class FullscreenRevealCoordinator {
         this._settings = settings;
         this._geometry = geometry;
         this._unredirectInhibitor = unredirectInhibitor;
+        this._corridorWatchIntervalMs = Math.max(10, Number(corridorWatchIntervalMs) || CORRIDOR_WATCH_INTERVAL_MS);
+        this._rehideDelayMs = Math.max(10, Number(rehideDelayMs) || FULLSCREEN_REHIDE_DELAY_MS);
         this._hasLivePill = hasLivePill;
         this._getPill = getPill;
         this._getStage = getStage;
@@ -72,6 +77,7 @@ export class FullscreenRevealCoordinator {
         this._hiddenForFullscreen = false;
         this._revealMonitorScope = null;
         this._fullscreenHideTimer = 0;
+        this._corridorWatchTimer = 0;
         this._destroyed = false;
     }
 
@@ -92,6 +98,45 @@ export class FullscreenRevealCoordinator {
             this._scope.removeSource(this._fullscreenHideTimer);
             this._fullscreenHideTimer = 0;
         }
+    }
+
+    _cancelCorridorWatchTimer() {
+        if (this._corridorWatchTimer) {
+            this._scope.removeSource(this._corridorWatchTimer);
+            this._corridorWatchTimer = 0;
+        }
+    }
+
+    _ensureCorridorWatchTimer() {
+        if (this._corridorWatchTimer || !this._hasLivePill() || !this._fullscreenState.shouldMonitorPointer)
+            return;
+
+        this._corridorWatchTimer = this._scope.timeout(this._corridorWatchIntervalMs, () => {
+            this._corridorWatchTimer = 0;
+            if (!this._hasLivePill() || !this._fullscreenState.shouldMonitorPointer)
+                return false;
+
+            const pill = this._getPill();
+            if (pill.hover)
+                return false;
+
+            const pointerHolding = this.isPointerHoldingReveal();
+            if (pointerHolding) {
+                this._ensureCorridorWatchTimer();
+                return false;
+            }
+
+            if (!this._fullscreenHideTimer) {
+                const {mode, menuOpen} = this._getState();
+                if (this._fullscreenState.canRehide({
+                    mode,
+                    menuOpen,
+                    pointerHolding: false,
+                }))
+                    this.scheduleFullscreenRehide(this._rehideDelayMs);
+            }
+            return false;
+        });
     }
 
     isPointerHoldingReveal({pointerX = null, pointerY = null, ignorePillHover = false} = {}) {
@@ -157,6 +202,7 @@ export class FullscreenRevealCoordinator {
     }
 
     _disposeFullscreenPointerMonitor() {
+        this._cancelCorridorWatchTimer();
         if (this._revealMonitorScope) {
             this._revealMonitorScope.dispose();
             this._revealMonitorScope = null;
@@ -187,14 +233,22 @@ export class FullscreenRevealCoordinator {
             const [px, py] = event.get_coords();
             if (this.isPointerHoldingReveal({pointerX: px, pointerY: py})) {
                 this.cancelFullscreenHideTimer();
-            } else if (!this._fullscreenHideTimer) {
-                const {mode, menuOpen} = this._getState();
-                if (this._fullscreenState.canRehide({
-                    mode,
-                    menuOpen,
-                    pointerHolding: false,
-                }))
-                    this.scheduleFullscreenRehide(FULLSCREEN_REHIDE_DELAY_MS);
+                const pill = this._getPill();
+                if (pill?.hover)
+                    this._cancelCorridorWatchTimer();
+                else
+                    this._ensureCorridorWatchTimer();
+            } else {
+                this._cancelCorridorWatchTimer();
+                if (!this._fullscreenHideTimer) {
+                    const {mode, menuOpen} = this._getState();
+                    if (this._fullscreenState.canRehide({
+                        mode,
+                        menuOpen,
+                        pointerHolding: false,
+                    }))
+                        this.scheduleFullscreenRehide(this._rehideDelayMs);
+                }
             }
 
             return this._eventPropagate;
@@ -232,8 +286,10 @@ export class FullscreenRevealCoordinator {
     setOverview(inOverview) {
         const prevPhase = this._fullscreenState.phase;
         const snapshot = this._fullscreenState.setOverview(inOverview);
-        if (prevPhase !== snapshot.phase)
+        if (prevPhase !== snapshot.phase) {
             this.cancelFullscreenHideTimer();
+            this._cancelCorridorWatchTimer();
+        }
         return snapshot;
     }
 
@@ -302,6 +358,7 @@ export class FullscreenRevealCoordinator {
             return result;
 
         this.cancelFullscreenHideTimer();
+        this._cancelCorridorWatchTimer();
         if (result.revealed) {
             this._onCollapseToCompact?.();
             this._onSyncMicroCapsule?.({animate: false});
@@ -375,5 +432,6 @@ export class FullscreenRevealCoordinator {
         this._disposeFullscreenPointerMonitor();
         this._unredirectInhibitor?.dispose?.();
         this.cancelFullscreenHideTimer();
+        this._cancelCorridorWatchTimer();
     }
 }

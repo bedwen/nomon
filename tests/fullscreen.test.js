@@ -17,11 +17,13 @@ import {
     assertEqual,
     describe,
     runSuites,
+    sleep,
     test,
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {UnredirectInhibitor} from '../extensions/island/services/unredirectInhibitor.js';
+import {FullscreenRevealCoordinator} from '../extensions/island/ui/fullscreenRevealCoordinator.js';
 import {
     DEFAULT_HOLD_CORRIDOR_MARGIN_X,
     DEFAULT_HOLD_CORRIDOR_MARGIN_Y,
@@ -1055,6 +1057,124 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'stylesheet.css must define expanded top-hugging corner styling');
         assert(cssSrc.includes('border-top-width: 0;'),
             'stylesheet.css must remove top border in top-hugging mode');
+    });
+
+    test('FullscreenRevealCoordinator Wayland corridor watchdog rehides pill and releases unredirect when pointer leaves without stage motion events', async () => {
+        const tracker = new ResourceTracker();
+        let stageNextId = 1;
+        const stageHandlers = new Map();
+        const stage = {
+            connect(signal, cb) {
+                const id = stageNextId++;
+                stageHandlers.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                stageHandlers.delete(id);
+            },
+            emit(signal, ...args) {
+                for (const entry of [...stageHandlers.values()]) {
+                    if (entry.signal === signal)
+                        entry.cb(this, ...args);
+                }
+            },
+        };
+
+        let pointer = [960, 12];
+        const pill = {
+            hover: false,
+            visible: true,
+            get_transformed_position: () => [885, 10],
+            get_transformed_size: () => [150, 32],
+        };
+        const compositor = {
+            disableCalls: 0,
+            enableCalls: 0,
+            disable_unredirect() { this.disableCalls += 1; },
+            enable_unredirect() { this.enableCalls += 1; },
+        };
+        const unredirectInhibitor = new UnredirectInhibitor(tracker, {
+            getCompositor: () => compositor,
+            isDisposed: () => false,
+        });
+
+        const visibilityEvents = [];
+        const coordinator = new FullscreenRevealCoordinator(tracker, {
+            get_boolean: () => true,
+        }, {
+            geometry: {
+                getPillBounds: () => ({x: 885, y: 10, width: 150, height: 32}),
+                getScaleFactor: () => 1,
+                getMonitorTopEdgeY: () => 0,
+                isPointerInTopMarginZone: ({pointerY}) => pointerY <= 50,
+            },
+            unredirectInhibitor,
+            scopedUnredirect: true,
+            corridorWatchIntervalMs: 20,
+            rehideDelayMs: 25,
+            hasLivePill: () => true,
+            getPill: () => pill,
+            getStage: () => stage,
+            getPointer: () => pointer,
+            getEdgeSegment: () => ({x: 885, y: 0, width: 150, height: 6}),
+            isUiGroupDisposed: () => false,
+            isObjectDisposed: () => false,
+            motionEventType: 7,
+            eventPropagate: false,
+            onFullscreenVisibilityChanged: info => {
+                visibilityEvents.push(info.shouldHide);
+                if (info.shouldHide)
+                    info.onHideComplete?.();
+                return info.shouldHide;
+            },
+            onSyncEdgeSensor: () => {},
+        });
+
+        // Enter fullscreen -> hides Island, unredirect stays enabled
+        coordinator.setFullscreenState({monitorInFullscreen: true, hideInFullscreen: true});
+        assertEqual(coordinator.hiddenForFullscreen, true);
+        assertEqual(compositor.disableCalls, 0);
+
+        // Reveal via edge hover -> disables unredirect while visible
+        coordinator.revealFromEdgeHover();
+        assertEqual(coordinator.hiddenForFullscreen, false);
+        assertEqual(compositor.disableCalls, 1);
+        assertEqual(compositor.enableCalls, 0);
+
+        // Pointer moves inside corridor (not hovering pill) -> cancels hide timer and starts watchdog
+        stage.emit('captured-event', {type: () => 7, get_coords: () => [960, 12]});
+        assertEqual(coordinator.hiddenForFullscreen, false);
+
+        // Now move pointer deep into fullscreen client WITHOUT emitting any stage MOTION event
+        pointer = [960, 500];
+        await sleep(90);
+
+        assertEqual(coordinator.hiddenForFullscreen, true,
+            'Wayland corridor watchdog should detect pointer exit and rehide the Island');
+        assertEqual(compositor.enableCalls, 1,
+            'Rehiding via watchdog should release UnredirectInhibitor');
+        assert(visibilityEvents.includes(true),
+            'Coordinator should notify visibility hide transition');
+
+        tracker.dispose();
+    });
+
+    test('FullscreenService and extension.js wire Overview hidden sync, cached hide-in-fullscreen, single-pass scan, and throttled window moves', async () => {
+        const [fsSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/island/services/fullscreenService.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
+
+        assert(fsSrc.includes("Main.overview, 'hidden'"),
+            'FullscreenService must connect Main.overview hidden signal to resync after Overview exit');
+        assert(extSrc.includes("Main.overview, 'hidden'") && extSrc.includes('panelController.sync(false)'),
+            'extension.js must connect Main.overview hidden signal and resync panel/shell/fullscreen');
+        assert(fsSrc.includes('this._hideInFullscreen =') && fsSrc.includes('changed::hide-in-fullscreen'),
+            'FullscreenService must cache hide-in-fullscreen and update it reactively');
+        assert(fsSrc.includes('_scanPrimaryMonitorWindows('),
+            'FullscreenService must combine covering and top-edge checks into a single-pass window scan');
+        assert(fsSrc.includes('_scheduleThrottledSync(') && fsSrc.includes('WINDOW_MOVE_THROTTLE_MS'),
+            'FullscreenService must throttle position-changed and size-changed scans');
     });
 });
 

@@ -13,16 +13,32 @@ import {
     isWindowTouchingTopEdge,
 } from '../logic/topEdgeGeometry.js';
 
+const WINDOW_MOVE_THROTTLE_MS = 100;
+
 export class FullscreenService {
-    constructor(tracker, settings, onChange, {isPanelHidden = null} = {}) {
+    constructor(tracker, settings, onChange, {
+        isPanelHidden = null,
+        moveThrottleMs = WINDOW_MOVE_THROTTLE_MS,
+    } = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._onChange = onChange;
         this._isPanelHidden = isPanelHidden;
+        this._moveThrottleMs = Math.max(0, Number(moveThrottleMs) || 0);
+        this._hideInFullscreen = Boolean(settings?.get_boolean?.('hide-in-fullscreen'));
+        this._hasSettingsSignal = typeof settings?.connect === 'function';
         this._lastState = null;
         this._disposed = false;
         this._windowScopes = new Map();
         this._syncIdleId = 0;
+        this._throttleTimerId = 0;
+
+        if (this._hasSettingsSignal) {
+            tracker.connect(settings, 'changed::hide-in-fullscreen', () => {
+                this._hideInFullscreen = Boolean(this._settings?.get_boolean?.('hide-in-fullscreen'));
+                this.sync();
+            });
+        }
 
         tracker.connect(global.display, 'in-fullscreen-changed', () => this.sync());
         tracker.connect(global.display, 'restacked', () => this.sync());
@@ -34,6 +50,8 @@ export class FullscreenService {
             this._scheduleSync();
         });
         tracker.connect(Main.layoutManager, 'monitors-changed', () => this.sync());
+        if (Main.overview && typeof Main.overview.connect === 'function')
+            tracker.connect(Main.overview, 'hidden', () => this._scheduleSync());
         if (global.workspace_manager) {
             tracker.connect(global.workspace_manager, 'active-workspace-changed', () => {
                 this.sync();
@@ -51,6 +69,10 @@ export class FullscreenService {
                 this._tracker?.removeSource?.(this._syncIdleId);
                 this._syncIdleId = 0;
             }
+            if (this._throttleTimerId) {
+                this._tracker?.removeSource?.(this._throttleTimerId);
+                this._throttleTimerId = 0;
+            }
             this._windowScopes.clear();
             this._lastState = null;
             this._onChange = null;
@@ -60,12 +82,44 @@ export class FullscreenService {
         });
     }
 
+    _cancelPendingTimers() {
+        if (this._syncIdleId) {
+            this._tracker?.removeSource?.(this._syncIdleId);
+            this._syncIdleId = 0;
+        }
+        if (this._throttleTimerId) {
+            this._tracker?.removeSource?.(this._throttleTimerId);
+            this._throttleTimerId = 0;
+        }
+    }
+
     _scheduleSync() {
         if (!this._isShellAlive() || this._syncIdleId)
             return;
 
+        if (this._throttleTimerId) {
+            this._tracker.removeSource(this._throttleTimerId);
+            this._throttleTimerId = 0;
+        }
+
         this._syncIdleId = this._tracker.idle(() => {
             this._syncIdleId = 0;
+            this.sync();
+            return false;
+        });
+    }
+
+    _scheduleThrottledSync() {
+        if (!this._isShellAlive() || this._syncIdleId || this._throttleTimerId)
+            return;
+
+        if (this._moveThrottleMs <= 0) {
+            this._scheduleSync();
+            return;
+        }
+
+        this._throttleTimerId = this._tracker.timeout(this._moveThrottleMs, () => {
+            this._throttleTimerId = 0;
             this.sync();
             return false;
         });
@@ -113,8 +167,8 @@ export class FullscreenService {
 
         const scope = this._tracker.createScope();
         this._windowScopes.set(win, scope);
-        scope.connect(win, 'position-changed', () => this._scheduleSync());
-        scope.connect(win, 'size-changed', () => this._scheduleSync());
+        scope.connect(win, 'position-changed', () => this._scheduleThrottledSync());
+        scope.connect(win, 'size-changed', () => this._scheduleThrottledSync());
         scope.connect(win, 'workspace-changed', () => this._scheduleSync());
         scope.connect(win, 'notify::minimized', () => this._scheduleSync());
         scope.connect(win, 'notify::fullscreen', () => this._scheduleSync());
@@ -187,98 +241,72 @@ export class FullscreenService {
         }
     }
 
-    hasPrimaryMonitorCoveringWindow() {
+    _scanPrimaryMonitorWindows({trackWindows = true} = {}) {
         if (!this._isShellAlive())
-            return false;
+            return {hasCoveringWindow: false, hasTopEdgeWindow: false};
 
         const ctx = this._getPrimaryMonitorContext();
         if (!ctx)
-            return false;
+            return {hasCoveringWindow: false, hasTopEdgeWindow: false};
 
         const {primaryIndex, primaryMonitor} = ctx;
         const windows = this._listActiveWorkspaceWindows();
 
+        let hasCoveringWindow = false;
+        let hasTopEdgeWindow = false;
+
         for (const win of windows) {
             if (!win || isObjectDisposed(win))
                 continue;
+            if (trackWindows)
+                this._trackWindow(win);
+            if (hasCoveringWindow && hasTopEdgeWindow)
+                continue;
+
             try {
                 if (!isEligibleTopEdgeWindow(this._extractWindowEligibilityInfo(win)))
                     continue;
                 if (typeof win.get_monitor === 'function' && win.get_monitor() !== primaryIndex)
                     continue;
 
-                if (typeof win.is_fullscreen === 'function' && win.is_fullscreen())
-                    return true;
-                if (typeof win.is_maximized === 'function' && win.is_maximized())
-                    return true;
-                if (win.maximized_horizontally && win.maximized_vertically)
-                    return true;
+                if ((typeof win.is_fullscreen === 'function' && win.is_fullscreen()) ||
+                    (typeof win.is_maximized === 'function' && win.is_maximized()) ||
+                    (win.maximized_horizontally && win.maximized_vertically)) {
+                    hasCoveringWindow = true;
+                    hasTopEdgeWindow = true;
+                    continue;
+                }
 
                 if (primaryMonitor && typeof win.get_frame_rect === 'function') {
                     const rect = win.get_frame_rect();
-                    if (rect &&
-                        rect.x <= primaryMonitor.x &&
-                        rect.y <= primaryMonitor.y &&
-                        rect.x + rect.width >= primaryMonitor.x + primaryMonitor.width &&
-                        rect.y + rect.height >= primaryMonitor.y + primaryMonitor.height)
-                        return true;
+                    if (rect) {
+                        if (!hasCoveringWindow &&
+                            rect.x <= primaryMonitor.x &&
+                            rect.y <= primaryMonitor.y &&
+                            rect.x + rect.width >= primaryMonitor.x + primaryMonitor.width &&
+                            rect.y + rect.height >= primaryMonitor.y + primaryMonitor.height) {
+                            hasCoveringWindow = true;
+                            hasTopEdgeWindow = true;
+                            continue;
+                        }
+                        if (!hasTopEdgeWindow && isWindowTouchingTopEdge(rect, primaryMonitor))
+                            hasTopEdgeWindow = true;
+                    }
                 }
             } catch {
                 // Window may have been destroyed during enumeration
             }
         }
 
-        return false;
+        return {hasCoveringWindow, hasTopEdgeWindow};
+    }
+
+    hasPrimaryMonitorCoveringWindow() {
+        return this._scanPrimaryMonitorWindows({trackWindows: false}).hasCoveringWindow;
     }
 
     hasPrimaryMonitorTopEdgeWindow() {
-        if (!this._isShellAlive())
-            return false;
-
-        const ctx = this._getPrimaryMonitorContext();
-        if (!ctx || !ctx.primaryMonitor)
-            return false;
-
-        const {primaryIndex, primaryMonitor} = ctx;
-        const windows = this._listActiveWorkspaceWindows();
-
-        let found = false;
-        for (const win of windows) {
-            if (!win || isObjectDisposed(win))
-                continue;
-            this._trackWindow(win);
-            if (found)
-                continue;
-            try {
-                if (!isEligibleTopEdgeWindow(this._extractWindowEligibilityInfo(win)))
-                    continue;
-                if (typeof win.get_monitor === 'function' && win.get_monitor() !== primaryIndex)
-                    continue;
-
-                if (typeof win.is_fullscreen === 'function' && win.is_fullscreen()) {
-                    found = true;
-                    continue;
-                }
-                if (typeof win.is_maximized === 'function' && win.is_maximized()) {
-                    found = true;
-                    continue;
-                }
-                if (win.maximized_horizontally && win.maximized_vertically) {
-                    found = true;
-                    continue;
-                }
-
-                if (typeof win.get_frame_rect === 'function') {
-                    const rect = win.get_frame_rect();
-                    if (isWindowTouchingTopEdge(rect, primaryMonitor))
-                        found = true;
-                }
-            } catch {
-                // Window may have been destroyed during enumeration
-            }
-        }
-
-        return found;
+        return this._scanPrimaryMonitorWindows({trackWindows: true}).hasTopEdgeWindow;
     }
 
     getState() {
@@ -294,14 +322,21 @@ export class FullscreenService {
 
         const monitorInFullscreen = this.isPrimaryMonitorFullscreen();
         const topPanelHidden = Boolean(this._isPanelHidden?.());
-        const monitorHasCoveringWindow = monitorInFullscreen ||
-            (topPanelHidden ? this.hasPrimaryMonitorCoveringWindow() : false);
-        const monitorHasTopEdgeWindow = monitorInFullscreen ||
-            (topPanelHidden ? this.hasPrimaryMonitorTopEdgeWindow() : false);
+        let monitorHasCoveringWindow = monitorInFullscreen;
+        let monitorHasTopEdgeWindow = monitorInFullscreen;
+        if (!monitorInFullscreen && topPanelHidden) {
+            const scan = this._scanPrimaryMonitorWindows({trackWindows: true});
+            monitorHasCoveringWindow = scan.hasCoveringWindow;
+            monitorHasTopEdgeWindow = scan.hasTopEdgeWindow;
+        }
+
+        const hideInFullscreen = this._hasSettingsSignal
+            ? this._hideInFullscreen
+            : Boolean(this._settings.get_boolean('hide-in-fullscreen'));
 
         return {
             monitorInFullscreen,
-            hideInFullscreen: Boolean(this._settings.get_boolean('hide-in-fullscreen')),
+            hideInFullscreen,
             monitorHasCoveringWindow,
             monitorHasTopEdgeWindow,
             topPanelHidden,
@@ -317,6 +352,7 @@ export class FullscreenService {
         if (!this._isShellAlive())
             return;
 
+        this._cancelPendingTimers();
         const next = this.getState();
         if (this._lastState &&
             this._lastState.monitorInFullscreen === next.monitorInFullscreen &&

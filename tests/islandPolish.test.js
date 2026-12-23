@@ -23,7 +23,15 @@ import {readTextFile} from '../shared/async.js';
 import {ResourceTracker, isObjectDisposed} from '../shared/lifecycle.js';
 import {FULLSCREEN_PHASES} from '../extensions/island/logic/fullscreenPolicy.js';
 import {computeShrinkTransitionStart} from '../extensions/island/logic/motionMath.js';
-import {formatNotificationBannerText} from '../extensions/island/logic/notificationBannerLogic.js';
+import {
+    extractNotificationActions,
+    formatNotificationBannerText,
+} from '../extensions/island/logic/notificationBannerLogic.js';
+import {
+    ISLAND_THEME_CLASSES,
+    resolveIslandThemeState,
+} from '../extensions/island/logic/themeLogic.js';
+import {ThemeService} from '../extensions/island/services/themeService.js';
 import {
     computeCompactWidth,
     computeSurfaceBorderRadius,
@@ -1101,6 +1109,260 @@ describe('5. Stage-2 Island Bug Fixes & UX Polish', () => {
             'prefs.js must replace deprecated dim-label CSS class with dimmed');
         assert(prefsSrc.includes('Gtk.accelerator_get_label') && prefsSrc.includes("'dimmed'"),
             'prefs.js must format shortcut badges with Gtk.accelerator_get_label and use dimmed class');
+    });
+});
+
+describe('6. Battery Efficiency, Themes, Transitions, Volume Feedback & Notification Actions', () => {
+    test('IslandRevealController caps dead-zone micro-collapse retries so idle timers stop firing', async () => {
+        const tracker = new ResourceTracker();
+        const settings = {
+            get_boolean: key => key === 'micro-pill-mode',
+            get_int: () => 10,
+        };
+        const pill = {
+            hover: false,
+            visible: true,
+            get_transformed_position: () => [885, 10],
+            get_transformed_size: () => [150, 32],
+        };
+
+        const reveal = new IslandRevealController(tracker, settings, {
+            geometry: {
+                getPillBounds: () => ({x: 885, y: 10, width: 150, height: 32}),
+                getScaleFactor: () => 1,
+                getMonitorTopEdgeY: () => 0,
+                isPointerInTopMarginZone: (_pill, ptr) => Boolean(ptr && ptr[1] < 10),
+            },
+            getPill: () => pill,
+            getPointer: () => [960, 4], // Inside top-margin dead zone above pill
+            hasMicroCapsuleView: true,
+            isObjectDisposed: () => false,
+            onMicroCapsuleChanged: () => {},
+            onRelayout: () => {},
+            onSyncSurfaceRadius: () => {},
+            onSyncPillReactivity: () => {},
+        });
+
+        // Expand from micro-capsule to compact, then simulate dead-zone idle collapse
+        reveal.setMenuOpen(true);
+        reveal.setMenuOpen(false);
+        assertEqual(reveal.isMicroCapsule, false);
+
+        reveal.scheduleMicroCollapse(15);
+        // Wait long enough for capped retries (6 * 15ms = 90ms) + margin
+        await sleep(220);
+
+        assertEqual(reveal.isMicroCapsule, true,
+            'Idle pointer in top-margin dead zone should eventually collapse to micro-capsule');
+        assertEqual(reveal._microCollapseTimer, 0,
+            'Micro-collapse timer must be stopped after collapsing');
+
+        tracker.dispose();
+    });
+
+    test('InsetExtensionService negative-caches missing schema and extension.js guards statsService visibility', async () => {
+        const [insetSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/island/services/insetExtensionService.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
+
+        assert(insetSrc.includes('this._schemaLookupFailed') && insetSrc.includes('_isInsetInstalled()'),
+            'InsetExtensionService must negative-cache missing schema lookups and check installation');
+        assert(extSrc.includes('statsService.setVisible(shell.isCompactStatsVisible())'),
+            'extension.js must initialize statsService visibility from shell.isCompactStatsVisible()');
+        assert(extSrc.includes('shell?.isCompactStatsVisible?.()'),
+            'extension.js onVisibilityChanged must not un-suspend stats when compact stats are hidden');
+    });
+
+    test('resolveIslandThemeState and ThemeService detect Light, Dark, and High Contrast GNOME themes', async () => {
+        // Pure logic resolution
+        assertDeepEqual(
+            resolveIslandThemeState({colorScheme: 'default', highContrast: false}),
+            {isLight: false, isHighContrast: false, classes: []}
+        );
+        assertDeepEqual(
+            resolveIslandThemeState({colorScheme: 'prefer-dark', highContrast: false}),
+            {isLight: false, isHighContrast: false, classes: []}
+        );
+        assertDeepEqual(
+            resolveIslandThemeState({colorScheme: 'prefer-light', highContrast: false}),
+            {isLight: true, isHighContrast: false, classes: [ISLAND_THEME_CLASSES.LIGHT]}
+        );
+        assertDeepEqual(
+            resolveIslandThemeState({colorScheme: 'default', highContrast: true}),
+            {isLight: false, isHighContrast: true, classes: [ISLAND_THEME_CLASSES.HIGH_CONTRAST]}
+        );
+        assertDeepEqual(
+            resolveIslandThemeState({colorScheme: 'prefer-light', highContrast: true}),
+            {
+                isLight: true,
+                isHighContrast: true,
+                classes: [ISLAND_THEME_CLASSES.LIGHT, ISLAND_THEME_CLASSES.HIGH_CONTRAST],
+            }
+        );
+        assertDeepEqual(
+            resolveIslandThemeState({colorScheme: 2, highContrast: false, preferLightEnum: 2}),
+            {isLight: true, isHighContrast: false, classes: [ISLAND_THEME_CLASSES.LIGHT]}
+        );
+
+        // ThemeService reactive GSettings updates + deduplication
+        const tracker = new ResourceTracker();
+        let colorScheme = 'default';
+        let highContrast = false;
+        let ifaceCb = null;
+        let a11yCb = null;
+
+        const mockInterfaceSettings = {
+            get_string: () => colorScheme,
+            connect: (_sig, cb) => { ifaceCb = cb; return 1; },
+            disconnect: () => {},
+        };
+        const mockA11ySettings = {
+            get_boolean: () => highContrast,
+            connect: (_sig, cb) => { a11yCb = cb; return 2; },
+            disconnect: () => {},
+        };
+
+        const states = [];
+        const service = new ThemeService(tracker, state => states.push(state), {
+            interfaceSettings: mockInterfaceSettings,
+            a11ySettings: mockA11ySettings,
+        });
+
+        assertEqual(states.length, 1);
+        assertDeepEqual(states[0], {isLight: false, isHighContrast: false, classes: []});
+
+        // Duplicate unchanged emit is suppressed
+        ifaceCb?.();
+        assertEqual(states.length, 1);
+
+        // Switch to Light theme
+        colorScheme = 'prefer-light';
+        ifaceCb?.();
+        assertEqual(states.length, 2);
+        assertDeepEqual(states[1], {isLight: true, isHighContrast: false, classes: [ISLAND_THEME_CLASSES.LIGHT]});
+
+        // Enable High Contrast
+        highContrast = true;
+        a11yCb?.();
+        assertEqual(states.length, 3);
+        const expectedBoth = {
+            isLight: true,
+            isHighContrast: true,
+            classes: [ISLAND_THEME_CLASSES.LIGHT, ISLAND_THEME_CLASSES.HIGH_CONTRAST],
+        };
+        assertDeepEqual(states[2], expectedBoth);
+        assertDeepEqual(service.getState(), expectedBoth);
+
+        tracker.dispose();
+
+        // Stylesheet & UI integration contracts
+        const [cssSrc, shellSrc, tooltipSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/island/stylesheet.css'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/tooltipController.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
+
+        assert(cssSrc.includes(`.${ISLAND_THEME_CLASSES.LIGHT}`),
+            'stylesheet.css must define Light theme rules');
+        assert(cssSrc.includes(`.${ISLAND_THEME_CLASSES.HIGH_CONTRAST}`),
+            'stylesheet.css must define High Contrast theme rules');
+        assert(shellSrc.includes('setThemeState(') && tooltipSrc.includes('setThemeState('),
+            'IslandShell and HoverTooltipController must expose setThemeState()');
+        assert(extSrc.includes('new ThemeService('),
+            'extension.js must instantiate ThemeService');
+    });
+
+    test('IslandShell and IslandAnimator enforce smooth fullscreen slide, banner fade guard, and deferred edit-mode exit', async () => {
+        const [animatorSrc, shellSrc, expandedSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/animator.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/expandedView.js'),
+        ]);
+
+        assert(animatorSrc.includes('const wasVisible = Boolean(pill.visible)') &&
+            animatorSrc.includes('if (!hidden && !wasVisible'),
+            'IslandAnimator.slideFullscreen must initialize hidden transform before revealing from invisible state');
+        assert(animatorSrc.includes('onOutgoingComplete = null') &&
+            animatorSrc.includes('onOutgoingComplete?.()'),
+            'IslandAnimator.crossfadeViews must invoke onOutgoingComplete when outgoing finishes hiding');
+        assert(shellSrc.includes('this._bannerFadingOut') &&
+            shellSrc.includes("if (this._bannerFadingOut && this._reveal.mode === 'compact')"),
+            'IslandShell.relayout must guard against shrinking while push banner is fading out');
+        assert(shellSrc.includes('this._expandedView?.cancelDrag?.()') &&
+            shellSrc.includes('onOutgoingComplete: exitedEditMode'),
+            'IslandShell must cancel drag immediately and defer setEditMode(false) until outgoing fade completes');
+        assert(expandedSrc.includes('cancelDrag()'),
+            'ExpandedView must expose cancelDrag()');
+    });
+
+    test('compact capsule volume-scroll feedback is wired across volumeService, compactView, extension, and stylesheet', async () => {
+        const [volSrc, compactSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/services/volumeService.js'),
+            readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        assert(volSrc.includes('return this.setLevel(current + delta);'),
+            'VolumeService.step must return the updated volume snapshot');
+        assert(compactSrc.includes('showVolumeFeedback(') && compactSrc.includes('nomon-island-volume-feedback'),
+            'CompactView must render an inline volume-scroll feedback indicator with auto-hide');
+        assert(extSrc.includes('compactView.showVolumeFeedback(state'),
+            'extension.js must show compact volume feedback on scroll step');
+        assert(cssSrc.includes('.nomon-island-volume-feedback'),
+            'stylesheet.css must style .nomon-island-volume-feedback');
+    });
+
+    test('extractNotificationActions and NotificationBannerView support interactive notification action buttons', async () => {
+        const invoked = [];
+        const notification = {
+            actions: [
+                {id: 'reply', label: '  Reply  ', callback: () => invoked.push('reply')},
+                {id: 'empty', label: '   ', callback: () => {}},
+                {id: 'mark', label: 'Mark as Read', callback: () => invoked.push('mark')},
+                {id: 'archive', label: 'Archive', callback: () => invoked.push('archive')},
+                {id: 'extra', label: 'Extra Action', callback: () => invoked.push('extra')},
+            ],
+        };
+
+        const extracted = extractNotificationActions(notification);
+        assertEqual(extracted.length, 3, 'Should cap notification actions at default maxActions (3)');
+        assertEqual(extracted[0].label, 'Reply');
+        assertEqual(extracted[1].label, 'Mark as Read');
+        assertEqual(extracted[2].label, 'Archive');
+        extracted[0].callback();
+        assertDeepEqual(invoked, ['reply']);
+
+        // Fallback to _actions and graceful handling of null/empty
+        assertDeepEqual(extractNotificationActions(null), []);
+        assertDeepEqual(extractNotificationActions({actions: []}), []);
+        const fallbackActions = extractNotificationActions({
+            _actions: [{label: 'Accept', callback: () => {}}],
+        });
+        assertEqual(fallbackActions.length, 1);
+        assertEqual(fallbackActions[0].label, 'Accept');
+
+        // Wiring contracts
+        const [notifSrc, bannerSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/services/notificationService.js'),
+            readTextFile('extensions/island/ui/notificationBannerView.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        assert(notifSrc.includes('actions: extractNotificationActions(notification)') &&
+            notifSrc.includes('invokeAction(item, action)'),
+            'NotificationService must serialize actions and expose invokeAction()');
+        assert(bannerSrc.includes('nomon-island-push-actions') &&
+            bannerSrc.includes('nomon-island-push-action-btn') &&
+            bannerSrc.includes('this._actionsScope'),
+            'NotificationBannerView must render scoped interactive action buttons');
+        assert(extSrc.includes('notificationService?.invokeAction(item, action)'),
+            'extension.js must wire NotificationBannerView onAction to NotificationService.invokeAction()');
+        assert(cssSrc.includes('.nomon-island-push-action-btn'),
+            'stylesheet.css must style .nomon-island-push-action-btn');
     });
 });
 

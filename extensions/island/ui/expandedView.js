@@ -263,6 +263,10 @@ export class ExpandedView {
         return this._editMode;
     }
 
+    cancelDrag() {
+        this._editorSection?.cancelDrag?.();
+    }
+
     setVisible(visible) {
         const nextVisible = Boolean(visible);
         if (this._visible === nextVisible)

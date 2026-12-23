@@ -43,3 +43,47 @@ export function formatNotificationBannerText(item) {
         accessibleName,
     };
 }
+
+/**
+ * Extracts up to `maxActions` interactive action descriptors from a GNOME
+ * Shell MessageTray notification object.
+ *
+ * @param {object|null|undefined} notification
+ * @param {{maxActions?: number}} [options]
+ * @returns {Array<{id: string, label: string, callback: Function|null, index: number}>}
+ */
+export function extractNotificationActions(notification, {maxActions = 3} = {}) {
+    if (!notification || maxActions <= 0)
+        return [];
+
+    const rawActions = Array.isArray(notification.actions)
+        ? notification.actions
+        : (Array.isArray(notification._actions) ? notification._actions : []);
+    if (rawActions.length === 0)
+        return [];
+
+    const result = [];
+    for (let i = 0; i < rawActions.length && result.length < maxActions; i++) {
+        const entry = rawActions[i];
+        if (!entry || typeof entry !== 'object')
+            continue;
+
+        const label = String(entry.label ?? '').trim();
+        if (!label)
+            continue;
+
+        const callback = typeof entry.callback === 'function' ? entry.callback : null;
+        const id = String(entry.id ?? entry.actionId ?? `action-${i}`).trim() || `action-${i}`;
+        if (!callback && !entry.id && !entry.actionId)
+            continue;
+
+        result.push({
+            id,
+            label,
+            callback,
+            index: result.length,
+        });
+    }
+
+    return result;
+}

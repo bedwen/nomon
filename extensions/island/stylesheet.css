@@ -1505,3 +1505,258 @@
     font-weight: 600;
     color: #f5f5f7;
 }
+
+/* Transient inline volume-scroll feedback badge inside compact capsule */
+.nomon-island-volume-feedback {
+    background-color: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 1px 7px;
+    spacing: 4px;
+}
+
+.nomon-island-volume-feedback-icon {
+    icon-size: 12px;
+    color: #f5f5f7;
+}
+
+.nomon-island-volume-feedback-label {
+    font-size: 8pt;
+    font-weight: 600;
+    color: #f5f5f7;
+    font-feature-settings: "tnum";
+}
+
+/* Push notification header row and interactive action buttons */
+.nomon-island-push-header {
+    spacing: 6px;
+}
+
+.nomon-island-push-actions {
+    spacing: 6px;
+    margin-top: 6px;
+}
+
+.nomon-island-push-action-btn {
+    border-radius: 10px;
+    padding: 5px 10px;
+    font-size: 8.5pt;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #f5f5f7;
+    transition-duration: 120ms;
+}
+
+.nomon-island-push-action-btn:hover {
+    background-color: rgba(255, 255, 255, 0.20);
+    color: #ffffff;
+}
+
+.nomon-island-push-action-btn:focus {
+    background-color: rgba(255, 255, 255, 0.20);
+    color: #ffffff;
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-push-action-btn:active {
+    background-color: rgba(255, 255, 255, 0.28);
+}
+
+/* GNOME Light Style theme overrides */
+.nomon-island-pill.nomon-island-theme-light {
+    background-color: rgba(246, 246, 248, 0.96);
+    border-color: rgba(0, 0, 0, 0.12);
+    color: #1d1d1f;
+}
+
+.nomon-island-pill.nomon-island-theme-light.nomon-island-pill-expanded {
+    border-color: rgba(0, 0, 0, 0.16);
+}
+
+.nomon-island-theme-light .nomon-island-clock,
+.nomon-island-theme-light .nomon-island-header-date,
+.nomon-island-theme-light .nomon-island-battery-label,
+.nomon-island-theme-light .nomon-island-battery-icon,
+.nomon-island-theme-light .nomon-island-stat-value,
+.nomon-island-theme-light .nomon-island-compact-track,
+.nomon-island-theme-light .nomon-island-media-title,
+.nomon-island-theme-light .nomon-island-notif-title,
+.nomon-island-theme-light .nomon-island-push-title,
+.nomon-island-theme-light .nomon-island-salah-date,
+.nomon-island-theme-light .nomon-island-salah-time,
+.nomon-island-theme-light .nomon-island-focus-pill-label,
+.nomon-island-theme-light .nomon-island-volume-feedback-icon,
+.nomon-island-theme-light .nomon-island-volume-feedback-label {
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-stat-caption,
+.nomon-island-theme-light .nomon-island-media-artist,
+.nomon-island-theme-light .nomon-island-notif-heading,
+.nomon-island-theme-light .nomon-island-notif-body,
+.nomon-island-theme-light .nomon-island-push-body,
+.nomon-island-theme-light .nomon-island-idle-note,
+.nomon-island-theme-light .nomon-island-salah-hijri,
+.nomon-island-theme-light .nomon-island-salah-name,
+.nomon-island-theme-light .nomon-island-quick-pct {
+    color: rgba(29, 29, 31, 0.68);
+}
+
+.nomon-island-theme-light .nomon-island-micro-dot {
+    background-color: rgba(29, 29, 31, 0.30);
+}
+
+.nomon-island-theme-light .nomon-island-micro-dot-edge {
+    background-color: rgba(29, 29, 31, 0.18);
+}
+
+.nomon-island-theme-light .nomon-island-micro-dot-active {
+    background-color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-card,
+.nomon-island-theme-light .nomon-island-workspace-row,
+.nomon-island-theme-light .nomon-island-mini-actions-card,
+.nomon-island-theme-light .nomon-island-quick-row,
+.nomon-island-theme-light .nomon-island-media-card,
+.nomon-island-theme-light .nomon-island-notif-row {
+    background-color: rgba(0, 0, 0, 0.05);
+    border-color: rgba(0, 0, 0, 0.08);
+}
+
+.nomon-island-theme-light .nomon-island-pill-quick-btn,
+.nomon-island-theme-light .nomon-island-icon-btn,
+.nomon-island-theme-light .nomon-island-workspace-badge,
+.nomon-island-theme-light .nomon-island-workspace-pill,
+.nomon-island-theme-light .nomon-island-mini-action-btn,
+.nomon-island-theme-light .nomon-island-chip,
+.nomon-island-theme-light .nomon-island-focus-icon-btn,
+.nomon-island-theme-light .nomon-island-focus-pill-btn,
+.nomon-island-theme-light .nomon-island-notif-clear,
+.nomon-island-theme-light .nomon-island-push-dismiss,
+.nomon-island-theme-light .nomon-island-push-action-btn,
+.nomon-island-theme-light .nomon-island-salah-countdown,
+.nomon-island-theme-light .nomon-island-salah-slot,
+.nomon-island-theme-light .nomon-island-salah-setup-btn,
+.nomon-island-theme-light .nomon-island-volume-feedback {
+    background-color: rgba(0, 0, 0, 0.07);
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-pill-quick-btn:hover,
+.nomon-island-theme-light .nomon-island-icon-btn:hover,
+.nomon-island-theme-light .nomon-island-workspace-badge:hover,
+.nomon-island-theme-light .nomon-island-workspace-pill:hover,
+.nomon-island-theme-light .nomon-island-mini-action-btn:hover,
+.nomon-island-theme-light .nomon-island-chip:hover,
+.nomon-island-theme-light .nomon-island-focus-icon-btn:hover,
+.nomon-island-theme-light .nomon-island-notif-clear:hover,
+.nomon-island-theme-light .nomon-island-push-dismiss:hover,
+.nomon-island-theme-light .nomon-island-push-action-btn:hover,
+.nomon-island-theme-light .nomon-island-ctrl-btn:hover {
+    background-color: rgba(0, 0, 0, 0.14);
+    color: #000000;
+}
+
+.nomon-island-theme-light .nomon-island-ctrl-btn,
+.nomon-island-theme-light .nomon-island-quick-icon,
+.nomon-island-theme-light .nomon-island-notif-icon {
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-workspace-pill-active,
+.nomon-island-theme-light .nomon-island-mini-action-btn-active,
+.nomon-island-theme-light .nomon-island-inset-btn-active,
+.nomon-island-theme-light .nomon-island-focus-btn-active,
+.nomon-island-theme-light .nomon-island-salah-slot-active {
+    background-color: #1d1d1f;
+    color: #ffffff;
+}
+
+.nomon-island-theme-light .nomon-island-salah-slot-active .nomon-island-salah-name,
+.nomon-island-theme-light .nomon-island-salah-slot-active .nomon-island-salah-time {
+    color: #ffffff;
+}
+
+.nomon-island-theme-light .nomon-island-slider {
+    -barlevel-background-color: rgba(0, 0, 0, 0.16);
+    -barlevel-active-background-color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-stats-separator {
+    background-color: rgba(0, 0, 0, 0.16);
+}
+
+.nomon-island-tooltip.nomon-island-theme-light {
+    background-color: rgba(248, 248, 250, 0.98);
+    border-color: rgba(0, 0, 0, 0.18);
+    color: #1d1d1f;
+}
+
+/* GNOME High Contrast accessibility theme overrides */
+.nomon-island-pill.nomon-island-theme-high-contrast {
+    background-color: #000000;
+    border: 2px solid #ffffff;
+    color: #ffffff;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-card,
+.nomon-island-theme-high-contrast .nomon-island-workspace-row,
+.nomon-island-theme-high-contrast .nomon-island-mini-actions-card,
+.nomon-island-theme-high-contrast .nomon-island-quick-row,
+.nomon-island-theme-high-contrast .nomon-island-media-card,
+.nomon-island-theme-high-contrast .nomon-island-notif-row,
+.nomon-island-theme-high-contrast .nomon-island-push-action-btn,
+.nomon-island-theme-high-contrast .nomon-island-volume-feedback {
+    border: 1px solid #ffffff;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-stat-caption,
+.nomon-island-theme-high-contrast .nomon-island-media-artist,
+.nomon-island-theme-high-contrast .nomon-island-notif-heading,
+.nomon-island-theme-high-contrast .nomon-island-notif-body,
+.nomon-island-theme-high-contrast .nomon-island-push-body,
+.nomon-island-theme-high-contrast .nomon-island-quick-pct {
+    color: #ffffff;
+}
+
+.nomon-island-tooltip.nomon-island-theme-high-contrast {
+    background-color: #000000;
+    border: 2px solid #ffffff;
+    color: #ffffff;
+}
+
+/* Combined Light + High Contrast theme overrides */
+.nomon-island-pill.nomon-island-theme-light.nomon-island-theme-high-contrast {
+    background-color: #ffffff;
+    border: 2px solid #000000;
+    color: #000000;
+}
+
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-card,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-workspace-row,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-mini-actions-card,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-quick-row,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-media-card,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-notif-row,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-push-action-btn,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-volume-feedback {
+    background-color: #ffffff;
+    border: 1px solid #000000;
+    color: #000000;
+}
+
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-stat-caption,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-media-artist,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-notif-heading,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-notif-body,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-push-body,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-quick-pct {
+    color: #000000;
+}
+
+.nomon-island-tooltip.nomon-island-theme-light.nomon-island-theme-high-contrast {
+    background-color: #ffffff;
+    border: 2px solid #000000;
+    color: #000000;
+}

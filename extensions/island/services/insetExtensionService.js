@@ -62,12 +62,22 @@ function openInsetSettings() {
 }
 
 export class InsetExtensionService {
-    constructor(tracker, onChange, {extensionManager = Main.extensionManager} = {}) {
+    constructor(tracker, onChange, {
+        extensionManager = Main.extensionManager,
+        openSettings = openInsetSettings,
+    } = {}) {
         this._tracker = tracker;
         this._onChange = onChange;
         this._extensionManager = extensionManager;
-        this._insetSettings = openInsetSettings();
+        this._openSettings = openSettings;
+        this._insetSettings = null;
+        this._schemaLookupFailed = false;
         this._disposed = false;
+
+        if (this._isInsetInstalled())
+            this._bindInsetSettings();
+        else
+            this._schemaLookupFailed = true;
 
         if (this._extensionManager && typeof this._extensionManager.connect === 'function') {
             this._tracker.connect(
@@ -75,7 +85,9 @@ export class InsetExtensionService {
                 'extension-state-changed',
                 (_manager, extension) => {
                     if (!extension || extension.uuid === INSET_EXTENSION_UUID) {
-                        if (!this._insetSettings)
+                        if (extension?.uuid === INSET_EXTENSION_UUID)
+                            this._schemaLookupFailed = false;
+                        if (!this._insetSettings && !this._schemaLookupFailed && this._isInsetInstalled())
                             this._bindInsetSettings();
                         this._emit();
                     }
@@ -83,21 +95,42 @@ export class InsetExtensionService {
             );
         }
 
-        this._connectInsetSettingsSignal();
-
         this._tracker.addCleanup(() => {
             this._disposed = true;
             this._onChange = null;
             this._extensionManager = null;
+            this._openSettings = null;
             this._insetSettings = null;
+            this._schemaLookupFailed = false;
         });
 
         this._emit();
     }
 
-    _bindInsetSettings() {
-        this._insetSettings = openInsetSettings();
-        this._connectInsetSettingsSignal();
+    _isInsetInstalled() {
+        if (!this._extensionManager || typeof this._extensionManager.lookup !== 'function')
+            return false;
+        try {
+            return Boolean(this._extensionManager.lookup(INSET_EXTENSION_UUID));
+        } catch {
+            return false;
+        }
+    }
+
+    _bindInsetSettings({force = false} = {}) {
+        if (this._insetSettings)
+            return;
+        if (this._schemaLookupFailed && !force)
+            return;
+
+        const settings = this._openSettings?.() ?? null;
+        if (settings) {
+            this._insetSettings = settings;
+            this._schemaLookupFailed = false;
+            this._connectInsetSettingsSignal();
+        } else {
+            this._schemaLookupFailed = true;
+        }
     }
 
     _connectInsetSettingsSignal() {
