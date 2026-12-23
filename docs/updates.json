@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-23",
+    "title": "Salah",
+    "description": "Prayer times and reminder notifications now follow GNOME's 12-hour or 24-hour clock format, idle wakeups and redundant D-Bus broadcasts are eliminated, and Preferences adds validated coordinate entry with a live preview of today's prayer times.",
+    "pr": 69
+  },
+  {
+    "date": "2026-12-23",
     "title": "Inset",
     "description": "Fixed GNOME Shell 50 and 51 OSD notifications, unmaximized half-tiled windows cleanly before resizing, improved multi-monitor keyboard move and dock connector tracking, eliminated backward jumps during rapid Wayland tiling animations, cached missing dock schemas, and added Auto-Tile floating reset with shortcut validation.",
     "pr": 68
