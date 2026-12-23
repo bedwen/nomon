@@ -17,6 +17,7 @@ import {
     assert,
     assertEqual,
     describe,
+    sleep,
     test,
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
@@ -26,8 +27,11 @@ import {
     buildFallbackArtStyle,
     classifyArtUrl,
     computeFallbackArtPalette,
+    hasValidRasterMagicBytes,
     isBlockedRemoteHost,
+    isLocalFileArtUrl,
     isSafeRemoteArtUrl,
+    resolveRedirectUrl,
     sanitizeCssUrl,
 } from '../extensions/island/logic/artUrlLogic.js';
 import {ArtLoader} from '../extensions/island/services/artLoader.js';
@@ -273,5 +277,257 @@ describe('logic/artUrlLogic.js - Offline-Default, SSRF Hardening & CSS Sanitizat
             'scripts/check.sh must enforce the static offline guard');
         assert(checkSh.includes('extensions/island/services/artLoader.js') && checkSh.includes('fetch-remote-art'),
             'scripts/check.sh must document the opt-in artLoader exception');
+        assert(!mediaSrc.includes("if (kind === 'file')"),
+            'MediaCardView must route file:// art through ArtLoader instead of bypassing directly to _applyLocalArtUri()');
+    });
+
+    test('restricts file:// URLs to local authorities and blocks expanded IPv4/IPv6 SSRF ranges', () => {
+        // Local file:// authorities allowed
+        assertEqual(isLocalFileArtUrl('file:///home/user/cover.png'), true);
+        assertEqual(isLocalFileArtUrl('FILE:///tmp/cover.jpg'), true);
+        assertEqual(isLocalFileArtUrl('file://localhost/home/user/cover.png'), true);
+        assertEqual(isLocalFileArtUrl('FILE://LOCALHOST/tmp/cover.webp'), true);
+        assertEqual(classifyArtUrl('file://localhost/home/user/cover.png'), 'file');
+
+        // Remote / non-local file:// authorities rejected
+        const badFileUris = [
+            'file://attacker/share/cover.png',
+            'file://127.0.0.1/tmp/cover.png',
+            'file://[::1]/tmp/cover.png',
+            'file://evil.example.com/share.png',
+            'file://',
+        ];
+        for (const uri of badFileUris) {
+            assertEqual(isLocalFileArtUrl(uri), false, `Expected non-local file URI to be rejected: ${uri}`);
+            assertEqual(classifyArtUrl(uri), 'unsupported', `Expected classifyArtUrl to reject: ${uri}`);
+            assertEqual(sanitizeCssUrl(uri), '', `Expected sanitizeCssUrl to reject: ${uri}`);
+        }
+
+        // Expanded IPv4 and IPv6 special/private/tunnel ranges
+        const expandedBlocked = [
+            'https://198.18.0.1/cover.png',
+            'https://198.19.255.254/cover.png',
+            'https://[2002:7f00:1::1]/cover.png',
+            'https://[2001::1]/cover.png',
+            'https://[fec0::1]/cover.png',
+            'https://[::ffff:0:127.0.0.1]/cover.png',
+            'https://[::ffff:0:93.184.216.34]/cover.png',
+            'https://[64:ff9b:1::1]/cover.png',
+            'https://[64:ff9b:1:2::3]/cover.png',
+        ];
+        for (const url of expandedBlocked) {
+            assertEqual(isSafeRemoteArtUrl(url), false, `Expected expanded CIDR URL to be blocked: ${url}`);
+            assertEqual(classifyArtUrl(url), 'unsupported', `Expected classifyArtUrl to reject: ${url}`);
+        }
+
+        // Adjacent public boundaries remain allowed
+        assertEqual(isBlockedRemoteHost('198.17.255.255'), false);
+        assertEqual(isBlockedRemoteHost('198.20.0.1'), false);
+        assertEqual(isBlockedRemoteHost('2001:4860:4860::8888', true), false);
+    });
+
+    test('hasValidRasterMagicBytes() accepts PNG, JPEG, WebP, GIF and rejects SVG, HTML, text, and truncated buffers', () => {
+        const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+        const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+        const gif87 = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x37, 0x61, 0x01, 0x00]);
+        const gif89 = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+        const webp = new Uint8Array([
+            0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
+            0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+        ]);
+
+        assertEqual(hasValidRasterMagicBytes(png), true);
+        assertEqual(hasValidRasterMagicBytes(jpeg), true);
+        assertEqual(hasValidRasterMagicBytes(gif87), true);
+        assertEqual(hasValidRasterMagicBytes(gif89), true);
+        assertEqual(hasValidRasterMagicBytes(webp), true);
+
+        const encoder = new TextEncoder();
+        assertEqual(hasValidRasterMagicBytes(encoder.encode('<svg xmlns="http://www.w3.org/2000/svg"/>')), false);
+        assertEqual(hasValidRasterMagicBytes(encoder.encode('<!DOCTYPE html><html></html>')), false);
+        assertEqual(hasValidRasterMagicBytes(encoder.encode('plain text payload')), false);
+        assertEqual(hasValidRasterMagicBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), false);
+        assertEqual(hasValidRasterMagicBytes(new Uint8Array(0)), false);
+        assertEqual(hasValidRasterMagicBytes(null), false);
+    });
+
+    test('resolveRedirectUrl() allows safe https:// relative/absolute targets and blocks http:// or SSRF redirects', () => {
+        const base = 'https://cdn.example.com/art/album/cover.png';
+        assertEqual(
+            resolveRedirectUrl(base, 'https://img.example.org/final.jpg'),
+            'https://img.example.org/final.jpg'
+        );
+        assertEqual(
+            resolveRedirectUrl(base, '/v2/cover.webp'),
+            'https://cdn.example.com/v2/cover.webp'
+        );
+        assertEqual(
+            resolveRedirectUrl(base, 'thumb.png'),
+            'https://cdn.example.com/art/album/thumb.png'
+        );
+        assertEqual(
+            resolveRedirectUrl(base, '//media.example.net/cover.png'),
+            'https://media.example.net/cover.png'
+        );
+
+        // Downgrades, non-https schemes, and internal IPs are rejected
+        assertEqual(resolveRedirectUrl(base, 'http://cdn.example.com/cover.png'), null);
+        assertEqual(resolveRedirectUrl(base, 'https://127.0.0.1/secret.png'), null);
+        assertEqual(resolveRedirectUrl(base, 'https://169.254.169.254/latest/meta-data/'), null);
+        assertEqual(resolveRedirectUrl(base, 'https://[::1]/secret.png'), null);
+        assertEqual(resolveRedirectUrl(base, 'file:///etc/passwd'), null);
+        assertEqual(resolveRedirectUrl(base, '//192.168.1.1/cover.png'), null);
+    });
+
+    test('ArtLoader validates local file:// regular files, rejects special/directory/oversized/non-raster files', async () => {
+        const tracker = new ResourceTracker();
+        const tmpRoot = GLib.build_filenamev([
+            GLib.get_tmp_dir(),
+            `nomon-art-local-test-${GLib.get_monotonic_time()}`,
+        ]);
+        GLib.mkdir_with_parents(tmpRoot, 0o700);
+
+        const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+        const textBytes = new TextEncoder().encode('<svg>not-raster</svg>');
+        const oversizedPng = new Uint8Array(2048);
+        oversizedPng.set(pngBytes, 0);
+
+        const validPath = GLib.build_filenamev([tmpRoot, 'valid.png']);
+        const svgPath = GLib.build_filenamev([tmpRoot, 'vector.svg']);
+        const bigPath = GLib.build_filenamev([tmpRoot, 'big.png']);
+        const emptyPath = GLib.build_filenamev([tmpRoot, 'empty.png']);
+
+        GLib.file_set_contents(validPath, pngBytes);
+        GLib.file_set_contents(svgPath, textBytes);
+        GLib.file_set_contents(bigPath, oversizedPng);
+        GLib.file_set_contents(emptyPath, new Uint8Array(0));
+
+        const loader = new ArtLoader(tracker, {
+            maxBytes: 1024,
+            cacheDir: GLib.build_filenamev([tmpRoot, 'cache']),
+        });
+
+        const validUri = Gio.File.new_for_path(validPath).get_uri();
+        const svgUri = Gio.File.new_for_path(svgPath).get_uri();
+        const bigUri = Gio.File.new_for_path(bigPath).get_uri();
+        const emptyUri = Gio.File.new_for_path(emptyPath).get_uri();
+        const dirUri = Gio.File.new_for_path(tmpRoot).get_uri();
+
+        assertEqual(await loader.resolve(validUri), validUri);
+        assertEqual(await loader.resolve(svgUri), null, 'Non-raster local file must be rejected');
+        assertEqual(await loader.resolve(bigUri), null, 'Oversized local file must be rejected');
+        assertEqual(await loader.resolve(emptyUri), null, 'Empty local file must be rejected');
+        assertEqual(await loader.resolve(dirUri), null, 'Directory URI must be rejected');
+        assertEqual(await loader.resolve('file:///dev/zero'), null, 'Special device /dev/zero must be rejected');
+        assertEqual(await loader.resolve('file:///nonexistent-nomon-art-file.png'), null);
+        assertEqual(await loader.resolve('file://attacker/share/cover.png'), null);
+
+        tracker.dispose();
+        for (const p of [validPath, svgPath, bigPath, emptyPath])
+            GLib.unlink(p);
+        GLib.rmdir(tmpRoot);
+    });
+
+    test('ArtLoader blocks DNS rebinding to private IPs, blocks unsafe redirects, validates magic bytes, and uses 0700 cache dir with stale cleanup', async () => {
+        const tracker = new ResourceTracker();
+        const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+        const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+        const cacheDir = GLib.build_filenamev([
+            GLib.get_tmp_dir(),
+            `nomon-art-cache-test-${GLib.get_monotonic_time()}`,
+        ]);
+        GLib.mkdir_with_parents(cacheDir, 0o755);
+        const stalePath = GLib.build_filenamev([cacheDir, 'nomon-island-art-1-1.img']);
+        GLib.file_set_contents(stalePath, pngBytes);
+
+        const dnsMap = new Map([
+            ['rebind.example.com', ['93.184.216.34', '127.0.0.1']],
+            ['internal.example.com', ['10.0.0.5']],
+            ['cdn.example.com', ['93.184.216.34']],
+            ['media.example.org', ['93.184.216.35']],
+        ]);
+
+        const mockResolver = {
+            lookup_by_name_async(host, _cancellable, cb) {
+                GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                    cb(this, {host});
+                    return GLib.SOURCE_REMOVE;
+                });
+            },
+            lookup_by_name_finish(res) {
+                const ips = dnsMap.get(res.host);
+                if (!ips)
+                    throw new Error(`NXDOMAIN: ${res.host}`);
+                return ips.map(ip => ({to_string: () => ip}));
+            },
+        };
+
+        const requestedUrls = [];
+        const mockTransport = async url => {
+            requestedUrls.push(url);
+            if (url === 'https://cdn.example.com/redir-internal') {
+                return {status: 302, location: 'https://169.254.169.254/latest/meta-data/'};
+            }
+            if (url === 'https://cdn.example.com/redir-http') {
+                return {status: 301, location: 'http://cdn.example.com/cover.png'};
+            }
+            if (url === 'https://cdn.example.com/redir-dns-private') {
+                return {status: 307, location: 'https://internal.example.com/cover.png'};
+            }
+            if (url === 'https://cdn.example.com/redir-ok') {
+                return {status: 302, location: 'https://media.example.org/final.png'};
+            }
+            if (url === 'https://cdn.example.com/svg') {
+                return {status: 200, stream: Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(svgBytes))};
+            }
+            if (url === 'https://media.example.org/final.png') {
+                return {status: 200, stream: Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(pngBytes))};
+            }
+            return {status: 404};
+        };
+
+        const loader = new ArtLoader(tracker, {
+            allowRemote: true,
+            cacheDir,
+            resolver: mockResolver,
+            httpTransport: mockTransport,
+        });
+
+        // Allow async startup stale cleanup to finish
+        await sleep(50);
+        assertEqual(GLib.file_test(stalePath, GLib.FileTest.EXISTS), false,
+            'Stale nomon-island-art-*.img from previous session should be cleaned asynchronously');
+
+        // DNS returning any private/loopback IP must block before opening HTTP transport
+        assertEqual(await loader.resolve('https://rebind.example.com/cover.png'), null);
+        assertEqual(await loader.resolve('https://internal.example.com/cover.png'), null);
+        assertEqual(requestedUrls.length, 0, 'HTTP transport must not be called when DNS resolves to blocked IP');
+
+        // Unsafe redirects (to internal IP, cleartext http://, or domain resolving to private IP) blocked
+        assertEqual(await loader.resolve('https://cdn.example.com/redir-internal'), null);
+        assertEqual(await loader.resolve('https://cdn.example.com/redir-http'), null);
+        assertEqual(await loader.resolve('https://cdn.example.com/redir-dns-private'), null);
+
+        // Non-raster SVG response rejected without writing to cache
+        assertEqual(await loader.resolve('https://cdn.example.com/svg'), null);
+
+        // Safe redirect to public host with valid PNG succeeds and enforces 0700 cacheDir
+        const resolvedUri = await loader.resolve('https://cdn.example.com/redir-ok');
+        assert(resolvedUri !== null && resolvedUri.startsWith('file://'),
+            'Validated public HTTPS redirect returning valid PNG should succeed');
+
+        const cacheDirFile = Gio.File.new_for_path(cacheDir);
+        const dirInfo = cacheDirFile.query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+        assertEqual(dirInfo.get_attribute_uint32('unix::mode') & 0o777, 0o700,
+            'Remote artwork cache directory must enforce 0700 permissions');
+
+        const downloadedPath = Gio.File.new_for_uri(resolvedUri).get_path();
+        assert(GLib.file_test(downloadedPath, GLib.FileTest.EXISTS), 'Downloaded PNG should exist in cacheDir');
+
+        tracker.dispose();
+        await sleep(40);
+        assertEqual(GLib.file_test(downloadedPath, GLib.FileTest.EXISTS), false);
+        GLib.rmdir(cacheDir);
     });
 });

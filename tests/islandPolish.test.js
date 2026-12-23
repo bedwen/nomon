@@ -28,6 +28,12 @@ import {
     formatNotificationBannerText,
 } from '../extensions/island/logic/notificationBannerLogic.js';
 import {
+    acceleratorsEqual,
+    findShortcutConflicts,
+    isValidAcceleratorString,
+    normalizeAccelerator,
+} from '../extensions/island/logic/shortcutConflictLogic.js';
+import {
     ISLAND_THEME_CLASSES,
     resolveIslandThemeState,
 } from '../extensions/island/logic/themeLogic.js';
@@ -1363,6 +1369,68 @@ describe('6. Battery Efficiency, Themes, Transitions, Volume Feedback & Notifica
             'extension.js must wire NotificationBannerView onAction to NotificationService.invokeAction()');
         assert(cssSrc.includes('.nomon-island-push-action-btn'),
             'stylesheet.css must style .nomon-island-push-action-btn');
+    });
+
+    test('NotificationsSectionView exposes pooled interactive action buttons wired to NotificationService.invokeAction', async () => {
+        const [sectionSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/notificationsSectionView.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        assert(!sectionSrc.includes('destroy_all_children'),
+            'NotificationsSectionView must use pooled action buttons rather than destroy_all_children');
+        assert(sectionSrc.includes('MAX_ACTION_BUTTONS') &&
+            sectionSrc.includes('slot.actionSlots') &&
+            sectionSrc.includes('onActionNotification'),
+            'NotificationsSectionView must pool action buttons per row and invoke onActionNotification');
+        assert(sectionSrc.includes('nomon-island-notif-actions') &&
+            sectionSrc.includes('nomon-island-notif-action-btn'),
+            'NotificationsSectionView must use scoped notification action CSS classes');
+        assert(extSrc.includes('onActionNotification: (item, action) =>') &&
+            extSrc.includes('notificationService?.invokeAction(item, action)'),
+            'extension.js must wire NotificationsSectionView onActionNotification to NotificationService.invokeAction()');
+        assert(cssSrc.includes('.nomon-island-notif-action-btn') &&
+            cssSrc.includes('.nomon-island-theme-light .nomon-island-notif-action-btn') &&
+            cssSrc.includes('.nomon-island-theme-high-contrast .nomon-island-notif-action-btn') &&
+            cssSrc.includes('.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-notif-action-btn'),
+            'stylesheet.css must style .nomon-island-notif-action-btn across dark, light, and high-contrast themes');
+    });
+
+    test('Island shortcutConflictLogic and prefs.js provide per-shortcut reset and GNOME + sibling Nomon conflict detection', async () => {
+        assertEqual(isValidAcceleratorString('<Super><Alt>i'), true);
+        assertEqual(isValidAcceleratorString('F12'), true);
+        assertEqual(isValidAcceleratorString('clock'), false);
+        assertEqual(isValidAcceleratorString('<Shift>a'), false);
+        assertEqual(normalizeAccelerator('<Alt><Super>I'), '<Alt><Super>i');
+        assertEqual(acceleratorsEqual(['<Super><Alt>i'], ['<Alt><Super>I']), true);
+        assertEqual(acceleratorsEqual(['<Super><Alt>i'], ['<Super><Alt>o']), false);
+
+        const conflicts = findShortcutConflicts(
+            [{key: 'toggle-island-shortcut', label: 'Toggle Nomon Island', accelerators: ['<Super><Alt>i']}],
+            [
+                {source: 'Nomon Inset', label: 'toggle-auto-tile', accelerators: ['<Alt><Super>i']},
+                {source: 'GNOME Shell', label: 'toggle-message-tray', accelerators: ['<Super>v']},
+            ]
+        );
+        assertEqual(conflicts.size, 1);
+        assertDeepEqual(conflicts.get('toggle-island-shortcut'), [
+            {type: 'system', source: 'Nomon Inset', label: 'toggle-auto-tile'},
+        ]);
+
+        const prefsSrc = await readTextFile('extensions/island/prefs.js');
+        assert(prefsSrc.includes('edit-undo-symbolic') && prefsSrc.includes('settings.reset(TOGGLE_SHORTCUT_KEY)'),
+            'Island prefs.js must provide a per-shortcut reset button');
+        assert(prefsSrc.includes('dialog-warning-symbolic') && prefsSrc.includes('findShortcutConflicts('),
+            'Island prefs.js must detect and display shortcut conflicts');
+        assert(prefsSrc.includes('org.gnome.desktop.wm.keybindings') &&
+            prefsSrc.includes('org.gnome.shell.keybindings') &&
+            prefsSrc.includes('org.gnome.mutter.keybindings') &&
+            prefsSrc.includes('org.gnome.shell.extensions.nomon-inset') &&
+            prefsSrc.includes('org.gnome.shell.extensions.nomon-clip') &&
+            prefsSrc.includes('org.gnome.shell.extensions.nomon-focus') &&
+            prefsSrc.includes('org.gnome.shell.extensions.nomon-file'),
+            'Island prefs.js must scan GNOME system and sibling Nomon extension schemas');
     });
 });
 

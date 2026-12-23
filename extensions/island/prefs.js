@@ -10,6 +10,7 @@
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
@@ -38,8 +39,24 @@ import {
     restingModeToBooleans,
     restingModeToIndex,
 } from './logic/restingModeLogic.js';
+import {
+    acceleratorsEqual,
+    findShortcutConflicts,
+    isValidAcceleratorString,
+} from './logic/shortcutConflictLogic.js';
 
 const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
+const TOGGLE_SHORTCUT_DEFAULT_SUBTITLE =
+    'Reveal the pill in fullscreen or toggle the expanded island.';
+const EXTERNAL_KEYBINDING_SCHEMAS = [
+    {schemaId: 'org.gnome.desktop.wm.keybindings', source: 'GNOME WM'},
+    {schemaId: 'org.gnome.shell.keybindings', source: 'GNOME Shell'},
+    {schemaId: 'org.gnome.mutter.keybindings', source: 'GNOME Mutter'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-inset', source: 'Nomon Inset', uuid: 'inset@nomon.local'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-clip', source: 'Nomon Clip', uuid: 'clip@nomon.local'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-focus', source: 'Nomon Focus', uuid: 'focus@nomon.local'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-file', source: 'Nomon File', uuid: 'file@nomon.local'},
+];
 const ANIMATION_SPEED_KEY = 'animation-speed';
 const WORKSPACE_INDICATOR_STYLE_KEY = 'workspace-indicator-style';
 const PILL_ITEMS_KEY = 'pill-items';
@@ -91,13 +108,87 @@ function isFunctionKey(keyval) {
     return keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
 }
 
+function validateShortcutAccelerator(accelerator) {
+    if (!isValidAcceleratorString(accelerator))
+        return false;
+
+    try {
+        const [ok, keyval, mods] = Gtk.accelerator_parse(accelerator);
+        return Boolean(ok && keyval && Gtk.accelerator_valid(keyval, mods));
+    } catch {
+        return false;
+    }
+}
+
 function formatShortcutLabel(accelerator) {
-    if (!accelerator)
+    if (!validateShortcutAccelerator(accelerator))
         return '';
-    const [ok, keyval, mods] = Gtk.accelerator_parse(accelerator);
-    if (!ok || !keyval)
+    try {
+        const [ok, keyval, mods] = Gtk.accelerator_parse(accelerator);
+        if (!ok || !keyval)
+            return '';
+        return Gtk.accelerator_get_label(keyval, mods) || '';
+    } catch {
         return '';
-    return Gtk.accelerator_get_label(keyval, mods) || '';
+    }
+}
+
+function lookupExternalSchema(defaultSource, schemaId, uuid) {
+    let schema = defaultSource?.lookup(schemaId, true) ?? null;
+    if (schema || !uuid)
+        return schema;
+
+    try {
+        const schemaDir = GLib.build_filenamev([
+            GLib.get_user_data_dir(),
+            'gnome-shell',
+            'extensions',
+            uuid,
+            'schemas',
+        ]);
+        const extSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            defaultSource,
+            false
+        );
+        schema = extSource?.lookup(schemaId, false) ?? null;
+    } catch {
+        // Sibling extension schema is not installed
+    }
+    return schema;
+}
+
+function readExternalKeybindings() {
+    const bindings = [];
+    const defaultSource = Gio.SettingsSchemaSource.get_default();
+    if (!defaultSource)
+        return bindings;
+
+    for (const {schemaId, source, uuid} of EXTERNAL_KEYBINDING_SCHEMAS) {
+        try {
+            const schema = lookupExternalSchema(defaultSource, schemaId, uuid);
+            if (!schema)
+                continue;
+
+            const extSettings = new Gio.Settings({settings_schema: schema});
+            for (const key of schema.list_keys()) {
+                try {
+                    const keyObj = schema.get_key(key);
+                    if (keyObj.get_value_type().dup_string() !== 'as')
+                        continue;
+                    const accelerators = extSettings.get_strv(key).filter(isValidAcceleratorString);
+                    if (accelerators.length > 0)
+                        bindings.push({source, label: key, accelerators});
+                } catch {
+                    // Skip unreadable key
+                }
+            }
+        } catch {
+            // Schema unavailable on this system
+        }
+    }
+
+    return bindings;
 }
 
 export default class DynamicIslandPreferences extends ExtensionPreferences {
@@ -556,10 +647,19 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
     }
 
     _addShortcutRow(group, window, settings, signalIds) {
+        const externalBindings = readExternalKeybindings();
+
         const row = new Adw.ActionRow({
             title: 'Toggle Nomon Island',
-            subtitle: 'Reveal the pill in fullscreen or toggle the expanded island.',
+            subtitle: TOGGLE_SHORTCUT_DEFAULT_SUBTITLE,
             activatable: true,
+        });
+
+        const conflictIcon = new Gtk.Image({
+            icon_name: 'dialog-warning-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['warning'],
+            visible: false,
         });
 
         const shortcutLabel = new Gtk.Label({
@@ -574,6 +674,13 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             tooltip_text: 'Capture a new keyboard shortcut',
         });
 
+        const resetBtn = new Gtk.Button({
+            icon_name: 'edit-undo-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: 'Reset shortcut to default',
+        });
+
         const clearBtn = new Gtk.Button({
             icon_name: 'edit-clear-symbolic',
             valign: Gtk.Align.CENTER,
@@ -581,32 +688,78 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             tooltip_text: 'Disable shortcut',
         });
 
+        const readDefaultShortcuts = () => {
+            try {
+                const defaultVariant = settings.get_default_value(TOGGLE_SHORTCUT_KEY);
+                return defaultVariant ? defaultVariant.deep_unpack() : [];
+            } catch {
+                return [];
+            }
+        };
+
         const syncShortcutUi = () => {
             const shortcuts = settings.get_strv(TOGGLE_SHORTCUT_KEY);
-            const activeAccel = shortcuts.find(entry => entry && entry.trim().length > 0) ?? '';
-            const displayLabel = formatShortcutLabel(activeAccel);
-            if (displayLabel) {
+            const nonEmpty = shortcuts.filter(entry => typeof entry === 'string' && entry.trim().length > 0);
+            const activeAccel = nonEmpty.find(validateShortcutAccelerator) ?? '';
+            const displayLabel = activeAccel ? formatShortcutLabel(activeAccel) : '';
+            const isActive = activeAccel.length > 0 && displayLabel.length > 0;
+            if (isActive) {
                 shortcutLabel.label = displayLabel;
                 shortcutLabel.remove_css_class('dimmed');
                 shortcutLabel.add_css_class('caption');
             } else {
-                shortcutLabel.label = 'Disabled';
+                shortcutLabel.label = nonEmpty.length > 0 ? 'Invalid' : 'Disabled';
                 shortcutLabel.remove_css_class('caption');
                 shortcutLabel.add_css_class('dimmed');
             }
-            clearBtn.sensitive = activeAccel.length > 0;
+            clearBtn.sensitive = nonEmpty.length > 0;
+            resetBtn.sensitive = !acceleratorsEqual(shortcuts, readDefaultShortcuts());
+
+            const hasInvalidShortcut = nonEmpty.some(accel => !validateShortcutAccelerator(accel));
+            const conflicts = findShortcutConflicts(
+                [{key: TOGGLE_SHORTCUT_KEY, label: 'Toggle Nomon Island', accelerators: shortcuts}],
+                externalBindings
+            );
+            const keyConflicts = conflicts.get(TOGGLE_SHORTCUT_KEY) ?? [];
+            const warnings = [];
+            if (hasInvalidShortcut)
+                warnings.push('Invalid shortcut format');
+            if (keyConflicts.length > 0) {
+                const summary = keyConflicts
+                    .map(item => (item.type === 'system'
+                        ? `${item.source} (${item.label})`
+                        : item.label))
+                    .join(', ');
+                warnings.push(`Conflicts with ${summary}`);
+            }
+
+            if (warnings.length > 0) {
+                const message = warnings.join(' · ');
+                row.subtitle = GLib.markup_escape_text(message, -1);
+                conflictIcon.tooltip_text = message;
+                conflictIcon.visible = true;
+            } else {
+                row.subtitle = TOGGLE_SHORTCUT_DEFAULT_SUBTITLE;
+                conflictIcon.tooltip_text = '';
+                conflictIcon.visible = false;
+            }
         };
 
         const openCaptureDialog = () => {
             this._openShortcutCaptureDialog(window, settings);
         };
 
+        row.add_suffix(conflictIcon);
         row.add_suffix(shortcutLabel);
         row.add_suffix(editBtn);
+        row.add_suffix(resetBtn);
         row.add_suffix(clearBtn);
         row.set_activatable_widget(editBtn);
 
         editBtn.connect('clicked', openCaptureDialog);
+        resetBtn.connect('clicked', () => {
+            settings.reset(TOGGLE_SHORTCUT_KEY);
+        });
         clearBtn.connect('clicked', () => {
             settings.set_strv(TOGGLE_SHORTCUT_KEY, []);
         });

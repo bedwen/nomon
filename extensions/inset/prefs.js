@@ -8,6 +8,7 @@
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
@@ -25,6 +26,10 @@ const SYSTEM_KEYBINDING_SCHEMAS = [
     {schemaId: 'org.gnome.desktop.wm.keybindings', source: 'GNOME WM'},
     {schemaId: 'org.gnome.shell.keybindings', source: 'GNOME Shell'},
     {schemaId: 'org.gnome.mutter.keybindings', source: 'GNOME Mutter'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-island', source: 'Nomon Island', uuid: 'island@nomon.local'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-clip', source: 'Nomon Clip', uuid: 'clip@nomon.local'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-focus', source: 'Nomon Focus', uuid: 'focus@nomon.local'},
+    {schemaId: 'org.gnome.shell.extensions.nomon-file', source: 'Nomon File', uuid: 'file@nomon.local'},
 ];
 
 const AUTO_PAD_ACTIVE_SUBTITLE =
@@ -35,15 +40,40 @@ const AUTO_PAD_INSET_OFF_SUBTITLE =
     'Paused while Inset framing is disabled.';
 const INTERNAL_STATE_KEY_SET = new Set(INTERNAL_INSET_STATE_KEYS);
 
+function lookupKeybindingSchema(defaultSource, schemaId, uuid) {
+    let schema = defaultSource?.lookup(schemaId, true) ?? null;
+    if (schema || !uuid)
+        return schema;
+
+    try {
+        const schemaDir = GLib.build_filenamev([
+            GLib.get_user_data_dir(),
+            'gnome-shell',
+            'extensions',
+            uuid,
+            'schemas',
+        ]);
+        const extSource = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            defaultSource,
+            false
+        );
+        schema = extSource?.lookup(schemaId, false) ?? null;
+    } catch {
+        // Sibling extension schema is not installed
+    }
+    return schema;
+}
+
 function readSystemKeybindings() {
     const bindings = [];
     const defaultSource = Gio.SettingsSchemaSource.get_default();
     if (!defaultSource)
         return bindings;
 
-    for (const {schemaId, source} of SYSTEM_KEYBINDING_SCHEMAS) {
+    for (const {schemaId, source, uuid} of SYSTEM_KEYBINDING_SCHEMAS) {
         try {
-            const schema = defaultSource.lookup(schemaId, true);
+            const schema = lookupKeybindingSchema(defaultSource, schemaId, uuid);
             if (!schema)
                 continue;
 
@@ -53,7 +83,7 @@ function readSystemKeybindings() {
                     const keyObj = schema.get_key(key);
                     if (keyObj.get_value_type().dup_string() !== 'as')
                         continue;
-                    const accelerators = sysSettings.get_strv(key);
+                    const accelerators = sysSettings.get_strv(key).filter(isValidAcceleratorString);
                     if (accelerators.length > 0)
                         bindings.push({source, label: key, accelerators});
                 } catch {

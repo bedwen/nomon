@@ -1203,6 +1203,14 @@ summary:focus-visible {
   transform: translateY(0);
 }
 
+/* Inset framing disabled: edge-to-edge horizontal layout while clearing Island and Dock */
+.stage-frame.is-inset-off .stage-windows {
+  left: 0;
+  right: 0;
+  top: 50px;
+  bottom: 64px;
+}
+
 /* Fullscreen mode (Inset off: Dock slides away, crisp 1:1 full stage, Island rests as micro-capsule) */
 .stage-frame.is-fullscreen .stage-windows {
   left: 0;
@@ -1854,6 +1862,25 @@ summary:focus-visible {
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.25);
   flex-shrink: 0;
+}
+
+.clip-thumb {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background-color: rgba(255, 255, 255, 0.08);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 68 68'%3E%3Cdefs%3E%3ClinearGradient id='sky' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23162238'/%3E%3Cstop offset='54%25' stop-color='%233d5a80'/%3E%3Cstop offset='100%25' stop-color='%23e09f6d'/%3E%3C/linearGradient%3E%3ClinearGradient id='sea' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0%25' stop-color='%23253952'/%3E%3Cstop offset='100%25' stop-color='%230d1421'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='68' height='42' fill='url(%23sky)'/%3E%3Ccircle cx='46' cy='28' r='7' fill='%23f7d4a8' opacity='0.88'/%3E%3Crect y='40' width='68' height='28' fill='url(%23sea)'/%3E%3Cpath d='M0 40 L16 32 L30 37 L44 34 L68 40 Z' fill='%23121a29'/%3E%3Crect x='39' y='45' width='14' height='2' rx='1' fill='%23f7d4a8' opacity='0.5'/%3E%3Crect x='42' y='50' width='9' height='1.6' rx='0.8' fill='%23f7d4a8' opacity='0.32'/%3E%3C/svg%3E");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  flex-shrink: 0;
+}
+
+.clip-row.is-selected .clip-thumb {
+  border-color: rgba(10, 10, 12, 0.28);
 }
 
 .clip-text {

@@ -15,6 +15,7 @@ import {
     inferAreaTitle,
     isInternalOnlyChange,
     isValidIsoDate,
+    parseCliArgs,
     parseReleaseNote,
     parseReleaseNotes,
     scanOpsecViolations,
@@ -493,6 +494,130 @@ describe('Updates Changelog — Deduplication, Merging & Ordering', () => {
         assertEqual(sameContentLaterDate.changed, false);
         assertEqual(sameContentLaterDate.action, 'unchanged');
         assertEqual(sameContentLaterDate.entries.length, 1);
+    });
+
+    test('upsertUpdateEntries preserves all bullets sharing the same pr number and stays idempotent on re-apply', () => {
+        const initial = [
+            {date: '2026-12-22', title: 'Offline Audit', description: 'Remote art is disabled by default.', starred: true, pr: 66},
+        ];
+
+        const multiBulletPr = [
+            {date: '2026-12-22', title: 'Inset', description: 'Fixed auto-pad-maximize on newly opened maximized windows.', pr: 67},
+            {date: '2026-12-22', title: 'Clip', description: 'Clarified empty search state messaging.', pr: 67},
+            {date: '2026-12-22', title: 'Salah', description: 'Fixed next-prayer lookup across wide timezone offsets.', pr: 67},
+            {date: '2026-12-22', title: 'Manager & Focus', description: 'Fixed dark mode headerbar wordmark visibility.', pr: 67},
+        ];
+
+        const first = upsertUpdateEntries(initial, multiBulletPr);
+        assertEqual(first.changed, true);
+        assertDeepEqual(
+            first.entries.map(e => `${e.title}:${e.pr}`),
+            ['Inset:67', 'Clip:67', 'Salah:67', 'Manager & Focus:67', 'Offline Audit:66']
+        );
+        assertDeepEqual(
+            first.actions.map(a => a.action),
+            ['inserted', 'inserted', 'inserted', 'inserted']
+        );
+        assertEqual(validateUpdatesData(first.entries).valid, true);
+
+        // Re-running with the same PR on the same day is completely idempotent
+        const reappliedSameDay = upsertUpdateEntries(first.entries, multiBulletPr);
+        assertEqual(reappliedSameDay.changed, false);
+        assertDeepEqual(
+            reappliedSameDay.actions.map(a => a.action),
+            ['unchanged', 'unchanged', 'unchanged', 'unchanged']
+        );
+        assertDeepEqual(reappliedSameDay.entries, first.entries);
+
+        // Re-running with the same PR on a later date or after manual title edit stays idempotent
+        const manuallyRenamed = first.entries.map(e =>
+            e.title === 'Clip' ? {...e, title: 'Clipboard Vault'} : e
+        );
+        const reappliedLater = upsertUpdateEntries(
+            manuallyRenamed,
+            multiBulletPr.map(e => ({...e, date: '2026-12-23'}))
+        );
+        assertEqual(reappliedLater.changed, false);
+        assertDeepEqual(
+            reappliedLater.actions.map(a => a.action),
+            ['unchanged', 'unchanged', 'unchanged', 'unchanged']
+        );
+        assertDeepEqual(reappliedLater.entries, manuallyRenamed);
+    });
+
+    test('upsertUpdateEntries merges colliding same-day title from a different PR while inserting sibling bullets', () => {
+        const initial = [
+            {date: '2026-12-22', title: 'Inset', description: 'Added dock auto-hide option.', pr: 65},
+        ];
+
+        const incoming = [
+            {date: '2026-12-22', title: 'Inset', description: 'Fixed newly opened maximized windows.', pr: 68},
+            {date: '2026-12-22', title: 'Clip', description: 'Improved snippet search messaging.', pr: 68},
+        ];
+
+        const res = upsertUpdateEntries(initial, incoming);
+        assertEqual(res.changed, true);
+        assertDeepEqual(
+            res.actions.map(a => `${a.title}:${a.action}`),
+            ['Inset:merged', 'Clip:inserted']
+        );
+        assertEqual(res.entries.length, 2);
+        const insetEntry = res.entries.find(e => e.title === 'Inset');
+        const clipEntry = res.entries.find(e => e.title === 'Clip');
+        assert(insetEntry.description.includes('Added dock auto-hide option.'));
+        assert(insetEntry.description.includes('Fixed newly opened maximized windows.'));
+        assertEqual(insetEntry.pr, 65);
+        assertEqual(clipEntry.pr, 68);
+        assertEqual(validateUpdatesData(res.entries).valid, true);
+    });
+});
+
+describe('Updates Changelog — CLI Argument Parsing', () => {
+    test('treats flag-like values for --pr-title as literal strings instead of boolean options', () => {
+        const validateInjection = parseCliArgs([
+            '--apply',
+            '--updates', 'docs/updates.json',
+            '--pr-title', '--validate',
+            '--pr-number', '70',
+        ]);
+        assertEqual(validateInjection.apply, true);
+        assertEqual(validateInjection.validate, undefined);
+        assertEqual(validateInjection['pr-title'], '--validate');
+        assertEqual(validateInjection['pr-number'], '70');
+        assertEqual(validateInjection.updates, 'docs/updates.json');
+
+        const applyInjection = parseCliArgs([
+            '--validate',
+            '--pr-title', '--apply',
+            'docs/updates.json',
+        ]);
+        assertEqual(applyInjection.validate, true);
+        assertEqual(applyInjection.apply, undefined);
+        assertEqual(applyInjection['pr-title'], '--apply');
+        assertDeepEqual(applyInjection._, ['docs/updates.json']);
+    });
+
+    test('supports --key=value syntax, positional targets, and -- end-of-options', () => {
+        const eqArgs = parseCliArgs([
+            '--apply',
+            '--updates=docs/updates.json',
+            '--date=2026-12-23',
+            '--pr-title=--validate docs/updates.json',
+            '--pr-number=71',
+        ]);
+        assertEqual(eqArgs.apply, true);
+        assertEqual(eqArgs.validate, undefined);
+        assertEqual(eqArgs.updates, 'docs/updates.json');
+        assertEqual(eqArgs.date, '2026-12-23');
+        assertEqual(eqArgs['pr-title'], '--validate docs/updates.json');
+        assertEqual(eqArgs['pr-number'], '71');
+
+        const validateEq = parseCliArgs(['--validate=docs/updates.json']);
+        assertEqual(validateEq.validate, 'docs/updates.json');
+
+        const afterDoubleDash = parseCliArgs(['--validate', '--', '--literal-path.json']);
+        assertEqual(afterDoubleDash.validate, true);
+        assertDeepEqual(afterDoubleDash._, ['--literal-path.json']);
     });
 });
 

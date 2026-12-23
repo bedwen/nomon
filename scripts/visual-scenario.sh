@@ -9,6 +9,8 @@ set -uo pipefail
 
 GS_PID=0
 VISUAL_CLEANUP_HOOKS=()
+VISUAL_TMP_WORK_DIR=""
+WAYLAND_TEST_WIN_PID=0
 
 visual_register_cleanup() {
     VISUAL_CLEANUP_HOOKS+=("$1")
@@ -19,9 +21,29 @@ _visual_cleanup() {
     for ((i = ${#VISUAL_CLEANUP_HOOKS[@]} - 1; i >= 0; i--)); do
         "${VISUAL_CLEANUP_HOOKS[$i]}" 2>/dev/null || true
     done
+    if [[ "${WAYLAND_TEST_WIN_PID:-0}" != "0" ]]; then
+        kill "$WAYLAND_TEST_WIN_PID" 2>/dev/null || true
+        wait "$WAYLAND_TEST_WIN_PID" 2>/dev/null || true
+        WAYLAND_TEST_WIN_PID=0
+    fi
     if [[ "${GS_PID:-0}" != "0" ]]; then
         kill "$GS_PID" 2>/dev/null || true
+        local tick
+        for tick in $(seq 1 20); do
+            if ! kill -0 "$GS_PID" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+        if kill -0 "$GS_PID" 2>/dev/null; then
+            kill -9 "$GS_PID" 2>/dev/null || true
+        fi
         wait "$GS_PID" 2>/dev/null || true
+        GS_PID=0
+    fi
+    if [[ -n "${VISUAL_TMP_WORK_DIR:-}" && -d "$VISUAL_TMP_WORK_DIR" ]]; then
+        rm -rf "$VISUAL_TMP_WORK_DIR"
+        VISUAL_TMP_WORK_DIR=""
     fi
 }
 
@@ -142,6 +164,141 @@ set_pref() {
     shell_eval_checked "set_pref" "
         Main.extensionManager.lookup('$UUID').stateObj.getSettings().$1;
         'pref-set';" >/dev/null
+}
+
+# --- shared actor visibility, polling, metric, and Wayland window helpers ----
+_actor_matches_visible() {
+    local predicate="$1"
+    local eval_out
+    eval_out="$(shell_eval "
+        (() => {
+            const find = (a, f) => {
+                if (!a) return null;
+                if (f(a)) return a;
+                for (const c of (a.get_children?.() ?? [])) {
+                    const r = find(c, f);
+                    if (r) return r;
+                }
+                return null;
+            };
+            const target = find(global.stage, a => ($predicate));
+            if (!target) return 'missing';
+            const [w, h] = target.get_transformed_size();
+            const shown = Boolean(target.visible) && target.opacity > 0 && w > 0 && h > 0;
+            return shown ? 'visible' : 'hidden';
+        })();")"
+    if printf '%s\n' "$eval_out" | grep -qE "^\(true,[[:space:]]*['\"]?visible['\"]?\)"; then
+        return 0
+    fi
+    return 1
+}
+
+assert_actor_visible() {
+    local predicate="$1"
+    local label="${2:-actor}"
+    if ! _actor_matches_visible "$predicate"; then
+        echo "[scenario] ERROR: Expected actor to be visible ($label)" >&2
+        return 1
+    fi
+    return 0
+}
+
+assert_actor_hidden() {
+    local predicate="$1"
+    local label="${2:-actor}"
+    if _actor_matches_visible "$predicate"; then
+        echo "[scenario] ERROR: Expected actor to be hidden ($label)" >&2
+        return 1
+    fi
+    return 0
+}
+
+wait_for_actor() {
+    local predicate="$1"
+    local timeout_ms="${2:-3000}"
+    local label="${3:-actor}"
+    local step_ms=100
+    local max_steps=$(( (timeout_ms + step_ms - 1) / step_ms ))
+    local step
+    for step in $(seq 1 "$max_steps"); do
+        if _actor_matches_visible "$predicate"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "[scenario] ERROR: Timed out after ${timeout_ms}ms waiting for actor ($label)" >&2
+    return 1
+}
+
+# Validates a numeric scenario metric is non-empty, a positive integer, and < max.
+assert_positive_int_lt() {
+    local value="${1:-}"
+    local max_val="$2"
+    local label="${3:-metric}"
+    if [[ -z "$value" || "$value" == "null" || ! "$value" =~ ^[0-9]+$ ]]; then
+        echo "[scenario] ERROR: Invalid or empty metric for $label: '${value}'" >&2
+        return 1
+    fi
+    if (( value <= 0 || value >= max_val )); then
+        echo "[scenario] ERROR: Metric out of bounds for $label: ${value} (expected 1..$((max_val - 1)))" >&2
+        return 1
+    fi
+    return 0
+}
+
+launch_wayland_test_window() {
+    local title="${1:-Nomon Visual Test Window}"
+    local fullscreen="${2:-false}"
+
+    local wayland_out wayland_name
+    wayland_out="$(shell_eval_checked "wayland_display" "Meta.get_wayland_display_name() || '';")" || return 1
+    wayland_name="$(printf '%s\n' "$wayland_out" | sed -nE "s/.*'\"?([^'\"]*)\"?'.*/\1/p" | head -n 1)"
+    if [[ -z "$wayland_name" ]]; then
+        echo "[scenario] ERROR: Empty WAYLAND_DISPLAY name from headless GNOME Shell." >&2
+        return 1
+    fi
+
+    if [[ -z "${VISUAL_TMP_WORK_DIR:-}" ]]; then
+        VISUAL_TMP_WORK_DIR="$(mktemp -d /tmp/nomon-visual-work.XXXXXX)"
+    fi
+    local win_script="$VISUAL_TMP_WORK_DIR/test-window.mjs"
+    cat >"$win_script" <<'EOF'
+import Gio from 'gi://Gio';
+import Gtk from 'gi://Gtk?version=4.0';
+
+const title = ARGV[0] || 'Nomon Visual Test Window';
+const fullscreen = ARGV[1] === 'true';
+
+const app = new Gtk.Application({
+    application_id: 'local.nomon.VisualTestWindow',
+    flags: Gio.ApplicationFlags.NON_UNIQUE,
+});
+app.connect('activate', () => {
+    const win = new Gtk.ApplicationWindow({
+        application: app,
+        title,
+        default_width: 640,
+        default_height: 400,
+    });
+    if (fullscreen)
+        win.fullscreen();
+    win.present();
+});
+app.run([]);
+EOF
+
+    WAYLAND_DISPLAY="$wayland_name" GDK_BACKEND=wayland GTK_A11Y=none \
+        gjs -m "$win_script" "$title" "$fullscreen" >/dev/null 2>&1 &
+    WAYLAND_TEST_WIN_PID=$!
+    return 0
+}
+
+close_wayland_test_window() {
+    if [[ "${WAYLAND_TEST_WIN_PID:-0}" != "0" ]]; then
+        kill "$WAYLAND_TEST_WIN_PID" 2>/dev/null || true
+        wait "$WAYLAND_TEST_WIN_PID" 2>/dev/null || true
+        WAYLAND_TEST_WIN_PID=0
+    fi
 }
 
 # --- frame-time & allocation smoothness instrumentation ----------------------
@@ -355,35 +512,69 @@ metrics_write_report() {
 }
 
 verify_extension_enabled() {
+    local target_uuid="${1:-$UUID}"
+    local write_status="${2:-true}"
     local state=""
     for _ in $(seq 1 25); do
+        if [[ "${GS_PID:-0}" != "0" ]] && ! kill -0 "$GS_PID" 2>/dev/null; then
+            [[ "$write_status" == "true" ]] && visual_write_status "false" "CRASHED"
+            echo "[scenario] ERROR: Headless GNOME Shell exited unexpectedly while enabling $target_uuid" >&2
+            return 1
+        fi
         local eval_out
         eval_out="$(shell_eval "
             (() => {
-                const ext = Main.extensionManager.lookup('$UUID');
+                const ext = Main.extensionManager.lookup('$target_uuid');
                 return ext ? String(ext.state) : 'MISSING';
             })();")"
         state="$(printf '%s\n' "$eval_out" | sed -nE "s/.*'\"?([A-Za-z0-9_]+)\"?'.*/\1/p" | head -n 1)"
         # ExtensionState.ACTIVE === 1
         if [[ "$state" == "1" ]]; then
-            visual_write_status "true" "ACTIVE"
-            echo "[scenario] Extension $UUID is ACTIVE"
+            [[ "$write_status" == "true" ]] && visual_write_status "true" "ACTIVE"
+            echo "[scenario] Extension $target_uuid is ACTIVE"
             return 0
         fi
         # ExtensionState.ERROR === 3
         if [[ "$state" == "3" ]]; then
-            visual_write_status "false" "ERROR"
-            echo "[scenario] ERROR: Extension $UUID entered ERROR state" >&2
-            gnome-extensions info "$UUID" 2>&1 || true
+            [[ "$write_status" == "true" ]] && visual_write_status "false" "ERROR"
+            echo "[scenario] ERROR: Extension $target_uuid entered ERROR state" >&2
+            gnome-extensions info "$target_uuid" 2>&1 || true
             return 1
         fi
         sleep 0.2
     done
 
-    visual_write_status "false" "${state:-UNKNOWN}"
-    echo "[scenario] ERROR: Extension $UUID did not reach ACTIVE state (last state: ${state:-unknown})" >&2
-    gnome-extensions info "$UUID" 2>&1 || true
+    [[ "$write_status" == "true" ]] && visual_write_status "false" "${state:-UNKNOWN}"
+    echo "[scenario] ERROR: Extension $target_uuid did not reach ACTIVE state (last state: ${state:-unknown})" >&2
+    gnome-extensions info "$target_uuid" 2>&1 || true
     return 1
+}
+
+_visual_boot_headless_shell() {
+    gnome-shell --wayland --headless --virtual-monitor 1280x720 --unsafe-mode >"$LOG_FILE" 2>&1 &
+    GS_PID=$!
+    trap _visual_cleanup EXIT INT TERM
+
+    local shell_ready=false
+    for _ in $(seq 1 50); do
+        if ! kill -0 "$GS_PID" 2>/dev/null; then
+            echo "[scenario] ERROR: Headless GNOME Shell exited prematurely during startup." >&2
+            return 1
+        fi
+        if gdbus introspect --session --dest org.gnome.Shell \
+            --object-path /org/gnome/Shell >/dev/null 2>&1 \
+            && shell_eval "1+1" | grep -q '^(true,'; then
+            shell_ready=true
+            break
+        fi
+        sleep 0.3
+    done
+
+    if [[ "$shell_ready" != "true" ]]; then
+        echo "[scenario] ERROR: Headless GNOME Shell did not become ready on D-Bus." >&2
+        return 1
+    fi
+    return 0
 }
 
 visual_harness_init() {
@@ -400,28 +591,14 @@ visual_harness_init() {
 
     visual_write_status "false" "UNKNOWN"
 
-    gnome-shell --wayland --headless --virtual-monitor 1280x720 --unsafe-mode >"$LOG_FILE" 2>&1 &
-    GS_PID=$!
-    trap _visual_cleanup EXIT
-
-    local shell_ready=false
-    for _ in $(seq 1 50); do
-        if gdbus introspect --session --dest org.gnome.Shell \
-            --object-path /org/gnome/Shell >/dev/null 2>&1 \
-            && shell_eval "1+1" | grep -q '^(true,'; then
-            shell_ready=true
-            break
-        fi
-        sleep 0.3
-    done
-
-    if [[ "$shell_ready" != "true" ]]; then
-        echo "[scenario] ERROR: Headless GNOME Shell did not become ready on D-Bus." >&2
-        return 1
-    fi
+    _visual_boot_headless_shell || return 1
 
     local ext_registered=false
     for _ in $(seq 1 40); do
+        if ! kill -0 "$GS_PID" 2>/dev/null; then
+            echo "[scenario] ERROR: Headless GNOME Shell exited before extension registration." >&2
+            return 1
+        fi
         if shell_eval "Boolean(Main.extensionManager && Main.extensionManager.lookup('${UUID}'))" \
             | grep -qE "^\(true,[[:space:]]*['\"]?true['\"]?\)" \
             || grep -q 'GNOME Shell started' "$LOG_FILE" 2>/dev/null; then
@@ -435,8 +612,11 @@ visual_harness_init() {
         echo "[scenario] WARN: Extension $UUID not yet registered in Main.extensionManager.lookup(); continuing with enable." >&2
     fi
 
-    gnome-extensions enable "$UUID" >/dev/null 2>&1 || true
-    if ! verify_extension_enabled; then
+    local enable_out=""
+    if ! enable_out="$(gnome-extensions enable "$UUID" 2>&1)"; then
+        echo "[scenario] WARN: gnome-extensions enable $UUID returned non-zero: ${enable_out:-<no output>}" >&2
+    fi
+    if ! verify_extension_enabled "$UUID" "true"; then
         return 1
     fi
 
@@ -446,8 +626,91 @@ visual_harness_init() {
     return 0
 }
 
-# --- generic scenario when executed directly ---------------------------------
+run_coexistence_scenario() {
+    local uuid_csv="$1"
+    OUT_DIR="$2"
+    LOG_FILE="$3"
+    MODE="coexistence"
+    REQUIRED_SHOTS="01-coexistence-idle.png"
+    EXPECT_METRICS="false"
+    STATUS_FILE="$OUT_DIR/scenario-status.env"
+    METRICS_FILE="$OUT_DIR/frame-metrics.json"
+    DROP_THRESHOLD_MS="${VISUAL_DROP_THRESHOLD_MS:-33.34}"
+
+    visual_write_status "false" "UNKNOWN"
+
+    _visual_boot_headless_shell || return 1
+
+    local uuids=()
+    IFS=',' read -r -a uuids <<< "$uuid_csv"
+
+    local u enable_out
+    for u in "${uuids[@]}"; do
+        [[ -z "$u" ]] && continue
+        if ! enable_out="$(gnome-extensions enable "$u" 2>&1)"; then
+            echo "[scenario] ERROR: Failed to enable $u in coexistence mode: ${enable_out:-<no output>}" >&2
+            visual_write_status "false" "ENABLE_FAILED:$u"
+            return 1
+        fi
+        if ! verify_extension_enabled "$u" "false"; then
+            visual_write_status "false" "INACTIVE:$u"
+            return 1
+        fi
+    done
+
+    visual_write_status "true" "ACTIVE"
+    sleep 1.5
+    pointer_init || return 1
+    pointer_move 640 500 || return 1
+
+    shot 01-coexistence-idle || return 1
+
+    # Exercise basic coexistence runtime checks across active extensions
+    shell_eval_checked "coexistence_overview_show" "Main.overview.show(); 'overview-open';" >/dev/null || return 1
+    sleep 0.6
+    shot 02-coexistence-overview || true
+    shell_eval_checked "coexistence_overview_hide" "Main.overview.hide(); 'overview-closed';" >/dev/null || return 1
+    sleep 0.4
+
+    # Probe D-Bus interfaces for active suite extensions when present
+    if [[ ",$uuid_csv," == *",focus@nomon.local,"* ]]; then
+        gdbus introspect --session --dest org.gnome.Shell --object-path /org/nomon/Focus >/dev/null 2>&1 || {
+            echo "[scenario] ERROR: org.nomon.Focus D-Bus object missing in coexistence mode" >&2
+            return 1
+        }
+    fi
+    if [[ ",$uuid_csv," == *",salah@nomon.local,"* ]]; then
+        gdbus introspect --session --dest org.gnome.Shell --object-path /org/nomon/Salah >/dev/null 2>&1 || {
+            echo "[scenario] ERROR: org.nomon.Salah D-Bus object missing in coexistence mode" >&2
+            return 1
+        }
+    fi
+    if [[ ",$uuid_csv," == *",clip@nomon.local,"* ]]; then
+        gdbus introspect --session --dest org.gnome.Shell --object-path /org/nomon/Clip >/dev/null 2>&1 || {
+            echo "[scenario] ERROR: org.nomon.Clip D-Bus object missing in coexistence mode" >&2
+            return 1
+        }
+    fi
+    if [[ ",$uuid_csv," == *",file@nomon.local,"* ]]; then
+        gdbus introspect --session --dest org.gnome.Shell --object-path /org/nomon/File >/dev/null 2>&1 || {
+            echo "[scenario] ERROR: org.nomon.File D-Bus object missing in coexistence mode" >&2
+            return 1
+        }
+    fi
+    if [[ ",$uuid_csv," == *",island@nomon.local,"* ]]; then
+        assert_actor_visible "a.has_style_class_name?.('nomon-island-pill')" "coexistence island pill" || return 1
+    fi
+
+    return 0
+}
+
+# --- generic / coexistence scenario when executed directly -------------------
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    if [[ "${4:-generic}" == "coexistence" ]]; then
+        run_coexistence_scenario "$1" "$2" "$3" || exit 1
+        exit 0
+    fi
+
     visual_harness_init "$1" "$2" "$3" "${4:-generic}" "01-idle.png" "false" || exit 1
 
     shot 01-idle || exit 1

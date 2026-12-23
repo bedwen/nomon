@@ -14,16 +14,25 @@ import St from 'gi://St';
 import {measurePreferredHeight} from './viewUtils.js';
 
 const MAX_VISIBLE_ROWS = 3;
+const MAX_ACTION_BUTTONS = 3;
 const DEFAULT_NOTIF_ICON = 'preferences-system-notifications-symbolic';
 
 export class NotificationsSectionView {
-    constructor(tracker, {onClearAll, onOpenNotifications, onActivateNotification, onDismissNotification}) {
+    constructor(tracker, {
+        onClearAll,
+        onOpenNotifications,
+        onActivateNotification,
+        onDismissNotification,
+        onActionNotification,
+    }) {
         this._tracker = tracker;
         this._onOpenNotifications = onOpenNotifications;
         this._onActivateNotification = onActivateNotification;
         this._onDismissNotification = onDismissNotification;
+        this._onActionNotification = onActionNotification;
         this._visibleCount = 0;
         this._overflowCount = 0;
+        this._rowsWithActionsCount = 0;
         this._rowPool = [];
 
         this.actor = new St.BoxLayout({
@@ -70,20 +79,29 @@ export class NotificationsSectionView {
         this._initOverflowButton();
 
         this._tracker.addCleanup(() => {
-            for (const slot of this._rowPool)
+            for (const slot of this._rowPool) {
                 slot.item = null;
+                for (const actionSlot of slot.actionSlots)
+                    actionSlot.action = null;
+            }
         });
     }
 
     _initRowPool() {
         for (let i = 0; i < MAX_VISIBLE_ROWS; i++) {
-            const slot = {item: null};
+            const slot = {item: null, actionSlots: []};
 
             const container = new St.BoxLayout({
+                style_class: 'nomon-island-notif-item',
+                orientation: Clutter.Orientation.VERTICAL,
+                x_expand: true,
+                visible: false,
+            });
+
+            const topRow = new St.BoxLayout({
                 style_class: 'nomon-island-notif-row-box',
                 x_expand: true,
                 y_align: Clutter.ActorAlign.CENTER,
-                visible: false,
             });
 
             const rowContent = new St.BoxLayout({
@@ -138,7 +156,7 @@ export class NotificationsSectionView {
                 else
                     this._onOpenNotifications?.();
             });
-            container.add_child(rowBtn);
+            topRow.add_child(rowBtn);
 
             const dismissBtn = new St.Button({
                 style_class: 'nomon-island-ctrl-btn',
@@ -156,7 +174,37 @@ export class NotificationsSectionView {
                     return;
                 this._onDismissNotification?.(slot.item);
             });
-            container.add_child(dismissBtn);
+            topRow.add_child(dismissBtn);
+            container.add_child(topRow);
+
+            const actionsRow = new St.BoxLayout({
+                style_class: 'nomon-island-notif-actions',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+                visible: false,
+            });
+            for (let j = 0; j < MAX_ACTION_BUTTONS; j++) {
+                const actionSlot = {action: null, btn: null};
+                const actionBtn = new St.Button({
+                    style_class: 'nomon-island-notif-action-btn',
+                    label: '',
+                    accessible_name: 'Notification action',
+                    x_expand: true,
+                    reactive: true,
+                    can_focus: true,
+                    y_align: Clutter.ActorAlign.CENTER,
+                    visible: false,
+                });
+                this._tracker.connect(actionBtn, 'clicked', () => {
+                    if (!slot.item || !actionSlot.action)
+                        return;
+                    this._onActionNotification?.(slot.item, actionSlot.action);
+                });
+                actionSlot.btn = actionBtn;
+                slot.actionSlots.push(actionSlot);
+                actionsRow.add_child(actionBtn);
+            }
+            container.add_child(actionsRow);
 
             slot.container = container;
             slot.icon = icon;
@@ -164,6 +212,7 @@ export class NotificationsSectionView {
             slot.bodyLabel = bodyLabel;
             slot.rowBtn = rowBtn;
             slot.dismissBtn = dismissBtn;
+            slot.actionsRow = actionsRow;
 
             this._rowPool.push(slot);
             this._listBox.add_child(container);
@@ -182,6 +231,16 @@ export class NotificationsSectionView {
         });
         this._tracker.connect(this._overflowBtn, 'clicked', () => this._onOpenNotifications?.());
         this._listBox.add_child(this._overflowBtn);
+    }
+
+    _clearRowActions(slot) {
+        const wasVisible = slot.actionsRow.visible;
+        slot.actionsRow.visible = false;
+        for (const actionSlot of slot.actionSlots) {
+            actionSlot.action = null;
+            actionSlot.btn.visible = false;
+        }
+        return wasVisible;
     }
 
     _bindRow(slot, item) {
@@ -205,8 +264,38 @@ export class NotificationsSectionView {
             slot.bodyLabel.text = nextBodyText;
         slot.rowBtn.accessible_name = hasBody ? `${itemTitle}: ${item.body}` : itemTitle;
         slot.dismissBtn.accessible_name = `Dismiss notification: ${itemTitle}`;
+
+        const rawActions = Array.isArray(item.actions) ? item.actions : [];
+        const validActions = [];
+        for (const action of rawActions) {
+            const label = String(action?.label ?? '').trim();
+            if (!label)
+                continue;
+            validActions.push({action, label});
+            if (validActions.length >= MAX_ACTION_BUTTONS)
+                break;
+        }
+
+        const prevActionsVisible = slot.actionsRow.visible;
+        for (let j = 0; j < slot.actionSlots.length; j++) {
+            const actionSlot = slot.actionSlots[j];
+            if (j < validActions.length) {
+                const {action, label} = validActions[j];
+                actionSlot.action = action;
+                if (actionSlot.btn.label !== label)
+                    actionSlot.btn.label = label;
+                actionSlot.btn.accessible_name = `${label}: ${itemTitle}`;
+                actionSlot.btn.visible = true;
+            } else {
+                actionSlot.action = null;
+                actionSlot.btn.visible = false;
+            }
+        }
+        const hasActions = validActions.length > 0;
+        slot.actionsRow.visible = hasActions;
         slot.container.visible = true;
-        return bodyVisibleChanged;
+
+        return bodyVisibleChanged || prevActionsVisible !== hasActions;
     }
 
     updateNotifications({count, items}) {
@@ -224,17 +313,23 @@ export class NotificationsSectionView {
         if (this._titleLabel.text !== nextHeading)
             this._titleLabel.text = nextHeading;
 
-        let bodyVisibilityChanged = false;
+        let rowLayoutChanged = false;
+        let rowsWithActions = 0;
         for (let i = 0; i < this._rowPool.length; i++) {
             const slot = this._rowPool[i];
             if (i < visibleItems.length) {
                 if (this._bindRow(slot, visibleItems[i]))
-                    bodyVisibilityChanged = true;
+                    rowLayoutChanged = true;
+                if (slot.actionsRow.visible)
+                    rowsWithActions += 1;
             } else {
                 slot.item = null;
+                if (this._clearRowActions(slot))
+                    rowLayoutChanged = true;
                 slot.container.visible = false;
             }
         }
+        this._rowsWithActionsCount = rowsWithActions;
 
         if (nextOverflowVisible) {
             const noun = this._overflowCount === 1 ? 'notification' : 'notifications';
@@ -250,7 +345,7 @@ export class NotificationsSectionView {
         return (
             prevVisibleCount !== this._visibleCount ||
             prevOverflowVisible !== nextOverflowVisible ||
-            bodyVisibilityChanged
+            rowLayoutChanged
         );
     }
 
@@ -259,7 +354,8 @@ export class NotificationsSectionView {
             return 0;
 
         const fallbackOverflow = this._overflowCount > 0 ? 28 : 0;
-        const baseHeight = 34 + (this._visibleCount * 46) + fallbackOverflow;
+        const fallbackActions = this._rowsWithActionsCount * 32;
+        const baseHeight = 34 + (this._visibleCount * 46) + fallbackActions + fallbackOverflow;
         return measurePreferredHeight(
             this.actor,
             scaleFactor => Math.ceil(baseHeight * scaleFactor),
