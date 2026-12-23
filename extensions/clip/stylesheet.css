@@ -52,6 +52,30 @@
     background-color: rgba(255, 255, 255, 0.26);
 }
 
+.nomon-clip-icon-btn:focus {
+    border-color: rgba(120, 174, 237, 0.95);
+    box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.45);
+}
+
+.nomon-clip-clear-confirm {
+    background-color: rgba(255, 69, 58, 0.24);
+    border-color: rgba(255, 69, 58, 0.72);
+    color: #ff6961;
+    width: auto;
+    min-width: 62px;
+    padding: 0 10px;
+}
+
+.nomon-clip-clear-confirm:hover {
+    background-color: rgba(255, 69, 58, 0.34);
+    color: #ffffff;
+}
+
+.nomon-clip-clear-confirm-label {
+    font-size: 8.5pt;
+    font-weight: 700;
+}
+
 .nomon-clip-icon-btn-active {
     background-color: #ffffff;
     color: #0a0a0c;
@@ -94,6 +118,11 @@
     color: #f5f5f7;
 }
 
+.nomon-clip-chip:focus {
+    border-color: rgba(120, 174, 237, 0.95);
+    box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.45);
+}
+
 .nomon-clip-chip-active {
     background-color: #ffffff;
     border-color: #ffffff;
@@ -103,6 +132,11 @@
 .nomon-clip-chip-active:hover {
     background-color: rgba(255, 255, 255, 0.90);
     color: #0a0a0c;
+}
+
+.nomon-clip-chip-active:focus {
+    border-color: #78aeed;
+    box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.85);
 }
 
 .nomon-clip-scroll {
@@ -257,8 +291,14 @@
 }
 
 .nomon-clip-empty-label {
-    color: rgba(245, 245, 247, 0.56);
+    color: rgba(245, 245, 247, 0.72);
     font-size: 9pt;
+    font-weight: 600;
+}
+
+.nomon-clip-empty-subtitle {
+    color: rgba(245, 245, 247, 0.48);
+    font-size: 8pt;
     font-weight: 500;
 }
 

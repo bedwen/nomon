@@ -11,6 +11,7 @@ import Gtk from 'gi://Gtk';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
+import {validateAccelerator} from './logic/keybindingConflict.js';
 import {formatAutoPasteStatus} from './logic/virtualPaste.js';
 
 const TOGGLE_SHORTCUT_KEY = 'toggle-clip-shortcut';
@@ -164,6 +165,7 @@ export default class NomonClipPreferences extends ExtensionPreferences {
         // 3. Shortcut
         const shortcutGroup = new Adw.PreferencesGroup({
             title: 'Shortcut',
+            description: 'Global keyboard shortcut to open or close the clipboard palette.',
         });
         page.add(shortcutGroup);
 
@@ -174,16 +176,32 @@ export default class NomonClipPreferences extends ExtensionPreferences {
             const current = settings.get_strv(TOGGLE_SHORTCUT_KEY)[0] ?? '<Super>v';
             if (shortcutRow.get_text() !== current)
                 shortcutRow.set_text(current);
+            shortcutRow.remove_css_class('error');
         };
         syncShortcut();
         signalIds.push(settings.connect(`changed::${TOGGLE_SHORTCUT_KEY}`, syncShortcut));
         shortcutRow.set_show_apply_button(true);
+        shortcutRow.connect('changed', () => {
+            shortcutRow.remove_css_class('error');
+        });
         shortcutRow.connect('apply', () => {
-            const val = shortcutRow.get_text().trim();
-            if (val) {
-                settings.set_strv(TOGGLE_SHORTCUT_KEY, [val]);
-                window.add_toast(new Adw.Toast({title: `Shortcut updated to ${val}`, use_markup: false}));
+            const result = validateAccelerator(shortcutRow.get_text(), {
+                parseAccelerator: accel => Gtk.accelerator_parse(accel),
+            });
+            if (!result.valid) {
+                shortcutRow.add_css_class('error');
+                window.add_toast(new Adw.Toast({
+                    title: result.reason ?? 'Invalid shortcut accelerator.',
+                    use_markup: false,
+                }));
+                return;
             }
+            shortcutRow.remove_css_class('error');
+            settings.set_strv(TOGGLE_SHORTCUT_KEY, [result.normalized]);
+            window.add_toast(new Adw.Toast({
+                title: `Shortcut updated to ${result.normalized}`,
+                use_markup: false,
+            }));
         });
         shortcutGroup.add(shortcutRow);
 
