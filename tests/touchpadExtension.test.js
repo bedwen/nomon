@@ -15,6 +15,9 @@ import {
 import {
     ActivationController,
     HOLD_THRESHOLD_MS,
+    UDEV_GROUP_NAME,
+    UDEV_INSTALL_COMMAND,
+    UDEV_REMOVE_COMMAND,
     UDEV_RULE_CONTENT,
     validateTouchpadAccelerator,
 } from '../extensions/touchpad/logic/activationLogic.js';
@@ -210,9 +213,17 @@ describe('Nomon Touchpad - Pure Logic', () => {
         assertEqual(validateTouchpadAccelerator('F8').valid, true);
         assertEqual(validateTouchpadAccelerator('bad key').valid, false);
 
+        assertEqual(UDEV_GROUP_NAME, 'nomon-touchpad');
         assert(UDEV_RULE_CONTENT.includes('ENV{ID_INPUT_TOUCHPAD}=="1"'));
         assert(UDEV_RULE_CONTENT.includes('ENV{ID_INPUT_KEYBOARD}!="1"'));
         assert(UDEV_RULE_CONTENT.includes('ENV{ID_INPUT_KEY}!="1"'));
         assert(UDEV_RULE_CONTENT.includes('ENV{ID_INPUT_TOUCHSCREEN}!="1"'));
+        assert(UDEV_RULE_CONTENT.includes('GROUP="nomon-touchpad"'));
+        assert(UDEV_RULE_CONTENT.includes('MODE="0640"'));
+        assert(!UDEV_RULE_CONTENT.includes('TAG+="uaccess"'));
+        assert(UDEV_INSTALL_COMMAND.includes('groupadd -f nomon-touchpad'));
+        assert(UDEV_INSTALL_COMMAND.includes('usermod -aG nomon-touchpad'));
+        assert(UDEV_REMOVE_COMMAND.includes('gpasswd -d "$USER" nomon-touchpad'));
+        assert(UDEV_REMOVE_COMMAND.includes('groupdel nomon-touchpad'));
     });
 });

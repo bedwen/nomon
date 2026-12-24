@@ -41,6 +41,7 @@ import {
     isValidNomonUuid,
     mergeAndSortExtensions,
     resolveExtensionBadge,
+    resolveExtensionSecurityNotice,
     resolveExtensionStatus,
     resolvePrefsAvailability,
     resolveSelection,
@@ -141,11 +142,27 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
 
     test('resolveExtensionBadge() resolves Beta badge from repo metadata or GNOME Shell info without requiring experimental', () => {
         assertEqual(resolveExtensionBadge({beta: true}), 'Beta');
+        assertEqual(resolveExtensionBadge({beta: true, experimental: true}), 'Beta · Experimental');
         assertEqual(resolveExtensionBadge({beta: false}), null);
         assertEqual(resolveExtensionBadge({experimental: true}), null);
         assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', true)}), 'Beta');
+        assertEqual(
+            resolveExtensionBadge(null, {
+                beta: new GLib.Variant('b', true),
+                experimental: new GLib.Variant('b', true),
+            }),
+            'Beta · Experimental'
+        );
         assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', false)}), null);
         assertEqual(resolveExtensionBadge(null, null), null);
+
+        const touchpadNotice = resolveExtensionSecurityNotice('touchpad@nomon.local');
+        assert(Boolean(touchpadNotice), 'Expected security notice for touchpad@nomon.local');
+        const noticeText = touchpadNotice.rows.map(r => `${r.title} ${r.subtitle}`).join(' ');
+        assert(noticeText.includes('nomon-touchpad'), 'Expected nomon-touchpad group disclosure');
+        assert(noticeText.includes('0640'), 'Expected MODE="0640" read-only disclosure');
+        assert(noticeText.includes('evdev_helper.py'), 'Expected helper process disclosure');
+        assertEqual(resolveExtensionSecurityNotice('island@nomon.local'), null);
 
         const merged = mergeAndSortExtensions(
             [

@@ -42,7 +42,7 @@ const MANAGER_EXTS = [
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
     {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
     {id: 'shelf', name: 'Shelf', badge: 'Beta', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
-    {id: 'touchpad', name: 'Touchpad (Experimental)', badge: 'Beta', uuid: 'touchpad@nomon.local', enabled: false, desc: 'Experimental hybrid touchpad control surface turning perimeter edges into sliders and the center into a tactile action grid with smart tap-or-hold activation.', preview: 'touchpad'},
+    {id: 'touchpad', name: 'Touchpad (Experimental)', badge: 'Beta · Experimental', uuid: 'touchpad@nomon.local', enabled: false, desc: 'Experimental hybrid touchpad control surface turning perimeter edges into sliders and the center into a tactile action grid. Runs without root in Gesture mode, or with an optional strict read-only (MODE="0640") nomon-touchpad group rule for physical coordinates.', preview: 'touchpad'},
 ];
 
 const FILE_SLICES = [
@@ -700,6 +700,32 @@ function buildManagerPreviewSvg(kind, isActive) {
             <rect x="196" y="18" width="48" height="5" rx="2.5" fill="#ffffff" opacity="${isActive ? '0.88' : '0.42'}"/>
             <rect x="54" y="38" width="332" height="64" rx="13" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
             ${slotsSvg}
+        </svg>`;
+    }
+    if (kind === 'touchpad') {
+        const tiles = [
+            {x: 158, y: 66, active: false},
+            {x: 200, y: 66, active: true},
+            {x: 242, y: 66, active: false},
+            {x: 158, y: 98, active: false},
+            {x: 200, y: 98, active: false},
+            {x: 242, y: 98, active: false},
+        ];
+        const tilesSvg = tiles.map(t => {
+            const bg = isActive && t.active ? 'rgba(120,174,237,0.22)' : 'rgba(255,255,255,0.06)';
+            const stroke = isActive && t.active ? accent : 'rgba(255,255,255,0.12)';
+            return `<rect x="${t.x}" y="${t.y}" width="38" height="26" rx="6" fill="${bg}" stroke="${stroke}" stroke-width="${isActive && t.active ? '1.1' : '0.8'}" opacity="${a}"/>`;
+        }).join('');
+        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
+            <rect x="118" y="34" width="204" height="114" rx="14" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.2"/>
+            <rect x="130" y="54" width="18" height="74" rx="9" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
+            <rect x="134" y="84" width="10" height="40" rx="5" fill="${accent}" opacity="${a}"/>
+            <rect x="292" y="54" width="18" height="74" rx="9" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
+            <rect x="296" y="72" width="10" height="52" rx="5" fill="#ffffff" opacity="${isActive ? '0.86' : '0.45'}"/>
+            <rect x="166" y="44" width="108" height="12" rx="6" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
+            <rect x="166" y="130" width="108" height="10" rx="5" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
+            ${tilesSvg}
+            <circle cx="219" cy="79" r="3.5" fill="#ffffff" opacity="${isActive ? '0.95' : '0.45'}"/>
         </svg>`;
     }
     if (kind === 'salah') {
@@ -1437,6 +1463,9 @@ for (const btn of document.querySelectorAll('[data-try]')) {
         } else if (target === 'salah') {
             state.selectedMgrId = 'salah';
             applyScene('manager');
+        } else if (target === 'touchpad') {
+            state.selectedMgrId = 'touchpad';
+            applyScene('manager');
         } else if (target === 'fullscreen') {
             applyScene('fullscreen');
         } else if (target === 'focus') {
@@ -1448,7 +1477,8 @@ for (const btn of document.querySelectorAll('[data-try]')) {
 
 const INSTALL_CLONE_PREFIX = 'git clone https://github.com/bedwen/nomon.git && cd nomon && ';
 const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'focus', 'shelf'];
-const ALL_INSTALL_EXTS = [...CORE_INSTALL_EXTS, 'salah'];
+const EXPERIMENTAL_INSTALL_EXTS = ['salah', 'touchpad'];
+const ALL_INSTALL_EXTS = [...CORE_INSTALL_EXTS, ...EXPERIMENTAL_INSTALL_EXTS];
 
 function initInstallSelector() {
     const selector = document.getElementById('installSelector');
@@ -1471,7 +1501,9 @@ function initInstallSelector() {
             CORE_INSTALL_EXTS.every(slug => selected.includes(slug));
         const isAll = selected.length === ALL_INSTALL_EXTS.length &&
             ALL_INSTALL_EXTS.every(slug => selected.includes(slug));
-        const includesExperimental = selected.includes('salah');
+        const selectedExperimental = EXPERIMENTAL_INSTALL_EXTS.filter(slug => selected.includes(slug));
+        const formatExpName = slug => slug.charAt(0).toUpperCase() + slug.slice(1);
+        const expListText = selectedExperimental.map(formatExpName).join(' and ');
 
         if (selected.length === 0) {
             cmdEl.textContent = '# Select at least one extension above to generate an install command';
@@ -1501,10 +1533,10 @@ function initInstallSelector() {
         if (isExactCore) {
             summaryEl.textContent = '6 core extensions selected (default). Experimental extensions are opt-in.';
         } else if (isAll) {
-            summaryEl.textContent = 'All 7 extensions selected, including experimental Salah.';
+            summaryEl.textContent = `All ${ALL_INSTALL_EXTS.length} extensions selected, including experimental ${expListText}.`;
         } else {
             const noun = selected.length === 1 ? 'extension' : 'extensions';
-            const expNote = includesExperimental ? ' (includes experimental Salah)' : '';
+            const expNote = selectedExperimental.length > 0 ? ` (includes experimental ${expListText})` : '';
             summaryEl.textContent = `${selected.length} ${noun} selected${expNote}.`;
         }
     };

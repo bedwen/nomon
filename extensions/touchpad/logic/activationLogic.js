@@ -9,14 +9,16 @@ export const ACTIVATION_MODES = Object.freeze(['hybrid', 'hold', 'toggle']);
 
 export const UDEV_RULE_PATH = '/etc/udev/rules.d/70-nomon-touchpad.rules';
 
+export const UDEV_GROUP_NAME = 'nomon-touchpad';
+
 export const UDEV_RULE_CONTENT =
-    'SUBSYSTEM=="input", KERNEL=="event[0-9]*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_TOUCHSCREEN}!="1", TAG+="uaccess"';
+    `SUBSYSTEM=="input", KERNEL=="event[0-9]*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_TOUCHSCREEN}!="1", GROUP="${UDEV_GROUP_NAME}", MODE="0640"`;
 
 export const UDEV_INSTALL_COMMAND =
-    `printf '%s\\n' '${UDEV_RULE_CONTENT}' | sudo tee '${UDEV_RULE_PATH}' >/dev/null && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input`;
+    `sudo groupadd -f ${UDEV_GROUP_NAME} && sudo usermod -aG ${UDEV_GROUP_NAME} "$USER" && printf '%s\\n' '${UDEV_RULE_CONTENT}' | sudo tee '${UDEV_RULE_PATH}' >/dev/null && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input`;
 
 export const UDEV_REMOVE_COMMAND =
-    `sudo rm -f ${UDEV_RULE_PATH} && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input`;
+    `sudo rm -f ${UDEV_RULE_PATH} && sudo gpasswd -d "$USER" ${UDEV_GROUP_NAME} 2>/dev/null; sudo groupdel ${UDEV_GROUP_NAME} 2>/dev/null; sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input`;
 
 export const EDGE_ACTION_SPECS = Object.freeze([
     Object.freeze({

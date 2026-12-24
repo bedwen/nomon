@@ -127,10 +127,55 @@ export function resolveExtensionBadge(meta = null, shellInfo = null) {
     const rawBeta = meta?.beta !== undefined
         ? meta.beta
         : (shellInfo ? unpackVariant(shellInfo.beta) : false);
+    const rawExperimental = meta?.experimental !== undefined
+        ? meta.experimental
+        : (shellInfo ? unpackVariant(shellInfo.experimental) : false);
+
+    if (rawBeta === true && rawExperimental === true)
+        return 'Beta · Experimental';
     if (rawBeta === true)
         return 'Beta';
 
     return null;
+}
+
+/**
+ * Returns transparent architecture and permission disclosure rows for extensions
+ * that optionally interact with system device rules or isolated helper processes.
+ *
+ * @param {string|null|undefined} uuid
+ * @returns {{title: string, description: string, rows: Array<{icon: string, title: string, subtitle: string}>}|null}
+ */
+export function resolveExtensionSecurityNotice(uuid) {
+    if (uuid !== 'touchpad@nomon.local')
+        return null;
+
+    return {
+        title: 'Architecture &amp; Permissions',
+        description: 'Zero-root Gesture mode works out of the box; Physical Surface mode uses an optional read-only udev rule.',
+        rows: [
+            {
+                icon: 'preferences-system-details-symbolic',
+                title: 'How it works',
+                subtitle: 'Gesture mode runs directly inside GNOME Shell with zero root setup or device rules. Optional Physical Surface mode reads normalized [0..1] touchpad coordinates for edge sliders and center grid tiles.',
+            },
+            {
+                icon: 'application-x-executable-symbolic',
+                title: 'Helper process',
+                subtitle: 'Runs python3 -I -u -B helpers/evdev_helper.py as your normal user (never root) with zero network access. Opens the touchpad read-only only while active, closes it on release, exits after 30 s idle, and stops on lock screen.',
+            },
+            {
+                icon: 'system-users-symbolic',
+                title: 'Dedicated group: nomon-touchpad',
+                subtitle: 'The optional manual rule creates an empty unprivileged group named nomon-touchpad. Your user is never added to the input or root groups, preventing keyboard access or privilege escalation. Log out and back in once after installing.',
+            },
+            {
+                icon: 'security-high-symbolic',
+                title: 'Read-only permission (MODE="0640")',
+                subtitle: 'Applies crw-r----- (owner read/write, group read-only, others none) to /dev/input/event[0-9]* touchpads only. Zero write or click-injection permission. Excludes keyboards, keypads, and touchscreens. Never executes sudo or pkexec automatically.',
+            },
+        ],
+    };
 }
 
 /**

@@ -693,6 +693,14 @@ make install</code></pre>
           </article>
           <article class="suite-row">
             <div class="suite-head">
+              <h3>Touchpad <span class="suite-badge suite-badge--beta">Beta</span> <span class="suite-badge">Experimental</span></h3>
+              <kbd class="suite-kbd">Super+Z</kbd>
+            </div>
+            <p>Hybrid touchpad control surface turning perimeter edges into continuous sliders and the center into a tactile action grid. Runs with zero root setup in Gesture mode, or with an optional strict read-only (<code>MODE="0640"</code>) <code>nomon-touchpad</code> group udev rule for physical coordinates.</p>
+            <button class="text-link" type="button" data-try="touchpad">Preview →</button>
+          </article>
+          <article class="suite-row">
+            <div class="suite-head">
               <h3>Manager</h3>
               <kbd class="suite-kbd">make ui</kbd>
             </div>
@@ -758,6 +766,13 @@ make install</code></pre>
               <span class="install-chip-name">Salah</span>
               <span class="suite-badge">Experimental</span>
             </label>
+            <label class="install-chip is-experimental">
+              <input type="checkbox" name="install-ext" value="touchpad">
+              <span class="install-chip-box" aria-hidden="true"></span>
+              <span class="install-chip-name">Touchpad</span>
+              <span class="suite-badge suite-badge--beta">Beta</span>
+              <span class="suite-badge">Experimental</span>
+            </label>
           </div>
 
           <p class="install-summary" id="installSummary" role="status" aria-live="polite">6 core extensions selected (default). Experimental extensions are opt-in.</p>
@@ -768,7 +783,7 @@ make install</code></pre>
           <button class="copy-btn" id="installCopyBtn" type="button" data-copy="git clone https://github.com/bedwen/nomon.git && cd nomon && make install">Copy</button>
         </div>
         <ol class="install-steps">
-          <li>Clone the repository and run the command above. Default <code>make install</code> installs the six core extensions and skips experimental modules unless you opt in with <code>EXT=salah</code> or <code>EXTS=all</code>.</li>
+          <li>Clone the repository and run the command above. Default <code>make install</code> installs the six core extensions and skips experimental modules unless you opt in with <code>EXT=salah</code>, <code>EXT=touchpad</code>, or <code>EXTS=all</code>.</li>
           <li>Run <code>make ui</code> to open Nomon Manager and enable the modules you want.</li>
           <li>Log out and back in on Wayland so GNOME Shell loads the installed extensions.</li>
         </ol>
@@ -820,7 +835,7 @@ make install</code></pre>
                   <tr><td>Focus</td><td>focus@nomon.local</td><td>org.nomon.Focus</td><td>&lt;Super&gt;&lt;Alt&gt;f</td></tr>
                   <tr><td>Shelf</td><td>shelf@nomon.local</td><td>org.nomon.Shelf</td><td>Drag &amp; drop / Island</td></tr>
                   <tr><td>Salah (Experimental)</td><td>salah@nomon.local</td><td>org.nomon.Salah</td><td>D-Bus / Island card</td></tr>
-                  <tr><td>Touchpad (Experimental)</td><td>touchpad@nomon.local</td><td>nomon-touchpad</td><td>&lt;Super&gt;z</td></tr>
+                  <tr><td>Touchpad (Beta · Experimental)</td><td>touchpad@nomon.local</td><td>nomon-touchpad</td><td>&lt;Super&gt;z</td></tr>
                   <tr><td>Manager</td><td>local.nomon.Manager</td><td>GTK 4 / Adw</td><td>make ui</td></tr>
                 </tbody>
               </table>
@@ -876,6 +891,11 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
           <div class="about-block">
             <h3>Offline by default &amp; zero dependencies</h3>
             <p>Everything runs directly on system GJS, GTK 4, Libadwaita, and GStreamer with zero telemetry, zero background network requests, and zero external packages. Clipboard history, focus logs, and prayer schedules stay on your machine. Nomon Island's optional remote HTTPS MPRIS album art fetching is disabled by default and only runs if you opt in.</p>
+          </div>
+          <div class="about-block">
+            <h3>Touchpad architecture &amp; read-only permission model</h3>
+            <p>Nomon Touchpad (Beta · Experimental) works without root in <strong>Gesture mode</strong>. Optional <strong>Physical Surface mode</strong> spawns <code>python3 -I -u -B helpers/evdev_helper.py</code> as your normal user (never root, zero network modules), opening the touchpad <code>O_RDONLY</code> only while the overlay is open, closing it on release, exiting after 30 s idle, and stopping on lock screen.</p>
+            <p>The manual udev rule creates an empty unprivileged group (<code>nomon-touchpad</code> — never <code>input</code> or <code>root</code>) and sets strict read-only <code>MODE="0640"</code> (<code>crw-r-----</code>, zero write or click injection) on <code>/dev/input/event[0-9]*</code> touchpads only, excluding keyboards, embedded keypads, and touchscreens via udev tags and <code>ioctl</code> checks. No <code>sudo</code> or <code>pkexec</code> command is ever run automatically; log out and back in once after installing the rule.</p>
           </div>
         </div>
 
