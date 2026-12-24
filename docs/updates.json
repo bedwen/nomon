@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-24",
+    "title": "Shelf",
+    "description": "Improved drag-and-drop transfer limits, local session security, symlink-safe cache cleanup, text preview sanitization, and tooltip lifecycle management for Nomon Shelf and its Island integration.",
+    "pr": 87
+  },
+  {
+    "date": "2026-12-24",
     "title": "Manager & Preferences",
     "description": "Fixed text rendering in Nomon Manager and the File, Inset, and Touchpad preferences windows so dynamic status messages, device names, and conflict warnings containing special characters like &, <, or > display cleanly as plain text.",
     "pr": 86
