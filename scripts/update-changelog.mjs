@@ -80,7 +80,7 @@ function runApply(args) {
     }
 
     if (isInternalOnlyChange(changedFiles)) {
-        console.log('[SKIP] Pull request only modified internal paths (tests/, scripts/, .github/, docs/).');
+        console.log('[SKIP] Pull request only modified internal paths (tests/, scripts/, .github/, docs/updates.json, or internal docs).');
         return;
     }
 

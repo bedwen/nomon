@@ -9,8 +9,10 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {execCommand} from '../shared/async.js';
 import {describe, test, assert, assertEqual, assertDeepEqual} from './harness.js';
 import {
+    AREA_DISPLAY_NAMES,
     MAX_DESCRIPTION_LENGTH,
     inferAreaTitle,
     isInternalOnlyChange,
@@ -28,6 +30,49 @@ import {
 const ROOT_DIR = GLib.path_get_dirname(
     GLib.path_get_dirname(Gio.File.new_for_uri(import.meta.url).get_path())
 );
+
+function removeDirRecursive(dirPath) {
+    const dir = Gio.File.new_for_path(dirPath);
+    try {
+        const info = dir.query_info('standard::type', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        if (info.get_file_type() === Gio.FileType.DIRECTORY) {
+            const enumerator = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            let child;
+            while ((child = enumerator.next_file(null)) !== null)
+                removeDirRecursive(GLib.build_filenamev([dirPath, child.get_name()]));
+            enumerator.close(null);
+        }
+        dir.delete(null);
+    } catch {
+        // Ignore missing paths
+    }
+}
+
+function writeTmpFile(filePath, content) {
+    GLib.mkdir_with_parents(GLib.path_get_dirname(filePath), 0o700);
+    GLib.file_set_contents(filePath, content);
+}
+
+function listExtensionMetadata() {
+    const extDir = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'extensions']));
+    const enumerator = extDir.enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NONE, null);
+    const results = [];
+    let info;
+    while ((info = enumerator.next_file(null)) !== null) {
+        if (info.get_file_type() !== Gio.FileType.DIRECTORY)
+            continue;
+        const slug = info.get_name();
+        const metaPath = GLib.build_filenamev([ROOT_DIR, 'extensions', slug, 'metadata.json']);
+        const metaFile = Gio.File.new_for_path(metaPath);
+        if (!metaFile.query_exists(null))
+            continue;
+        const [, bytes] = metaFile.load_contents(null);
+        const meta = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        results.push({slug, meta});
+    }
+    enumerator.close(null);
+    return results.sort((a, b) => a.slug.localeCompare(b.slug));
+}
 
 describe('Updates Changelog — Release Note Parser', () => {
     test('returns null when PR body is missing or lacks ## Release Note section', () => {
@@ -224,13 +269,68 @@ describe('Updates Changelog — Release Note Parser', () => {
         });
     });
 
-    test('infers Manager and Focus titles from tools/ paths', () => {
+    test('infers Manager, Focus, Shelf, Touchpad, and Website titles from repo paths', () => {
         assertEqual(inferAreaTitle(['tools/manager/app.js']), 'Manager');
         assertEqual(inferAreaTitle(['tools/focus/app.js']), 'Focus');
+        assertEqual(inferAreaTitle(['extensions/shelf/extension.js']), 'Shelf');
+        assertEqual(
+            inferAreaTitle(['extensions/shelf/extension.js', 'extensions/island/extension.js']),
+            'Shelf & Island'
+        );
+        assertEqual(inferAreaTitle(['extensions/touchpad/extension.js']), 'Touchpad');
+        assertEqual(inferAreaTitle(['docs/app.js', 'docs/styles.css']), 'Website');
+        assertEqual(inferAreaTitle(['docs/index.html']), 'Website');
+        assertEqual(inferAreaTitle(['docs/assets/logo.svg']), 'Website');
+        assertEqual(inferAreaTitle(['docs/updates.json']), 'Nomon Suite');
         assertEqual(
             inferAreaTitle(['extensions/clip/a.js', 'extensions/file/b.js', 'extensions/focus/c.js']),
             'Nomon Suite'
         );
+    });
+
+    test('parses plain area-prefixed bullets for Shelf, Touchpad, and Island into separate entries', () => {
+        const body = [
+            '## Release Note',
+            '- Shelf: Improved drag-and-drop slot ordering and pinned item persistence.',
+            '- Island: Refined drop-shelf hover target feedback during drags.',
+            '- Touchpad: Improved edge slider hysteresis and gesture palm rejection.',
+        ].join('\n');
+
+        const notes = parseReleaseNotes(body, {
+            changedFiles: [
+                'extensions/shelf/extension.js',
+                'extensions/island/extension.js',
+                'extensions/touchpad/extension.js',
+            ],
+        });
+        assertEqual(notes.length, 3);
+        assertEqual(notes[0].title, 'Shelf');
+        assertEqual(notes[1].title, 'Island');
+        assertEqual(notes[2].title, 'Touchpad');
+        const validation = validateUpdatesData(notes.map(n => ({date: '2026-12-24', ...n})));
+        assertDeepEqual(validation.errors, []);
+        assertEqual(validation.valid, true);
+    });
+
+    test('every extensions/*/metadata.json directory has a display name mapping in AREA_DISPLAY_NAMES', () => {
+        const extensions = listExtensionMetadata();
+        assert(extensions.length >= 6, 'Expected extensions/ to contain extension metadata.json files');
+        for (const {slug} of extensions) {
+            assert(
+                AREA_DISPLAY_NAMES.has(slug),
+                `Missing AREA_DISPLAY_NAMES mapping for extension "${slug}"`
+            );
+            const displayName = AREA_DISPLAY_NAMES.get(slug);
+            assert(
+                typeof displayName === 'string' && displayName.trim().length > 0,
+                `AREA_DISPLAY_NAMES entry for "${slug}" must be a non-empty string`
+            );
+            assertEqual(
+                inferAreaTitle([`extensions/${slug}/extension.js`]),
+                displayName,
+                `inferAreaTitle() should resolve extensions/${slug}/ to "${displayName}"`
+            );
+        }
     });
 
     test('truncates long descriptions cleanly at sentence or word boundaries', () => {
@@ -356,18 +456,96 @@ describe('Updates Changelog — Release Note Parser', () => {
 });
 
 describe('Updates Changelog — Internal-Only Path Filter', () => {
-    test('skips PRs that only touch tests/, scripts/, .github/, or docs/', () => {
+    test('skips PRs that only touch tests/, scripts/, .github/, docs/updates.json, or non-live docs/', () => {
         assertEqual(isInternalOnlyChange([]), true);
         assertEqual(isInternalOnlyChange(['tests/focus.test.js']), true);
         assertEqual(isInternalOnlyChange(['scripts/check.sh', '.github/workflows/ci.yml']), true);
-        assertEqual(isInternalOnlyChange(['docs/index.html', 'docs/styles.css']), true);
+        assertEqual(isInternalOnlyChange(['docs/updates.json']), true);
         assertEqual(isInternalOnlyChange(['./tests/a.js', 'scripts/b.sh', 'docs/c.md']), true);
     });
 
-    test('allows PRs that touch user-facing extension or tool files', () => {
+    test('allows PRs that touch live website assets, extensions, tools, or shared files', () => {
+        assertEqual(isInternalOnlyChange(['docs/app.js', 'docs/index.html', 'docs/styles.css']), false);
+        assertEqual(isInternalOnlyChange(['docs/assets/logo.svg']), false);
+        assertEqual(isInternalOnlyChange(['docs/index.html', 'docs/updates.json']), false);
         assertEqual(isInternalOnlyChange(['extensions/island/extension.js', 'tests/island.test.js']), false);
         assertEqual(isInternalOnlyChange(['tools/manager/ui/window.js']), false);
         assertEqual(isInternalOnlyChange(['shared/lifecycle.js', 'docs/updates.json']), false);
+    });
+
+    test('CLI --apply records live website PRs with a Release Note and skips blank or docs/updates.json-only PRs', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-changelog-website-XXXXXX');
+        const scriptPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'update-changelog.mjs']);
+        const updatesPath = GLib.build_filenamev([tmpDir, 'updates.json']);
+        const bodyPath = GLib.build_filenamev([tmpDir, 'body.txt']);
+        const filesPath = GLib.build_filenamev([tmpDir, 'files.txt']);
+
+        try {
+            writeTmpFile(updatesPath, '[]\n');
+
+            // 1. Live website PR with explicit Release Note -> recorded as Website
+            writeTmpFile(bodyPath, '## Summary\nImproved showcase.\n\n## Release Note\nAdded interactive keyboard navigation hints to the live showcase.\n');
+            writeTmpFile(filesPath, 'docs/index.html\ndocs/app.js\ndocs/styles.css\n');
+
+            const applyWebsite = await execCommand([
+                'node',
+                scriptPath,
+                '--apply',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-24',
+                '--pr-number=901',
+                '--pr-title=feat(site): add keyboard hints',
+                `--pr-body-file=${bodyPath}`,
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(applyWebsite.ok, true, `Expected website PR apply to succeed: ${applyWebsite.stderr}`);
+            assert(applyWebsite.stdout.includes('Changelog inserted: Website'), `Unexpected stdout: ${applyWebsite.stdout}`);
+
+            const [, afterWebsiteBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
+            const afterWebsite = JSON.parse(new TextDecoder('utf-8').decode(afterWebsiteBytes));
+            assertEqual(afterWebsite.length, 1);
+            assertEqual(afterWebsite[0].title, 'Website');
+            assertEqual(afterWebsite[0].pr, 901);
+
+            // 2. Live website PR with empty Release Note -> skipped
+            writeTmpFile(bodyPath, '## Summary\nMinor CSS spacing tweak.\n\n## Release Note\n<!-- Leave blank -->\n');
+            const applyBlankWebsite = await execCommand([
+                'node',
+                scriptPath,
+                '--apply',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-24',
+                '--pr-number=902',
+                '--pr-title=chore(site): tweak spacing',
+                `--pr-body-file=${bodyPath}`,
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(applyBlankWebsite.ok, true, `Expected blank website PR to exit 0: ${applyBlankWebsite.stderr}`);
+            assert(applyBlankWebsite.stdout.includes('[SKIP]'), `Expected [SKIP] for blank website PR: ${applyBlankWebsite.stdout}`);
+
+            // 3. docs/updates.json-only PR even with Release Note -> skipped as internal-only
+            writeTmpFile(bodyPath, '## Release Note\nTitle: Website\nDescription: Should never be applied for changelog-only PRs.\n');
+            writeTmpFile(filesPath, 'docs/updates.json\n');
+            const applyUpdatesJsonOnly = await execCommand([
+                'node',
+                scriptPath,
+                '--apply',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-24',
+                '--pr-number=903',
+                '--pr-title=docs: update changelog',
+                `--pr-body-file=${bodyPath}`,
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(applyUpdatesJsonOnly.ok, true, `Expected docs/updates.json-only PR to exit 0: ${applyUpdatesJsonOnly.stderr}`);
+            assert(applyUpdatesJsonOnly.stdout.includes('[SKIP]'), `Expected [SKIP] for docs/updates.json-only PR: ${applyUpdatesJsonOnly.stdout}`);
+
+            const [, finalBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
+            const finalEntries = JSON.parse(new TextDecoder('utf-8').decode(finalBytes));
+            assertEqual(finalEntries.length, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
     });
 });
 
@@ -774,11 +952,14 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         assertEqual(isValidIsoDate('Dec 21, 2026'), false);
     });
 
-    test('rejects local paths, secrets, emails, IPv4 addresses, and internal terms', () => {
+    test('rejects local paths (including HTML-tag-adjacent paths), secrets, emails, IPv4 addresses, and internal terms', () => {
         assert(scanOpsecViolations('Saved log to /home/user/debug.log').length > 0);
         assert(scanOpsecViolations('Temp file in /tmp/test.txt').length > 0);
         assert(scanOpsecViolations('Path /Users/alice/work').length > 0);
         assert(scanOpsecViolations('Windows path C:\\Users\\dev').length > 0);
+        assert(scanOpsecViolations('<code>/home/alice/secret</code>').includes('local filesystem path'));
+        assert(scanOpsecViolations('<span>/tmp/build</span>').includes('local filesystem path'));
+        assert(scanOpsecViolations('<span>~/private.key</span>').includes('local filesystem path'));
         assert(scanOpsecViolations('Token ghp_abcdefghijklmnopqrstuvwxyz123456').length > 0);
         assert(scanOpsecViolations('Key AKIAIOSFODNN7EXAMPLE').length > 0);
         assert(scanOpsecViolations('Contact dev@example.com for help').length > 0);
@@ -940,24 +1121,227 @@ describe('Docs Website — CSP, Links, OPSEC & Parity', () => {
         assert(!tickerMatch[0].includes('render();'), 'ensureTicker() must not call full render() every second');
     });
 
-    test('docs/index.html and docs/app.js provide an accessible extension selector with core defaults and Releases link', () => {
+    test('docs/index.html and docs/app.js provide an accessible extension selector matching all extensions/*/metadata.json', () => {
         const html = readRepoText('docs', 'index.html');
         const appJs = readRepoText('docs', 'app.js');
+        const extensions = listExtensionMetadata();
+        assert(extensions.length >= 6, 'Expected extensions/ to contain extension metadata.json files');
 
-        // Core extensions checked by default
-        for (const slug of ['island', 'inset', 'file', 'clip', 'focus']) {
-            const checkedRx = new RegExp(`<input\\s+type="checkbox"\\s+name="install-ext"\\s+value="${slug}"\\s+checked>`);
-            assert(checkedRx.test(html), `Expected core extension "${slug}" checkbox to be checked by default`);
+        for (const {slug, meta} of extensions) {
+            const isExperimental = meta.experimental === true;
+            if (isExperimental) {
+                const uncheckedRx = new RegExp(`<input\\s+type="checkbox"\\s+name="install-ext"\\s+value="${slug}">`);
+                assert(
+                    uncheckedRx.test(html),
+                    `Expected experimental extension "${slug}" checkbox to be unchecked by default`
+                );
+            } else {
+                const checkedRx = new RegExp(`<input\\s+type="checkbox"\\s+name="install-ext"\\s+value="${slug}"\\s+checked>`);
+                assert(
+                    checkedRx.test(html),
+                    `Expected core extension "${slug}" checkbox to be checked by default`
+                );
+            }
         }
-
-        // Experimental salah unchecked by default
-        const salahUncheckedRx = /<input\s+type="checkbox"\s+name="install-ext"\s+value="salah">/;
-        assert(salahUncheckedRx.test(html), 'Expected experimental extension "salah" checkbox to be unchecked by default');
 
         // GitHub Releases link and standalone zip install instructions
         assert(html.includes('https://github.com/bedwen/nomon/releases'), 'docs/index.html must link to GitHub Releases');
         assert(html.includes('gnome-extensions install'), 'docs/index.html must document gnome-extensions install');
         assert(appJs.includes('function initInstallSelector()'), 'docs/app.js must define initInstallSelector()');
         assert(appJs.includes('initInstallSelector();'), 'docs/app.js must call initInstallSelector()');
+    });
+
+    test('scripts/check-docs.mjs validates extension checkbox/app.js parity and HTML-tag-adjacent OPSEC paths', async () => {
+        const checkDocsPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'check-docs.mjs']);
+
+        async function runFixture({
+            htmlOverride = null,
+            appJsOverride = null,
+            extensions = [
+                {slug: 'alpha', uuid: 'alpha@nomon.local', experimental: false},
+                {slug: 'beta', uuid: 'beta@nomon.local', experimental: true},
+            ],
+        } = {}) {
+            const tmpRoot = GLib.dir_make_tmp('nomon-docs-parity-XXXXXX');
+            try {
+                for (const ext of extensions) {
+                    const meta = {
+                        uuid: ext.uuid,
+                        name: `Nomon ${ext.slug}`,
+                        'shell-version': ['50', '51'],
+                    };
+                    if (ext.experimental)
+                        meta.experimental = true;
+                    writeTmpFile(
+                        GLib.build_filenamev([tmpRoot, 'extensions', ext.slug, 'metadata.json']),
+                        `${JSON.stringify(meta, null, 2)}\n`
+                    );
+                }
+
+                const defaultHtml = [
+                    '<!doctype html>',
+                    '<html lang="en">',
+                    '<head>',
+                    '  <meta charset="utf-8">',
+                    '  <meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'">',
+                    '  <meta name="referrer" content="no-referrer">',
+                    '  <link rel="stylesheet" href="./styles.css">',
+                    '</head>',
+                    '<body>',
+                    '  <p>GNOME Shell 50–51</p>',
+                    '  <span>~/Documents</span>',
+                    '  <p>alpha@nomon.local beta@nomon.local</p>',
+                    '  <input type="checkbox" name="install-ext" value="alpha" checked>',
+                    '  <input type="checkbox" name="install-ext" value="beta">',
+                    '  <script type="module" src="./app.js"></script>',
+                    '</body>',
+                    '</html>',
+                    '',
+                ].join('\n');
+
+                const defaultAppJs = [
+                    'const MANAGER_EXTS = [',
+                    "    {id: 'alpha', name: 'Alpha', uuid: 'alpha@nomon.local', enabled: true, desc: 'Core [demo].'},",
+                    "    {id: 'beta', name: 'Beta', uuid: 'beta@nomon.local', enabled: false, desc: 'Experimental.'},",
+                    '];',
+                    "const CORE_INSTALL_EXTS = ['alpha'];",
+                    "const EXPERIMENTAL_INSTALL_EXTS = ['beta'];",
+                    'const ALL_INSTALL_EXTS = [...CORE_INSTALL_EXTS, ...EXPERIMENTAL_INSTALL_EXTS];',
+                    'void MANAGER_EXTS;',
+                    'void ALL_INSTALL_EXTS;',
+                    '',
+                ].join('\n');
+
+                writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'index.html']), htmlOverride ?? defaultHtml);
+                writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'app.js']), appJsOverride ?? defaultAppJs);
+                writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'styles.css']), 'body { color: #111; }\n');
+
+                return await execCommand(['node', checkDocsPath, tmpRoot]);
+            } finally {
+                removeDirRecursive(tmpRoot);
+            }
+        }
+
+        // Baseline fixture passes including allowlisted <span>~/Documents</span>
+        const okRes = await runFixture();
+        assertEqual(okRes.ok, true, `Expected valid fixture to pass: ${okRes.stderr}`);
+
+        // Missing install-ext checkbox
+        const missingCheckbox = await runFixture({
+            htmlOverride: [
+                '<!doctype html><html><head>',
+                '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">',
+                '<meta name="referrer" content="no-referrer">',
+                '</head><body>',
+                '<p>GNOME Shell 50–51</p>',
+                '<p>alpha@nomon.local beta@nomon.local</p>',
+                '<input type="checkbox" name="install-ext" value="alpha" checked>',
+                '</body></html>',
+            ].join('\n'),
+        });
+        assertEqual(missingCheckbox.ok, false, 'Missing install-ext checkbox must fail');
+        assert(missingCheckbox.stderr.includes('missing install-ext checkbox for "beta"'), missingCheckbox.stderr);
+
+        // Experimental extension erroneously checked
+        const experimentalChecked = await runFixture({
+            htmlOverride: [
+                '<!doctype html><html><head>',
+                '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">',
+                '<meta name="referrer" content="no-referrer">',
+                '</head><body>',
+                '<p>GNOME Shell 50–51</p>',
+                '<p>alpha@nomon.local beta@nomon.local</p>',
+                '<input type="checkbox" name="install-ext" value="alpha" checked>',
+                '<input type="checkbox" name="install-ext" value="beta" checked>',
+                '</body></html>',
+            ].join('\n'),
+        });
+        assertEqual(experimentalChecked.ok, false, 'Checked experimental extension must fail');
+        assert(experimentalChecked.stderr.includes('should be unchecked (experimental)'), experimentalChecked.stderr);
+
+        // Extra unknown install-ext checkbox
+        const extraCheckbox = await runFixture({
+            htmlOverride: [
+                '<!doctype html><html><head>',
+                '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">',
+                '<meta name="referrer" content="no-referrer">',
+                '</head><body>',
+                '<p>GNOME Shell 50–51</p>',
+                '<p>alpha@nomon.local beta@nomon.local</p>',
+                '<input type="checkbox" name="install-ext" value="alpha" checked>',
+                '<input type="checkbox" name="install-ext" value="beta">',
+                '<input type="checkbox" name="install-ext" value="ghost">',
+                '</body></html>',
+            ].join('\n'),
+        });
+        assertEqual(extraCheckbox.ok, false, 'Unknown install-ext checkbox must fail');
+        assert(extraCheckbox.stderr.includes('unknown install-ext checkbox "ghost"'), extraCheckbox.stderr);
+
+        // Missing extension in MANAGER_EXTS and wrong enabled state
+        const badManager = await runFixture({
+            appJsOverride: [
+                'const MANAGER_EXTS = [',
+                "    {id: 'alpha', uuid: 'alpha@nomon.local', enabled: false},",
+                '];',
+                "const CORE_INSTALL_EXTS = ['alpha'];",
+                "const ALL_INSTALL_EXTS = ['alpha', 'beta'];",
+                '',
+            ].join('\n'),
+        });
+        assertEqual(badManager.ok, false, 'MANAGER_EXTS mismatch must fail');
+        assert(badManager.stderr.includes('missing "beta" in docs/app.js MANAGER_EXTS'), badManager.stderr);
+        assert(badManager.stderr.includes('MANAGER_EXTS entry "alpha" has enabled=false'), badManager.stderr);
+
+        // Mismatch in CORE_INSTALL_EXTS and ALL_INSTALL_EXTS
+        const badInstallLists = await runFixture({
+            appJsOverride: [
+                'const MANAGER_EXTS = [',
+                "    {id: 'alpha', uuid: 'alpha@nomon.local', enabled: true},",
+                "    {id: 'beta', uuid: 'beta@nomon.local', enabled: false},",
+                '];',
+                "const CORE_INSTALL_EXTS = ['alpha', 'beta'];",
+                "const ALL_INSTALL_EXTS = ['alpha'];",
+                '',
+            ].join('\n'),
+        });
+        assertEqual(badInstallLists.ok, false, 'CORE_INSTALL_EXTS / ALL_INSTALL_EXTS mismatch must fail');
+        assert(badInstallLists.stderr.includes('unexpected "beta" in docs/app.js CORE_INSTALL_EXTS'), badInstallLists.stderr);
+        assert(badInstallLists.stderr.includes('missing "beta" in docs/app.js ALL_INSTALL_EXTS'), badInstallLists.stderr);
+
+        // HTML-tag-adjacent local paths caught by tightened OPSEC rule
+        const leakedHome = await runFixture({
+            htmlOverride: [
+                '<!doctype html><html><head>',
+                '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">',
+                '<meta name="referrer" content="no-referrer">',
+                '</head><body>',
+                '<p>GNOME Shell 50–51</p>',
+                '<p>alpha@nomon.local beta@nomon.local</p>',
+                '<code>/home/alice/secret</code>',
+                '<input type="checkbox" name="install-ext" value="alpha" checked>',
+                '<input type="checkbox" name="install-ext" value="beta">',
+                '</body></html>',
+            ].join('\n'),
+        });
+        assertEqual(leakedHome.ok, false, 'HTML-tag-adjacent /home/ path must fail OPSEC');
+        assert(leakedHome.stderr.includes('local filesystem path'), leakedHome.stderr);
+
+        // Non-allowlisted ~/Documents/... subpath must still fail OPSEC
+        const leakedDocumentsSubpath = await runFixture({
+            htmlOverride: [
+                '<!doctype html><html><head>',
+                '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">',
+                '<meta name="referrer" content="no-referrer">',
+                '</head><body>',
+                '<p>GNOME Shell 50–51</p>',
+                '<p>alpha@nomon.local beta@nomon.local</p>',
+                '<span>~/Documents/secret.txt</span>',
+                '<input type="checkbox" name="install-ext" value="alpha" checked>',
+                '<input type="checkbox" name="install-ext" value="beta">',
+                '</body></html>',
+            ].join('\n'),
+        });
+        assertEqual(leakedDocumentsSubpath.ok, false, 'Non-allowlisted ~/Documents subpath must fail OPSEC');
+        assert(leakedDocumentsSubpath.stderr.includes('local filesystem path'), leakedDocumentsSubpath.stderr);
     });
 });

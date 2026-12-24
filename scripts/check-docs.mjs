@@ -11,7 +11,8 @@
  *  - Security headers/links (CSP meta, referrer meta, target="_blank" noopener)
  *  - Offline web assets (no external http(s):// script/stylesheet/img/@import/fetch)
  *  - Dangerous DOM/JS sinks in docs/app.js (eval, new Function, document.write)
- *  - Parity between extension metadata.json files (shell-version + tracked UUIDs) and docs/index.html
+ *  - Parity between extension metadata.json files (shell-version, tracked UUIDs,
+ *    install-ext checkboxes, MANAGER_EXTS, CORE_INSTALL_EXTS, ALL_INSTALL_EXTS) and docs/
  */
 
 import {execFileSync} from 'node:child_process';
@@ -29,6 +30,8 @@ const PROHIBITED_WORD_PATTERN = /\b(?:g\x6fd|tanr[i\u0131])\b/i;
 const DOCS_OPSEC_ALLOWLIST = [
     /\b[a-z0-9-]+@nomon\.local\b/g,
     /~\/\.local\/share\/nomon-focus\/sessions\.json/g,
+    // Legitimate GNOME Text Editor demo subtitle in docs/index.html (<span>~/Documents</span>)
+    /<span>~\/Documents<\/span>/g,
 ];
 
 function stripAllowlistedDocTokens(text) {
@@ -95,6 +98,301 @@ function listAllExtensionMetaPaths(rootDir) {
 
 function stripQueryAndHash(rawRef) {
     return String(rawRef ?? '').split(/[?#]/, 1)[0];
+}
+
+function parseInstallExtCheckboxes(html) {
+    const entries = new Map();
+    const duplicates = [];
+    const inputTags = html.match(/<input\b[^>]*>/gi) || [];
+
+    for (const tag of inputTags) {
+        if (!/\bname\s*=\s*(?:"install-ext"|'install-ext')/i.test(tag))
+            continue;
+        const valueMatch = /\bvalue\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(tag);
+        const slug = (valueMatch ? (valueMatch[1] ?? valueMatch[2] ?? '') : '').trim();
+        if (!slug)
+            continue;
+        const checked = /\bchecked(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+))?(?=[\s/>])/i.test(tag);
+        if (entries.has(slug))
+            duplicates.push(slug);
+        else
+            entries.set(slug, {slug, checked});
+    }
+
+    return {entries, duplicates};
+}
+
+function extractConstArrayBody(source, name) {
+    const declRegex = new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=\\s*\\[`);
+    const match = declRegex.exec(source);
+    if (!match)
+        return null;
+
+    const start = match.index + match[0].length;
+    let depth = 1;
+    let inStr = '';
+    let escaped = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+
+    for (let i = start; i < source.length; i++) {
+        const ch = source[i];
+        const next = source[i + 1] ?? '';
+
+        if (inLineComment) {
+            if (ch === '\n')
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch === '*' && next === '/') {
+                inBlockComment = false;
+                i += 1;
+            }
+            continue;
+        }
+        if (inStr) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === inStr) {
+                inStr = '';
+            }
+            continue;
+        }
+
+        if (ch === '/' && next === '/') {
+            inLineComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            inBlockComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+            inStr = ch;
+            continue;
+        }
+        if (ch === '[') {
+            depth += 1;
+        } else if (ch === ']') {
+            depth -= 1;
+            if (depth === 0)
+                return source.slice(start, i);
+        }
+    }
+
+    return null;
+}
+
+function stripJsCommentsOutsideStrings(code) {
+    let out = '';
+    let inStr = '';
+    let escaped = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+
+    for (let i = 0; i < code.length; i++) {
+        const ch = code[i];
+        const next = code[i + 1] ?? '';
+
+        if (inLineComment) {
+            if (ch === '\n') {
+                inLineComment = false;
+                out += ch;
+            }
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch === '*' && next === '/') {
+                inBlockComment = false;
+                i += 1;
+            }
+            continue;
+        }
+        if (inStr) {
+            out += ch;
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === inStr) {
+                inStr = '';
+            }
+            continue;
+        }
+
+        if (ch === '/' && next === '/') {
+            inLineComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            inBlockComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`')
+            inStr = ch;
+        out += ch;
+    }
+
+    return out;
+}
+
+function extractConstStringArray(source, name, visited = new Set()) {
+    if (visited.has(name))
+        return null;
+    const body = extractConstArrayBody(source, name);
+    if (body === null)
+        return null;
+
+    visited.add(name);
+    const cleaned = stripJsCommentsOutsideStrings(body);
+    const items = [];
+    const unresolved = [];
+
+    for (const rawToken of cleaned.split(',')) {
+        const token = rawToken.trim();
+        if (!token)
+            continue;
+        const strMatch = /^(['"])([^'"]+)\1$/.exec(token);
+        if (strMatch) {
+            items.push(strMatch[2].trim());
+            continue;
+        }
+        const spreadMatch = /^\.\.\.([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(token);
+        if (spreadMatch) {
+            const ref = extractConstStringArray(source, spreadMatch[1], new Set(visited));
+            if (ref === null) {
+                unresolved.push(token);
+            } else {
+                items.push(...ref.items);
+                unresolved.push(...ref.unresolved);
+            }
+            continue;
+        }
+        unresolved.push(token);
+    }
+
+    return {items, unresolved};
+}
+
+function parseManagerExts(source) {
+    const body = extractConstArrayBody(source, 'MANAGER_EXTS');
+    if (body === null)
+        return null;
+
+    const entries = new Map();
+    const duplicates = [];
+    let braceDepth = 0;
+    let objStart = -1;
+    let inStr = '';
+    let escaped = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+
+    for (let i = 0; i < body.length; i++) {
+        const ch = body[i];
+        const next = body[i + 1] ?? '';
+
+        if (inLineComment) {
+            if (ch === '\n')
+                inLineComment = false;
+            continue;
+        }
+        if (inBlockComment) {
+            if (ch === '*' && next === '/') {
+                inBlockComment = false;
+                i += 1;
+            }
+            continue;
+        }
+        if (inStr) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === inStr) {
+                inStr = '';
+            }
+            continue;
+        }
+
+        if (ch === '/' && next === '/') {
+            inLineComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            inBlockComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+            inStr = ch;
+            continue;
+        }
+
+        if (ch === '{') {
+            if (braceDepth === 0)
+                objStart = i;
+            braceDepth += 1;
+        } else if (ch === '}') {
+            braceDepth -= 1;
+            if (braceDepth === 0 && objStart !== -1) {
+                const objLiteral = body.slice(objStart, i + 1);
+                const idMatch = /\bid\s*:\s*(['"])([^'"]+)\1/.exec(objLiteral);
+                const uuidMatch = /\buuid\s*:\s*(['"])([^'"]+)\1/.exec(objLiteral);
+                const enabledMatch = /\benabled\s*:\s*(true|false)\b/.exec(objLiteral);
+                if (idMatch) {
+                    const id = idMatch[2].trim();
+                    const entry = {
+                        id,
+                        uuid: uuidMatch ? uuidMatch[2].trim() : null,
+                        enabled: enabledMatch ? enabledMatch[1] === 'true' : null,
+                    };
+                    if (entries.has(id))
+                        duplicates.push(id);
+                    else
+                        entries.set(id, entry);
+                }
+                objStart = -1;
+            }
+        }
+    }
+
+    return {entries, duplicates};
+}
+
+function validateSlugListParity(errors, label, parsed, expectedSlugs) {
+    if (parsed === null) {
+        errors.push(`Extension parity mismatch: docs/app.js is missing ${label} declaration.`);
+        return;
+    }
+    if (parsed.unresolved.length > 0) {
+        errors.push(
+            `Extension parity mismatch: docs/app.js ${label} contains unrecognized entries: ${parsed.unresolved.join(', ')}.`
+        );
+    }
+
+    const seen = new Set();
+    const expectedSet = new Set(expectedSlugs);
+    for (const slug of parsed.items) {
+        if (seen.has(slug))
+            errors.push(`Extension parity mismatch: duplicate "${slug}" in docs/app.js ${label}.`);
+        seen.add(slug);
+        if (!expectedSet.has(slug))
+            errors.push(`Extension parity mismatch: unexpected "${slug}" in docs/app.js ${label}.`);
+    }
+
+    for (const slug of expectedSlugs) {
+        if (!seen.has(slug))
+            errors.push(`Extension parity mismatch: missing "${slug}" in docs/app.js ${label}.`);
+    }
 }
 
 export function validateDocs(rootDir) {
@@ -312,14 +610,24 @@ export function validateDocs(rootDir) {
     }
 
     const trackedMetaPaths = listTrackedExtensionMetaPaths(rootDir);
+    const trackedExtensions = [];
     for (const metaPath of trackedMetaPaths) {
         try {
             const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-            if (typeof meta.uuid === 'string' && meta.uuid.trim()) {
+            const slug = path.basename(path.dirname(metaPath));
+            const uuid = typeof meta.uuid === 'string' ? meta.uuid.trim() : '';
+            const experimental = meta.experimental === true;
+            if (uuid) {
                 stats.extensionsChecked += 1;
-                if (!indexHtml.includes(meta.uuid.trim())) {
+                trackedExtensions.push({
+                    slug,
+                    uuid,
+                    experimental,
+                    relPath: path.relative(rootDir, metaPath),
+                });
+                if (!indexHtml.includes(uuid)) {
                     errors.push(
-                        `Extension parity mismatch: tracked extension UUID "${meta.uuid.trim()}" ` +
+                        `Extension parity mismatch: tracked extension UUID "${uuid}" ` +
                         `(${path.relative(rootDir, metaPath)}) is not listed in docs/index.html.`
                     );
                 }
@@ -327,6 +635,101 @@ export function validateDocs(rootDir) {
         } catch {
             // Already reported above
         }
+    }
+
+    if (trackedExtensions.length > 0) {
+        const trackedBySlug = new Map(trackedExtensions.map(ext => [ext.slug, ext]));
+
+        // 8a. docs/index.html input[name="install-ext"] checkbox parity
+        const {entries: checkboxes, duplicates: duplicateCheckboxes} = parseInstallExtCheckboxes(indexHtml);
+        for (const dup of duplicateCheckboxes)
+            errors.push(`Extension parity mismatch: duplicate install-ext checkbox for "${dup}" in docs/index.html.`);
+
+        for (const ext of trackedExtensions) {
+            const box = checkboxes.get(ext.slug);
+            if (!box) {
+                errors.push(
+                    `Extension parity mismatch: missing install-ext checkbox for "${ext.slug}" ` +
+                    `(${ext.relPath}) in docs/index.html.`
+                );
+                continue;
+            }
+            const expectedChecked = !ext.experimental;
+            if (box.checked !== expectedChecked) {
+                errors.push(
+                    `Extension parity mismatch: install-ext checkbox for "${ext.slug}" in docs/index.html ` +
+                    `should be ${expectedChecked ? 'checked (core)' : 'unchecked (experimental)'}.`
+                );
+            }
+        }
+
+        for (const slug of checkboxes.keys()) {
+            if (!trackedBySlug.has(slug)) {
+                errors.push(
+                    `Extension parity mismatch: unknown install-ext checkbox "${slug}" in docs/index.html ` +
+                    `has no matching tracked extensions/${slug}/metadata.json.`
+                );
+            }
+        }
+
+        // 8b. docs/app.js MANAGER_EXTS, CORE_INSTALL_EXTS, and ALL_INSTALL_EXTS parity
+        const managerExts = parseManagerExts(appJs);
+        if (managerExts === null) {
+            errors.push('Extension parity mismatch: docs/app.js is missing MANAGER_EXTS declaration.');
+        } else {
+            for (const dup of managerExts.duplicates)
+                errors.push(`Extension parity mismatch: duplicate MANAGER_EXTS entry "${dup}" in docs/app.js.`);
+
+            for (const ext of trackedExtensions) {
+                const entry = managerExts.entries.get(ext.slug);
+                if (!entry) {
+                    errors.push(
+                        `Extension parity mismatch: missing "${ext.slug}" in docs/app.js MANAGER_EXTS.`
+                    );
+                    continue;
+                }
+                if (entry.uuid !== ext.uuid) {
+                    errors.push(
+                        `Extension parity mismatch: MANAGER_EXTS entry "${ext.slug}" has uuid "${entry.uuid}" ` +
+                        `(expected "${ext.uuid}").`
+                    );
+                }
+                const expectedEnabled = !ext.experimental;
+                if (entry.enabled !== expectedEnabled) {
+                    errors.push(
+                        `Extension parity mismatch: MANAGER_EXTS entry "${ext.slug}" has enabled=${entry.enabled} ` +
+                        `(expected ${expectedEnabled}).`
+                    );
+                }
+            }
+
+            for (const id of managerExts.entries.keys()) {
+                if (!trackedBySlug.has(id)) {
+                    errors.push(
+                        `Extension parity mismatch: unknown MANAGER_EXTS entry "${id}" in docs/app.js ` +
+                        `has no matching tracked extensions/${id}/metadata.json.`
+                    );
+                }
+            }
+        }
+
+        const expectedCoreSlugs = trackedExtensions
+            .filter(ext => !ext.experimental)
+            .map(ext => ext.slug);
+        const expectedAllSlugs = trackedExtensions.map(ext => ext.slug);
+
+        validateSlugListParity(
+            errors,
+            'CORE_INSTALL_EXTS',
+            extractConstStringArray(appJs, 'CORE_INSTALL_EXTS'),
+            expectedCoreSlugs
+        );
+        validateSlugListParity(
+            errors,
+            'ALL_INSTALL_EXTS',
+            extractConstStringArray(appJs, 'ALL_INSTALL_EXTS'),
+            expectedAllSlugs
+        );
     }
 
     return {
