@@ -67,8 +67,8 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             'docs/index.html must bump styles.css cache-busting query param to v=8'
         );
         assert(
-            indexHtml.includes('./app.js?v=10'),
-            'docs/index.html must bump app.js cache-busting query param to v=10'
+            indexHtml.includes('./app.js?v=11'),
+            'docs/index.html must bump app.js cache-busting query param to v=11'
         );
     });
 
@@ -185,6 +185,61 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
         assert(
             stylesCss.includes('.clip-row-select {') && stylesCss.includes('.clip-row-select:focus-visible'),
             'docs/styles.css must define .clip-row-select reset and :focus-visible rules'
+        );
+    });
+
+    test('docs/index.html, docs/app.js, and extension metadata.json stay consistent on extension count, names, and badges', () => {
+        assert(
+            !indexHtml.includes('Seven GNOME Shell extensions'),
+            'docs/index.html must not contain stale "Seven GNOME Shell extensions" copy'
+        );
+
+        const descMeta = indexHtml.match(/<meta\s+name="description"\s+content="([^"]+)"/i);
+        const ogDescMeta = indexHtml.match(/<meta\s+property="og:description"\s+content="([^"]+)"/i);
+        const twitterDescMeta = indexHtml.match(/<meta\s+name="twitter:description"\s+content="([^"]+)"/i);
+        const heroParagraph = indexHtml.match(/<div class="hero-copy">[\s\S]*?<p>([^<]+)<\/p>/i);
+
+        for (const [label, match] of [
+            ['meta description', descMeta],
+            ['og:description', ogDescMeta],
+            ['twitter:description', twitterDescMeta],
+            ['hero paragraph', heroParagraph],
+        ]) {
+            assert(Boolean(match && match[1]), `Expected ${label} in docs/index.html`);
+            assert(
+                match[1].includes('Eight GNOME Shell extensions'),
+                `${label} must advertise Eight GNOME Shell extensions`
+            );
+            assert(
+                /touchpad/i.test(match[1]),
+                `${label} must mention touchpad controls`
+            );
+        }
+
+        const managerExtsMatch = appJs.match(/const MANAGER_EXTS = \[([\s\S]*?)\];/);
+        assert(Boolean(managerExtsMatch), 'Expected MANAGER_EXTS in docs/app.js');
+        const managerExtsBlock = managerExtsMatch[1];
+        assert(
+            !/name:\s*'[^']*\(Experimental\)'/.test(managerExtsBlock),
+            'docs/app.js MANAGER_EXTS names must not duplicate (Experimental) suffix'
+        );
+        assert(
+            /id:\s*'salah',\s*name:\s*'Salah',\s*badge:\s*'Experimental'/.test(managerExtsBlock),
+            'docs/app.js MANAGER_EXTS must render Salah with an Experimental badge'
+        );
+        assert(
+            /id:\s*'touchpad',\s*name:\s*'Touchpad',\s*badge:\s*'Beta · Experimental'/.test(managerExtsBlock),
+            'docs/app.js MANAGER_EXTS must render Touchpad with a Beta · Experimental badge'
+        );
+
+        const salahMeta = JSON.parse(readRepoFile('extensions', 'salah', 'metadata.json'));
+        const touchpadMeta = JSON.parse(readRepoFile('extensions', 'touchpad', 'metadata.json'));
+        assert(salahMeta.name === 'Nomon Salah', 'extensions/salah/metadata.json name must be "Nomon Salah"');
+        assert(salahMeta.experimental === true, 'extensions/salah/metadata.json must remain experimental: true');
+        assert(touchpadMeta.name === 'Nomon Touchpad', 'extensions/touchpad/metadata.json name must be "Nomon Touchpad"');
+        assert(
+            touchpadMeta.beta === true && touchpadMeta.experimental === true,
+            'extensions/touchpad/metadata.json must remain beta: true and experimental: true'
         );
     });
 });

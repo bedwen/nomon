@@ -140,12 +140,16 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         assertEqual(formatVersion(null, null), 'v1');
     });
 
-    test('resolveExtensionBadge() resolves Beta badge from repo metadata or GNOME Shell info without requiring experimental', () => {
+    test('resolveExtensionBadge() resolves Beta, Experimental, and Beta · Experimental badges cleanly', async () => {
         assertEqual(resolveExtensionBadge({beta: true}), 'Beta');
+        assertEqual(resolveExtensionBadge({experimental: true}), 'Experimental');
         assertEqual(resolveExtensionBadge({beta: true, experimental: true}), 'Beta · Experimental');
         assertEqual(resolveExtensionBadge({beta: false}), null);
-        assertEqual(resolveExtensionBadge({experimental: true}), null);
+        assertEqual(resolveExtensionBadge({experimental: false}), null);
+        assertEqual(resolveExtensionBadge({beta: false, experimental: false}), null);
+        assertEqual(resolveExtensionBadge({}), null);
         assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', true)}), 'Beta');
+        assertEqual(resolveExtensionBadge(null, {experimental: new GLib.Variant('b', true)}), 'Experimental');
         assertEqual(
             resolveExtensionBadge(null, {
                 beta: new GLib.Variant('b', true),
@@ -154,6 +158,7 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
             'Beta · Experimental'
         );
         assertEqual(resolveExtensionBadge(null, {beta: new GLib.Variant('b', false)}), null);
+        assertEqual(resolveExtensionBadge(null, {experimental: new GLib.Variant('b', false)}), null);
         assertEqual(resolveExtensionBadge(null, null), null);
 
         const touchpadNotice = resolveExtensionSecurityNotice('touchpad@nomon.local');
@@ -164,8 +169,18 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         assert(noticeText.includes('evdev_helper.py'), 'Expected helper process disclosure');
         assertEqual(resolveExtensionSecurityNotice('island@nomon.local'), null);
 
+        const salahMeta = JSON.parse(await readTextFile('extensions/salah/metadata.json'));
+        const touchpadMeta = JSON.parse(await readTextFile('extensions/touchpad/metadata.json'));
+        assert(!salahMeta.name.includes('(Experimental)'), 'salah metadata name must not duplicate (Experimental)');
+        assert(!touchpadMeta.name.includes('(Experimental)'), 'touchpad metadata name must not duplicate (Experimental)');
+
         const merged = mergeAndSortExtensions(
             [
+                {
+                    slug: 'salah',
+                    installedOnDisk: true,
+                    meta: salahMeta,
+                },
                 {
                     slug: 'shelf',
                     installedOnDisk: true,
@@ -175,6 +190,11 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
                         beta: true,
                         version: 1,
                     },
+                },
+                {
+                    slug: 'touchpad',
+                    installedOnDisk: true,
+                    meta: touchpadMeta,
                 },
                 {
                     slug: 'island',
@@ -189,9 +209,15 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
             {},
             {shellConnected: false}
         );
+        const salah = merged.find(ext => ext.uuid === 'salah@nomon.local');
         const shelf = merged.find(ext => ext.uuid === 'shelf@nomon.local');
+        const touchpad = merged.find(ext => ext.uuid === 'touchpad@nomon.local');
         const island = merged.find(ext => ext.uuid === 'island@nomon.local');
+        assertEqual(salah.displayName, 'Salah');
+        assertEqual(salah.badgeLabel, 'Experimental');
         assertEqual(shelf.badgeLabel, 'Beta');
+        assertEqual(touchpad.displayName, 'Touchpad');
+        assertEqual(touchpad.badgeLabel, 'Beta · Experimental');
         assertEqual(island.badgeLabel, null);
     });
 
@@ -2225,9 +2251,15 @@ describe('Nomon Manager - Light Theme, High Contrast & Portability', () => {
             !winSrc.includes('Gtk.Image.new_from_file(this._wordmarkPath)'),
             'managerWindow.js must render themed _wordmarkLabel instead of broken SVG Gtk.Image'
         );
+        const loadingIdx = winSrc.indexOf("this._detailStack.add_named(loadingBox, 'loading')");
+        const emptyIdx = winSrc.indexOf("this._detailStack.add_named(this._emptyDetailPage, 'empty')");
         assert(
-            winSrc.includes("this._detailStack.add_named(new Gtk.Box(), 'loading')"),
-            'managerWindow.js must mount a loading placeholder before emptyDetailPage to prevent startup flash'
+            loadingIdx >= 0 && emptyIdx > loadingIdx,
+            'managerWindow.js must mount the loading container before emptyDetailPage to prevent startup flash'
+        );
+        assert(
+            winSrc.includes('new Adw.Spinner(') && winSrc.includes('loadingBox.append(loadingSpinner)'),
+            'managerWindow.js must display a centered Adw.Spinner inside the initial loading container'
         );
     });
 

@@ -117,7 +117,8 @@ export function formatVersion(version, versionName = null) {
 }
 
 /**
- * Resolves an optional subtle release-channel badge label (e.g. "Beta") for an extension.
+ * Resolves an optional subtle release-channel badge label (e.g. "Beta",
+ * "Experimental", or "Beta · Experimental") for an extension.
  *
  * @param {object|null|undefined} meta
  * @param {object|null|undefined} [shellInfo=null]
@@ -135,6 +136,8 @@ export function resolveExtensionBadge(meta = null, shellInfo = null) {
         return 'Beta · Experimental';
     if (rawBeta === true)
         return 'Beta';
+    if (rawExperimental === true)
+        return 'Experimental';
 
     return null;
 }
