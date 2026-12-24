@@ -19,6 +19,7 @@ import {
     ACTIVATION_MODES,
     EDGE_ACTION_SPECS,
     GRID_ACTION_SPECS,
+    UDEV_GROUP_NAME,
     UDEV_INSTALL_COMMAND,
     UDEV_REMOVE_COMMAND,
     UDEV_RULE_CONTENT,
@@ -958,7 +959,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         // ------------------------------------------------------------------
         const hwGroup = new Adw.PreferencesGroup({
             title: 'Hardware &amp; Permissions',
-            description: 'Inspect physical touchpad access and copy optional udev rule commands.',
+            description: 'Inspect physical touchpad access, review what runs, and copy optional read-only udev rule commands.',
         });
         page.add(hwGroup);
 
@@ -1053,11 +1054,49 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
 
         const rulePathRow = new Adw.ActionRow({
             title: 'Rule file path',
-            subtitle: `${UDEV_RULE_PATH} — No elevated commands are ever executed automatically.`,
+            subtitle: `${UDEV_RULE_PATH} — No elevated commands (sudo or pkexec) are ever executed automatically. Log out and back in once after installing the rule so group membership takes effect.`,
             use_markup: false,
+            subtitle_lines: 4,
             tooltip_text: UDEV_RULE_CONTENT,
         });
         hwGroup.add(rulePathRow);
+
+        const disclosureItems = [
+            {
+                icon: 'preferences-system-details-symbolic',
+                title: 'How it works',
+                subtitle: 'Gesture mode runs directly inside GNOME Shell with zero root setup or device rules. Physical Surface mode uses the optional rule below to map real edge sliders and center grid tiles from normalized [0..1] touchpad coordinates.',
+            },
+            {
+                icon: 'application-x-executable-symbolic',
+                title: 'Helper process',
+                subtitle: 'Runs python3 -I -u -B helpers/evdev_helper.py as your normal user (never root) with zero network modules. Opens the touchpad FD with O_RDONLY only while the overlay is active, closes it on release, exits after 30 s idle, and stops automatically on lock screen.',
+            },
+            {
+                icon: 'system-users-symbolic',
+                title: `Dedicated group: ${UDEV_GROUP_NAME}`,
+                subtitle: `Creates an empty unprivileged group named ${UDEV_GROUP_NAME} strictly for touchpad read access. It never adds your user to the input or root groups, granting zero keyboard access or privilege escalation.`,
+            },
+            {
+                icon: 'security-high-symbolic',
+                title: 'Read-only permission (MODE="0640")',
+                subtitle: 'Sets crw-r----- (owner read/write, group read-only, others none) so no process in the group can write or inject clicks or keystrokes. Excludes keyboards, embedded keypads, and touchscreens via udev tags and ioctl checks.',
+            },
+        ];
+        for (const item of disclosureItems) {
+            const row = new Adw.ActionRow({
+                title: item.title,
+                subtitle: item.subtitle,
+                use_markup: false,
+                title_lines: 2,
+                subtitle_lines: 6,
+            });
+            row.add_prefix(new Gtk.Image({
+                icon_name: item.icon,
+                valign: Gtk.Align.CENTER,
+            }));
+            hwGroup.add(row);
+        }
 
         // ------------------------------------------------------------------
         // 5. Reset

@@ -19,7 +19,7 @@ All extensions target **GNOME Shell 50**, live in isolated directories under `ex
 | **Nomon Focus** (`extensions/focus`) | `focus@nomon.local` | Decoupled Pomodoro focus timer (`org.nomon.Focus`) with companion capsule or integrated Island mode, automatic Do Not Disturb, and session tracking. |
 | **Nomon Shelf** (`extensions/shelf`) | `shelf@nomon.local` | Offline temporary drag-and-drop staging shelf (`org.nomon.Shelf`) for local files, text snippets, links, and images with configurable slots (3–8), FIFO/reject overflow policy, and optional Nomon Island drop-shelf integration. |
 | **Nomon Salah (Experimental)** (`extensions/salah`) | `salah@nomon.local` | Experimental offline prayer times and Hijri calendar (`org.nomon.Salah`) using the Jean Meeus astronomical ephemeris with zero network access, configurable pre-prayer reminders, and optional Nomon Island card integration. |
-| **Nomon Touchpad (Experimental)** (`extensions/touchpad`) | `touchpad@nomon.local` | Experimental hybrid touchpad control surface turning perimeter edges into continuous sliders and the center into a tactile action grid with smart tap-or-hold activation and optional read-only `uaccess` rule support. |
+| **Nomon Touchpad (Beta · Experimental)** (`extensions/touchpad`) | `touchpad@nomon.local` | Experimental hybrid touchpad control surface turning perimeter edges into continuous sliders and the center into a tactile action grid. Works without root in Gesture mode, or with an optional strict read-only (`MODE="0640"`) `nomon-touchpad` group udev rule for physical coordinates. |
 
 ## Native GTK 4 + Libadwaita Applications
 
@@ -50,13 +50,14 @@ Written in pure GJS with zero third-party runtime dependencies:
 
 ```bash
 # 1. Build and install core extensions (island, inset, file, clip, focus, shelf)
-#    Experimental extensions (such as salah) are excluded by default.
+#    Experimental extensions (salah, touchpad) are excluded by default.
 make install
 
 #    Or install specific extensions / opt in to experimental ones:
 make install EXT=island
 make install EXTS="island inset"
 make install EXT=island,salah
+make install EXT=touchpad
 make install EXTS=all
 
 # 2. Update only currently installed extensions after pulling latest changes
@@ -133,6 +134,15 @@ make clean                              # Remove dist/ build artifacts
 5. **No raw monkey-patching:** Never mutate GNOME Shell prototypes directly; use public GNOME Shell 50 APIs and `InjectionManager` only when strictly necessary.
 6. **GPU-composited animations:** Animate only transform and opacity properties (no layout-triggering `.ease()` geometry animations).
 7. **Full isolation:** Each extension uses a unique UUID (`<slug>@nomon.local`), unique GSettings schema, and `.nomon-<slug>-*` prefixed CSS classes.
+
+## Nomon Touchpad — Architecture & Read-Only Permission Model
+
+`touchpad@nomon.local` is labeled **Beta · Experimental** and excluded from the default `make install` target (opt in with `make install EXT=touchpad` or `make install EXTS=all`).
+
+- **How it works:** Zero-root **Gesture mode** runs directly inside GNOME Shell with no system rules required. Optional **Physical Surface mode** maps perimeter edge sliders and center grid tiles from normalized `[0..1]` touchpad coordinates.
+- **Helper process:** Physical mode spawns `python3 -I -u -B helpers/evdev_helper.py` as your normal unprivileged user (never root) with zero network modules. It opens the touchpad file descriptor with `O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` only while the overlay is active, closes it on release, exits after 30 s idle, and stops automatically when the screen locks.
+- **Dedicated group (`nomon-touchpad`):** The optional manual rule at `/etc/udev/rules.d/70-nomon-touchpad.rules` creates an empty unprivileged group named `nomon-touchpad`. It never adds your user to `input` or `root`, avoiding keyboard access and privilege escalation. Log out and back in once after installing the rule so group membership takes effect.
+- **Strict read-only permission (`MODE="0640"`):** Grants `crw-r-----` (owner read/write, group read-only, others none) so processes in the group cannot write events or inject clicks/keystrokes. Both udev tags and `ioctl` validation exclude keyboards (`ID_INPUT_KEYBOARD!="1"`, `ID_INPUT_KEY!="1"`, key codes `< 0x100`) and touchscreens (`ID_INPUT_TOUCHSCREEN!="1"`, `INPUT_PROP_DIRECT`). No `sudo` or `pkexec` command is ever executed automatically; copy the install or remove command directly from Preferences.
 
 ## Security & License
 

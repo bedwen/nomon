@@ -15,6 +15,7 @@ import {resolveThemeState} from '../../../shared/designTokens.js';
 import {getDependenciesForExtension} from '../../../shared/packageUpdatesLogic.js';
 import {
     formatManagerDisplayName,
+    resolveExtensionSecurityNotice,
     resolvePrefsAvailability,
     shouldShowStatusPill,
 } from '../logic/extensionModel.js';
@@ -1122,6 +1123,14 @@ export class NomonManagerWindow {
 
         prefsPage.add(this._depsGroup);
 
+        // 6. Optional Architecture & Permissions Disclosure Group
+        this._securityNoticeRows = [];
+        this._securityNoticeGroup = new Adw.PreferencesGroup({
+            title: 'Architecture &amp; Permissions',
+            visible: false,
+        });
+        prefsPage.add(this._securityNoticeGroup);
+
         this._detailStack.add_named(prefsPage, 'detail');
         toolbarView.set_content(this._detailStack);
 
@@ -1597,6 +1606,45 @@ export class NomonManagerWindow {
         }
 
         this._syncDependencyGroup(ext);
+        this._syncSecurityNoticeGroup(ext);
+    }
+
+    _syncSecurityNoticeGroup(ext) {
+        if (!this._securityNoticeGroup)
+            return;
+
+        for (const row of this._securityNoticeRows)
+            this._securityNoticeGroup.remove(row);
+        this._securityNoticeRows = [];
+
+        const notice = resolveExtensionSecurityNotice(ext?.uuid);
+        if (!notice) {
+            this._securityNoticeGroup.visible = false;
+            return;
+        }
+
+        this._securityNoticeGroup.title = notice.title;
+        this._securityNoticeGroup.description = notice.description;
+
+        for (const item of notice.rows) {
+            const row = new Adw.ActionRow({
+                title: item.title,
+                subtitle: item.subtitle,
+                use_markup: false,
+                title_lines: 2,
+                subtitle_lines: 6,
+            });
+            if (item.icon) {
+                row.add_prefix(new Gtk.Image({
+                    icon_name: item.icon,
+                    valign: Gtk.Align.CENTER,
+                }));
+            }
+            this._securityNoticeGroup.add(row);
+            this._securityNoticeRows.push(row);
+        }
+
+        this._securityNoticeGroup.visible = true;
     }
 
     _setButtonAccessibleLabel(button, labelText) {
