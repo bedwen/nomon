@@ -229,6 +229,34 @@ const ICON_PAUSE = '<rect x="3.5" y="2.5" width="3" height="11" rx="0.9"/><rect 
 const ICON_VOLUME = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/>';
 const ICON_VOLUME_MUTED = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M10.8 6l3.4 4M14.2 6l-3.4 4"/>';
 
+const SVG_PARSER = new DOMParser();
+
+function replaceWithSvgMarkup(container, svgMarkup) {
+    if (!container)
+        return;
+    const xml = svgMarkup.includes('xmlns=')
+        ? svgMarkup
+        : svgMarkup.replace(/^<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"');
+    const doc = SVG_PARSER.parseFromString(xml, 'image/svg+xml');
+    const root = doc.documentElement;
+    if (root && root.nodeName.toLowerCase() === 'svg')
+        container.replaceChildren(document.importNode(root, true));
+}
+
+function replaceSvgChildren(svgEl, innerMarkup) {
+    if (!svgEl)
+        return;
+    const doc = SVG_PARSER.parseFromString(
+        `<svg xmlns="http://www.w3.org/2000/svg">${innerMarkup}</svg>`,
+        'image/svg+xml'
+    );
+    const root = doc.documentElement;
+    if (root && root.nodeName.toLowerCase() === 'svg') {
+        const nodes = Array.from(root.childNodes, node => document.importNode(node, true));
+        svgEl.replaceChildren(...nodes);
+    }
+}
+
 function updateSvgIcon(container, iconState, innerMarkup, svgAttrs) {
     if (!container)
         return;
@@ -242,7 +270,7 @@ function updateSvgIcon(container, iconState, innerMarkup, svgAttrs) {
         container.textContent = '';
         container.appendChild(svg);
     }
-    svg.innerHTML = innerMarkup;
+    replaceSvgChildren(svg, innerMarkup);
     container.dataset.iconState = iconState;
 }
 
@@ -445,7 +473,7 @@ function renderClipList() {
         } else {
             const icon = document.createElement('span');
             icon.className = 'clip-lead-icon';
-            icon.innerHTML = kindIconSvg(item.kind);
+            replaceWithSvgMarkup(icon, kindIconSvg(item.kind));
             row.appendChild(icon);
         }
 
@@ -466,7 +494,7 @@ function renderClipList() {
         pinBtn.className = `clip-row-btn${item.pinned ? ' is-pinned' : ''}`;
         pinBtn.title = item.pinned ? 'Unpin' : 'Pin';
         pinBtn.setAttribute('aria-label', item.pinned ? 'Unpin entry' : 'Pin entry');
-        pinBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9.5 2.5l4 4-3 1-3 3-1 3-3-3 3-1 3-3z"/></svg>';
+        replaceWithSvgMarkup(pinBtn, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9.5 2.5l4 4-3 1-3 3-1 3-3-3 3-1 3-3z"/></svg>');
         pinBtn.addEventListener('click', event => {
             event.stopPropagation();
             item.pinned = !item.pinned;
@@ -483,7 +511,7 @@ function renderClipList() {
             expBtn.className = 'clip-row-btn';
             expBtn.title = 'Export image';
             expBtn.setAttribute('aria-label', 'Export image');
-            expBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 12.5h11"/></svg>';
+            replaceWithSvgMarkup(expBtn, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 12.5h11"/></svg>');
             expBtn.addEventListener('click', event => {
                 event.stopPropagation();
                 showToast(`Exported ${item.text}`);
@@ -842,7 +870,7 @@ function renderManager() {
     mgrDetailStatus.textContent = active.enabled ? '' : 'Disabled';
     mgrDetailDesc.textContent = active.desc;
     mgrDetailSwitch.setAttribute('aria-checked', String(active.enabled));
-    mgrPreviewBox.innerHTML = buildManagerPreviewSvg(active.preview, active.enabled);
+    replaceWithSvgMarkup(mgrPreviewBox, buildManagerPreviewSvg(active.preview, active.enabled));
 }
 
 function renderFocusTagDropdown() {
@@ -870,7 +898,7 @@ function renderFocusTagDropdown() {
             const check = document.createElement('span');
             check.className = 'fapp-dropdown-check';
             check.setAttribute('aria-hidden', 'true');
-            check.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+            replaceWithSvgMarkup(check, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>');
             item.appendChild(check);
         }
 
@@ -1114,7 +1142,7 @@ function render() {
     }
 
     renderFocusTick();
-    capsuleToggleIcon.innerHTML = isRunning ? ICON_PAUSE : ICON_PLAY;
+    replaceSvgChildren(capsuleToggleIcon, isRunning ? ICON_PAUSE : ICON_PLAY);
     expandedFocusToggle.classList.toggle('is-active', isRunning);
     expandedFocusMode.textContent = state.focusMode === 'companion' ? 'Side' : 'Inline';
 

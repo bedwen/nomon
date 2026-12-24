@@ -451,6 +451,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         const row = new Adw.ActionRow({
             title,
             activatable: true,
+            use_markup: false,
         });
 
         const conflictIcon = new Gtk.Image({

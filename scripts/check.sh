@@ -340,8 +340,8 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         fi
 
         # Gate 4 (subprocess): Forbid shell-invocation patterns susceptible to command injection
-        if grep -E "(\b(sh|bash)[[:space:]]+-c\b|['\"](sh|bash)['\"][[:space:]]*,[[:space:]]*['\"]-c['\"])" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
-            echo "[ERROR] Shell subprocess invocation ('sh -c' / 'bash -c') detected ($rel). Pass explicit argv arrays instead:"
+        if grep -E "((^|[^A-Za-z0-9_./-])(/(usr/)?bin/)?(sh|bash|dash|zsh)[[:space:]]+-c\b|['\"]((/usr)?/bin/)?(sh|bash|dash|zsh)['\"][[:space:]]*,[[:space:]]*['\"]-c['\"])" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            echo "[ERROR] Shell subprocess invocation ('sh/bash/dash/zsh -c') detected ($rel). Pass explicit argv arrays instead:"
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
         fi
@@ -867,7 +867,7 @@ if command -v node >/dev/null 2>&1; then
     fi
 fi
 
-# 10. Gate 3: GitHub Actions workflow permissions & 40-char commit SHA pinning
+# 10. Gate 3: GitHub Actions workflow permissions, SHA pinning, run: expression safety, and checkout credential hygiene
 if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
     while IFS= read -r -d '' wf_file; do
         wf_rel="${wf_file#"$ROOT_DIR"/}"
@@ -880,21 +880,136 @@ if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
             ERRORS=$((ERRORS + 1))
         fi
         if ! awk -v wf="$wf_rel" '
-            BEGIN { bad = 0 }
-            /^[[:space:]]*(-[[:space:]]*)?uses[[:space:]]*:/ {
-                line = $0
-                sub(/^[[:space:]]*(-[[:space:]]*)?uses[[:space:]]*:[[:space:]]*/, "", line)
-                sub(/[[:space:]]*#.*$/, "", line)
-                gsub(/^["\x27]|["\x27]$/, "", line)
-                gsub(/[[:space:]]+$/, "", line)
-                if (line ~ /^\.\// || line ~ /^docker:\/\//)
-                    next
-                if (line !~ /@[0-9a-f]{40}$/) {
-                    printf "[ERROR] Unpinned GitHub Action in %s (line %d): %s (pin to full 40-char commit SHA)\n", wf, NR, line
-                    bad = 1
+            function leading_spaces(s) {
+                match(s, /^[ ]*/)
+                return RLENGTH
+            }
+            function finalize_checkout() {
+                if (in_checkout) {
+                    if (checkout_needs_persist_false && !checkout_has_persist_false) {
+                        printf "[ERROR] Missing persist-credentials: false on actions/checkout in read-only workflow/job %s (line %d)\n", wf, checkout_line
+                        bad = 1
+                    }
+                    in_checkout = 0
                 }
             }
-            END { exit (bad ? 1 : 0) }
+            BEGIN {
+                bad = 0
+                in_run = 0
+                run_indent = 0
+                in_top_perms = 0
+                top_contents_write = 0
+                in_jobs = 0
+                job_indent = -1
+                in_job_perms = 0
+                job_perms_indent = -1
+                job_contents_write = 0
+                in_checkout = 0
+                checkout_line = 0
+                checkout_indent = 0
+                checkout_has_persist_false = 0
+                checkout_needs_persist_false = 0
+            }
+            {
+                raw = $0
+                sub(/\r$/, "", raw)
+                indent = leading_spaces(raw)
+
+                if (in_run) {
+                    if (raw ~ /^[[:space:]]*$/)
+                        next
+                    if (indent > run_indent) {
+                        if (raw ~ /\$\{\{[^}]*(github\.event\.|inputs\.)/) {
+                            printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/inputs.* via env: instead\n", wf, NR
+                            bad = 1
+                        }
+                        next
+                    }
+                    in_run = 0
+                }
+
+                if (raw ~ /^[[:space:]]*(#.*)?$/)
+                    next
+
+                if (raw ~ /^[[:space:]]*permissions[[:space:]]*:[[:space:]]*["\x27]?write-all["\x27]?[[:space:]]*(#.*)?$/) {
+                    printf "[ERROR] Overly permissive \x27permissions: write-all\x27 in %s (line %d)\n", wf, NR
+                    bad = 1
+                }
+
+                if (indent == 0) {
+                    finalize_checkout()
+                    in_top_perms = (raw ~ /^permissions[[:space:]]*:/)
+                    in_jobs = (raw ~ /^jobs[[:space:]]*:/)
+                    if (in_jobs) {
+                        job_indent = -1
+                        in_job_perms = 0
+                        job_perms_indent = -1
+                        job_contents_write = 0
+                    }
+                } else if (in_top_perms) {
+                    if (raw ~ /^[[:space:]]*contents[[:space:]]*:[[:space:]]*write([[:space:]]*(#.*)?)$/)
+                        top_contents_write = 1
+                } else if (in_jobs) {
+                    if (job_indent == -1)
+                        job_indent = indent
+                    if (indent == job_indent && raw ~ /^[ ]*[A-Za-z0-9_-]+[[:space:]]*:/) {
+                        finalize_checkout()
+                        in_job_perms = 0
+                        job_perms_indent = -1
+                        job_contents_write = 0
+                    } else if (indent > job_indent) {
+                        if (in_job_perms && indent <= job_perms_indent)
+                            in_job_perms = 0
+                        if (raw ~ /^[ ]*permissions[[:space:]]*:/) {
+                            in_job_perms = 1
+                            job_perms_indent = indent
+                        } else if (in_job_perms && raw ~ /^[[:space:]]*contents[[:space:]]*:[[:space:]]*write([[:space:]]*(#.*)?)$/) {
+                            job_contents_write = 1
+                        }
+                    }
+                }
+
+                if (in_checkout) {
+                    if (indent < checkout_indent || (indent == checkout_indent && raw ~ /^[ ]*-[[:space:]]/)) {
+                        finalize_checkout()
+                    } else if (raw ~ /^[[:space:]]*persist-credentials[[:space:]]*:[[:space:]]*false([[:space:]]*(#.*)?)$/) {
+                        checkout_has_persist_false = 1
+                    }
+                }
+
+                if (raw ~ /^[[:space:]]*(-[[:space:]]*)?uses[[:space:]]*:/) {
+                    line = raw
+                    sub(/^[[:space:]]*(-[[:space:]]*)?uses[[:space:]]*:[[:space:]]*/, "", line)
+                    sub(/[[:space:]]*#.*$/, "", line)
+                    gsub(/^["\x27]|["\x27]$/, "", line)
+                    gsub(/[[:space:]]+$/, "", line)
+                    if (line !~ /^\.\// && line !~ /^docker:\/\//) {
+                        if (line !~ /@[0-9a-f]{40}$/) {
+                            printf "[ERROR] Unpinned GitHub Action in %s (line %d): %s (pin to full 40-char commit SHA)\n", wf, NR, line
+                            bad = 1
+                        }
+                    }
+                    if (line ~ /^actions\/checkout(@|$)/) {
+                        in_checkout = 1
+                        checkout_line = NR
+                        checkout_indent = indent
+                        checkout_has_persist_false = 0
+                        checkout_needs_persist_false = !(top_contents_write || job_contents_write)
+                    }
+                } else if (raw ~ /^[[:space:]]*(-[[:space:]]*)?run[[:space:]]*:[[:space:]]*[|>][+-]?[[:space:]]*(#.*)?$/) {
+                    in_run = 1
+                    run_indent = indent
+                } else if (raw ~ /^[[:space:]]*(-[[:space:]]*)?run[[:space:]]*:[[:space:]]*[^|>]/) {
+                    if (raw ~ /\$\{\{[^}]*(github\.event\.|inputs\.)/) {
+                        printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/inputs.* via env: instead\n", wf, NR
+                        bad = 1
+                    }
+                }
+            }
+            END {
+                finalize_checkout()
+                exit (bad ? 1 : 0)
+            }
         ' "$wf_file"; then
             ERRORS=$((ERRORS + 1))
         fi

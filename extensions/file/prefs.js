@@ -183,9 +183,10 @@ export default class NomonFilePreferences extends ExtensionPreferences {
 
             for (const item of result.reports) {
                 const row = new Adw.ActionRow({
-                    title: item.label,
-                    subtitle: item.summary,
+                    use_markup: false,
                 });
+                row.set_title(item.label);
+                row.set_subtitle(item.summary);
                 const badge = new Gtk.Label({
                     valign: Gtk.Align.CENTER,
                 });

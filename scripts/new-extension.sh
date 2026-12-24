@@ -2,6 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "${1:-}" == "--" ]]; then
+    shift
+fi
 SLUG="${1:-}"
 TITLE="${2:-}"
 DESCRIPTION="${3:-Lightweight, conflict-free GNOME Shell extension built with Nomon.}"

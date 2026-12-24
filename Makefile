@@ -2,8 +2,9 @@ SHELL := /bin/bash
 ROOT_DIR := $(CURDIR)
 EXT_TARGETS := $(strip $(EXT) $(EXTS))
 SQUOTE := '
-# Single-quote each token for bash so globs and shell metacharacters cannot expand or inject
-EXT_ARGS = $(foreach t,$(EXT_TARGETS),'$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(t))')
+# Single-quote a value for bash so globs and shell metacharacters cannot expand or inject
+SHELL_QUOTE = '$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(1))'
+EXT_ARGS = $(foreach t,$(EXT_TARGETS),$(call SHELL_QUOTE,$(t)))
 
 .PHONY: help new build install update uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
 
@@ -30,8 +31,7 @@ help:
 	@echo "  make clean                              Remove dist/ build artifacts"
 
 new:
-	@if [ -z "$(NAME)" ]; then echo "Usage: make new NAME=sample-extension [TITLE=\"Sample\"]"; exit 1; fi
-	@./scripts/new-extension.sh "$(NAME)" "$(TITLE)"
+	@$(if $(strip $(NAME)),./scripts/new-extension.sh -- $(call SHELL_QUOTE,$(NAME)) $(call SHELL_QUOTE,$(TITLE)),echo 'Usage: make new NAME=sample-extension [TITLE="Sample"]'; exit 1)
 
 build:
 	@./scripts/build.sh --build $(if $(EXT_TARGETS),-- $(EXT_ARGS))
@@ -70,10 +70,10 @@ site:
 	@python3 -m http.server 8080 --directory "$(ROOT_DIR)/docs"
 
 dev:
-	@./scripts/dev.sh $(EXT)
+	@./scripts/dev.sh $(if $(strip $(EXT)),-- $(call SHELL_QUOTE,$(EXT)))
 
 test-visual:
-	@./scripts/test-visual.sh $(EXT)
+	@./scripts/test-visual.sh $(if $(strip $(EXT)),-- $(call SHELL_QUOTE,$(EXT)))
 
 logs:
 	@journalctl -f -o cat /usr/bin/gnome-shell | grep --line-buffered -iE 'nomon|error|warning|gjs'

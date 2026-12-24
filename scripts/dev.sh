@@ -2,7 +2,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "${1:-}" == "--" ]]; then
+    shift
+fi
 TARGET="${1:-}"
+
+if [[ -n "$TARGET" && ! "$TARGET" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+    echo "Error: invalid extension slug: $TARGET (expected ^[a-z0-9][a-z0-9-]*$)" >&2
+    exit 1
+fi
 
 # Isolate XDG directories so local development sessions never mutate ~/.local or dconf
 TMP_XDG_ROOT="$(mktemp -d /tmp/nomon-dev-xdg.XXXXXX)"
@@ -18,7 +26,11 @@ cleanup_dev_xdg() {
 trap cleanup_dev_xdg EXIT INT TERM
 
 # Ensure latest build is installed into the isolated XDG_DATA_HOME before launching
-XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install ${TARGET:+"$TARGET"}
+if [[ -n "$TARGET" ]]; then
+    XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install -- "$TARGET"
+else
+    XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install
+fi
 
 # Collect UUIDs to auto-enable inside the nested GNOME Shell session
 UUIDS=()

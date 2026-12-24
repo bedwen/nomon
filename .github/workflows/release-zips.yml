@@ -64,7 +64,7 @@ jobs:
           fi
 
           if [[ "$SHOULD_PUBLISH" == "true" ]]; then
-            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
               echo "Error: invalid release tag format: $RELEASE_TAG (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
               exit 1
             fi
@@ -179,7 +179,7 @@ jobs:
           TARGET_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "Error: invalid release tag: $RELEASE_TAG" >&2
             exit 1
           fi

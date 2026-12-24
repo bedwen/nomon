@@ -131,7 +131,14 @@ bundle_shared_modules() {
 
     # Discover direct lib/shared/*.js imports from the extension's JS files
     while IFS= read -r ref; do
-        [[ -n "$ref" ]] && queue+=("$ref")
+        [[ -n "$ref" ]] || continue
+        local norm_ref
+        norm_ref="$(realpath -m --relative-to="$SHARED_DIR" "$SHARED_DIR/$ref" 2>/dev/null || true)"
+        if [[ -z "$norm_ref" || "$norm_ref" == ../* || "$norm_ref" == ".." || "$norm_ref" == /* ]]; then
+            echo "Error: refusing to bundle shared module outside shared/: $ref" >&2
+            return 1
+        fi
+        queue+=("$norm_ref")
     done < <(
         {
             find "$ext_dir" -type f -name '*.js' -print0 2>/dev/null \
@@ -143,11 +150,16 @@ bundle_shared_modules() {
 
     local idx=0
     while [[ "$idx" -lt "${#queue[@]}" ]]; do
-        local rel="${queue[$idx]}"
+        local raw_rel="${queue[$idx]}"
         idx=$((idx + 1))
 
-        rel="${rel#./}"
-        [[ -z "$rel" || -n "${seen[$rel]+x}" ]] && continue
+        local rel
+        rel="$(realpath -m --relative-to="$SHARED_DIR" "$SHARED_DIR/$raw_rel" 2>/dev/null || true)"
+        if [[ -z "$rel" || "$rel" == ../* || "$rel" == ".." || "$rel" == /* ]]; then
+            echo "Error: refusing to bundle shared module outside shared/: $raw_rel" >&2
+            return 1
+        fi
+        [[ -n "${seen[$rel]+x}" ]] && continue
         seen["$rel"]=1
 
         local src="$SHARED_DIR/$rel"

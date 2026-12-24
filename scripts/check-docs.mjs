@@ -228,7 +228,7 @@ export function validateDocs(rootDir) {
         }
     }
 
-    // 6. Offline web resource guard (no external http(s):// script, stylesheet, img, @import, or fetch)
+    // 6. Offline web resource guard (no external http(s):// or protocol-relative // script, stylesheet, img, @import, or fetch)
     const externalScriptRegex = /<script\b[^>]*\bsrc\s*=\s*(?:"https?:\/\/[^"]+"|'https?:\/\/[^']+')/i;
     if (externalScriptRegex.test(indexHtml))
         errors.push('docs/index.html loads an external HTTP(S) script resource.');
@@ -242,22 +242,36 @@ export function validateDocs(rootDir) {
     if (externalImgRegex.test(indexHtml))
         errors.push('docs/index.html loads an external HTTP(S) image resource.');
 
-    if (/@import\s+(?:url\s*\(\s*)?["']?https?:\/\//i.test(stylesCss) || /url\(\s*["']?https?:\/\//i.test(stylesCss))
-        errors.push('docs/styles.css references an external HTTP(S) resource.');
+    const protocolRelativeHtmlRegex = /\b(?:src|href)\s*=\s*(?:"\/\/[^"]*"|'\/\/[^']*')/i;
+    if (protocolRelativeHtmlRegex.test(indexHtml))
+        errors.push('docs/index.html references a protocol-relative (//) external resource.');
 
-    if (/\bfetch\s*\(\s*['"`]https?:\/\//i.test(appJs))
-        errors.push('docs/app.js performs an external HTTP(S) fetch().');
+    if (/@import\s+(?:url\s*\(\s*)?["']?(?:https?:)?\/\//i.test(stylesCss) || /url\(\s*["']?(?:https?:)?\/\//i.test(stylesCss))
+        errors.push('docs/styles.css references an external HTTP(S) or protocol-relative (//) resource.');
 
-    // 7. Dangerous DOM / code execution sinks in docs/app.js
+    if (/\bfetch\s*\(\s*['"`](?:https?:)?\/\//i.test(appJs))
+        errors.push('docs/app.js performs an external HTTP(S) or protocol-relative (//) fetch().');
+
+    // 7. Dangerous DOM / code execution sinks and javascript: URLs in docs/
     const dangerousSinks = [
         {name: 'eval()', pattern: /\beval\s*\(/},
         {name: 'new Function()', pattern: /\bnew\s+Function\b/},
         {name: 'document.write()', pattern: /\bdocument\.write\s*\(/},
+        {name: 'innerHTML', pattern: /\binnerHTML\b/},
+        {name: 'insertAdjacentHTML', pattern: /\binsertAdjacentHTML\b/},
     ];
     for (const sink of dangerousSinks) {
         if (sink.pattern.test(appJs))
             errors.push(`Dangerous DOM/JS sink detected in docs/app.js: ${sink.name}`);
     }
+
+    const javascriptUrlRegex = /\bjavascript\s*:/i;
+    if (javascriptUrlRegex.test(indexHtml))
+        errors.push('Dangerous javascript: URL detected in docs/index.html.');
+    if (javascriptUrlRegex.test(appJs))
+        errors.push('Dangerous javascript: URL detected in docs/app.js.');
+    if (javascriptUrlRegex.test(stylesCss))
+        errors.push('Dangerous javascript: URL detected in docs/styles.css.');
 
     // 8. Extension metadata.json shell-version and tracked UUID parity
     const allMetaPaths = listAllExtensionMetaPaths(rootDir);
