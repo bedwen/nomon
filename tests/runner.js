@@ -44,6 +44,7 @@ import './gnome51Compat.test.js';
 import './shellMenuAlignment.test.js';
 import './updatesChangelog.test.js';
 import './shelfExtension.test.js';
+import './touchpadExtension.test.js';
 import './buildInstall.test.js';
 import './updateInstall.test.js';
 

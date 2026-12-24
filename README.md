@@ -19,6 +19,7 @@ All extensions target **GNOME Shell 50**, live in isolated directories under `ex
 | **Nomon Focus** (`extensions/focus`) | `focus@nomon.local` | Decoupled Pomodoro focus timer (`org.nomon.Focus`) with companion capsule or integrated Island mode, automatic Do Not Disturb, and session tracking. |
 | **Nomon Shelf** (`extensions/shelf`) | `shelf@nomon.local` | Offline temporary drag-and-drop staging shelf (`org.nomon.Shelf`) for local files, text snippets, links, and images with configurable slots (3–8), FIFO/reject overflow policy, and optional Nomon Island drop-shelf integration. |
 | **Nomon Salah (Experimental)** (`extensions/salah`) | `salah@nomon.local` | Experimental offline prayer times and Hijri calendar (`org.nomon.Salah`) using the Jean Meeus astronomical ephemeris with zero network access, configurable pre-prayer reminders, and optional Nomon Island card integration. |
+| **Nomon Touchpad (Experimental)** (`extensions/touchpad`) | `touchpad@nomon.local` | Experimental hybrid touchpad control surface turning perimeter edges into continuous sliders and the center into a tactile action grid with smart tap-or-hold activation and optional read-only `uaccess` rule support. |
 
 ## Native GTK 4 + Libadwaita Applications
 

@@ -1100,6 +1100,92 @@ export function drawShelfPreview(cr, width, height, context = {}) {
 }
 
 /**
+ * Renders the mini GNOME desktop preview for Nomon Touchpad (touchpad@nomon.local):
+ * centered obsidian control deck card with perimeter edge sliders, 2x3 action grid,
+ * and an active finger indicator dot.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {{isActive?: boolean, themeState?: object}} [context]
+ */
+export function drawTouchpadPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
+
+    const deckW = width * 0.56;
+    const deckH = height * 0.54;
+    const deckX = (width - deckW) / 2;
+    const deckY = height * 0.28;
+
+    roundedRectPath(cr, deckX, deckY, deckW, deckH, 10);
+    setTokenColor(cr, palette.overlaySurface, isActive ? palette.overlaySurfaceAlpha : palette.inactiveAlpha);
+    cr.fillPreserve();
+    setTokenColor(cr, palette.borderExpanded, isActive ? 1.0 : palette.inactiveAlpha);
+    cr.setLineWidth(1.1);
+    cr.stroke();
+
+    // Inner touchpad surface
+    const pad = 7;
+    const sx = deckX + pad;
+    const sy = deckY + pad + 10;
+    const sw = deckW - pad * 2;
+    const sh = deckH - pad * 2 - 10;
+
+    // Header pill dot + label bar
+    roundedRectPath(cr, sx, deckY + 6, sw * 0.38, 5, 2.5);
+    setTokenColor(cr, palette.inkPrimary, isActive ? 0.85 : palette.inactiveAlpha);
+    cr.fill();
+    roundedRectPath(cr, sx + sw - 26, deckY + 5, 26, 7, 3.5);
+    setTokenColor(cr, palette.surfaceControl, isActive ? 1.0 : palette.inactiveAlpha);
+    cr.fill();
+
+    // Left & right edge sliders
+    const edgeW = sw * 0.14;
+    roundedRectPath(cr, sx, sy, edgeW, sh, 4);
+    setTokenColor(cr, palette.surfaceCard, isActive ? 1.0 : palette.inactiveAlpha);
+    cr.fill();
+    roundedRectPath(cr, sx + sw - edgeW, sy, edgeW, sh, 4);
+    setTokenColor(cr, palette.activeBg, isActive ? 0.94 : palette.inactiveAlpha);
+    cr.fill();
+
+    // Center 2x3 action grid
+    const gx = sx + edgeW + 4;
+    const gy = sy;
+    const gw = sw - edgeW * 2 - 8;
+    const gh = sh;
+    const cols = 3;
+    const rows = 2;
+    const gap = 3;
+    const tw = (gw - gap * (cols - 1)) / cols;
+    const th = (gh - gap * (rows - 1)) / rows;
+    for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+            const tx = gx + c * (tw + gap);
+            const ty = gy + r * (th + gap);
+            const activeTile = r === 0 && c === 1;
+            roundedRectPath(cr, tx, ty, tw, th, 3.5);
+            setTokenColor(cr, activeTile ? palette.activeBg : palette.surfaceControl, isActive ? 0.95 : palette.inactiveAlpha);
+            cr.fill();
+        }
+    }
+
+    // Live finger dot on right edge slider
+    cr.arc(sx + sw - edgeW / 2, sy + sh * 0.36, 3.5, 0, Math.PI * 2);
+    setTokenColor(cr, palette.focusAccent, isActive ? 1.0 : palette.inactiveAlpha);
+    cr.fill();
+
+    cr.restore();
+}
+
+/**
  * Factory creating the default Nomon Manager PreviewRegistry pre-populated
  * with built-in ecosystem renderers.
  *
@@ -1113,5 +1199,6 @@ export function createNomonPreviewRegistry() {
         .register('clip@nomon.local', drawClipPreview)
         .register('focus@nomon.local', drawFocusPreview)
         .register('shelf@nomon.local', drawShelfPreview)
-        .register('salah@nomon.local', drawSalahPreview);
+        .register('salah@nomon.local', drawSalahPreview)
+        .register('touchpad@nomon.local', drawTouchpadPreview);
 }

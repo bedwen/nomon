@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.nomon-touchpad" path="/org/gnome/shell/extensions/nomon-touchpad/">
+    <key name="toggle-touchpad-shortcut" type="as">
+      <default>['&lt;Super&gt;z']</default>
+      <summary>Trigger shortcut</summary>
+      <description>Global keyboard shortcut used to activate or hold open the touchpad control surface.</description>
+    </key>
+
+    <key name="input-mode" type="s">
+      <choices>
+        <choice value="gesture"/>
+        <choice value="auto"/>
+        <choice value="physical"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Input mode</summary>
+      <description>Choose zero-root pure GJS gesture mode, automatic mode, or physical surface mode requiring the udev rule.</description>
+    </key>
+
+    <key name="activation-mode" type="s">
+      <choices>
+        <choice value="hybrid"/>
+        <choice value="hold"/>
+        <choice value="toggle"/>
+      </choices>
+      <default>'hybrid'</default>
+      <summary>Activation mode</summary>
+      <description>Controls whether the trigger shortcut uses smart tap-or-hold hybrid behavior, strict hold-to-use, or toggle latching.</description>
+    </key>
+
+    <key name="show-hud" type="b">
+      <default>true</default>
+      <summary>Show visual reference HUD</summary>
+      <description>Display the on-screen touchpad reference map while touchpad mode is active. Turn off once physical zones feel familiar by muscle memory.</description>
+    </key>
+
+    <key name="one-shot-on-release" type="b">
+      <default>false</default>
+      <summary>Auto-close after interaction</summary>
+      <description>Automatically close the overlay after completing an interaction and releasing contact.</description>
+    </key>
+
+    <key name="idle-timeout-seconds" type="i">
+      <range min="0" max="30"/>
+      <default>5</default>
+      <summary>Idle timeout (seconds)</summary>
+      <description>Seconds of inactivity before a latched overlay closes automatically. Set to 0 to disable.</description>
+    </key>
+
+    <key name="edge-width-percent" type="i">
+      <range min="8" max="25"/>
+      <default>14</default>
+      <summary>Edge slider width (%)</summary>
+      <description>Percentage of the touchpad surface allocated to each active perimeter slider edge.</description>
+    </key>
+
+    <key name="deadzone-percent" type="i">
+      <range min="1" max="10"/>
+      <default>3</default>
+      <summary>Inner deadzone (%)</summary>
+      <description>Neutral margin separating perimeter edge sliders from the center action grid.</description>
+    </key>
+
+    <key name="slider-sensitivity" type="d">
+      <range min="0.3" max="3.0"/>
+      <default>1.2</default>
+      <summary>Slider sensitivity</summary>
+      <description>Multiplier applied to edge slider travel and scroll fallback deltas.</description>
+    </key>
+
+    <key name="left-edge-action" type="s">
+      <default>'brightness'</default>
+      <summary>Left edge action</summary>
+      <description>Action bound to the left vertical perimeter edge slider.</description>
+    </key>
+
+    <key name="right-edge-action" type="s">
+      <default>'volume'</default>
+      <summary>Right edge action</summary>
+      <description>Action bound to the right vertical perimeter edge slider.</description>
+    </key>
+
+    <key name="top-edge-action" type="s">
+      <default>'media-track'</default>
+      <summary>Top edge action</summary>
+      <description>Action bound to the top horizontal perimeter edge slider.</description>
+    </key>
+
+    <key name="bottom-edge-action" type="s">
+      <default>'workspace'</default>
+      <summary>Bottom edge action</summary>
+      <description>Action bound to the bottom horizontal perimeter edge slider.</description>
+    </key>
+
+    <key name="grid-layout" type="s">
+      <choices>
+        <choice value="none"/>
+        <choice value="2x2"/>
+        <choice value="2x3"/>
+        <choice value="3x3"/>
+      </choices>
+      <default>'2x3'</default>
+      <summary>Center grid layout</summary>
+      <description>Dimensions of the tactile center action grid.</description>
+    </key>
+
+    <key name="grid-trigger-mode" type="s">
+      <choices>
+        <choice value="click"/>
+        <choice value="tap-or-click"/>
+      </choices>
+      <default>'click'</default>
+      <summary>Grid trigger mode</summary>
+      <description>Whether grid tiles activate on physical click only or on either a quick tap or physical click.</description>
+    </key>
+
+    <key name="grid-actions" type="as">
+      <default>['mic-mute', 'screenshot', 'night-light', 'media-play-pause', 'dnd-toggle', 'dark-style', 'volume-mute', 'overview', 'lock-screen']</default>
+      <summary>Grid tile actions</summary>
+      <description>Ordered list of action identifiers mapped to center grid tiles.</description>
+    </key>
+
+    <key name="suppress-system-osd" type="b">
+      <default>true</default>
+      <summary>Suppress duplicate system OSD</summary>
+      <description>Prevent default system OSD popups while the touchpad surface overlay is displaying live feedback.</description>
+    </key>
+  </schema>
+</schemalist>

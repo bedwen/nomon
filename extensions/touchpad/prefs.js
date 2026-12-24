@@ -1,0 +1,1174 @@
+/**
+ * extensions/touchpad/prefs.js
+ *
+ * Native GTK 4 + Libadwaita preferences window for Nomon Touchpad.
+ * Zero synchronous I/O; helper probe and live finger test run asynchronously
+ * over bounded NDJSON streams.
+ */
+
+import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk';
+
+import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+
+import {NOMON_COLORS} from './lib/shared/designTokens.js';
+import {
+    ACTIVATION_MODES,
+    EDGE_ACTION_SPECS,
+    GRID_ACTION_SPECS,
+    UDEV_INSTALL_COMMAND,
+    UDEV_REMOVE_COMMAND,
+    UDEV_RULE_CONTENT,
+    UDEV_RULE_PATH,
+    validateTouchpadAccelerator,
+} from './logic/activationLogic.js';
+import {
+    MAX_NDJSON_LINE_BYTES,
+    NdjsonChunkFramer,
+    parseHelperMessage,
+} from './logic/ndjsonParser.js';
+import {computeSurfaceLayout, parseGridDimensions} from './logic/zoneModel.js';
+
+const TOGGLE_SHORTCUT_KEY = 'toggle-touchpad-shortcut';
+const DEFAULT_SHORTCUT = '<Super>z';
+const MAX_GRID_TILES = 9;
+
+const RESET_KEYS = [
+    TOGGLE_SHORTCUT_KEY,
+    'input-mode',
+    'activation-mode',
+    'show-hud',
+    'one-shot-on-release',
+    'idle-timeout-seconds',
+    'suppress-system-osd',
+    'edge-width-percent',
+    'deadzone-percent',
+    'slider-sensitivity',
+    'left-edge-action',
+    'right-edge-action',
+    'top-edge-action',
+    'bottom-edge-action',
+    'grid-layout',
+    'grid-trigger-mode',
+    'grid-actions',
+];
+
+const INPUT_MODE_OPTIONS = [
+    {id: 'gesture', label: 'Zero-Root Gestures (Pure GJS)'},
+    {id: 'auto', label: 'Auto (Physical if udev active)'},
+    {id: 'physical', label: 'Physical Surface (udev)'},
+];
+
+const ACTIVATION_MODE_OPTIONS = [
+    {id: 'hybrid', label: 'Hybrid (Tap or Hold)'},
+    {id: 'hold', label: 'Hold Only'},
+    {id: 'toggle', label: 'Toggle Only'},
+];
+
+const GRID_LAYOUT_OPTIONS = [
+    {id: 'none', label: 'None'},
+    {id: '2x2', label: '2×2'},
+    {id: '2x3', label: '2×3'},
+    {id: '3x3', label: '3×3'},
+];
+
+const GRID_TRIGGER_OPTIONS = [
+    {id: 'click', label: 'Physical Click'},
+    {id: 'tap-or-click', label: 'Quick Tap or Click'},
+];
+
+const EDGE_ROWS = [
+    {key: 'left-edge-action', title: 'Left edge'},
+    {key: 'right-edge-action', title: 'Right edge'},
+    {key: 'top-edge-action', title: 'Top edge'},
+    {key: 'bottom-edge-action', title: 'Bottom edge'},
+];
+
+/**
+ * Parse a `#rrggbb` or `rgba(r, g, b, a)` token string into Cairo [r, g, b, a] floats.
+ *
+ * @param {string} colorStr
+ * @returns {[number, number, number, number]}
+ */
+function parseColor(colorStr) {
+    const trimmed = String(colorStr ?? '').trim();
+    if (trimmed.startsWith('#') && trimmed.length === 7) {
+        const r = parseInt(trimmed.slice(1, 3), 16) / 255;
+        const g = parseInt(trimmed.slice(3, 5), 16) / 255;
+        const b = parseInt(trimmed.slice(5, 7), 16) / 255;
+        return [r, g, b, 1];
+    }
+    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(trimmed);
+    if (m) {
+        return [
+            Number(m[1]) / 255,
+            Number(m[2]) / 255,
+            Number(m[3]) / 255,
+            m[4] !== undefined ? Number(m[4]) : 1,
+        ];
+    }
+    return [1, 1, 1, 1];
+}
+
+const CAIRO_COLORS = {
+    surfaceBase: parseColor(NOMON_COLORS.surfaceBase),
+    borderExpanded: parseColor(NOMON_COLORS.borderExpanded),
+    surfaceCard: parseColor(NOMON_COLORS.surfaceCard),
+    surfaceControl: parseColor(NOMON_COLORS.surfaceControl),
+    borderCard: parseColor(NOMON_COLORS.borderCard),
+    inkHighlight: parseColor(NOMON_COLORS.inkHighlight),
+    inkPrimary: parseColor(NOMON_COLORS.inkPrimary),
+    inkSecondary: parseColor(NOMON_COLORS.inkSecondary),
+    inkMuted: parseColor(NOMON_COLORS.inkMuted),
+    inkOnActive: parseColor(NOMON_COLORS.inkOnActive),
+    focusAccent: parseColor(NOMON_COLORS.focusAccent),
+};
+
+/**
+ * Set Cairo RGBA source from a parsed color tuple.
+ *
+ * @param {object} cr
+ * @param {[number, number, number, number]} rgba
+ */
+function setSourceRgba(cr, [r, g, b, a]) {
+    cr.setSourceRGBA(r, g, b, a);
+}
+
+/**
+ * Append a rounded rectangle path to a Cairo context.
+ *
+ * @param {object} cr
+ * @param {number} x
+ * @param {number} y
+ * @param {number} w
+ * @param {number} h
+ * @param {number} r
+ */
+function drawRoundedRect(cr, x, y, w, h, r) {
+    const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+    cr.newSubPath();
+    cr.arc(x + w - radius, y + radius, radius, -Math.PI / 2, 0);
+    cr.arc(x + w - radius, y + h - radius, radius, 0, Math.PI / 2);
+    cr.arc(x + radius, y + h - radius, radius, Math.PI / 2, Math.PI);
+    cr.arc(x + radius, y + radius, radius, Math.PI, (3 * Math.PI) / 2);
+    cr.closePath();
+}
+
+/**
+ * Normalize an exported spec collection (array or object map) into `{id, label, shortLabel}` items.
+ *
+ * @param {Array<object>|Record<string, object>} specs
+ * @returns {Array<{id: string, label: string, shortLabel: string}>}
+ */
+function normalizeActionSpecs(specs) {
+    if (Array.isArray(specs)) {
+        return specs.map(spec => ({
+            id: String(spec.id),
+            label: String(spec.label ?? spec.id),
+            shortLabel: String(spec.shortLabel ?? spec.label ?? spec.id),
+        }));
+    }
+    if (specs && typeof specs === 'object') {
+        return Object.entries(specs).map(([key, spec]) => ({
+            id: String(spec?.id ?? key),
+            label: String(spec?.label ?? key),
+            shortLabel: String(spec?.shortLabel ?? spec?.label ?? key),
+        }));
+    }
+    return [{id: 'none', label: 'None', shortLabel: '—'}];
+}
+
+/**
+ * Build the activation mode list aligned with ACTIVATION_MODES when present.
+ *
+ * @returns {Array<{id: string, label: string}>}
+ */
+function buildActivationModeOptions() {
+    if (Array.isArray(ACTIVATION_MODES) && ACTIVATION_MODES.length > 0) {
+        return ACTIVATION_MODES.map(entry => {
+            if (typeof entry === 'string') {
+                const match = ACTIVATION_MODE_OPTIONS.find(opt => opt.id === entry);
+                return match ?? {id: entry, label: entry};
+            }
+            return {
+                id: String(entry.id),
+                label: String(entry.label ?? entry.id),
+            };
+        });
+    }
+    return ACTIVATION_MODE_OPTIONS;
+}
+
+/**
+ * Format a grid dimensions descriptor safely from `parseGridDimensions(layout)`.
+ *
+ * @param {string} layoutId
+ * @returns {{rows: number, cols: number, count: number}}
+ */
+function readGridCount(layoutId) {
+    const dims = parseGridDimensions(layoutId);
+    if (!dims || !Number.isFinite(dims.rows) || !Number.isFinite(dims.cols))
+        return {rows: 0, cols: 0, count: 0};
+    const rows = Math.max(0, Math.floor(dims.rows));
+    const cols = Math.max(0, Math.floor(dims.cols));
+    return {rows, cols, count: Math.min(MAX_GRID_TILES, rows * cols)};
+}
+
+/**
+ * Normalize a layout rect from `computeSurfaceLayout(...)`.
+ *
+ * @param {object} entry
+ * @returns {{x: number, y: number, w: number, h: number}|null}
+ */
+function readLayoutRect(entry) {
+    const src = entry?.rect ?? entry;
+    if (!src)
+        return null;
+    const x = Number(src.x);
+    const y = Number(src.y);
+    const w = Number(src.w ?? src.width);
+    const h = Number(src.h ?? src.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h))
+        return null;
+    return {x, y, w, h};
+}
+
+/**
+ * Async wrapper around the isolated Python evdev helper subprocess.
+ * Uses bounded `read_bytes_async` + `NdjsonChunkFramer` and `write_bytes_async`.
+ */
+class PrefsHelperClient {
+    /**
+     * @param {string} helperPath
+     * @param {{onMessage: (msg: object) => void, onError: (text: string) => void, onExit: () => void}} callbacks
+     */
+    constructor(helperPath, callbacks) {
+        this._helperPath = helperPath;
+        this._callbacks = callbacks;
+        this._subprocess = null;
+        this._stdin = null;
+        this._stdout = null;
+        this._cancellable = null;
+        this._framer = new NdjsonChunkFramer(MAX_NDJSON_LINE_BYTES);
+        this._encoder = new TextEncoder();
+        this._stopped = false;
+    }
+
+    get running() {
+        return this._subprocess !== null && !this._stopped;
+    }
+
+    /**
+     * Spawn the helper subprocess in isolated mode with no bytecode cache.
+     *
+     * @returns {boolean}
+     */
+    start() {
+        this.stop();
+        this._stopped = false;
+        this._framer = new NdjsonChunkFramer(MAX_NDJSON_LINE_BYTES);
+        this._cancellable = new Gio.Cancellable();
+
+        try {
+            const launcher = new Gio.SubprocessLauncher({
+                flags: Gio.SubprocessFlags.STDIN_PIPE |
+                    Gio.SubprocessFlags.STDOUT_PIPE |
+                    Gio.SubprocessFlags.STDERR_SILENCE,
+            });
+            this._subprocess = launcher.spawnv([
+                'python3',
+                '-I',
+                '-u',
+                '-B',
+                this._helperPath,
+            ]);
+            this._stdin = this._subprocess.get_stdin_pipe();
+            this._stdout = this._subprocess.get_stdout_pipe();
+        } catch (err) {
+            this._callbacks.onError?.(err?.message ?? String(err));
+            this.stop();
+            return false;
+        }
+
+        const proc = this._subprocess;
+        proc.wait_async(this._cancellable, () => {
+            if (this._subprocess !== proc)
+                return;
+            this._cleanupHandles();
+            this._callbacks.onExit?.();
+        });
+
+        this._readLoop();
+        return true;
+    }
+
+    /**
+     * Send a JSON command line to helper stdin asynchronously.
+     *
+     * @param {object} payload
+     */
+    sendCommand(payload) {
+        if (!this._stdin || !this._cancellable || this._stopped)
+            return;
+        const line = `${JSON.stringify(payload)}\n`;
+        const bytes = new GLib.Bytes(this._encoder.encode(line));
+        const stdin = this._stdin;
+        const cancellable = this._cancellable;
+        try {
+            stdin.write_bytes_async(bytes, GLib.PRIORITY_DEFAULT, cancellable, (stream, res) => {
+                try {
+                    stream.write_bytes_finish(res);
+                } catch (err) {
+                    if (!this._stopped && !cancellable.is_cancelled())
+                        this._callbacks.onError?.(err?.message ?? String(err));
+                }
+            });
+        } catch (err) {
+            if (!this._stopped)
+                this._callbacks.onError?.(err?.message ?? String(err));
+        }
+    }
+
+    /**
+     * Stop the helper subprocess and cancel all pending async operations.
+     */
+    stop() {
+        if (this._stopped && !this._subprocess)
+            return;
+        this._stopped = true;
+
+        if (this._stdin && !this._cancellable?.is_cancelled()) {
+            try {
+                const stopLine = new GLib.Bytes(this._encoder.encode('{"cmd":"stop"}\n'));
+                this._stdin.write_bytes_async(stopLine, GLib.PRIORITY_DEFAULT, null, (stream, res) => {
+                    try {
+                        stream.write_bytes_finish(res);
+                    } catch {
+                        // Pipe closed
+                    }
+                });
+            } catch {
+                // Ignore shutdown write errors
+            }
+        }
+
+        const cancellable = this._cancellable;
+        const proc = this._subprocess;
+        this._cancellable = null;
+        this._subprocess = null;
+        this._stdin = null;
+        this._stdout = null;
+
+        if (cancellable) {
+            try {
+                cancellable.cancel();
+            } catch {
+                // Already cancelled
+            }
+        }
+
+        if (proc) {
+            try {
+                proc.force_exit();
+            } catch {
+                // Already exited
+            }
+        }
+    }
+
+    /** @private */
+    _cleanupHandles() {
+        this._subprocess = null;
+        this._stdin = null;
+        this._stdout = null;
+        this._cancellable = null;
+    }
+
+    /** @private */
+    _readLoop() {
+        if (!this._stdout || !this._cancellable || this._stopped)
+            return;
+
+        const stdout = this._stdout;
+        const cancellable = this._cancellable;
+
+        stdout.read_bytes_async(
+            MAX_NDJSON_LINE_BYTES,
+            GLib.PRIORITY_DEFAULT,
+            cancellable,
+            (stream, res) => {
+                if (this._stopped || cancellable.is_cancelled())
+                    return;
+
+                let bytes;
+                try {
+                    bytes = stream.read_bytes_finish(res);
+                } catch (err) {
+                    if (!this._stopped && !cancellable.is_cancelled())
+                        this._callbacks.onError?.(err?.message ?? String(err));
+                    return;
+                }
+
+                if (!bytes || bytes.get_size() === 0) {
+                    this.stop();
+                    this._callbacks.onExit?.();
+                    return;
+                }
+
+                const chunk = bytes.get_data();
+                if (chunk) {
+                    const result = this._framer.push(chunk);
+                    if (result.overflow) {
+                        this._callbacks.onError?.('Helper output exceeded maximum line size.');
+                        this.stop();
+                        return;
+                    }
+                    for (const line of result.lines) {
+                        const msg = parseHelperMessage(line);
+                        if (msg)
+                            this._callbacks.onMessage?.(msg);
+                    }
+                }
+
+                this._readLoop();
+            }
+        );
+    }
+}
+
+export default class NomonTouchpadPreferences extends ExtensionPreferences {
+    fillPreferencesWindow(window) {
+        const settings = this.getSettings();
+        const signalIds = [];
+        const helperPath = GLib.build_filenamev([this.path, 'helpers', 'evdev_helper.py']);
+
+        const edgeSpecs = normalizeActionSpecs(EDGE_ACTION_SPECS);
+        const gridSpecs = normalizeActionSpecs(GRID_ACTION_SPECS);
+        const edgeSpecMap = new Map(edgeSpecs.map(s => [s.id, s]));
+        const gridSpecMap = new Map(gridSpecs.map(s => [s.id, s]));
+        const modeOptions = buildActivationModeOptions();
+
+        // Live finger state for Cairo preview
+        const pointerState = {
+            visible: false,
+            x: 0.5,
+            y: 0.5,
+        };
+
+        let probeClient = null;
+        let liveClient = null;
+        let closed = false;
+
+        const stopHelpers = () => {
+            if (probeClient) {
+                probeClient.stop();
+                probeClient = null;
+            }
+            if (liveClient) {
+                liveClient.stop();
+                liveClient = null;
+            }
+        };
+
+        const cleanupAll = () => {
+            if (closed)
+                return;
+            closed = true;
+            stopHelpers();
+            while (signalIds.length > 0) {
+                const id = signalIds.pop();
+                try {
+                    settings.disconnect(id);
+                } catch {
+                    // Already disconnected
+                }
+            }
+        };
+
+        window.connect('close-request', () => {
+            stopHelpers();
+            return false;
+        });
+        window.connect('destroy', cleanupAll);
+
+        const showToast = title => {
+            window.add_toast(new Adw.Toast({
+                title: String(title),
+                use_markup: false,
+            }));
+        };
+
+        const page = new Adw.PreferencesPage({
+            title: 'Touchpad',
+            icon_name: 'input-touchpad-symbolic',
+        });
+        window.add(page);
+
+        // ------------------------------------------------------------------
+        // 1. Activation & Behavior
+        // ------------------------------------------------------------------
+        const activationGroup = new Adw.PreferencesGroup({
+            title: 'Activation &amp; Behavior',
+            description: 'Configure the global shortcut, activation gesture, and idle behavior.',
+        });
+        page.add(activationGroup);
+
+        const shortcutRow = new Adw.EntryRow({
+            title: 'Toggle shortcut (GTK accelerator)',
+        });
+        const syncShortcut = () => {
+            const current = settings.get_strv(TOGGLE_SHORTCUT_KEY)[0] ?? DEFAULT_SHORTCUT;
+            if (shortcutRow.get_text() !== current)
+                shortcutRow.set_text(current);
+            shortcutRow.remove_css_class('error');
+        };
+        syncShortcut();
+        signalIds.push(settings.connect(`changed::${TOGGLE_SHORTCUT_KEY}`, syncShortcut));
+        shortcutRow.set_show_apply_button(true);
+        shortcutRow.connect('changed', () => {
+            shortcutRow.remove_css_class('error');
+        });
+        shortcutRow.connect('apply', () => {
+            const result = validateTouchpadAccelerator(shortcutRow.get_text(), {
+                parseAccelerator: accel => Gtk.accelerator_parse(accel),
+            });
+            if (!result.valid) {
+                shortcutRow.add_css_class('error');
+                showToast(result.reason ?? 'Invalid shortcut accelerator.');
+                return;
+            }
+            shortcutRow.remove_css_class('error');
+            settings.set_strv(TOGGLE_SHORTCUT_KEY, [result.normalized]);
+            showToast(`Shortcut updated to ${result.normalized}`);
+        });
+        activationGroup.add(shortcutRow);
+
+        const inputModeRow = this._createComboRow(
+            settings,
+            signalIds,
+            'input-mode',
+            'Input mode',
+            'Choose zero-root gesture mode, auto-detect, or physical surface tracking.',
+            INPUT_MODE_OPTIONS
+        );
+        activationGroup.add(inputModeRow);
+
+        const modeRow = this._createComboRow(
+            settings,
+            signalIds,
+            'activation-mode',
+            'Activation mode',
+            'Choose whether the overlay toggles on tap, stays active while held, or supports both.',
+            modeOptions
+        );
+        activationGroup.add(modeRow);
+
+        const showHudRow = new Adw.SwitchRow({
+            title: 'Show visual reference HUD',
+            subtitle: 'Display the on-screen touchpad map while active. Turn off once you know your physical zones by memory.',
+        });
+        settings.bind('show-hud', showHudRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        activationGroup.add(showHudRow);
+
+        const oneShotRow = new Adw.SwitchRow({
+            title: 'One-shot auto-close',
+            subtitle: 'Dismiss the touchpad overlay automatically after releasing a completed action.',
+        });
+        settings.bind('one-shot-on-release', oneShotRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        activationGroup.add(oneShotRow);
+
+        const idleRow = new Adw.SpinRow({
+            title: 'Idle auto-exit timeout (seconds)',
+            subtitle: 'Automatically close the overlay after inactivity. Set to 0 to disable.',
+            adjustment: new Gtk.Adjustment({lower: 0, upper: 30, step_increment: 1, page_increment: 5}),
+        });
+        settings.bind('idle-timeout-seconds', idleRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        activationGroup.add(idleRow);
+
+        const suppressOsdRow = new Adw.SwitchRow({
+            title: 'Suppress duplicate system OSD',
+            subtitle: 'Hide the standard system pop-up while the touchpad HUD shows live feedback.',
+        });
+        settings.bind('suppress-system-osd', suppressOsdRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        activationGroup.add(suppressOsdRow);
+
+        // ------------------------------------------------------------------
+        // 2. Touchpad Surface & Live Test
+        // ------------------------------------------------------------------
+        const previewGroup = new Adw.PreferencesGroup({
+            title: 'Touchpad Surface &amp; Live Test',
+            description: 'Preview configured edges and tiles or test live finger tracking.',
+        });
+        page.add(previewGroup);
+
+        const drawingArea = new Gtk.DrawingArea({
+            content_height: 190,
+            hexpand: true,
+        });
+
+        const getSurfaceConfig = () => ({
+            edgeWidthPercent: settings.get_int('edge-width-percent'),
+            deadzonePercent: settings.get_int('deadzone-percent'),
+            gridLayout: settings.get_string('grid-layout'),
+            leftAction: settings.get_string('left-edge-action'),
+            rightAction: settings.get_string('right-edge-action'),
+            topAction: settings.get_string('top-edge-action'),
+            bottomAction: settings.get_string('bottom-edge-action'),
+            gridActions: settings.get_strv('grid-actions'),
+        });
+
+        drawingArea.set_draw_func((_area, cr, width, height) => {
+            const pad = 10;
+            const sx = pad;
+            const sy = pad;
+            const sw = Math.max(40, width - pad * 2);
+            const sh = Math.max(40, height - pad * 2);
+
+            // Outer Obsidian card
+            drawRoundedRect(cr, sx, sy, sw, sh, 16);
+            setSourceRgba(cr, CAIRO_COLORS.surfaceBase);
+            cr.fillPreserve();
+            setSourceRgba(cr, CAIRO_COLORS.borderExpanded);
+            cr.setLineWidth(1);
+            cr.stroke();
+
+            const innerPad = 10;
+            const ix = sx + innerPad;
+            const iy = sy + innerPad;
+            const iw = Math.max(20, sw - innerPad * 2);
+            const ih = Math.max(20, sh - innerPad * 2);
+
+            const cfg = getSurfaceConfig();
+            const layout = computeSurfaceLayout({
+                edgeWidthPercent: cfg.edgeWidthPercent,
+                deadzonePercent: cfg.deadzonePercent,
+                gridLayout: cfg.gridLayout,
+                leftEdgeAction: cfg.leftAction,
+                rightEdgeAction: cfg.rightAction,
+                topEdgeAction: cfg.topAction,
+                bottomEdgeAction: cfg.bottomAction,
+                gridActions: cfg.gridActions,
+            });
+
+            // Draw edge strips
+            const edges = Array.isArray(layout?.edges) ? layout.edges : [];
+            for (const edge of edges) {
+                const rect = readLayoutRect(edge);
+                if (!rect || rect.w <= 0 || rect.h <= 0)
+                    continue;
+                const ex = ix + rect.x * iw;
+                const ey = iy + rect.y * ih;
+                const ew = rect.w * iw;
+                const eh = rect.h * ih;
+
+                const isActive = pointerState.visible &&
+                    pointerState.x >= rect.x && pointerState.x <= rect.x + rect.w &&
+                    pointerState.y >= rect.y && pointerState.y <= rect.y + rect.h;
+
+                drawRoundedRect(cr, ex, ey, ew, eh, 7);
+                setSourceRgba(cr, isActive ? CAIRO_COLORS.inkHighlight : CAIRO_COLORS.surfaceCard);
+                cr.fillPreserve();
+                setSourceRgba(cr, isActive ? CAIRO_COLORS.inkHighlight : CAIRO_COLORS.borderCard);
+                cr.setLineWidth(1);
+                cr.stroke();
+
+                const actionId = String(edge.action ?? edge.actionId ?? 'none');
+                if (actionId !== 'none') {
+                    const spec = edgeSpecMap.get(actionId);
+                    const text = spec?.shortLabel ?? actionId;
+                    setSourceRgba(cr, isActive ? CAIRO_COLORS.inkOnActive : CAIRO_COLORS.inkSecondary);
+                    cr.selectFontFace('Sans', 0, 1);
+                    cr.setFontSize(9.5);
+                    const ext = cr.textExtents(text);
+                    cr.moveTo(ex + (ew - ext.width) / 2 - ext.x_bearing, ey + (eh + ext.height) / 2);
+                    cr.showText(text);
+                }
+            }
+
+            // Draw center grid tiles
+            const tiles = Array.isArray(layout?.tiles) ? layout.tiles : [];
+            for (const tile of tiles) {
+                const rect = readLayoutRect(tile);
+                if (!rect || rect.w <= 0 || rect.h <= 0)
+                    continue;
+                const tx = ix + rect.x * iw;
+                const ty = iy + rect.y * ih;
+                const tw = rect.w * iw;
+                const th = rect.h * ih;
+
+                const isActive = pointerState.visible &&
+                    pointerState.x >= rect.x && pointerState.x <= rect.x + rect.w &&
+                    pointerState.y >= rect.y && pointerState.y <= rect.y + rect.h;
+
+                drawRoundedRect(cr, tx, ty, tw, th, 8);
+                setSourceRgba(cr, isActive ? CAIRO_COLORS.inkHighlight : CAIRO_COLORS.surfaceControl);
+                cr.fillPreserve();
+                setSourceRgba(cr, isActive ? CAIRO_COLORS.inkHighlight : CAIRO_COLORS.borderCard);
+                cr.setLineWidth(1);
+                cr.stroke();
+
+                const actionId = String(tile.action ?? tile.actionId ?? 'none');
+                const spec = gridSpecMap.get(actionId);
+                const label = actionId === 'none' ? '—' : (spec?.shortLabel ?? actionId);
+                setSourceRgba(cr, isActive ? CAIRO_COLORS.inkOnActive : CAIRO_COLORS.inkPrimary);
+                cr.selectFontFace('Sans', 0, 1);
+                cr.setFontSize(10);
+                const ext = cr.textExtents(label);
+                cr.moveTo(tx + (tw - ext.width) / 2 - ext.x_bearing, ty + (th + ext.height) / 2);
+                cr.showText(label);
+            }
+
+            // Draw live finger dot when active
+            if (pointerState.visible) {
+                const fx = ix + Math.max(0, Math.min(1, pointerState.x)) * iw;
+                const fy = iy + Math.max(0, Math.min(1, pointerState.y)) * ih;
+                cr.arc(fx, fy, 6, 0, Math.PI * 2);
+                setSourceRgba(cr, CAIRO_COLORS.focusAccent);
+                cr.fillPreserve();
+                setSourceRgba(cr, CAIRO_COLORS.inkHighlight);
+                cr.setLineWidth(2);
+                cr.stroke();
+            }
+        });
+
+        const previewBox = new Gtk.Box({
+            margin_top: 4,
+            margin_bottom: 6,
+            margin_start: 4,
+            margin_end: 4,
+        });
+        previewBox.append(drawingArea);
+        previewGroup.add(previewBox);
+
+        const liveTestRow = new Adw.SwitchRow({
+            title: 'Live Finger Test',
+            subtitle: 'Disabled. Turn on to stream live pointer coordinates from the touchpad helper.',
+            active: false,
+        });
+        previewGroup.add(liveTestRow);
+
+        const stopLiveTest = (subtitle = null) => {
+            if (liveClient) {
+                liveClient.stop();
+                liveClient = null;
+            }
+            pointerState.visible = false;
+            drawingArea.queue_draw();
+            if (subtitle)
+                liveTestRow.set_subtitle(subtitle);
+            if (liveTestRow.get_active())
+                liveTestRow.set_active(false);
+        };
+
+        liveTestRow.connect('notify::active', () => {
+            if (!liveTestRow.get_active()) {
+                if (liveClient) {
+                    liveClient.stop();
+                    liveClient = null;
+                }
+                pointerState.visible = false;
+                drawingArea.queue_draw();
+                liveTestRow.set_subtitle('Disabled. Turn on to stream live pointer coordinates from the touchpad helper.');
+                return;
+            }
+
+            liveTestRow.set_subtitle('Starting touchpad helper…');
+            liveClient = new PrefsHelperClient(helperPath, {
+                onMessage: msg => {
+                    if (closed)
+                        return;
+                    if (msg.type === 'frame') {
+                        const active = msg.touching && !msg.palm &&
+                            Number.isFinite(msg.x) && Number.isFinite(msg.y);
+                        pointerState.visible = active;
+                        if (active) {
+                            pointerState.x = Math.max(0, Math.min(1, msg.x));
+                            pointerState.y = Math.max(0, Math.min(1, msg.y));
+                            liveTestRow.set_subtitle(
+                                `Tracking finger at ${(pointerState.x * 100).toFixed(0)}%, ${(pointerState.y * 100).toFixed(0)}%`
+                            );
+                        } else if (msg.palm) {
+                            liveTestRow.set_subtitle('Palm contact ignored.');
+                        } else {
+                            liveTestRow.set_subtitle('Ready — touch the trackpad surface to inspect live coordinates.');
+                        }
+                        drawingArea.queue_draw();
+                    } else if (msg.type === 'status') {
+                        if (msg.layer === 1) {
+                            const dev = msg.deviceName ? ` (${msg.deviceName})` : '';
+                            liveTestRow.set_subtitle(`Connected to physical touchpad${dev} — touch to test.`);
+                        } else {
+                            liveTestRow.set_subtitle('Physical touchpad unavailable — virtual fallback active.');
+                        }
+                    } else if (msg.type === 'ready') {
+                        liveTestRow.set_subtitle('Ready — touch the trackpad surface to inspect live coordinates.');
+                    } else if (msg.type === 'error') {
+                        stopLiveTest(msg.reason ? `Helper error: ${msg.reason}` : 'Helper reported an error.');
+                    }
+                },
+                onError: text => {
+                    if (!closed)
+                        stopLiveTest(`Live test stopped: ${text}`);
+                },
+                onExit: () => {
+                    if (!closed && liveClient)
+                        stopLiveTest('Helper exited. Check hardware permissions below.');
+                },
+            });
+
+            if (liveClient.start())
+                liveClient.sendCommand({cmd: 'start'});
+        });
+
+        // ------------------------------------------------------------------
+        // 3. Edges & Action Grid
+        // ------------------------------------------------------------------
+        const zoneGroup = new Adw.PreferencesGroup({
+            title: 'Edges &amp; Action Grid',
+            description: 'Customize edge strip sliders, deadzone margins, and the center action grid.',
+        });
+        page.add(zoneGroup);
+
+        const edgeWidthRow = new Adw.SpinRow({
+            title: 'Edge strip width (%)',
+            subtitle: 'Width of each sliding edge zone relative to the touchpad surface.',
+            adjustment: new Gtk.Adjustment({lower: 8, upper: 25, step_increment: 1, page_increment: 5}),
+        });
+        settings.bind('edge-width-percent', edgeWidthRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        zoneGroup.add(edgeWidthRow);
+
+        const deadzoneRow = new Adw.SpinRow({
+            title: 'Deadzone width (%)',
+            subtitle: 'Neutral gap separating edge sliders from the center action grid.',
+            adjustment: new Gtk.Adjustment({lower: 1, upper: 10, step_increment: 1, page_increment: 2}),
+        });
+        settings.bind('deadzone-percent', deadzoneRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        zoneGroup.add(deadzoneRow);
+
+        const sensitivityRow = new Adw.SpinRow({
+            title: 'Slider sensitivity',
+            subtitle: 'Multiplier applied to edge drag distance when adjusting values.',
+            digits: 2,
+            adjustment: new Gtk.Adjustment({lower: 0.3, upper: 3.0, step_increment: 0.1, page_increment: 0.5}),
+        });
+        settings.bind('slider-sensitivity', sensitivityRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        zoneGroup.add(sensitivityRow);
+
+        for (const edge of EDGE_ROWS) {
+            const row = this._createComboRow(
+                settings,
+                signalIds,
+                edge.key,
+                edge.title,
+                null,
+                edgeSpecs
+            );
+            zoneGroup.add(row);
+        }
+
+        const gridLayoutRow = this._createComboRow(
+            settings,
+            signalIds,
+            'grid-layout',
+            'Center grid layout',
+            'Number of clickable or tappable action tiles inside the center region.',
+            GRID_LAYOUT_OPTIONS
+        );
+        zoneGroup.add(gridLayoutRow);
+
+        const gridTriggerRow = this._createComboRow(
+            settings,
+            signalIds,
+            'grid-trigger-mode',
+            'Grid trigger',
+            'Choose whether center tiles activate on a physical click or a quick tap.',
+            GRID_TRIGGER_OPTIONS
+        );
+        zoneGroup.add(gridTriggerRow);
+
+        const tileRows = [];
+        let updatingGridActions = false;
+
+        const syncTileRows = () => {
+            updatingGridActions = true;
+            try {
+                const {count} = readGridCount(settings.get_string('grid-layout'));
+                const actions = settings.get_strv('grid-actions');
+                for (let i = 0; i < MAX_GRID_TILES; i++) {
+                    const row = tileRows[i];
+                    row.set_sensitive(i < count);
+                    const actionId = actions[i] ?? 'none';
+                    const idx = Math.max(0, gridSpecs.findIndex(spec => spec.id === actionId));
+                    if (row.get_selected() !== idx)
+                        row.set_selected(idx);
+                }
+            } finally {
+                updatingGridActions = false;
+            }
+        };
+
+        for (let i = 0; i < MAX_GRID_TILES; i++) {
+            const model = new Gtk.StringList({strings: gridSpecs.map(spec => spec.label)});
+            const row = new Adw.ComboRow({
+                title: `Tile ${i + 1}`,
+                model,
+            });
+            row.connect('notify::selected', () => {
+                if (updatingGridActions)
+                    return;
+                const selectedIdx = row.get_selected();
+                const chosen = gridSpecs[selectedIdx]?.id ?? 'none';
+                const current = settings.get_strv('grid-actions');
+                const next = Array.from({length: MAX_GRID_TILES}, (_v, idx) => current[idx] ?? 'none');
+                next[i] = chosen;
+                settings.set_strv('grid-actions', next);
+            });
+            tileRows.push(row);
+            zoneGroup.add(row);
+        }
+
+        syncTileRows();
+        signalIds.push(settings.connect('changed::grid-layout', () => {
+            syncTileRows();
+            drawingArea.queue_draw();
+        }));
+        signalIds.push(settings.connect('changed::grid-actions', () => {
+            syncTileRows();
+            drawingArea.queue_draw();
+        }));
+
+        for (const key of [
+            'edge-width-percent',
+            'deadzone-percent',
+            'left-edge-action',
+            'right-edge-action',
+            'top-edge-action',
+            'bottom-edge-action',
+        ]) {
+            signalIds.push(settings.connect(`changed::${key}`, () => {
+                drawingArea.queue_draw();
+            }));
+        }
+
+        // ------------------------------------------------------------------
+        // 4. Hardware & Permissions
+        // ------------------------------------------------------------------
+        const hwGroup = new Adw.PreferencesGroup({
+            title: 'Hardware &amp; Permissions',
+            description: 'Inspect physical touchpad access and copy optional udev rule commands.',
+        });
+        page.add(hwGroup);
+
+        const probeRow = new Adw.ActionRow({
+            title: 'Physical touchpad access',
+            subtitle: 'Checking device access…',
+            use_markup: false,
+        });
+        const recheckBtn = new Gtk.Button({
+            label: 'Re-check',
+            valign: Gtk.Align.CENTER,
+        });
+        probeRow.add_suffix(recheckBtn);
+        hwGroup.add(probeRow);
+
+        const runProbe = () => {
+            if (probeClient) {
+                probeClient.stop();
+                probeClient = null;
+            }
+            probeRow.set_subtitle('Checking device access…');
+
+            let receivedResult = false;
+            probeClient = new PrefsHelperClient(helperPath, {
+                onMessage: msg => {
+                    if (closed)
+                        return;
+                    if (msg.type === 'probe') {
+                        receivedResult = true;
+                        const statusText = this._formatProbeStatus(msg);
+                        probeRow.set_subtitle(statusText);
+                        if (probeClient) {
+                            probeClient.stop();
+                            probeClient = null;
+                        }
+                    } else if (msg.type === 'error' && !receivedResult) {
+                        receivedResult = true;
+                        probeRow.set_subtitle(msg.reason ? `Probe error: ${msg.reason}` : 'Unable to probe touchpad access.');
+                    }
+                },
+                onError: text => {
+                    if (!closed && !receivedResult) {
+                        receivedResult = true;
+                        probeRow.set_subtitle(`Probe failed: ${text}`);
+                    }
+                },
+                onExit: () => {
+                    if (!closed && !receivedResult)
+                        probeRow.set_subtitle('Helper exited before reporting device status.');
+                    probeClient = null;
+                },
+            });
+
+            if (probeClient.start())
+                probeClient.sendCommand({cmd: 'probe'});
+        };
+
+        recheckBtn.connect('clicked', runProbe);
+        runProbe();
+
+        const copyToClipboard = (text, feedback) => {
+            const clipboard = Gdk.Display.get_default()?.get_clipboard();
+            if (!clipboard) {
+                showToast('Clipboard is unavailable.');
+                return;
+            }
+            clipboard.set(text);
+            showToast(feedback);
+        };
+
+        const commandsRow = new Adw.ActionRow({
+            title: 'Optional udev rule commands',
+            subtitle: 'Run manually in a terminal to enable or remove physical touchpad access.',
+        });
+        const copyInstallBtn = new Gtk.Button({
+            label: 'Copy Install Command',
+            valign: Gtk.Align.CENTER,
+        });
+        copyInstallBtn.connect('clicked', () => {
+            copyToClipboard(UDEV_INSTALL_COMMAND, 'Install command copied to clipboard.');
+        });
+        const copyRemoveBtn = new Gtk.Button({
+            label: 'Copy Remove Command',
+            valign: Gtk.Align.CENTER,
+        });
+        copyRemoveBtn.connect('clicked', () => {
+            copyToClipboard(UDEV_REMOVE_COMMAND, 'Remove command copied to clipboard.');
+        });
+        commandsRow.add_suffix(copyInstallBtn);
+        commandsRow.add_suffix(copyRemoveBtn);
+        hwGroup.add(commandsRow);
+
+        const rulePathRow = new Adw.ActionRow({
+            title: 'Rule file path',
+            subtitle: `${UDEV_RULE_PATH} — No elevated commands are ever executed automatically.`,
+            use_markup: false,
+            tooltip_text: UDEV_RULE_CONTENT,
+        });
+        hwGroup.add(rulePathRow);
+
+        // ------------------------------------------------------------------
+        // 5. Reset
+        // ------------------------------------------------------------------
+        const resetGroup = new Adw.PreferencesGroup({
+            title: 'Reset',
+        });
+        page.add(resetGroup);
+
+        const resetRow = new Adw.ActionRow({
+            title: 'Reset to defaults',
+            subtitle: 'Restore all Nomon Touchpad shortcut, edge, grid, and behavior settings.',
+        });
+        const resetBtn = new Gtk.Button({
+            label: 'Reset',
+            valign: Gtk.Align.CENTER,
+        });
+        resetBtn.add_css_class('destructive-action');
+        resetBtn.connect('clicked', () => {
+            const dialog = new Adw.AlertDialog({
+                heading: 'Reset Nomon Touchpad settings?',
+                body: 'All activation, edge slider, grid action, and shortcut settings will return to their defaults.',
+            });
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('reset', 'Reset');
+            dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.set_default_response('cancel');
+            dialog.set_close_response('cancel');
+            dialog.choose(window, null, (_dlg, res) => {
+                let response = 'cancel';
+                try {
+                    response = dialog.choose_finish(res);
+                } catch {
+                    return;
+                }
+                if (response !== 'reset')
+                    return;
+                for (const key of RESET_KEYS)
+                    settings.reset(key);
+                showToast('Settings reset to defaults');
+            });
+        });
+        resetRow.add_suffix(resetBtn);
+        resetGroup.add(resetRow);
+    }
+
+    /**
+     * Create a settings-backed `Adw.ComboRow` with clean bidirectional sync.
+     *
+     * @private
+     * @param {Gio.Settings} settings
+     * @param {number[]} signalIds
+     * @param {string} key
+     * @param {string} title
+     * @param {string|null} subtitle
+     * @param {Array<{id: string, label: string}>} options
+     * @returns {Adw.ComboRow}
+     */
+    _createComboRow(settings, signalIds, key, title, subtitle, options) {
+        const model = new Gtk.StringList({strings: options.map(opt => opt.label)});
+        const rowProps = {title, model};
+        if (subtitle)
+            rowProps.subtitle = subtitle;
+        const row = new Adw.ComboRow(rowProps);
+
+        let syncing = false;
+        const syncFromSettings = () => {
+            syncing = true;
+            try {
+                const value = settings.get_string(key);
+                const idx = Math.max(0, options.findIndex(opt => opt.id === value));
+                if (row.get_selected() !== idx)
+                    row.set_selected(idx);
+            } finally {
+                syncing = false;
+            }
+        };
+
+        syncFromSettings();
+        signalIds.push(settings.connect(`changed::${key}`, syncFromSettings));
+        row.connect('notify::selected', () => {
+            if (syncing)
+                return;
+            const chosen = options[row.get_selected()]?.id;
+            if (chosen && settings.get_string(key) !== chosen)
+                settings.set_string(key, chosen);
+        });
+
+        return row;
+    }
+
+    /**
+     * Format an async helper probe response into a concise status string.
+     *
+     * @private
+     * @param {object} msg
+     * @returns {string}
+     */
+    _formatProbeStatus(msg) {
+        if (msg.accessible === true) {
+            return msg.deviceName
+                ? `Physical access active (${msg.deviceName})`
+                : 'Physical access active';
+        }
+        const reason = String(msg.reason ?? '');
+        if (msg.foundNodes === 0 || reason === 'no-device' || reason === 'no_device')
+            return 'No compatible touchpad found.';
+        if (reason.includes('permission') || reason === 'denied' || reason === 'eacces')
+            return 'Rule not installed / permission denied — virtual fallback remains available.';
+        if (reason && reason !== 'ok')
+            return `Unavailable (${reason}) — virtual fallback remains available.`;
+        return 'Physical access unavailable — virtual fallback remains available.';
+    }
+}

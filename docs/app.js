@@ -42,6 +42,7 @@ const MANAGER_EXTS = [
     {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
     {id: 'salah', name: 'Salah (Experimental)', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
     {id: 'shelf', name: 'Shelf', badge: 'Beta', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
+    {id: 'touchpad', name: 'Touchpad (Experimental)', badge: 'Beta', uuid: 'touchpad@nomon.local', enabled: false, desc: 'Experimental hybrid touchpad control surface turning perimeter edges into sliders and the center into a tactile action grid with smart tap-or-hold activation.', preview: 'touchpad'},
 ];
 
 const FILE_SLICES = [

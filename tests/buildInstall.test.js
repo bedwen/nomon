@@ -22,7 +22,7 @@ const CORE_UUIDS = [
     'island@nomon.local',
     'shelf@nomon.local',
 ];
-const ALL_UUIDS = [...CORE_UUIDS, 'salah@nomon.local'].sort();
+const ALL_UUIDS = [...CORE_UUIDS, 'salah@nomon.local', 'touchpad@nomon.local'].sort();
 
 function removeDirRecursive(path) {
     const dir = Gio.File.new_for_path(path);
@@ -239,7 +239,7 @@ describe('Build & Selective Install CLI', () => {
             assertEqual(uninstallRes.ok, true, `make uninstall EXTS="island salah" failed: ${uninstallRes.stderr}`);
             assertDeepEqual(
                 listInstalledUuids(tmpDir),
-                CORE_UUIDS.filter(uuid => uuid !== 'island@nomon.local')
+                ALL_UUIDS.filter(uuid => uuid !== 'island@nomon.local' && uuid !== 'salah@nomon.local')
             );
 
             // Broken symlink at extension install path must also be removed cleanly

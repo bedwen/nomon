@@ -59,6 +59,7 @@ import {
     drawIslandPreview,
     drawSalahPreview,
     drawShelfPreview,
+    drawTouchpadPreview,
 } from '../tools/manager/previews/desktopPreviews.js';
 import {
     DISABLE_USER_EXTENSIONS_KEY,
@@ -453,6 +454,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
         assertEqual(registry.has('focus@nomon.local'), true);
         assertEqual(registry.has('shelf@nomon.local'), true);
         assertEqual(registry.has('salah@nomon.local'), true);
+        assertEqual(registry.has('touchpad@nomon.local'), true);
         assertEqual(registry.has('future@nomon.local'), false);
 
         assertEqual(registry.resolve('island@nomon.local'), drawIslandPreview);
@@ -462,6 +464,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
         assertEqual(registry.resolve('focus@nomon.local'), drawFocusPreview);
         assertEqual(registry.resolve('shelf@nomon.local'), drawShelfPreview);
         assertEqual(registry.resolve('salah@nomon.local'), drawSalahPreview);
+        assertEqual(registry.resolve('touchpad@nomon.local'), drawTouchpadPreview);
         assertEqual(registry.resolve('future@nomon.local'), drawGenericNomonPreview);
         assertEqual(registry.resolve(null), drawGenericNomonPreview);
 
@@ -478,6 +481,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
             'focus@nomon.local',
             'shelf@nomon.local',
             'salah@nomon.local',
+            'touchpad@nomon.local',
             'hud@nomon.local',
         ]);
 

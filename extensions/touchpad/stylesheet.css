@@ -1,0 +1,115 @@
+/* Nomon Touchpad styles — strictly prefixed with .nomon-touchpad- to prevent conflicts */
+
+.nomon-touchpad-hud {
+    background-color: #0a0a0c;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 24px;
+    padding: 14px;
+    color: #f5f5f7;
+    box-shadow: none;
+}
+
+.nomon-touchpad-header {
+    spacing: 8px;
+    margin-bottom: 10px;
+}
+
+.nomon-touchpad-header-icon {
+    icon-size: 15px;
+    color: #ffffff;
+}
+
+.nomon-touchpad-title {
+    font-size: 10pt;
+    font-weight: 600;
+    color: #f5f5f7;
+}
+
+.nomon-touchpad-value-pill {
+    background-color: rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #f5f5f7;
+}
+
+.nomon-touchpad-badge {
+    font-size: 8pt;
+    color: rgba(245, 245, 247, 0.56);
+}
+
+.nomon-touchpad-surface {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+}
+
+.nomon-touchpad-edge {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 8px;
+    color: rgba(245, 245, 247, 0.84);
+    transition-duration: 120ms;
+}
+
+.nomon-touchpad-edge-active {
+    background-color: #ffffff;
+    border-color: #ffffff;
+    color: #0a0a0c;
+}
+
+.nomon-touchpad-edge-label {
+    font-size: 7.5pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.84);
+}
+
+.nomon-touchpad-edge-active .nomon-touchpad-edge-label {
+    color: #0a0a0c;
+}
+
+.nomon-touchpad-edge-icon {
+    icon-size: 13px;
+    color: rgba(245, 245, 247, 0.84);
+}
+
+.nomon-touchpad-edge-active .nomon-touchpad-edge-icon {
+    color: #0a0a0c;
+}
+
+.nomon-touchpad-tile {
+    background-color: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 10px;
+    color: #f5f5f7;
+    transition-duration: 120ms;
+}
+
+.nomon-touchpad-tile-active {
+    background-color: #ffffff;
+    border-color: #ffffff;
+    color: #0a0a0c;
+}
+
+.nomon-touchpad-tile-label {
+    font-size: 8pt;
+    font-weight: 600;
+}
+
+.nomon-touchpad-tile-key {
+    font-size: 7pt;
+    color: rgba(245, 245, 247, 0.45);
+}
+
+.nomon-touchpad-tile-active .nomon-touchpad-tile-key {
+    color: rgba(10, 10, 12, 0.56);
+}
+
+.nomon-touchpad-finger-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background-color: #78aeed;
+    border: 2px solid #ffffff;
+}

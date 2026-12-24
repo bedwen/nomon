@@ -1,0 +1,506 @@
+/**
+ * extensions/touchpad/services/modalSessionService.js
+ *
+ * Owns the GNOME Shell modal input grab (Main.pushModal), pointer cursor
+ * visibility inhibition, pointer position save/restore, idle auto-exit timer,
+ * and Layer 2 fallback pointer/scroll/keyboard event routing for an active
+ * Nomon Touchpad HUD session.
+ */
+
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import Shell from 'gi://Shell';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const IDLE_TIMEOUT_KEY = 'idle-timeout-seconds';
+const TOUCHPAD_SETTINGS_SCHEMA = 'org.gnome.desktop.peripherals.touchpad';
+const POINTER_RECENTER_MARGIN_PX = 48;
+
+function primaryModifier(mask) {
+    if (!mask)
+        return 0;
+
+    let primary = 1;
+    let remaining = mask >>> 0;
+    while (remaining > 1) {
+        remaining >>>= 1;
+        primary <<= 1;
+    }
+    return primary;
+}
+
+function isModifierKeyvalForMask(keyval, mask) {
+    if (!keyval || !mask)
+        return false;
+    if (mask & (Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK)) {
+        if (keyval === Clutter.KEY_Super_L || keyval === Clutter.KEY_Super_R)
+            return true;
+    }
+    if (mask & Clutter.ModifierType.MOD1_MASK) {
+        if (keyval === Clutter.KEY_Alt_L || keyval === Clutter.KEY_Alt_R)
+            return true;
+    }
+    if (mask & Clutter.ModifierType.CONTROL_MASK) {
+        if (keyval === Clutter.KEY_Control_L || keyval === Clutter.KEY_Control_R)
+            return true;
+    }
+    if (mask & Clutter.ModifierType.SHIFT_MASK) {
+        if (keyval === Clutter.KEY_Shift_L || keyval === Clutter.KEY_Shift_R)
+            return true;
+    }
+    return false;
+}
+
+/**
+ * Map top-row or keypad 1..9 key symbols to 0-based tile indices 0..8.
+ * @param {number} keyval
+ * @returns {number}
+ */
+function digitIndexFromKeyval(keyval) {
+    if (keyval >= Clutter.KEY_1 && keyval <= Clutter.KEY_9)
+        return keyval - Clutter.KEY_1;
+    if (keyval >= Clutter.KEY_KP_1 && keyval <= Clutter.KEY_KP_9)
+        return keyval - Clutter.KEY_KP_1;
+    return -1;
+}
+
+export class ModalSessionService {
+    /**
+     * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
+     * @param {import('gi://Gio').Settings|null} settings
+     * @param {object} callbacks
+     * @param {() => void} [callbacks.onTriggerRelease]
+     * @param {() => void} [callbacks.onEscape]
+     * @param {() => void} [callbacks.onIdleTimeout]
+     * @param {(index: number) => void} [callbacks.onDigitShortcut]
+     * @param {(dx: number, dy: number, time: number) => void} [callbacks.onLayer2Motion]
+     * @param {(pressed: boolean, time: number) => void} [callbacks.onLayer2Click]
+     * @param {(dx: number, dy: number, time: number) => void} [callbacks.onLayer2Scroll]
+     * @param {(phase: string, fingers: number, dx: number, dy: number, time: number) => void} [callbacks.onLayer2Swipe]
+     */
+    constructor(
+        tracker,
+        settings,
+        {
+            onTriggerRelease = null,
+            onEscape = null,
+            onIdleTimeout = null,
+            onDigitShortcut = null,
+            onLayer2Motion = null,
+            onLayer2Click = null,
+            onLayer2Scroll = null,
+            onLayer2Swipe = null,
+        } = {}
+    ) {
+        this._tracker = tracker;
+        this._settings = settings ?? null;
+        this._onTriggerRelease = onTriggerRelease;
+        this._onEscape = onEscape;
+        this._onIdleTimeout = onIdleTimeout;
+        this._onDigitShortcut = onDigitShortcut;
+        this._onLayer2Motion = onLayer2Motion;
+        this._onLayer2Click = onLayer2Click;
+        this._onLayer2Scroll = onLayer2Scroll;
+        this._onLayer2Swipe = onLayer2Swipe;
+        this._touchpadSettings = this._openTouchpadSettings();
+
+        this._grab = null;
+        this._sessionScope = null;
+        this._idleTimerId = 0;
+        this._cursorInhibited = false;
+        this._hasSavedPointer = false;
+        this._savedX = 0;
+        this._savedY = 0;
+        this._lastPointerX = null;
+        this._lastPointerY = null;
+        this._disposed = false;
+
+        this._tracker.addCleanup(() => {
+            this._disposed = true;
+            this.close();
+            this._onTriggerRelease = null;
+            this._onEscape = null;
+            this._onIdleTimeout = null;
+            this._onDigitShortcut = null;
+            this._onLayer2Motion = null;
+            this._onLayer2Click = null;
+            this._onLayer2Scroll = null;
+            this._onLayer2Swipe = null;
+            this._touchpadSettings = null;
+            this._settings = null;
+        });
+    }
+
+    /**
+     * @returns {boolean}
+     */
+    get isOpen() {
+        return this._grab !== null;
+    }
+
+    /**
+     * Acquire the modal grab on `hudActor`, inhibit cursor visibility, wire
+     * modal keyboard/pointer/scroll handlers, and arm the idle timeout.
+     *
+     * @param {import('gi://Clutter').Actor} hudActor
+     * @param {object} [options]
+     * @param {number} [options.triggerKeyCode=0]
+     * @param {number} [options.triggerKeyval=0]
+     * @param {number} [options.bindingMask=0]
+     * @returns {boolean}
+     */
+    open(hudActor, {triggerKeyCode = 0, triggerKeyval = 0, bindingMask = 0} = {}) {
+        if (this._disposed || !hudActor)
+            return false;
+
+        if (this.isOpen)
+            return true;
+
+        if (Main.sessionMode?.isLocked)
+            return false;
+
+        const [savedX, savedY] = global.get_pointer();
+        this._savedX = savedX;
+        this._savedY = savedY;
+        this._hasSavedPointer = true;
+        this._lastPointerX = savedX;
+        this._lastPointerY = savedY;
+
+        let grab = null;
+        try {
+            grab = Main.pushModal(hudActor, {actionMode: Shell.ActionMode.POPUP});
+        } catch {
+            grab = null;
+        }
+
+        if (!grab) {
+            this._hasSavedPointer = false;
+            this._lastPointerX = null;
+            this._lastPointerY = null;
+            return false;
+        }
+
+        this._grab = grab;
+        this._cursorInhibited = false;
+        try {
+            const cursorTracker = global.backend?.get_cursor_tracker?.();
+            if (cursorTracker && typeof cursorTracker.inhibit_cursor_visibility === 'function') {
+                cursorTracker.inhibit_cursor_visibility();
+                this._cursorInhibited = true;
+            }
+        } catch {
+            this._cursorInhibited = false;
+        }
+
+        const scope = this._tracker.createScope();
+        this._sessionScope = scope;
+
+        const primaryMod = primaryModifier(bindingMask);
+
+        const handleKeyPress = event => {
+            this.resetIdleTimer();
+            const keyval = event?.get_key_symbol?.() ?? 0;
+            if (keyval === Clutter.KEY_Escape) {
+                this._onEscape?.();
+                return Clutter.EVENT_STOP;
+            }
+
+            const digitIndex = digitIndexFromKeyval(keyval);
+            if (digitIndex >= 0) {
+                this._onDigitShortcut?.(digitIndex);
+                return Clutter.EVENT_STOP;
+            }
+
+            return Clutter.EVENT_STOP;
+        };
+
+        const handleKeyRelease = event => {
+            const keyCode = event?.get_key_code?.() ?? 0;
+            const keyval = event?.get_key_symbol?.() ?? 0;
+            const mods = global.get_pointer()[2] ?? 0;
+
+            const released = primaryMod !== 0
+                ? ((mods & primaryMod) === 0 || isModifierKeyvalForMask(keyval, primaryMod))
+                : (
+                    (triggerKeyCode !== 0 && keyCode === triggerKeyCode) ||
+                    (triggerKeyval !== 0 && keyval === triggerKeyval)
+                );
+
+            if (released)
+                this._onTriggerRelease?.();
+
+            return Clutter.EVENT_STOP;
+        };
+
+        const handleMotion = event => {
+            if (typeof event?.get_coords !== 'function')
+                return Clutter.EVENT_STOP;
+
+            const [x, y] = event.get_coords();
+            if (this._lastPointerX !== null && this._lastPointerY !== null) {
+                const dx = x - this._lastPointerX;
+                const dy = y - this._lastPointerY;
+                if (dx !== 0 || dy !== 0) {
+                    this.resetIdleTimer();
+                    this._onLayer2Motion?.(dx, dy, event.get_time?.() ?? 0);
+                }
+            }
+            this._lastPointerX = x;
+            this._lastPointerY = y;
+
+            // Keep hidden pointer away from monitor edges so vertical/horizontal gesture slides stay unclamped
+            const monitor = Main.layoutManager?.currentMonitor ?? Main.layoutManager?.primaryMonitor;
+            if (monitor &&
+                (x <= monitor.x + POINTER_RECENTER_MARGIN_PX ||
+                    x >= monitor.x + monitor.width - POINTER_RECENTER_MARGIN_PX ||
+                    y <= monitor.y + POINTER_RECENTER_MARGIN_PX ||
+                    y >= monitor.y + monitor.height - POINTER_RECENTER_MARGIN_PX)) {
+                const cx = Math.round(monitor.x + monitor.width / 2);
+                const cy = Math.round(monitor.y + monitor.height / 2);
+                try {
+                    Clutter.get_default_backend()?.get_default_seat?.()?.warp_pointer(cx, cy);
+                    this._lastPointerX = cx;
+                    this._lastPointerY = cy;
+                } catch {
+                    // Pointer warp unavailable
+                }
+            }
+
+            return Clutter.EVENT_STOP;
+        };
+
+        const handleButtonPress = event => {
+            this.resetIdleTimer();
+            const button = event?.get_button?.() ?? 0;
+            const time = event?.get_time?.() ?? 0;
+            if (button === 3)
+                this._onEscape?.();
+            else if (button === 1)
+                this._onLayer2Click?.(true, time);
+            return Clutter.EVENT_STOP;
+        };
+
+        const handleButtonRelease = event => {
+            const button = event?.get_button?.() ?? 0;
+            if (button === 1)
+                this._onLayer2Click?.(false, event?.get_time?.() ?? 0);
+            return Clutter.EVENT_STOP;
+        };
+
+        const handleScroll = event => {
+            this.resetIdleTimer();
+            const {dx, dy} = this._extractScrollDelta(event);
+            if (dx !== 0 || dy !== 0)
+                this._onLayer2Scroll?.(dx, dy, event?.get_time?.() ?? 0);
+            return Clutter.EVENT_STOP;
+        };
+
+        const handleSwipe = event => {
+            const phase = this._mapSwipePhase(event.get_gesture_phase?.());
+            const fingers = event.get_touchpad_gesture_finger_count?.() ?? 3;
+            const delta = event.get_gesture_motion_delta?.();
+            const dx = Array.isArray(delta) && Number.isFinite(delta[0]) ? delta[0] : 0;
+            const dy = Array.isArray(delta) && Number.isFinite(delta[1]) ? delta[1] : 0;
+
+            this.resetIdleTimer();
+            this._onLayer2Swipe?.(phase, fingers, dx, dy, event.get_time?.() ?? 0);
+            return Clutter.EVENT_STOP;
+        };
+
+        // In Clutter 18, Main.pushModal(hudActor) (global.stage.grab) roots capture
+        // at hudActor and bypasses global.stage's captured-event signal.
+        scope.connect(hudActor, 'captured-event', (_actor, event) => {
+            if (!event)
+                return Clutter.EVENT_PROPAGATE;
+
+            switch (event.type?.()) {
+            case Clutter.EventType.KEY_PRESS:
+                return handleKeyPress(event);
+            case Clutter.EventType.KEY_RELEASE:
+                return handleKeyRelease(event);
+            case Clutter.EventType.MOTION:
+                return handleMotion(event);
+            case Clutter.EventType.BUTTON_PRESS:
+                return handleButtonPress(event);
+            case Clutter.EventType.BUTTON_RELEASE:
+                return handleButtonRelease(event);
+            case Clutter.EventType.SCROLL:
+                return handleScroll(event);
+            case Clutter.EventType.TOUCHPAD_SWIPE:
+                return handleSwipe(event);
+            default:
+                return Clutter.EVENT_PROPAGATE;
+            }
+        });
+
+        if (Main.sessionMode && typeof Main.sessionMode.connect === 'function') {
+            scope.connect(Main.sessionMode, 'updated', () => {
+                if (Main.sessionMode.isLocked) {
+                    this.close();
+                    this._onEscape?.();
+                }
+            });
+        }
+
+        this.resetIdleTimer();
+
+        // Guard against the modifier already being released before pushModal took effect
+        if (primaryMod !== 0 && ((global.get_pointer()[2] ?? 0) & primaryMod) === 0) {
+            scope.idle(() => {
+                if (this.isOpen)
+                    this._onTriggerRelease?.();
+                return false;
+            });
+        }
+
+        return true;
+    }
+
+    /**
+     * Reset the idle auto-exit timeout if a session is currently open and
+     * `idle-timeout-seconds` is greater than zero.
+     */
+    resetIdleTimer() {
+        if (!this._sessionScope || this._sessionScope.disposed)
+            return;
+
+        if (this._idleTimerId) {
+            this._sessionScope.removeSource(this._idleTimerId);
+            this._idleTimerId = 0;
+        }
+
+        const timeoutSeconds = this._getIdleTimeoutSeconds();
+        if (timeoutSeconds <= 0)
+            return;
+
+        this._idleTimerId = this._sessionScope.timeoutSeconds(timeoutSeconds, () => {
+            this._idleTimerId = 0;
+            this._onIdleTimeout?.();
+            return false;
+        });
+    }
+
+    /**
+     * Idempotently release the modal grab, restore the cursor and saved pointer
+     * coordinates once, and dispose session-scoped signals and timers.
+     */
+    close() {
+        const grab = this._grab;
+        const sessionScope = this._sessionScope;
+        const cursorInhibited = this._cursorInhibited;
+        const hasSavedPointer = this._hasSavedPointer;
+        const savedX = this._savedX;
+        const savedY = this._savedY;
+
+        this._grab = null;
+        this._sessionScope = null;
+        this._idleTimerId = 0;
+        this._cursorInhibited = false;
+        this._hasSavedPointer = false;
+        this._lastPointerX = null;
+        this._lastPointerY = null;
+
+        if (sessionScope)
+            sessionScope.dispose();
+
+        if (hasSavedPointer) {
+            try {
+                Clutter.get_default_backend()
+                    ?.get_default_seat?.()
+                    ?.warp_pointer(savedX, savedY);
+            } catch {
+                // Pointer warp unavailable
+            }
+        }
+
+        if (cursorInhibited) {
+            try {
+                global.backend?.get_cursor_tracker?.()?.uninhibit_cursor_visibility?.();
+            } catch {
+                // Cursor tracker unavailable
+            }
+        }
+
+        if (grab) {
+            try {
+                Main.popModal(grab);
+            } catch {
+                // Modal grab already released
+            }
+        }
+    }
+
+    _getIdleTimeoutSeconds() {
+        if (!this._settings)
+            return 0;
+        try {
+            const val = this._settings.get_int(IDLE_TIMEOUT_KEY);
+            return Number.isFinite(val) && val > 0 ? Math.floor(val) : 0;
+        } catch {
+            return 0;
+        }
+    }
+
+    _openTouchpadSettings() {
+        try {
+            const source = Gio.SettingsSchemaSource.get_default();
+            if (!source?.lookup(TOUCHPAD_SETTINGS_SCHEMA, true))
+                return null;
+            return new Gio.Settings({schema_id: TOUCHPAD_SETTINGS_SCHEMA});
+        } catch {
+            return null;
+        }
+    }
+
+    _isNaturalScrollEnabled() {
+        if (!this._touchpadSettings)
+            return true;
+        try {
+            return this._touchpadSettings.get_boolean('natural-scroll');
+        } catch {
+            return true;
+        }
+    }
+
+    _mapSwipePhase(phase) {
+        if (phase === Clutter.TouchpadGesturePhase.BEGIN)
+            return 'begin';
+        if (phase === Clutter.TouchpadGesturePhase.UPDATE)
+            return 'update';
+        if (phase === Clutter.TouchpadGesturePhase.END)
+            return 'end';
+        if (phase === Clutter.TouchpadGesturePhase.CANCEL)
+            return 'cancel';
+        return 'update';
+    }
+
+    _extractScrollDelta(event) {
+        if (!event)
+            return {dx: 0, dy: 0};
+
+        const direction = event.get_scroll_direction?.();
+        if (
+            direction === Clutter.ScrollDirection.SMOOTH &&
+            typeof event.get_scroll_delta === 'function'
+        ) {
+            const [rawDx, rawDy] = event.get_scroll_delta();
+            const dx = Number.isFinite(rawDx) ? rawDx : 0;
+            const dy = Number.isFinite(rawDy) ? rawDy : 0;
+            // Normalize so physical finger UP yields dy < 0 and RIGHT yields dx > 0
+            const sign = this._isNaturalScrollEnabled() ? -1 : 1;
+            return {dx: dx * sign, dy: dy * sign};
+        }
+
+        if (direction === Clutter.ScrollDirection.UP)
+            return {dx: 0, dy: -1};
+        if (direction === Clutter.ScrollDirection.DOWN)
+            return {dx: 0, dy: 1};
+        if (direction === Clutter.ScrollDirection.LEFT)
+            return {dx: -1, dy: 0};
+        if (direction === Clutter.ScrollDirection.RIGHT)
+            return {dx: 1, dy: 0};
+
+        return {dx: 0, dy: 0};
+    }
+}
