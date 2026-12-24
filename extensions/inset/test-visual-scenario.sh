@@ -41,6 +41,61 @@ count_inset_windows() {
     printf '%s\n' "$eval_out" | sed -nE "s/.*'\"?([0-9]+)\"?'.*/\1/p" | head -n 1
 }
 
+verify_padded_window_geometry() {
+    local eval_out result
+    eval_out="$(shell_eval_checked "verify_padded_window_geometry" "
+        (() => {
+            const w = global.get_window_actors()
+                .map(a => a.meta_window)
+                .find(win => win && (win.get_title?.() ?? '') === 'inset-visual-test-1');
+            if (!w) return 'ERR:missing-window';
+            const isMax = typeof w.is_maximized === 'function'
+                ? Boolean(w.is_maximized())
+                : Boolean(w.maximized_horizontally && w.maximized_vertically);
+            if (isMax) return 'ERR:still-maximized';
+            if (w.maximized_horizontally || w.maximized_vertically)
+                return 'ERR:partially-maximized';
+            const monIdx = w.get_monitor();
+            const wa = Main.layoutManager.getWorkAreaForMonitor(monIdx);
+            const fr = w.get_frame_rect();
+            if (!wa || !fr || fr.width <= 0 || fr.height <= 0)
+                return 'ERR:invalid-geometry';
+            const ext = Main.extensionManager.lookup('$UUID');
+            const settings = ext?.stateObj?.getSettings?.();
+            if (!settings) return 'ERR:missing-settings';
+            const mon = Main.layoutManager.monitors?.[monIdx];
+            const scale = (mon && Number.isFinite(mon.geometry_scale) && mon.geometry_scale > 0)
+                ? mon.geometry_scale
+                : 1;
+            const expectedTop = Math.round(settings.get_int('top-gap') * scale);
+            const expectedBottom = Math.round(settings.get_int('bottom-gap') * scale);
+            const expectedSide = Math.round(settings.get_int('side-gap') * scale);
+            const tol = Math.round(4 * scale);
+            const left = fr.x - wa.x;
+            const top = fr.y - wa.y;
+            const right = (wa.x + wa.width) - (fr.x + fr.width);
+            const bottom = (wa.y + wa.height) - (fr.y + fr.height);
+            const detail = 'frame=' + fr.x + ',' + fr.y + ',' + fr.width + 'x' + fr.height
+                + ' workarea=' + wa.x + ',' + wa.y + ',' + wa.width + 'x' + wa.height
+                + ' margins=L' + left + ',T' + top + ',R' + right + ',B' + bottom
+                + ' expected=L' + expectedSide + ',T' + expectedTop + ',R' + expectedSide + ',B' + expectedBottom;
+            const ok = left > 0 && top > 0 && right > 0 && bottom > 0
+                && Math.abs(left - expectedSide) <= tol
+                && Math.abs(right - expectedSide) <= tol
+                && Math.abs(top - expectedTop) <= tol
+                && Math.abs(bottom - expectedBottom) <= tol;
+            return (ok ? 'OK:' : 'ERR:bad-margins:') + detail;
+        })();")" || return 1
+
+    result="$(printf '%s\n' "$eval_out" | sed -nE "s/^\(true,[[:space:]]*['\"]{0,2}([^'\"]+)['\"]{0,2}\)[[:space:]]*$/\1/p" | head -n 1)"
+    echo "[scenario] Padded window geometry: ${result:-<empty>}"
+    if [[ "$result" != OK:* ]]; then
+        echo "[scenario] ERROR: Auto-pad-maximize geometry check failed (${result:-$eval_out})" >&2
+        return 1
+    fi
+    return 0
+}
+
 # 1. Idle desktop verification with Nomon Inset enabled
 shot 01-idle || exit 1
 metrics_init || exit 1
@@ -104,6 +159,7 @@ if [[ -z "$WINDOW_COUNT" || "$WINDOW_COUNT" -lt 1 ]]; then
     exit 1
 fi
 shot 02-padded-window || exit 1
+verify_padded_window_geometry || exit 1
 
 # 3. Spawn a second window so multi-window BSP auto-tiling and WindowMotionService animations execute
 WAYLAND_DISPLAY="$WAYLAND_NAME" GDK_BACKEND=wayland gjs -m "$DEMO_APP_2" >/dev/null 2>&1 &
