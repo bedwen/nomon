@@ -48,6 +48,7 @@ import './touchpadExtension.test.js';
 import './buildInstall.test.js';
 import './updateInstall.test.js';
 import './securityGates.test.js';
+import './docsA11y.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;
