@@ -12,7 +12,16 @@ const INTERNAL_ONLY_PREFIXES = [
     'tests/',
     'scripts/',
     '.github/',
-    'docs/',
+];
+
+const LIVE_WEBSITE_FILES = new Set([
+    'docs/index.html',
+    'docs/app.js',
+    'docs/styles.css',
+]);
+
+const LIVE_WEBSITE_PREFIXES = [
+    'docs/assets/',
 ];
 
 const PLACEHOLDER_PATTERNS = [
@@ -25,20 +34,23 @@ const PLACEHOLDER_PATTERNS = [
     /^leave\s+(?:this\s+section\s+)?blank\b/i,
 ];
 
-const AREA_DISPLAY_NAMES = new Map([
+export const AREA_DISPLAY_NAMES = new Map([
     ['island', 'Island'],
     ['inset', 'Inset'],
     ['file', 'File'],
     ['clip', 'Clip'],
     ['focus', 'Focus'],
+    ['shelf', 'Shelf'],
     ['salah', 'Salah'],
+    ['touchpad', 'Touchpad'],
     ['manager', 'Manager'],
+    ['website', 'Website'],
 ]);
 
 export const OPSEC_RULES = [
     {
         name: 'local filesystem path',
-        pattern: /(?:^|[\s(`"'])(?:\/(?:home|tmp|Users|var|etc|root|app|opt|mnt)\/|~\/|[A-Za-z]:\\)/,
+        pattern: /(?:^|[\s(`"'>])(?:\/(?:home|tmp|Users|var|etc|root|app|opt|mnt)\/|~\/|[A-Za-z]:\\)/,
     },
     {
         name: 'GitHub token',
@@ -75,20 +87,20 @@ export const MAX_TITLE_LENGTH = 80;
 export const MIN_DESCRIPTION_LENGTH = 10;
 export const MAX_DESCRIPTION_LENGTH = 360;
 
-const KNOWN_AREA_NAMES = [
-    'Island',
-    'Inset',
-    'File',
-    'Clip',
-    'Focus',
-    'Salah',
-    'Manager',
+function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const KNOWN_AREA_NAMES = Array.from(new Set([
+    ...AREA_DISPLAY_NAMES.values(),
     'Website',
     'Nomon Suite',
-];
+]));
+
+const KNOWN_AREA_PATTERN_FRAGMENT = KNOWN_AREA_NAMES.map(escapeRegExp).join('|');
 
 const KNOWN_AREA_PREFIX_PATTERN = new RegExp(
-    `^((?:Nomon\\s+)?(?:${KNOWN_AREA_NAMES.join('|')})(?:\\s*(?:&|and|,)\\s*(?:Nomon\\s+)?(?:${KNOWN_AREA_NAMES.join('|')}))*)\\s*:\\s+(.+)$`,
+    `^((?:Nomon\\s+)?(?:${KNOWN_AREA_PATTERN_FRAGMENT})(?:\\s*(?:&|and|,)\\s*(?:Nomon\\s+)?(?:${KNOWN_AREA_PATTERN_FRAGMENT}))*)\\s*:\\s+(.+)$`,
     'i'
 );
 
@@ -292,8 +304,36 @@ export function isValidIsoDate(value) {
 }
 
 /**
- * Returns true if the PR only touches internal directories
- * (tests/, scripts/, .github/, docs/) or has no changed files.
+ * Returns true if the normalized repository-relative path is a live public
+ * website asset (docs/index.html, docs/app.js, docs/styles.css, or docs/assets/*).
+ *
+ * @param {string} path
+ * @returns {boolean}
+ */
+function isLiveWebsitePath(path) {
+    return LIVE_WEBSITE_FILES.has(path) ||
+        LIVE_WEBSITE_PREFIXES.some(prefix => path.startsWith(prefix));
+}
+
+/**
+ * Returns true if the normalized repository-relative path is internal-only
+ * (tests/, scripts/, .github/, docs/updates.json, or non-live docs/ files).
+ *
+ * @param {string} path
+ * @returns {boolean}
+ */
+function isInternalOnlyPath(path) {
+    if (INTERNAL_ONLY_PREFIXES.some(prefix => path.startsWith(prefix)))
+        return true;
+    if (path.startsWith('docs/'))
+        return !isLiveWebsitePath(path);
+    return false;
+}
+
+/**
+ * Returns true if the PR only touches internal paths
+ * (tests/, scripts/, .github/, docs/updates.json, or non-live docs/ files)
+ * or has no changed files.
  *
  * @param {string[]} changedFiles
  * @returns {boolean}
@@ -309,9 +349,7 @@ export function isInternalOnlyChange(changedFiles) {
     if (normalized.length === 0)
         return true;
 
-    return normalized.every(path =>
-        INTERNAL_ONLY_PREFIXES.some(prefix => path.startsWith(prefix))
-    );
+    return normalized.every(isInternalOnlyPath);
 }
 
 /**
@@ -336,6 +374,8 @@ export function inferAreaTitle(changedFiles = [], prTitle = '') {
             slug = 'manager';
         } else if (path.startsWith('tools/focus')) {
             slug = 'focus';
+        } else if (isLiveWebsitePath(path)) {
+            slug = 'website';
         }
 
         if (slug && AREA_DISPLAY_NAMES.has(slug) && !seen.has(slug)) {
