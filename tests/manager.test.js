@@ -38,6 +38,7 @@ import {
     formatManagerDisplayName,
     formatVersion,
     isNomonUuid,
+    isValidNomonUuid,
     mergeAndSortExtensions,
     resolveExtensionBadge,
     resolveExtensionStatus,
@@ -67,6 +68,7 @@ import {
     SHELL_OBJECT_PATH,
     ShellDbusService,
     ShellSettingsService,
+    removeInstalledExtensionDir,
 } from '../tools/manager/services/shellDbusService.js';
 import {
     COMMAND_TIMEOUT_MS,
@@ -2833,6 +2835,466 @@ describe('Nomon Manager - Polish (Light/HC Palettes, Narrow Nav & Shortcuts, Bus
         } finally {
             await execCommand(['rm', '-rf', '--', tmpHome]);
         }
+    });
+});
+
+describe('Nomon Manager - Orphaned @nomon.local Discovery, Validation & Full Uninstall', () => {
+    test('isValidNomonUuid() and isNomonUuid() strictly reject traversal, path separators, control chars, and non-@nomon.local UUIDs', () => {
+        // Valid @nomon.local UUIDs
+        assertEqual(isValidNomonUuid('prayer@nomon.local'), true);
+        assertEqual(isValidNomonUuid('island@nomon.local'), true);
+        assertEqual(isValidNomonUuid('legacy_ext-2.1@nomon.local'), true);
+        assertEqual(isValidNomonUuid('Legacy@NOMON.LOCAL'), true);
+
+        // Strict isValidNomonUuid rejects untrimmed whitespace while isNomonUuid trims first
+        assertEqual(isValidNomonUuid('  prayer@nomon.local  '), false);
+        assertEqual(isNomonUuid('  prayer@nomon.local  '), true);
+
+        // Reject invalid, traversal, path separator, control char, and foreign UUIDs
+        const invalidCases = [
+            '',
+            '   ',
+            null,
+            undefined,
+            123,
+            '@nomon.local',
+            '.hidden@nomon.local',
+            '-dash@nomon.local',
+            '../evil@nomon.local',
+            'a/../b@nomon.local',
+            'a..b@nomon.local',
+            'a/b@nomon.local',
+            'a\\b@nomon.local',
+            'prayer\n@nomon.local',
+            'prayer\0@nomon.local',
+            'prayer@example.com',
+            'dash-to-dock@micxgx.gmail.com',
+            'prayer@nomon.local.evil',
+        ];
+        for (const bad of invalidCases) {
+            assertEqual(isValidNomonUuid(bad), false, `isValidNomonUuid must reject: ${JSON.stringify(bad)}`);
+            assertEqual(isNomonUuid(bad), false, `isNomonUuid must reject: ${JSON.stringify(bad)}`);
+        }
+    });
+
+    test('RepoExtensionScanner.scanInstalled() discovers on-disk orphaned @nomon.local extensions and ignores foreign dirs', async () => {
+        const tmpBase = GLib.dir_make_tmp('nomon-scan-installed-XXXXXX');
+        try {
+            const prayerDir = GLib.build_filenamev([tmpBase, 'prayer@nomon.local']);
+            const brokenMetaDir = GLib.build_filenamev([tmpBase, 'legacy@nomon.local']);
+            const foreignDir = GLib.build_filenamev([tmpBase, 'other@example.org']);
+            const brokenLink = GLib.build_filenamev([tmpBase, 'stale-link@nomon.local']);
+            GLib.mkdir_with_parents(prayerDir, 0o700);
+            GLib.mkdir_with_parents(brokenMetaDir, 0o700);
+            GLib.mkdir_with_parents(foreignDir, 0o700);
+
+            GLib.file_set_contents(
+                GLib.build_filenamev([prayerDir, 'metadata.json']),
+                JSON.stringify({
+                    uuid: 'prayer@nomon.local',
+                    name: 'Nomon Prayer',
+                    description: 'Legacy prayer times indicator.',
+                    version: 4,
+                })
+            );
+            GLib.file_set_contents(
+                GLib.build_filenamev([brokenMetaDir, 'metadata.json']),
+                '{invalid json'
+            );
+            Gio.File.new_for_path(brokenLink).make_symbolic_link('/nonexistent/nomon-orphan-target', null);
+
+            const scanner = new RepoExtensionScanner('/tmp/nonexistent-repo-9876', {installBase: tmpBase});
+            const installed = await scanner.scanInstalled();
+
+            assertDeepEqual(
+                installed.map(e => e.uuid),
+                ['legacy@nomon.local', 'prayer@nomon.local', 'stale-link@nomon.local']
+            );
+            const prayer = installed.find(e => e.uuid === 'prayer@nomon.local');
+            assertEqual(prayer.installedOnDisk, true);
+            assertEqual(prayer.meta.name, 'Nomon Prayer');
+            assertEqual(prayer.meta.version, 4);
+
+            const legacy = installed.find(e => e.uuid === 'legacy@nomon.local');
+            assertEqual(legacy.installedOnDisk, true);
+            assertEqual(legacy.meta.uuid, 'legacy@nomon.local');
+
+            const stale = installed.find(e => e.uuid === 'stale-link@nomon.local');
+            assertEqual(stale.installedOnDisk, true);
+
+            // Missing installBase returns empty array without throwing
+            const missingScanner = new RepoExtensionScanner(null, {
+                installBase: GLib.build_filenamev([tmpBase, 'does-not-exist']),
+            });
+            assertDeepEqual(await missingScanner.scanInstalled(), []);
+        } finally {
+            await execCommand(['rm', '-rf', '--', tmpBase]);
+        }
+    });
+
+    test('mergeAndSortExtensions() merges repo, Shell D-Bus, and on-disk orphaned @nomon.local extensions without duplicates', () => {
+        const repoExts = [
+            {
+                slug: 'island',
+                installedOnDisk: true,
+                meta: {uuid: 'island@nomon.local', name: 'Nomon Island', version: 2},
+            },
+        ];
+        const installedExts = [
+            {
+                uuid: 'island@nomon.local',
+                installedOnDisk: true,
+                meta: {uuid: 'island@nomon.local', name: 'Nomon Island', version: 2},
+            },
+            {
+                uuid: 'prayer@nomon.local',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'prayer@nomon.local',
+                    name: 'Nomon Prayer',
+                    description: 'Legacy prayer extension.',
+                    version: 3,
+                },
+            },
+            {
+                uuid: 'foreign@example.org',
+                installedOnDisk: true,
+                meta: {uuid: 'foreign@example.org', name: 'Foreign'},
+            },
+        ];
+
+        // 1. Offline (GNOME Shell D-Bus disconnected): orphaned prayer@nomon.local is discovered with installedOnDisk: true
+        const offlineMerged = mergeAndSortExtensions(repoExts, {}, {
+            shellConnected: false,
+            installedExtensions: installedExts,
+        });
+        assertDeepEqual(
+            offlineMerged.map(e => e.uuid),
+            ['island@nomon.local', 'prayer@nomon.local']
+        );
+        const offlinePrayer = offlineMerged.find(e => e.uuid === 'prayer@nomon.local');
+        assertEqual(offlinePrayer.inRepo, false);
+        assertEqual(offlinePrayer.inShell, false);
+        assertEqual(offlinePrayer.installedOnDisk, true);
+        assertEqual(offlinePrayer.displayName, 'Prayer');
+        assertEqual(offlinePrayer.versionLabel, 'v3');
+        assertEqual(offlinePrayer.status.key, 'offline');
+        assertEqual(offlinePrayer.status.isInstalled, true);
+
+        // 2. Online (GNOME Shell D-Bus connected): merges without duplicates and preserves installedOnDisk: true
+        const shellExts = {
+            'island@nomon.local': {state: EXT_STATE.ACTIVE, hasPrefs: true},
+            'prayer@nomon.local': {
+                name: new GLib.Variant('s', 'Nomon Prayer'),
+                state: new GLib.Variant('d', EXT_STATE.ACTIVE),
+                hasPrefs: new GLib.Variant('b', false),
+            },
+        };
+        const onlineMerged = mergeAndSortExtensions(repoExts, shellExts, {
+            shellConnected: true,
+            installedExtensions: installedExts,
+        });
+        assertDeepEqual(
+            onlineMerged.map(e => e.uuid),
+            ['island@nomon.local', 'prayer@nomon.local']
+        );
+        const onlinePrayer = onlineMerged.find(e => e.uuid === 'prayer@nomon.local');
+        assertEqual(onlinePrayer.inRepo, false);
+        assertEqual(onlinePrayer.inShell, true);
+        assertEqual(onlinePrayer.installedOnDisk, true);
+        assertEqual(onlinePrayer.status.key, 'enabled');
+        assertEqual(onlinePrayer.status.isInstalled, true);
+    });
+
+    test('removeInstalledExtensionDir() safely removes @nomon.local dirs and symlinks without following targets outside installBase', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-remove-ext-XXXXXX');
+        const installBase = GLib.build_filenamev([tmpRoot, 'extensions']);
+        const outsideDir = GLib.build_filenamev([tmpRoot, 'outside-secret']);
+        const outsideFile = GLib.build_filenamev([outsideDir, 'keep.txt']);
+        GLib.mkdir_with_parents(installBase, 0o700);
+        GLib.mkdir_with_parents(outsideDir, 0o700);
+        GLib.file_set_contents(outsideFile, 'do-not-delete');
+
+        try {
+            // 1. Recursively removes a real @nomon.local extension directory containing nested files and a symlink to outsideDir
+            const prayerDir = GLib.build_filenamev([installBase, 'prayer@nomon.local']);
+            const nestedDir = GLib.build_filenamev([prayerDir, 'schemas']);
+            GLib.mkdir_with_parents(nestedDir, 0o700);
+            GLib.file_set_contents(GLib.build_filenamev([prayerDir, 'metadata.json']), '{}');
+            GLib.file_set_contents(GLib.build_filenamev([nestedDir, 'gschemas.compiled']), 'bin');
+            Gio.File.new_for_path(GLib.build_filenamev([prayerDir, 'escape-link']))
+                .make_symbolic_link(outsideDir, null);
+
+            const res = await removeInstalledExtensionDir('prayer@nomon.local', {installBase});
+            assertEqual(res.removed, true);
+            assertEqual(res.existed, true);
+            assertEqual(Gio.File.new_for_path(prayerDir).query_exists(null), false);
+            // Outside target MUST remain completely untouched
+            assertEqual(Gio.File.new_for_path(outsideFile).query_exists(null), true);
+
+            // 2. Top-level symlink inside installBase pointing to outsideDir removes ONLY the symlink
+            const topLink = GLib.build_filenamev([installBase, 'linked@nomon.local']);
+            Gio.File.new_for_path(topLink).make_symbolic_link(outsideDir, null);
+            const linkRes = await removeInstalledExtensionDir('linked@nomon.local', {installBase});
+            assertEqual(linkRes.removed, true);
+            assertEqual(linkRes.existed, true);
+            assertEqual(Gio.File.new_for_path(outsideFile).query_exists(null), true);
+
+            // 3. Removing already-absent extension returns {removed: false, existed: false}
+            const missingRes = await removeInstalledExtensionDir('prayer@nomon.local', {installBase});
+            assertEqual(missingRes.removed, false);
+            assertEqual(missingRes.existed, false);
+
+            // 4. Rejects invalid, non-@nomon.local, and traversal UUIDs
+            for (const badUuid of ['../outside-secret', 'other@example.com', 'a/b@nomon.local', '']) {
+                let threw = false;
+                try {
+                    await removeInstalledExtensionDir(badUuid, {installBase});
+                } catch {
+                    threw = true;
+                }
+                assertEqual(threw, true, `Expected removeInstalledExtensionDir to reject ${JSON.stringify(badUuid)}`);
+            }
+            assertEqual(Gio.File.new_for_path(outsideFile).query_exists(null), true);
+        } finally {
+            await execCommand(['rm', '-rf', '--', tmpRoot]);
+        }
+    });
+
+    test('ShellDbusService.uninstallExtension() invokes UninstallExtension over D-Bus', async () => {
+        const tracker = new ResourceTracker();
+        const calls = [];
+        const mockProxy = {
+            g_name_owner: ':1.88',
+            connect: () => 1,
+            disconnect() {},
+            async call(method, params) {
+                calls.push({method, params: params?.deepUnpack?.() ?? null});
+                if (method === 'UninstallExtension')
+                    return new GLib.Variant('(b)', [true]);
+                return new GLib.Variant('()', []);
+            },
+        };
+
+        const svc = new ShellDbusService(tracker, {createProxy: async () => mockProxy});
+        await svc.connect();
+        assertEqual(await svc.uninstallExtension('prayer@nomon.local'), true);
+        assertDeepEqual(calls, [{method: 'UninstallExtension', params: ['prayer@nomon.local']}]);
+        tracker.dispose();
+    });
+
+    test('NomonManagerApp uninstalls orphaned @nomon.local extensions (online and offline), refreshes list, and falls back selection cleanly', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-app-orphan-XXXXXX');
+        const installBase = GLib.build_filenamev([tmpRoot, 'extensions']);
+        const prayerDir = GLib.build_filenamev([installBase, 'prayer@nomon.local']);
+        GLib.mkdir_with_parents(prayerDir, 0o700);
+        GLib.file_set_contents(
+            GLib.build_filenamev([prayerDir, 'metadata.json']),
+            JSON.stringify({uuid: 'prayer@nomon.local', name: 'Nomon Prayer', version: 1})
+        );
+
+        const dbusCalls = [];
+        const shellState = {
+            'island@nomon.local': {
+                name: new GLib.Variant('s', 'Nomon Island'),
+                state: new GLib.Variant('d', EXT_STATE.ACTIVE),
+            },
+            'prayer@nomon.local': {
+                name: new GLib.Variant('s', 'Nomon Prayer'),
+                state: new GLib.Variant('d', EXT_STATE.ACTIVE),
+            },
+        };
+        const mockProxy = {
+            g_name_owner: ':1.77',
+            connect: () => 1,
+            disconnect() {},
+            async call(method, params) {
+                const args = params?.deepUnpack?.() ?? [];
+                dbusCalls.push({method, args});
+                if (method === 'ListExtensions')
+                    return new GLib.Variant('(a{sa{sv}})', [shellState]);
+                if (method === 'DisableExtension')
+                    return new GLib.Variant('(b)', [true]);
+                if (method === 'UninstallExtension') {
+                    delete shellState[args[0]];
+                    return new GLib.Variant('(b)', [true]);
+                }
+                return new GLib.Variant('()', []);
+            },
+        };
+
+        const execCalls = [];
+        const scanner = new RepoExtensionScanner('/tmp/nonexistent-repo-for-test', {installBase});
+        scanner.scan = async () => [{
+            slug: 'island',
+            installedOnDisk: true,
+            meta: {uuid: 'island@nomon.local', name: 'Nomon Island', version: 1},
+        }];
+
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            createProxy: async () => mockProxy,
+            exec: async argv => {
+                execCalls.push(argv);
+                return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+            },
+            scanner,
+            removeExtensionDir: (uuid, opts) =>
+                removeInstalledExtensionDir(uuid, {...opts, installBase}),
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+
+        try {
+            await app._initializeConnection();
+            assertDeepEqual(
+                mockWindow.renderedStates.at(-1).extensions.map(e => e.uuid),
+                ['island@nomon.local', 'prayer@nomon.local']
+            );
+
+            // Select the orphaned extension and uninstall it
+            const prayerExt = mockWindow.renderedStates.at(-1).extensions.find(e => e.uuid === 'prayer@nomon.local');
+            app._selectedUuid = prayerExt.uuid;
+            await app._handleUninstallExtension(prayerExt);
+
+            // Must NOT invoke build.sh for orphaned extension
+            assertEqual(execCalls.length, 0);
+            // Must disable first, then invoke UninstallExtension via D-Bus
+            assertDeepEqual(
+                dbusCalls.filter(c => c.method === 'DisableExtension' || c.method === 'UninstallExtension'),
+                [
+                    {method: 'DisableExtension', args: ['prayer@nomon.local']},
+                    {method: 'UninstallExtension', args: ['prayer@nomon.local']},
+                ]
+            );
+            // Directory on disk must be removed
+            assertEqual(Gio.File.new_for_path(prayerDir).query_exists(null), false);
+            assert(mockWindow.toasts.some(t => t.includes('Uninstalled Prayer')), 'Expected success toast');
+
+            // After refresh, prayer@nomon.local is gone and selection gracefully falls back to island@nomon.local
+            const latestState = mockWindow.renderedStates.at(-1);
+            assertDeepEqual(latestState.extensions.map(e => e.uuid), ['island@nomon.local']);
+            assertEqual(latestState.selectedUuid, 'island@nomon.local');
+            assertEqual(app._selectedUuid, 'island@nomon.local');
+
+            // Reject invalid UUID without touching filesystem or D-Bus
+            dbusCalls.length = 0;
+            await app._handleUninstallExtension({
+                uuid: '../evil@nomon.local',
+                name: 'Evil',
+                inRepo: false,
+                inShell: false,
+                installedOnDisk: true,
+                status: {isActive: false},
+            });
+            assertEqual(dbusCalls.length, 0);
+            assert(mockWindow.toasts.at(-1).includes('Invalid extension identifier'));
+        } finally {
+            app._onShutdown();
+            await execCommand(['rm', '-rf', '--', tmpRoot]);
+        }
+    });
+
+    test('NomonManagerWindow shows Uninstall for orphaned @nomon.local extensions while keeping Install gated on inRepo', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        const accessibleLabels = new Map();
+        const trackA11y = (name, btn) => {
+            btn.set_tooltip_text = text => accessibleLabels.set(name, text);
+        };
+        trackA11y('install', win._installBtn);
+        trackA11y('uninstall', win._uninstallBtn);
+
+        // 1. Orphaned extension installed on disk (offline, !inRepo, !inShell)
+        const orphanOffline = createSampleExtension('prayer@nomon.local', {
+            slug: null,
+            name: 'Nomon Prayer',
+            displayName: 'Prayer',
+            installedOnDisk: true,
+            statusKey: 'offline',
+            statusLabel: 'Offline',
+            tone: 'neutral',
+            isActive: false,
+            canToggle: false,
+        });
+        orphanOffline.inRepo = false;
+        orphanOffline.inShell = false;
+
+        win._extensions = [orphanOffline];
+        win._selectedUuid = orphanOffline.uuid;
+        win._syncSelectedDetail();
+
+        assertEqual(win._repoGroup.visible, true, 'Package group must remain visible for orphaned extension');
+        assertEqual(win._repoGroup.title, 'Installed Extension');
+        assertEqual(win._installRow.visible, false, 'Install row must stay hidden when !ext.inRepo');
+        assertEqual(win._uninstallRow.visible, true, 'Uninstall row must be visible for orphaned extension');
+        assertEqual(win._uninstallBtn.sensitive, true);
+        assertEqual(accessibleLabels.get('uninstall'), 'Uninstall Prayer');
+
+        // 2. Orphaned extension present in Shell D-Bus only (inShell: true, installedOnDisk: false, !inRepo)
+        const orphanShellOnly = createSampleExtension('legacy@nomon.local', {
+            slug: null,
+            name: 'Nomon Legacy',
+            displayName: 'Legacy',
+            installedOnDisk: false,
+            statusKey: 'enabled',
+            statusLabel: 'Enabled',
+            tone: 'enabled',
+            isActive: true,
+            canToggle: true,
+        });
+        orphanShellOnly.inRepo = false;
+        orphanShellOnly.inShell = true;
+        orphanShellOnly.status.isInstalled = true;
+
+        win._extensions = [orphanShellOnly];
+        win._selectedUuid = orphanShellOnly.uuid;
+        win._syncSelectedDetail();
+
+        assertEqual(win._repoGroup.visible, true);
+        assertEqual(win._installRow.visible, false);
+        assertEqual(win._uninstallRow.visible, true);
+        assertEqual(win._uninstallBtn.sensitive, true);
+        assertEqual(accessibleLabels.get('uninstall'), 'Uninstall Legacy');
+
+        // 3. Per-extension uninstall busy state works for orphaned extensions
+        await win.withActionLoading(
+            'uninstall',
+            async () => {
+                assertEqual(win._uninstallBtn.sensitive, false);
+                assertEqual(win._uninstallBtn.get_child().type, 'spinner');
+                assertEqual(win._uninstallBtn.get_child().loadingLabel, 'Uninstalling…');
+                assert(win._heroStatusDetail.get_label().includes('Uninstalling'));
+            },
+            'Uninstalling…',
+            {uuid: orphanShellOnly.uuid}
+        );
+        assertEqual(win._uninstallBtn.sensitive, true);
+        assertEqual(win._uninstallBtn.label, 'Uninstall');
+
+        // 4. Repo extension not installed: shows Install row, hides Uninstall row
+        const repoNotInstalled = createSampleExtension('inset@nomon.local', {
+            slug: 'inset',
+            displayName: 'Inset',
+            installedOnDisk: false,
+            statusKey: 'not-installed',
+            statusLabel: 'Not Installed',
+            tone: 'neutral',
+            isActive: false,
+            canToggle: false,
+        });
+        repoNotInstalled.inRepo = true;
+        repoNotInstalled.inShell = false;
+
+        win._extensions = [repoNotInstalled];
+        win._selectedUuid = repoNotInstalled.uuid;
+        win._syncSelectedDetail();
+
+        assertEqual(win._repoGroup.visible, true);
+        assertEqual(win._repoGroup.title, 'Repository Package');
+        assertEqual(win._installRow.visible, true);
+        assertEqual(win._uninstallRow.visible, false);
+        assertEqual(accessibleLabels.get('install'), 'Install Inset');
+
+        tracker.dispose();
     });
 });
 
