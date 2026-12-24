@@ -1114,6 +1114,65 @@ describe('Salah Extension: Battery Efficiency, Schedule Caching & Diffed D-Bus',
         assert(src.includes('_syncPeriodicTimer'), 'Must dynamically start/stop periodic timer');
         assert(src.includes('buildScheduleCacheKey'), 'Must cache daily prayer schedule');
         assert(src.includes('_updateCachedSetting'), 'Must cache GSettings values in memory');
+        assert(
+            src.includes('this._scheduleCache = {key: cacheKey, todayTimes, tomorrowTimes, candidates};'),
+            'Must cache tomorrowTimes alongside todayTimes'
+        );
+        assert(
+            src.includes('{...todayTimes, fajr: tomorrowTimes.fajr}'),
+            'Must include next-day Fajr in evaluateAndNotify() once today Fajr has passed'
+        );
+    });
+
+    test('evaluateSalahReminders fires pre-prayer reminder before midnight for post-midnight next-day Fajr without duplicating', () => {
+        // High-latitude summer case: today Fajr at 00:05, tomorrow Fajr at 00:05 next day
+        const todayFajr = Date.UTC(2026, 5, 20, 0, 5, 0);
+        const tomorrowFajr = Date.UTC(2026, 5, 21, 0, 5, 0);
+        const todayTimes = {
+            fajr: todayFajr,
+            sunrise: Date.UTC(2026, 5, 20, 3, 30, 0),
+            dhuhr: Date.UTC(2026, 5, 20, 12, 0, 0),
+            asr: Date.UTC(2026, 5, 20, 16, 30, 0),
+            maghrib: Date.UTC(2026, 5, 20, 21, 30, 0),
+            isha: Date.UTC(2026, 5, 20, 22, 30, 0),
+        };
+        const nowMs = Date.UTC(2026, 5, 20, 23, 50, 0); // 15 minutes before tomorrow's 00:05 Fajr
+        const formatTime = ms => formatTimeAtOffset(ms, 0);
+        const firedKeys = new Set();
+
+        const notificationPrayerTimes = nowMs > todayTimes.fajr + 60_000
+            ? {...todayTimes, fajr: tomorrowFajr}
+            : todayTimes;
+
+        const first = evaluateSalahReminders({
+            nowMs,
+            dateKey: '2026-06-20',
+            prayerTimes: notificationPrayerTimes,
+            formatTime,
+            reminderEnabled: true,
+            reminderMinutes: 15,
+            notifyAtTime: true,
+            firedKeys,
+        });
+        assertEqual(first.length, 1, 'Must fire pre-prayer reminder for tomorrow post-midnight Fajr');
+        assertEqual(first[0].prayer, 'fajr');
+        assertEqual(first[0].kind, 'pre');
+        assertEqual(first[0].remainingMinutes, 15);
+        for (const item of first)
+            firedKeys.add(item.key);
+
+        // Next tick 30s later stays deduplicated under the same dateKey
+        const second = evaluateSalahReminders({
+            nowMs: nowMs + 30_000,
+            dateKey: '2026-06-20',
+            prayerTimes: notificationPrayerTimes,
+            formatTime,
+            reminderEnabled: true,
+            reminderMinutes: 15,
+            notifyAtTime: true,
+            firedKeys,
+        });
+        assertEqual(second.length, 0, 'Must deduplicate next-day Fajr reminder across ticks before midnight');
     });
 });
 

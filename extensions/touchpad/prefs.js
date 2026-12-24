@@ -744,13 +744,16 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         previewBox.append(drawingArea);
         previewGroup.add(previewBox);
 
+        const DEFAULT_LIVE_TEST_SUBTITLE = 'Disabled. Turn on to stream live pointer coordinates from the touchpad helper.';
         const liveTestRow = new Adw.SwitchRow({
             title: 'Live Finger Test',
-            subtitle: 'Disabled. Turn on to stream live pointer coordinates from the touchpad helper.',
+            subtitle: DEFAULT_LIVE_TEST_SUBTITLE,
             active: false,
             use_markup: false,
         });
         previewGroup.add(liveTestRow);
+
+        let pendingStopSubtitle = null;
 
         const stopLiveTest = (subtitle = null) => {
             if (liveClient) {
@@ -759,10 +762,16 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             }
             pointerState.visible = false;
             drawingArea.queue_draw();
-            if (subtitle)
-                liveTestRow.set_subtitle(subtitle);
-            if (liveTestRow.get_active())
-                liveTestRow.set_active(false);
+            if (liveTestRow.get_active()) {
+                pendingStopSubtitle = subtitle || null;
+                try {
+                    liveTestRow.set_active(false);
+                } finally {
+                    pendingStopSubtitle = null;
+                }
+                return;
+            }
+            liveTestRow.set_subtitle(subtitle || DEFAULT_LIVE_TEST_SUBTITLE);
         };
 
         liveTestRow.connect('notify::active', () => {
@@ -773,7 +782,8 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                 }
                 pointerState.visible = false;
                 drawingArea.queue_draw();
-                liveTestRow.set_subtitle('Disabled. Turn on to stream live pointer coordinates from the touchpad helper.');
+                liveTestRow.set_subtitle(pendingStopSubtitle || DEFAULT_LIVE_TEST_SUBTITLE);
+                pendingStopSubtitle = null;
                 return;
             }
 

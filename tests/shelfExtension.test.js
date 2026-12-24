@@ -1009,6 +1009,10 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             (islandDropOverlay.match(/parseDroppedPayloadText\(/g) ?? []).length >= 2,
             'Drop overlay must use parseDroppedPayloadText() in both selection transfer and source.text paths'
         );
+        assert(
+            islandDropOverlay.includes("(reason === 'cancel' || reason === 'drop') && isActorAlive(this._dropStrip)"),
+            'Drop overlay _endDrag() must defensively hide _dropStrip on drop as well as cancel'
+        );
 
         // ShelfDbusService must not allow local bus name hijacking
         const shelfDbusSrc = readRepoFile('extensions', 'shelf', 'services', 'shelfDbusService.js');

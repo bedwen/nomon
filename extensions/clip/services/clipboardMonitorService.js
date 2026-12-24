@@ -396,8 +396,9 @@ export class ClipboardMonitorService {
             if (!hash)
                 return;
             const id = generateItemId();
-            const imageFile = `${hash}.png`;
-            if (this._settings.get_boolean('persist-history')) {
+            const persistHistory = this._settings.get_boolean('persist-history');
+            const imageFile = persistHistory ? `${hash}.png` : null;
+            if (persistHistory) {
                 await this._storage.saveImageBytes(imageFile, bytes, this._cancellable);
                 if (isStale())
                     return;
@@ -411,6 +412,7 @@ export class ClipboardMonitorService {
                 colorValue: null,
                 host: null,
                 imageFile,
+                imageBytes: persistHistory ? null : bytes,
                 imageWidth: 0,
                 imageHeight: 0,
                 uris: [],
@@ -509,8 +511,12 @@ export class ClipboardMonitorService {
         if (!item || !this._clipboard)
             return false;
 
-        if (item.kind === 'image' && item.imageFile) {
-            const bytes = await this._storage.loadImageBytes(item.imageFile, this._cancellable);
+        if (item.kind === 'image') {
+            let bytes = item.imageBytes ?? null;
+            if (bytes && typeof bytes.get_size === 'function' && bytes.get_size() <= 0)
+                bytes = null;
+            if (!bytes && item.imageFile)
+                bytes = await this._storage.loadImageBytes(item.imageFile, this._cancellable);
             if (this._tracker.disposed || !bytes)
                 return false;
             this._ignoreNextOwnerChange = true;

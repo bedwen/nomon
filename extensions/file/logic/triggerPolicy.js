@@ -31,12 +31,17 @@ export function normalizeModifierPreset(preset) {
 
 /**
  * Checks whether a Clutter modifier state bitmask matches the configured
- * trigger modifier preset exactly (ignoring lock and mouse-button bits).
+ * trigger modifier preset (ignoring lock and mouse-button bits).
+ *
+ * When the `super` preset is active, either `SUPER_MASK` or `MOD4_MASK`
+ * (or both) satisfies the Super modifier requirement so Wayland and X11
+ * pointer events that report only a single Super/Mod4 bit still match.
  *
  * @param {number} stateMask Raw event modifier state.
  * @param {string} preset Preset id (`super`, `ctrl-shift`, `alt-shift`, `ctrl-alt`).
  * @param {object} masks Platform modifier bitmasks injected by the service layer.
  * @param {number} masks.superMask
+ * @param {number} [masks.mod4Mask]
  * @param {number} masks.ctrlMask
  * @param {number} masks.shiftMask
  * @param {number} masks.altMask
@@ -46,16 +51,24 @@ export function matchesTriggerModifier(stateMask, preset, masks) {
     if (!Number.isFinite(stateMask) || !masks)
         return false;
 
-    const superMask = masks.superMask ?? 0;
+    const superBits = (masks.superMask ?? 0) | (masks.mod4Mask ?? 0);
     const ctrlMask = masks.ctrlMask ?? 0;
     const shiftMask = masks.shiftMask ?? 0;
     const altMask = masks.altMask ?? 0;
-    const relevantMask = superMask | ctrlMask | shiftMask | altMask;
+    const relevantMask = superBits | ctrlMask | shiftMask | altMask;
+
+    const normalizedPreset = normalizeModifierPreset(preset);
+    if (normalizedPreset === 'super') {
+        if (superBits === 0)
+            return false;
+        const otherRelevantMask = (ctrlMask | shiftMask | altMask) & ~superBits;
+        return (stateMask & superBits) !== 0 && (stateMask & otherRelevantMask) === 0;
+    }
 
     const active = stateMask & relevantMask;
     let required = 0;
 
-    switch (normalizeModifierPreset(preset)) {
+    switch (normalizedPreset) {
     case 'ctrl-shift':
         required = ctrlMask | shiftMask;
         break;
@@ -65,10 +78,8 @@ export function matchesTriggerModifier(stateMask, preset, masks) {
     case 'ctrl-alt':
         required = ctrlMask | altMask;
         break;
-    case 'super':
     default:
-        required = superMask;
-        break;
+        return false;
     }
 
     return required !== 0 && active === required;

@@ -12,6 +12,7 @@ import {
     test,
 } from './harness.js';
 
+import {readTextFile} from '../shared/async.js';
 import {
     ActivationController,
     HOLD_THRESHOLD_MS,
@@ -225,5 +226,74 @@ describe('Nomon Touchpad - Pure Logic', () => {
         assert(UDEV_INSTALL_COMMAND.includes('usermod -aG nomon-touchpad'));
         assert(UDEV_REMOVE_COMMAND.includes('gpasswd -d "$USER" nomon-touchpad'));
         assert(UDEV_REMOVE_COMMAND.includes('groupdel nomon-touchpad'));
+    });
+
+    test('prefs.js stopLiveTest preserves diagnostic subtitle across notify::active while user toggle-off resets to default', async () => {
+        const prefsSrc = await readTextFile('extensions/touchpad/prefs.js');
+        assert(
+            prefsSrc.includes('DEFAULT_LIVE_TEST_SUBTITLE') &&
+            prefsSrc.includes('pendingStopSubtitle') &&
+            prefsSrc.includes('liveTestRow.set_subtitle(pendingStopSubtitle || DEFAULT_LIVE_TEST_SUBTITLE)'),
+            'prefs.js must preserve diagnostic subtitle via pendingStopSubtitle in notify::active'
+        );
+
+        // Behavioral verification mirroring liveTestRow + stopLiveTest + notify::active
+        const DEFAULT_SUBTITLE = 'Disabled. Turn on to stream live pointer coordinates from the touchpad helper.';
+        let active = false;
+        let subtitle = DEFAULT_SUBTITLE;
+        let onNotifyActive = null;
+
+        const liveTestRow = {
+            get_active: () => active,
+            set_active(next) {
+                const nextBool = Boolean(next);
+                if (active === nextBool)
+                    return;
+                active = nextBool;
+                onNotifyActive?.();
+            },
+            get_subtitle: () => subtitle,
+            set_subtitle(text) {
+                subtitle = text;
+            },
+        };
+
+        let pendingStopSubtitle = null;
+        const stopLiveTest = (customSubtitle = null) => {
+            if (liveTestRow.get_active()) {
+                pendingStopSubtitle = customSubtitle || null;
+                try {
+                    liveTestRow.set_active(false);
+                } finally {
+                    pendingStopSubtitle = null;
+                }
+                return;
+            }
+            liveTestRow.set_subtitle(customSubtitle || DEFAULT_SUBTITLE);
+        };
+
+        onNotifyActive = () => {
+            if (!liveTestRow.get_active()) {
+                liveTestRow.set_subtitle(pendingStopSubtitle || DEFAULT_SUBTITLE);
+                pendingStopSubtitle = null;
+            }
+        };
+
+        // 1. Error stop while active preserves diagnostic subtitle
+        liveTestRow.set_active(true);
+        stopLiveTest('Helper error: permission denied');
+        assertEqual(liveTestRow.get_active(), false);
+        assertEqual(liveTestRow.get_subtitle(), 'Helper error: permission denied');
+
+        // 2. Subsequent user-initiated toggle-off resets to default disabled subtitle
+        liveTestRow.set_active(true);
+        liveTestRow.set_subtitle('Ready — touch the trackpad surface to inspect live coordinates.');
+        liveTestRow.set_active(false);
+        assertEqual(liveTestRow.get_active(), false);
+        assertEqual(liveTestRow.get_subtitle(), DEFAULT_SUBTITLE);
+
+        // 3. Error stop while already inactive still updates diagnostic subtitle
+        stopLiveTest('Helper exited. Check hardware permissions below.');
+        assertEqual(liveTestRow.get_subtitle(), 'Helper exited. Check hardware permissions below.');
     });
 });
