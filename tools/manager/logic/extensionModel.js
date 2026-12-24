@@ -8,6 +8,7 @@
  */
 
 export const NOMON_UUID_SUFFIX = '@nomon.local';
+export const NOMON_UUID_PATTERN = /^[a-z0-9][a-z0-9._-]*@nomon\.local$/i;
 
 export const EXT_STATE = Object.freeze({
     ACTIVE: 1,
@@ -44,6 +45,21 @@ export function unpackVariant(value) {
 }
 
 /**
+ * Strictly validates an untrimmed @nomon.local extension UUID for filesystem
+ * and D-Bus operations. Rejects whitespace, path separators, "..", control
+ * characters, and non-@nomon.local domains.
+ *
+ * @param {string|null|undefined} uuid
+ * @returns {boolean}
+ */
+export function isValidNomonUuid(uuid) {
+    if (typeof uuid !== 'string')
+        return false;
+
+    return NOMON_UUID_PATTERN.test(uuid) && !uuid.includes('..');
+}
+
+/**
  * Returns true if the given UUID belongs to the Nomon ecosystem (@nomon.local).
  *
  * @param {string|null|undefined} uuid
@@ -53,9 +69,7 @@ export function isNomonUuid(uuid) {
     if (typeof uuid !== 'string')
         return false;
 
-    const trimmed = uuid.trim();
-    return trimmed.length > NOMON_UUID_SUFFIX.length &&
-        trimmed.toLowerCase().endsWith(NOMON_UUID_SUFFIX);
+    return isValidNomonUuid(uuid.trim());
 }
 
 /**
@@ -336,20 +350,26 @@ export function resolvePrefsAvailability(extension, {shellConnected = false} = {
 }
 
 /**
- * Merges repository extensions and GNOME Shell ListExtensions dictionary,
- * keeping only @nomon.local extensions and sorting them deterministically.
+ * Merges repository extensions, on-disk installed @nomon.local extensions, and
+ * GNOME Shell ListExtensions dictionary, keeping only @nomon.local extensions
+ * and sorting them deterministically without duplicates.
  *
  * @param {Array<{slug: string, meta: object, installedOnDisk: boolean}>} repoExtensions
  * @param {Record<string, object>} shellExtensions
  * @param {object} [options]
  * @param {boolean} [options.shellConnected=false]
  * @param {boolean} [options.userExtensionsDisabled=false]
+ * @param {Array<{uuid?: string, meta?: object, installedOnDisk?: boolean}>} [options.installedExtensions=[]]
  * @returns {Array<object>}
  */
 export function mergeAndSortExtensions(
     repoExtensions = [],
     shellExtensions = {},
-    {shellConnected = false, userExtensionsDisabled = false} = {}
+    {
+        shellConnected = false,
+        userExtensionsDisabled = false,
+        installedExtensions = [],
+    } = {}
 ) {
     const byUuid = new Map();
 
@@ -363,9 +383,40 @@ export function mergeAndSortExtensions(
             uuid,
             slug: item.slug ?? null,
             repoMeta: meta,
+            installedMeta: null,
             installedOnDisk: Boolean(item.installedOnDisk),
             shellInfo: null,
         });
+    }
+
+    if (Array.isArray(installedExtensions)) {
+        for (const item of installedExtensions) {
+            const meta = item?.meta && typeof item.meta === 'object' ? item.meta : null;
+            const rawUuid = typeof item?.uuid === 'string'
+                ? item.uuid
+                : (typeof meta?.uuid === 'string' ? meta.uuid : '');
+            const uuid = rawUuid.trim();
+            if (!isNomonUuid(uuid))
+                continue;
+
+            const isInstalled = item?.installedOnDisk !== false;
+            const existing = byUuid.get(uuid);
+            if (existing) {
+                if (isInstalled)
+                    existing.installedOnDisk = true;
+                if (!existing.installedMeta && meta)
+                    existing.installedMeta = meta;
+            } else {
+                byUuid.set(uuid, {
+                    uuid,
+                    slug: null,
+                    repoMeta: null,
+                    installedMeta: meta,
+                    installedOnDisk: isInstalled,
+                    shellInfo: null,
+                });
+            }
+        }
     }
 
     if (shellExtensions && typeof shellExtensions === 'object') {
@@ -382,6 +433,7 @@ export function mergeAndSortExtensions(
                     uuid,
                     slug: null,
                     repoMeta: null,
+                    installedMeta: null,
                     installedOnDisk: false,
                     shellInfo: info,
                 });
@@ -391,7 +443,8 @@ export function mergeAndSortExtensions(
 
     const normalized = [];
     for (const entry of byUuid.values()) {
-        const meta = entry.repoMeta ?? {};
+        const repoMeta = entry.repoMeta ?? null;
+        const installedMeta = entry.installedMeta ?? null;
         const shellInfo = entry.shellInfo ?? null;
 
         const shellName = shellInfo ? unpackVariant(shellInfo.name) : null;
@@ -400,21 +453,23 @@ export function mergeAndSortExtensions(
         const shellVersionName = shellInfo ? unpackVariant(shellInfo['version-name']) : null;
         const hasPrefs = Boolean(shellInfo ? unpackVariant(shellInfo.hasPrefs) : false);
 
-        const name = (typeof meta.name === 'string' && meta.name.trim()) ||
+        const name = (typeof repoMeta?.name === 'string' && repoMeta.name.trim()) ||
             (typeof shellName === 'string' && shellName.trim()) ||
+            (typeof installedMeta?.name === 'string' && installedMeta.name.trim()) ||
             entry.slug ||
             entry.uuid;
         const displayName = formatManagerDisplayName(name) || name;
 
-        const description = (typeof meta.description === 'string' && meta.description.trim()) ||
+        const description = (typeof repoMeta?.description === 'string' && repoMeta.description.trim()) ||
             (typeof shellDesc === 'string' && shellDesc.trim()) ||
+            (typeof installedMeta?.description === 'string' && installedMeta.description.trim()) ||
             'Nomon GNOME Shell extension.';
 
         const versionLabel = formatVersion(
-            meta.version ?? shellVersion,
-            meta['version-name'] ?? shellVersionName
+            repoMeta?.version ?? shellVersion ?? installedMeta?.version,
+            repoMeta?.['version-name'] ?? shellVersionName ?? installedMeta?.['version-name']
         );
-        const badgeLabel = resolveExtensionBadge(meta, shellInfo);
+        const badgeLabel = resolveExtensionBadge(repoMeta ?? installedMeta, shellInfo);
 
         const status = resolveExtensionStatus({
             installedOnDisk: entry.installedOnDisk,
@@ -431,7 +486,7 @@ export function mergeAndSortExtensions(
             description,
             versionLabel,
             badgeLabel,
-            inRepo: Boolean(entry.repoMeta),
+            inRepo: Boolean(repoMeta),
             inShell: Boolean(shellInfo),
             installedOnDisk: entry.installedOnDisk,
             hasPrefs,

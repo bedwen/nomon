@@ -473,12 +473,14 @@ export class NomonManagerWindow {
         }
     }
 
-    confirmUninstall(displayName, uuid) {
+    confirmUninstall(displayName, uuid, {inRepo = true} = {}) {
         return new Promise(resolve => {
             const heading = `Uninstall "${displayName}"?`;
-            const body =
-                `This will remove ${uuid} from your local GNOME Shell extensions directory. ` +
-                'Source files in this repository will not be deleted.';
+            const body = inRepo
+                ? `This will remove ${uuid} from your local GNOME Shell extensions directory. ` +
+                  'Source files in this repository will not be deleted.'
+                : `This will remove ${uuid} from your local GNOME Shell extensions directory. ` +
+                  'This extension is not in the current repository and cannot be reinstalled from here.';
 
             if (Adw.AlertDialog) {
                 const dialog = new Adw.AlertDialog({heading, body});
@@ -749,7 +751,12 @@ export class NomonManagerWindow {
         const candidates = [
             this._enableSwitchRow?.sensitive ? this._enableSwitchRow : null,
             this._openPrefsBtn?.sensitive ? this._openPrefsBtn : null,
-            this._repoGroup?.visible && this._installBtn?.sensitive ? this._installBtn : null,
+            this._repoGroup?.visible && this._installRow?.visible !== false && this._installBtn?.sensitive
+                ? this._installBtn
+                : null,
+            this._repoGroup?.visible && this._uninstallRow?.visible && this._uninstallBtn?.sensitive
+                ? this._uninstallBtn
+                : null,
             this._depsGroup?.visible && this._depsRefreshBtn?.sensitive ? this._depsRefreshBtn : null,
             this._detailStack ?? null,
         ];
@@ -1546,21 +1553,40 @@ export class NomonManagerWindow {
             sensitive: prefsSensitive,
         });
 
-        this._repoGroup.visible = ext.inRepo;
-        if (ext.inRepo) {
+        const displayName = getExtensionDisplayName(ext);
+        const showInstallRow = Boolean(ext.inRepo);
+        const showUninstallRow = ext.status?.isInstalled !== undefined
+            ? Boolean(ext.status.isInstalled)
+            : Boolean(ext.installedOnDisk || ext.inShell);
+
+        this._repoGroup.visible = showInstallRow || showUninstallRow;
+        this._repoGroup.title = showInstallRow ? 'Repository Package' : 'Installed Extension';
+
+        if (this._installRow)
+            this._installRow.visible = showInstallRow;
+
+        if (showInstallRow) {
             const installLabel = ext.installedOnDisk ? 'Update' : 'Install';
             this._installRow.title = ext.installedOnDisk
                 ? 'Update from Repository'
                 : 'Install from Repository';
             this._installRow.subtitle = `Source: extensions/${ext.slug}`;
+            this._setButtonAccessibleLabel(this._installBtn, `${installLabel} ${displayName}`);
             this._applyPerExtensionButtonState(this._installBtn, {
                 busy: isInstalling,
                 loadingLabel: isInstalling ? busyActions.get('install') : null,
                 label: installLabel,
                 sensitive: !isUninstalling,
             });
-            this._uninstallRow.visible = ext.installedOnDisk;
+        }
+
+        this._uninstallRow.visible = showUninstallRow;
+        if (showUninstallRow) {
+            this._uninstallRow.subtitle = showInstallRow
+                ? 'Removes installed files from your local GNOME Shell extensions folder.'
+                : 'Not present in this repository. Removes installed files from your local GNOME Shell extensions folder.';
             if (this._uninstallBtn) {
+                this._setButtonAccessibleLabel(this._uninstallBtn, `Uninstall ${displayName}`);
                 this._applyPerExtensionButtonState(this._uninstallBtn, {
                     busy: isUninstalling,
                     loadingLabel: isUninstalling ? busyActions.get('uninstall') : null,
@@ -1571,6 +1597,15 @@ export class NomonManagerWindow {
         }
 
         this._syncDependencyGroup(ext);
+    }
+
+    _setButtonAccessibleLabel(button, labelText) {
+        if (!button || !labelText)
+            return;
+        if (typeof button.set_tooltip_text === 'function')
+            button.set_tooltip_text(labelText);
+        if (typeof button.update_property === 'function' && Gtk.AccessibleProperty?.LABEL !== undefined)
+            button.update_property([Gtk.AccessibleProperty.LABEL], [labelText]);
     }
 
     _applyPerExtensionButtonState(button, {busy, loadingLabel = null, label = null, iconName = null, sensitive = true}) {

@@ -260,6 +260,38 @@ describe('Build & Selective Install CLI', () => {
         }
     });
 
+    test('build.sh --uninstall supports orphaned @nomon.local UUIDs while rejecting invalid or foreign UUIDs', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-uninstall-orphan-XXXXXX');
+        const tmpDist = GLib.dir_make_tmp('nomon-dist-orphan-XXXXXX');
+        try {
+            const extBase = GLib.build_filenamev([tmpDir, 'gnome-shell', 'extensions']);
+            const orphanDir = GLib.build_filenamev([extBase, 'prayer@nomon.local']);
+            const foreignDir = GLib.build_filenamev([extBase, 'other@example.org']);
+            GLib.mkdir_with_parents(orphanDir, 0o700);
+            GLib.mkdir_with_parents(foreignDir, 0o700);
+            GLib.file_set_contents(GLib.build_filenamev([orphanDir, 'metadata.json']), '{"uuid":"prayer@nomon.local"}');
+
+            const uninstallOrphan = await runBuildSh(tmpDir, tmpDist, '--uninstall', '--', 'prayer@nomon.local');
+            assertEqual(uninstallOrphan.ok, true, `orphan UUID uninstall failed: ${uninstallOrphan.stderr}`);
+            assertEqual(Gio.File.new_for_path(orphanDir).query_exists(null), false);
+            assertEqual(Gio.File.new_for_path(foreignDir).query_exists(null), true);
+
+            // Reject foreign domain, traversal UUID, and UUID passed to --install
+            const foreignRes = await runBuildSh(tmpDir, tmpDist, '--uninstall', '--', 'other@example.org');
+            assertEqual(foreignRes.ok, false, 'build.sh --uninstall must reject non-@nomon.local UUID');
+            assertEqual(Gio.File.new_for_path(foreignDir).query_exists(null), true);
+
+            const traversalRes = await runBuildSh(tmpDir, tmpDist, '--uninstall', '--', '../evil@nomon.local');
+            assertEqual(traversalRes.ok, false, 'build.sh --uninstall must reject traversal UUID');
+
+            const installUuidRes = await runBuildSh(tmpDir, tmpDist, '--install', '--', 'prayer@nomon.local');
+            assertEqual(installUuidRes.ok, false, 'build.sh --install must reject UUID targets');
+        } finally {
+            removeDirRecursive(tmpDir);
+            removeDirRecursive(tmpDist);
+        }
+    });
+
     test('rejects invalid slugs, traversal attempts, trailing commas, embedded newlines, and shell metacharacters', async () => {
         const tmpDir = GLib.dir_make_tmp('nomon-install-invalid-XXXXXX');
         const tmpDist = GLib.dir_make_tmp('nomon-dist-invalid-XXXXXX');

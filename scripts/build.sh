@@ -63,6 +63,32 @@ validate_uuid() {
     fi
 }
 
+validate_nomon_uuid() {
+    local uuid="$1"
+    if [[ ! "$uuid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[Nn][Oo][Mm][Oo][Nn]\.[Ll][Oo][Cc][Aa][Ll]$ ]] || [[ "$uuid" == *".."* ]] || [[ "$uuid" == *"/"* ]]; then
+        echo "Error: invalid @nomon.local extension uuid: $uuid" >&2
+        return 1
+    fi
+}
+
+uninstall_uuid() {
+    local uuid="$1"
+    validate_nomon_uuid "$uuid" || return 1
+
+    local target_dir="$INSTALL_BASE/$uuid"
+    if [[ "$(dirname "$target_dir")" != "$INSTALL_BASE" || "$(basename "$target_dir")" != "$uuid" ]]; then
+        echo "Error: refusing to remove path outside extensions directory: $uuid" >&2
+        return 1
+    fi
+
+    if [[ -e "$target_dir" || -L "$target_dir" ]]; then
+        rm -rf -- "$target_dir"
+        echo "Uninstalled: $uuid"
+    else
+        echo "Not installed: $uuid"
+    fi
+}
+
 get_uuid() {
     local meta="$1/metadata.json"
     sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1
@@ -235,7 +261,9 @@ build_one() {
 }
 
 TARGETS=()
+UUID_UNINSTALL_TARGETS=()
 declare -A SEEN_TARGETS=()
+declare -A SEEN_UUID_TARGETS=()
 
 for raw in "${RAW_TARGETS[@]}"; do
     if [[ "$raw" == *$'\n'* || "$raw" == *$'\r'* ]]; then
@@ -264,6 +292,14 @@ for raw in "${RAW_TARGETS[@]}"; do
             INCLUDE_ALL=1
             continue
         fi
+        if [[ "$MODE" == "uninstall" && "$part" == *@* ]]; then
+            validate_nomon_uuid "$part" || exit 1
+            if [[ -z "${SEEN_UUID_TARGETS[$part]+x}" ]]; then
+                SEEN_UUID_TARGETS["$part"]=1
+                UUID_UNINSTALL_TARGETS+=("$part")
+            fi
+            continue
+        fi
         validate_slug "$part" || exit 1
         if [[ ! -d "$EXTENSIONS_DIR/$part" ]]; then
             echo "Error: extensions/$part not found." >&2
@@ -289,9 +325,12 @@ if [[ "$INCLUDE_ALL" -eq 1 ]]; then
     for dir in "$EXTENSIONS_DIR"/*; do
         [[ -d "$dir" ]] && build_one "$dir"
     done
-elif [[ "${#TARGETS[@]}" -gt 0 ]]; then
+elif [[ "${#TARGETS[@]}" -gt 0 || "${#UUID_UNINSTALL_TARGETS[@]}" -gt 0 ]]; then
     for slug in "${TARGETS[@]}"; do
         build_one "$EXTENSIONS_DIR/$slug"
+    done
+    for uuid in "${UUID_UNINSTALL_TARGETS[@]}"; do
+        uninstall_uuid "$uuid"
     done
 elif [[ "$MODE" == "uninstall" ]]; then
     echo "Error: --uninstall requires explicit extension target(s) or --all." >&2

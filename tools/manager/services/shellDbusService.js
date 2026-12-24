@@ -11,9 +11,11 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {createDbusProxy, readTextFile} from '../../../shared/async.js';
+import {isValidNomonUuid} from '../logic/extensionModel.js';
 
 Gio._promisify(Gio.DBusProxy.prototype, 'call', 'call_finish');
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
+Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
 
 // GNOME Shell owns 'org.gnome.Shell' and exports the 'org.gnome.Shell.Extensions'
 // interface at '/org/gnome/Shell' (whereas 'org.gnome.Shell.Extensions' at
@@ -55,6 +57,150 @@ async function isDirectoryAsync(path, cancellable = null) {
             throw err;
         return false;
     }
+}
+
+/**
+ * Recursively deletes a directory tree asynchronously without following
+ * symbolic links. Symlinks encountered are unlinked directly without
+ * descending into their targets.
+ *
+ * @param {Gio.File} dirFile
+ * @param {Gio.Cancellable|null} [cancellable=null]
+ * @returns {Promise<void>}
+ */
+async function deleteDirectoryRecursiveAsync(dirFile, cancellable = null) {
+    if (cancellable?.is_cancelled()) {
+        throw new Gio.IOErrorEnum({
+            code: Gio.IOErrorEnum.CANCELLED,
+            message: 'Directory removal cancelled.',
+        });
+    }
+
+    let enumerator;
+    try {
+        enumerator = await dirFile.enumerate_children_async(
+            'standard::name,standard::type,standard::is-symlink',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+    } catch (err) {
+        if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            return;
+        throw err;
+    }
+
+    const entries = [];
+    try {
+        for (;;) {
+            const infos = await enumerator.next_files_async(
+                64,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+            if (infos.length === 0)
+                break;
+            for (const info of infos) {
+                entries.push({
+                    name: info.get_name(),
+                    isDir: !info.get_is_symlink() &&
+                        info.get_file_type() === Gio.FileType.DIRECTORY,
+                });
+            }
+        }
+    } finally {
+        await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+    }
+
+    for (const entry of entries) {
+        const child = dirFile.get_child(entry.name);
+        if (entry.isDir) {
+            await deleteDirectoryRecursiveAsync(child, cancellable);
+        } else {
+            try {
+                await child.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
+            } catch (err) {
+                if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                    throw err;
+            }
+        }
+    }
+
+    try {
+        await dirFile.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
+    } catch (err) {
+        if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            throw err;
+    }
+}
+
+/**
+ * Safely and asynchronously removes an installed @nomon.local extension
+ * directory (or symlink) located directly inside `installBase`.
+ * Enforces strict UUID validation, direct-child path containment, and
+ * NOFOLLOW_SYMLINKS deletion so nothing outside `installBase` can ever be removed.
+ *
+ * @param {string} uuid
+ * @param {object} [options]
+ * @param {string} [options.installBase=INSTALL_BASE]
+ * @param {Gio.Cancellable|null} [options.cancellable=null]
+ * @returns {Promise<{removed: boolean, existed: boolean}>}
+ */
+export async function removeInstalledExtensionDir(
+    uuid,
+    {installBase = INSTALL_BASE, cancellable = null} = {}
+) {
+    if (!isValidNomonUuid(uuid))
+        throw new Error(`Refusing to remove invalid extension UUID: ${String(uuid)}`);
+
+    if (typeof installBase !== 'string' || !installBase.trim() || !GLib.path_is_absolute(installBase))
+        throw new Error('Invalid extensions install base directory.');
+
+    if (cancellable?.is_cancelled()) {
+        throw new Gio.IOErrorEnum({
+            code: Gio.IOErrorEnum.CANCELLED,
+            message: `Uninstall cancelled for ${uuid}`,
+        });
+    }
+
+    const baseFile = Gio.File.new_for_path(installBase);
+    const targetPath = GLib.build_filenamev([installBase, uuid]);
+    const targetFile = Gio.File.new_for_path(targetPath);
+
+    const parent = targetFile.get_parent();
+    const relPath = baseFile.get_relative_path(targetFile);
+    if (!parent || !parent.equal(baseFile) || targetFile.get_basename() !== uuid || relPath !== uuid)
+        throw new Error(`Refusing to remove path outside extensions directory: ${uuid}`);
+
+    let info;
+    try {
+        info = await targetFile.query_info_async(
+            'standard::type,standard::is-symlink',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+    } catch (err) {
+        if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            return {removed: false, existed: false};
+        throw err;
+    }
+
+    const isSymlink = info.get_is_symlink() ||
+        info.get_file_type() === Gio.FileType.SYMBOLIC_LINK;
+    if (isSymlink || info.get_file_type() !== Gio.FileType.DIRECTORY) {
+        try {
+            await targetFile.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
+            return {removed: true, existed: true};
+        } catch (err) {
+            if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                return {removed: false, existed: false};
+            throw err;
+        }
+    }
+
+    await deleteDirectoryRecursiveAsync(targetFile, cancellable);
+    return {removed: true, existed: true};
 }
 
 /**
@@ -201,6 +347,20 @@ export class ShellDbusService {
             DBUS_TIMEOUT_MS,
             cancellable
         );
+    }
+
+    async uninstallExtension(uuid, cancellable = null) {
+        if (!this.isConnected)
+            throw new Error(this._lastError || 'GNOME Shell is unavailable.');
+
+        const res = await this._proxy.call(
+            'UninstallExtension',
+            new GLib.Variant('(s)', [uuid]),
+            Gio.DBusCallFlags.NONE,
+            DBUS_TIMEOUT_MS,
+            cancellable
+        );
+        return Boolean(res.deepUnpack()[0]);
     }
 
     _resetProxy() {
@@ -398,6 +558,87 @@ export class RepoExtensionScanner {
         }
 
         results.sort((a, b) => a.slug.localeCompare(b.slug));
+        return results;
+    }
+
+    /**
+     * Scans the local GNOME Shell extensions install directory asynchronously
+     * for installed @nomon.local extensions (including orphaned/legacy ones no
+     * longer present in the repository).
+     *
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<Array<{uuid: string, meta: object, installedOnDisk: boolean}>>}
+     */
+    async scanInstalled(cancellable = null) {
+        if (typeof this._installBase !== 'string' || !this._installBase.trim())
+            return [];
+
+        const dir = Gio.File.new_for_path(this._installBase);
+
+        let enumerator;
+        try {
+            enumerator = await dir.enumerate_children_async(
+                'standard::name,standard::type,standard::is-symlink',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+        } catch (err) {
+            if (
+                err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) ||
+                err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_DIRECTORY)
+            )
+                return [];
+            throw err;
+        }
+
+        const uuids = [];
+        try {
+            for (;;) {
+                const infos = await enumerator.next_files_async(
+                    64,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable
+                );
+                if (infos.length === 0)
+                    break;
+                for (const info of infos) {
+                    const name = info.get_name();
+                    const fileType = info.get_file_type();
+                    const isDirOrLink = fileType === Gio.FileType.DIRECTORY ||
+                        fileType === Gio.FileType.SYMBOLIC_LINK ||
+                        info.get_is_symlink();
+                    if (isDirOrLink && isValidNomonUuid(name))
+                        uuids.push(name);
+                }
+            }
+        } finally {
+            await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+        }
+
+        const results = [];
+        for (const uuid of uuids) {
+            const metaPath = GLib.build_filenamev([this._installBase, uuid, 'metadata.json']);
+            let meta = {uuid};
+            try {
+                const raw = await readTextFile(metaPath, cancellable);
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+                    meta = {...parsed, uuid};
+            } catch (err) {
+                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    throw err;
+                // Missing or malformed metadata.json: still surface orphaned entry for uninstall
+            }
+
+            results.push({
+                uuid,
+                meta,
+                installedOnDisk: true,
+            });
+        }
+
+        results.sort((a, b) => a.uuid.localeCompare(b.uuid, 'en'));
         return results;
     }
 }
