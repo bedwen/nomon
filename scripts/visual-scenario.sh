@@ -276,8 +276,11 @@ launch_wayland_test_window() {
     local fullscreen="${2:-false}"
 
     local wayland_out wayland_name
-    wayland_out="$(shell_eval_checked "wayland_display" "Meta.get_wayland_display_name() || '';")" || return 1
+    wayland_out="$(shell_eval_checked "wayland_display" "global.context?.get_wayland_display_name?.() || imports.gi.GLib.getenv('WAYLAND_DISPLAY') || '';")" || wayland_out=""
     wayland_name="$(printf '%s\n' "$wayland_out" | sed -nE "s/.*'\"?([^'\"]*)\"?'.*/\1/p" | head -n 1)"
+    if [[ -z "$wayland_name" && -n "${LOG_FILE:-}" && -f "$LOG_FILE" ]]; then
+        wayland_name="$(grep -oE "Using Wayland display name '[^']+'" "$LOG_FILE" | tail -n 1 | sed -E "s/.*'([^']+)'/\1/")"
+    fi
     if [[ -z "$wayland_name" ]]; then
         echo "[scenario] ERROR: Empty WAYLAND_DISPLAY name from headless GNOME Shell." >&2
         return 1

@@ -2,6 +2,7 @@
   "uuid": "touchpad@nomon.local",
   "name": "Nomon Touchpad",
   "description": "Experimental hybrid touchpad control surface turning perimeter edges into continuous sliders and the center into a tactile action grid. Works without root in Gesture mode, or with an optional read-only (MODE=\"0640\") nomon-touchpad group udev rule for physical surface coordinates.",
+  "url": "https://github.com/bedwen/nomon",
   "shell-version": ["50", "51"],
   "settings-schema": "org.gnome.shell.extensions.nomon-touchpad",
   "beta": true,

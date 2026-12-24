@@ -16,16 +16,30 @@ import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {execCommand, listDirectory} from '../lib/shared/async.js';
 import {buildActionPlan} from '../logic/commandBuilder.js';
 import {buildOutputPath, isSafeOutputPath, joinPath} from '../logic/outputNaming.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
 
+// Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
+// repository-tree fallback for direct GJS unit tests (tests/fileExtension.test.js).
+let sharedAsyncPromise = null;
+
+function loadSharedAsync() {
+    if (!sharedAsyncPromise) {
+        sharedAsyncPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'));
+    }
+    return sharedAsyncPromise;
+}
+
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
+Gio._promisify(Gio.File.prototype, 'enumerate_children_async', 'enumerate_children_finish');
 Gio._promisify(Gio.File.prototype, 'copy_async', 'copy_finish');
 Gio._promisify(Gio.File.prototype, 'read_async', 'read_finish');
 Gio._promisify(Gio.File.prototype, 'replace_async', 'replace_finish');
 Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
+Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async', 'next_files_finish');
+Gio._promisify(Gio.FileEnumerator.prototype, 'close_async', 'close_finish');
 Gio._promisify(Gio.InputStream.prototype, 'read_bytes_async', 'read_bytes_finish');
 Gio._promisify(Gio.InputStream.prototype, 'close_async', 'close_finish');
 Gio._promisify(Gio.OutputStream.prototype, 'close_async', 'close_finish');
@@ -63,6 +77,7 @@ export function isSafeTempCleanupDir(dir, tmpRoot = GLib.get_tmp_dir()) {
  * @returns {Promise<string>}
  */
 async function createPrivateTempDir(prefix, cancellable = null) {
+    const {execCommand} = await loadSharedAsync();
     const tmpRoot = GLib.get_tmp_dir();
     const res = await execCommand(
         ['mktemp', '-d', '-p', tmpRoot, `${prefix}-XXXXXX`],
@@ -75,17 +90,97 @@ async function createPrivateTempDir(prefix, cancellable = null) {
 }
 
 /**
- * Removes temporary staging directories safely in the background.
+ * Recursively deletes a file or directory asynchronously without ever following
+ * symbolic links (symlinks are unlinked directly).
  *
- * @param {string[]} dirs
+ * @param {Gio.File} file
+ * @param {Gio.Cancellable|null} [cancellable=null]
  * @returns {Promise<void>}
  */
-async function cleanupTempDirs(dirs) {
-    const tmpRoot = GLib.get_tmp_dir();
+async function deleteFileRecursiveAsync(file, cancellable = null) {
+    let info;
+    try {
+        info = await file.query_info_async(
+            'standard::type',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+    } catch (err) {
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            return;
+        throw err;
+    }
+
+    if (info.get_file_type() === Gio.FileType.DIRECTORY) {
+        const enumerator = await file.enumerate_children_async(
+            'standard::name,standard::type',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        try {
+            for (;;) {
+                const children = await enumerator.next_files_async(
+                    32,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable
+                );
+                if (!children || children.length === 0)
+                    break;
+
+                for (const childInfo of children) {
+                    const name = childInfo.get_name();
+                    if (!name)
+                        continue;
+                    const childFile = file.get_child(name);
+                    if (childInfo.get_file_type() === Gio.FileType.DIRECTORY) {
+                        await deleteFileRecursiveAsync(childFile, cancellable);
+                    } else {
+                        await childFile.delete_async(GLib.PRIORITY_DEFAULT, cancellable).catch(err => {
+                            if (!err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                                throw err;
+                        });
+                    }
+                }
+            }
+        } finally {
+            await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+        }
+    }
+
+    await file.delete_async(GLib.PRIORITY_DEFAULT, cancellable).catch(err => {
+        if (!err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            throw err;
+    });
+}
+
+/**
+ * Recursively removes a filesystem path asynchronously without following symlinks.
+ *
+ * @param {string} targetPath
+ * @param {Gio.Cancellable|null} [cancellable=null]
+ * @returns {Promise<void>}
+ */
+export async function deletePathRecursiveAsync(targetPath, cancellable = null) {
+    if (typeof targetPath !== 'string' || !targetPath)
+        return;
+    await deleteFileRecursiveAsync(Gio.File.new_for_path(targetPath), cancellable);
+}
+
+/**
+ * Removes temporary staging directories safely in the background using async
+ * Gio.File recursive deletion without following symlinks.
+ *
+ * @param {string[]} dirs
+ * @param {string} [tmpRoot=GLib.get_tmp_dir()]
+ * @returns {Promise<void>}
+ */
+export async function cleanupTempDirs(dirs, tmpRoot = GLib.get_tmp_dir()) {
     for (const dir of dirs) {
         if (!isSafeTempCleanupDir(dir, tmpRoot))
             continue;
-        await execCommand(['rm', '-rf', '--', dir], {timeoutMs: 10000}).catch(() => {});
+        await deletePathRecursiveAsync(dir).catch(() => {});
     }
 }
 
@@ -350,6 +445,7 @@ export class FileProcessorService {
             throw new Error('No files selected.');
 
         const cancellable = this._tracker.createCancellable();
+        const {execCommand, listDirectory} = await loadSharedAsync();
         const timeoutMs = Math.max(10, this._settings.get_int('command-timeout-seconds')) * 1000;
         const suffix = this._settings.get_string('output-suffix');
         const preferDirect = this._settings.get_boolean('prefer-direct-conversion-name');

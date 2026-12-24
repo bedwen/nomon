@@ -121,10 +121,14 @@ jobs:
           for meta in extensions/*/metadata.json; do
             test -f "$meta"
             found=$((found + 1))
+            ext_dir="$(dirname "$meta")"
             uuid="$(jq -er '.uuid' "$meta")"
             zip_path="dist/${uuid}.shell-extension.zip"
             test -s "$zip_path"
             ! unzip -Z1 "$zip_path" | grep -qx 'test-visual-scenario.sh'
+            if compgen -G "$ext_dir/schemas/*.gschema.xml" > /dev/null; then
+              unzip -Z1 "$zip_path" | grep -qE '^schemas/.*\.gschema\.xml$'
+            fi
             cp "$zip_path" "dist/release/${uuid}.shell-extension.zip"
           done
           test "$found" -gt 0

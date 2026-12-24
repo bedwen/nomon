@@ -2,6 +2,7 @@
   "uuid": "inset@nomon.local",
   "name": "Nomon Inset",
   "description": "Padded maximize, gap-aware half/quarter/fill tiling, BSP auto-tiling, and clean breathing room around Nomon Island without reserving workspace struts.",
+  "url": "https://github.com/bedwen/nomon",
   "shell-version": ["50", "51"],
   "settings-schema": "org.gnome.shell.extensions.nomon-inset",
   "version": 1

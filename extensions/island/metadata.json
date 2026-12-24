@@ -2,6 +2,7 @@
   "uuid": "island@nomon.local",
   "name": "Nomon Island",
   "description": "macOS-style fluid Nomon Island that replaces the GNOME top bar with smooth spring animations, live MPRIS media controls, battery status, and quick access to system menus.",
+  "url": "https://github.com/bedwen/nomon",
   "shell-version": ["50", "51"],
   "settings-schema": "org.gnome.shell.extensions.nomon-island",
   "version": 1
