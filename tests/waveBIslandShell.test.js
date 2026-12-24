@@ -429,6 +429,52 @@ describe('Wave B - IslandGeometryCalculator', () => {
         assert(compactActor.preferredWidthCalls > callsAfterCompact,
             'Scale factor change must invalidate cached compact width');
     });
+
+    test('widens expanded geometry for scaled header text while keeping 1.0x layout unchanged and clamping to monitor width', () => {
+        const settings = new MockSettings({
+            'top-margin': 8,
+            'compact-width': 150,
+            'compact-height': 32,
+            'expanded-width': 384,
+        });
+        let primaryMonitor = {x: 0, y: 0, width: 1920, height: 1080};
+        let minHeaderWidth = 312;
+        const measuredWidths = [];
+
+        const compactActor = new MockActor({natWidth: 160, natHeight: 28});
+        const expandedActor = new MockActor({minWidth: 280, natHeight: 300});
+
+        const calc = new IslandGeometryCalculator(settings, {
+            compactView: {actor: compactActor, getExtraWidth: () => 0},
+            expandedView: {
+                actor: expandedActor,
+                getMinHeaderWidth: () => minHeaderWidth,
+                getPreferredHeight: forWidth => {
+                    measuredWidths.push(forWidth);
+                    return 320;
+                },
+            },
+            getPrimaryMonitor: () => primaryMonitor,
+            getScaleFactor: () => 1,
+            isActorAlive: a => Boolean(a) && !isObjectDisposed(a),
+        });
+
+        // At 1.0x text scale, header fits inside 384px so expandedBase is unchanged
+        const baseGeom = calc.computeTargetGeometry('expanded');
+        assertEqual(baseGeom.width, 384);
+        assertEqual(measuredWidths[0], 384);
+
+        // At 1.25x / 1.5x text scale, header natural width widens the expanded card
+        minHeaderWidth = 447.3;
+        const scaledGeom = calc.computeTargetGeometry('expanded');
+        assertEqual(scaledGeom.width, 448);
+        assertEqual(measuredWidths[1], 448);
+
+        // Narrow monitor still clamps expanded width to monitorWidth - edgeMargin * 2
+        primaryMonitor = {x: 0, y: 0, width: 420, height: 800};
+        const clampedGeom = calc.computeTargetGeometry('expanded');
+        assertEqual(clampedGeom.width, 388); // 420 - 16*2
+    });
 });
 
 describe('Wave B - IslandRevealController', () => {

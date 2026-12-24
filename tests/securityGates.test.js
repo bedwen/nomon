@@ -209,6 +209,10 @@ describe('Dynamic Adwaita Pango Escaping Contracts', () => {
             /const\s+row\s*=\s*new\s+Adw\.ActionRow\(\{\s*use_markup:\s*false,\s*\}\);\s*row\.set_title\(item\.label\);\s*row\.set_subtitle\(item\.summary\);/.test(filePrefsSrc),
             'extensions/file/prefs.js CLI tool rows must set use_markup: false before applying dynamic title/subtitle'
         );
+        assert(
+            filePrefsSrc.includes('GLib.markup_escape_text(getNautilusScriptPath(), -1)'),
+            'extensions/file/prefs.js must escape getNautilusScriptPath() with GLib.markup_escape_text before interpolating into Adw.PreferencesGroup description'
+        );
 
         const insetPrefsSrc = readRepoFile('extensions', 'inset', 'prefs.js');
         assert(

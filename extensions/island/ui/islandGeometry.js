@@ -386,7 +386,11 @@ export class IslandGeometryCalculator {
 
         if (mode === 'expanded') {
             const minExpandedWidth = this._measureMinWidth(this._expandedView?.actor);
-            width = Math.max(expandedBase, minExpandedWidth);
+            const rawHeaderWidth = this._expandedView?.getMinHeaderWidth?.();
+            const headerWidth = Number.isFinite(rawHeaderWidth) && rawHeaderWidth > 0
+                ? Math.ceil(rawHeaderWidth)
+                : 0;
+            width = Math.max(expandedBase, minExpandedWidth, headerWidth);
             const preferred = this._expandedView?.getPreferredHeight?.(width);
             height = Number.isFinite(preferred) && preferred > 0 ? preferred : scaledCompactHeight;
         } else if (mode === 'push' && this._pushBannerView) {
