@@ -321,12 +321,31 @@ function wedgePath(rIn, rOut, a0, a1) {
     return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${rOut} ${rOut} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)} A ${rIn} ${rIn} 0 ${large} 0 ${x3.toFixed(2)} ${y3.toFixed(2)} Z`;
 }
 
-function renderRadialWheel() {
+function renderRadialWheel(options = {}) {
+    const {focusTarget = null} = options;
     radialSvg.textContent = '';
     const count = FILE_SLICES.length;
     const step = (Math.PI * 2) / count;
     const startBase = -Math.PI / 2;
     const halfGap = 0.02;
+
+    const triggerSliceAction = slice => {
+        showToast(`${slice.label} applied to sample-image.png`);
+        radialHubSub.textContent = `${slice.label} complete`;
+        window.clearTimeout(radialHubTimer);
+        radialHubTimer = window.setTimeout(() => {
+            radialHubSub.textContent = 'Esc to cancel';
+        }, 1200);
+    };
+
+    const triggerSubAction = (slice, subLabel) => {
+        radialHubSub.textContent = 'Processing…';
+        showToast(`${slice.label} → ${subLabel} saved as sample-image_edited`);
+        window.clearTimeout(radialHubTimer);
+        radialHubTimer = window.setTimeout(() => {
+            radialHubSub.textContent = 'Esc to cancel';
+        }, 1000);
+    };
 
     FILE_SLICES.forEach((slice, i) => {
         const a0 = startBase + i * step + halfGap;
@@ -336,6 +355,13 @@ function renderRadialWheel() {
 
         const g = document.createElementNS(SVG_NS, 'g');
         g.setAttribute('class', `radial-slice${isParentOpen ? ' is-parent-open' : ''}`);
+        g.setAttribute('tabindex', '0');
+        g.setAttribute('role', 'button');
+        g.setAttribute('data-radial-id', slice.id);
+        g.setAttribute('aria-label', slice.subs ? `${slice.label} options` : `${slice.label} sample-image.png`);
+        if (slice.subs)
+            g.setAttribute('aria-expanded', String(isParentOpen));
+
         const path = document.createElementNS(SVG_NS, 'path');
         path.setAttribute('d', wedgePath(38, 129, a0, a1));
         g.appendChild(path);
@@ -371,12 +397,25 @@ function renderRadialWheel() {
                 state.activeRadialParent = isParentOpen ? null : slice.id;
                 renderRadialWheel();
             } else {
-                showToast(`${slice.label} applied to sample-image.png`);
-                radialHubSub.textContent = `${slice.label} complete`;
-                window.clearTimeout(radialHubTimer);
-                radialHubTimer = window.setTimeout(() => {
-                    radialHubSub.textContent = 'Esc to cancel';
-                }, 1200);
+                triggerSliceAction(slice);
+            }
+        });
+        g.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                event.stopPropagation();
+                if (slice.subs) {
+                    state.activeRadialParent = isParentOpen ? null : slice.id;
+                    renderRadialWheel({focusTarget: {kind: 'slice', id: slice.id}});
+                } else {
+                    triggerSliceAction(slice);
+                }
+            } else if (event.key === 'Escape' && state.activeRadialParent !== null) {
+                event.preventDefault();
+                event.stopPropagation();
+                const parentId = state.activeRadialParent;
+                state.activeRadialParent = null;
+                renderRadialWheel({focusTarget: {kind: 'slice', id: parentId}});
             }
         });
         radialSvg.appendChild(g);
@@ -395,6 +434,12 @@ function renderRadialWheel() {
 
                 const sg = document.createElementNS(SVG_NS, 'g');
                 sg.setAttribute('class', 'radial-sub');
+                sg.setAttribute('tabindex', '0');
+                sg.setAttribute('role', 'button');
+                sg.setAttribute('data-radial-parent', slice.id);
+                sg.setAttribute('data-radial-sub', subLabel);
+                sg.setAttribute('aria-label', `${slice.label}: ${subLabel}`);
+
                 const sp = document.createElementNS(SVG_NS, 'path');
                 sp.setAttribute('d', wedgePath(140, 204, sa0, sa1));
                 sg.appendChild(sp);
@@ -410,17 +455,30 @@ function renderRadialWheel() {
 
                 sg.addEventListener('click', event => {
                     event.stopPropagation();
-                    radialHubSub.textContent = 'Processing…';
-                    showToast(`${slice.label} → ${subLabel} saved as sample-image_edited`);
-                    window.clearTimeout(radialHubTimer);
-                    radialHubTimer = window.setTimeout(() => {
-                        radialHubSub.textContent = 'Esc to cancel';
-                    }, 1000);
+                    triggerSubAction(slice, subLabel);
+                });
+                sg.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        triggerSubAction(slice, subLabel);
+                    } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        state.activeRadialParent = null;
+                        renderRadialWheel({focusTarget: {kind: 'slice', id: slice.id}});
+                    }
                 });
                 radialSvg.appendChild(sg);
             });
         }
     });
+
+    if (focusTarget?.kind === 'slice') {
+        const targetSlice = radialSvg.querySelector(`.radial-slice[data-radial-id="${focusTarget.id}"]`);
+        if (targetSlice)
+            targetSlice.focus();
+    }
 }
 
 /* --- Real Nomon Clip List Renderer --- */
@@ -432,7 +490,8 @@ function kindIconSvg(kind) {
     return '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 4h10M3 8h10M3 12h6.5"/></svg>';
 }
 
-function renderClipList() {
+function renderClipList(options = {}) {
+    const {focusTarget = null} = options;
     const q = state.clipQuery.trim().toLowerCase();
     const filtered = clipEntries.filter(item => {
         if (state.clipFilter === 'pinned' && !item.pinned)
@@ -451,57 +510,142 @@ function renderClipList() {
         const hasFilter = state.clipFilter !== 'all' || q.length > 0;
         empty.textContent = hasFilter ? 'No matching entries' : 'No clipboard entries yet';
         clipList.appendChild(empty);
+        if (focusTarget)
+            clipSearchInput.focus();
         return;
     }
 
-    for (const item of filtered) {
+    const activeId = filtered.some(item => item.id === state.selectedClipId)
+        ? state.selectedClipId
+        : filtered[0].id;
+
+    const togglePin = (item, index, nextFocusTarget) => {
+        item.pinned = !item.pinned;
+        item.meta = item.pinned
+            ? `Pinned · ${item.meta.replace(/^Pinned · /, '')}`
+            : item.meta.replace(/^Pinned · /, '');
+        let target = nextFocusTarget;
+        if (target && state.clipFilter === 'pinned' && !item.pinned) {
+            const adjacent = filtered[index + 1] || filtered[index - 1] || null;
+            target = adjacent ? {kind: 'select', id: adjacent.id} : {kind: 'search'};
+        }
+        renderClipList(target ? {focusTarget: target} : {});
+    };
+
+    const removeItem = (item, index, restoreFocus) => {
+        const adjacent = filtered[index + 1] || filtered[index - 1] || null;
+        clipEntries = clipEntries.filter(e => e.id !== item.id);
+        if (state.selectedClipId === item.id)
+            state.selectedClipId = adjacent ? adjacent.id : null;
+        const nextFocus = restoreFocus
+            ? (adjacent ? {kind: 'select', id: adjacent.id} : {kind: 'search'})
+            : null;
+        renderClipList(nextFocus ? {focusTarget: nextFocus} : {});
+    };
+
+    let focusEl = null;
+
+    filtered.forEach((item, index) => {
+        const isSelected = item.id === state.selectedClipId;
         const row = document.createElement('div');
-        row.className = `clip-row${item.id === state.selectedClipId ? ' is-selected' : ''}`;
-        row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', String(item.id === state.selectedClipId));
+        row.className = `clip-row${isSelected ? ' is-selected' : ''}`;
+        row.setAttribute('role', 'listitem');
+
+        const selectBtn = document.createElement('button');
+        selectBtn.type = 'button';
+        selectBtn.className = 'clip-row-select';
+        selectBtn.setAttribute('aria-pressed', String(isSelected));
+        selectBtn.setAttribute('tabindex', item.id === activeId ? '0' : '-1');
+        selectBtn.dataset.clipId = String(item.id);
 
         if (item.kind === 'color') {
             const swatch = document.createElement('span');
             swatch.className = 'clip-swatch';
             swatch.style.backgroundColor = item.color;
-            row.appendChild(swatch);
+            selectBtn.appendChild(swatch);
         } else if (item.kind === 'image') {
             const thumb = document.createElement('span');
             thumb.className = 'clip-thumb';
             thumb.setAttribute('aria-hidden', 'true');
-            row.appendChild(thumb);
+            selectBtn.appendChild(thumb);
         } else {
             const icon = document.createElement('span');
             icon.className = 'clip-lead-icon';
             replaceWithSvgMarkup(icon, kindIconSvg(item.kind));
-            row.appendChild(icon);
+            selectBtn.appendChild(icon);
         }
 
-        const textWrap = document.createElement('div');
+        const textWrap = document.createElement('span');
         textWrap.className = 'clip-text';
-        const preview = document.createElement('div');
+        const preview = document.createElement('span');
         preview.className = 'clip-preview';
         preview.textContent = item.text;
-        const meta = document.createElement('div');
+        const meta = document.createElement('span');
         meta.className = 'clip-meta';
         meta.textContent = item.meta;
         textWrap.appendChild(preview);
         textWrap.appendChild(meta);
-        row.appendChild(textWrap);
+        selectBtn.appendChild(textWrap);
+
+        selectBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            const isKeyboard = event.detail === 0;
+            state.selectedClipId = item.id;
+            renderClipList(isKeyboard ? {focusTarget: {kind: 'select', id: item.id}} : {});
+            showToast(`Copied "${item.text}"`);
+        });
+        selectBtn.addEventListener('keydown', event => {
+            let nextIndex = -1;
+            if (event.key === 'ArrowDown')
+                nextIndex = (index + 1) % filtered.length;
+            else if (event.key === 'ArrowUp')
+                nextIndex = (index - 1 + filtered.length) % filtered.length;
+            else if (event.key === 'Home')
+                nextIndex = 0;
+            else if (event.key === 'End')
+                nextIndex = filtered.length - 1;
+
+            if (nextIndex >= 0) {
+                event.preventDefault();
+                const nextItem = filtered[nextIndex];
+                state.selectedClipId = nextItem.id;
+                renderClipList({focusTarget: {kind: 'select', id: nextItem.id}});
+                return;
+            }
+
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                state.selectedClipId = item.id;
+                renderClipList({focusTarget: {kind: 'select', id: item.id}});
+                showToast(`Copied "${item.text}"`);
+                return;
+            }
+
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'p') {
+                event.preventDefault();
+                state.selectedClipId = item.id;
+                togglePin(item, index, {kind: 'select', id: item.id});
+                return;
+            }
+
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Delete') {
+                event.preventDefault();
+                removeItem(item, index, true);
+            }
+        });
+        row.appendChild(selectBtn);
 
         const pinBtn = document.createElement('button');
         pinBtn.type = 'button';
         pinBtn.className = `clip-row-btn${item.pinned ? ' is-pinned' : ''}`;
         pinBtn.title = item.pinned ? 'Unpin' : 'Pin';
         pinBtn.setAttribute('aria-label', item.pinned ? 'Unpin entry' : 'Pin entry');
+        pinBtn.setAttribute('aria-pressed', String(item.pinned));
         replaceWithSvgMarkup(pinBtn, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9.5 2.5l4 4-3 1-3 3-1 3-3-3 3-1 3-3z"/></svg>');
         pinBtn.addEventListener('click', event => {
             event.stopPropagation();
-            item.pinned = !item.pinned;
-            item.meta = item.pinned
-                ? `Pinned · ${item.meta.replace(/^Pinned · /, '')}`
-                : item.meta.replace(/^Pinned · /, '');
-            renderClipList();
+            const isKeyboard = event.detail === 0;
+            togglePin(item, index, isKeyboard ? {kind: 'pin', id: item.id} : null);
         });
         row.appendChild(pinBtn);
 
@@ -527,18 +671,34 @@ function renderClipList() {
         delBtn.textContent = '×';
         delBtn.addEventListener('click', event => {
             event.stopPropagation();
-            clipEntries = clipEntries.filter(e => e.id !== item.id);
-            renderClipList();
+            const isKeyboard = event.detail === 0;
+            removeItem(item, index, isKeyboard);
         });
         row.appendChild(delBtn);
 
-        row.addEventListener('click', () => {
+        row.addEventListener('click', event => {
+            if (event.target !== row)
+                return;
             state.selectedClipId = item.id;
             renderClipList();
             showToast(`Copied "${item.text}"`);
         });
 
         clipList.appendChild(row);
+
+        if (focusTarget?.kind === 'select' && focusTarget.id === item.id)
+            focusEl = selectBtn;
+        else if (focusTarget?.kind === 'pin' && focusTarget.id === item.id)
+            focusEl = pinBtn;
+    });
+
+    if (focusTarget) {
+        if (focusEl)
+            focusEl.focus();
+        else if (focusTarget.kind === 'search')
+            clipSearchInput.focus();
+        else
+            (clipList.querySelector('.clip-row-select[tabindex="0"]') || clipSearchInput).focus();
     }
 }
 
@@ -805,20 +965,32 @@ function buildManagerPreviewSvg(kind, isActive) {
     </svg>`;
 }
 
-function renderManager() {
+function renderManager(options = {}) {
+    const {focusTarget = null} = options;
     mgrList.textContent = '';
-    for (const ext of MANAGER_EXTS) {
-        const row = document.createElement('div');
-        row.className = `mgr-row${ext.id === state.selectedMgrId ? ' is-selected' : ''}`;
-        row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', String(ext.id === state.selectedMgrId));
 
-        const info = document.createElement('div');
+    const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId) || MANAGER_EXTS[0];
+    let focusEl = null;
+
+    MANAGER_EXTS.forEach((ext, index) => {
+        const isSelected = ext.id === active.id;
+        const row = document.createElement('div');
+        row.className = `mgr-row${isSelected ? ' is-selected' : ''}`;
+        row.setAttribute('role', 'listitem');
+
+        const selectBtn = document.createElement('button');
+        selectBtn.type = 'button';
+        selectBtn.className = 'mgr-row-select';
+        selectBtn.setAttribute('aria-pressed', String(isSelected));
+        selectBtn.setAttribute('tabindex', isSelected ? '0' : '-1');
+        selectBtn.dataset.mgrId = ext.id;
+
+        const info = document.createElement('span');
         info.className = 'mgr-row-info';
         const name = document.createElement('span');
         name.className = 'mgr-row-name';
         name.textContent = ext.name;
-        const meta = document.createElement('div');
+        const meta = document.createElement('span');
         meta.className = 'mgr-row-meta';
         if (!ext.enabled) {
             const status = document.createElement('span');
@@ -838,7 +1010,40 @@ function renderManager() {
         meta.appendChild(version);
         info.appendChild(name);
         info.appendChild(meta);
-        row.appendChild(info);
+        selectBtn.appendChild(info);
+
+        selectBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            const isKeyboard = event.detail === 0;
+            state.selectedMgrId = ext.id;
+            renderManager(isKeyboard ? {focusTarget: {kind: 'select', id: ext.id}} : {});
+        });
+        selectBtn.addEventListener('keydown', event => {
+            let nextIndex = -1;
+            if (event.key === 'ArrowDown')
+                nextIndex = (index + 1) % MANAGER_EXTS.length;
+            else if (event.key === 'ArrowUp')
+                nextIndex = (index - 1 + MANAGER_EXTS.length) % MANAGER_EXTS.length;
+            else if (event.key === 'Home')
+                nextIndex = 0;
+            else if (event.key === 'End')
+                nextIndex = MANAGER_EXTS.length - 1;
+
+            if (nextIndex >= 0) {
+                event.preventDefault();
+                const nextExt = MANAGER_EXTS[nextIndex];
+                state.selectedMgrId = nextExt.id;
+                renderManager({focusTarget: {kind: 'select', id: nextExt.id}});
+                return;
+            }
+
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                state.selectedMgrId = ext.id;
+                renderManager({focusTarget: {kind: 'select', id: ext.id}});
+            }
+        });
+        row.appendChild(selectBtn);
 
         const sw = document.createElement('button');
         sw.type = 'button';
@@ -848,20 +1053,27 @@ function renderManager() {
         sw.setAttribute('aria-label', `Toggle ${ext.name}`);
         sw.addEventListener('click', event => {
             event.stopPropagation();
+            const isKeyboard = event.detail === 0;
             ext.enabled = !ext.enabled;
             showToast(`${ext.name} ${ext.enabled ? 'enabled' : 'disabled'}`);
-            renderManager();
+            renderManager(isKeyboard ? {focusTarget: {kind: 'switch', id: ext.id}} : {});
         });
         row.appendChild(sw);
 
-        row.addEventListener('click', () => {
+        row.addEventListener('click', event => {
+            if (event.target !== row)
+                return;
             state.selectedMgrId = ext.id;
             renderManager();
         });
         mgrList.appendChild(row);
-    }
 
-    const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId) || MANAGER_EXTS[0];
+        if (focusTarget?.kind === 'select' && focusTarget.id === ext.id)
+            focusEl = selectBtn;
+        else if (focusTarget?.kind === 'switch' && focusTarget.id === ext.id)
+            focusEl = sw;
+    });
+
     mgrDetailTitle.textContent = active.name;
     mgrBadgePill.hidden = !active.badge;
     mgrBadgePill.textContent = active.badge || '';
@@ -871,6 +1083,9 @@ function renderManager() {
     mgrDetailDesc.textContent = active.desc;
     mgrDetailSwitch.setAttribute('aria-checked', String(active.enabled));
     replaceWithSvgMarkup(mgrPreviewBox, buildManagerPreviewSvg(active.preview, active.enabled));
+
+    if (focusEl)
+        focusEl.focus();
 }
 
 function renderFocusTagDropdown() {

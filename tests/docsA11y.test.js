@@ -1,0 +1,190 @@
+/**
+ * tests/docsA11y.test.js
+ *
+ * Automated static and contract tests for keyboard accessibility and ARIA
+ * semantics of the interactive preview components (#mgrList, #clipList,
+ * and #radialSvg) on the Nomon documentation website.
+ */
+
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+
+import {assert, describe, test} from './harness.js';
+
+const ROOT_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_path();
+
+function readRepoFile(...segments) {
+    const file = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, ...segments]));
+    const [, bytes] = file.load_contents(null);
+    return new TextDecoder('utf-8').decode(bytes);
+}
+
+function extractFunctionBody(source, fnName) {
+    const start = source.indexOf(`function ${fnName}(`);
+    assert(start >= 0, `Expected function ${fnName} in docs/app.js`);
+    const paramClose = source.indexOf(')', start);
+    assert(paramClose >= 0, `Expected closing parenthesis for ${fnName}`);
+    const braceStart = source.indexOf('{', paramClose);
+    assert(braceStart >= 0, `Expected opening brace for ${fnName}`);
+
+    let depth = 0;
+    for (let i = braceStart; i < source.length; i++) {
+        const ch = source[i];
+        if (ch === '{')
+            depth += 1;
+        else if (ch === '}')
+            depth -= 1;
+        if (depth === 0)
+            return source.slice(start, i + 1);
+    }
+    throw new Error(`Unclosed function body for ${fnName}`);
+}
+
+describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
+    const indexHtml = readRepoFile('docs', 'index.html');
+    const appJs = readRepoFile('docs', 'app.js');
+    const stylesCss = readRepoFile('docs', 'styles.css');
+
+    test('docs/index.html uses role="list" for #mgrList and #clipList and bumps cache-busting params', () => {
+        assert(
+            /<div[^>]*id="mgrList"[^>]*role="list"[^>]*aria-label="Nomon extensions"/.test(indexHtml),
+            '#mgrList must use role="list" and preserve aria-label="Nomon extensions"'
+        );
+        assert(
+            !/<div[^>]*id="mgrList"[^>]*role="listbox"/.test(indexHtml),
+            '#mgrList must not use role="listbox"'
+        );
+        assert(
+            /<div[^>]*id="clipList"[^>]*role="list"[^>]*aria-label="Clipboard entries"/.test(indexHtml),
+            '#clipList must use role="list" and preserve aria-label="Clipboard entries"'
+        );
+        assert(
+            !/<div[^>]*id="clipList"[^>]*role="listbox"/.test(indexHtml),
+            '#clipList must not use role="listbox"'
+        );
+        assert(
+            indexHtml.includes('./styles.css?v=8'),
+            'docs/index.html must bump styles.css cache-busting query param to v=8'
+        );
+        assert(
+            indexHtml.includes('./app.js?v=10'),
+            'docs/index.html must bump app.js cache-busting query param to v=10'
+        );
+    });
+
+    test('docs/index.html and docs/app.js do not nest interactive <button> elements inside role="option"', () => {
+        assert(
+            !/role="option"[\s\S]{0,400}<button\b/i.test(indexHtml),
+            'docs/index.html must not nest <button> inside role="option"'
+        );
+
+        const renderManagerBody = extractFunctionBody(appJs, 'renderManager');
+        const renderClipListBody = extractFunctionBody(appJs, 'renderClipList');
+
+        assert(
+            !renderManagerBody.includes("'option'") && !renderManagerBody.includes('"option"'),
+            'renderManager must not assign role="option" to rows containing sibling buttons'
+        );
+        assert(
+            !renderClipListBody.includes("'option'") && !renderClipListBody.includes('"option"'),
+            'renderClipList must not assign role="option" to rows containing sibling buttons'
+        );
+    });
+
+    test('renderManager uses role="listitem", sibling .mgr-row-select button, roving tabindex, and keyboard navigation', () => {
+        const body = extractFunctionBody(appJs, 'renderManager');
+
+        assert(body.includes("row.setAttribute('role', 'listitem')"), 'renderManager rows must have role="listitem"');
+        assert(body.includes("selectBtn.className = 'mgr-row-select'"), 'renderManager must create .mgr-row-select button');
+        assert(body.includes("selectBtn.setAttribute('aria-pressed'"), '.mgr-row-select must set aria-pressed');
+        assert(body.includes("selectBtn.setAttribute('tabindex'"), '.mgr-row-select must manage roving tabindex');
+        assert(body.includes('row.appendChild(selectBtn)'), '.mgr-row-select must be appended to .mgr-row');
+        assert(body.includes('row.appendChild(sw)'), '.mgr-switch must remain a sibling of .mgr-row-select');
+
+        for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', "' '"]) {
+            assert(
+                body.includes(key),
+                `renderManager must handle ${key} keyboard navigation/activation`
+            );
+        }
+
+        assert(
+            body.includes('focusTarget') && body.includes('event.detail === 0'),
+            'renderManager must restore focus only during keyboard interaction'
+        );
+    });
+
+    test('renderClipList uses role="listitem", sibling .clip-row-select button, roving tabindex, and footer shortcuts', () => {
+        const body = extractFunctionBody(appJs, 'renderClipList');
+
+        assert(body.includes("row.setAttribute('role', 'listitem')"), 'renderClipList rows must have role="listitem"');
+        assert(body.includes("selectBtn.className = 'clip-row-select'"), 'renderClipList must create .clip-row-select button');
+        assert(body.includes("selectBtn.setAttribute('aria-pressed'"), '.clip-row-select must set aria-pressed');
+        assert(body.includes("selectBtn.setAttribute('tabindex'"), '.clip-row-select must manage roving tabindex');
+        assert(body.includes('row.appendChild(selectBtn)'), '.clip-row-select must be appended to .clip-row');
+        assert(body.includes('row.appendChild(pinBtn)'), 'pinBtn must remain a sibling of .clip-row-select');
+        assert(body.includes('row.appendChild(expBtn)'), 'expBtn must remain a sibling of .clip-row-select');
+        assert(body.includes('row.appendChild(delBtn)'), 'delBtn must remain a sibling of .clip-row-select');
+
+        for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', "' '", "'p'", "'Delete'"]) {
+            assert(
+                body.includes(key),
+                `renderClipList must handle ${key} keyboard navigation/shortcut`
+            );
+        }
+
+        assert(
+            body.includes('event.preventDefault()') && body.includes('ctrlKey'),
+            'renderClipList must prevent default browser behavior on Ctrl+P and Ctrl+Delete'
+        );
+        assert(
+            body.includes('clipSearchInput.focus()'),
+            'renderClipList must move focus to #clipSearchInput when keyboard deletion empties the list'
+        );
+    });
+
+    test('renderRadialWheel adds keyboard focusability, ARIA attributes, activation, and Escape sub-ring handling', () => {
+        const body = extractFunctionBody(appJs, 'renderRadialWheel');
+
+        assert(body.includes("g.setAttribute('tabindex', '0')"), 'Primary radial slices must have tabindex="0"');
+        assert(body.includes("g.setAttribute('role', 'button')"), 'Primary radial slices must have role="button"');
+        assert(body.includes("g.setAttribute('aria-label'"), 'Primary radial slices must have descriptive aria-label');
+        assert(body.includes("g.setAttribute('aria-expanded'"), 'Primary radial slices with sub-slices must set aria-expanded');
+
+        assert(body.includes("sg.setAttribute('tabindex', '0')"), 'Radial sub-slices must have tabindex="0"');
+        assert(body.includes("sg.setAttribute('role', 'button')"), 'Radial sub-slices must have role="button"');
+        assert(body.includes("sg.setAttribute('aria-label'"), 'Radial sub-slices must have descriptive aria-label');
+
+        assert(
+            body.includes("event.key === 'Enter' || event.key === ' '") && body.includes('event.preventDefault()'),
+            'Radial slices and sub-slices must handle Enter and Space with preventDefault()'
+        );
+        assert(
+            body.includes("event.key === 'Escape'") && body.includes('event.stopPropagation()'),
+            'Radial slices must handle Escape when a sub-ring is open and stop propagation'
+        );
+        assert(
+            body.includes('state.activeRadialParent !== null'),
+            'Primary slice Escape handler must allow propagation to the global handler when no sub-ring is open'
+        );
+    });
+
+    test('docs/styles.css defines focus-visible highlights and button reset rules for preview controls', () => {
+        assert(
+            stylesCss.includes('.radial-slice:focus-visible path'),
+            'docs/styles.css must define .radial-slice:focus-visible path'
+        );
+        assert(
+            stylesCss.includes('.radial-sub:focus-visible path'),
+            'docs/styles.css must define .radial-sub:focus-visible path'
+        );
+        assert(
+            stylesCss.includes('.mgr-row-select {') && stylesCss.includes('.mgr-row-select:focus-visible'),
+            'docs/styles.css must define .mgr-row-select reset and :focus-visible rules'
+        );
+        assert(
+            stylesCss.includes('.clip-row-select {') && stylesCss.includes('.clip-row-select:focus-visible'),
+            'docs/styles.css must define .clip-row-select reset and :focus-visible rules'
+        );
+    });
+});

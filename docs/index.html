@@ -17,7 +17,7 @@
   <meta name="twitter:description" content="Seven GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, drag-and-drop shelf, focus sessions, and offline prayer times. Offline by default with zero telemetry or external dependencies.">
   <meta name="twitter:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=7">
+  <link rel="stylesheet" href="./styles.css?v=8">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -347,7 +347,7 @@ make install</code></pre>
               <button class="clip-filter" type="button" data-clip-filter="link">Links</button>
               <button class="clip-filter" type="button" data-clip-filter="color">Colors</button>
             </div>
-            <div class="clip-list" id="clipList" role="listbox" aria-label="Clipboard entries"></div>
+            <div class="clip-list" id="clipList" role="list" aria-label="Clipboard entries"></div>
             <div class="clip-footer">
               <span>Enter Copy</span>
               <span>Ctrl+P Pin</span>
@@ -377,7 +377,7 @@ make install</code></pre>
                     </button>
                   </div>
                 </div>
-                <div class="mgr-list" id="mgrList" role="listbox" aria-label="Nomon extensions"></div>
+                <div class="mgr-list" id="mgrList" role="list" aria-label="Nomon extensions"></div>
               </aside>
               <section class="mgr-detail">
                 <div class="mgr-detail-bar">
@@ -921,6 +921,6 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
     </div>
   </footer>
 
-  <script type="module" src="./app.js?v=9"></script>
+  <script type="module" src="./app.js?v=10"></script>
 </body>
 </html>
