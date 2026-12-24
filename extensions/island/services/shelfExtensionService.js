@@ -12,7 +12,12 @@ import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {createDbusProxy, dbusCall} from '../lib/shared/async.js';
-import {clampShelfSlotCount, DEFAULT_SHELF_SLOTS} from '../logic/shelfDropLogic.js';
+import {
+    DEFAULT_SHELF_SLOTS,
+    normalizeShelfRemoteState,
+} from '../logic/shelfDropLogic.js';
+
+export {normalizeShelfRemoteState};
 
 export const SHELF_EXTENSION_UUID = 'shelf@nomon.local';
 export const SHELF_DBUS_NAME = 'org.nomon.Shelf';
@@ -31,51 +36,6 @@ const UNAVAILABLE_STATE = Object.freeze({
     items: [],
 });
 
-export function normalizeShelfRemoteState(parsed) {
-    if (!parsed || typeof parsed !== 'object')
-        return {...UNAVAILABLE_STATE, items: []};
-
-    const slotCount = clampShelfSlotCount(parsed.slotCount);
-    const items = Array.isArray(parsed.items)
-        ? parsed.items
-            .filter(item => item && typeof item === 'object' && typeof item.id === 'string')
-            .map(item => {
-                const rawKind = item.kind ?? item.type;
-                const kind = rawKind === 'file' || rawKind === 'image' ? rawKind : 'text';
-                return {
-                    id: item.id,
-                    kind,
-                    type: kind,
-                    label: typeof item.label === 'string' ? item.label : '',
-                    subtitle: typeof item.subtitle === 'string' ? item.subtitle : '',
-                    preview: typeof item.preview === 'string'
-                        ? item.preview
-                        : (typeof item.label === 'string' ? item.label : ''),
-                    iconName: typeof item.iconName === 'string' ? item.iconName : null,
-                    uri: typeof item.uri === 'string' ? item.uri : null,
-                    path: typeof item.path === 'string' ? item.path : null,
-                    text: typeof item.text === 'string' ? item.text : null,
-                    isLink: Boolean(item.isLink),
-                    mimeType: typeof item.mimeType === 'string' ? item.mimeType : null,
-                    imageFile: typeof item.imageFile === 'string' ? item.imageFile : null,
-                    missing: Boolean(item.missing),
-                    pinned: Boolean(item.pinned),
-                    createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0,
-                };
-            })
-        : [];
-
-    return {
-        available: true,
-        slotCount,
-        overflowPolicy: parsed.overflowPolicy === 'reject' ? 'reject' : 'fifo',
-        removeOnDragOut: parsed.removeOnDragOut !== false,
-        usedSlots: items.length,
-        isFull: items.length >= slotCount,
-        items,
-    };
-}
-
 export class ShelfExtensionService {
     constructor(tracker, onChange, {extensionManager = Main.extensionManager} = {}) {
         this._tracker = tracker;
@@ -85,6 +45,7 @@ export class ShelfExtensionService {
         this._proxy = null;
         this._proxyScope = null;
         this._callCancellable = null;
+        this._pinnedBusName = null;
         this._watchId = 0;
         this._busAvailable = false;
         this._connectScope = null;
@@ -142,7 +103,14 @@ export class ShelfExtensionService {
                 Gio.BusType.SESSION,
                 SHELF_DBUS_NAME,
                 Gio.BusNameWatcherFlags.NONE,
-                () => this._attach().catch(() => {}),
+                (_conn, _name, nameOwner) => {
+                    const localUniqueName = Gio.DBus.session?.get_unique_name?.() ?? null;
+                    if (!localUniqueName || nameOwner !== localUniqueName) {
+                        this._setUnavailable();
+                        return;
+                    }
+                    this._attach().catch(() => {});
+                },
                 () => this._setUnavailable()
             );
         } catch {
@@ -166,30 +134,33 @@ export class ShelfExtensionService {
 
         try {
             const localUniqueName = Gio.DBus.session?.get_unique_name?.() ?? null;
-            if (localUniqueName) {
-                const ownerReply = await dbusCall(
-                    'org.freedesktop.DBus',
-                    '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus',
-                    'GetNameOwner',
-                    {
-                        parameters: new GLib.Variant('(s)', [SHELF_DBUS_NAME]),
-                        replyType: '(s)',
-                        timeoutMs: 2000,
-                        cancellable,
-                    }
-                );
-                if (this._disposed || scope.disposed)
-                    return;
-                const [owner] = ownerReply?.deepUnpack?.() ?? [''];
-                if (owner !== localUniqueName) {
-                    this._setUnavailable();
-                    return;
+            if (!localUniqueName) {
+                this._setUnavailable();
+                return;
+            }
+
+            const ownerReply = await dbusCall(
+                'org.freedesktop.DBus',
+                '/org/freedesktop/DBus',
+                'org.freedesktop.DBus',
+                'GetNameOwner',
+                {
+                    parameters: new GLib.Variant('(s)', [SHELF_DBUS_NAME]),
+                    replyType: '(s)',
+                    timeoutMs: 2000,
+                    cancellable,
                 }
+            );
+            if (this._disposed || scope.disposed)
+                return;
+            const [owner] = ownerReply?.deepUnpack?.() ?? [''];
+            if (owner !== localUniqueName) {
+                this._setUnavailable();
+                return;
             }
 
             const proxy = await createDbusProxy(
-                SHELF_DBUS_NAME,
+                localUniqueName,
                 SHELF_DBUS_PATH,
                 SHELF_DBUS_INTERFACE,
                 {
@@ -200,17 +171,27 @@ export class ShelfExtensionService {
             if (this._disposed || scope.disposed)
                 return;
 
-            if (localUniqueName && proxy.g_name_owner && proxy.g_name_owner !== localUniqueName) {
+            if (proxy.g_name_owner && proxy.g_name_owner !== localUniqueName) {
                 this._setUnavailable();
                 return;
             }
 
             this._clearProxy();
             this._proxy = proxy;
+            this._pinnedBusName = localUniqueName;
             this._proxyScope = this._tracker.createScope();
             this._callCancellable = this._proxyScope.createCancellable();
-            this._proxyScope.connect(proxy, 'g-signal', (_p, _sender, signalName, params) => {
+            this._proxyScope.connect(proxy, 'notify::g-name-owner', () => {
+                if (this._disposed)
+                    return;
+                const currentOwner = proxy.g_name_owner ?? '';
+                if (!currentOwner || currentOwner !== this._pinnedBusName)
+                    this._setUnavailable();
+            });
+            this._proxyScope.connect(proxy, 'g-signal', (_p, sender, signalName, params) => {
                 if (this._disposed || signalName !== 'StateChanged')
+                    return;
+                if (!this._pinnedBusName || sender !== this._pinnedBusName)
                     return;
                 try {
                     const [raw] = params?.deepUnpack?.() ?? [];
@@ -225,7 +206,7 @@ export class ShelfExtensionService {
             this._busAvailable = true;
 
             const reply = await dbusCall(
-                SHELF_DBUS_NAME,
+                this._pinnedBusName,
                 SHELF_DBUS_PATH,
                 SHELF_DBUS_INTERFACE,
                 'GetState',
@@ -245,6 +226,7 @@ export class ShelfExtensionService {
         this._proxyScope?.dispose();
         this._proxyScope = null;
         this._callCancellable = null;
+        this._pinnedBusName = null;
         this._proxy = null;
     }
 
@@ -276,10 +258,10 @@ export class ShelfExtensionService {
     }
 
     _invokeBool(methodName, parameters = null) {
-        if (this._disposed || !this._busAvailable)
+        if (this._disposed || !this._busAvailable || !this._pinnedBusName)
             return false;
         dbusCall(
-            SHELF_DBUS_NAME,
+            this._pinnedBusName,
             SHELF_DBUS_PATH,
             SHELF_DBUS_INTERFACE,
             methodName,
@@ -289,10 +271,10 @@ export class ShelfExtensionService {
     }
 
     addFileUri(uri, slotIndex = -1) {
-        if (this._disposed || !this._busAvailable || typeof uri !== 'string' || !uri)
+        if (this._disposed || !this._busAvailable || !this._pinnedBusName || typeof uri !== 'string' || !uri)
             return false;
         dbusCall(
-            SHELF_DBUS_NAME,
+            this._pinnedBusName,
             SHELF_DBUS_PATH,
             SHELF_DBUS_INTERFACE,
             'AddFileUri',
@@ -307,10 +289,10 @@ export class ShelfExtensionService {
     }
 
     addText(text, slotIndex = -1) {
-        if (this._disposed || !this._busAvailable || typeof text !== 'string' || !text.trim())
+        if (this._disposed || !this._busAvailable || !this._pinnedBusName || typeof text !== 'string' || !text.trim())
             return false;
         dbusCall(
-            SHELF_DBUS_NAME,
+            this._pinnedBusName,
             SHELF_DBUS_PATH,
             SHELF_DBUS_INTERFACE,
             'AddText',
@@ -325,10 +307,10 @@ export class ShelfExtensionService {
     }
 
     addImageBase64(mimeType, base64Data, label = '', slotIndex = -1) {
-        if (this._disposed || !this._busAvailable || typeof base64Data !== 'string' || !base64Data)
+        if (this._disposed || !this._busAvailable || !this._pinnedBusName || typeof base64Data !== 'string' || !base64Data)
             return false;
         dbusCall(
-            SHELF_DBUS_NAME,
+            this._pinnedBusName,
             SHELF_DBUS_PATH,
             SHELF_DBUS_INTERFACE,
             'AddImageBase64',

@@ -281,7 +281,7 @@ export class ShelfSectionView {
                 return;
             this._onActivateItem?.(item.id, item);
         });
-        this._tooltip?.attach(activateBtn);
+        this._tooltip?.attach(activateBtn, {scope: this._slotsScope});
         topRow.add_child(activateBtn);
 
         const pinBtn = new St.Button({
@@ -297,7 +297,7 @@ export class ShelfSectionView {
         this._slotsScope.connect(pinBtn, 'clicked', () => {
             this._onTogglePin?.(item.id);
         });
-        this._tooltip?.attach(pinBtn);
+        this._tooltip?.attach(pinBtn, {scope: this._slotsScope});
         topRow.add_child(pinBtn);
 
         const removeBtn = new St.Button({
@@ -313,7 +313,7 @@ export class ShelfSectionView {
         this._slotsScope.connect(removeBtn, 'clicked', () => {
             this._onRemoveItem?.(item.id);
         });
-        this._tooltip?.attach(removeBtn);
+        this._tooltip?.attach(removeBtn, {scope: this._slotsScope});
         topRow.add_child(removeBtn);
 
         slotBox.add_child(topRow);

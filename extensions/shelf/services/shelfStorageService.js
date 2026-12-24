@@ -78,6 +78,30 @@ export class ShelfStorageService {
     }
 
     /**
+     * Verifies a path is a real non-symlink directory without following symlinks.
+     *
+     * @param {string} dirPath
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<boolean>}
+     */
+    async _isRealDirectoryAsync(dirPath, cancellable = null) {
+        try {
+            const file = Gio.File.new_for_path(dirPath);
+            const info = await file.query_info_async(
+                'standard::is-symlink,standard::type',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+            return !info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY;
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
+            return false;
+        }
+    }
+
+    /**
      * Verifies a path is a non-symlink regular file within `maxBytes` before reading.
      *
      * @param {Gio.File} file
@@ -262,30 +286,58 @@ export class ShelfStorageService {
     }
 
     /**
-     * Deletes one or more cached image files asynchronously.
+     * Deletes one or more cached image files asynchronously after verifying
+     * storage directories and each target are non-symlink regular files.
      *
      * @param {string[]} filenames
      * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<string[]>}
      */
     async deleteImages(filenames = [], cancellable = null) {
+        if (!Array.isArray(filenames) || filenames.length === 0 || cancellable?.is_cancelled())
+            return [];
+
+        try {
+            const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!baseDirSafe || cancellable?.is_cancelled())
+                return [];
+            const imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+            if (!imagesDirSafe || cancellable?.is_cancelled())
+                return [];
+        } catch {
+            return [];
+        }
+
+        const deleted = [];
         for (const name of filenames) {
             if (cancellable?.is_cancelled())
-                return;
+                return deleted;
             const targetPath = this.getImagePath(name);
             if (!targetPath)
                 continue;
             try {
                 const file = Gio.File.new_for_path(targetPath);
+                const info = await file.query_info_async(
+                    'standard::is-symlink,standard::type',
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable
+                );
+                if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
+                    continue;
                 await file.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
+                deleted.push(name);
             } catch {
                 // Already removed or cancelled
             }
         }
+        return deleted;
     }
 
     /**
      * Scans `images/` asynchronously and removes any cached images no longer
-     * referenced by `activeItems`.
+     * referenced by `activeItems`, only when both storage directories are real
+     * non-symlink directories.
      *
      * @param {Array<object>} [activeItems=[]]
      * @param {Gio.Cancellable|null} [cancellable=null]
@@ -294,6 +346,17 @@ export class ShelfStorageService {
     async cleanupOrphanImages(activeItems = [], cancellable = null) {
         if (cancellable?.is_cancelled())
             return [];
+
+        try {
+            const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!baseDirSafe || cancellable?.is_cancelled())
+                return [];
+            const imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+            if (!imagesDirSafe || cancellable?.is_cancelled())
+                return [];
+        } catch {
+            return [];
+        }
 
         let entries;
         try {
@@ -308,8 +371,8 @@ export class ShelfStorageService {
 
         const orphans = findOrphanImageFiles(entries, activeItems);
         if (orphans.length > 0)
-            await this.deleteImages(orphans, cancellable);
+            return this.deleteImages(orphans, cancellable);
 
-        return orphans;
+        return [];
     }
 }

@@ -280,8 +280,13 @@ export function computeDropShelfRect(anchorRect, monitorRect, slotCount = DEFAUL
 
 /**
  * Pure parser for dropped text/uri-list or text/plain strings.
+ * Deduplicates `file://` URI lists and caps the result at `MAX_SHELF_SLOTS`.
+ *
+ * @param {string} rawText
+ * @param {number} [maxItems=MAX_SHELF_SLOTS]
+ * @returns {{kind: 'none'|'file'|'text', values: string[]}}
  */
-export function parseDroppedPayloadText(rawText) {
+export function parseDroppedPayloadText(rawText, maxItems = MAX_SHELF_SLOTS) {
     if (typeof rawText !== 'string')
         return {kind: 'none', values: []};
 
@@ -295,14 +300,90 @@ export function parseDroppedPayloadText(rawText) {
         .filter(line => line.length > 0 && !line.startsWith('#'));
 
     if (lines.length > 0 && lines.every(line => line.toLowerCase().startsWith('file://'))) {
+        const cap = Number.isInteger(maxItems) && maxItems > 0
+            ? Math.min(maxItems, MAX_SHELF_SLOTS)
+            : MAX_SHELF_SLOTS;
+        const unique = [];
+        const seen = new Set();
+        for (const uri of lines) {
+            if (seen.has(uri))
+                continue;
+            seen.add(uri);
+            unique.push(uri);
+            if (unique.length >= cap)
+                break;
+        }
         return {
             kind: 'file',
-            values: lines,
+            values: unique,
         };
     }
 
     return {
         kind: 'text',
         values: [trimmed],
+    };
+}
+
+const UNAVAILABLE_REMOTE_STATE = Object.freeze({
+    available: false,
+    slotCount: DEFAULT_SHELF_SLOTS,
+    overflowPolicy: 'fifo',
+    removeOnDragOut: true,
+    usedSlots: 0,
+    isFull: false,
+    items: [],
+});
+
+/**
+ * Pure normalizer for remote Shelf D-Bus state snapshots.
+ * Caps `items` to `MAX_SHELF_SLOTS` to prevent unbounded UI/state fan-out.
+ *
+ * @param {unknown} parsed
+ * @returns {object}
+ */
+export function normalizeShelfRemoteState(parsed) {
+    if (!parsed || typeof parsed !== 'object')
+        return {...UNAVAILABLE_REMOTE_STATE, items: []};
+
+    const slotCount = clampShelfSlotCount(parsed.slotCount);
+    const items = Array.isArray(parsed.items)
+        ? parsed.items
+            .filter(item => item && typeof item === 'object' && typeof item.id === 'string')
+            .slice(0, MAX_SHELF_SLOTS)
+            .map(item => {
+                const rawKind = item.kind ?? item.type;
+                const kind = rawKind === 'file' || rawKind === 'image' ? rawKind : 'text';
+                return {
+                    id: item.id,
+                    kind,
+                    type: kind,
+                    label: typeof item.label === 'string' ? item.label : '',
+                    subtitle: typeof item.subtitle === 'string' ? item.subtitle : '',
+                    preview: typeof item.preview === 'string'
+                        ? item.preview
+                        : (typeof item.label === 'string' ? item.label : ''),
+                    iconName: typeof item.iconName === 'string' ? item.iconName : null,
+                    uri: typeof item.uri === 'string' ? item.uri : null,
+                    path: typeof item.path === 'string' ? item.path : null,
+                    text: typeof item.text === 'string' ? item.text : null,
+                    isLink: Boolean(item.isLink),
+                    mimeType: typeof item.mimeType === 'string' ? item.mimeType : null,
+                    imageFile: typeof item.imageFile === 'string' ? item.imageFile : null,
+                    missing: Boolean(item.missing),
+                    pinned: Boolean(item.pinned),
+                    createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0,
+                };
+            })
+        : [];
+
+    return {
+        available: true,
+        slotCount,
+        overflowPolicy: parsed.overflowPolicy === 'reject' ? 'reject' : 'fifo',
+        removeOnDragOut: parsed.removeOnDragOut !== false,
+        usedSlots: items.length,
+        isFull: items.length >= slotCount,
+        items,
     };
 }
