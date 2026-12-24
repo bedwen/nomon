@@ -29,10 +29,12 @@ import {
     computeDropShelfRect,
     DEFAULT_SHELF_SLOTS,
     isPointerInShelfDropZone,
+    MAX_SHELF_SLOTS,
     parseDroppedPayloadText,
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
 } from '../logic/shelfDropLogic.js';
+import {BoundedOutputStream} from './boundedOutputStream.js';
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
 const DRAWER_ANIM_MS = 160;
@@ -42,6 +44,7 @@ const FALLBACK_DRAWER_WIDTH = 360;
 const FALLBACK_DRAWER_HEIGHT = 74;
 const MAX_DND_TEXT_BYTES = 256 * 1024;
 const MAX_DND_IMAGE_BYTES = 25 * 1024 * 1024;
+const DND_TRANSFER_TIMEOUT_MS = 4000;
 const PREFERRED_DND_MIMES = Object.freeze([
     'text/uri-list',
     'image/png',
@@ -101,6 +104,9 @@ export class ShelfDropOverlay {
         this._drawer = null;
         this._slotActors = [];
         this._lastDrawerRect = null;
+        this._transferInFlight = false;
+        this._activeTransferCancellable = null;
+        this._activeTransferTimeoutId = 0;
         this._destroyed = false;
 
         this._tracker.addCleanup(() => {
@@ -224,7 +230,32 @@ export class ShelfDropOverlay {
         this._attachXdndListeners();
     }
 
+    _cancelActiveTransfer() {
+        const timeoutId = this._activeTransferTimeoutId;
+        this._activeTransferTimeoutId = 0;
+        if (timeoutId) {
+            try {
+                GLib.Source.remove(timeoutId);
+            } catch {
+                // Source already removed
+            }
+        }
+
+        const cancellable = this._activeTransferCancellable;
+        this._activeTransferCancellable = null;
+        this._transferInFlight = false;
+        if (cancellable) {
+            try {
+                cancellable.cancel();
+            } catch {
+                // Already cancelled
+            }
+            this._tracker.releaseCancellable(cancellable);
+        }
+    }
+
     _unmountOverlay() {
+        this._cancelActiveTransfer();
         this._xdndScope?.dispose();
         this._xdndScope = null;
         this._keyScope?.dispose();
@@ -563,6 +594,9 @@ export class ShelfDropOverlay {
     }
 
     _readSelectionDndPayload(slotIndex) {
+        if (!this._isAlive() || !this._available || this._transferInFlight)
+            return false;
+
         const selection = globalThis.global?.display?.get_selection?.() ?? null;
         if (!selection ||
             typeof selection.get_mimetypes !== 'function' ||
@@ -585,26 +619,67 @@ export class ShelfDropOverlay {
         if (!chosenMime)
             return false;
 
-        const stream = Gio.MemoryOutputStream.new_resizable();
+        const isImage = chosenMime === 'image/png' || chosenMime === 'image/jpeg';
+        const maxBytes = isImage ? MAX_DND_IMAGE_BYTES : MAX_DND_TEXT_BYTES;
         const cancellable = this._tracker.createCancellable();
+        const stream = new BoundedOutputStream(maxBytes, cancellable);
+        this._transferInFlight = true;
+        this._activeTransferCancellable = cancellable;
+
+        let timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DND_TRANSFER_TIMEOUT_MS, () => {
+            if (this._activeTransferTimeoutId === timeoutId)
+                this._activeTransferTimeoutId = 0;
+            timeoutId = 0;
+            try {
+                cancellable.cancel();
+            } catch {
+                // Already cancelled
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+        this._activeTransferTimeoutId = timeoutId;
+
+        const cleanupTransfer = () => {
+            const activeTimeout = timeoutId;
+            timeoutId = 0;
+            if (activeTimeout) {
+                if (this._activeTransferTimeoutId === activeTimeout)
+                    this._activeTransferTimeoutId = 0;
+                try {
+                    GLib.Source.remove(activeTimeout);
+                } catch {
+                    // Source already removed
+                }
+            }
+            if (this._activeTransferCancellable === cancellable) {
+                this._activeTransferCancellable = null;
+                this._transferInFlight = false;
+            }
+            this._tracker.releaseCancellable(cancellable);
+        };
+
         try {
             selection.transfer_async(selectionType, chosenMime, stream, cancellable, (sel, res) => {
                 let rawBytes = null;
                 try {
                     sel.transfer_finish(res);
-                    stream.close(null);
-                    const glibBytes = stream.steal_as_bytes();
-                    rawBytes = glibBytes?.get_data?.() ?? null;
+                    if (!stream.exceeded)
+                        rawBytes = stream.toUint8Array();
                 } catch {
                     return;
                 } finally {
-                    this._tracker.releaseCancellable(cancellable);
+                    try {
+                        stream.close(null);
+                    } catch {
+                        // Stream already closed
+                    }
+                    cleanupTransfer();
                 }
 
-                if (!this._isAlive() || !this._available || !rawBytes || rawBytes.length === 0)
+                if (!this._isAlive() || !this._available || stream.exceeded || !rawBytes || rawBytes.length === 0)
                     return;
 
-                if (chosenMime === 'image/png' || chosenMime === 'image/jpeg') {
+                if (isImage) {
                     if (rawBytes.length > MAX_DND_IMAGE_BYTES)
                         return;
                     const base64Data = GLib.base64_encode(rawBytes);
@@ -616,7 +691,7 @@ export class ShelfDropOverlay {
                 if (rawBytes.length > MAX_DND_TEXT_BYTES)
                     return;
                 const decodedText = textDecoder.decode(rawBytes);
-                const parsed = parseDroppedPayloadText(decodedText);
+                const parsed = parseDroppedPayloadText(decodedText, MAX_SHELF_SLOTS);
                 if (parsed.kind === 'file') {
                     for (const uri of parsed.values)
                         this._onDropFileUri?.(uri, slotIndex);
@@ -626,7 +701,17 @@ export class ShelfDropOverlay {
             });
             return true;
         } catch {
-            this._tracker.releaseCancellable(cancellable);
+            try {
+                cancellable.cancel();
+            } catch {
+                // Already cancelled
+            }
+            try {
+                stream.close(null);
+            } catch {
+                // Stream already closed
+            }
+            cleanupTransfer();
             return false;
         }
     }
@@ -649,7 +734,7 @@ export class ShelfDropOverlay {
             return Boolean(this._onDropFileUri?.(source.uri, slotIndex));
 
         if (typeof source?.text === 'string' && source.text.trim()) {
-            const parsed = parseDroppedPayloadText(source.text);
+            const parsed = parseDroppedPayloadText(source.text, MAX_SHELF_SLOTS);
             if (parsed.kind === 'file') {
                 let any = false;
                 for (const uri of parsed.values)

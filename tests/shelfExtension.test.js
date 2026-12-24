@@ -48,16 +48,21 @@ import {
     serializeStateIfChanged,
     togglePinItem,
 } from '../extensions/shelf/logic/shelfStoreLogic.js';
+import {ShelfDbusService} from '../extensions/shelf/services/shelfDbusService.js';
+import {ShelfManagerService} from '../extensions/shelf/services/shelfManagerService.js';
 import {ShelfStorageService} from '../extensions/shelf/services/shelfStorageService.js';
 import {
     computeDropShelfRect,
     isPointerInShelfDropZone,
+    MAX_SHELF_SLOTS,
+    normalizeShelfRemoteState,
     parseDroppedPayloadText,
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
     shouldRemoveItemOnDragOut,
     shouldShowExpandedShelf,
 } from '../extensions/island/logic/shelfDropLogic.js';
+import {BoundedOutputStream} from '../extensions/island/ui/boundedOutputStream.js';
 import {
     canHoverExpand,
     resolveMicroCapsuleState,
@@ -435,17 +440,368 @@ describe('Nomon Shelf - ShelfStorageService Runtime Persistence & Symlink Harden
             Gio.File.new_for_path(symImgPath).make_symbolic_link(targetPath, null);
             assertEqual(await storage.loadImageBytes('sym_3.png', 1024), null, 'symlinked image must be rejected');
 
-            // Orphan image cleanup deletes unreferenced images while keeping active ones
+            // Orphan image cleanup deletes regular unreferenced images while keeping active ones and skipping symlinks
             const removed = await storage.cleanupOrphanImages([{kind: ITEM_KINDS.IMAGE, imageFile: 'keep_1.png'}]);
             assert(removed.includes('orphan_2.jpg'), 'orphan_2.jpg should be removed');
-            assert(removed.includes('sym_3.png'), 'sym_3.png should be removed');
+            assert(!removed.includes('sym_3.png'), 'symlinked sym_3.png must not be deleted');
             assert(!removed.includes('keep_1.png'), 'keep_1.png must be retained');
             assert(Gio.File.new_for_path(storage.getImagePath('keep_1.png')).query_exists(null),
                 'keep_1.png should remain on disk');
             assert(!Gio.File.new_for_path(storage.getImagePath('orphan_2.jpg')).query_exists(null),
                 'orphan_2.jpg should be deleted from disk');
+            assert(Gio.File.new_for_path(symImgPath).query_info(
+                'standard::is-symlink',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            ).get_is_symlink(), 'symlinked sym_3.png should remain untouched by deleteImages()');
         } finally {
             removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('cleanupOrphanImages() and deleteImages() refuse symlinked images/ and baseDir directories', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-shelf-symlink-dir-XXXXXX');
+        try {
+            const victimDir = GLib.build_filenamev([tmpRoot, 'victim']);
+            GLib.mkdir_with_parents(victimDir, 0o700);
+            const victimImgPath = GLib.build_filenamev([victimDir, 'precious_1.png']);
+            const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7]);
+            Gio.File.new_for_path(victimImgPath).replace_contents(
+                pngBytes,
+                null,
+                false,
+                Gio.FileCreateFlags.REPLACE_DESTINATION,
+                null
+            );
+
+            // Case 1: images/ is a symlink to victimDir
+            const baseWithSymImages = GLib.build_filenamev([tmpRoot, 'base-sym-images']);
+            GLib.mkdir_with_parents(baseWithSymImages, 0o700);
+            Gio.File.new_for_path(GLib.build_filenamev([baseWithSymImages, 'images']))
+                .make_symbolic_link(victimDir, null);
+
+            const storage1 = new ShelfStorageService({baseDir: baseWithSymImages});
+            const removed1 = await storage1.cleanupOrphanImages([]);
+            assertDeepEqual(removed1, [], 'cleanupOrphanImages() must delete zero files in symlinked images/');
+            assertDeepEqual(await storage1.deleteImages(['precious_1.png']), [],
+                'deleteImages() must refuse symlinked images/');
+            assert(Gio.File.new_for_path(victimImgPath).query_exists(null),
+                'file in symlinked victim directory must remain untouched');
+
+            // Case 2: baseDir itself is a symlink to a real directory containing images/
+            const realBase = GLib.build_filenamev([tmpRoot, 'real-base']);
+            const realImages = GLib.build_filenamev([realBase, 'images']);
+            GLib.mkdir_with_parents(realImages, 0o700);
+            const realImgPath = GLib.build_filenamev([realImages, 'kept_2.png']);
+            Gio.File.new_for_path(realImgPath).replace_contents(
+                pngBytes,
+                null,
+                false,
+                Gio.FileCreateFlags.REPLACE_DESTINATION,
+                null
+            );
+            const symBase = GLib.build_filenamev([tmpRoot, 'sym-base']);
+            Gio.File.new_for_path(symBase).make_symbolic_link(realBase, null);
+
+            const storage2 = new ShelfStorageService({baseDir: symBase});
+            const removed2 = await storage2.cleanupOrphanImages([]);
+            assertDeepEqual(removed2, [], 'cleanupOrphanImages() must delete zero files when baseDir is a symlink');
+            assertDeepEqual(await storage2.deleteImages(['kept_2.png']), [],
+                'deleteImages() must refuse symlinked baseDir');
+            assert(Gio.File.new_for_path(realImgPath).query_exists(null),
+                'file under symlinked baseDir must remain untouched');
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+
+    test('ShelfManagerService.addImageBase64() deletes orphaned file directly when disposed during saveImageBytes()', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-disposed-img-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            let writtenFilename = null;
+            const originalSave = storage.saveImageBytes.bind(storage);
+            storage.saveImageBytes = async (filename, bytes, cancellable) => {
+                const res = await originalSave(filename, bytes, cancellable);
+                writtenFilename = res;
+                // Simulate extension disable/dispose racing right after file write completes
+                tracker.dispose();
+                return res;
+            };
+
+            const manager = new ShelfManagerService(tracker, null, storage);
+            const validPng = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+            const result = await manager.addImageBase64('image/png', GLib.base64_encode(validPng), 'Race.png', 0);
+            assertEqual(result.ok, false);
+            assertEqual(result.reason, 'disposed');
+            assert(writtenFilename !== null, 'saveImageBytes should have written the image file');
+            const imagePath = storage.getImagePath(writtenFilename);
+            assert(!Gio.File.new_for_path(imagePath).query_exists(null),
+                'orphaned image file must be deleted directly even after tracker.dispose()');
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+});
+
+describe('Nomon Shelf - Trust Boundary Hardening, Rate Limiting & Lifecycle', () => {
+    test('buildTextPreview() strips BiDi override/isolation and control characters while preserving whitespace', () => {
+        const dirty = 'Hello\u202e\u202aWorld\u2066\u2069\u0007\u001b\u007f!\nNext\tLine';
+        assertEqual(buildTextPreview(dirty), 'HelloWorld! Next Line');
+        assertEqual(buildTextPreview('\u202e\u2066\u0000\u0007\u007f'), '');
+
+        const validPng = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        const imgRes = createShelfItem({
+            kind: ITEM_KINDS.IMAGE,
+            mimeType: 'image/png',
+            imageFile: 'img_1.png',
+            byteLength: validPng.length,
+            label: '\u202e\u2066\u0007',
+        }, {id: 'img-bidi', now: 1});
+        assertEqual(imgRes.ok, true);
+        assertEqual(imgRes.item.label, 'Image.png', 'BiDi-only image label should fall back cleanly');
+    });
+
+    test('parseDroppedPayloadText() deduplicates file:// URIs and caps at MAX_SHELF_SLOTS', () => {
+        const lines = [];
+        for (let i = 0; i < 200; i++) {
+            lines.push(`file:///tmp/item-${i % 25}.txt`);
+            if (i % 10 === 0)
+                lines.push('# comment line');
+        }
+
+        const parsed = parseDroppedPayloadText(lines.join('\r\n'));
+        assertEqual(parsed.kind, 'file');
+        assertEqual(parsed.values.length, MAX_SHELF_SLOTS,
+            'file URI list must be capped at MAX_SHELF_SLOTS');
+        assertEqual(new Set(parsed.values).size, parsed.values.length,
+            'file URI list must be deduplicated');
+        assertDeepEqual(parsed.values.slice(0, 3), [
+            'file:///tmp/item-0.txt',
+            'file:///tmp/item-1.txt',
+            'file:///tmp/item-2.txt',
+        ]);
+
+        // Duplicate-heavy small list deduplicates cleanly
+        const deduped = parseDroppedPayloadText(
+            'file:///tmp/a.txt\nfile:///tmp/a.txt\nfile:///tmp/b.txt\nfile:///tmp/a.txt'
+        );
+        assertDeepEqual(deduped.values, ['file:///tmp/a.txt', 'file:///tmp/b.txt']);
+
+        // Explicit cap above MAX_SHELF_SLOTS is still clamped to MAX_SHELF_SLOTS
+        const overCap = parseDroppedPayloadText(lines.join('\n'), 50);
+        assertEqual(overCap.values.length, MAX_SHELF_SLOTS);
+
+        // Explicit smaller cap is respected
+        const smallCap = parseDroppedPayloadText(lines.join('\n'), 3);
+        assertEqual(smallCap.values.length, 3);
+    });
+
+    test('normalizeShelfRemoteState() caps items array at MAX_SHELF_SLOTS', () => {
+        const manyItems = [];
+        for (let i = 0; i < 40; i++)
+            manyItems.push({id: `item-${i}`, kind: 'text', label: `L${i}`, text: `T${i}`});
+
+        const normalized = normalizeShelfRemoteState({
+            slotCount: 5,
+            items: manyItems,
+        });
+        assertEqual(normalized.available, true);
+        assertEqual(normalized.items.length, MAX_SHELF_SLOTS,
+            'remote state items must be capped at MAX_SHELF_SLOTS');
+        assertEqual(normalized.usedSlots, MAX_SHELF_SLOTS);
+        assertEqual(normalized.items[0].id, 'item-0');
+        assertEqual(normalized.items[MAX_SHELF_SLOTS - 1].id, `item-${MAX_SHELF_SLOTS - 1}`);
+    });
+
+    test('BoundedOutputStream enforces byte cap during async splice and cancels Gio.Cancellable on overflow', async () => {
+        // Within exact boundary succeeds
+        const okPayload = new Uint8Array(32);
+        for (let i = 0; i < okPayload.length; i++)
+            okPayload[i] = i + 1;
+        const okCancellable = new Gio.Cancellable();
+        const okStream = new BoundedOutputStream(32, okCancellable);
+        const okSrc = Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(okPayload));
+
+        await new Promise((resolve, reject) => {
+            okStream.splice_async(
+                okSrc,
+                Gio.OutputStreamSpliceFlags.CLOSE_SOURCE | Gio.OutputStreamSpliceFlags.CLOSE_TARGET,
+                GLib.PRIORITY_DEFAULT,
+                okCancellable,
+                (st, res) => {
+                    try {
+                        st.splice_finish(res);
+                        resolve();
+                    } catch (err) {
+                        reject(err);
+                    }
+                }
+            );
+        });
+        assertEqual(okStream.exceeded, false);
+        assertEqual(okCancellable.is_cancelled(), false);
+        const collected = okStream.toUint8Array();
+        assertEqual(collected.length, 32);
+        assertEqual(collected[0], 1);
+        assertEqual(collected[31], 32);
+
+        // Exceeding limit aborts transfer, cancels cancellable, and releases buffered chunks
+        const bigPayload = new Uint8Array(64 * 1024);
+        const overCancellable = new Gio.Cancellable();
+        const overStream = new BoundedOutputStream(1024, overCancellable);
+        const overSrc = Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(bigPayload));
+
+        let spliceFailed = false;
+        await new Promise(resolve => {
+            overStream.splice_async(
+                overSrc,
+                Gio.OutputStreamSpliceFlags.CLOSE_SOURCE | Gio.OutputStreamSpliceFlags.CLOSE_TARGET,
+                GLib.PRIORITY_DEFAULT,
+                overCancellable,
+                (st, res) => {
+                    try {
+                        st.splice_finish(res);
+                    } catch {
+                        spliceFailed = true;
+                    }
+                    resolve();
+                }
+            );
+        });
+        assertEqual(spliceFailed, true, 'oversized splice must fail');
+        assertEqual(overStream.exceeded, true, 'stream must mark exceeded=true');
+        assertEqual(overCancellable.is_cancelled(), true, 'overflow must cancel linked Gio.Cancellable');
+        assertEqual(overStream.toUint8Array().length, 0, 'overflow must discard buffered bytes');
+    });
+
+    test('ShelfDbusService enforces in-process mutation concurrency and rate limiting', async () => {
+        const tracker = new ResourceTracker();
+        try {
+            let fakeNow = 1000;
+            const pendingResolvers = [];
+            let addTextCount = 0;
+
+            const svc = new ShelfDbusService(tracker, {
+                autoExport: false,
+                maxConcurrentMutations: 2,
+                maxMutationsPerWindow: 4,
+                rateWindowMs: 500,
+                nowMs: () => fakeNow,
+                getState: () => ({slotCount: 5, items: []}),
+                onAddText: text => {
+                    addTextCount += 1;
+                    return {ok: true, text};
+                },
+                onAddFileUri: () => new Promise(resolve => {
+                    pendingResolvers.push(() => resolve({ok: true}));
+                }),
+                onRemoveItem: () => true,
+            });
+
+            const replies = [];
+            const makeInvocation = () => ({
+                return_value: variant => {
+                    const [json] = variant.deepUnpack();
+                    replies.push(JSON.parse(json));
+                },
+            });
+
+            // Start 2 concurrent async mutations (fills concurrency cap of 2)
+            svc._impl.AddFileUriAsync(['file:///tmp/1.txt', -1], makeInvocation());
+            svc._impl.AddFileUriAsync(['file:///tmp/2.txt', -1], makeInvocation());
+
+            // 3rd concurrent async mutation is immediately throttled
+            svc._impl.AddFileUriAsync(['file:///tmp/3.txt', -1], makeInvocation());
+            assertEqual(replies.length, 1);
+            assertEqual(replies[0].ok, false);
+            assertEqual(replies[0].reason, 'rate-limited');
+
+            // Read-only GetState remains unthrottled even at concurrency limit
+            assertEqual(JSON.parse(svc._impl.GetState()).slotCount, 5);
+
+            // Allow microtasks to enter onAddFileUri handlers, then resolve both in-flight mutations
+            await Promise.resolve();
+            assertEqual(pendingResolvers.length, 2, 'two async mutations should be in flight');
+            while (pendingResolvers.length > 0)
+                pendingResolvers.shift()();
+            await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+            assertEqual(replies.length, 3);
+            assertEqual(replies[1].ok, true);
+            assertEqual(replies[2].ok, true);
+
+            // 2 mutations already consumed in window; 2 more sync mutations succeed, 5th is rate-limited
+            assertEqual(JSON.parse(svc._impl.AddText('a', -1)).ok, true);
+            assertEqual(JSON.parse(svc._impl.AddText('b', -1)).ok, true);
+            const throttledText = JSON.parse(svc._impl.AddText('c', -1));
+            assertEqual(throttledText.ok, false);
+            assertEqual(throttledText.reason, 'rate-limited');
+            assertEqual(svc._impl.RemoveItem('id-1'), false);
+            assertEqual(addTextCount, 2);
+
+            // Advancing past the rate window allows mutations again
+            fakeNow += 600;
+            assertEqual(JSON.parse(svc._impl.AddText('after-window', -1)).ok, true);
+            assertEqual(addTextCount, 3);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('child ResourceTracker scope prevents signal accumulation across repeated slot rebuilds', () => {
+        const tracker = new ResourceTracker();
+        try {
+            const tooltipScope = tracker.createScope();
+            const makeFakeActor = () => {
+                let nextId = 1;
+                const handlers = new Map();
+                return {
+                    connect: (_sig, cb) => {
+                        const id = nextId++;
+                        handlers.set(id, cb);
+                        return id;
+                    },
+                    disconnect: id => handlers.delete(id),
+                    handlerCount: () => handlers.size,
+                };
+            };
+            const attachTooltip = (actor, {scope = null} = {}) => {
+                const target = scope ?? tooltipScope;
+                for (const sig of ['notify::hover', 'key-focus-in', 'key-focus-out', 'clicked', 'button-press-event', 'notify::visible', 'destroy'])
+                    target.connect(actor, sig, () => {});
+            };
+
+            // Permanent button attaches to tooltipScope
+            attachTooltip(makeFakeActor());
+            const baselineSignals = tooltipScope._signals.length;
+            assertEqual(baselineSignals, 7);
+
+            // Simulate 10 _rebuildSlots() cycles attaching activateBtn, pinBtn, removeBtn with {scope: slotsScope}
+            let slotsScope = null;
+            for (let cycle = 0; cycle < 10; cycle++) {
+                slotsScope?.dispose();
+                slotsScope = tracker.createScope();
+                for (let slot = 0; slot < 5; slot++) {
+                    attachTooltip(makeFakeActor(), {scope: slotsScope});
+                    attachTooltip(makeFakeActor(), {scope: slotsScope});
+                    attachTooltip(makeFakeActor(), {scope: slotsScope});
+                }
+            }
+
+            assertEqual(tooltipScope._signals.length, baselineSignals,
+                'parent tooltip scope must not accumulate signals across slot rebuilds');
+            assertEqual(slotsScope._signals.length, 5 * 3 * 7,
+                'active slotsScope should hold only current cycle signals');
+
+            slotsScope.dispose();
+            assertEqual(slotsScope._signals.length, 0);
+        } finally {
+            tracker.dispose();
         }
     });
 });
@@ -639,9 +995,41 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             'ShelfStorageService must enforce 0700 dirs and private atomic writes'
         );
 
-        // Drop overlay must use opacity: 255 on drop strip and never ease layout geometry
+        // Drop overlay must use opacity: 255 on drop strip, bounded stream + timeout + single-flight guard, and never ease layout geometry
         assert(islandDropOverlay.includes('opacity: 255'), 'Drop strip must use opacity: 255');
         assert(!/\.ease\s*\(\s*\{[^}]*\b(?:x|y|width|height)\s*:/s.test(islandDropOverlay),
             'Drop overlay must only animate GPU-composited properties');
+        assert(!islandDropOverlay.includes('MemoryOutputStream.new_resizable'),
+            'Drop overlay must not use unbounded Gio.MemoryOutputStream.new_resizable()');
+        assert(islandDropOverlay.includes('new BoundedOutputStream('),
+            'Drop overlay must stream DND transfers through BoundedOutputStream');
+        assert(islandDropOverlay.includes('GLib.timeout_add(') && islandDropOverlay.includes('_transferInFlight'),
+            'Drop overlay must enforce transfer timeout and single-flight guard');
+        assert(
+            (islandDropOverlay.match(/parseDroppedPayloadText\(/g) ?? []).length >= 2,
+            'Drop overlay must use parseDroppedPayloadText() in both selection transfer and source.text paths'
+        );
+
+        // ShelfDbusService must not allow local bus name hijacking
+        const shelfDbusSrc = readRepoFile('extensions', 'shelf', 'services', 'shelfDbusService.js');
+        assert(!shelfDbusSrc.includes('ALLOW_REPLACEMENT'),
+            'ShelfDbusService must not pass ALLOW_REPLACEMENT to Gio.bus_own_name()');
+
+        // ShelfExtensionService must pin outgoing calls and verify g-signal sender against localUniqueName
+        assert(islandShelfSvc.includes('this._pinnedBusName = localUniqueName'),
+            'ShelfExtensionService must store verified localUniqueName');
+        assert(islandShelfSvc.includes('sender !== this._pinnedBusName'),
+            'ShelfExtensionService must validate g-signal sender against pinned localUniqueName');
+        assert(!/dbusCall\s*\(\s*SHELF_DBUS_NAME\b/.test(islandShelfSvc),
+            'ShelfExtensionService must pin outgoing dbusCall() invocations to localUniqueName');
+
+        // ShelfSectionView must bind slot button tooltips to _slotsScope
+        const shelfSectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        assert(shelfSectionSrc.includes('_tooltip?.attach(activateBtn, {scope: this._slotsScope})'),
+            'activateBtn tooltip must bind to _slotsScope');
+        assert(shelfSectionSrc.includes('_tooltip?.attach(pinBtn, {scope: this._slotsScope})'),
+            'pinBtn tooltip must bind to _slotsScope');
+        assert(shelfSectionSrc.includes('_tooltip?.attach(removeBtn, {scope: this._slotsScope})'),
+            'removeBtn tooltip must bind to _slotsScope');
     });
 });

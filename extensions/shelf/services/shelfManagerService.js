@@ -8,7 +8,6 @@
 
 import GLib from 'gi://GLib';
 
-import {watchSettings} from '../lib/shared/settings.js';
 import {
     DEFAULT_MAX_IMAGE_BYTES,
     ITEM_KINDS,
@@ -30,6 +29,23 @@ import {
     resizeShelfCapacity,
     togglePinItem,
 } from '../logic/shelfStoreLogic.js';
+
+let settingsHelpers = null;
+let settingsHelpersPromise = null;
+
+function ensureSettingsHelpers() {
+    if (settingsHelpers)
+        return Promise.resolve(settingsHelpers);
+    if (!settingsHelpersPromise) {
+        settingsHelpersPromise = import('../lib/shared/settings.js')
+            .catch(() => import('../../../shared/settings.js'))
+            .then(mod => {
+                settingsHelpers = mod;
+                return settingsHelpers;
+            });
+    }
+    return settingsHelpersPromise;
+}
 
 const WATCHED_KEYS = [
     'slot-count',
@@ -68,9 +84,13 @@ export class ShelfManagerService {
         this._persistPromise = Promise.resolve();
 
         if (this._settings && typeof this._settings.connect === 'function') {
-            watchSettings(this._tracker, this._settings, WATCHED_KEYS, key => {
-                this._handleSettingChanged(key);
-            }, {immediate: false});
+            ensureSettingsHelpers().then(({watchSettings}) => {
+                if (this._disposed || !this._settings)
+                    return;
+                watchSettings(this._tracker, this._settings, WATCHED_KEYS, key => {
+                    this._handleSettingChanged(key);
+                }, {immediate: false});
+            }).catch(() => {});
         }
 
         this._tracker.addCleanup(() => {
@@ -380,7 +400,8 @@ export class ShelfManagerService {
         }
 
         if (this._disposed) {
-            this._deleteImagesForItems([created.item]);
+            if (this._storage?.deleteImages)
+                await this._storage.deleteImages([filename]).catch(() => {});
             return {ok: false, reason: 'disposed'};
         }
 

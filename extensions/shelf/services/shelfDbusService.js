@@ -15,6 +15,10 @@ export const SHELF_DBUS_NAME = 'org.nomon.Shelf';
 export const SHELF_DBUS_PATH = '/org/nomon/Shelf';
 export const SHELF_DBUS_INTERFACE = 'org.nomon.Shelf';
 
+const DEFAULT_MAX_CONCURRENT_MUTATIONS = 8;
+const DEFAULT_MAX_MUTATIONS_PER_WINDOW = 32;
+const DEFAULT_RATE_WINDOW_MS = 1000;
+
 const DBUS_INTERFACE_XML = `
 <node>
   <interface name="org.nomon.Shelf">
@@ -80,6 +84,10 @@ export class ShelfDbusService {
         onOpenPreferences,
         exported = null,
         autoExport = true,
+        maxConcurrentMutations = DEFAULT_MAX_CONCURRENT_MUTATIONS,
+        maxMutationsPerWindow = DEFAULT_MAX_MUTATIONS_PER_WINDOW,
+        rateWindowMs = DEFAULT_RATE_WINDOW_MS,
+        nowMs = () => GLib.get_monotonic_time() / 1000,
     } = {}) {
         this._tracker = tracker;
         this._getState = getState;
@@ -95,6 +103,19 @@ export class ShelfDbusService {
         this._exported = exported;
         this._ownerId = 0;
         this._lastEmittedJson = null;
+        this._maxConcurrentMutations = Number.isInteger(maxConcurrentMutations) && maxConcurrentMutations > 0
+            ? maxConcurrentMutations
+            : DEFAULT_MAX_CONCURRENT_MUTATIONS;
+        this._maxMutationsPerWindow = Number.isInteger(maxMutationsPerWindow) && maxMutationsPerWindow > 0
+            ? maxMutationsPerWindow
+            : DEFAULT_MAX_MUTATIONS_PER_WINDOW;
+        this._rateWindowMs = Number.isFinite(rateWindowMs) && rateWindowMs > 0
+            ? rateWindowMs
+            : DEFAULT_RATE_WINDOW_MS;
+        this._nowMs = typeof nowMs === 'function' ? nowMs : () => GLib.get_monotonic_time() / 1000;
+        this._inFlightMutations = 0;
+        this._mutationTimestamps = [];
+        this._impl = this._createDbusImpl();
         this._disposed = false;
 
         if (!this._exported && autoExport)
@@ -103,6 +124,8 @@ export class ShelfDbusService {
         this._tracker.addCleanup(() => {
             this._disposed = true;
             this._lastEmittedJson = null;
+            this._inFlightMutations = 0;
+            this._mutationTimestamps = [];
             if (this._ownerId) {
                 try {
                     Gio.bus_unown_name(this._ownerId);
@@ -148,85 +171,134 @@ export class ShelfDbusService {
         }
     }
 
+    _consumeMutationSlot() {
+        if (this._disposed)
+            return false;
+        if (this._inFlightMutations >= this._maxConcurrentMutations)
+            return false;
+
+        const now = this._nowMs();
+        const cutoff = now - this._rateWindowMs;
+        while (this._mutationTimestamps.length > 0 && this._mutationTimestamps[0] <= cutoff)
+            this._mutationTimestamps.shift();
+
+        if (this._mutationTimestamps.length >= this._maxMutationsPerWindow)
+            return false;
+
+        this._mutationTimestamps.push(now);
+        return true;
+    }
+
+    _runAsyncMutation(fn, onSuccess, onError, onThrottled) {
+        if (!this._consumeMutationSlot()) {
+            onThrottled();
+            return;
+        }
+        this._inFlightMutations += 1;
+        Promise.resolve()
+            .then(fn)
+            .then(onSuccess)
+            .catch(onError)
+            .finally(() => {
+                this._inFlightMutations = Math.max(0, this._inFlightMutations - 1);
+            });
+    }
+
+    _createDbusImpl() {
+        return {
+            GetState: () => {
+                try {
+                    return JSON.stringify(this._getState?.() ?? {});
+                } catch {
+                    return '{}';
+                }
+            },
+            AddFileUriAsync: ([uri, slotIndex], invocation) => {
+                this._runAsyncMutation(
+                    () => this._onAddFileUri?.(uri, slotIndex),
+                    res => this._replyJson(invocation, res),
+                    () => this._replyJson(invocation, {ok: false, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, reason: 'rate-limited'})
+                );
+            },
+            AddText: (text, slotIndex) => {
+                if (!this._consumeMutationSlot())
+                    return JSON.stringify({ok: false, reason: 'rate-limited'});
+                try {
+                    return JSON.stringify(this._onAddText?.(text, slotIndex) ?? {ok: false});
+                } catch {
+                    return JSON.stringify({ok: false, reason: 'error'});
+                }
+            },
+            AddImageBase64Async: ([mimeType, base64Data, label, slotIndex], invocation) => {
+                this._runAsyncMutation(
+                    () => this._onAddImageBase64?.(mimeType, base64Data, label, slotIndex),
+                    res => this._replyJson(invocation, res),
+                    () => this._replyJson(invocation, {ok: false, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, reason: 'rate-limited'})
+                );
+            },
+            RemoveItem: id => {
+                if (!this._consumeMutationSlot())
+                    return false;
+                try {
+                    return Boolean(this._onRemoveItem?.(id));
+                } catch {
+                    return false;
+                }
+            },
+            TogglePin: id => {
+                if (!this._consumeMutationSlot())
+                    return false;
+                try {
+                    return Boolean(this._onTogglePin?.(id));
+                } catch {
+                    return false;
+                }
+            },
+            Clear: () => {
+                if (!this._consumeMutationSlot())
+                    return false;
+                try {
+                    return Boolean(this._onClear?.());
+                } catch {
+                    return false;
+                }
+            },
+            ActivateItemAsync: ([id], invocation) => {
+                Promise.resolve()
+                    .then(() => this._onActivateItem?.(id))
+                    .then(ok => this._replyBool(invocation, ok))
+                    .catch(() => this._replyBool(invocation, false));
+            },
+            RefreshFileStatusAsync: (_params, invocation) => {
+                this._runAsyncMutation(
+                    () => this._onRefreshFileStatus?.(),
+                    ok => this._replyBool(invocation, ok),
+                    () => this._replyBool(invocation, false),
+                    () => this._replyBool(invocation, false)
+                );
+            },
+            OpenPreferences: () => {
+                try {
+                    this._onOpenPreferences?.();
+                    return true;
+                } catch {
+                    return false;
+                }
+            },
+        };
+    }
+
     _export() {
         try {
-            const impl = {
-                GetState: () => {
-                    try {
-                        return JSON.stringify(this._getState?.() ?? {});
-                    } catch {
-                        return '{}';
-                    }
-                },
-                AddFileUriAsync: ([uri, slotIndex], invocation) => {
-                    Promise.resolve()
-                        .then(() => this._onAddFileUri?.(uri, slotIndex))
-                        .then(res => this._replyJson(invocation, res))
-                        .catch(() => this._replyJson(invocation, {ok: false, reason: 'error'}));
-                },
-                AddText: (text, slotIndex) => {
-                    try {
-                        return JSON.stringify(this._onAddText?.(text, slotIndex) ?? {ok: false});
-                    } catch {
-                        return JSON.stringify({ok: false, reason: 'error'});
-                    }
-                },
-                AddImageBase64Async: ([mimeType, base64Data, label, slotIndex], invocation) => {
-                    Promise.resolve()
-                        .then(() => this._onAddImageBase64?.(mimeType, base64Data, label, slotIndex))
-                        .then(res => this._replyJson(invocation, res))
-                        .catch(() => this._replyJson(invocation, {ok: false, reason: 'error'}));
-                },
-                RemoveItem: id => {
-                    try {
-                        return Boolean(this._onRemoveItem?.(id));
-                    } catch {
-                        return false;
-                    }
-                },
-                TogglePin: id => {
-                    try {
-                        return Boolean(this._onTogglePin?.(id));
-                    } catch {
-                        return false;
-                    }
-                },
-                Clear: () => {
-                    try {
-                        return Boolean(this._onClear?.());
-                    } catch {
-                        return false;
-                    }
-                },
-                ActivateItemAsync: ([id], invocation) => {
-                    Promise.resolve()
-                        .then(() => this._onActivateItem?.(id))
-                        .then(ok => this._replyBool(invocation, ok))
-                        .catch(() => this._replyBool(invocation, false));
-                },
-                RefreshFileStatusAsync: (_params, invocation) => {
-                    Promise.resolve()
-                        .then(() => this._onRefreshFileStatus?.())
-                        .then(ok => this._replyBool(invocation, ok))
-                        .catch(() => this._replyBool(invocation, false));
-                },
-                OpenPreferences: () => {
-                    try {
-                        this._onOpenPreferences?.();
-                        return true;
-                    } catch {
-                        return false;
-                    }
-                },
-            };
-
-            this._exported = Gio.DBusExportedObject.wrapJSObject(DBUS_INTERFACE_XML, impl);
+            this._exported = Gio.DBusExportedObject.wrapJSObject(DBUS_INTERFACE_XML, this._impl);
             this._exported.export(Gio.DBus.session, SHELF_DBUS_PATH);
 
             this._ownerId = Gio.bus_own_name(
                 Gio.BusType.SESSION,
                 SHELF_DBUS_NAME,
-                Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE,
+                Gio.BusNameOwnerFlags.REPLACE,
                 null,
                 null,
                 null

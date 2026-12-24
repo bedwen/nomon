@@ -36,6 +36,7 @@ export const IMAGE_FILE_REGEX = /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg)$/;
 
 const STRICT_BASE64_REGEX = /^[A-Za-z0-9+/=\s]+$/;
 const UNSAFE_URI_CHARS_REGEX = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
+const UNSAFE_PREVIEW_CHARS_REGEX = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g;
 const PNG_MAGIC = Object.freeze([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 const textEncoder = new TextEncoder();
 
@@ -241,7 +242,11 @@ export function buildTextPreview(text, maxLen = MAX_TEXT_PREVIEW_LENGTH) {
     const bounded = text.length > MAX_LABEL_INPUT_LENGTH
         ? text.slice(0, MAX_LABEL_INPUT_LENGTH)
         : text;
-    const collapsed = bounded.replace(/\s+/g, ' ').trim();
+    const collapsed = bounded
+        .replace(/\s+/g, ' ')
+        .replace(UNSAFE_PREVIEW_CHARS_REGEX, '')
+        .replace(/\s+/g, ' ')
+        .trim();
     if (!collapsed)
         return '';
 
@@ -472,9 +477,8 @@ export function createShelfItem(input, {
         const boundedLabel = typeof input.label === 'string'
             ? input.label.slice(0, MAX_LABEL_INPUT_LENGTH).trim()
             : '';
-        const rawLabel = boundedLabel
-            ? buildTextPreview(boundedLabel, 32)
-            : `Image.${validation.extension}`;
+        const sanitizedLabel = boundedLabel ? buildTextPreview(boundedLabel, 32) : '';
+        const rawLabel = sanitizedLabel || `Image.${validation.extension}`;
 
         return {
             ok: true,
