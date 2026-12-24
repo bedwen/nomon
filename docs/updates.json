@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-24",
+    "title": "Installation & Updates",
+    "description": "Added make update for git users to pull and rebuild only currently installed extensions, and a standalone scripts/install.sh updater that installs and verifies GitHub Release extension packages with SHA-256 checksums without requiring git or make.",
+    "pr": 84
+  },
+  {
+    "date": "2026-12-24",
     "title": "Manager",
     "description": "Added full uninstall support for all installed Nomon extensions, including legacy extensions no longer in the repository, with safe removal and automatic list refresh.",
     "pr": 83
