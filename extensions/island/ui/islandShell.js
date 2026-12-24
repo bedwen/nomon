@@ -24,7 +24,7 @@ import {ISLAND_THEME_CLASSES} from '../logic/themeLogic.js';
 import {CHROME_OPTIONS, IslandGeometryCalculator} from './islandGeometry.js';
 import {IslandInteractionController} from './islandInteractionController.js';
 import {IslandRevealController} from './islandRevealController.js';
-import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
+import {getHorizontalChrome, getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 export class IslandShell {
     constructor(tracker, settings, {
@@ -73,6 +73,7 @@ export class IslandShell {
             pushBannerView,
             getPrimaryMonitor: () => Main.layoutManager.primaryMonitor,
             getScaleFactor: () => getScaleFactor(this._pill),
+            getSurfaceHorizontalChrome: () => getHorizontalChrome(this._surface),
             isActorAlive,
             measurePreferredHeight,
         });

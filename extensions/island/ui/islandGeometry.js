@@ -78,6 +78,7 @@ export class IslandGeometryCalculator {
         pushBannerView = null,
         getPrimaryMonitor = () => null,
         getScaleFactor = () => 1,
+        getSurfaceHorizontalChrome = () => 0,
         isActorAlive = defaultIsActorAlive,
         measurePreferredHeight = defaultMeasurePreferredHeight,
     } = {}) {
@@ -88,6 +89,7 @@ export class IslandGeometryCalculator {
         this._pushBannerView = pushBannerView;
         this._getPrimaryMonitor = getPrimaryMonitor;
         this._getScaleFactor = getScaleFactor;
+        this._getSurfaceHorizontalChrome = getSurfaceHorizontalChrome;
         this._isActorAlive = isActorAlive;
         this._measurePreferredHeight = measurePreferredHeight;
 
@@ -387,8 +389,12 @@ export class IslandGeometryCalculator {
         if (mode === 'expanded') {
             const minExpandedWidth = this._measureMinWidth(this._expandedView?.actor);
             const rawHeaderWidth = this._expandedView?.getMinHeaderWidth?.();
+            const rawSurfaceChrome = this._getSurfaceHorizontalChrome?.();
+            const surfaceChrome = Number.isFinite(rawSurfaceChrome) && rawSurfaceChrome > 0
+                ? Math.ceil(rawSurfaceChrome)
+                : 0;
             const headerWidth = Number.isFinite(rawHeaderWidth) && rawHeaderWidth > 0
-                ? Math.ceil(rawHeaderWidth)
+                ? Math.ceil(rawHeaderWidth) + surfaceChrome
                 : 0;
             width = Math.max(expandedBase, minExpandedWidth, headerWidth);
             const preferred = this._expandedView?.getPreferredHeight?.(width);
