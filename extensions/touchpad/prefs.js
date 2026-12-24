@@ -748,6 +748,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             title: 'Live Finger Test',
             subtitle: 'Disabled. Turn on to stream live pointer coordinates from the touchpad helper.',
             active: false,
+            use_markup: false,
         });
         previewGroup.add(liveTestRow);
 

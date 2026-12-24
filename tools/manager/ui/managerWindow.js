@@ -1012,6 +1012,7 @@ export class NomonManagerWindow {
 
         this._enableSwitchRow = new Adw.SwitchRow({
             title: 'Enabled',
+            use_markup: false,
         });
         this._tracker.connect(this._enableSwitchRow, 'notify::active', () => {
             if (this._suppressDetailSwitch)
