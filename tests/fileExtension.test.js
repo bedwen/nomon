@@ -737,6 +737,70 @@ describe('Nomon File - triggerPolicy & layering', () => {
         assertEqual(matchesTriggerModifier(MASKS.ctrlMask | MASKS.altMask, 'ctrl-alt', MASKS), true);
     });
 
+    test('matchesTriggerModifier accepts SUPER_MASK-only, MOD4_MASK-only, and combined SUPER_MASK|MOD4_MASK while rejecting extra modifiers', async () => {
+        const SUPER_MASK = 0x4000000;
+        const MOD4_MASK = 0x40;
+        const CTRL_MASK = 1 << 2;
+        const SHIFT_MASK = 1 << 0;
+        const ALT_MASK = 1 << 3;
+        const CAPS_LOCK_MASK = 1 << 1;
+
+        const splitMasks = {
+            superMask: SUPER_MASK,
+            mod4Mask: MOD4_MASK,
+            ctrlMask: CTRL_MASK,
+            shiftMask: SHIFT_MASK,
+            altMask: ALT_MASK,
+        };
+        const combinedMasks = {
+            superMask: SUPER_MASK | MOD4_MASK,
+            ctrlMask: CTRL_MASK,
+            shiftMask: SHIFT_MASK,
+            altMask: ALT_MASK,
+        };
+
+        for (const masks of [splitMasks, combinedMasks]) {
+            // Single-bit and dual-bit Super/Mod4 pointer events all match 'super'
+            assertEqual(isTriggerButtonPress(RIGHT_MOUSE_BUTTON, SUPER_MASK, 'super', masks), true);
+            assertEqual(isTriggerButtonPress(RIGHT_MOUSE_BUTTON, MOD4_MASK, 'super', masks), true);
+            assertEqual(isTriggerButtonPress(RIGHT_MOUSE_BUTTON, SUPER_MASK | MOD4_MASK, 'super', masks), true);
+            assertEqual(isTriggerButtonPress(RIGHT_MOUSE_BUTTON, MOD4_MASK | CAPS_LOCK_MASK, 'super', masks), true);
+            assertEqual(isTriggerButtonPress(RIGHT_MOUSE_BUTTON, SUPER_MASK | CAPS_LOCK_MASK, 'super', masks), true);
+
+            // Non-matching cases for 'super': no modifiers, wrong button, or extra Ctrl/Shift/Alt
+            assertEqual(matchesTriggerModifier(0, 'super', masks), false);
+            assertEqual(matchesTriggerModifier(CAPS_LOCK_MASK, 'super', masks), false);
+            assertEqual(isTriggerButtonPress(1, SUPER_MASK, 'super', masks), false);
+            assertEqual(matchesTriggerModifier(SUPER_MASK | CTRL_MASK, 'super', masks), false);
+            assertEqual(matchesTriggerModifier(MOD4_MASK | SHIFT_MASK, 'super', masks), false);
+            assertEqual(matchesTriggerModifier(SUPER_MASK | MOD4_MASK | ALT_MASK, 'super', masks), false);
+
+            // Other presets still require exact modifiers and reject Super or Mod4
+            assertEqual(matchesTriggerModifier(CTRL_MASK | SHIFT_MASK, 'ctrl-shift', masks), true);
+            assertEqual(matchesTriggerModifier(CTRL_MASK | SHIFT_MASK | SUPER_MASK, 'ctrl-shift', masks), false);
+            assertEqual(matchesTriggerModifier(CTRL_MASK | SHIFT_MASK | MOD4_MASK, 'ctrl-shift', masks), false);
+            assertEqual(matchesTriggerModifier(CTRL_MASK, 'ctrl-shift', masks), false);
+            assertEqual(matchesTriggerModifier(ALT_MASK | SHIFT_MASK | MOD4_MASK, 'alt-shift', masks), false);
+            assertEqual(matchesTriggerModifier(CTRL_MASK | ALT_MASK | SUPER_MASK, 'ctrl-alt', masks), false);
+        }
+
+        // Zero super masks safely reject 'super'
+        assertEqual(matchesTriggerModifier(SUPER_MASK | MOD4_MASK, 'super', {
+            superMask: 0,
+            mod4Mask: 0,
+            ctrlMask: CTRL_MASK,
+            shiftMask: SHIFT_MASK,
+            altMask: ALT_MASK,
+        }), false);
+
+        const serviceSrc = await readTextFile('extensions/file/services/triggerService.js');
+        assert(
+            serviceSrc.includes('superMask: Clutter.ModifierType.SUPER_MASK') &&
+            serviceSrc.includes('mod4Mask: Clutter.ModifierType.MOD4_MASK'),
+            'triggerService.js must pass SUPER_MASK and MOD4_MASK in getModifierMasks()'
+        );
+    });
+
     test('enforces strict unidirectional architecture inside extensions/file/', async () => {
         const [logicFiles, serviceFiles, uiFiles] = await Promise.all([
             listDirectory('extensions/file/logic'),

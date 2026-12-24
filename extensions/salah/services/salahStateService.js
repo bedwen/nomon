@@ -308,7 +308,7 @@ export class SalahStateService {
             {includeSunrise: false}
         );
 
-        this._scheduleCache = {key: cacheKey, todayTimes, candidates};
+        this._scheduleCache = {key: cacheKey, todayTimes, tomorrowTimes, candidates};
         return this._scheduleCache;
     }
 
@@ -360,14 +360,17 @@ export class SalahStateService {
 
         const calcConfig = this._getCalcConfig();
         let todayTimes = null;
+        let tomorrowTimes = null;
         let next = null;
 
         try {
             const schedule = this._getOrComputeSchedule(dateKey, year, month, day, calcConfig);
             todayTimes = schedule.todayTimes;
+            tomorrowTimes = schedule.tomorrowTimes;
             next = findNextPrayerFromCandidates(nowMs, schedule.candidates);
         } catch {
             todayTimes = null;
+            tomorrowTimes = null;
             next = null;
         }
 
@@ -375,10 +378,21 @@ export class SalahStateService {
         const formatTime = ms => formatLocalPrayerTime(ms, clockFormat);
 
         if (todayTimes) {
+            const notificationPrayerTimes = (
+                tomorrowTimes &&
+                typeof todayTimes.fajr === 'number' &&
+                Number.isFinite(todayTimes.fajr) &&
+                typeof tomorrowTimes.fajr === 'number' &&
+                Number.isFinite(tomorrowTimes.fajr) &&
+                nowMs > todayTimes.fajr + 60_000
+            )
+                ? {...todayTimes, fajr: tomorrowTimes.fajr}
+                : todayTimes;
+
             this._notificationService?.evaluateAndNotify({
                 nowMs,
                 dateKey,
-                prayerTimes: todayTimes,
+                prayerTimes: notificationPrayerTimes,
                 formatTime,
                 reminderEnabled: cfg.reminderEnabled,
                 reminderMinutes: cfg.reminderMinutes,

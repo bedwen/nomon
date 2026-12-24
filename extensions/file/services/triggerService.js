@@ -12,10 +12,11 @@ import {RIGHT_MOUSE_BUTTON, isTriggerButtonPress} from '../logic/triggerPolicy.j
 
 function getModifierMasks() {
     return {
-        superMask: Clutter.ModifierType.SUPER_MASK | (Clutter.ModifierType.MOD4_MASK ?? 0),
-        ctrlMask: Clutter.ModifierType.CONTROL_MASK,
-        shiftMask: Clutter.ModifierType.SHIFT_MASK,
-        altMask: Clutter.ModifierType.MOD1_MASK,
+        superMask: Clutter.ModifierType.SUPER_MASK ?? 0,
+        mod4Mask: Clutter.ModifierType.MOD4_MASK ?? 0,
+        ctrlMask: Clutter.ModifierType.CONTROL_MASK ?? 0,
+        shiftMask: Clutter.ModifierType.SHIFT_MASK ?? 0,
+        altMask: Clutter.ModifierType.MOD1_MASK ?? 0,
     };
 }
 

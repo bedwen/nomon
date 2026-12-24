@@ -360,6 +360,62 @@ export class WindowInsetService {
             if (this._isAutoPadEnabled() && isWindowMaximized(metaWindow))
                 this._scheduleApply(metaWindow, TILE_SLOTS.FILL, {fromAutoMaximize: true});
         });
+
+        if (this._windowManager && typeof this._windowManager.connect === 'function') {
+            scope.connect(this._windowManager, 'map', (_wm, actor) => {
+                this._handleAutoPadWindowMap(scope, actor);
+            });
+        }
+    }
+
+    _handleAutoPadWindowMap(parentScope, actor) {
+        if (this._tracker.disposed || !this._isAutoPadEnabled() || isObjectDisposed(actor))
+            return;
+
+        const metaWindow = typeof actor.get_meta_window === 'function'
+            ? actor.get_meta_window()
+            : null;
+        if (!metaWindow || isObjectDisposed(metaWindow))
+            return;
+
+        this._trackWindow(metaWindow);
+
+        const trySchedule = () => {
+            if (this._tracker.disposed || !this._isAutoPadEnabled() || isObjectDisposed(metaWindow))
+                return;
+            if (
+                this._grabbedWindows.has(metaWindow) ||
+                this._adjustingWindows.has(metaWindow) ||
+                this._pendingWindows.has(metaWindow) ||
+                this._paddedMaximized.has(metaWindow) ||
+                this._managedSlots.has(metaWindow)
+            )
+                return;
+            if (isWindowMaximized(metaWindow))
+                this._scheduleApply(metaWindow, TILE_SLOTS.FILL, {fromAutoMaximize: true});
+        };
+
+        trySchedule();
+
+        if (
+            this._paddedMaximized.has(metaWindow) ||
+            this._managedSlots.has(metaWindow) ||
+            typeof actor.connect !== 'function'
+        )
+            return;
+
+        const actorScope = parentScope.createScope();
+        try {
+            actorScope.connect(actor, 'first-frame', () => {
+                actorScope.dispose();
+                trySchedule();
+            });
+            actorScope.connect(actor, 'destroy', () => {
+                actorScope.dispose();
+            });
+        } catch {
+            actorScope.dispose();
+        }
     }
 
     _detachAutoPadTracking() {

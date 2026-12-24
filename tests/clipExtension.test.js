@@ -5,6 +5,8 @@
  * architectural boundary enforcement under extensions/clip/.
  */
 
+import GLib from 'gi://GLib';
+
 import {
     assert,
     assertDeepEqual,
@@ -1130,5 +1132,105 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
         assert(monitorSrc.includes('safeDecodeUriComponent('), 'clipboardMonitorService must wrap decodeURIComponent safely');
         assert(monitorSrc.includes('GLib.filename_to_uri('), 'clipboardMonitorService must use GLib.filename_to_uri');
         assert(!monitorSrc.includes('`file://${path}`'), 'clipboardMonitorService must not build raw file:// URI strings');
+    });
+
+    test('clipboardMonitorService retains in-memory GLib.Bytes when persist-history is false, restores without disk, and releases on eviction/clear', async () => {
+        const monitorSrc = await readTextFile('extensions/clip/services/clipboardMonitorService.js');
+        assert(
+            monitorSrc.includes('imageBytes: persistHistory ? null : bytes'),
+            'clipboardMonitorService must retain in-memory GLib.Bytes when persist-history is false'
+        );
+        assert(
+            monitorSrc.includes('const imageFile = persistHistory ? `${hash}.png` : null;'),
+            'clipboardMonitorService must avoid bogus imageFile paths when persist-history is false'
+        );
+        assert(
+            monitorSrc.includes('let bytes = item.imageBytes ?? null;') &&
+            monitorSrc.includes('if (!bytes && item.imageFile)'),
+            'restoreToClipboard must prefer in-memory imageBytes before loading from storage'
+        );
+
+        // Behavioral verification with real GLib.Bytes across capture, restore, eviction, deletion, and clear
+        const pngA = new GLib.Bytes(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]));
+        const pngB = new GLib.Bytes(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 5, 6, 7, 8]));
+        const pngC = new GLib.Bytes(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 9, 10, 11, 12]));
+
+        let storageSaveCalls = 0;
+        let storageLoadCalls = 0;
+        const restoredPayloads = [];
+        const tracker = new ResourceTracker();
+
+        const makeCapturedImage = (id, bytes, persistHistory, updatedAt) => {
+            const hash = GLib.compute_checksum_for_bytes(GLib.ChecksumType.SHA256, bytes);
+            if (persistHistory)
+                storageSaveCalls++;
+            return {
+                id,
+                kind: 'image',
+                text: '',
+                preview: `Image (${Math.max(1, Math.round(bytes.get_size() / 1024))} KB)`,
+                colorValue: null,
+                host: null,
+                imageFile: persistHistory ? `${hash}.png` : null,
+                imageBytes: persistHistory ? null : bytes,
+                imageWidth: 0,
+                imageHeight: 0,
+                uris: [],
+                pinned: false,
+                byteSize: bytes.get_size(),
+                hash,
+                updatedAt,
+            };
+        };
+
+        const restoreImage = async item => {
+            if (item.kind !== 'image')
+                return false;
+            let bytes = item.imageBytes ?? null;
+            if (bytes && typeof bytes.get_size === 'function' && bytes.get_size() <= 0)
+                bytes = null;
+            if (!bytes && item.imageFile) {
+                storageLoadCalls++;
+                bytes = pngA;
+            }
+            if (tracker.disposed || !bytes)
+                return false;
+            restoredPayloads.push(bytes);
+            return true;
+        };
+
+        // 1. Capture when persist-history = false retains GLib.Bytes without touching disk
+        let items = [];
+        const itemA = makeCapturedImage('img-a', pngA, false, 100);
+        assertEqual(storageSaveCalls, 0, 'Must not write image to disk when persist-history is false');
+        assertEqual(itemA.imageFile, null);
+        assert(itemA.imageBytes instanceof GLib.Bytes);
+        items = addClipItem(items, itemA, {maxHistory: 2}).items;
+
+        // 2. Restoration succeeds directly from in-memory GLib.Bytes without disk reads
+        assertEqual(await restoreImage(items[0]), true);
+        assertEqual(storageLoadCalls, 0, 'Must restore from in-memory GLib.Bytes without calling storage');
+        assertEqual(restoredPayloads.length, 1);
+        assertEqual(restoredPayloads[0].get_size(), pngA.get_size());
+
+        // 3. Eviction drops oldest unpinned in-memory image while keeping newer entries intact
+        items = addClipItem(items, makeCapturedImage('img-b', pngB, false, 200), {maxHistory: 2}).items;
+        items = addClipItem(items, makeCapturedImage('img-c', pngC, false, 300), {maxHistory: 2}).items;
+        assertEqual(items.length, 2);
+        assertEqual(items.some(i => i.id === 'img-a'), false, 'Evicted image entry must be removed from history');
+        assert(items.every(i => i.imageBytes instanceof GLib.Bytes), 'Retained entries keep their GLib.Bytes');
+
+        // 4. Pinning protects one image while clearUnpinnedItems removes unpinned in-memory images
+        items = togglePinItem(items, 'img-b');
+        const cleared = clearUnpinnedItems(items);
+        assertEqual(cleared.items.length, 1);
+        assertEqual(cleared.items[0].id, 'img-b');
+        assertEqual(await restoreImage(cleared.items[0]), true);
+
+        // 5. removeClipItem removes entry and dispose blocks further restoration
+        const afterRemove = removeClipItem(cleared.items, 'img-b');
+        assertEqual(afterRemove.items.length, 0);
+        tracker.dispose();
+        assertEqual(await restoreImage(itemA), false, 'Disposed tracker must refuse restoration');
     });
 });

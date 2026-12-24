@@ -433,11 +433,11 @@ export class ShelfDropOverlay {
         this._keyScope?.dispose();
         this._keyScope = null;
 
-        if (reason === 'cancel') {
+        if (reason === 'cancel')
             this._cancelledCurrentDrag = true;
-            if (isActorAlive(this._dropStrip))
-                this._dropStrip.visible = false;
-        }
+
+        if ((reason === 'cancel' || reason === 'drop') && isActorAlive(this._dropStrip))
+            this._dropStrip.visible = false;
 
         const result = this._machine.endDrag(reason);
         if (!result.changed)

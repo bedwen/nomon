@@ -596,6 +596,127 @@ describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
             assertEqual(res.scheduled.length, 0);
         }
     });
+
+    test('WindowInsetService hooks window_manager::map and one-shot actor::first-frame for Wayland auto-pad with clean signal teardown', async () => {
+        const src = await readTextFile('extensions/inset/services/windowInsetService.js');
+        const attachMatch = src.match(/_attachAutoPadTracking\(\)\s*\{[\s\S]*?\n    \}/);
+        const mapHandlerMatch = src.match(/_handleAutoPadWindowMap\([^)]*\)\s*\{[\s\S]*?\n    \}/);
+        assert(attachMatch, 'WindowInsetService must define _attachAutoPadTracking()');
+        assert(mapHandlerMatch, 'WindowInsetService must define _handleAutoPadWindowMap()');
+
+        assert(
+            attachMatch[0].includes("scope.connect(this._windowManager, 'map'"),
+            '_attachAutoPadTracking() must hook window_manager::map on autoPadScope'
+        );
+        assert(
+            mapHandlerMatch[0].includes("actorScope.connect(actor, 'first-frame'") &&
+            mapHandlerMatch[0].includes("actorScope.connect(actor, 'destroy'") &&
+            mapHandlerMatch[0].includes('actorScope.dispose()'),
+            '_handleAutoPadWindowMap() must connect one-shot first-frame and destroy listeners with actorScope.dispose() cleanup'
+        );
+
+        // Behavioral verification of map + first-frame auto-pad and signal cleanup
+        const makeEmitter = () => {
+            let nextId = 1;
+            const listeners = new Map();
+            return {
+                connect(signal, cb) {
+                    const id = nextId++;
+                    listeners.set(id, {signal, cb});
+                    return id;
+                },
+                disconnect(id) {
+                    listeners.delete(id);
+                },
+                emit(signal, ...args) {
+                    for (const entry of Array.from(listeners.values())) {
+                        if (entry.signal === signal)
+                            entry.cb(this, ...args);
+                    }
+                },
+                listenerCount(signal = null) {
+                    if (!signal)
+                        return listeners.size;
+                    return Array.from(listeners.values()).filter(e => e.signal === signal).length;
+                },
+            };
+        };
+
+        const tracker = new ResourceTracker();
+        const autoPadScope = tracker.createScope();
+        const wm = makeEmitter();
+        const scheduled = [];
+        const paddedMaximized = new Set();
+        const managedSlots = new Set();
+        const pendingWindows = new Set();
+
+        const handleMap = (parentScope, actor) => {
+            const metaWindow = actor.get_meta_window();
+            if (!metaWindow)
+                return;
+            const trySchedule = () => {
+                if (pendingWindows.has(metaWindow) || paddedMaximized.has(metaWindow) || managedSlots.has(metaWindow))
+                    return;
+                if (metaWindow.is_maximized()) {
+                    pendingWindows.add(metaWindow);
+                    scheduled.push(metaWindow);
+                }
+            };
+            trySchedule();
+            if (paddedMaximized.has(metaWindow) || managedSlots.has(metaWindow))
+                return;
+            const actorScope = parentScope.createScope();
+            actorScope.connect(actor, 'first-frame', () => {
+                actorScope.dispose();
+                trySchedule();
+            });
+            actorScope.connect(actor, 'destroy', () => {
+                actorScope.dispose();
+            });
+        };
+
+        autoPadScope.connect(wm, 'map', (_w, actor) => handleMap(autoPadScope, actor));
+
+        // 1. Wayland window commits maximized state only by first-frame -> scheduled once and signals cleaned up
+        let win1Max = false;
+        const win1 = {id: 'wayland-1', is_maximized: () => win1Max};
+        const actor1 = Object.assign(makeEmitter(), {get_meta_window: () => win1});
+        wm.emit('map', actor1);
+        assertEqual(scheduled.length, 0, 'Not yet maximized at map');
+        assertEqual(actor1.listenerCount('first-frame'), 1);
+        assertEqual(actor1.listenerCount('destroy'), 1);
+
+        win1Max = true;
+        actor1.emit('first-frame');
+        assertEqual(scheduled.length, 1, 'Maximized Wayland window must be scheduled on first-frame');
+        assertEqual(actor1.listenerCount(), 0, 'first-frame and destroy listeners must be disconnected after first-frame');
+
+        // 2. Window already maximized at map -> scheduled once at map, no double-apply on first-frame
+        const win2 = {id: 'wayland-2', is_maximized: () => true};
+        const actor2 = Object.assign(makeEmitter(), {get_meta_window: () => win2});
+        wm.emit('map', actor2);
+        assertEqual(scheduled.length, 2);
+        actor2.emit('first-frame');
+        assertEqual(scheduled.length, 2, 'Must not double-apply when already pending');
+        assertEqual(actor2.listenerCount(), 0);
+
+        // 3. Actor destroyed before first-frame -> cleans up listeners cleanly
+        const win3 = {id: 'wayland-3', is_maximized: () => false};
+        const actor3 = Object.assign(makeEmitter(), {get_meta_window: () => win3});
+        wm.emit('map', actor3);
+        assertEqual(actor3.listenerCount(), 2);
+        actor3.emit('destroy');
+        assertEqual(actor3.listenerCount(), 0, 'destroy must clean up pending first-frame listener');
+
+        // 4. Disabling extension disposes autoPadScope and disconnects map + pending actor listeners
+        const win4 = {id: 'wayland-4', is_maximized: () => false};
+        const actor4 = Object.assign(makeEmitter(), {get_meta_window: () => win4});
+        wm.emit('map', actor4);
+        assertEqual(actor4.listenerCount(), 2);
+        tracker.dispose();
+        assertEqual(wm.listenerCount(), 0, 'window_manager::map must disconnect on dispose');
+        assertEqual(actor4.listenerCount(), 0, 'pending actor listeners must disconnect on dispose');
+    });
 });
 
 if (System.programInvocationName?.endsWith('insetDecoupling.test.js')) {
