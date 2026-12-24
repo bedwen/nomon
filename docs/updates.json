@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-24",
+    "title": "Manager & Preferences",
+    "description": "Fixed text rendering in Nomon Manager and the File, Inset, and Touchpad preferences windows so dynamic status messages, device names, and conflict warnings containing special characters like &, <, or > display cleanly as plain text.",
+    "pr": 86
+  },
+  {
+    "date": "2026-12-24",
     "title": "Touchpad (Beta · Experimental)",
     "description": "Hardened Nomon Touchpad's optional udev rule from uaccess (rw-) to a strict read-only GROUP=\"nomon-touchpad\", MODE=\"0640\" (crw-r-----) permission model with zero write or click-injection access and zero keyboard/input-group membership.",
     "pr": 85
