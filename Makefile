@@ -5,7 +5,7 @@ SQUOTE := '
 # Single-quote each token for bash so globs and shell metacharacters cannot expand or inject
 EXT_ARGS = $(foreach t,$(EXT_TARGETS),'$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(t))')
 
-.PHONY: help new build install uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
+.PHONY: help new build install update uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
 
 help:
 	@echo "Nomon — Zero-Dependency GNOME Shell Extension Infrastructure"
@@ -14,6 +14,7 @@ help:
 	@echo "  make new NAME=slug [TITLE=\"Name\"]       Scaffold a new extension"
 	@echo "  make build [EXT=slug | EXTS=\"a b\"]      Build all or selected extension(s) into dist/"
 	@echo "  make install [EXT=slug | EXTS=\"a b\"]    Install core extensions (or selected; EXTS=all includes experimental)"
+	@echo "  make update                             Pull latest changes and update only currently installed extensions"
 	@echo "  make uninstall EXT=slug | EXTS=\"a b\"    Uninstall selected extension(s) (or EXTS=all)"
 	@echo "  make pack [EXT=slug | EXTS=\"a b\"]       Package all or selected extension(s) as .shell-extension.zip"
 	@echo "  make check                              Run sync I/O, monkey-patch, and schema checks"
@@ -37,6 +38,9 @@ build:
 
 install:
 	@./scripts/build.sh --install $(if $(EXT_TARGETS),-- $(EXT_ARGS))
+
+update:
+	@./scripts/update.sh
 
 uninstall:
 	@$(if $(EXT_TARGETS),./scripts/build.sh --uninstall -- $(EXT_ARGS),echo 'Usage: make uninstall EXT=slug | EXTS="slug1 slug2" | EXTS=all' >&2; exit 1)

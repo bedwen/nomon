@@ -772,19 +772,23 @@ make install</code></pre>
           <li>Run <code>make ui</code> to open Nomon Manager and enable the modules you want.</li>
           <li>Log out and back in on Wayland so GNOME Shell loads the installed extensions.</li>
         </ol>
-        <p class="install-uninstall">Need to remove modules? Run <code>make uninstall EXT=&lt;slug&gt;</code> or <code>make uninstall EXTS="island inset"</code> at any time for a clean uninstall.</p>
+        <p class="install-uninstall">Already cloned? Run <code>make update</code> to fast-forward pull and rebuild only your currently installed extensions. Need to remove modules? Run <code>make uninstall EXT=&lt;slug&gt;</code> or <code>make uninstall EXTS="island inset"</code> at any time.</p>
 
         <div class="install-releases">
           <div class="install-releases-head">
             <div>
-              <h3>Standalone release packages</h3>
-              <p>Download individual <code>.shell-extension.zip</code> archives and <code>SHA256SUMS.txt</code> from GitHub Releases if you prefer installing without cloning the repository.</p>
+              <h3>Standalone release installer &amp; packages</h3>
+              <p>Install or update directly from GitHub Releases without <code>git</code> or <code>make</code> using <code>scripts/install.sh</code> (verifies <code>SHA256SUMS.txt</code> before installing), or download individual <code>.shell-extension.zip</code> archives manually.</p>
             </div>
             <a class="text-link" href="https://github.com/bedwen/nomon/releases" target="_blank" rel="noopener noreferrer">Browse GitHub Releases ↗</a>
           </div>
           <div class="install-line">
-            <pre><code>gnome-extensions install &lt;uuid&gt;.shell-extension.zip</code></pre>
-            <button class="copy-btn" type="button" data-copy="gnome-extensions install <uuid>.shell-extension.zip">Copy</button>
+            <pre><code>./scripts/install.sh --update   # or --core, --all, --ext island,inset, --tag vX.Y.Z, --dry-run</code></pre>
+            <button class="copy-btn" type="button" data-copy="./scripts/install.sh --update">Copy</button>
+          </div>
+          <div class="install-line">
+            <pre><code>gnome-extensions install --force &lt;uuid&gt;.shell-extension.zip</code></pre>
+            <button class="copy-btn" type="button" data-copy="gnome-extensions install --force <uuid>.shell-extension.zip">Copy</button>
           </div>
         </div>
 
@@ -845,7 +849,8 @@ make install</code></pre>
               </svg>
             </div>
 
-            <pre class="cmd-list"><code>make ui                    <span class="cmd-dim"># Open Nomon Manager</span>
+            <pre class="cmd-list"><code>make update                <span class="cmd-dim"># Pull latest changes and update installed extensions</span>
+make ui                    <span class="cmd-dim"># Open Nomon Manager</span>
 make focus                 <span class="cmd-dim"># Open standalone Focus app</span>
 make install-focus-app     <span class="cmd-dim"># Install launcher and .desktop entry</span>
 make check &amp;&amp; make test    <span class="cmd-dim"># Static checks and unit tests</span>
