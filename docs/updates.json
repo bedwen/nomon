@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-24",
+    "title": "Core Extensions",
+    "description": "Fixed Super + Right-Click triggering in File, automatic inset padding for newly opened maximized Wayland windows in Inset, in-memory image restoration in Clip, live-test error display in Touchpad preferences, and edge-case reliability in Island and Salah.",
+    "pr": 92
+  },
+  {
+    "date": "2026-12-24",
     "title": "Manager & Website",
     "description": "Fixed release-channel badge display for experimental extensions and added a centered loading spinner on Nomon Manager startup. Updated the website hero description and Manager preview badges so all eight extensions display consistently.",
     "pr": 91
