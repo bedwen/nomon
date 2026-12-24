@@ -45,6 +45,7 @@ import './shellMenuAlignment.test.js';
 import './updatesChangelog.test.js';
 import './shelfExtension.test.js';
 import './buildInstall.test.js';
+import './updateInstall.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

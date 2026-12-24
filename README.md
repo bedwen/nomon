@@ -58,24 +58,46 @@ make install EXTS="island inset"
 make install EXT=island,salah
 make install EXTS=all
 
-# 2. Launch the native GTK 4 / Libadwaita extension manager
+# 2. Update only currently installed extensions after pulling latest changes
+make update
+
+# 3. Launch the native GTK 4 / Libadwaita extension manager
 make ui
 
-# 3. Launch the standalone GTK 4 / Libadwaita Focus app
+# 4. Launch the standalone GTK 4 / Libadwaita Focus app
 make focus
 
-# 4. Run static quality checks and GJS unit tests (covers all extensions, including experimental)
+# 5. Run static quality checks and GJS unit tests (covers all extensions, including experimental)
 make check && make test
 ```
 
-### Standalone Release Downloads
+### Standalone Release Downloads & Updater
 
-Pre-packaged per-extension `.shell-extension.zip` archives and `SHA256SUMS.txt` checksums are published automatically on [GitHub Releases](https://github.com/bedwen/nomon/releases) for every version tag:
+Pre-packaged per-extension `.shell-extension.zip` archives and `SHA256SUMS.txt` checksums are published automatically on [GitHub Releases](https://github.com/bedwen/nomon/releases) for every version tag.
+
+You can install or update directly from GitHub Releases without `git` or `make` using `scripts/install.sh` (verifies `SHA256SUMS.txt` before installing):
+
+```bash
+# Update only currently installed @nomon.local extensions from the latest release
+./scripts/install.sh --update
+
+# Install specific extension(s), core extensions, or all release extensions
+./scripts/install.sh --ext island,inset
+./scripts/install.sh --core
+./scripts/install.sh --all
+
+# Pin a specific release tag or preview changes with --dry-run
+./scripts/install.sh --update --tag v1.0.0 --dry-run
+```
+
+Or download and verify individual archives manually:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS.txt
-gnome-extensions install <uuid>.shell-extension.zip
+gnome-extensions install --force <uuid>.shell-extension.zip
 ```
+
+On Wayland, log out and log back in after installing or updating so GNOME Shell reloads the extensions.
 
 ### All `Makefile` Commands
 
@@ -83,6 +105,7 @@ gnome-extensions install <uuid>.shell-extension.zip
 make new NAME=slug [TITLE="Name"]       # Scaffold a new extension
 make build [EXT=slug | EXTS="a b"]      # Build all (including experimental) or selected extension(s) into dist/
 make install [EXT=slug | EXTS="a b"]    # Install core extensions (opt in via EXT=salah, EXTS="island salah", or EXTS=all)
+make update                             # Fast-forward pull and rebuild/reinstall only currently installed extensions
 make uninstall EXT=slug | EXTS="a b"    # Uninstall selected extension(s) (or EXTS=all)
 make pack [EXT=slug | EXTS="a b"]       # Package all (including experimental) or selected extension(s) as .shell-extension.zip
 make check                              # Run sync I/O, monkey-patch, layering, docs, and schema checks across all extensions

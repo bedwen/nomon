@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXTENSIONS_DIR="$ROOT_DIR/extensions"
 SHARED_DIR="$ROOT_DIR/shared"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
-INSTALL_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
+INSTALL_BASE="${NOMON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions}"
 
 MODE="build"
 INCLUDE_ALL=0
