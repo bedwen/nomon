@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-12-24",
+    "title": "Manager",
+    "description": "Added full uninstall support for all installed Nomon extensions, including legacy extensions no longer in the repository, with safe removal and automatic list refresh.",
+    "pr": 83
+  },
+  {
     "date": "2026-12-23",
     "title": "Shelf & Island",
     "description": "Added Nomon Shelf, an offline drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 configurable slots and optional Nomon Island drop-shelf integration.",
