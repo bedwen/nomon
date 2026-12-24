@@ -897,9 +897,30 @@ export class NomonManagerWindow {
             vexpand: true,
         });
 
-        // Blank placeholder shown before the first renderState() completes so
-        // startup never flashes "No Nomon Extensions Found".
-        this._detailStack.add_named(new Gtk.Box(), 'loading');
+        // Centered spinner shown before the first renderState() completes so
+        // startup never appears blank or flashes "No Nomon Extensions Found".
+        const loadingBox = new Gtk.Box({
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.CENTER,
+            hexpand: true,
+            vexpand: true,
+        });
+        const loadingSpinner = Adw.Spinner
+            ? new Adw.Spinner({
+                halign: Gtk.Align.CENTER,
+                valign: Gtk.Align.CENTER,
+                width_request: 32,
+                height_request: 32,
+            })
+            : new Gtk.Spinner({
+                spinning: true,
+                halign: Gtk.Align.CENTER,
+                valign: Gtk.Align.CENTER,
+                width_request: 32,
+                height_request: 32,
+            });
+        loadingBox.append(loadingSpinner);
+        this._detailStack.add_named(loadingBox, 'loading');
 
         this._emptyDetailPage = new Adw.StatusPage({
             icon_name: 'application-x-addon-symbolic',
