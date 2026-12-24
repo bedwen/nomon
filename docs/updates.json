@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-24",
+    "title": "Manager & Website",
+    "description": "Fixed release-channel badge display for experimental extensions and added a centered loading spinner on Nomon Manager startup. Updated the website hero description and Manager preview badges so all eight extensions display consistently.",
+    "pr": 91
+  },
+  {
+    "date": "2026-12-24",
     "title": "Shelf",
     "description": "Improved drag-and-drop transfer limits, local session security, symlink-safe cache cleanup, text preview sanitization, and tooltip lifecycle management for Nomon Shelf and its Island integration.",
     "pr": 87
