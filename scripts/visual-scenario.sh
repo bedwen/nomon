@@ -187,7 +187,7 @@ _actor_matches_visible() {
             const shown = Boolean(target.visible) && target.opacity > 0 && w > 0 && h > 0;
             return shown ? 'visible' : 'hidden';
         })();")"
-    if printf '%s\n' "$eval_out" | grep -qE "^\(true,[[:space:]]*['\"]?visible['\"]?\)"; then
+    if printf '%s\n' "$eval_out" | grep -qE "^\(true,[[:space:]]*['\"]{0,2}visible['\"]{0,2}\)[[:space:]]*$"; then
         return 0
     fi
     return 1
@@ -228,6 +228,31 @@ wait_for_actor() {
     done
     echo "[scenario] ERROR: Timed out after ${timeout_ms}ms waiting for actor ($label)" >&2
     return 1
+}
+
+wait_for_startup_settled() {
+    local timeout_ms="${1:-5000}"
+    local step_ms=200
+    local max_steps=$(( (timeout_ms + step_ms - 1) / step_ms ))
+    local eval_out
+    for _ in $(seq 1 "$max_steps"); do
+        if [[ "${GS_PID:-0}" != "0" ]] && ! kill -0 "$GS_PID" 2>/dev/null; then
+            echo "[scenario] ERROR: Headless GNOME Shell exited while waiting for startup animation to settle." >&2
+            return 1
+        fi
+        eval_out="$(shell_eval "
+            (() => {
+                const startingUp = Boolean(Main.layoutManager?._startingUp);
+                const overviewVisible = Boolean(Main.overview?.visible);
+                return (!startingUp && !overviewVisible) ? 'settled' : 'pending';
+            })();")"
+        if printf '%s\n' "$eval_out" | grep -qE "^\(true,[[:space:]]*['\"]{0,2}settled['\"]{0,2}\)[[:space:]]*$"; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "[scenario] WARN: Startup animation did not settle within ${timeout_ms}ms; continuing." >&2
+    return 0
 }
 
 # Validates a numeric scenario metric is non-empty, a positive integer, and < max.
@@ -308,7 +333,12 @@ close_wayland_test_window() {
 metrics_init() {
     local actor_class="${1:-}"
     local sw_render="false"
-    if [[ "${LIBGL_ALWAYS_SOFTWARE:-0}" == "1" || "${LIBGL_ALWAYS_SOFTWARE:-}" == "true" ]]; then
+    if [[ "${LIBGL_ALWAYS_SOFTWARE:-0}" == "1" \
+        || "${LIBGL_ALWAYS_SOFTWARE:-}" == "true" \
+        || "${GALLIUM_DRIVER:-}" == "llvmpipe" \
+        || "${GALLIUM_DRIVER:-}" == "softpipe" \
+        || "${MESA_LOADER_DRIVER_OVERRIDE:-}" == "llvmpipe" \
+        || "${MESA_LOADER_DRIVER_OVERRIDE:-}" == "swrast" ]]; then
         sw_render="true"
     fi
     # NOTE: Avoid literal backslash-n inside JS string literals here because
@@ -620,6 +650,7 @@ visual_harness_init() {
         return 1
     fi
 
+    wait_for_startup_settled 5000 || return 1
     sleep 1.5
     pointer_init || return 1
     pointer_move 640 500 || return 1
@@ -659,6 +690,7 @@ run_coexistence_scenario() {
     done
 
     visual_write_status "true" "ACTIVE"
+    wait_for_startup_settled 5000 || return 1
     sleep 1.5
     pointer_init || return 1
     pointer_move 640 500 || return 1

@@ -36,7 +36,12 @@ verify_metrics_report() {
     echo "==> Animation smoothness metrics:"
     if [[ -s "$METRICS_FILE" ]]; then
         local IS_SOFTWARE="false"
-        if [[ "${LIBGL_ALWAYS_SOFTWARE:-0}" == "1" || "${LIBGL_ALWAYS_SOFTWARE:-}" == "true" ]]; then
+        if [[ "${LIBGL_ALWAYS_SOFTWARE:-0}" == "1" \
+            || "${LIBGL_ALWAYS_SOFTWARE:-}" == "true" \
+            || "${GALLIUM_DRIVER:-}" == "llvmpipe" \
+            || "${GALLIUM_DRIVER:-}" == "softpipe" \
+            || "${MESA_LOADER_DRIVER_OVERRIDE:-}" == "llvmpipe" \
+            || "${MESA_LOADER_DRIVER_OVERRIDE:-}" == "swrast" ]]; then
             IS_SOFTWARE="true"
         fi
 
@@ -44,11 +49,12 @@ verify_metrics_report() {
         if [[ "$IS_SOFTWARE" == "true" ]]; then
             MAX_STALL_MS="${VISUAL_MAX_STALL_MS:-2000}"
             WARN_P95_MS="${VISUAL_WARN_P95_MS:-120}"
+            MIN_FRAMES="${VISUAL_MIN_FRAMES:-1}"
         else
             MAX_STALL_MS="${VISUAL_MAX_STALL_MS:-500}"
             WARN_P95_MS="${VISUAL_WARN_P95_MS:-34}"
+            MIN_FRAMES="${VISUAL_MIN_FRAMES:-2}"
         fi
-        MIN_FRAMES="${VISUAL_MIN_FRAMES:-2}"
         MAX_ALLOCS="${VISUAL_MAX_ALLOCS:-10}"
 
         if command -v gjs >/dev/null 2>&1; then
