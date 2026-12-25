@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 TMP_XDG_DIRS=()
 
 cleanup_tmp_xdg() {
     local dir
     for dir in "${TMP_XDG_DIRS[@]}"; do
-        [[ -n "$dir" && -d "$dir" ]] && rm -rf "$dir"
+        [[ -n "$dir" && -d "$dir" ]] && rm -rf -- "$dir"
     done
 }
 trap cleanup_tmp_xdg EXIT INT TERM
@@ -15,17 +19,13 @@ trap cleanup_tmp_xdg EXIT INT TERM
 create_isolated_xdg_root() {
     local root
     root="$(mktemp -d /tmp/nomon-visual-xdg.XXXXXX)"
-    mkdir -p "$root/data" "$root/config" "$root/cache" "$root/state"
+    mkdir -p -- "$root/data" "$root/config" "$root/cache" "$root/state"
     TMP_XDG_DIRS+=("$root")
     printf '%s\n' "$root"
 }
 
 discover_all_slugs() {
-    find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' 2>/dev/null \
-        | sort \
-        | while IFS= read -r meta_path; do
-            [[ -n "$meta_path" ]] && basename "$(dirname "$meta_path")"
-        done
+    nomon_discover_extension_slugs "$ROOT_DIR/extensions"
 }
 
 verify_metrics_report() {
@@ -152,16 +152,18 @@ verify_metrics_report() {
 
 run_visual_test() {
     local SLUG="$1"
+    nomon_validate_slug "$SLUG" || return 1
+
     local EXT_DIR="$ROOT_DIR/extensions/$SLUG"
     if [[ ! -f "$EXT_DIR/metadata.json" ]]; then
-        echo "Error: extensions/$SLUG/metadata.json not found." >&2
+        nomon_log_error "extensions/$SLUG/metadata.json not found."
         return 1
     fi
 
     local UUID
-    UUID="$(sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$EXT_DIR/metadata.json" | head -n 1)"
+    UUID="$(nomon_get_uuid "$EXT_DIR")"
     if [[ -z "$UUID" ]]; then
-        echo "Error: uuid not found in extensions/$SLUG/metadata.json." >&2
+        nomon_log_error "uuid not found in extensions/$SLUG/metadata.json."
         return 1
     fi
 
@@ -318,14 +320,15 @@ run_coexistence_test() {
     local SLUG_REGEX_PARTS=()
     local slug ext_dir uuid escaped_uuid
     for slug in "${SLUGS[@]}"; do
+        nomon_validate_slug "$slug" || return 1
         ext_dir="$ROOT_DIR/extensions/$slug"
         if [[ ! -f "$ext_dir/metadata.json" ]]; then
-            echo "Error: extensions/$slug/metadata.json not found." >&2
+            nomon_log_error "extensions/$slug/metadata.json not found."
             return 1
         fi
-        uuid="$(sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$ext_dir/metadata.json" | head -n 1)"
+        uuid="$(nomon_get_uuid "$ext_dir")"
         if [[ -z "$uuid" ]]; then
-            echo "Error: uuid not found in extensions/$slug/metadata.json." >&2
+            nomon_log_error "uuid not found in extensions/$slug/metadata.json."
             return 1
         fi
         UUIDS+=("$uuid")

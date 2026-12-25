@@ -14,6 +14,8 @@ import {assert, assertDeepEqual, assertEqual, describe, test} from './harness.js
 
 const ROOT_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_path();
 const BUILD_SH = GLib.build_filenamev([ROOT_DIR, 'scripts', 'build.sh']);
+const COMMON_SH = GLib.build_filenamev([ROOT_DIR, 'scripts', 'lib', 'common.sh']);
+const TEST_VISUAL_SH = GLib.build_filenamev([ROOT_DIR, 'scripts', 'test-visual.sh']);
 const CORE_UUIDS = [
     'clip@nomon.local',
     'file@nomon.local',
@@ -393,6 +395,225 @@ describe('Release Extension Zips Workflow Security', () => {
                 !block.includes('${{'),
                 'run: blocks must pass dynamic values via env: instead of interpolating ${{ ... }}'
             );
+        }
+    });
+});
+
+function runCommonBash(snippet, args = [], envMap = {}) {
+    const envArgs = Object.entries(envMap).map(([k, v]) => `${k}=${v}`);
+    const script = [
+        'set -euo pipefail',
+        'source "$1"',
+        'shift',
+        snippet,
+    ].join('\n');
+    return execCommand(['/usr/bin/env', ...envArgs, 'bash', '-c', script, '_', COMMON_SH, ...args]);
+}
+
+describe('Shared Shell Library (scripts/lib/common.sh)', () => {
+    test('supports idempotent double-sourcing without mutating caller shell options', async () => {
+        const res = await execCommand([
+            'bash',
+            '-c',
+            [
+                'set +e',
+                'before="$-"',
+                'source "$1"',
+                'source "$1"',
+                'after="$-"',
+                'printf "%s|%s\\n" "$before" "$after"',
+            ].join('\n'),
+            '_',
+            COMMON_SH,
+        ]);
+        assertEqual(res.ok, true, `Double-sourcing common.sh failed: ${res.stderr}`);
+        const [before, after] = res.stdout.trim().split('|');
+        assertEqual(after, before, 'Sourcing common.sh must not mutate caller shell options');
+    });
+
+    test('validates slugs, general UUIDs, and @nomon.local UUIDs strictly', async () => {
+        const validSlugs = ['a', 'island', 'quick-notes', 'ext2-alpha'];
+        for (const slug of validSlugs) {
+            const res = await runCommonBash('nomon_validate_slug "$1"', [slug]);
+            assertEqual(res.ok, true, `Expected valid slug "${slug}" to pass: ${res.stderr}`);
+        }
+
+        const invalidSlugs = [
+            '',
+            '-leading-dash',
+            '1digit-start',
+            'Upper',
+            'has space',
+            '../evil',
+            'sub/dir',
+            'semi;colon',
+            'a\nb',
+            'caf\u00e9',
+        ];
+        for (const slug of invalidSlugs) {
+            const res = await runCommonBash('nomon_validate_slug "$1"', [slug]);
+            assertEqual(res.ok, false, `Expected invalid slug "${slug}" to fail`);
+            assert(
+                res.stderr.includes('invalid extension slug'),
+                `Expected slug error message for "${slug}", got: ${res.stderr}`
+            );
+
+            const quietRes = await runCommonBash('nomon_validate_slug "$1" --quiet', [slug]);
+            assertEqual(quietRes.ok, false, `Expected quiet slug check for "${slug}" to fail`);
+            assertEqual(quietRes.stderr, '', `Expected --quiet to suppress stderr for "${slug}"`);
+        }
+
+        const validUuid = await runCommonBash('nomon_validate_uuid "$1"', ['island@nomon.local']);
+        assertEqual(validUuid.ok, true);
+        const badUuid = await runCommonBash('nomon_validate_uuid "$1"', ['../evil@nomon.local']);
+        assertEqual(badUuid.ok, false);
+
+        const strictOk = await runCommonBash('nomon_validate_nomon_uuid "$1"', ['salah@nomon.local']);
+        assertEqual(strictOk.ok, true);
+        const strictRejectsUpper = await runCommonBash('nomon_validate_nomon_uuid "$1"', ['Legacy_Ext@NOMON.LOCAL']);
+        assertEqual(strictRejectsUpper.ok, false, 'Strict @nomon.local validation must reject uppercase');
+        const compatAllowsLegacy = await runCommonBash('nomon_validate_nomon_uuid "$1" --compat', ['Legacy_Ext@NOMON.LOCAL']);
+        assertEqual(compatAllowsLegacy.ok, true, 'Compat @nomon.local validation must allow legacy case');
+        const compatRejectsForeign = await runCommonBash('nomon_validate_nomon_uuid "$1" --compat', ['other@example.org']);
+        assertEqual(compatRejectsForeign.ok, false, 'Compat @nomon.local validation must reject foreign domains');
+    });
+
+    test('splits CSV target lists with whitespace trimming and rejects malformed inputs', async () => {
+        const okRes = await runCommonBash('nomon_split_csv_targets "$1"', [' island , inset , salah ']);
+        assertEqual(okRes.ok, true, `Expected valid CSV to succeed: ${okRes.stderr}`);
+        assertDeepEqual(okRes.stdout.trim().split('\n'), ['island', 'inset', 'salah']);
+
+        const badInputs = ['', ',island', 'island,', 'island,,inset', 'island, ,inset', 'island\ninset'];
+        for (const raw of badInputs) {
+            const res = await runCommonBash('nomon_split_csv_targets "$1"', [raw]);
+            assertEqual(res.ok, false, `Expected malformed CSV "${raw}" to fail`);
+        }
+    });
+
+    test('resolves repo root, install base normalization, and required tool checks', async () => {
+        const rootRes = await runCommonBash('nomon_repo_root "$1"', [BUILD_SH]);
+        assertEqual(rootRes.ok, true, `nomon_repo_root failed: ${rootRes.stderr}`);
+        assertEqual(rootRes.stdout.trim(), ROOT_DIR);
+
+        const baseTrimRes = await runCommonBash('nomon_install_base', [], {NOMON_INSTALL_DIR: '/tmp/nomon ext dir/'});
+        assertEqual(baseTrimRes.ok, true);
+        assertEqual(baseTrimRes.stdout.trim(), '/tmp/nomon ext dir');
+
+        const baseRootRes = await runCommonBash('nomon_install_base', [], {NOMON_INSTALL_DIR: '/'});
+        assertEqual(baseRootRes.ok, true);
+        assertEqual(baseRootRes.stdout.trim(), '/');
+
+        const hasBash = await runCommonBash('nomon_require_cmd bash');
+        assertEqual(hasBash.ok, true);
+
+        const missingTool = await runCommonBash('nomon_require_cmd nomon-nonexistent-bin-xyz "Install it."');
+        assertEqual(missingTool.ok, false);
+        assert(
+            missingTool.stderr.includes('nomon-nonexistent-bin-xyz') && missingTool.stderr.includes('Install it.'),
+            `Expected hint in stderr, got: ${missingTool.stderr}`
+        );
+    });
+
+    test('discovers extensions, filters experimental metadata, and detects installed @nomon.local slugs in paths with spaces', async () => {
+        const tmpBase = GLib.dir_make_tmp('nomon-common-lib-XXXXXX');
+        const spacedRoot = GLib.build_filenamev([tmpBase, 'dir with spaces']);
+        const extDir = GLib.build_filenamev([spacedRoot, 'extensions']);
+        const installDir = GLib.build_filenamev([spacedRoot, 'installed extensions']);
+        try {
+            const writeJson = (dir, obj) => {
+                GLib.mkdir_with_parents(dir, 0o700);
+                GLib.file_set_contents(GLib.build_filenamev([dir, 'metadata.json']), JSON.stringify(obj));
+            };
+
+            writeJson(GLib.build_filenamev([extDir, 'alpha']), {uuid: 'alpha@nomon.local', name: 'Alpha'});
+            writeJson(GLib.build_filenamev([extDir, 'beta-exp']), {uuid: 'beta-exp@nomon.local', name: 'Beta', experimental: true});
+            writeJson(GLib.build_filenamev([extDir, 'gamma-exp']), {uuid: 'gamma-exp@nomon.local', name: 'Gamma (Experimental)'});
+            writeJson(GLib.build_filenamev([extDir, 'Invalid_Slug']), {uuid: 'bad@nomon.local', name: 'Bad'});
+            GLib.mkdir_with_parents(GLib.build_filenamev([extDir, 'no-meta']), 0o700);
+
+            const allRes = await runCommonBash('nomon_discover_extension_slugs "$1"', [extDir]);
+            assertEqual(allRes.ok, true, `discover all failed: ${allRes.stderr}`);
+            assertDeepEqual(allRes.stdout.trim().split('\n'), ['alpha', 'beta-exp', 'gamma-exp']);
+
+            const coreRes = await runCommonBash('nomon_discover_extension_slugs "$1" --core-only', [extDir]);
+            assertEqual(coreRes.ok, true, `discover --core-only failed: ${coreRes.stderr}`);
+            assertDeepEqual(coreRes.stdout.trim().split('\n'), ['alpha']);
+
+            const uuidRes = await runCommonBash('nomon_get_uuid "$1"', [GLib.build_filenamev([extDir, 'alpha'])]);
+            assertEqual(uuidRes.ok, true);
+            assertEqual(uuidRes.stdout.trim(), 'alpha@nomon.local');
+
+            GLib.mkdir_with_parents(GLib.build_filenamev([installDir, 'salah@nomon.local']), 0o700);
+            GLib.mkdir_with_parents(GLib.build_filenamev([installDir, 'clip@nomon.local']), 0o700);
+            GLib.mkdir_with_parents(GLib.build_filenamev([installDir, 'foreign@example.org']), 0o700);
+            GLib.file_set_contents(GLib.build_filenamev([installDir, 'file@nomon.local']), 'not-a-dir');
+
+            const installedRes = await runCommonBash('nomon_detect_installed_nomon_slugs "$1"', [installDir]);
+            assertEqual(installedRes.ok, true, `detect installed failed: ${installedRes.stderr}`);
+            assertDeepEqual(installedRes.stdout.trim().split('\n'), ['clip', 'salah']);
+        } finally {
+            removeDirRecursive(tmpBase);
+        }
+    });
+
+    test('refactored scripts reject invalid slugs in test-visual.sh and keep install.sh working standalone without lib/common.sh', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-standalone-install-XXXXXX');
+        try {
+            for (const badSlug of ['../evil', 'has space', 'Upper']) {
+                const res = await execCommand([TEST_VISUAL_SH, '--', badSlug]);
+                assertEqual(res.ok, false, `test-visual.sh must reject invalid slug "${badSlug}"`);
+                assert(
+                    res.stderr.includes('invalid extension slug'),
+                    `Expected slug validation error from test-visual.sh for "${badSlug}", got: ${res.stderr}`
+                );
+            }
+
+            // Copy install.sh alone without lib/common.sh and verify standalone fallback
+            const standalonePath = GLib.build_filenamev([tmpDir, 'install.sh']);
+            const releaseDir = GLib.build_filenamev([tmpDir, 'release']);
+            const installDir = GLib.build_filenamev([tmpDir, 'installed']);
+            GLib.mkdir_with_parents(releaseDir, 0o700);
+            GLib.mkdir_with_parents(installDir, 0o700);
+
+            const installSrc = readRepoFile('scripts', 'install.sh');
+            GLib.file_set_contents(standalonePath, installSrc);
+            Gio.File.new_for_path(standalonePath).set_attribute_uint32('unix::mode', 0o755, Gio.FileQueryInfoFlags.NONE, null);
+
+            const zipName = 'island@nomon.local.shell-extension.zip';
+            const zipPath = GLib.build_filenamev([releaseDir, zipName]);
+            GLib.file_set_contents(zipPath, 'standalone-test-zip\n');
+            const shaRes = await execCommand(['sha256sum', zipPath]);
+            assertEqual(shaRes.ok, true, `sha256sum failed: ${shaRes.stderr}`);
+            const hash = shaRes.stdout.trim().split(/\s+/)[0];
+            GLib.file_set_contents(GLib.build_filenamev([releaseDir, 'SHA256SUMS.txt']), `${hash}  ${zipName}\n`);
+
+            const dryRunRes = await execCommand([
+                '/usr/bin/env',
+                `NOMON_RELEASE_DIR=${releaseDir}`,
+                `NOMON_INSTALL_DIR=${installDir}`,
+                standalonePath,
+                '--ext',
+                'island',
+                '--dry-run',
+            ]);
+            assertEqual(dryRunRes.ok, true, `Standalone install.sh --dry-run failed: ${dryRunRes.stderr}`);
+            assert(
+                dryRunRes.stdout.includes('island@nomon.local'),
+                `Expected island@nomon.local in standalone dry-run output, got:\n${dryRunRes.stdout}`
+            );
+
+            const badExtRes = await execCommand([
+                '/usr/bin/env',
+                `NOMON_RELEASE_DIR=${releaseDir}`,
+                `NOMON_INSTALL_DIR=${installDir}`,
+                standalonePath,
+                '--ext',
+                '../evil',
+                '--dry-run',
+            ]);
+            assertEqual(badExtRes.ok, false, 'Standalone install.sh must reject invalid slug');
+        } finally {
+            removeDirRecursive(tmpDir);
         }
     });
 });

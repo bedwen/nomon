@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 EXTENSIONS_DIR="$ROOT_DIR/extensions"
 GIT_REPO_DIR="${NOMON_GIT_DIR:-$ROOT_DIR}"
-INSTALL_BASE="${NOMON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions}"
-if [[ "$INSTALL_BASE" != "/" ]]; then
-    INSTALL_BASE="${INSTALL_BASE%/}"
-fi
+INSTALL_BASE="$(nomon_install_base)"
 
 SKIP_PULL=0
 
@@ -42,48 +43,24 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-validate_slug() {
-    local slug="$1"
-    [[ "$slug" =~ ^[a-z][a-z0-9-]*$ ]]
-}
-
-validate_nomon_uuid() {
-    local uuid="$1"
-    [[ "$uuid" =~ ^[a-z][a-z0-9-]*@nomon\.local$ ]] && [[ "$uuid" != *".."* ]] && [[ "$uuid" != *"/"* ]]
-}
-
-get_uuid() {
-    local meta="$1/metadata.json"
-    if command -v jq >/dev/null 2>&1; then
-        jq -r '.uuid // empty' "$meta" 2>/dev/null || true
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("uuid", ""))' "$meta" 2>/dev/null || true
-    else
-        sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1
-    fi
-}
-
 if [[ "$SKIP_PULL" -eq 0 ]]; then
-    if ! command -v git >/dev/null 2>&1; then
-        echo "Error: git command not found. Install git or use scripts/install.sh to update from GitHub Releases." >&2
-        exit 1
-    fi
+    nomon_require_cmd "git" "Install git or use scripts/install.sh to update from GitHub Releases." || exit 1
 
     if ! git -C "$GIT_REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        echo "Error: '$GIT_REPO_DIR' is not a git working tree." >&2
+        nomon_log_error "'$GIT_REPO_DIR' is not a git working tree."
         echo "If you installed from a release archive, use scripts/install.sh --update instead." >&2
         exit 1
     fi
 
     if [[ -n "$(git -C "$GIT_REPO_DIR" status --porcelain)" ]]; then
-        echo "Error: git working tree has uncommitted changes." >&2
+        nomon_log_error "git working tree has uncommitted changes."
         echo "Please commit, stash ('git stash'), or discard your local changes before running 'make update'." >&2
         exit 1
     fi
 
-    echo "==> Pulling latest changes (git pull --ff-only)..."
+    nomon_log_info "Pulling latest changes (git pull --ff-only)..."
     if ! git -C "$GIT_REPO_DIR" pull --ff-only; then
-        echo "Error: 'git pull --ff-only' failed (your branch may have diverged or the remote is unreachable)." >&2
+        nomon_log_error "'git pull --ff-only' failed (your branch may have diverged or the remote is unreachable)."
         echo "Resolve the branch state manually (for example, 'git status' or 'git pull --rebase') and re-run 'make update'." >&2
         exit 1
     fi
@@ -91,35 +68,27 @@ fi
 
 # Build map of valid @nomon.local UUIDs -> extension slugs from extensions/
 declare -A UUID_TO_SLUG=()
-if [[ -d "$EXTENSIONS_DIR" ]]; then
-    for ext_dir in "$EXTENSIONS_DIR"/*; do
-        [[ -d "$ext_dir" ]] || continue
-        [[ -f "$ext_dir/metadata.json" ]] || continue
-        slug="$(basename -- "$ext_dir")"
-        validate_slug "$slug" || continue
-        uuid="$(get_uuid "$ext_dir")"
-        validate_nomon_uuid "$uuid" || continue
-        UUID_TO_SLUG["$uuid"]="$slug"
-    done
-fi
+while IFS= read -r slug; do
+    [[ -n "$slug" ]] || continue
+    uuid="$(nomon_get_uuid "$EXTENSIONS_DIR/$slug")"
+    nomon_validate_nomon_uuid "$uuid" --quiet || continue
+    UUID_TO_SLUG["$uuid"]="$slug"
+done < <(nomon_discover_extension_slugs "$EXTENSIONS_DIR")
 
 # Detect only currently installed @nomon.local extensions matching valid repo directories
 INSTALLED_SLUGS=()
 declare -A SEEN_SLUGS=()
 
-if [[ -d "$INSTALL_BASE" ]]; then
-    while IFS= read -r -d '' entry; do
-        [[ -d "$entry" ]] || continue
-        uuid="$(basename -- "$entry")"
-        validate_nomon_uuid "$uuid" || continue
-        slug="${UUID_TO_SLUG[$uuid]:-}"
-        [[ -n "$slug" ]] || continue
-        if [[ -z "${SEEN_SLUGS[$slug]+x}" ]]; then
-            SEEN_SLUGS["$slug"]=1
-            INSTALLED_SLUGS+=("$slug")
-        fi
-    done < <(find "$INSTALL_BASE" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
-fi
+while IFS= read -r detected_slug; do
+    [[ -n "$detected_slug" ]] || continue
+    uuid="${detected_slug}@nomon.local"
+    slug="${UUID_TO_SLUG[$uuid]:-}"
+    [[ -n "$slug" ]] || continue
+    if [[ -z "${SEEN_SLUGS[$slug]+x}" ]]; then
+        SEEN_SLUGS["$slug"]=1
+        INSTALLED_SLUGS+=("$slug")
+    fi
+done < <(nomon_detect_installed_nomon_slugs "$INSTALL_BASE")
 
 if [[ "${#INSTALLED_SLUGS[@]}" -eq 0 ]]; then
     echo "No installed @nomon.local extensions found in $INSTALL_BASE."
@@ -127,7 +96,7 @@ if [[ "${#INSTALLED_SLUGS[@]}" -eq 0 ]]; then
     exit 0
 fi
 
-echo "==> Updating ${#INSTALLED_SLUGS[@]} installed Nomon extension(s): ${INSTALLED_SLUGS[*]}"
+nomon_log_info "Updating ${#INSTALLED_SLUGS[@]} installed Nomon extension(s): ${INSTALLED_SLUGS[*]}"
 NOMON_INSTALL_DIR="$INSTALL_BASE" "$ROOT_DIR/scripts/build.sh" --install -- "${INSTALLED_SLUGS[@]}"
 
 echo ""

@@ -1,18 +1,93 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="${NOMON_REPO:-bedwen/nomon}"
-INSTALL_BASE="${NOMON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions}"
-if [[ "$INSTALL_BASE" != "/" ]]; then
-    INSTALL_BASE="${INSTALL_BASE%/}"
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 fi
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/lib/common.sh" ]]; then
+    # shellcheck source=lib/common.sh
+    source "$SCRIPT_DIR/lib/common.sh"
+else
+    # Standalone fallback when install.sh is downloaded or piped without the repo
+    nomon_log_info() { printf '==> %s\n' "$*"; }
+    nomon_log_error() { printf 'Error: %s\n' "$*" >&2; }
+    nomon_install_base() {
+        local b="${NOMON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions}"
+        [[ "$b" != "/" ]] && b="${b%/}"
+        printf '%s\n' "$b"
+    }
+    nomon_has_cmd() {
+        [[ -n "$1" ]] || return 1
+        if [[ "$1" == */* ]]; then [[ -x "$1" && ! -d "$1" ]]; else command -v -- "$1" >/dev/null 2>&1; fi
+    }
+    nomon_require_cmd() {
+        nomon_has_cmd "$1" || { nomon_log_error "'$1' command not found. ${2:-}"; return 1; }
+    }
+    nomon_validate_slug() {
+        local LC_ALL=C
+        if [[ -z "$1" || "$1" == *$'\n'* || "$1" == *$'\r'* || "$1" == *".."* || "$1" == *"/"* || ! "$1" =~ ^[a-z][a-z0-9-]*$ ]]; then
+            [[ "${2:-}" == "--quiet" ]] || nomon_log_error "invalid extension slug: '$1'"
+            return 1
+        fi
+    }
+    nomon_validate_nomon_uuid() {
+        local LC_ALL=C
+        if [[ -z "$1" || "$1" == *$'\n'* || "$1" == *$'\r'* || "$1" == *".."* || "$1" == *"/"* || ! "$1" =~ ^[a-z][a-z0-9-]*@nomon\.local$ ]]; then
+            [[ "${2:-}" == "--quiet" ]] || nomon_log_error "invalid @nomon.local extension UUID: '$1'"
+            return 1
+        fi
+    }
+    nomon_split_csv_targets() {
+        local raw="$1"
+        if [[ "$raw" == *$'\n'* || "$raw" == *$'\r'* ]]; then
+            nomon_log_error "invalid extension argument (embedded newline not allowed)."
+            return 1
+        fi
+        if [[ -z "$raw" || "$raw" == ,* || "$raw" == *, ]]; then
+            nomon_log_error "empty extension target in '$raw'."
+            return 1
+        fi
+        local -a parts=()
+        IFS=',' read -r -a parts <<< "$raw"
+        local p
+        for p in "${parts[@]}"; do
+            p="${p#"${p%%[![:space:]]*}"}"
+            p="${p%"${p##*[![:space:]]}"}"
+            if [[ -z "$p" ]]; then
+                nomon_log_error "empty extension target in '$raw'."
+                return 1
+            fi
+            printf '%s\n' "$p"
+        done
+    }
+    nomon_detect_installed_nomon_slugs() {
+        local base="$1"
+        [[ -d "$base" ]] || return 0
+        local -a found=()
+        local -A seen=()
+        local entry uuid slug
+        while IFS= read -r -d '' entry; do
+            [[ -d "$entry" ]] || continue
+            uuid="$(basename -- "$entry")"
+            nomon_validate_nomon_uuid "$uuid" --quiet || continue
+            slug="${uuid%@nomon.local}"
+            if [[ -z "${seen[$slug]+x}" ]]; then
+                seen["$slug"]=1
+                found+=("$slug")
+            fi
+        done < <(find "$base" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+        [[ "${#found[@]}" -gt 0 ]] && printf '%s\n' "${found[@]}"
+    }
+fi
+
+REPO="${NOMON_REPO:-bedwen/nomon}"
+INSTALL_BASE="$(nomon_install_base)"
 RELEASE_DIR="${NOMON_RELEASE_DIR:-}"
 GNOME_EXTENSIONS_BIN="${NOMON_GNOME_EXTENSIONS_BIN:-gnome-extensions}"
 
 CORE_SLUGS=(clip file focus inset island shelf)
 TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'
-SLUG_REGEX='^[a-z][a-z0-9-]*$'
-UUID_REGEX='^[a-z][a-z0-9-]*@nomon\.local$'
 ZIP_NAME_REGEX='^[a-z][a-z0-9-]*@nomon\.local\.shell-extension\.zip$'
 REPO_REGEX='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
 
@@ -75,60 +150,31 @@ validate_tag() {
     fi
 }
 
-validate_slug() {
-    local slug="$1"
-    if [[ ! "$slug" =~ $SLUG_REGEX ]] || [[ "$slug" == *".."* ]] || [[ "$slug" == *"/"* ]]; then
-        echo "Error: invalid extension slug: '$slug'" >&2
-        return 1
-    fi
-}
-
 validate_zip_name() {
     local name="$1"
     if [[ ! "$name" =~ $ZIP_NAME_REGEX ]] || [[ "$name" == *".."* ]] || [[ "$name" == *"/"* ]]; then
-        echo "Error: invalid release archive filename: '$name'" >&2
+        nomon_log_error "invalid release archive filename: '$name'"
         return 1
     fi
 }
 
 parse_ext_arg() {
     local raw="$1"
-    if [[ "$raw" == *$'\n'* || "$raw" == *$'\r'* ]]; then
-        echo "Error: invalid extension argument (embedded newline not allowed)." >&2
-        exit 1
-    fi
-    if [[ -z "$raw" || "$raw" == ,* || "$raw" == *, ]]; then
-        echo "Error: empty extension target in '$raw'." >&2
-        exit 1
-    fi
-
-    local -a parts=()
-    IFS=',' read -r -a parts <<< "$raw"
-    if [[ "${#parts[@]}" -eq 0 ]]; then
-        echo "Error: empty extension target." >&2
-        exit 1
-    fi
+    local parsed
+    parsed="$(nomon_split_csv_targets "$raw")" || exit 1
 
     local part slug
-    for part in "${parts[@]}"; do
-        part="${part#"${part%%[![:space:]]*}"}"
-        part="${part%"${part##*[![:space:]]}"}"
-        if [[ -z "$part" ]]; then
-            echo "Error: empty extension target in '$raw'." >&2
-            exit 1
-        fi
+    while IFS= read -r part; do
+        [[ -n "$part" ]] || continue
         if [[ "$part" == *@* ]]; then
-            if [[ ! "$part" =~ $UUID_REGEX ]] || [[ "$part" == *".."* ]] || [[ "$part" == *"/"* ]]; then
-                echo "Error: invalid @nomon.local extension UUID: '$part'" >&2
-                exit 1
-            fi
+            nomon_validate_nomon_uuid "$part" || exit 1
             slug="${part%@nomon.local}"
         else
             slug="$part"
         fi
-        validate_slug "$slug" || exit 1
+        nomon_validate_slug "$slug" || exit 1
         REQUESTED_EXTS+=("$slug")
-    done
+    done <<< "$parsed"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -198,16 +244,10 @@ if [[ -n "$RELEASE_DIR" && ! -d "$RELEASE_DIR" ]]; then
     exit 1
 fi
 
-if ! command -v sha256sum >/dev/null 2>&1; then
-    echo "Error: sha256sum command not found. Cannot verify release checksums." >&2
-    exit 1
-fi
+nomon_require_cmd "sha256sum" "Cannot verify release checksums." || exit 1
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
-    if ! command -v "$GNOME_EXTENSIONS_BIN" >/dev/null 2>&1 && [[ ! -x "$GNOME_EXTENSIONS_BIN" ]]; then
-        echo "Error: '$GNOME_EXTENSIONS_BIN' command not found. Install gnome-shell to install extensions." >&2
-        exit 1
-    fi
+    nomon_require_cmd "$GNOME_EXTENSIONS_BIN" "Install gnome-shell to install extensions." || exit 1
 fi
 
 download_file() {
@@ -300,28 +340,6 @@ fetch_release_asset() {
     fi
 }
 
-detect_installed_slugs() {
-    local -a found=()
-    local -A seen=()
-    if [[ -d "$INSTALL_BASE" ]]; then
-        while IFS= read -r -d '' entry; do
-            [[ -d "$entry" ]] || continue
-            local uuid
-            uuid="$(basename -- "$entry")"
-            [[ "$uuid" =~ $UUID_REGEX ]] || continue
-            [[ "$uuid" != *".."* && "$uuid" != *"/"* ]] || continue
-            local slug="${uuid%@nomon.local}"
-            if [[ -z "${seen[$slug]+x}" ]]; then
-                seen["$slug"]=1
-                found+=("$slug")
-            fi
-        done < <(find "$INSTALL_BASE" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
-    fi
-    if [[ "${#found[@]}" -gt 0 ]]; then
-        printf '%s\n' "${found[@]}"
-    fi
-}
-
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nomon-install.XXXXXX")"
 trap 'rm -rf -- "$TMP_DIR"' EXIT
 
@@ -331,7 +349,7 @@ else
     RELEASE_TAG="$(resolve_latest_tag)"
 fi
 
-echo "==> Release: ${RELEASE_TAG} (${REPO})"
+nomon_log_info "Release: ${RELEASE_TAG} (${REPO})"
 
 SUMS_PATH="$TMP_DIR/SHA256SUMS.txt"
 fetch_release_asset "SHA256SUMS.txt" "$SUMS_PATH"
@@ -368,7 +386,7 @@ declare -A SEEN_TARGETS=()
 
 add_target_slug() {
     local slug="$1"
-    validate_slug "$slug" || exit 1
+    nomon_validate_slug "$slug" || exit 1
     if [[ -z "${SEEN_TARGETS[$slug]+x}" ]]; then
         SEEN_TARGETS["$slug"]=1
         TARGET_SLUGS+=("$slug")
@@ -379,7 +397,7 @@ if [[ -z "$MODE" || "$MODE" == "update" ]]; then
     INSTALLED_SLUGS=()
     while IFS= read -r slug; do
         [[ -n "$slug" ]] && INSTALLED_SLUGS+=("$slug")
-    done < <(detect_installed_slugs)
+    done < <(nomon_detect_installed_nomon_slugs "$INSTALL_BASE")
 
     if [[ "${#INSTALLED_SLUGS[@]}" -eq 0 ]]; then
         echo "No installed @nomon.local extensions found in $INSTALL_BASE."

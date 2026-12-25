@@ -28,8 +28,7 @@ _visual_cleanup() {
     fi
     if [[ "${GS_PID:-0}" != "0" ]]; then
         kill "$GS_PID" 2>/dev/null || true
-        local tick
-        for tick in $(seq 1 20); do
+        for _ in $(seq 1 20); do
             if ! kill -0 "$GS_PID" 2>/dev/null; then
                 break
             fi
@@ -42,7 +41,7 @@ _visual_cleanup() {
         GS_PID=0
     fi
     if [[ -n "${VISUAL_TMP_WORK_DIR:-}" && -d "$VISUAL_TMP_WORK_DIR" ]]; then
-        rm -rf "$VISUAL_TMP_WORK_DIR"
+        rm -rf -- "$VISUAL_TMP_WORK_DIR"
         VISUAL_TMP_WORK_DIR=""
     fi
 }
@@ -219,8 +218,7 @@ wait_for_actor() {
     local label="${3:-actor}"
     local step_ms=100
     local max_steps=$(( (timeout_ms + step_ms - 1) / step_ms ))
-    local step
-    for step in $(seq 1 "$max_steps"); do
+    for _ in $(seq 1 "$max_steps"); do
         if _actor_matches_visible "$predicate"; then
             return 0
         fi
