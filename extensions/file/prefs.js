@@ -244,7 +244,7 @@ export default class NomonFilePreferences extends ExtensionPreferences {
         // 4. Files Script Integration
         const integrationGroup = new Adw.PreferencesGroup({
             title: 'Files Script Integration',
-            description: `Optional helper script at ${getNautilusScriptPath()} to launch Nomon File directly from the context menu.`,
+            description: `Optional helper script at ${GLib.markup_escape_text(getNautilusScriptPath(), -1)} to launch Nomon File directly from the context menu.`,
         });
         page.add(integrationGroup);
 

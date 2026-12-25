@@ -1609,6 +1609,7 @@
 
 .nomon-island-theme-light .nomon-island-clock,
 .nomon-island-theme-light .nomon-island-header-date,
+.nomon-island-theme-light .nomon-island-workspace-badge-label,
 .nomon-island-theme-light .nomon-island-battery-label,
 .nomon-island-theme-light .nomon-island-battery-icon,
 .nomon-island-theme-light .nomon-island-stat-value,
@@ -1636,15 +1637,18 @@
     color: rgba(29, 29, 31, 0.68);
 }
 
-.nomon-island-theme-light .nomon-island-micro-dot {
+.nomon-island-theme-light .nomon-island-micro-dot,
+.nomon-island-theme-light .nomon-island-workspace-dot {
     background-color: rgba(29, 29, 31, 0.30);
 }
 
-.nomon-island-theme-light .nomon-island-micro-dot-edge {
+.nomon-island-theme-light .nomon-island-micro-dot-edge,
+.nomon-island-theme-light .nomon-island-workspace-dot-edge {
     background-color: rgba(29, 29, 31, 0.18);
 }
 
-.nomon-island-theme-light .nomon-island-micro-dot-active {
+.nomon-island-theme-light .nomon-island-micro-dot-active,
+.nomon-island-theme-light .nomon-island-workspace-dot-active {
     background-color: #1d1d1f;
 }
 

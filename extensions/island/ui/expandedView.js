@@ -389,6 +389,37 @@ export class ExpandedView {
         return total;
     }
 
+    getMinHeaderWidth() {
+        if (!this._isAlive() || !isActorAlive(this._headerRow) || !this._headerRow.get_stage?.())
+            return 0;
+
+        let natHeaderWidth = 0;
+        try {
+            const [, natWidth] = this._headerRow.get_preferred_width(-1);
+            if (Number.isFinite(natWidth) && natWidth > 0)
+                natHeaderWidth = natWidth;
+        } catch {
+            return 0;
+        }
+        if (natHeaderWidth <= 0)
+            return 0;
+
+        let horizontalChrome = 0;
+        try {
+            const themeNode = this.actor.get_theme_node?.();
+            if (themeNode) {
+                horizontalChrome =
+                    themeNode.get_horizontal_padding() +
+                    themeNode.get_border_width(St.Side.LEFT) +
+                    themeNode.get_border_width(St.Side.RIGHT);
+            }
+        } catch {
+            horizontalChrome = 0;
+        }
+
+        return Math.ceil(natHeaderWidth + (Number.isFinite(horizontalChrome) ? horizontalChrome : 0));
+    }
+
     getPreferredHeight(forWidth = -1) {
         if (!this._isAlive())
             return 0;

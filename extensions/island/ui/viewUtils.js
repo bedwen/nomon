@@ -37,6 +37,28 @@ export function getScaleFactor(actor = null) {
 }
 
 /**
+ * Safely returns an St.Widget's horizontal chrome (horizontal padding plus
+ * left and right border widths) from its theme node, returning 0 when the
+ * actor or its theme node is unavailable.
+ */
+export function getHorizontalChrome(actor) {
+    if (!isActorAlive(actor) || !actor.get_stage?.())
+        return 0;
+    try {
+        const themeNode = actor.get_theme_node?.();
+        if (!themeNode)
+            return 0;
+        const chrome =
+            themeNode.get_horizontal_padding() +
+            themeNode.get_border_width(St.Side.LEFT) +
+            themeNode.get_border_width(St.Side.RIGHT);
+        return Number.isFinite(chrome) && chrome > 0 ? chrome : 0;
+    } catch {
+        return 0;
+    }
+}
+
+/**
  * Measures an actor's natural height via Clutter's get_preferred_height(forWidth),
  * falling back to a scale-factor-aware pixel estimate (or callback) when the
  * actor is not yet realized/staged.
