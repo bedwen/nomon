@@ -322,10 +322,26 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         fi
 
         # Gate 1: Offline-by-default guard: forbid unintended network APIs and download tools.
-        if grep -E '(gi://Soup|Gio\.NetworkMonitor|Gio\.SocketClient|\bXMLHttpRequest\b|\bfetch[[:space:]]*\(|\bcurl\b|\bwget\b|\bgit[[:space:]]+(pull|fetch)\b)' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+        if grep -E '(Gio\.NetworkMonitor|Gio\.SocketClient|\bXMLHttpRequest\b|\bfetch[[:space:]]*\(|\bcurl\b|\bwget\b|\bgit[[:space:]]+(pull|fetch)\b)' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
             echo "[ERROR] Unintended network API or download command detected ($rel):"
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
+        fi
+
+        # gi://Soup?version=3.0 is allowed only in audited opt-in remote art loader:
+        # - extensions/island/services/artLoader.js (strictly behind opt-in fetch-remote-art, default false)
+        if [[ "$rel" == "extensions/island/services/artLoader.js" ]]; then
+            if sed -E "s|['\"]gi://Soup\?version=3\.0['\"]||g" "$TMP_STRIPPED" | grep -E 'gi://Soup' > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Unallowlisted Soup import detected ($rel). Only gi://Soup?version=3.0 is allowed:"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        else
+            if grep -E 'gi://Soup' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+                echo "[ERROR] Unintended network API or download command detected ($rel):"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
         fi
 
         # Gio.File.new_for_uri is allowed only in audited files:

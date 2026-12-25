@@ -404,6 +404,34 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
         });
         assertEqual(benignRes.ok, true, `Gate 4 must not false-positive on comments or benign strings: ${benignRes.stdout}`);
     });
+
+    test('Gate 1 allowlists gi://Soup?version=3.0 only in extensions/island/services/artLoader.js', async () => {
+        const allowedRes = await runCheckInSandbox(root => {
+            writeFile(
+                GLib.build_filenamev([root, 'extensions', 'island', 'services', 'artLoader.js']),
+                "export function loadSoup() { return import('gi://Soup?version=3.0'); }\n"
+            );
+        });
+        assertEqual(allowedRes.ok, true, `Gate 1 must allow gi://Soup?version=3.0 in artLoader.js: ${allowedRes.stdout}`);
+
+        const wrongVersionRes = await runCheckInSandbox(root => {
+            writeFile(
+                GLib.build_filenamev([root, 'extensions', 'island', 'services', 'artLoader.js']),
+                "export function loadSoup() { return import('gi://Soup?version=2.4'); }\n"
+            );
+        });
+        assertEqual(wrongVersionRes.ok, false, 'Gate 1 must reject non-3.0 Soup import in artLoader.js');
+        assert(wrongVersionRes.stdout.includes('Unallowlisted Soup import'));
+
+        const otherFileRes = await runCheckInSandbox(root => {
+            writeFile(
+                GLib.build_filenamev([root, 'extensions', 'clip', 'services', 'bad.js']),
+                "export function loadSoup() { return import('gi://Soup?version=3.0'); }\n"
+            );
+        });
+        assertEqual(otherFileRes.ok, false, 'Gate 1 must reject gi://Soup?version=3.0 outside artLoader.js');
+        assert(otherFileRes.stdout.includes('Unintended network API'));
+    });
 });
 
 describe('Docs Static Security Scanner (scripts/check-docs.mjs)', () => {

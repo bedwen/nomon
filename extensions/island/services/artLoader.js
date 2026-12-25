@@ -50,8 +50,7 @@ function loadSoup3() {
         return Promise.resolve(cachedSoup);
 
     if (!soupLoaderPromise) {
-        const soupSpecifier = `gi://${'Soup'}?version=3.0`;
-        soupLoaderPromise = import(soupSpecifier)
+        soupLoaderPromise = import('gi://Soup?version=3.0')
             .then(mod => {
                 cachedSoup = mod.default ?? mod;
                 return cachedSoup;

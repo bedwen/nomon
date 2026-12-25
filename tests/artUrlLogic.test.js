@@ -277,6 +277,9 @@ describe('logic/artUrlLogic.js - Offline-Default, SSRF Hardening & CSS Sanitizat
             'scripts/check.sh must enforce the static offline guard');
         assert(checkSh.includes('extensions/island/services/artLoader.js') && checkSh.includes('fetch-remote-art'),
             'scripts/check.sh must document the opt-in artLoader exception');
+        const artLoaderSrc = await readTextFile('extensions/island/services/artLoader.js');
+        assert(artLoaderSrc.includes("import('gi://Soup?version=3.0')"),
+            'artLoader.js must use plain import(\'gi://Soup?version=3.0\') without obfuscated specifiers');
         assert(!mediaSrc.includes("if (kind === 'file')"),
             'MediaCardView must route file:// art through ArtLoader instead of bypassing directly to _applyLocalArtUri()');
     });

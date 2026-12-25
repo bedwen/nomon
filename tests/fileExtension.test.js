@@ -5,6 +5,9 @@
  * architectural boundary enforcement under extensions/file/.
  */
 
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
 import {
     assert,
     assertDeepEqual,
@@ -870,8 +873,85 @@ describe('Nomon File - triggerPolicy & layering', () => {
         );
         assert(
             src.includes('isSafeTempCleanupDir') && src.includes("includes('..')"),
-            'fileProcessorService must enforce trailing-slash tmpRoot check and reject .. segments before rm -rf'
+            'fileProcessorService must enforce trailing-slash tmpRoot check and reject .. segments before cleanup'
         );
+        assert(
+            !src.includes("['rm', '-rf'") && !src.includes('"rm", "-rf"'),
+            'fileProcessorService must not spawn rm -rf subprocesses for temp cleanup'
+        );
+        assert(
+            /query_info_async\([\s\S]*?Gio\.FileQueryInfoFlags\.NOFOLLOW_SYMLINKS/.test(src) &&
+            /enumerate_children_async\([\s\S]*?Gio\.FileQueryInfoFlags\.NOFOLLOW_SYMLINKS/.test(src),
+            'fileProcessorService recursive delete must pass NOFOLLOW_SYMLINKS to both query_info_async and enumerate_children_async'
+        );
+    });
+
+    test('fileProcessorService cleanupTempDirs recursively removes nested dirs and unlinks symlinks without following them', async () => {
+        const {cleanupTempDirs, isSafeTempCleanupDir} = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-cleanup-test-XXXXXX');
+        const safeRoot = GLib.build_filenamev([baseTmp, 'tmp-root']);
+        const outsideDir = GLib.build_filenamev([baseTmp, 'outside-target']);
+        const outsideSentinel = GLib.build_filenamev([outsideDir, 'keep.txt']);
+        const stagingDir = GLib.build_filenamev([safeRoot, 'nomon-file-stage']);
+        const nestedDir = GLib.build_filenamev([stagingDir, 'nested', 'deep']);
+        const nestedFile = GLib.build_filenamev([nestedDir, 'artifact.txt']);
+        const childSymlink = GLib.build_filenamev([stagingDir, 'link-to-outside']);
+        const topLevelSymlink = GLib.build_filenamev([safeRoot, 'nomon-file-top-link']);
+
+        try {
+            // Defense-in-depth validation on isSafeTempCleanupDir
+            assertEqual(isSafeTempCleanupDir(stagingDir, safeRoot), true);
+            assertEqual(isSafeTempCleanupDir(safeRoot, safeRoot), false);
+            assertEqual(isSafeTempCleanupDir(outsideDir, safeRoot), false);
+            assertEqual(isSafeTempCleanupDir(`${safeRoot}/../outside-target`, safeRoot), false);
+            assertEqual(isSafeTempCleanupDir(`${safeRoot}/bad\0dir`, safeRoot), false);
+
+            GLib.mkdir_with_parents(outsideDir, 0o700);
+            GLib.file_set_contents(outsideSentinel, 'preserve-me');
+            GLib.mkdir_with_parents(nestedDir, 0o700);
+            GLib.file_set_contents(nestedFile, 'temp-data');
+            Gio.File.new_for_path(childSymlink).make_symbolic_link(outsideDir, null);
+            Gio.File.new_for_path(topLevelSymlink).make_symbolic_link(outsideDir, null);
+
+            await cleanupTempDirs([stagingDir, topLevelSymlink, outsideDir], safeRoot);
+
+            assertEqual(
+                Gio.File.new_for_path(stagingDir).query_exists(null),
+                false,
+                'stagingDir and all nested children must be deleted'
+            );
+
+            let topLinkExists = true;
+            try {
+                Gio.File.new_for_path(topLevelSymlink).query_info(
+                    'standard::type',
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                    null
+                );
+            } catch {
+                topLinkExists = false;
+            }
+            assertEqual(topLinkExists, false, 'top-level symlink inside tmpRoot must be unlinked');
+
+            assertEqual(
+                Gio.File.new_for_path(outsideDir).query_exists(null),
+                true,
+                'outside directory targeted by symlinks and rejected by isSafeTempCleanupDir must remain intact'
+            );
+            assertEqual(
+                Gio.File.new_for_path(outsideSentinel).query_exists(null),
+                true,
+                'sentinel file inside symlink target directory must never be deleted'
+            );
+        } finally {
+            await cleanupTempDirs([outsideDir, safeRoot], baseTmp);
+            try {
+                Gio.File.new_for_path(baseTmp).delete(null);
+            } catch {
+                // Ignore cleanup error
+            }
+        }
     });
 
     test('DbusTriggerService caps OpenForUris array length and validates entries', () => {

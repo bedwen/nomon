@@ -67,6 +67,7 @@ write_metadata_json() {
                 uuid: $uuid,
                 name: $name,
                 description: $description,
+                url: "https://github.com/bedwen/nomon",
                 "shell-version": ["50", "51"],
                 "settings-schema": $schema,
                 version: 1
@@ -78,6 +79,7 @@ data = {
     "uuid": sys.argv[1],
     "name": sys.argv[2],
     "description": sys.argv[3],
+    "url": "https://github.com/bedwen/nomon",
     "shell-version": ["50", "51"],
     "settings-schema": sys.argv[4],
     "version": 1,
@@ -97,6 +99,7 @@ with open(sys.argv[5], "w", encoding="utf-8") as fh:
   "uuid": "${esc_uuid}",
   "name": "${esc_title}",
   "description": "${esc_desc}",
+  "url": "https://github.com/bedwen/nomon",
   "shell-version": ["50", "51"],
   "settings-schema": "${esc_schema}",
   "version": 1
