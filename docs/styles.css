@@ -2041,6 +2041,7 @@ summary:focus-visible {
   background-color: #0a0a0c;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -2174,8 +2175,10 @@ summary:focus-visible {
 
 .mgr-row-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  row-gap: 3px;
   min-width: 0;
 }
 
@@ -2188,6 +2191,7 @@ summary:focus-visible {
   color: rgba(245, 245, 247, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.07);
   line-height: 1.3;
+  white-space: nowrap;
 }
 
 .mgr-row-version {
@@ -2233,6 +2237,7 @@ summary:focus-visible {
   background-color: #0a0a0c;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -2354,6 +2359,7 @@ summary:focus-visible {
   background-color: rgba(120, 174, 237, 0.14);
   color: #96bff0;
   border: 1px solid rgba(120, 174, 237, 0.32);
+  white-space: nowrap;
 }
 
 .mgr-badge-pill[hidden] {
@@ -2436,12 +2442,12 @@ summary:focus-visible {
 }
 
 .mgr-btn.is-suggested {
-  background-color: #3584e4;
+  background-color: #1c71d8;
   color: #ffffff;
 }
 
 .mgr-btn.is-suggested:hover {
-  background-color: #4b94eb;
+  background-color: #1a5fb4;
 }
 
 .mgr-btn.is-destructive {
@@ -3715,7 +3721,7 @@ summary:focus-visible {
     justify-content: center;
   }
   .manager-win {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;
   }
   .mgr-sidebar {
