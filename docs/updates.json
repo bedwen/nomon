@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-25",
+    "title": "Security",
+    "description": "Isolated Python execution in the Nomon File Nautilus helper script, hardened local clipboard image and artwork cache storage against symbolic links and oversized files, and disabled markup parsing on dynamic Manager rows.",
+    "pr": 99
+  },
+  {
+    "date": "2026-12-25",
     "title": "Website",
     "description": "Fixed mobile layout overlaps in the interactive desktop preview across the File Radial hub, quick switcher, and expanded Island card, and improved keyboard focus restoration and ARIA navigation across preview overlays.",
     "pr": 98
