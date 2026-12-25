@@ -172,7 +172,7 @@ function ensureCacheDirAsync(cacheDir, cancellable) {
             info.set_attribute_uint32('unix::mode', 0o700);
             dirFile.set_attributes_async(
                 info,
-                Gio.FileQueryInfoFlags.NONE,
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
                 GLib.PRIORITY_DEFAULT,
                 cancellable ?? null,
                 (file, res) => {
@@ -433,7 +433,7 @@ function writeTempBytes(targetFile, data, cancellable) {
             bytes,
             null,
             false,
-            Gio.FileCreateFlags.PRIVATE,
+            Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
             cancellable ?? null,
             (file, res) => {
                 try {

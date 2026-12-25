@@ -29,7 +29,7 @@ if [[ -z "\${NAUTILUS_SCRIPT_SELECTED_URIS:-}" ]]; then
 fi
 
 if command -v python3 >/dev/null 2>&1; then
-    PAYLOAD="$(python3 -c '
+    PAYLOAD="$(python3 -I -c '
 import json, os
 uris = [u.strip() for u in os.environ.get("NAUTILUS_SCRIPT_SELECTED_URIS", "").splitlines() if u.strip()]
 print(json.dumps(uris))

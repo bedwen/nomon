@@ -257,7 +257,7 @@ resolve_latest_tag() {
         if command -v jq >/dev/null 2>&1; then
             tag="$(jq -r '.tag_name // empty' <<< "$json" 2>/dev/null || true)"
         elif command -v python3 >/dev/null 2>&1; then
-            tag="$(python3 -c 'import json, sys; print(json.load(sys.stdin).get("tag_name", ""))' <<< "$json" 2>/dev/null || true)"
+            tag="$(python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("tag_name", ""))' <<< "$json" 2>/dev/null || true)"
         else
             tag="$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' <<< "$json" | head -n 1)"
         fi

@@ -515,8 +515,14 @@ export class ClipboardMonitorService {
             let bytes = item.imageBytes ?? null;
             if (bytes && typeof bytes.get_size === 'function' && bytes.get_size() <= 0)
                 bytes = null;
-            if (!bytes && item.imageFile)
-                bytes = await this._storage.loadImageBytes(item.imageFile, this._cancellable);
+            if (!bytes && item.imageFile) {
+                const maxImageBytes = this._settings?.get_int('max-image-bytes');
+                bytes = await this._storage.loadImageBytes(
+                    item.imageFile,
+                    this._cancellable,
+                    maxImageBytes
+                );
+            }
             if (this._tracker.disposed || !bytes)
                 return false;
             this._ignoreNextOwnerChange = true;

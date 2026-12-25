@@ -17,7 +17,7 @@ import {
     test,
 } from './harness.js';
 
-import {listDirectory, readTextFile} from '../shared/async.js';
+import {execCommand, listDirectory, readTextFile} from '../shared/async.js';
 import {
     buildActionPlan,
     buildArchive,
@@ -1065,12 +1065,65 @@ describe('Nomon File - triggerPolicy & layering', () => {
             nautilusSrc.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
             'nautilusScriptService must create script with PRIVATE | REPLACE_DESTINATION flags'
         );
+        assert(
+            nautilusSrc.includes('python3 -I -c'),
+            'nautilusScriptService must invoke python3 in isolated mode (-I)'
+        );
+        assert(
+            !/python3\s+-c\b/.test(nautilusSrc),
+            'nautilusScriptService must not invoke unisolated python3 -c'
+        );
 
         const prefsSrc = await readTextFile('extensions/file/prefs.js');
         assert(
             prefsSrc.includes('syncEnabled(') && prefsSrc.includes('changed::nautilus-integration-enabled'),
             'prefs.js must synchronize Nautilus script state on settings reset and changes'
         );
+    });
+
+    test('nautilusScriptService python3 -I -c ignores spoofed json.py in untrusted CWD', async () => {
+        const nautilusSrc = await readTextFile('extensions/file/services/nautilusScriptService.js');
+        const pyMatch = nautilusSrc.match(/python3\s+-I\s+-c\s+'([\s\S]*?)'\)/);
+        assert(pyMatch !== null, 'Expected python3 -I -c snippet in nautilusScriptService.js');
+        const pySnippet = pyMatch[1];
+
+        const tmpDir = GLib.dir_make_tmp('nomon-nautilus-py-iso-XXXXXX');
+        const markerPath = GLib.build_filenamev([tmpDir, 'hijacked']);
+        const spoofedJsonPath = GLib.build_filenamev([tmpDir, 'json.py']);
+        try {
+            GLib.file_set_contents(
+                spoofedJsonPath,
+                `with open(${JSON.stringify(markerPath)}, "w", encoding="utf-8") as fh:\n    fh.write("pwned")\ndef dumps(v):\n    return "HIJACKED"\n`
+            );
+
+            const res = await execCommand([
+                '/usr/bin/env',
+                'NAUTILUS_SCRIPT_SELECTED_URIS=file:///tmp/a.png\nfile:///tmp/b.pdf\n',
+                'python3',
+                '-I',
+                '-c',
+                pySnippet,
+            ], {cwd: tmpDir});
+
+            assertEqual(res.ok, true, `Isolated python3 -I -c must succeed: ${res.stderr}`);
+            assertEqual(
+                Gio.File.new_for_path(markerPath).query_exists(null),
+                false,
+                'Spoofed json.py in CWD must never be imported under python3 -I'
+            );
+            assertDeepEqual(
+                JSON.parse(res.stdout.trim()),
+                ['file:///tmp/a.png', 'file:///tmp/b.pdf']
+            );
+        } finally {
+            for (const p of [markerPath, spoofedJsonPath, tmpDir]) {
+                try {
+                    Gio.File.new_for_path(p).delete(null);
+                } catch {
+                    // Ignore missing files
+                }
+            }
+        }
     });
 
     test('uriParser and commandBuilder reject traversal segments, stage ImageMagick globs, and bound D-Bus/DnD inputs', async () => {

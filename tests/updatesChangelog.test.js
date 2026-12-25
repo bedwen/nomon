@@ -960,8 +960,8 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         assert(scanOpsecViolations('<code>/home/alice/secret</code>').includes('local filesystem path'));
         assert(scanOpsecViolations('<span>/tmp/build</span>').includes('local filesystem path'));
         assert(scanOpsecViolations('<span>~/private.key</span>').includes('local filesystem path'));
-        assert(scanOpsecViolations('Token ghp_abcdefghijklmnopqrstuvwxyz123456').length > 0);
-        assert(scanOpsecViolations('Key AKIAIOSFODNN7EXAMPLE').length > 0);
+        assert(scanOpsecViolations(`Token ${'ghp_'}${'abcdefghijklmnopqrstuvwxyz123456'}`).length > 0);
+        assert(scanOpsecViolations(`Key ${'AKIA'}${'IOSFODNN7EXAMPLE'}`).length > 0);
         assert(scanOpsecViolations('Contact dev@example.com for help').length > 0);
         assert(scanOpsecViolations('Connected to 192.168.1.42').length > 0);
         assert(scanOpsecViolations('Tested in headless sandbox harness').length > 0);
