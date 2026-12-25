@@ -1,11 +1,65 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ -f "$SCRIPT_DIR/lib/common.sh" ]]; then
+    # shellcheck source=lib/common.sh
+    source "$SCRIPT_DIR/lib/common.sh"
+else
+    # Minimal inline fallback when build.sh is copied standalone into an isolated test fixture
+    nomon_log_error() { printf 'Error: %s\n' "$*" >&2; }
+    nomon_repo_root() { cd -- "$(dirname -- "$1")/.." && pwd -P; }
+    nomon_install_base() {
+        local b="${NOMON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions}"
+        [[ "$b" != "/" ]] && b="${b%/}"
+        printf '%s\n' "$b"
+    }
+    nomon_require_cmd() {
+        command -v -- "$1" >/dev/null 2>&1 || { nomon_log_error "'$1' command not found. ${2:-}"; return 1; }
+    }
+    nomon_validate_slug() {
+        local LC_ALL=C
+        [[ -n "$1" && "$1" =~ ^[a-z][a-z0-9-]*$ ]] || { nomon_log_error "invalid extension slug: '$1'"; return 1; }
+    }
+    nomon_validate_uuid() {
+        local LC_ALL=C
+        [[ -n "$1" && "$1" != *".."* && "$1" != *"/"* && "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9._-]+$ ]] \
+            || { nomon_log_error "invalid extension uuid in metadata.json: '$1'"; return 1; }
+    }
+    nomon_validate_nomon_uuid() {
+        local LC_ALL=C
+        [[ -n "$1" && "$1" != *".."* && "$1" != *"/"* && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[Nn][Oo][Mm][Oo][Nn]\.[Ll][Oo][Cc][Aa][Ll]$ ]] \
+            || { nomon_log_error "invalid @nomon.local extension uuid: '$1'"; return 1; }
+    }
+    nomon_split_csv_targets() {
+        local raw="$1"
+        [[ "$raw" != *$'\n'* && "$raw" != *$'\r'* && -n "$raw" && "$raw" != ,* && "$raw" != *, ]] || return 1
+        local -a parts=()
+        IFS=',' read -r -a parts <<< "$raw"
+        local p
+        for p in "${parts[@]}"; do
+            p="${p#"${p%%[![:space:]]*}"}"
+            p="${p%"${p##*[![:space:]]}"}"
+            [[ -n "$p" ]] || return 1
+            printf '%s\n' "$p"
+        done
+    }
+    nomon_get_uuid() {
+        sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' -- "$1/metadata.json" | head -n 1
+    }
+    nomon_is_experimental() {
+        local meta="$1/metadata.json"
+        [[ -f "$meta" ]] || return 1
+        grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true\b' -- "$meta" \
+            || grep -Eiq '"name"[[:space:]]*:[[:space:]]*"[^"]*\(Experimental\)[^"]*"' -- "$meta"
+    }
+fi
+
+ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 EXTENSIONS_DIR="$ROOT_DIR/extensions"
 SHARED_DIR="$ROOT_DIR/shared"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
-INSTALL_BASE="${NOMON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions}"
+INSTALL_BASE="$(nomon_install_base)"
 
 MODE="build"
 INCLUDE_ALL=0
@@ -47,37 +101,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-validate_slug() {
-    local slug="$1"
-    if [[ ! "$slug" =~ ^[a-z][a-z0-9-]*$ ]]; then
-        echo "Error: invalid extension slug: $slug" >&2
-        return 1
-    fi
-}
-
-validate_uuid() {
-    local uuid="$1"
-    if [[ ! "$uuid" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9._-]+$ ]] || [[ "$uuid" == *".."* ]]; then
-        echo "Error: invalid extension uuid in metadata.json: $uuid" >&2
-        return 1
-    fi
-}
-
-validate_nomon_uuid() {
-    local uuid="$1"
-    if [[ ! "$uuid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[Nn][Oo][Mm][Oo][Nn]\.[Ll][Oo][Cc][Aa][Ll]$ ]] || [[ "$uuid" == *".."* ]] || [[ "$uuid" == *"/"* ]]; then
-        echo "Error: invalid @nomon.local extension uuid: $uuid" >&2
-        return 1
-    fi
-}
-
 uninstall_uuid() {
     local uuid="$1"
-    validate_nomon_uuid "$uuid" || return 1
+    nomon_validate_nomon_uuid "$uuid" --compat || return 1
 
     local target_dir="$INSTALL_BASE/$uuid"
-    if [[ "$(dirname "$target_dir")" != "$INSTALL_BASE" || "$(basename "$target_dir")" != "$uuid" ]]; then
-        echo "Error: refusing to remove path outside extensions directory: $uuid" >&2
+    if [[ "$INSTALL_BASE" == "/" || "$(dirname -- "$target_dir")" != "$INSTALL_BASE" || "$(basename -- "$target_dir")" != "$uuid" ]]; then
+        nomon_log_error "refusing to remove path outside extensions directory: $uuid"
         return 1
     fi
 
@@ -86,36 +116,6 @@ uninstall_uuid() {
         echo "Uninstalled: $uuid"
     else
         echo "Not installed: $uuid"
-    fi
-}
-
-get_uuid() {
-    local meta="$1/metadata.json"
-    sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1
-}
-
-is_experimental() {
-    local meta="$1/metadata.json"
-    [[ -f "$meta" ]] || return 1
-
-    if command -v jq >/dev/null 2>&1; then
-        jq -e '(.experimental == true) or ((.name // "") | test("\\(Experimental\\)"; "i"))' "$meta" >/dev/null 2>&1
-        return $?
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 -I -c '
-import json, sys
-try:
-    m = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(1)
-is_exp = (m.get("experimental") is True) or ("(experimental)" in str(m.get("name", "")).lower())
-sys.exit(0 if is_exp else 1)
-' "$meta" 2>/dev/null
-        return $?
-    else
-        grep -Eq '"experimental"[[:space:]]*:[[:space:]]*true\b' "$meta" \
-            || grep -Eiq '"name"[[:space:]]*:[[:space:]]*"[^"]*\(Experimental\)[^"]*"' "$meta"
-        return $?
     fi
 }
 
@@ -166,12 +166,12 @@ bundle_shared_modules() {
         [[ -f "$src" ]] || continue
 
         local dest="$out_dir/lib/shared/$rel"
-        mkdir -p "$(dirname "$dest")"
-        cp -a "$src" "$dest"
+        mkdir -p -- "$(dirname -- "$dest")"
+        cp -a -- "$src" "$dest"
 
         # Follow relative imports within shared/ (./ or ../)
         local rel_dir
-        rel_dir="$(dirname "$rel")"
+        rel_dir="$(dirname -- "$rel")"
         local dep_raw
         while IFS= read -r dep_raw; do
             [[ -z "$dep_raw" ]] && continue
@@ -198,7 +198,7 @@ bundle_shared_modules() {
 build_one() {
     local ext_dir="$1"
     local slug
-    slug="$(basename "$ext_dir")"
+    slug="$(basename -- "$ext_dir")"
 
     if [[ ! -f "$ext_dir/metadata.json" ]]; then
         echo "Skipping (missing metadata.json): $slug" >&2
@@ -206,12 +206,12 @@ build_one() {
     fi
 
     local uuid
-    uuid="$(get_uuid "$ext_dir")"
+    uuid="$(nomon_get_uuid "$ext_dir")"
     if [[ -z "$uuid" ]]; then
-        echo "Error: uuid not found in $slug/metadata.json." >&2
+        nomon_log_error "uuid not found in $slug/metadata.json."
         return 1
     fi
-    validate_uuid "$uuid" || return 1
+    nomon_validate_uuid "$uuid" || return 1
 
     if [[ "$MODE" == "uninstall" ]]; then
         local target_dir="$INSTALL_BASE/$uuid"
@@ -226,9 +226,9 @@ build_one() {
 
     local out_dir="$DIST_DIR/$uuid"
     rm -rf -- "$out_dir"
-    mkdir -p "$out_dir"
+    mkdir -p -- "$out_dir"
 
-    cp -a "$ext_dir/." "$out_dir/"
+    cp -a -- "$ext_dir/." "$out_dir/"
 
     # Exclude development/test-only files from build and packaged artifacts
     rm -f -- "$out_dir/test-visual-scenario.sh"
@@ -244,9 +244,9 @@ build_one() {
     echo "Built: $slug -> dist/$uuid"
 
     if [[ "$MODE" == "install" ]]; then
-        mkdir -p "$INSTALL_BASE"
-        rm -rf -- "$INSTALL_BASE/$uuid"
-        cp -a "$out_dir" "$INSTALL_BASE/$uuid"
+        mkdir -p -- "$INSTALL_BASE"
+        rm -rf -- "${INSTALL_BASE:?}/${uuid:?}"
+        cp -a -- "$out_dir" "$INSTALL_BASE/$uuid"
         echo "Installed: $INSTALL_BASE/$uuid"
     elif [[ "$MODE" == "pack" ]]; then
         local pack_out="$DIST_DIR/${uuid}.shell-extension.zip"
@@ -255,7 +255,7 @@ build_one() {
         for entry in "$out_dir"/*; do
             [[ -e "$entry" ]] || continue
             local entry_name
-            entry_name="$(basename "$entry")"
+            entry_name="$(basename -- "$entry")"
             if [[ -d "$entry" ]]; then
                 if [[ "$entry_name" != "schemas" && "$entry_name" != "po" && "$entry_name" != "locale" ]]; then
                     extra_args+=(--extra-source="$entry_name")
@@ -278,55 +278,35 @@ declare -A SEEN_TARGETS=()
 declare -A SEEN_UUID_TARGETS=()
 
 for raw in "${RAW_TARGETS[@]}"; do
-    if [[ "$raw" == *$'\n'* || "$raw" == *$'\r'* ]]; then
-        echo "Error: invalid extension target (embedded newline not allowed)." >&2
-        exit 1
-    fi
-    if [[ -z "$raw" || "$raw" == ,* || "$raw" == *, ]]; then
-        echo "Error: empty extension target in \"$raw\"." >&2
-        exit 1
-    fi
-    # Split comma-separated lists (e.g. island,inset) while rejecting empty tokens
-    IFS=',' read -r -a parts <<< "$raw"
-    if [[ "${#parts[@]}" -eq 0 ]]; then
-        echo "Error: empty extension target." >&2
-        exit 1
-    fi
-    for part in "${parts[@]}"; do
-        # Trim leading/trailing whitespace
-        part="${part#"${part%%[![:space:]]*}"}"
-        part="${part%"${part##*[![:space:]]}"}"
-        if [[ -z "$part" ]]; then
-            echo "Error: empty extension target in \"$raw\"." >&2
-            exit 1
-        fi
+    parsed_parts="$(nomon_split_csv_targets "$raw")" || exit 1
+    while IFS= read -r part; do
+        [[ -n "$part" ]] || continue
         if [[ "$part" == "all" ]]; then
             INCLUDE_ALL=1
             continue
         fi
         if [[ "$MODE" == "uninstall" && "$part" == *@* ]]; then
-            validate_nomon_uuid "$part" || exit 1
+            nomon_validate_nomon_uuid "$part" --compat || exit 1
             if [[ -z "${SEEN_UUID_TARGETS[$part]+x}" ]]; then
                 SEEN_UUID_TARGETS["$part"]=1
                 UUID_UNINSTALL_TARGETS+=("$part")
             fi
             continue
         fi
-        validate_slug "$part" || exit 1
+        nomon_validate_slug "$part" || exit 1
         if [[ ! -d "$EXTENSIONS_DIR/$part" ]]; then
-            echo "Error: extensions/$part not found." >&2
+            nomon_log_error "extensions/$part not found."
             exit 1
         fi
         if [[ -z "${SEEN_TARGETS[$part]+x}" ]]; then
             SEEN_TARGETS["$part"]=1
             TARGETS+=("$part")
         fi
-    done
+    done <<< "$parsed_parts"
 done
 
-if [[ "$MODE" == "pack" ]] && ! command -v gnome-extensions >/dev/null 2>&1; then
-    echo "Error: gnome-extensions command not found. Install gnome-shell to package extensions." >&2
-    exit 1
+if [[ "$MODE" == "pack" ]]; then
+    nomon_require_cmd "gnome-extensions" "Install gnome-shell to package extensions." || exit 1
 fi
 
 if [[ "$INCLUDE_ALL" -eq 1 ]]; then
@@ -355,8 +335,8 @@ else
     fi
     for dir in "$EXTENSIONS_DIR"/*; do
         [[ -d "$dir" ]] || continue
-        if [[ "$MODE" == "install" ]] && is_experimental "$dir"; then
-            slug="$(basename "$dir")"
+        if [[ "$MODE" == "install" ]] && nomon_is_experimental "$dir"; then
+            slug="$(basename -- "$dir")"
             echo "Skipping experimental extension by default: $slug (opt in with EXT=$slug or EXTS=all)"
             continue
         fi

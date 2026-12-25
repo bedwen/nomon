@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 MODE="${1:---install}"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -10,10 +14,10 @@ DESKTOP_PATH="$APP_DIR/local.nomon.Focus.desktop"
 
 case "$MODE" in
     --install)
-        mkdir -p "$BIN_DIR" "$APP_DIR"
+        mkdir -p -- "$BIN_DIR" "$APP_DIR"
         FOCUS_ENTRY_ESCAPED="$(printf '%q' "$ROOT_DIR/tools/focus.js")"
         printf '#!/usr/bin/env bash\nexec gjs -m %s "$@"\n' "$FOCUS_ENTRY_ESCAPED" > "$WRAPPER_PATH"
-        chmod +x "$WRAPPER_PATH"
+        chmod +x -- "$WRAPPER_PATH"
 
         awk -v rep="$WRAPPER_PATH" '{
             while ((i = index($0, "@EXEC@")) > 0) {
@@ -21,7 +25,7 @@ case "$MODE" in
             }
             print
         }' "$ROOT_DIR/assets/local.nomon.Focus.desktop.in" > "$DESKTOP_PATH"
-        if command -v update-desktop-database >/dev/null 2>&1; then
+        if nomon_has_cmd update-desktop-database; then
             update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
         fi
         echo "Installed wrapper: $WRAPPER_PATH"
@@ -29,7 +33,7 @@ case "$MODE" in
         ;;
     --uninstall)
         rm -f -- "$WRAPPER_PATH" "$DESKTOP_PATH"
-        if command -v update-desktop-database >/dev/null 2>&1; then
+        if nomon_has_cmd update-desktop-database; then
             update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
         fi
         echo "Uninstalled Nomon Focus launcher and desktop entry."

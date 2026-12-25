@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 if [[ "${1:-}" == "--" ]]; then
     shift
 fi
 TARGET="${1:-}"
 
-if [[ -n "$TARGET" && ! "$TARGET" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
-    echo "Error: invalid extension slug: $TARGET (expected ^[a-z0-9][a-z0-9-]*$)" >&2
-    exit 1
+if [[ -n "$TARGET" ]]; then
+    nomon_validate_slug "$TARGET" || exit 1
 fi
 
 # Isolate XDG directories so local development sessions never mutate ~/.local or dconf
@@ -21,7 +24,7 @@ DEV_XDG_STATE_HOME="$TMP_XDG_ROOT/state"
 mkdir -p "$DEV_XDG_DATA_HOME" "$DEV_XDG_CONFIG_HOME" "$DEV_XDG_CACHE_HOME" "$DEV_XDG_STATE_HOME"
 
 cleanup_dev_xdg() {
-    [[ -n "${TMP_XDG_ROOT:-}" && -d "$TMP_XDG_ROOT" ]] && rm -rf "$TMP_XDG_ROOT"
+    [[ -n "${TMP_XDG_ROOT:-}" && -d "$TMP_XDG_ROOT" ]] && rm -rf -- "$TMP_XDG_ROOT"
 }
 trap cleanup_dev_xdg EXIT INT TERM
 
@@ -35,10 +38,10 @@ fi
 # Collect UUIDs to auto-enable inside the nested GNOME Shell session
 UUIDS=()
 collect_uuid() {
-    local meta="$1/metadata.json"
-    if [[ -f "$meta" ]]; then
+    local ext_dir="$1"
+    if [[ -f "$ext_dir/metadata.json" ]]; then
         local uuid
-        uuid="$(sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
+        uuid="$(nomon_get_uuid "$ext_dir")"
         [[ -n "$uuid" ]] && UUIDS+=("$uuid")
     fi
 }
@@ -46,9 +49,9 @@ collect_uuid() {
 if [[ -n "$TARGET" ]]; then
     collect_uuid "$ROOT_DIR/extensions/$TARGET"
 else
-    for dir in "$ROOT_DIR/extensions"/*; do
-        [[ -d "$dir" ]] && collect_uuid "$dir"
-    done
+    while IFS= read -r slug; do
+        [[ -n "$slug" ]] && collect_uuid "$ROOT_DIR/extensions/$slug"
+    done < <(nomon_discover_extension_slugs "$ROOT_DIR/extensions")
 fi
 
 find_mutter_devkit() {
@@ -75,15 +78,15 @@ find_mutter_devkit() {
 }
 
 if ! MUTTER_DEVKIT="$(find_mutter_devkit)"; then
-    echo "Error: mutter-devkit is not installed or could not be found in PATH or standard libexec directories." >&2
+    nomon_log_error "mutter-devkit is not installed or could not be found in PATH or standard libexec directories."
     echo "Install your distribution's mutter devkit package (e.g. 'mutter-dev-bin' on Debian/Ubuntu, 'mutter-devel' on Fedora, or 'mutter' on Arch) to run a nested GNOME Shell window," >&2
     echo "or log out and back in to test directly in your main session with 'make ui'." >&2
     exit 1
 fi
 
-echo "==> Starting isolated nested GNOME Shell (--devkit --wayland) using $MUTTER_DEVKIT..."
-echo "==> Isolated XDG root: $TMP_XDG_ROOT (GSETTINGS_BACKEND=memory)"
-echo "==> Auto-enabling: ${UUIDS[*]:-(none)}"
+nomon_log_info "Starting isolated nested GNOME Shell (--devkit --wayland) using $MUTTER_DEVKIT..."
+nomon_log_info "Isolated XDG root: $TMP_XDG_ROOT (GSETTINGS_BACKEND=memory)"
+nomon_log_info "Auto-enabling: ${UUIDS[*]:-(none)}"
 
 XDG_DATA_HOME="$DEV_XDG_DATA_HOME" \
 XDG_CONFIG_HOME="$DEV_XDG_CONFIG_HOME" \

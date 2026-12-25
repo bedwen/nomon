@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 if [[ "${1:-}" == "--" ]]; then
     shift
 fi
@@ -14,8 +18,8 @@ if [[ -z "$SLUG" ]]; then
     exit 1
 fi
 
-if ! LC_ALL=C bash -c '[[ "$1" =~ ^[a-z][a-z0-9-]*$ ]]' _ "$SLUG"; then
-    echo "Error: slug must start with a lowercase ASCII letter and contain only lowercase letters, digits, and hyphens (-). Example: quick-notes" >&2
+if ! nomon_validate_slug "$SLUG" --quiet; then
+    nomon_log_error "slug must start with a lowercase ASCII letter and contain only lowercase letters, digits, and hyphens (-). Example: quick-notes"
     exit 1
 fi
 
@@ -25,7 +29,7 @@ fi
 
 EXT_DIR="$ROOT_DIR/extensions/$SLUG"
 if [[ -d "$EXT_DIR" ]]; then
-    echo "Error: extensions/$SLUG already exists." >&2
+    nomon_log_error "extensions/$SLUG already exists."
     exit 1
 fi
 
