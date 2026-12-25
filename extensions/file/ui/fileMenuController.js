@@ -12,6 +12,7 @@ import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {PopupModalSession, getWorkAreaAtPoint} from '../lib/shared/popupModal.js';
 import {buildMenuSlices} from '../logic/toolCapabilities.js';
 import {extractUrisFromDropSource} from '../logic/uriParser.js';
 import {DropCapsuleView} from './dropCapsuleView.js';
@@ -30,8 +31,6 @@ export class FileMenuController {
     constructor(tracker, deps) {
         this._tracker = tracker;
         this._deps = deps;
-        this._grab = null;
-        this._stageCaptureId = 0;
         this._currentFiles = [];
         this._running = false;
 
@@ -46,7 +45,16 @@ export class FileMenuController {
             },
         });
 
-        this._tracker.addCleanup(() => this._releaseGrab());
+        this._modal = new PopupModalSession(tracker, {
+            getActor: () => this._radialView.actor,
+            isVisible: () => this._radialView.isVisible,
+            onDismiss: () => this.close(),
+            pushModal: (actor, params) => Main.pushModal(actor, params),
+            popModal: grab => Main.popModal(grab),
+            stage: global.stage,
+            Clutter,
+            actionMode: Shell.ActionMode.POPUP,
+        });
     }
 
     get isOpen() {
@@ -54,78 +62,11 @@ export class FileMenuController {
     }
 
     _getWorkAreaAt(x, y) {
-        let idx = Main.layoutManager.primaryIndex;
-        try {
-            const rect = new Mtk.Rectangle({
-                x: Math.round(x),
-                y: Math.round(y),
-                width: 1,
-                height: 1,
-            });
-            const found = global.display?.get_monitor_index_for_rect?.(rect);
-            if (Number.isInteger(found) && found >= 0)
-                idx = found;
-        } catch {
-            idx = Main.layoutManager.primaryIndex;
-        }
-        return Main.layoutManager.getWorkAreaForMonitor(idx);
-    }
-
-    _acquireGrab() {
-        this._releaseGrab();
-        try {
-            this._grab = Main.pushModal(this._radialView.actor, {
-                actionMode: Shell.ActionMode.POPUP,
-            });
-        } catch {
-            this._grab = null;
-        }
-        try {
-            this._stageCaptureId = this._tracker.connect(
-                global.stage,
-                'captured-event',
-                (_stage, event) => this._onStageCapturedEvent(event)
-            );
-        } catch {
-            this._stageCaptureId = 0;
-        }
-        try {
-            global.stage.set_key_focus(this._radialView.actor);
-        } catch {
-            // Focus optional in headless environments
-        }
-    }
-
-    _onStageCapturedEvent(event) {
-        if (!this._radialView.isVisible)
-            return Clutter.EVENT_PROPAGATE;
-        if (event.type() !== Clutter.EventType.BUTTON_PRESS)
-            return Clutter.EVENT_PROPAGATE;
-        const [ex, ey] = event.get_coords();
-        const [rx, ry] = this._radialView.actor.get_transformed_position();
-        const [rw, rh] = this._radialView.actor.get_transformed_size();
-        const inside = ex >= rx && ex <= rx + rw && ey >= ry && ey <= ry + rh;
-        if (!inside) {
-            this.close();
-            return Clutter.EVENT_STOP;
-        }
-        return Clutter.EVENT_PROPAGATE;
-    }
-
-    _releaseGrab() {
-        if (this._stageCaptureId) {
-            this._tracker.disconnect(global.stage, this._stageCaptureId);
-            this._stageCaptureId = 0;
-        }
-        if (!this._grab)
-            return;
-        const grab = this._grab;
-        this._grab = null;
-        try {
-            Main.popModal(grab);
-        } catch {
-            // Grab already popped
-        }
+        return getWorkAreaAtPoint(x, y, {
+            layoutManager: Main.layoutManager,
+            display: global.display,
+            Mtk,
+        });
     }
 
     async openFromDrop(source, pointerX = null, pointerY = null, actor = null) {
@@ -187,7 +128,7 @@ export class FileMenuController {
             filePaths: this._currentFiles,
             slices,
         });
-        this._acquireGrab();
+        this._modal.acquire();
     }
 
     async _handleSelectAction(action) {
@@ -219,7 +160,7 @@ export class FileMenuController {
     }
 
     close() {
-        this._releaseGrab();
+        this._modal.release();
         this._radialView.close();
     }
 }
