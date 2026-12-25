@@ -1,0 +1,452 @@
+/**
+ * tools/manager/ui/detailSections.js
+ *
+ * Detail pane section builders and view-model synchronizers:
+ * - Hero metadata & GNOME Shell error details card
+ * - Extension controls group (enable switch + preferences row)
+ * - Repository / installed package group (install/update + uninstall)
+ * - Architecture & permissions disclosure group
+ */
+
+import Adw from 'gi://Adw?version=1';
+import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
+
+import {
+    resolveExtensionSecurityNotice,
+    resolvePrefsAvailability,
+} from '../logic/extensionModel.js';
+import {
+    applyBadgePill,
+    applyStatusPill,
+    getExtensionDisplayName,
+    setButtonAccessibleLabel,
+    setLabelIfChanged,
+} from './uiHelpers.js';
+
+/**
+ * Builds the Hero Metadata & Error Details PreferencesGroup.
+ *
+ * @returns {object}
+ */
+export function buildHeroSection() {
+    const heroGroup = new Adw.PreferencesGroup();
+    const heroBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+        css_classes: ['nomon-manager-hero-card'],
+    });
+
+    const heroHeader = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 8,
+    });
+    const heroName = new Gtk.Label({
+        label: '',
+        xalign: 0,
+        hexpand: true,
+        ellipsize: Pango.EllipsizeMode.END,
+        css_classes: ['nomon-manager-hero-title'],
+    });
+    const heroBadgePill = new Gtk.Label({
+        visible: false,
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-badge-pill'],
+    });
+    const heroVersionPill = new Gtk.Label({
+        label: 'v1',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-version-pill'],
+    });
+    const heroStatusPill = new Gtk.Label({
+        visible: false,
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-pill'],
+    });
+    heroHeader.append(heroName);
+    heroHeader.append(heroBadgePill);
+    heroHeader.append(heroVersionPill);
+    heroHeader.append(heroStatusPill);
+    heroBox.append(heroHeader);
+
+    const heroUuid = new Gtk.Label({
+        label: '',
+        xalign: 0,
+        selectable: true,
+        css_classes: ['nomon-manager-hero-uuid'],
+    });
+    heroBox.append(heroUuid);
+
+    const heroDescription = new Gtk.Label({
+        label: '',
+        xalign: 0,
+        wrap: true,
+        wrap_mode: Pango.WrapMode.WORD_CHAR,
+        css_classes: ['nomon-manager-hero-description'],
+    });
+    heroBox.append(heroDescription);
+
+    const heroStatusDetail = new Gtk.Label({
+        label: '',
+        xalign: 0,
+        wrap: true,
+        css_classes: ['nomon-manager-row-meta'],
+    });
+    heroBox.append(heroStatusDetail);
+
+    const errorBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 4,
+        visible: false,
+        margin_top: 4,
+        css_classes: ['nomon-manager-error-card'],
+    });
+    errorBox.append(new Gtk.Label({
+        label: 'GNOME Shell Error Details',
+        xalign: 0,
+        css_classes: ['nomon-manager-error-title'],
+    }));
+    const errorBody = new Gtk.Label({
+        label: '',
+        xalign: 0,
+        wrap: true,
+        selectable: true,
+        css_classes: ['nomon-manager-error-body'],
+    });
+    errorBox.append(errorBody);
+    heroBox.append(errorBox);
+
+    heroGroup.add(heroBox);
+
+    return {
+        group: heroGroup,
+        heroName,
+        heroBadgePill,
+        heroVersionPill,
+        heroStatusPill,
+        heroUuid,
+        heroDescription,
+        heroStatusDetail,
+        errorBox,
+        errorBody,
+    };
+}
+
+/**
+ * Synchronizes hero metadata and GNOME Shell error card widgets.
+ *
+ * @param {object} widgets
+ * @param {object} ext
+ * @param {{action: string, label: string, detail: string}|null} busyState
+ */
+export function syncHeroSection(widgets, ext, busyState) {
+    setLabelIfChanged(widgets.heroName, getExtensionDisplayName(ext));
+    applyBadgePill(widgets.heroBadgePill, ext.badgeLabel);
+    setLabelIfChanged(widgets.heroVersionPill, ext.versionLabel);
+    applyStatusPill(widgets.heroStatusPill, ext.status);
+    setLabelIfChanged(widgets.heroUuid, ext.uuid);
+    setLabelIfChanged(widgets.heroDescription, ext.description);
+    setLabelIfChanged(widgets.heroStatusDetail, busyState ? busyState.detail : ext.status.detail);
+
+    widgets.errorBox.visible = ext.status.hasError;
+    if (ext.status.hasError)
+        setLabelIfChanged(widgets.errorBody, ext.status.errorText);
+}
+
+/**
+ * Builds the Extension Controls PreferencesGroup (Enable/Disable + Open Preferences).
+ *
+ * @param {object} options
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker} options.tracker
+ * @param {() => object|null} options.getSelectedExtension
+ * @param {() => boolean} options.isDetailSwitchSuppressed
+ * @param {(ext: object, active: boolean) => void} [options.onToggleExtension]
+ * @param {(ext: object) => void} [options.onOpenPrefs]
+ * @returns {object}
+ */
+export function buildControlsSection({
+    tracker,
+    getSelectedExtension,
+    isDetailSwitchSuppressed,
+    onToggleExtension,
+    onOpenPrefs,
+    enableSwitchRow = null,
+}) {
+    const controlsGroup = new Adw.PreferencesGroup();
+
+    const switchRow = enableSwitchRow ?? new Adw.SwitchRow({
+        title: 'Enabled',
+        use_markup: false,
+    });
+    tracker.connect(switchRow, 'notify::active', () => {
+        if (isDetailSwitchSuppressed())
+            return;
+        const ext = getSelectedExtension();
+        if (!ext)
+            return;
+        onToggleExtension?.(ext, switchRow.active);
+    });
+    controlsGroup.add(switchRow);
+
+    const prefsRow = new Adw.ActionRow({
+        title: 'Preferences',
+    });
+    const openPrefsBtn = new Gtk.Button({
+        label: 'Open',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-action-btn'],
+    });
+    tracker.connect(openPrefsBtn, 'clicked', () => {
+        const ext = getSelectedExtension();
+        if (ext)
+            onOpenPrefs?.(ext);
+    });
+    prefsRow.add_suffix(openPrefsBtn);
+    prefsRow.set_activatable_widget(openPrefsBtn);
+    controlsGroup.add(prefsRow);
+
+    return {
+        group: controlsGroup,
+        enableSwitchRow: switchRow,
+        prefsRow,
+        openPrefsBtn,
+    };
+}
+
+/**
+ * Synchronizes the enable switch row and preferences row.
+ *
+ * @param {object} widgets
+ * @param {object} ext
+ * @param {object} state
+ */
+export function syncControlsSection(widgets, ext, {
+    shellConnected,
+    busyState,
+    busyActions,
+    pendingToggles,
+    pendingToggleTargets,
+    setSuppressDetailSwitch,
+    syncButtonState,
+}) {
+    const isInstalling = Boolean(busyActions?.has('install'));
+    const isUninstalling = Boolean(busyActions?.has('uninstall'));
+    const isOpeningPrefs = Boolean(busyActions?.has('prefs'));
+    const isPackageBusy = isInstalling || isUninstalling;
+
+    const isPending = pendingToggles.has(ext.uuid);
+    const hasPendingTarget = isPending && pendingToggleTargets?.has(ext.uuid);
+    const targetActive = hasPendingTarget
+        ? pendingToggleTargets.get(ext.uuid)
+        : ext.status.isActive;
+    const nextSwitchSensitive = shellConnected && ext.status.canToggle && !isPending && !isPackageBusy;
+    const nextSwitchSubtitle = busyState
+        ? busyState.detail
+        : (shellConnected
+            ? ext.status.detail
+            : 'Unavailable while disconnected from GNOME Shell.');
+
+    setSuppressDetailSwitch(true);
+    try {
+        if (!isPending || hasPendingTarget) {
+            if (widgets.enableSwitchRow.active !== targetActive)
+                widgets.enableSwitchRow.active = targetActive;
+        }
+        if (widgets.enableSwitchRow.sensitive !== nextSwitchSensitive)
+            widgets.enableSwitchRow.sensitive = nextSwitchSensitive;
+        if (widgets.enableSwitchRow.subtitle !== nextSwitchSubtitle)
+            widgets.enableSwitchRow.subtitle = nextSwitchSubtitle;
+    } finally {
+        setSuppressDetailSwitch(false);
+    }
+
+    const prefsState = resolvePrefsAvailability(ext, {shellConnected});
+    const prefsSensitive = prefsState.sensitive && !isUninstalling;
+    widgets.prefsRow.subtitle = prefsState.subtitle;
+    widgets.prefsRow.sensitive = prefsSensitive;
+    syncButtonState(widgets.openPrefsBtn, {
+        busy: isOpeningPrefs,
+        loadingLabel: isOpeningPrefs ? busyActions.get('prefs') : null,
+        label: 'Open',
+        sensitive: prefsSensitive,
+    });
+}
+
+/**
+ * Builds the Repository Package PreferencesGroup (Install/Update + Uninstall).
+ *
+ * @param {object} options
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker} options.tracker
+ * @param {() => object|null} options.getSelectedExtension
+ * @param {(ext: object) => void} [options.onInstallExtension]
+ * @param {(ext: object) => void} [options.onUninstallExtension]
+ * @returns {object}
+ */
+export function buildRepoPackageSection({
+    tracker,
+    getSelectedExtension,
+    onInstallExtension,
+    onUninstallExtension,
+    installRow = null,
+}) {
+    const repoGroup = new Adw.PreferencesGroup({
+        title: 'Repository Package',
+    });
+
+    const resolvedInstallRow = installRow ?? new Adw.ActionRow({
+        title: 'Install from Repository',
+        subtitle: '',
+        use_markup: false,
+    });
+    const installBtn = new Gtk.Button({
+        label: 'Install',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['suggested-action', 'nomon-manager-action-btn'],
+    });
+    tracker.connect(installBtn, 'clicked', () => {
+        const ext = getSelectedExtension();
+        if (ext)
+            onInstallExtension?.(ext);
+    });
+    resolvedInstallRow.add_suffix(installBtn);
+    repoGroup.add(resolvedInstallRow);
+
+    const uninstallRow = new Adw.ActionRow({
+        title: 'Uninstall Extension',
+        subtitle: 'Removes installed files from your local GNOME Shell extensions folder.',
+    });
+    const uninstallBtn = new Gtk.Button({
+        label: 'Uninstall',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['destructive-action', 'nomon-manager-action-btn'],
+    });
+    tracker.connect(uninstallBtn, 'clicked', () => {
+        const ext = getSelectedExtension();
+        if (ext)
+            onUninstallExtension?.(ext);
+    });
+    uninstallRow.add_suffix(uninstallBtn);
+    repoGroup.add(uninstallRow);
+
+    return {
+        group: repoGroup,
+        installRow: resolvedInstallRow,
+        installBtn,
+        uninstallRow,
+        uninstallBtn,
+    };
+}
+
+/**
+ * Synchronizes the Repository/Installed Package group rows and buttons.
+ *
+ * @param {object} widgets
+ * @param {object} ext
+ * @param {object} state
+ */
+export function syncRepoPackageSection(widgets, ext, {busyActions, syncButtonState}) {
+    const isInstalling = Boolean(busyActions?.has('install'));
+    const isUninstalling = Boolean(busyActions?.has('uninstall'));
+    const displayName = getExtensionDisplayName(ext);
+    const showInstallRow = Boolean(ext.inRepo);
+    const showUninstallRow = ext.status?.isInstalled !== undefined
+        ? Boolean(ext.status.isInstalled)
+        : Boolean(ext.installedOnDisk || ext.inShell);
+
+    widgets.repoGroup.visible = showInstallRow || showUninstallRow;
+    widgets.repoGroup.title = showInstallRow ? 'Repository Package' : 'Installed Extension';
+
+    if (widgets.installRow)
+        widgets.installRow.visible = showInstallRow;
+
+    if (showInstallRow) {
+        const installLabel = ext.installedOnDisk ? 'Update' : 'Install';
+        widgets.installRow.title = ext.installedOnDisk
+            ? 'Update from Repository'
+            : 'Install from Repository';
+        widgets.installRow.subtitle = `Source: extensions/${ext.slug}`;
+        setButtonAccessibleLabel(widgets.installBtn, `${installLabel} ${displayName}`);
+        syncButtonState(widgets.installBtn, {
+            busy: isInstalling,
+            loadingLabel: isInstalling ? busyActions.get('install') : null,
+            label: installLabel,
+            sensitive: !isUninstalling,
+        });
+    }
+
+    widgets.uninstallRow.visible = showUninstallRow;
+    if (showUninstallRow) {
+        widgets.uninstallRow.subtitle = showInstallRow
+            ? 'Removes installed files from your local GNOME Shell extensions folder.'
+            : 'Not present in this repository. Removes installed files from your local GNOME Shell extensions folder.';
+        if (widgets.uninstallBtn) {
+            setButtonAccessibleLabel(widgets.uninstallBtn, `Uninstall ${displayName}`);
+            syncButtonState(widgets.uninstallBtn, {
+                busy: isUninstalling,
+                loadingLabel: isUninstalling ? busyActions.get('uninstall') : null,
+                label: 'Uninstall',
+                sensitive: !isInstalling,
+            });
+        }
+    }
+}
+
+/**
+ * Builds the optional Architecture & Permissions disclosure group.
+ *
+ * @returns {{group: Adw.PreferencesGroup}}
+ */
+export function buildSecurityNoticeSection() {
+    const group = new Adw.PreferencesGroup({
+        title: 'Architecture &amp; Permissions',
+        visible: false,
+    });
+    return {group};
+}
+
+/**
+ * Synchronizes the optional Architecture & Permissions disclosure rows.
+ *
+ * @param {Adw.PreferencesGroup|null|undefined} group
+ * @param {Array<Adw.ActionRow>} existingRows
+ * @param {object|null|undefined} ext
+ * @returns {Array<Adw.ActionRow>}
+ */
+export function syncSecurityNoticeSection(group, existingRows, ext) {
+    if (!group)
+        return existingRows;
+
+    for (const row of existingRows)
+        group.remove(row);
+
+    const notice = resolveExtensionSecurityNotice(ext?.uuid);
+    if (!notice) {
+        group.visible = false;
+        return [];
+    }
+
+    group.title = notice.title;
+    group.description = notice.description;
+
+    const nextRows = [];
+    for (const item of notice.rows) {
+        const row = new Adw.ActionRow({
+            title: item.title,
+            subtitle: item.subtitle,
+            use_markup: false,
+            title_lines: 2,
+            subtitle_lines: 6,
+        });
+        if (item.icon) {
+            row.add_prefix(new Gtk.Image({
+                icon_name: item.icon,
+                valign: Gtk.Align.CENTER,
+            }));
+        }
+        group.add(row);
+        nextRows.push(row);
+    }
+
+    group.visible = true;
+    return nextRows;
+}

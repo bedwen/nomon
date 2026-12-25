@@ -78,9 +78,11 @@ import {
     STATE_CHANGE_DEBOUNCE_MS,
     resolveManagerRootDir,
 } from '../tools/manager.js';
+import {ButtonLoadingController} from '../tools/manager/ui/buttonLoading.js';
 import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
 import {PreviewCard} from '../tools/manager/ui/previewCard.js';
 import {buildManagerCss, buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
+import {applyToneClass, setButtonAccessibleLabel} from '../tools/manager/ui/uiHelpers.js';
 
 describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping', () => {
     test('isNomonUuid() strictly matches @nomon.local ecosystem extensions', () => {
@@ -2805,14 +2807,14 @@ describe('Nomon Manager - Polish (Light/HC Palettes, Narrow Nav & Shortcuts, Bus
     });
 
     test('managerWindow disables Pango markup on dependency rows and manager/build/install scripts harden inputs', async () => {
-        // 1. managerWindow.js sets use_markup: false on dependency ActionRows
-        const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
-        const depRowIdx = winSrc.indexOf('_createDependencyRow(item)');
-        assert(depRowIdx !== -1, 'Expected _createDependencyRow in managerWindow.js');
-        const depRowSnippet = winSrc.slice(depRowIdx, depRowIdx + 260);
+        // 1. dependencySection.js sets use_markup: false on dependency ActionRows
+        const depSrc = await readTextFile('tools/manager/ui/dependencySection.js');
+        const depRowIdx = depSrc.indexOf('createDependencyRow(item)');
+        assert(depRowIdx !== -1, 'Expected createDependencyRow in dependencySection.js');
+        const depRowSnippet = depSrc.slice(depRowIdx, depRowIdx + 260);
         assert(
             depRowSnippet.includes('use_markup: false'),
-            '_createDependencyRow must set use_markup: false on Adw.ActionRow'
+            'createDependencyRow must set use_markup: false on Adw.ActionRow'
         );
 
         // 2. tools/manager.js validates ext.slug and passes -- terminator to build.sh
@@ -3348,6 +3350,183 @@ describe('Nomon Manager - Orphaned @nomon.local Discovery, Validation & Full Uni
         assertEqual(accessibleLabels.get('install'), 'Install Inset');
 
         tracker.dispose();
+    });
+});
+
+describe('Nomon Manager - Unified ButtonLoadingController & UI Submodules', () => {
+    test('ButtonLoadingController rolls back width_request and sensitivity if set_child throws on enter', () => {
+        const loader = new ButtonLoadingController({
+            createChild: loadingLabel => ({type: 'spinner', loadingLabel}),
+        });
+
+        // 1. First scoped setLoading fails in set_child -> button must NOT get stuck disabled
+        const btn = createMockActionButton({label: 'Install', sensitive: true});
+        btn.width_request = -1;
+        btn.get_width = () => 92;
+        btn.set_child = () => {
+            throw new Error('widget disposed');
+        };
+
+        loader.setLoading(btn, true, {loadingLabel: 'Installing…'});
+        assertEqual(loader.isLoading(btn), false);
+        assertEqual(btn.sensitive, true);
+        assertEqual(btn.width_request, -1);
+        assertEqual(btn.label, 'Install');
+
+        // 2. Declarative syncState(busy: true) fails in set_child -> button must NOT get stuck disabled
+        loader.syncState(btn, {
+            busy: true,
+            loadingLabel: 'Installing…',
+            label: 'Install',
+            sensitive: true,
+        });
+        assertEqual(loader.isLoading(btn), false);
+        assertEqual(btn.sensitive, true);
+        assertEqual(btn.width_request, -1);
+    });
+
+    test('ButtonLoadingController preserves outer lock when nested set_child throws and restores sensitivity if set_label throws', async () => {
+        const loader = new ButtonLoadingController({
+            createChild: loadingLabel => ({type: 'spinner', loadingLabel}),
+        });
+
+        const btn = createMockActionButton({label: 'Update', sensitive: true});
+        const origSetChild = btn.set_child.bind(btn);
+        let failNextSetChild = false;
+        btn.set_child = child => {
+            if (failNextSetChild) {
+                failNextSetChild = false;
+                throw new Error('nested set_child error');
+            }
+            origSetChild(child);
+        };
+
+        await loader.withLoading(btn, async () => {
+            assertEqual(btn.sensitive, false);
+            failNextSetChild = true;
+            // Failed nested setLoading must NOT corrupt or drop the outer lock
+            loader.setLoading(btn, true, {loadingLabel: 'Nested…'});
+            assertEqual(loader.isLoading(btn), true);
+            assertEqual(btn.sensitive, false);
+        }, {loadingLabel: 'Updating…'});
+
+        assertEqual(loader.isLoading(btn), false);
+        assertEqual(btn.sensitive, true);
+        assertEqual(btn.label, 'Update');
+
+        // Even if set_label throws during restore, sensitivity must still be restored
+        const flakyBtn = createMockActionButton({label: 'Open', sensitive: true});
+        flakyBtn.set_label = () => {
+            throw new Error('label restore error');
+        };
+        let rejected = false;
+        try {
+            await loader.withLoading(flakyBtn, async () => {
+                assertEqual(flakyBtn.sensitive, false);
+                throw new Error('action failed');
+            }, {loadingLabel: 'Opening…'});
+        } catch (err) {
+            rejected = err.message === 'action failed';
+        }
+        assertEqual(rejected, true);
+        assertEqual(loader.isLoading(flakyBtn), false);
+        assertEqual(flakyBtn.sensitive, true);
+    });
+
+    test('ButtonLoadingController coordinates scoped withLoading and declarative syncState without losing labels or icons', async () => {
+        const loader = new ButtonLoadingController({
+            createChild: loadingLabel => ({type: 'spinner', loadingLabel}),
+        });
+
+        const iconBtn = createMockActionButton({iconName: 'view-refresh-symbolic', sensitive: true});
+        await loader.withLoading(iconBtn, async () => {
+            assertEqual(iconBtn.sensitive, false);
+            assertEqual(iconBtn.get_child().type, 'spinner');
+
+            // Declarative syncState during scoped load updates target icon/sensitivity without premature unlock
+            loader.syncState(iconBtn, {
+                busy: false,
+                iconName: 'view-refresh-symbolic',
+                sensitive: true,
+            });
+            assertEqual(iconBtn.sensitive, false);
+            assertEqual(iconBtn.get_child().type, 'spinner');
+        });
+
+        assertEqual(loader.isLoading(iconBtn), false);
+        assertEqual(iconBtn.sensitive, true);
+        assertEqual(iconBtn.icon_name, 'view-refresh-symbolic');
+
+        // Declarative busy -> idle cycle restores icon and width cleanly
+        iconBtn.width_request = -1;
+        iconBtn.get_width = () => 36;
+        loader.syncState(iconBtn, {
+            busy: true,
+            loadingLabel: null,
+            iconName: 'view-refresh-symbolic',
+            sensitive: false,
+        });
+        assertEqual(iconBtn.sensitive, false);
+        assertEqual(iconBtn.width_request, 36);
+        assertEqual(iconBtn.get_child().type, 'spinner');
+
+        loader.syncState(iconBtn, {
+            busy: false,
+            loadingLabel: null,
+            iconName: 'view-refresh-symbolic',
+            sensitive: true,
+        });
+        assertEqual(loader.isLoading(iconBtn), false);
+        assertEqual(iconBtn.sensitive, true);
+        assertEqual(iconBtn.width_request, -1);
+        assertEqual(iconBtn.icon_name, 'view-refresh-symbolic');
+    });
+
+    test('uiHelpers applyToneClass avoids redundant CSS churn and setButtonAccessibleLabel updates tooltip and a11y', () => {
+        const classes = new Set();
+        let addCount = 0;
+        let removeCount = 0;
+        const widget = {
+            has_css_class: cls => classes.has(cls),
+            add_css_class(cls) {
+                addCount += 1;
+                classes.add(cls);
+            },
+            remove_css_class(cls) {
+                removeCount += 1;
+                classes.delete(cls);
+            },
+        };
+
+        assertEqual(applyToneClass(widget, 'nomon-manager-pill-warning'), 'nomon-manager-pill-warning');
+        assertEqual(addCount, 1);
+        assertEqual(removeCount, 0);
+
+        // Repeating same class performs zero mutations
+        assertEqual(applyToneClass(widget, 'nomon-manager-pill-warning'), 'nomon-manager-pill-warning');
+        assertEqual(addCount, 1);
+        assertEqual(removeCount, 0);
+
+        // Switching to error removes warning and adds error
+        assertEqual(applyToneClass(widget, 'nomon-manager-pill-error'), 'nomon-manager-pill-error');
+        assertEqual(addCount, 2);
+        assertEqual(removeCount, 1);
+        assertEqual(classes.has('nomon-manager-pill-error'), true);
+        assertEqual(classes.has('nomon-manager-pill-warning'), false);
+
+        let tooltip = null;
+        let a11yUpdate = null;
+        const btn = {
+            set_tooltip_text(text) {
+                tooltip = text;
+            },
+            update_property(props, vals) {
+                a11yUpdate = {props, vals};
+            },
+        };
+        setButtonAccessibleLabel(btn, 'Install Island');
+        assertEqual(tooltip, 'Install Island');
+        assert(a11yUpdate && a11yUpdate.vals[0] === 'Install Island', 'Expected accessible label update');
     });
 });
 
