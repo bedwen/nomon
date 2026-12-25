@@ -14,10 +14,7 @@ import {
     normalizeClockFormat,
 } from '../extensions/salah/logic/prayerFormatter.js';
 import {
-    addCalendarDays,
     buildScheduleCacheKey,
-    buildSlidingWindowCandidates,
-    findNextPrayerFromCandidates,
     formatCoordinateText,
     hasConfiguredCoordinates,
     serializeIfChanged,
@@ -42,6 +39,9 @@ import {
     formatTimeAtOffset,
 } from '../shared/salah/salahCalculator.js';
 import {
+    addUtcDays as addCalendarDays,
+    buildSlidingWindowCandidates,
+    findNextPrayerFromCandidates,
     formatCountdown,
     getNextSalah,
 } from '../shared/salah/salahSchedule.js';

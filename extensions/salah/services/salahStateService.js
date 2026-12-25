@@ -14,16 +14,21 @@ import {calculateSalahTimes} from '../lib/shared/salah/salahCalculator.js';
 import {formatGregorianDate, gregorianToHijri} from '../lib/shared/salah/hijriCalendar.js';
 import {FIVE_SALAH, SALAH_LABELS} from '../lib/shared/salah/salahReminderLogic.js';
 import {
+    addUtcDays,
+    buildSlidingWindowCandidates,
+    findNextPrayerFromCandidates,
+} from '../lib/shared/salah/salahSchedule.js';
+import {
     CLOCK_FORMAT_24H,
     UNCONFIGURED_TIME_LABEL,
-    formatPrayerTimeParts,
     normalizeClockFormat,
 } from '../logic/prayerFormatter.js';
 import {
-    addCalendarDays,
+    formatLocalPrayerTime,
+    readSalahCalcConfig,
+} from '../logic/salahFormatLogic.js';
+import {
     buildScheduleCacheKey,
-    buildSlidingWindowCandidates,
-    findNextPrayerFromCandidates,
     hasConfiguredCoordinates,
 } from '../logic/salahStateLogic.js';
 
@@ -52,13 +57,6 @@ const WATCHED_KEYS = [
     'offset-maghrib',
     'offset-isha',
 ];
-
-function formatLocalPrayerTime(epochMs, clockFormat) {
-    if (typeof epochMs !== 'number' || !Number.isFinite(epochMs))
-        return UNCONFIGURED_TIME_LABEL;
-    const dt = GLib.DateTime.new_from_unix_utc(Math.round(epochMs / 1000)).to_local();
-    return formatPrayerTimeParts(dt.get_hour(), dt.get_minute(), clockFormat);
-}
 
 function formatCountdownShort(remainingMs) {
     const totalMinutes = Math.max(0, Math.ceil(remainingMs / 60_000));
@@ -149,26 +147,12 @@ export class SalahStateService {
     _loadConfig() {
         return {
             locationConfigured: this._settings.get_boolean('location-configured'),
-            latitude: this._settings.get_double('latitude'),
-            longitude: this._settings.get_double('longitude'),
-            elevationMeters: this._settings.get_int('elevation-meters'),
-            method: this._settings.get_string('calculation-method'),
-            madhab: this._settings.get_string('madhab'),
-            highLatitudeRule: this._settings.get_string('high-latitude-rule'),
-            rounding: this._settings.get_string('rounding-mode'),
+            ...readSalahCalcConfig(this._settings),
             hijriAdjustment: this._settings.get_int('hijri-adjustment'),
             reminderEnabled: this._settings.get_boolean('reminder-enabled'),
             reminderMinutes: this._settings.get_int('reminder-minutes'),
             notifyAtTime: this._settings.get_boolean('notify-at-time'),
             soundEnabled: this._settings.get_boolean('sound-enabled'),
-            adjustments: {
-                fajr: this._settings.get_int('offset-fajr'),
-                sunrise: this._settings.get_int('offset-sunrise'),
-                dhuhr: this._settings.get_int('offset-dhuhr'),
-                asr: this._settings.get_int('offset-asr'),
-                maghrib: this._settings.get_int('offset-maghrib'),
-                isha: this._settings.get_int('offset-isha'),
-            },
         };
     }
 
@@ -295,8 +279,8 @@ export class SalahStateService {
         if (this._scheduleCache && this._scheduleCache.key === cacheKey)
             return this._scheduleCache;
 
-        const prevDate = addCalendarDays(year, month, day, -1);
-        const nextDate = addCalendarDays(year, month, day, 1);
+        const prevDate = addUtcDays(year, month, day, -1);
+        const nextDate = addUtcDays(year, month, day, 1);
 
         const yesterdayTimes = calculateSalahTimes({...calcConfig, ...prevDate});
         const todayTimes = calculateSalahTimes({...calcConfig, year, month, day});

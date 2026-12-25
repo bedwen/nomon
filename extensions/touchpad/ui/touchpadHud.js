@@ -12,6 +12,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {getEdgeActionSpec, getGridActionSpec} from '../logic/activationLogic.js';
+import {readLayoutRect} from '../logic/zoneModel.js';
 
 const SURFACE_W = 312;
 const SURFACE_H = 192;
@@ -28,25 +29,6 @@ const EDGE_GESTURE_CUES = Object.freeze({
     bottom: '2F ↔',
     top: '3F ↔',
 });
-
-/**
- * Safely read normalized rectangle coordinates [0..1] from a layout entry.
- *
- * @param {object} entry
- * @returns {{x: number, y: number, w: number, h: number}|null}
- */
-function readRect(entry) {
-    const src = entry?.rect ?? entry;
-    if (!src)
-        return null;
-    const x = Number(src.x);
-    const y = Number(src.y);
-    const w = Number(src.w ?? src.width);
-    const h = Number(src.h ?? src.height);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h))
-        return null;
-    return {x, y, w, h};
-}
 
 /**
  * Clamp a numeric value to [min, max].
@@ -204,7 +186,7 @@ export class TouchpadHud {
         const edges = Array.isArray(layout?.edges) ? layout.edges : [];
         for (const edge of edges) {
             const edgeId = String(edge.id ?? edge.edge ?? '');
-            const rect = readRect(edge);
+            const rect = readLayoutRect(edge);
             if (!edgeId || !rect || rect.w <= 0 || rect.h <= 0)
                 continue;
 
@@ -257,7 +239,7 @@ export class TouchpadHud {
         for (const tile of tiles) {
             const tileIndex = Number.isInteger(tile.tileIndex) ? tile.tileIndex : null;
             const tileKey = tileIndex !== null ? String(tileIndex) : String(tile.id ?? '');
-            const rect = readRect(tile);
+            const rect = readLayoutRect(tile);
             if (!tileKey || !rect || rect.w <= 0 || rect.h <= 0)
                 continue;
 

@@ -27,11 +27,11 @@ import {
     validateTouchpadAccelerator,
 } from './logic/activationLogic.js';
 import {
-    MAX_NDJSON_LINE_BYTES,
-    NdjsonChunkFramer,
-    parseHelperMessage,
-} from './logic/ndjsonParser.js';
-import {computeSurfaceLayout, parseGridDimensions} from './logic/zoneModel.js';
+    computeSurfaceLayout,
+    parseGridDimensions,
+    readLayoutRect,
+} from './logic/zoneModel.js';
+import {EvdevSubprocessClient} from './services/evdevSubprocessClient.js';
 
 const TOGGLE_SHORTCUT_KEY = 'toggle-touchpad-shortcut';
 const DEFAULT_SHORTCUT = '<Super>z';
@@ -216,228 +216,6 @@ function readGridCount(layoutId) {
     const rows = Math.max(0, Math.floor(dims.rows));
     const cols = Math.max(0, Math.floor(dims.cols));
     return {rows, cols, count: Math.min(MAX_GRID_TILES, rows * cols)};
-}
-
-/**
- * Normalize a layout rect from `computeSurfaceLayout(...)`.
- *
- * @param {object} entry
- * @returns {{x: number, y: number, w: number, h: number}|null}
- */
-function readLayoutRect(entry) {
-    const src = entry?.rect ?? entry;
-    if (!src)
-        return null;
-    const x = Number(src.x);
-    const y = Number(src.y);
-    const w = Number(src.w ?? src.width);
-    const h = Number(src.h ?? src.height);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h))
-        return null;
-    return {x, y, w, h};
-}
-
-/**
- * Async wrapper around the isolated Python evdev helper subprocess.
- * Uses bounded `read_bytes_async` + `NdjsonChunkFramer` and `write_bytes_async`.
- */
-class PrefsHelperClient {
-    /**
-     * @param {string} helperPath
-     * @param {{onMessage: (msg: object) => void, onError: (text: string) => void, onExit: () => void}} callbacks
-     */
-    constructor(helperPath, callbacks) {
-        this._helperPath = helperPath;
-        this._callbacks = callbacks;
-        this._subprocess = null;
-        this._stdin = null;
-        this._stdout = null;
-        this._cancellable = null;
-        this._framer = new NdjsonChunkFramer(MAX_NDJSON_LINE_BYTES);
-        this._encoder = new TextEncoder();
-        this._stopped = false;
-    }
-
-    get running() {
-        return this._subprocess !== null && !this._stopped;
-    }
-
-    /**
-     * Spawn the helper subprocess in isolated mode with no bytecode cache.
-     *
-     * @returns {boolean}
-     */
-    start() {
-        this.stop();
-        this._stopped = false;
-        this._framer = new NdjsonChunkFramer(MAX_NDJSON_LINE_BYTES);
-        this._cancellable = new Gio.Cancellable();
-
-        try {
-            const launcher = new Gio.SubprocessLauncher({
-                flags: Gio.SubprocessFlags.STDIN_PIPE |
-                    Gio.SubprocessFlags.STDOUT_PIPE |
-                    Gio.SubprocessFlags.STDERR_SILENCE,
-            });
-            this._subprocess = launcher.spawnv([
-                'python3',
-                '-I',
-                '-u',
-                '-B',
-                this._helperPath,
-            ]);
-            this._stdin = this._subprocess.get_stdin_pipe();
-            this._stdout = this._subprocess.get_stdout_pipe();
-        } catch (err) {
-            this._callbacks.onError?.(err?.message ?? String(err));
-            this.stop();
-            return false;
-        }
-
-        const proc = this._subprocess;
-        proc.wait_async(this._cancellable, () => {
-            if (this._subprocess !== proc)
-                return;
-            this._cleanupHandles();
-            this._callbacks.onExit?.();
-        });
-
-        this._readLoop();
-        return true;
-    }
-
-    /**
-     * Send a JSON command line to helper stdin asynchronously.
-     *
-     * @param {object} payload
-     */
-    sendCommand(payload) {
-        if (!this._stdin || !this._cancellable || this._stopped)
-            return;
-        const line = `${JSON.stringify(payload)}\n`;
-        const bytes = new GLib.Bytes(this._encoder.encode(line));
-        const stdin = this._stdin;
-        const cancellable = this._cancellable;
-        try {
-            stdin.write_bytes_async(bytes, GLib.PRIORITY_DEFAULT, cancellable, (stream, res) => {
-                try {
-                    stream.write_bytes_finish(res);
-                } catch (err) {
-                    if (!this._stopped && !cancellable.is_cancelled())
-                        this._callbacks.onError?.(err?.message ?? String(err));
-                }
-            });
-        } catch (err) {
-            if (!this._stopped)
-                this._callbacks.onError?.(err?.message ?? String(err));
-        }
-    }
-
-    /**
-     * Stop the helper subprocess and cancel all pending async operations.
-     */
-    stop() {
-        if (this._stopped && !this._subprocess)
-            return;
-        this._stopped = true;
-
-        if (this._stdin && !this._cancellable?.is_cancelled()) {
-            try {
-                const stopLine = new GLib.Bytes(this._encoder.encode('{"cmd":"stop"}\n'));
-                this._stdin.write_bytes_async(stopLine, GLib.PRIORITY_DEFAULT, null, (stream, res) => {
-                    try {
-                        stream.write_bytes_finish(res);
-                    } catch {
-                        // Pipe closed
-                    }
-                });
-            } catch {
-                // Ignore shutdown write errors
-            }
-        }
-
-        const cancellable = this._cancellable;
-        const proc = this._subprocess;
-        this._cancellable = null;
-        this._subprocess = null;
-        this._stdin = null;
-        this._stdout = null;
-
-        if (cancellable) {
-            try {
-                cancellable.cancel();
-            } catch {
-                // Already cancelled
-            }
-        }
-
-        if (proc) {
-            try {
-                proc.force_exit();
-            } catch {
-                // Already exited
-            }
-        }
-    }
-
-    /** @private */
-    _cleanupHandles() {
-        this._subprocess = null;
-        this._stdin = null;
-        this._stdout = null;
-        this._cancellable = null;
-    }
-
-    /** @private */
-    _readLoop() {
-        if (!this._stdout || !this._cancellable || this._stopped)
-            return;
-
-        const stdout = this._stdout;
-        const cancellable = this._cancellable;
-
-        stdout.read_bytes_async(
-            MAX_NDJSON_LINE_BYTES,
-            GLib.PRIORITY_DEFAULT,
-            cancellable,
-            (stream, res) => {
-                if (this._stopped || cancellable.is_cancelled())
-                    return;
-
-                let bytes;
-                try {
-                    bytes = stream.read_bytes_finish(res);
-                } catch (err) {
-                    if (!this._stopped && !cancellable.is_cancelled())
-                        this._callbacks.onError?.(err?.message ?? String(err));
-                    return;
-                }
-
-                if (!bytes || bytes.get_size() === 0) {
-                    this.stop();
-                    this._callbacks.onExit?.();
-                    return;
-                }
-
-                const chunk = bytes.get_data();
-                if (chunk) {
-                    const result = this._framer.push(chunk);
-                    if (result.overflow) {
-                        this._callbacks.onError?.('Helper output exceeded maximum line size.');
-                        this.stop();
-                        return;
-                    }
-                    for (const line of result.lines) {
-                        const msg = parseHelperMessage(line);
-                        if (msg)
-                            this._callbacks.onMessage?.(msg);
-                    }
-                }
-
-                this._readLoop();
-            }
-        );
-    }
 }
 
 export default class NomonTouchpadPreferences extends ExtensionPreferences {
@@ -757,7 +535,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
 
         const stopLiveTest = (subtitle = null) => {
             if (liveClient) {
-                liveClient.stop();
+                liveClient.stop({graceful: true});
                 liveClient = null;
             }
             pointerState.visible = false;
@@ -777,7 +555,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         liveTestRow.connect('notify::active', () => {
             if (!liveTestRow.get_active()) {
                 if (liveClient) {
-                    liveClient.stop();
+                    liveClient.stop({graceful: true});
                     liveClient = null;
                 }
                 pointerState.visible = false;
@@ -788,7 +566,8 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             }
 
             liveTestRow.set_subtitle('Starting touchpad helper…');
-            liveClient = new PrefsHelperClient(helperPath, {
+            liveClient = new EvdevSubprocessClient({
+                helperPath,
                 onMessage: msg => {
                     if (closed)
                         return;
@@ -994,7 +773,8 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             probeRow.set_subtitle('Checking device access…');
 
             let receivedResult = false;
-            probeClient = new PrefsHelperClient(helperPath, {
+            probeClient = new EvdevSubprocessClient({
+                helperPath,
                 onMessage: msg => {
                     if (closed)
                         return;
@@ -1003,7 +783,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                         const statusText = this._formatProbeStatus(msg);
                         probeRow.set_subtitle(statusText);
                         if (probeClient) {
-                            probeClient.stop();
+                            probeClient.stop({graceful: true});
                             probeClient = null;
                         }
                     } else if (msg.type === 'error' && !receivedResult) {
