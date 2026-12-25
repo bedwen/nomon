@@ -2,15 +2,16 @@
 /**
  * scripts/check-docs.mjs
  *
- * Zero-dependency static validator for docs/{index.html,app.js,styles.css,updates.json}.
+ * Zero-dependency static validator for docs/{index.html,app.js,js/*.js,styles.css,updates.json}.
  * Checks:
  *  - OPSEC rules (shared from scripts/updates-logic.mjs) and prohibited words
+ *  - ESM syntax and local relative import integrity across docs/app.js and docs/js/
  *  - Static document.getElementById('...') references against docs/index.html IDs
  *  - Local ./ asset paths in docs/index.html and docs/styles.css
  *  - In-page #anchor links in docs/index.html
  *  - Security headers/links (CSP meta, referrer meta, target="_blank" noopener)
  *  - Offline web assets (no external http(s):// script/stylesheet/img/@import/fetch)
- *  - Dangerous DOM/JS sinks in docs/app.js (eval, new Function, document.write)
+ *  - Dangerous DOM/JS sinks in docs/app.js and docs/js/ (eval, new Function, document.write, innerHTML, etc.)
  *  - Parity between extension metadata.json files (shell-version, tracked UUIDs,
  *    install-ext checkboxes, MANAGER_EXTS, CORE_INSTALL_EXTS, ALL_INSTALL_EXTS) and docs/
  */
@@ -368,14 +369,39 @@ function parseManagerExts(source) {
     return {entries, duplicates};
 }
 
-function validateSlugListParity(errors, label, parsed, expectedSlugs) {
+function listDocsJsModules(rootDir, docsDir) {
+    const modules = [];
+    const walk = dir => {
+        if (!fs.existsSync(dir))
+            return;
+        const entries = fs.readdirSync(dir, {withFileTypes: true})
+            .sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of entries) {
+            const fullPath = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                walk(fullPath);
+            } else if (entry.isFile() && entry.name.endsWith('.js')) {
+                const relPath = path.relative(rootDir, fullPath).split(path.sep).join('/');
+                modules.push({
+                    relPath,
+                    fullPath,
+                    content: fs.readFileSync(fullPath, 'utf8'),
+                });
+            }
+        }
+    };
+    walk(docsDir);
+    return modules;
+}
+
+function validateSlugListParity(errors, label, parsed, expectedSlugs, sourceLabel = 'docs/app.js') {
     if (parsed === null) {
-        errors.push(`Extension parity mismatch: docs/app.js is missing ${label} declaration.`);
+        errors.push(`Extension parity mismatch: ${sourceLabel} is missing ${label} declaration.`);
         return;
     }
     if (parsed.unresolved.length > 0) {
         errors.push(
-            `Extension parity mismatch: docs/app.js ${label} contains unrecognized entries: ${parsed.unresolved.join(', ')}.`
+            `Extension parity mismatch: ${sourceLabel} ${label} contains unrecognized entries: ${parsed.unresolved.join(', ')}.`
         );
     }
 
@@ -383,15 +409,15 @@ function validateSlugListParity(errors, label, parsed, expectedSlugs) {
     const expectedSet = new Set(expectedSlugs);
     for (const slug of parsed.items) {
         if (seen.has(slug))
-            errors.push(`Extension parity mismatch: duplicate "${slug}" in docs/app.js ${label}.`);
+            errors.push(`Extension parity mismatch: duplicate "${slug}" in ${sourceLabel} ${label}.`);
         seen.add(slug);
         if (!expectedSet.has(slug))
-            errors.push(`Extension parity mismatch: unexpected "${slug}" in docs/app.js ${label}.`);
+            errors.push(`Extension parity mismatch: unexpected "${slug}" in ${sourceLabel} ${label}.`);
     }
 
     for (const slug of expectedSlugs) {
         if (!seen.has(slug))
-            errors.push(`Extension parity mismatch: missing "${slug}" in docs/app.js ${label}.`);
+            errors.push(`Extension parity mismatch: missing "${slug}" in ${sourceLabel} ${label}.`);
     }
 }
 
@@ -403,11 +429,11 @@ export function validateDocs(rootDir) {
         localAssetsChecked: 0,
         anchorsChecked: 0,
         extensionsChecked: 0,
+        jsModulesChecked: 0,
     };
 
     const docsDir = path.join(rootDir, 'docs');
     const indexPath = path.join(docsDir, 'index.html');
-    const appPath = path.join(docsDir, 'app.js');
     const stylesPath = path.join(docsDir, 'styles.css');
 
     if (!fs.existsSync(indexPath)) {
@@ -420,12 +446,18 @@ export function validateDocs(rootDir) {
     }
 
     const indexHtml = fs.readFileSync(indexPath, 'utf8');
-    const appJs = fs.existsSync(appPath) ? fs.readFileSync(appPath, 'utf8') : '';
+    const jsModules = listDocsJsModules(rootDir, docsDir);
+    stats.jsModulesChecked = jsModules.length;
     const stylesCss = fs.existsSync(stylesPath) ? fs.readFileSync(stylesPath, 'utf8') : '';
     const htmlIds = collectHtmlIds(indexHtml);
 
     // 1. OPSEC and prohibited-word scan across docs/
-    const docFiles = ['docs/index.html', 'docs/app.js', 'docs/styles.css', 'docs/updates.json'];
+    const docFiles = [
+        'docs/index.html',
+        'docs/styles.css',
+        'docs/updates.json',
+        ...jsModules.map(mod => mod.relPath),
+    ];
     for (const relDoc of docFiles) {
         const fullPath = path.join(rootDir, relDoc);
         if (!fs.existsSync(fullPath))
@@ -442,15 +474,49 @@ export function validateDocs(rootDir) {
             errors.push(`Prohibited word detected in ${relDoc}: ${prohibited[0].trim()}`);
     }
 
-    // 2. Static DOM ID reference integrity (docs/app.js -> docs/index.html)
-    if (appJs) {
-        const getByIdRegex = /\bdocument\.getElementById\(\s*(['"])([^'"`]+)\1\s*\)/g;
-        let match;
-        while ((match = getByIdRegex.exec(appJs)) !== null) {
-            const id = match[2];
+    // 2. Static DOM ID reference integrity, ESM syntax, and local module imports (docs/**/*.js -> docs/index.html)
+    const getByIdRegex = /\bdocument\.getElementById\(\s*(['"])([^'"`]+)\1\s*\)/g;
+    const esmImportRegex = /\b(?:import|export)\b[^;'"]*?\bfrom\s*(['"])([^'"]+)\1|\bimport\s*\(\s*(['"])([^'"]+)\3\s*\)|\bimport\s+(['"])([^'"]+)\5/g;
+    for (const mod of jsModules) {
+        try {
+            execFileSync(process.execPath, ['--input-type=module', '--check'], {
+                input: mod.content,
+                stdio: ['pipe', 'pipe', 'pipe'],
+            });
+        } catch (err) {
+            const detail = err.stderr ? String(err.stderr).trim().split(/\r?\n/)[0] : err.message;
+            errors.push(`JavaScript ESM syntax error in ${mod.relPath}: ${detail}`);
+        }
+
+        const codeWithoutComments = stripJsCommentsOutsideStrings(mod.content);
+        let importMatch;
+        esmImportRegex.lastIndex = 0;
+        while ((importMatch = esmImportRegex.exec(codeWithoutComments)) !== null) {
+            const spec = (importMatch[2] ?? importMatch[4] ?? importMatch[6] ?? '').trim();
+            if (!spec)
+                continue;
+            const cleanSpec = stripQueryAndHash(spec);
+            if (!cleanSpec.startsWith('./') && !cleanSpec.startsWith('../')) {
+                errors.push(`Disallowed non-relative ES module import in ${mod.relPath}: "${spec}"`);
+                continue;
+            }
+            const resolved = path.resolve(path.dirname(mod.fullPath), cleanSpec);
+            const relFromDocs = path.relative(docsDir, resolved);
+            if (relFromDocs.startsWith('..') || path.isAbsolute(relFromDocs)) {
+                errors.push(`ES module import escapes docs/ in ${mod.relPath}: "${spec}"`);
+                continue;
+            }
+            if (!fs.existsSync(resolved))
+                errors.push(`Missing local ES module imported in ${mod.relPath}: "${spec}"`);
+        }
+
+        getByIdRegex.lastIndex = 0;
+        let idMatch;
+        while ((idMatch = getByIdRegex.exec(mod.content)) !== null) {
+            const id = idMatch[2];
             stats.domIdsChecked += 1;
             if (!htmlIds.has(id))
-                errors.push(`Broken DOM reference in docs/app.js: document.getElementById('${id}') not found in docs/index.html.`);
+                errors.push(`Broken DOM reference in ${mod.relPath}: document.getElementById('${id}') not found in docs/index.html.`);
         }
     }
 
@@ -564,8 +630,10 @@ export function validateDocs(rootDir) {
     if (/@import\s+(?:url\s*\(\s*)?["']?(?:https?:)?\/\//i.test(stylesCss) || /url\(\s*["']?(?:https?:)?\/\//i.test(stylesCss))
         errors.push('docs/styles.css references an external HTTP(S) or protocol-relative (//) resource.');
 
-    if (/\bfetch\s*\(\s*['"`](?:https?:)?\/\//i.test(appJs))
-        errors.push('docs/app.js performs an external HTTP(S) or protocol-relative (//) fetch().');
+    for (const mod of jsModules) {
+        if (/\bfetch\s*\(\s*['"`](?:https?:)?\/\//i.test(mod.content))
+            errors.push(`${mod.relPath} performs an external HTTP(S) or protocol-relative (//) fetch().`);
+    }
 
     // 7. Dangerous DOM / code execution sinks and javascript: URLs in docs/
     const dangerousSinks = [
@@ -578,16 +646,20 @@ export function validateDocs(rootDir) {
         {name: 'srcdoc', pattern: /\bsrcdoc\b/},
         {name: 'createContextualFragment', pattern: /\bcreateContextualFragment\b/},
     ];
-    for (const sink of dangerousSinks) {
-        if (sink.pattern.test(appJs))
-            errors.push(`Dangerous DOM/JS sink detected in docs/app.js: ${sink.name}`);
+    for (const mod of jsModules) {
+        for (const sink of dangerousSinks) {
+            if (sink.pattern.test(mod.content))
+                errors.push(`Dangerous DOM/JS sink detected in ${mod.relPath}: ${sink.name}`);
+        }
     }
 
     const javascriptUrlRegex = /\bjavascript\s*:/i;
     if (javascriptUrlRegex.test(indexHtml))
         errors.push('Dangerous javascript: URL detected in docs/index.html.');
-    if (javascriptUrlRegex.test(appJs))
-        errors.push('Dangerous javascript: URL detected in docs/app.js.');
+    for (const mod of jsModules) {
+        if (javascriptUrlRegex.test(mod.content))
+            errors.push(`Dangerous javascript: URL detected in ${mod.relPath}.`);
+    }
     if (javascriptUrlRegex.test(stylesCss))
         errors.push('Dangerous javascript: URL detected in docs/styles.css.');
 
@@ -692,19 +764,28 @@ export function validateDocs(rootDir) {
             }
         }
 
-        // 8b. docs/app.js MANAGER_EXTS, CORE_INSTALL_EXTS, and ALL_INSTALL_EXTS parity
-        const managerExts = parseManagerExts(appJs);
+        // 8b. docs/**/*.js MANAGER_EXTS, CORE_INSTALL_EXTS, and ALL_INSTALL_EXTS parity
+        let managerExts = null;
+        let managerExtsSource = 'docs/app.js';
+        for (const mod of jsModules) {
+            const parsed = parseManagerExts(mod.content);
+            if (parsed !== null) {
+                managerExts = parsed;
+                managerExtsSource = mod.relPath;
+                break;
+            }
+        }
         if (managerExts === null) {
-            errors.push('Extension parity mismatch: docs/app.js is missing MANAGER_EXTS declaration.');
+            errors.push(`Extension parity mismatch: ${managerExtsSource} is missing MANAGER_EXTS declaration.`);
         } else {
             for (const dup of managerExts.duplicates)
-                errors.push(`Extension parity mismatch: duplicate MANAGER_EXTS entry "${dup}" in docs/app.js.`);
+                errors.push(`Extension parity mismatch: duplicate MANAGER_EXTS entry "${dup}" in ${managerExtsSource}.`);
 
             for (const ext of trackedExtensions) {
                 const entry = managerExts.entries.get(ext.slug);
                 if (!entry) {
                     errors.push(
-                        `Extension parity mismatch: missing "${ext.slug}" in docs/app.js MANAGER_EXTS.`
+                        `Extension parity mismatch: missing "${ext.slug}" in ${managerExtsSource} MANAGER_EXTS.`
                     );
                     continue;
                 }
@@ -726,7 +807,7 @@ export function validateDocs(rootDir) {
             for (const id of managerExts.entries.keys()) {
                 if (!trackedBySlug.has(id)) {
                     errors.push(
-                        `Extension parity mismatch: unknown MANAGER_EXTS entry "${id}" in docs/app.js ` +
+                        `Extension parity mismatch: unknown MANAGER_EXTS entry "${id}" in ${managerExtsSource} ` +
                         `has no matching tracked extensions/${id}/metadata.json.`
                     );
                 }
@@ -738,17 +819,31 @@ export function validateDocs(rootDir) {
             .map(ext => ext.slug);
         const expectedAllSlugs = trackedExtensions.map(ext => ext.slug);
 
+        const findSlugList = name => {
+            for (const mod of jsModules) {
+                const parsed = extractConstStringArray(mod.content, name);
+                if (parsed !== null)
+                    return {parsed, source: mod.relPath};
+            }
+            return {parsed: null, source: 'docs/app.js'};
+        };
+
+        const coreList = findSlugList('CORE_INSTALL_EXTS');
+        const allList = findSlugList('ALL_INSTALL_EXTS');
+
         validateSlugListParity(
             errors,
             'CORE_INSTALL_EXTS',
-            extractConstStringArray(appJs, 'CORE_INSTALL_EXTS'),
-            expectedCoreSlugs
+            coreList.parsed,
+            expectedCoreSlugs,
+            coreList.source
         );
         validateSlugListParity(
             errors,
             'ALL_INSTALL_EXTS',
-            extractConstStringArray(appJs, 'ALL_INSTALL_EXTS'),
-            expectedAllSlugs
+            allList.parsed,
+            expectedAllSlugs,
+            allList.source
         );
     }
 
@@ -775,7 +870,8 @@ function main() {
     }
 
     console.log(
-        `[OK] Validated docs/ (${result.stats.domIdsChecked} DOM IDs, ` +
+        `[OK] Validated docs/ (${result.stats.jsModulesChecked} JS modules, ` +
+        `${result.stats.domIdsChecked} DOM IDs, ` +
         `${result.stats.localAssetsChecked} local assets, ` +
         `${result.stats.anchorsChecked} anchors, ` +
         `${result.stats.extensionsChecked} tracked extensions).`
