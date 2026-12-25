@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-25",
+    "title": "Island & Inset",
+    "description": "Quick Settings and Calendar popups opened via native keyboard shortcuts now center cleanly beneath Nomon Island when the top panel is hidden. Nomon Inset now calculates accurate top clearance across visible-panel, top-hugging, and micro-capsule modes, and enabling Auto-Tile from Island preserves Inset window framing.",
+    "pr": 96
+  },
+  {
+    "date": "2026-12-25",
     "title": "Island, Clip, File",
     "description": "Improved light-theme contrast for the Island workspace indicator and Clip search placeholder, prevented expanded Island header clock truncation at 1.25x and 1.5x text scaling, and escaped special characters in the File preferences helper script path.",
     "pr": 95
