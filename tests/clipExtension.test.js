@@ -5,6 +5,7 @@
  * architectural boundary enforcement under extensions/clip/.
  */
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
@@ -17,6 +18,7 @@ import {
 
 import {listDirectory, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {ClipStorageService} from '../extensions/clip/services/clipStorageService.js';
 import {
     classifyTextContent,
     extractLocalFileUris,
@@ -1232,5 +1234,89 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
         assertEqual(afterRemove.items.length, 0);
         tracker.dispose();
         assertEqual(await restoreImage(itemA), false, 'Disposed tracker must refuse restoration');
+    });
+
+    test('ClipStorageService.loadImageBytes rejects symlinks, non-regular files, and oversized PNGs while reading valid images', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-clip-storage-sec-XXXXXX');
+        const removeRecursive = dirPath => {
+            const file = Gio.File.new_for_path(dirPath);
+            try {
+                const info = file.query_info(
+                    'standard::type,standard::is-symlink',
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                    null
+                );
+                if (!info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY) {
+                    const enumerator = file.enumerate_children(
+                        'standard::name',
+                        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                        null
+                    );
+                    let child;
+                    while ((child = enumerator.next_file(null)) !== null)
+                        removeRecursive(GLib.build_filenamev([dirPath, child.get_name()]));
+                    enumerator.close(null);
+                }
+                file.delete(null);
+            } catch {
+                // Ignore missing entries
+            }
+        };
+
+        try {
+            const storage = new ClipStorageService({baseDir: tmpRoot});
+            const validPayload = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+            const savedName = await storage.saveImageBytes('valid.png', new GLib.Bytes(validPayload));
+            assertEqual(savedName, 'valid.png');
+
+            // 1. Valid regular PNG succeeds with (filename, cancellable, maxBytes) and (filename, maxBytes)
+            const loadedWithCancellable = await storage.loadImageBytes('valid.png', new Gio.Cancellable(), 64);
+            assert(loadedWithCancellable instanceof GLib.Bytes, 'Valid regular PNG must load');
+            assertEqual(loadedWithCancellable.get_size(), validPayload.length);
+
+            const loadedWithNumericArg = await storage.loadImageBytes('valid.png', 64);
+            assert(loadedWithNumericArg instanceof GLib.Bytes, 'Backwards-compatible numeric 2nd arg must load');
+            assertEqual(loadedWithNumericArg.get_size(), validPayload.length);
+
+            // 2. Oversized regular PNG is rejected
+            const oversized = await storage.loadImageBytes('valid.png', null, validPayload.length - 1);
+            assertEqual(oversized, null, 'Image exceeding maxBytes must return null');
+            const oversizedNumeric = await storage.loadImageBytes('valid.png', validPayload.length - 1);
+            assertEqual(oversizedNumeric, null, 'Image exceeding numeric maxBytes must return null');
+
+            // 3. Symlink to a valid regular PNG is rejected
+            const outsidePath = GLib.build_filenamev([tmpRoot, 'outside.png']);
+            GLib.file_set_contents(outsidePath, validPayload);
+            const symlinkPath = storage.getImagePath('link.png');
+            Gio.File.new_for_path(symlinkPath).make_symbolic_link(outsidePath, null);
+            const fromSymlink = await storage.loadImageBytes('link.png', null, 1024);
+            assertEqual(fromSymlink, null, 'Symlink image must be rejected');
+
+            // 4. Non-regular file (directory) is rejected
+            const dirImagePath = storage.getImagePath('dir.png');
+            GLib.mkdir_with_parents(dirImagePath, 0o700);
+            const fromDir = await storage.loadImageBytes('dir.png', null, 1024);
+            assertEqual(fromDir, null, 'Non-regular directory entry must be rejected');
+
+            // 5. clipboardMonitorService passes max-image-bytes to loadImageBytes, and artLoader hardens cache writes
+            const [monitorSrc, artLoaderSrc] = await Promise.all([
+                readTextFile('extensions/clip/services/clipboardMonitorService.js'),
+                readTextFile('extensions/island/services/artLoader.js'),
+            ]);
+            assert(
+                /restoreToClipboard[\s\S]*?get_int\('max-image-bytes'\)[\s\S]*?loadImageBytes\(\s*item\.imageFile,\s*this\._cancellable,\s*maxImageBytes\s*\)/.test(monitorSrc),
+                'restoreToClipboard must pass max-image-bytes to ClipStorageService.loadImageBytes'
+            );
+            assert(
+                /function ensureCacheDirAsync[\s\S]*?Gio\.FileQueryInfoFlags\.NOFOLLOW_SYMLINKS/.test(artLoaderSrc),
+                'artLoader.js ensureCacheDirAsync must use Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS'
+            );
+            assert(
+                /function writeTempBytes[\s\S]*?Gio\.FileCreateFlags\.PRIVATE\s*\|\s*Gio\.FileCreateFlags\.REPLACE_DESTINATION/.test(artLoaderSrc),
+                'artLoader.js writeTempBytes must use PRIVATE | REPLACE_DESTINATION'
+            );
+        } finally {
+            removeRecursive(tmpRoot);
+        }
     });
 });

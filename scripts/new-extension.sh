@@ -73,7 +73,7 @@ write_metadata_json() {
                 version: 1
             }' > "$out_file"
     elif command -v python3 >/dev/null 2>&1; then
-        python3 -c '
+        python3 -I -c '
 import json, sys
 data = {
     "uuid": sys.argv[1],

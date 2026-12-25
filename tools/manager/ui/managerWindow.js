@@ -1072,6 +1072,7 @@ export class NomonManagerWindow {
         this._installRow = new Adw.ActionRow({
             title: 'Install from Repository',
             subtitle: '',
+            use_markup: false,
         });
         this._installBtn = new Gtk.Button({
             label: 'Install',

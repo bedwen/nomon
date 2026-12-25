@@ -497,12 +497,29 @@ export function validateDocs(rootDir) {
 
     // 5. Security headers (CSP, referrer) and target="_blank" rel="noopener"
     const metaTags = indexHtml.match(/<meta\b[^>]*>/gi) || [];
-    const hasCspMeta = metaTags.some(tag =>
-        /\bhttp-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy')/i.test(tag) &&
-        /\bcontent\s*=\s*(?:"[^"]+"|'[^']+')/i.test(tag)
+    const cspMeta = metaTags.find(tag =>
+        /\bhttp-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy')/i.test(tag)
     );
-    if (!hasCspMeta)
+    const cspContentMatch = cspMeta
+        ? cspMeta.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+        : null;
+    const cspContent = (cspContentMatch ? (cspContentMatch[1] ?? cspContentMatch[2] ?? '') : '').trim();
+    if (!cspMeta || !cspContent) {
         errors.push('docs/index.html is missing a <meta http-equiv="Content-Security-Policy" content="..."> tag.');
+    } else {
+        if (/'unsafe-inline'/i.test(cspContent))
+            errors.push("docs/index.html Content-Security-Policy must not allow 'unsafe-inline'.");
+        if (/'unsafe-eval'/i.test(cspContent))
+            errors.push("docs/index.html Content-Security-Policy must not allow 'unsafe-eval'.");
+        const directives = cspContent.split(';').map(d => d.trim()).filter(Boolean);
+        for (const directive of directives) {
+            const tokens = directive.split(/\s+/).slice(1);
+            if (tokens.some(token => token.includes('*'))) {
+                errors.push(`docs/index.html Content-Security-Policy must not use wildcard (*) in directive: ${directive}`);
+                break;
+            }
+        }
+    }
 
     const referrerMeta = metaTags.find(tag =>
         /\bname\s*=\s*(?:"referrer"|'referrer')/i.test(tag)
@@ -556,7 +573,10 @@ export function validateDocs(rootDir) {
         {name: 'new Function()', pattern: /\bnew\s+Function\b/},
         {name: 'document.write()', pattern: /\bdocument\.write\s*\(/},
         {name: 'innerHTML', pattern: /\binnerHTML\b/},
+        {name: 'outerHTML', pattern: /\bouterHTML\b/},
         {name: 'insertAdjacentHTML', pattern: /\binsertAdjacentHTML\b/},
+        {name: 'srcdoc', pattern: /\bsrcdoc\b/},
+        {name: 'createContextualFragment', pattern: /\bcreateContextualFragment\b/},
     ];
     for (const sink of dangerousSinks) {
         if (sink.pattern.test(appJs))

@@ -102,7 +102,7 @@ is_experimental() {
         jq -e '(.experimental == true) or ((.name // "") | test("\\(Experimental\\)"; "i"))' "$meta" >/dev/null 2>&1
         return $?
     elif command -v python3 >/dev/null 2>&1; then
-        python3 -c '
+        python3 -I -c '
 import json, sys
 try:
     m = json.load(open(sys.argv[1], encoding="utf-8"))

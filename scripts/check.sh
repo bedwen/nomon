@@ -277,7 +277,7 @@ validate_metadata_json() {
             ERRORS=$((ERRORS + 1))
         fi
     elif command -v python3 >/dev/null 2>&1; then
-        if ! python3 -c "import json, sys; m = json.load(open(sys.argv[1], encoding='utf-8')); sv = m.get('shell-version'); assert isinstance(m.get('uuid'), str) and m['uuid'] and isinstance(m.get('name'), str) and m['name'] and isinstance(sv, list) and len(sv) > 0 and all(isinstance(v, str) and v for v in sv) and '50' in sv and '51' in sv" "$meta" 2>/dev/null; then
+        if ! python3 -I -c "import json, sys; m = json.load(open(sys.argv[1], encoding='utf-8')); sv = m.get('shell-version'); assert isinstance(m.get('uuid'), str) and m['uuid'] and isinstance(m.get('name'), str) and m['name'] and isinstance(sv, list) and len(sv) > 0 and all(isinstance(v, str) and v for v in sv) and '50' in sv and '51' in sv" "$meta" 2>/dev/null; then
             echo "[ERROR] Invalid metadata.json (must declare uuid, name, and shell-version including \"50\" and \"51\"): $rel"
             ERRORS=$((ERRORS + 1))
         fi
@@ -356,8 +356,8 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
         fi
 
         # Gate 4 (subprocess): Forbid shell-invocation patterns susceptible to command injection
-        if grep -E "((^|[^A-Za-z0-9_./-])(/(usr/)?bin/)?(sh|bash|dash|zsh)[[:space:]]+-c\b|['\"]((/usr)?/bin/)?(sh|bash|dash|zsh)['\"][[:space:]]*,[[:space:]]*['\"]-c['\"])" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
-            echo "[ERROR] Shell subprocess invocation ('sh/bash/dash/zsh -c') detected ($rel). Pass explicit argv arrays instead:"
+        if grep -E "((^|[^A-Za-z0-9_./-])(/(usr/)?bin/)?(sh|bash|dash|zsh)([[:space:]]+-[A-Za-z0-9-]+)*[[:space:]]+-[A-Za-z]*c\b|['\"]((/usr)?/bin/)?(sh|bash|dash|zsh)['\"]([[:space:]]*,[[:space:]]*['\"]-[A-Za-z0-9-]+['\"])*[[:space:]]*,[[:space:]]*['\"]-[A-Za-z]*c['\"]|\bGLib\.spawn_command_line_async[[:space:]]*\()" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            echo "[ERROR] Shell subprocess invocation ('sh/bash/dash/zsh -c' or GLib.spawn_command_line_async) detected ($rel). Pass explicit argv arrays instead:"
             cat "$TMP_MATCHES"
             ERRORS=$((ERRORS + 1))
         fi
@@ -534,8 +534,8 @@ while IFS= read -r -d '' meta; do
         uuid="$(jq -r '.uuid // empty' "$meta" 2>/dev/null || true)"
         settings_schema="$(jq -r '."settings-schema" // empty' "$meta" 2>/dev/null || true)"
     elif command -v python3 >/dev/null 2>&1; then
-        uuid="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('uuid', ''))" "$meta" 2>/dev/null || true)"
-        settings_schema="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('settings-schema', ''))" "$meta" 2>/dev/null || true)"
+        uuid="$(python3 -I -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('uuid', ''))" "$meta" 2>/dev/null || true)"
+        settings_schema="$(python3 -I -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('settings-schema', ''))" "$meta" 2>/dev/null || true)"
     else
         uuid="$(sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
         settings_schema="$(sed -nE 's/.*"settings-schema"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
@@ -578,7 +578,7 @@ while IFS= read -r -d '' schema_dir; do
             xml_rel="${xml_file#"$ROOT_DIR"/}"
             schema_pairs=""
             if command -v python3 >/dev/null 2>&1; then
-                schema_pairs="$(python3 -c '
+                schema_pairs="$(python3 -I -c '
 import sys, xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
@@ -844,19 +844,19 @@ if command -v node >/dev/null 2>&1; then
             walk(rootDir);
         }
 
-        const repoRules = [
+        const secretRules = [
             {name: "GitHub token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/},
             {name: "cloud or API secret", pattern: /\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/},
             {name: "private key block", pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/},
             {name: "bearer credential", pattern: /\bBearer\s+[A-Za-z0-9._-]{20,}\b/},
+        ];
+        const opsecRules = [
             {name: "internal tool or session leak", pattern: /\b(?:stitch|devbox|jules|subagent|jm\d+-[0-9a-f]{6,})\b/i},
             {name: "prohibited word", pattern: /\b(?:g\x6fd|tanr[i\u0131])\b/i},
         ];
 
         const errors = [];
         for (const rel of files) {
-            if (excludedFiles.has(rel))
-                continue;
             if (binaryExts.has(path.extname(rel).toLowerCase()))
                 continue;
             const full = path.join(rootDir, rel);
@@ -865,7 +865,15 @@ if command -v node >/dev/null 2>&1; then
             const content = fs.readFileSync(full, "utf8");
             if (content.includes("\0"))
                 continue;
-            for (const rule of repoRules) {
+            // Real secret patterns run across all tracked text files with zero file exclusions
+            for (const rule of secretRules) {
+                const m = rule.pattern.exec(content);
+                if (m)
+                    errors.push(`Repo OPSEC violation (${rule.name}) in ${rel}: ${m[0].trim()}`);
+            }
+            if (excludedFiles.has(rel))
+                continue;
+            for (const rule of opsecRules) {
                 const m = rule.pattern.exec(content);
                 if (m)
                     errors.push(`Repo OPSEC violation (${rule.name}) in ${rel}: ${m[0].trim()}`);
@@ -935,8 +943,8 @@ if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
                     if (raw ~ /^[[:space:]]*$/)
                         next
                     if (indent > run_indent) {
-                        if (raw ~ /\$\{\{[^}]*(github\.event\.|inputs\.)/) {
-                            printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/inputs.* via env: instead\n", wf, NR
+                        if (raw ~ /\$\{\{[^}]*(github\.event\.|github\.head_ref([^A-Za-z0-9_]|$)|inputs\.)/) {
+                            printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/github.head_ref/inputs.* via env: instead\n", wf, NR
                             bad = 1
                         }
                         next
@@ -999,7 +1007,12 @@ if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
                     sub(/[[:space:]]*#.*$/, "", line)
                     gsub(/^["\x27]|["\x27]$/, "", line)
                     gsub(/[[:space:]]+$/, "", line)
-                    if (line !~ /^\.\// && line !~ /^docker:\/\//) {
+                    if (line ~ /^docker:\/\//) {
+                        if (line !~ /@sha256:[0-9a-f]{64}$/) {
+                            printf "[ERROR] Unpinned Docker action in %s (line %d): %s (pin to @sha256:<64-hex-digest>)\n", wf, NR, line
+                            bad = 1
+                        }
+                    } else if (line !~ /^\.\//) {
                         if (line !~ /@[0-9a-f]{40}$/) {
                             printf "[ERROR] Unpinned GitHub Action in %s (line %d): %s (pin to full 40-char commit SHA)\n", wf, NR, line
                             bad = 1
@@ -1016,8 +1029,8 @@ if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
                     in_run = 1
                     run_indent = indent
                 } else if (raw ~ /^[[:space:]]*(-[[:space:]]*)?run[[:space:]]*:[[:space:]]*[^|>]/) {
-                    if (raw ~ /\$\{\{[^}]*(github\.event\.|inputs\.)/) {
-                        printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/inputs.* via env: instead\n", wf, NR
+                    if (raw ~ /\$\{\{[^}]*(github\.event\.|github\.head_ref([^A-Za-z0-9_]|$)|inputs\.)/) {
+                        printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/github.head_ref/inputs.* via env: instead\n", wf, NR
                         bad = 1
                     }
                 }
