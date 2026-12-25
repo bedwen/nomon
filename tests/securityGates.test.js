@@ -203,6 +203,10 @@ describe('Dynamic Adwaita Pango Escaping Contracts', () => {
             /this\._enableSwitchRow\s*=\s*new\s+Adw\.SwitchRow\(\{[\s\S]*?use_markup:\s*false/.test(managerSrc),
             'managerWindow.js _enableSwitchRow must set use_markup: false'
         );
+        assert(
+            /this\._installRow\s*=\s*new\s+Adw\.ActionRow\(\{[\s\S]*?use_markup:\s*false/.test(managerSrc),
+            'managerWindow.js _installRow must set use_markup: false'
+        );
 
         const filePrefsSrc = readRepoFile('extensions', 'file', 'prefs.js');
         assert(
@@ -375,6 +379,127 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
             ].join('\n'));
         });
         assertEqual(writePushRes.ok, true, `Gate 3 must allow contents: write checkout and env: passing: ${writePushRes.stdout}`);
+
+        // 6. github.head_ref interpolation in single-line and multi-line run: blocks
+        const headRefSingleRes = await runCheckInSandbox(root => {
+            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-head-ref.yml']), [
+                'name: Bad Head Ref',
+                'on: [pull_request]',
+                'permissions:',
+                '  contents: read',
+                'jobs:',
+                '  test:',
+                '    runs-on: ubuntu-latest',
+                '    steps:',
+                `      - uses: ${PINNED_CHECKOUT}`,
+                '        with:',
+                '          persist-credentials: false',
+                '      - run: echo "${{ github.head_ref }}"',
+                '',
+            ].join('\n'));
+        });
+        assertEqual(headRefSingleRes.ok, false, 'Gate 3 must reject github.head_ref in single-line run:');
+        assert(headRefSingleRes.stdout.includes('Unsafe expression interpolation in run: block'));
+
+        const headRefMultiRes = await runCheckInSandbox(root => {
+            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-head-ref-multi.yml']), [
+                'name: Bad Head Ref Multi',
+                'on: [pull_request]',
+                'permissions:',
+                '  contents: read',
+                'jobs:',
+                '  test:',
+                '    runs-on: ubuntu-latest',
+                '    steps:',
+                `      - uses: ${PINNED_CHECKOUT}`,
+                '        with:',
+                '          persist-credentials: false',
+                '      - run: |',
+                '          echo "${{ github.head_ref }}"',
+                '',
+            ].join('\n'));
+        });
+        assertEqual(headRefMultiRes.ok, false, 'Gate 3 must reject github.head_ref in multi-line run: |');
+        assert(headRefMultiRes.stdout.includes('Unsafe expression interpolation in run: block'));
+
+        // 7. Unpinned docker:// action rejected, sha256-pinned docker:// action accepted
+        const unpinnedDockerRes = await runCheckInSandbox(root => {
+            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-docker.yml']), [
+                'name: Bad Docker',
+                'on: [pull_request]',
+                'permissions:',
+                '  contents: read',
+                'jobs:',
+                '  test:',
+                '    runs-on: ubuntu-latest',
+                '    steps:',
+                '      - uses: docker://alpine:3.20',
+                '',
+            ].join('\n'));
+        });
+        assertEqual(unpinnedDockerRes.ok, false, 'Gate 3 must reject unpinned docker:// uses:');
+        assert(unpinnedDockerRes.stdout.includes('Unpinned Docker action'));
+
+        const pinnedDockerRes = await runCheckInSandbox(root => {
+            writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'good-docker.yml']), [
+                'name: Good Docker',
+                'on: [pull_request]',
+                'permissions:',
+                '  contents: read',
+                'jobs:',
+                '  test:',
+                '    runs-on: ubuntu-latest',
+                '    steps:',
+                `      - uses: docker://alpine@sha256:${'a'.repeat(64)}`,
+                '',
+            ].join('\n'));
+        });
+        assertEqual(pinnedDockerRes.ok, true, `Gate 3 must accept sha256-pinned docker:// uses: ${pinnedDockerRes.stdout}`);
+    });
+
+    test('Gate 2 enforces secret scanning with zero file exclusions (including scanner scripts)', async () => {
+        const fakeToken = `${'ghp_'}${'a'.repeat(24)}`;
+        const leakedInScannerRes = await runCheckInSandbox(root => {
+            writeFile(
+                GLib.build_filenamev([root, 'scripts', 'check-docs.mjs']),
+                `// Synthetic secret in previously excluded scanner file\nconst leaked = '${fakeToken}';\nvoid leaked;\n`
+            );
+        });
+        assertEqual(leakedInScannerRes.ok, false, 'Gate 2 must catch real secrets even inside excluded scanner scripts');
+        assert(
+            leakedInScannerRes.stdout.includes('Repo OPSEC violation (GitHub token)'),
+            `Expected Gate 2 secret violation, got:\n${leakedInScannerRes.stdout}`
+        );
+    });
+
+    test('all scripts/*.sh python3 -c invocations include isolated mode flag -I', () => {
+        const scriptsDir = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'scripts']));
+        const enumerator = scriptsDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+        let checked = 0;
+        let child;
+        try {
+            while ((child = enumerator.next_file(null)) !== null) {
+                const name = child.get_name();
+                if (!name.endsWith('.sh'))
+                    continue;
+                checked += 1;
+                const content = readRepoFile('scripts', name);
+                assert(
+                    !/\bpython3[ \t]+-c\b/.test(content),
+                    `scripts/${name} must not invoke unisolated 'python3 -c' (use 'python3 -I -c')`
+                );
+                const pyCalls = content.match(/\bpython3(?:[ \t]+-[A-Za-z0-9-]+)*[ \t]+-c\b/g) || [];
+                for (const call of pyCalls) {
+                    assert(
+                        /(?:^|[ \t])-[A-Za-z]*I\b/.test(call),
+                        `scripts/${name} python3 invocation missing -I flag: ${call}`
+                    );
+                }
+            }
+        } finally {
+            enumerator.close(null);
+        }
+        assert(checked > 0, 'Expected at least one scripts/*.sh file');
     });
 
     test('Gate 4 rejects /bin/sh, /bin/bash, dash, and zsh with -c in string and argv forms', async () => {
@@ -387,6 +512,11 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
             "export const f = ['/bin/bash', '-c', 'echo hi'];\n",
             "export const g = ['dash', '-c', 'echo hi'];\n",
             "export const h = ['zsh', '-c', 'echo hi'];\n",
+            "export const i = 'bash -lc whoami';\n",
+            "export const j = 'sh -e -c id';\n",
+            "export const k = ['bash', '-lc', 'echo hi'];\n",
+            "export const l = ['sh', '-e', '-c', 'echo hi'];\n",
+            "export const m = GLib.spawn_command_line_async('echo hi');\n",
         ];
 
         for (const snippet of badSnippets) {
@@ -523,5 +653,41 @@ describe('Docs Static Security Scanner (scripts/check-docs.mjs)', () => {
         });
         assertEqual(protoFetchRes.ok, false, 'check-docs must reject protocol-relative fetch(//...)');
         assert(protoFetchRes.stderr.includes('protocol-relative'));
+
+        const unsafeInlineRes = await runCheckDocs({
+            html: BASE_HTML.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
+        });
+        assertEqual(unsafeInlineRes.ok, false, "check-docs must reject 'unsafe-inline' in CSP");
+        assert(unsafeInlineRes.stderr.includes('unsafe-inline'));
+
+        const unsafeEvalRes = await runCheckDocs({
+            html: BASE_HTML.replace("script-src 'self'", "script-src 'self' 'unsafe-eval'"),
+        });
+        assertEqual(unsafeEvalRes.ok, false, "check-docs must reject 'unsafe-eval' in CSP");
+        assert(unsafeEvalRes.stderr.includes('unsafe-eval'));
+
+        const wildcardCspRes = await runCheckDocs({
+            html: BASE_HTML.replace("default-src 'self'", 'default-src *'),
+        });
+        assertEqual(wildcardCspRes.ok, false, 'check-docs must reject wildcard * in CSP');
+        assert(wildcardCspRes.stderr.includes('wildcard'));
+
+        const outerHtmlRes = await runCheckDocs({
+            js: "const el = document.getElementById('app');\nel.outerHTML = '<div>x</div>';\n",
+        });
+        assertEqual(outerHtmlRes.ok, false, 'check-docs must reject outerHTML');
+        assert(outerHtmlRes.stderr.includes('outerHTML'));
+
+        const srcdocRes = await runCheckDocs({
+            js: "const f = document.createElement('iframe');\nf.srcdoc = '<p>x</p>';\n",
+        });
+        assertEqual(srcdocRes.ok, false, 'check-docs must reject srcdoc');
+        assert(srcdocRes.stderr.includes('srcdoc'));
+
+        const fragmentRes = await runCheckDocs({
+            js: "const r = document.createRange();\nr.createContextualFragment('<b>x</b>');\n",
+        });
+        assertEqual(fragmentRes.ok, false, 'check-docs must reject createContextualFragment');
+        assert(fragmentRes.stderr.includes('createContextualFragment'));
     });
 });

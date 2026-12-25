@@ -51,7 +51,7 @@ jobs:
             echo "merge_date=$MERGE_DATE"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Apply release note update
+      - name: Apply, validate, commit, and push changelog update
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -59,28 +59,44 @@ jobs:
           MERGE_DATE: ${{ steps.pr_meta.outputs.merge_date }}
         run: |
           set -euo pipefail
-          node scripts/update-changelog.mjs --apply \
-            --updates=docs/updates.json \
-            --date="$MERGE_DATE" \
-            --pr-number="$PR_NUMBER" \
-            --pr-title="$PR_TITLE" \
-            --pr-body-file="$META_DIR/body.txt" \
-            --files-file="$META_DIR/files.txt"
-
-      - name: Validate docs/updates.json schema and OPSEC rules
-        run: node scripts/update-changelog.mjs --validate docs/updates.json
-
-      - name: Commit and push changelog update
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$(git status --porcelain docs/updates.json)" ]]; then
-            echo "No changes to docs/updates.json; skipping commit."
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/updates.json
-          git commit -m "docs: update changelog for PR #${PR_NUMBER}"
-          git push origin HEAD:main
+
+          MAX_ATTEMPTS=5
+          for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+            echo "Changelog update attempt ${attempt}/${MAX_ATTEMPTS}..."
+            git fetch --depth=1 origin main
+            git reset --hard FETCH_HEAD
+
+            node scripts/update-changelog.mjs --apply \
+              --updates=docs/updates.json \
+              --date="${MERGE_DATE}" \
+              --pr-number="${PR_NUMBER}" \
+              --pr-title="${PR_TITLE}" \
+              --pr-body-file="${META_DIR}/body.txt" \
+              --files-file="${META_DIR}/files.txt"
+
+            node scripts/update-changelog.mjs --validate docs/updates.json
+
+            if [[ -z "$(git status --porcelain -- docs/updates.json)" ]]; then
+              echo "No changes to docs/updates.json; skipping commit."
+              exit 0
+            fi
+
+            git add -- docs/updates.json
+            git commit -m "docs: update changelog for PR #${PR_NUMBER}"
+
+            if git push origin HEAD:main; then
+              echo "Successfully pushed changelog update for PR #${PR_NUMBER} on attempt ${attempt}."
+              exit 0
+            fi
+
+            if [[ "${attempt}" -lt "${MAX_ATTEMPTS}" ]]; then
+              backoff=$((attempt * 2))
+              echo "Push rejected on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${backoff}s..." >&2
+              sleep "${backoff}"
+            fi
+          done
+
+          echo "Error: Failed to push changelog update for PR #${PR_NUMBER} after ${MAX_ATTEMPTS} attempts." >&2
+          exit 1

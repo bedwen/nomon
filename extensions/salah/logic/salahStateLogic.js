@@ -12,15 +12,6 @@ export const LONGITUDE_MAX = 180;
 
 const DECIMAL_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 
-const SCHEDULE_PRAYER_NAMES = Object.freeze([
-    'fajr',
-    'sunrise',
-    'dhuhr',
-    'asr',
-    'maghrib',
-    'isha',
-]);
-
 /**
  * Returns true if location calculation is enabled with valid, non-default
  * coordinates. Treats `(0, 0)` or `configured === false` as unconfigured so
@@ -70,87 +61,6 @@ export function buildScheduleCacheKey(dateKey, calcConfig) {
         adj.maghrib ?? 0,
         adj.isha ?? 0,
     ].join('|');
-}
-
-/**
- * Adds a delta in days to a calendar date (year, month 1-12, day 1-31).
- *
- * @param {number} year
- * @param {number} month
- * @param {number} day
- * @param {number} deltaDays
- * @returns {{year: number, month: number, day: number}}
- */
-export function addCalendarDays(year, month, day, deltaDays) {
-    const dt = new Date(Date.UTC(year, month - 1, day + deltaDays));
-    return {
-        year: dt.getUTCFullYear(),
-        month: dt.getUTCMonth() + 1,
-        day: dt.getUTCDate(),
-    };
-}
-
-/**
- * Builds a sorted 3-day sliding-window candidate list from precomputed prayer
- * schedules so periodic ticks can resolve the next prayer without recalculating
- * the solar ephemeris.
- *
- * @param {object|null} yesterdayTimes
- * @param {object|null} todayTimes
- * @param {object|null} tomorrowTimes
- * @param {{includeSunrise?: boolean}} [options]
- * @returns {Array<{name: string, timeMs: number, dayOffset: number}>}
- */
-export function buildSlidingWindowCandidates(
-    yesterdayTimes,
-    todayTimes,
-    tomorrowTimes,
-    {includeSunrise = false} = {}
-) {
-    const days = [
-        {times: yesterdayTimes, dayOffset: -1},
-        {times: todayTimes, dayOffset: 0},
-        {times: tomorrowTimes, dayOffset: 1},
-    ];
-
-    const candidates = [];
-    for (const {times, dayOffset} of days) {
-        if (!times)
-            continue;
-        for (const name of SCHEDULE_PRAYER_NAMES) {
-            if (!includeSunrise && name === 'sunrise')
-                continue;
-            const timeMs = times[name];
-            if (typeof timeMs === 'number' && Number.isFinite(timeMs))
-                candidates.push({name, timeMs, dayOffset});
-        }
-    }
-
-    candidates.sort((a, b) => a.timeMs - b.timeMs);
-    return candidates;
-}
-
-/**
- * Finds the next prayer strictly after `nowMs` from cached sorted candidates.
- *
- * @param {number} nowMs
- * @param {Array<{name: string, timeMs: number, dayOffset: number}>} candidates
- * @returns {{name: string, timeMs: number, remainingMs: number, dayOffset: number} | null}
- */
-export function findNextPrayerFromCandidates(nowMs, candidates) {
-    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || !Array.isArray(candidates))
-        return null;
-
-    const next = candidates.find(entry => entry.timeMs > nowMs) ?? null;
-    if (!next)
-        return null;
-
-    return {
-        name: next.name,
-        timeMs: next.timeMs,
-        remainingMs: next.timeMs - nowMs,
-        dayOffset: next.dayOffset,
-    };
 }
 
 /**

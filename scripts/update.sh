@@ -57,7 +57,7 @@ get_uuid() {
     if command -v jq >/dev/null 2>&1; then
         jq -r '.uuid // empty' "$meta" 2>/dev/null || true
     elif command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("uuid", ""))' "$meta" 2>/dev/null || true
+        python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("uuid", ""))' "$meta" 2>/dev/null || true
     else
         sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1
     fi

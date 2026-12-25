@@ -1,6 +1,18 @@
 [
   {
     "date": "2026-12-25",
+    "title": "Security",
+    "description": "Isolated Python execution in the Nomon File Nautilus helper script, hardened local clipboard image and artwork cache storage against symbolic links and oversized files, and disabled markup parsing on dynamic Manager rows.",
+    "pr": 99
+  },
+  {
+    "date": "2026-12-25",
+    "title": "Website",
+    "description": "Fixed mobile layout overlaps in the interactive desktop preview across the File Radial hub, quick switcher, and expanded Island card, and improved keyboard focus restoration and ARIA navigation across preview overlays.",
+    "pr": 98
+  },
+  {
+    "date": "2026-12-25",
     "title": "Island & Inset",
     "description": "Quick Settings and Calendar popups opened via native keyboard shortcuts now center cleanly beneath Nomon Island when the top panel is hidden. Nomon Inset now calculates accurate top clearance across visible-panel, top-hugging, and micro-capsule modes, and enabling Auto-Tile from Island preserves Inset window framing.",
     "pr": 96
@@ -16,6 +28,12 @@
     "title": "Website",
     "description": "Fixed horizontal clipping in the interactive Manager preview on mobile screens, prevented sidebar badge overlap on desktop, and improved button text contrast for accessibility.",
     "pr": 93
+  },
+  {
+    "date": "2026-12-24",
+    "title": "Website Previews",
+    "description": "Added full keyboard navigation, visible focus highlights, and valid ARIA semantics to the interactive Manager, Clip, and File radial menu previews on the documentation website.",
+    "pr": 89
   },
   {
     "date": "2026-12-24",
@@ -58,6 +76,12 @@
     "title": "Manager",
     "description": "Added full uninstall support for all installed Nomon extensions, including legacy extensions no longer in the repository, with safe removal and automatic list refresh.",
     "pr": 83
+  },
+  {
+    "date": "2026-12-23",
+    "title": "Website",
+    "description": "Fixed expanded Island play/pause and mute clicks collapsing the panel, enabled edge-to-edge Auto-Tile preview when Inset framing is off, and added an offline image thumbnail and matching empty-state text to the Clip preview.",
+    "pr": 75
   },
   {
     "date": "2026-12-23",

@@ -24,6 +24,7 @@ Gio._promisify(Gio.File.prototype, 'enumerate_children_async', 'enumerate_childr
 Gio._promisify(Gio.File.prototype, 'make_directory_async', 'make_directory_finish');
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'set_attributes_async', 'set_attributes_finish');
+Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
 Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async', 'next_files_finish');
 Gio._promisify(Gio.FileEnumerator.prototype, 'close_async', 'close_finish');
 
@@ -406,7 +407,214 @@ export async function listDirectory(path, cancellable = null) {
 }
 
 /**
- * Reads a UTF-8 text file asynchronously with an optional pre-read byte cap.
+ * Resolves a string path or Gio.File into a Gio.File instance.
+ *
+ * @param {Gio.File|string} fileOrPath
+ * @returns {Gio.File}
+ */
+function resolveFileArg(fileOrPath) {
+    if (typeof fileOrPath === 'string') {
+        if (!fileOrPath)
+            throw new TypeError('Path must be a non-empty string');
+        return Gio.File.new_for_path(fileOrPath);
+    }
+    if (fileOrPath && typeof fileOrPath.query_info_async === 'function')
+        return fileOrPath;
+    throw new TypeError('Target must be a Gio.File or non-empty path string');
+}
+
+/**
+ * Verifies asynchronously that a path is a real non-symlink directory without
+ * following symbolic links. Propagates cancellation and returns false on other
+ * errors or invalid targets.
+ *
+ * @param {Gio.File|string} dirOrFile Directory path or Gio.File.
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @returns {Promise<boolean>}
+ */
+export async function isRealDirectoryAsync(dirOrFile, cancellable = null) {
+    if (cancellable?.is_cancelled())
+        throw createCancelledError('Directory check cancelled');
+
+    let file;
+    try {
+        file = resolveFileArg(dirOrFile);
+    } catch {
+        return false;
+    }
+
+    try {
+        const info = await file.query_info_async(
+            'standard::is-symlink,standard::type',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        return !info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY;
+    } catch (err) {
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            throw err;
+        return false;
+    }
+}
+
+/**
+ * Verifies asynchronously that a path is a non-symlink regular file, and
+ * optionally within `maxBytes`, without following symbolic links. Propagates
+ * cancellation and returns false on non-regular/symlink/oversized/missing files.
+ *
+ * @param {Gio.File|string} fileOrPath Target file or filesystem path.
+ * @param {number|Gio.Cancellable|null} [maxBytes=null] Optional maximum allowed size in bytes.
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @returns {Promise<boolean>}
+ */
+export async function isSafeRegularFileAsync(fileOrPath, maxBytes = null, cancellable = null) {
+    let limit = maxBytes;
+    let activeCancellable = cancellable;
+    if (maxBytes instanceof Gio.Cancellable) {
+        activeCancellable = maxBytes;
+        limit = null;
+    }
+
+    if (activeCancellable?.is_cancelled())
+        throw createCancelledError('Regular file check cancelled');
+
+    if (limit !== null && limit !== undefined) {
+        if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0)
+            return false;
+    }
+
+    let file;
+    try {
+        file = resolveFileArg(fileOrPath);
+    } catch {
+        return false;
+    }
+
+    try {
+        const info = await file.query_info_async(
+            'standard::is-symlink,standard::type,standard::size',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            activeCancellable
+        );
+        if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
+            return false;
+        if (limit !== null && limit !== undefined) {
+            const size = info.get_size();
+            if (typeof size !== 'number' || !Number.isFinite(size) || size < 0 || size > limit)
+                return false;
+        }
+        return true;
+    } catch (err) {
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            throw err;
+        return false;
+    }
+}
+
+/**
+ * Deletes a file asynchronously only if it is a non-symlink regular file.
+ * Refuses symlinks and non-regular files (returning false), propagates
+ * cancellation, and returns false when the file is already absent.
+ *
+ * @param {Gio.File|string} fileOrPath Target file or filesystem path.
+ * @param {Gio.Cancellable|null} [cancellable=null] Optional cancellable.
+ * @returns {Promise<boolean>} True if a regular file was deleted, false otherwise.
+ */
+export async function deleteFileNoFollowAsync(fileOrPath, cancellable = null) {
+    if (cancellable?.is_cancelled())
+        throw createCancelledError('File deletion cancelled');
+
+    let file;
+    try {
+        file = resolveFileArg(fileOrPath);
+    } catch {
+        return false;
+    }
+
+    try {
+        const info = await file.query_info_async(
+            'standard::is-symlink,standard::type',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
+            return false;
+        await file.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
+        return true;
+    } catch (err) {
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            throw err;
+        return false;
+    }
+}
+
+/**
+ * Reads raw file bytes asynchronously with optional symlink rejection and
+ * pre-/post-read byte cap enforcement.
+ *
+ * @param {Gio.File|string} fileOrPath Target file or filesystem path.
+ * @param {object} [options]
+ * @param {number|null} [options.maxBytes=null] Maximum allowed file size in bytes.
+ * @param {Gio.Cancellable|null} [options.cancellable=null] Optional cancellable.
+ * @param {boolean} [options.noFollowSymlinks=false] When true, reject symlinks and non-regular files.
+ * @returns {Promise<Uint8Array>}
+ */
+export async function readBytesFile(
+    fileOrPath,
+    {maxBytes = null, cancellable = null, noFollowSymlinks = false} = {}
+) {
+    if (maxBytes !== null && maxBytes !== undefined) {
+        if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes <= 0)
+            throw new RangeError(`Invalid maxBytes value: ${maxBytes}`);
+    }
+
+    const file = resolveFileArg(fileOrPath);
+    const label = file.get_path?.() ?? String(fileOrPath);
+
+    if (cancellable?.is_cancelled())
+        throw createCancelledError(`File read cancelled: ${label}`);
+
+    if (noFollowSymlinks || (maxBytes !== null && maxBytes !== undefined)) {
+        const attrs = noFollowSymlinks
+            ? 'standard::is-symlink,standard::type,standard::size'
+            : 'standard::size';
+        const flags = noFollowSymlinks
+            ? Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS
+            : Gio.FileQueryInfoFlags.NONE;
+        const info = await file.query_info_async(
+            attrs,
+            flags,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        if (noFollowSymlinks) {
+            if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR) {
+                throw new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.PERMISSION_DENIED,
+                    message: `Refusing to read symbolic link or non-regular file: ${label}`,
+                });
+            }
+        }
+        if (maxBytes !== null && maxBytes !== undefined) {
+            const size = info.get_size();
+            if (typeof size !== 'number' || !Number.isFinite(size) || size < 0 || size > maxBytes)
+                throw new RangeError(`File exceeds maximum allowed size (${size} > ${maxBytes} bytes): ${label}`);
+        }
+    }
+
+    const [bytes] = await file.load_contents_async(cancellable);
+    if (maxBytes !== null && maxBytes !== undefined && bytes.length > maxBytes)
+        throw new RangeError(`File exceeds maximum allowed size (${bytes.length} > ${maxBytes} bytes): ${label}`);
+
+    return bytes;
+}
+
+/**
+ * Reads a UTF-8 text file asynchronously with an optional pre-read byte cap
+ * and optional symlink rejection.
  *
  * Accepts either `(path, cancellable, options)` or `(path, options)`.
  * When `options.maxBytes` is provided, checks `standard::size` via
@@ -414,47 +622,31 @@ export async function listDirectory(path, cancellable = null) {
  * loaded byte length after reading.
  *
  * @param {string} path File path to read.
- * @param {Gio.Cancellable|{cancellable?: Gio.Cancellable|null, maxBytes?: number|null}|null} [cancellableOrOptions=null]
+ * @param {Gio.Cancellable|{cancellable?: Gio.Cancellable|null, maxBytes?: number|null, noFollowSymlinks?: boolean}|null} [cancellableOrOptions=null]
  * @param {object} [options]
  * @param {number|null} [options.maxBytes=null] Maximum allowed file size in bytes.
+ * @param {boolean} [options.noFollowSymlinks=false] When true, reject symlinks and non-regular files.
  * @returns {Promise<string>}
  */
 export async function readTextFile(path, cancellableOrOptions = null, options = {}) {
     let cancellable = null;
     let maxBytes = null;
+    let noFollowSymlinks = false;
 
     if (cancellableOrOptions instanceof Gio.Cancellable) {
         cancellable = cancellableOrOptions;
         maxBytes = options?.maxBytes ?? null;
+        noFollowSymlinks = Boolean(options?.noFollowSymlinks);
     } else if (cancellableOrOptions && typeof cancellableOrOptions === 'object') {
         cancellable = cancellableOrOptions.cancellable ?? null;
         maxBytes = cancellableOrOptions.maxBytes ?? null;
+        noFollowSymlinks = Boolean(cancellableOrOptions.noFollowSymlinks);
     } else {
         maxBytes = options?.maxBytes ?? null;
+        noFollowSymlinks = Boolean(options?.noFollowSymlinks);
     }
 
-    if (maxBytes !== null && maxBytes !== undefined) {
-        if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes <= 0)
-            throw new RangeError(`Invalid maxBytes value: ${maxBytes}`);
-    }
-
-    const file = Gio.File.new_for_path(path);
-    if (maxBytes !== null && maxBytes !== undefined) {
-        const info = await file.query_info_async(
-            'standard::size',
-            Gio.FileQueryInfoFlags.NONE,
-            GLib.PRIORITY_DEFAULT,
-            cancellable
-        );
-        const size = info.get_size();
-        if (size > maxBytes)
-            throw new RangeError(`File exceeds maximum allowed size (${size} > ${maxBytes} bytes): ${path}`);
-    }
-
-    const [bytes] = await file.load_contents_async(cancellable);
-    if (maxBytes !== null && maxBytes !== undefined && bytes.length > maxBytes)
-        throw new RangeError(`File exceeds maximum allowed size (${bytes.length} > ${maxBytes} bytes): ${path}`);
-
+    const bytes = await readBytesFile(path, {maxBytes, cancellable, noFollowSymlinks});
     return textDecoder.decode(bytes);
 }
 

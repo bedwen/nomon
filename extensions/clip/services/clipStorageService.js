@@ -10,23 +10,37 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
-    ensureDirectoryAsync,
-    listDirectory,
-    readTextFile,
-    writeBytesFile,
-    writeTextFile,
-} from '../lib/shared/async.js';
-import {
     deserializeHistory,
     findOrphanImageFiles,
     serializeHistory,
 } from '../logic/clipStore.js';
 
+Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
 Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
 
+// Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
+// repository-tree fallback for direct GJS unit tests (tests/clipExtension.test.js).
+let asyncHelpers = null;
+let asyncHelpersPromise = null;
+
+function ensureAsyncHelpers() {
+    if (asyncHelpers)
+        return Promise.resolve(asyncHelpers);
+    if (!asyncHelpersPromise) {
+        asyncHelpersPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'))
+            .then(mod => {
+                asyncHelpers = mod;
+                return asyncHelpers;
+            });
+    }
+    return asyncHelpersPromise;
+}
+
 const OWNER_DIR_MODE = 0o700;
 const MAX_HISTORY_FILE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export class ClipStorageService {
     /**
@@ -54,6 +68,7 @@ export class ClipStorageService {
     async _ensureDirs(cancellable = null) {
         if (this._dirsReady)
             return;
+        const {ensureDirectoryAsync} = await ensureAsyncHelpers();
         await ensureDirectoryAsync(this._baseDir, cancellable, OWNER_DIR_MODE);
         await ensureDirectoryAsync(this._imagesDir, cancellable, OWNER_DIR_MODE);
         this._dirsReady = true;
@@ -81,8 +96,10 @@ export class ClipStorageService {
      */
     async loadHistory(cancellable = null) {
         try {
+            const {readTextFile} = await ensureAsyncHelpers();
             const raw = await readTextFile(this._historyPath, cancellable, {
                 maxBytes: MAX_HISTORY_FILE_BYTES,
+                noFollowSymlinks: true,
             });
             return deserializeHistory(raw);
         } catch {
@@ -98,6 +115,7 @@ export class ClipStorageService {
      * @returns {Promise<void>}
      */
     async saveHistory(items, cancellable = null) {
+        const {writeTextFile} = await ensureAsyncHelpers();
         await this._ensureDirs(cancellable);
         const json = serializeHistory(items);
         await writeTextFile(this._historyPath, json, cancellable, {privateOnly: true});
@@ -116,26 +134,53 @@ export class ClipStorageService {
         if (!targetPath || !bytes)
             return null;
 
+        const {writeBytesFile} = await ensureAsyncHelpers();
         await this._ensureDirs(cancellable);
         await writeBytesFile(targetPath, bytes, cancellable, {privateOnly: true});
         return filename;
     }
 
     /**
-     * Reads a persisted PNG image back as GLib.Bytes asynchronously.
+     * Reads a persisted PNG image back as GLib.Bytes asynchronously after
+     * verifying it is a non-symlink regular file within `maxBytes`.
+     *
+     * Accepts `(filename, cancellable, maxBytes)` or `(filename, maxBytes, cancellable)`.
      *
      * @param {string} filename
-     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @param {Gio.Cancellable|number|null} [cancellableOrMaxBytes=null]
+     * @param {number|Gio.Cancellable|null} [maybeMaxBytes=null]
      * @returns {Promise<GLib.Bytes|null>}
      */
-    async loadImageBytes(filename, cancellable = null) {
+    async loadImageBytes(filename, cancellableOrMaxBytes = null, maybeMaxBytes = null) {
         const targetPath = this.getImagePath(filename);
         if (!targetPath)
             return null;
 
+        let cancellable = null;
+        let maxBytes = DEFAULT_MAX_IMAGE_BYTES;
+
+        if (cancellableOrMaxBytes instanceof Gio.Cancellable) {
+            cancellable = cancellableOrMaxBytes;
+            if (typeof maybeMaxBytes === 'number' && Number.isFinite(maybeMaxBytes) && maybeMaxBytes > 0)
+                maxBytes = maybeMaxBytes;
+        } else if (typeof cancellableOrMaxBytes === 'number' &&
+            Number.isFinite(cancellableOrMaxBytes) &&
+            cancellableOrMaxBytes > 0) {
+            maxBytes = cancellableOrMaxBytes;
+            if (maybeMaxBytes instanceof Gio.Cancellable)
+                cancellable = maybeMaxBytes;
+        } else if (typeof maybeMaxBytes === 'number' && Number.isFinite(maybeMaxBytes) && maybeMaxBytes > 0) {
+            maxBytes = maybeMaxBytes;
+        }
+
         try {
+            const {readBytesFile} = await ensureAsyncHelpers();
             const file = Gio.File.new_for_path(targetPath);
-            const [raw] = await file.load_contents_async(cancellable);
+            const raw = await readBytesFile(file, {
+                maxBytes,
+                cancellable,
+                noFollowSymlinks: true,
+            });
             return raw ? new GLib.Bytes(raw) : null;
         } catch {
             return null;
@@ -178,6 +223,7 @@ export class ClipStorageService {
 
         let entries;
         try {
+            const {listDirectory} = await ensureAsyncHelpers();
             entries = await listDirectory(this._imagesDir, cancellable);
         } catch {
             return [];

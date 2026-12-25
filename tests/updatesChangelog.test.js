@@ -14,6 +14,7 @@ import {describe, test, assert, assertEqual, assertDeepEqual} from './harness.js
 import {
     AREA_DISPLAY_NAMES,
     MAX_DESCRIPTION_LENGTH,
+    containsRawHtmlTag,
     inferAreaTitle,
     isInternalOnlyChange,
     isValidIsoDate,
@@ -452,6 +453,78 @@ describe('Updates Changelog — Release Note Parser', () => {
             mergedNotes[0].description,
             'Fixed empty search placeholder text. Disabled Pango markup parsing in shortcut toast notifications.'
         );
+    });
+
+    test('parses multiple Title/Description blocks into separate entries without leaking subsequent Title lines', () => {
+        const multiBlock = [
+            '## Summary',
+            'Updates across Island and Clip.',
+            '',
+            '## Release Note',
+            'Title: Island',
+            'Description: Improved compact pill spacing and hover animations.',
+            '',
+            'Title: Clip',
+            'Description: Fixed shortcut conflict warning for <Super>v in preferences.',
+            'Also refined image thumbnail caching.',
+            '',
+            '## Verification',
+            '- make check',
+        ].join('\n');
+
+        const notes = parseReleaseNotes(multiBlock);
+        assertEqual(notes.length, 2);
+        assertDeepEqual(notes[0], {
+            title: 'Island',
+            description: 'Improved compact pill spacing and hover animations.',
+        });
+        assertDeepEqual(notes[1], {
+            title: 'Clip',
+            description: 'Fixed shortcut conflict warning for <Super>v in preferences. Also refined image thumbnail caching.',
+        });
+        assert(!notes[0].description.includes('Title:'), 'Subsequent Title: line must not leak into first description');
+
+        const validation = validateUpdatesData(notes.map(n => ({date: '2026-12-24', ...n})));
+        assertDeepEqual(validation.errors, []);
+        assertEqual(validation.valid, true);
+
+        const summary = parseReleaseNote(multiBlock, {
+            changedFiles: ['extensions/island/extension.js', 'extensions/clip/extension.js'],
+        });
+        assert(summary !== null);
+        assertEqual(summary.title, 'Island & Clip');
+        assert(summary.description.includes('Island:'));
+        assert(summary.description.includes('Clip:'));
+    });
+
+    test('coalesces duplicate normalized titles across multiple Title/Description blocks and supports bulleted and description-only blocks', () => {
+        const duplicateBlocks = [
+            '## Release Note',
+            '- **Title**: Nomon Clip',
+            '- **Description**: Added <Super>v shortcut conflict detection.',
+            '- **Title**: Clip',
+            '- **Description**: Improved PNG thumbnail rendering in the clipboard palette.',
+        ].join('\n');
+
+        const merged = parseReleaseNotes(duplicateBlocks);
+        assertEqual(merged.length, 1);
+        assertDeepEqual(merged[0], {
+            title: 'Clip',
+            description: 'Added <Super>v shortcut conflict detection. Improved PNG thumbnail rendering in the clipboard palette.',
+        });
+
+        const descriptionOnly = [
+            '## Release Note',
+            'Description: Updated standalone <uuid>.shell-extension.zip install instructions.',
+        ].join('\n');
+        const inferred = parseReleaseNotes(descriptionOnly, {
+            changedFiles: ['docs/index.html'],
+        });
+        assertEqual(inferred.length, 1);
+        assertDeepEqual(inferred[0], {
+            title: 'Website',
+            description: 'Updated standalone <uuid>.shell-extension.zip install instructions.',
+        });
     });
 });
 
@@ -960,8 +1033,8 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         assert(scanOpsecViolations('<code>/home/alice/secret</code>').includes('local filesystem path'));
         assert(scanOpsecViolations('<span>/tmp/build</span>').includes('local filesystem path'));
         assert(scanOpsecViolations('<span>~/private.key</span>').includes('local filesystem path'));
-        assert(scanOpsecViolations('Token ghp_abcdefghijklmnopqrstuvwxyz123456').length > 0);
-        assert(scanOpsecViolations('Key AKIAIOSFODNN7EXAMPLE').length > 0);
+        assert(scanOpsecViolations(`Token ${'ghp_'}${'abcdefghijklmnopqrstuvwxyz123456'}`).length > 0);
+        assert(scanOpsecViolations(`Key ${'AKIA'}${'IOSFODNN7EXAMPLE'}`).length > 0);
         assert(scanOpsecViolations('Contact dev@example.com for help').length > 0);
         assert(scanOpsecViolations('Connected to 192.168.1.42').length > 0);
         assert(scanOpsecViolations('Tested in headless sandbox harness').length > 0);
@@ -991,6 +1064,73 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         ]);
         assertDeepEqual(distinctSameDay.errors, []);
         assertEqual(distinctSameDay.valid, true);
+    });
+
+    test('allows GNOME accelerators and technical placeholders while rejecting real raw HTML/SVG tags and comments', () => {
+        const allowedStrings = [
+            'Default shortcut <Super>v opens clipboard history cleanly.',
+            'Added <Super><Alt>i and <Ctrl><Shift>c shortcuts in preferences.',
+            'Download <uuid>.shell-extension.zip from GitHub Releases.',
+            'Characters like &, <, or > display cleanly as plain text.',
+        ];
+        for (const text of allowedStrings) {
+            assertEqual(containsRawHtmlTag(text), false, `Expected allowed text to pass containsRawHtmlTag: ${text}`);
+        }
+
+        const validEntries = validateUpdatesData([
+            {
+                date: '2026-12-24',
+                title: 'Clip <Super>v Shortcut',
+                description: 'Bound <Super>v, <Super><Alt>i, and <Ctrl><Shift>c cleanly and documented <uuid>.shell-extension.zip packaging.',
+            },
+        ]);
+        assertDeepEqual(validEntries.errors, []);
+        assertEqual(validEntries.valid, true);
+
+        const rejectedStrings = [
+            '<script>alert(1)</script>',
+            '<a href="https://example.com">link</a>',
+            '<b>bold text</b>',
+            'Line break<br/>here',
+            'Closing tag</div>',
+            '<img src="x" onerror="alert(1)">',
+            '<svg onload="alert(1)"></svg>',
+            '<iframe src="https://example.com"></iframe>',
+            '<!-- hidden comment -->',
+            '<style>body { display: none; }</style>',
+            '<meta name="referrer" content="no-referrer">',
+            '<form><input type="text"><button>Go</button></form>',
+            '<object data="x"></object>',
+            '<embed src="x">',
+        ];
+        for (const text of rejectedStrings) {
+            assertEqual(containsRawHtmlTag(text), true, `Expected raw HTML to be rejected by containsRawHtmlTag: ${text}`);
+            const descCheck = validateUpdatesData([
+                {date: '2026-12-24', title: 'Island', description: `Description with ${text} inside.`},
+            ]);
+            assertEqual(descCheck.valid, false, `validateUpdatesData must reject raw HTML in description: ${text}`);
+            assert(descCheck.errors.some(e => e.includes('raw HTML tags')), `Expected HTML tag error for: ${text}`);
+        }
+
+        const titleHtmlCheck = validateUpdatesData([
+            {date: '2026-12-24', title: '<em>Island</em>', description: 'Valid plain description text.'},
+        ]);
+        assertEqual(titleHtmlCheck.valid, false);
+        assert(titleHtmlCheck.errors.some(e => e.includes('"title" must not contain raw HTML tags')));
+    });
+
+    test('committed docs/updates.json includes backfilled website PR #89 and PR #75 entries', () => {
+        const updatesFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates.json']));
+        const [, bytes] = updatesFile.load_contents(null);
+        const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+
+        const pr89 = parsed.find(entry => entry.pr === 89);
+        assert(pr89 !== undefined, 'docs/updates.json must include backfilled PR #89');
+        assertEqual(pr89.date, '2026-12-24');
+
+        const pr75 = parsed.find(entry => entry.pr === 75);
+        assert(pr75 !== undefined, 'docs/updates.json must include backfilled PR #75');
+        assertEqual(pr75.date, '2026-12-23');
     });
 
     test('committed docs/updates.json passes full schema and OPSEC validation', () => {

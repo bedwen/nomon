@@ -85,20 +85,8 @@ export class ShelfStorageService {
      * @returns {Promise<boolean>}
      */
     async _isRealDirectoryAsync(dirPath, cancellable = null) {
-        try {
-            const file = Gio.File.new_for_path(dirPath);
-            const info = await file.query_info_async(
-                'standard::is-symlink,standard::type',
-                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-                GLib.PRIORITY_DEFAULT,
-                cancellable
-            );
-            return !info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY;
-        } catch (err) {
-            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                throw err;
-            return false;
-        }
+        const {isRealDirectoryAsync} = await ensureAsyncHelpers();
+        return isRealDirectoryAsync(dirPath, cancellable);
     }
 
     /**
@@ -110,18 +98,8 @@ export class ShelfStorageService {
      * @returns {Promise<boolean>}
      */
     async _isSafeRegularFileAsync(file, maxBytes, cancellable = null) {
-        const info = await file.query_info_async(
-            'standard::is-symlink,standard::type,standard::size',
-            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-            GLib.PRIORITY_DEFAULT,
-            cancellable
-        );
-        if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
-            return false;
-        const size = info.get_size();
-        if (typeof size !== 'number' || !Number.isFinite(size) || size < 0 || size > maxBytes)
-            return false;
-        return true;
+        const {isSafeRegularFileAsync} = await ensureAsyncHelpers();
+        return isSafeRegularFileAsync(file, maxBytes, cancellable);
     }
 
     /**
@@ -182,13 +160,10 @@ export class ShelfStorageService {
      */
     async loadItems({slotCount, maxImageBytes, cancellable = null} = {}) {
         try {
-            const file = Gio.File.new_for_path(this._statePath);
-            const safe = await this._isSafeRegularFileAsync(file, MAX_STATE_FILE_BYTES, cancellable);
-            if (!safe)
-                return [];
             const {readTextFile} = await ensureAsyncHelpers();
             const raw = await readTextFile(this._statePath, cancellable, {
                 maxBytes: MAX_STATE_FILE_BYTES,
+                noFollowSymlinks: true,
             });
             return deserializeShelfState(raw, {slotCount, maxImageBytes});
         } catch {
@@ -272,14 +247,14 @@ export class ShelfStorageService {
         }
 
         try {
+            const {readBytesFile} = await ensureAsyncHelpers();
             const file = Gio.File.new_for_path(targetPath);
-            const safe = await this._isSafeRegularFileAsync(file, maxBytes, cancellable);
-            if (!safe)
-                return null;
-            const [raw] = await file.load_contents_async(cancellable);
-            if (!raw || raw.length > maxBytes)
-                return null;
-            return new GLib.Bytes(raw);
+            const raw = await readBytesFile(file, {
+                maxBytes,
+                cancellable,
+                noFollowSymlinks: true,
+            });
+            return raw ? new GLib.Bytes(raw) : null;
         } catch {
             return null;
         }
@@ -308,6 +283,7 @@ export class ShelfStorageService {
             return [];
         }
 
+        const {deleteFileNoFollowAsync} = await ensureAsyncHelpers();
         const deleted = [];
         for (const name of filenames) {
             if (cancellable?.is_cancelled())
@@ -317,16 +293,8 @@ export class ShelfStorageService {
                 continue;
             try {
                 const file = Gio.File.new_for_path(targetPath);
-                const info = await file.query_info_async(
-                    'standard::is-symlink,standard::type',
-                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-                    GLib.PRIORITY_DEFAULT,
-                    cancellable
-                );
-                if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
-                    continue;
-                await file.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
-                deleted.push(name);
+                if (await deleteFileNoFollowAsync(file, cancellable))
+                    deleted.push(name);
             } catch {
                 // Already removed or cancelled
             }

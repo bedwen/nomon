@@ -96,6 +96,10 @@ export class NomonFocusApp {
         gtkWin.add_controller(keyController);
     }
 
+    get _activeTimer() {
+        return this._dbus?.isConnected ? this._dbus : this._localTimer;
+    }
+
     _toggleTimer(tag) {
         if (this._dbus?.isConnected) {
             this._dbus.getState().then(state => {
@@ -160,7 +164,6 @@ export class NomonFocusApp {
 
         this._dbus = new FocusDbusClient(this._tracker, {
             onConnectionChanged: connected => {
-                this._window?.setSyncedMode(connected);
                 if (connected) {
                     // Stop any local timer so the Shell timer is the single source of truth
                     if (this._localTimer?.getState().status !== FOCUS_STATUS.IDLE)
@@ -182,30 +185,10 @@ export class NomonFocusApp {
             tracker: this._tracker,
             callbacks: {
                 onToggle: tag => this._toggleTimer(tag),
-                onStop: () => {
-                    if (this._dbus.isConnected)
-                        this._dbus.stop();
-                    else
-                        this._localTimer.stop();
-                },
-                onSkip: () => {
-                    if (this._dbus.isConnected)
-                        this._dbus.skip();
-                    else
-                        this._localTimer.skip();
-                },
-                onSetPhase: phase => {
-                    if (this._dbus.isConnected)
-                        this._dbus.setPhase(phase);
-                    else
-                        this._localTimer.setPhase(phase);
-                },
-                onSetTag: tag => {
-                    if (this._dbus.isConnected)
-                        this._dbus.setTag(tag);
-                    else
-                        this._localTimer.setTag(tag);
-                },
+                onStop: () => this._activeTimer?.stop(),
+                onSkip: () => this._activeTimer?.skip(),
+                onSetPhase: phase => this._activeTimer?.setPhase(phase),
+                onSetTag: tag => this._activeTimer?.setTag(tag),
                 onSelectPreset: async presetId => {
                     const ok = await this._audio.setPreset(presetId);
                     if (!ok && presetId !== 'off' && !this._tracker.disposed)
@@ -219,7 +202,6 @@ export class NomonFocusApp {
         });
 
         this._attachWindowShortcuts(this._window);
-        this._window.setSyncedMode(this._dbus.isConnected);
         this._window.updateTimerState(this._localTimer.getState());
         this._reloadSessions();
         this._window.present();

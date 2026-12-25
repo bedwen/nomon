@@ -107,8 +107,59 @@ const KNOWN_AREA_PREFIX_PATTERN = new RegExp(
 const BOLD_AREA_PREFIX_PATTERN = /^\*\*([A-Za-z0-9 &/+-]{2,60})\*\*\s*(?::|[—–-])\s+(.+)$/;
 const DASH_AREA_PREFIX_PATTERN = /^([A-Za-z0-9 &/+-]{2,48})\s+[—–]\s+(.+)$/;
 
-const HTML_TAG_PATTERN = /<\/?[a-z][^>]*>/i;
+const RAW_HTML_TAG_NAMES = new Set([
+    'a', 'abbr', 'applet', 'area', 'article', 'aside', 'audio',
+    'b', 'base', 'bdi', 'bdo', 'blockquote', 'body', 'br', 'button',
+    'canvas', 'caption', 'cite', 'code', 'col', 'colgroup',
+    'dd', 'del', 'details', 'dfn', 'dialog', 'div', 'dl', 'dt',
+    'em', 'embed',
+    'fieldset', 'figcaption', 'figure', 'footer', 'form',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hgroup', 'hr', 'html',
+    'i', 'iframe', 'img', 'input', 'ins',
+    'kbd',
+    'legend', 'li', 'link',
+    'main', 'map', 'mark', 'marquee', 'math', 'menu', 'meta', 'meter',
+    'nav', 'noscript',
+    'object', 'ol', 'optgroup', 'option', 'output',
+    'p', 'param', 'picture', 'pre', 'progress',
+    'q',
+    'rp', 'rt', 'ruby',
+    's', 'samp', 'script', 'search', 'section', 'select', 'slot', 'small',
+    'span', 'strong', 'style', 'sub', 'summary', 'sup', 'svg',
+    'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead',
+    'tr', 'track',
+    'u', 'ul',
+    'video', 'wbr',
+]);
+
+const RAW_HTML_TAG_REGEX = /<\/?([a-z][a-z0-9]*)(?=[\s/>])[^>]*>/gi;
+const RAW_HTML_COMMENT_REGEX = /<!--/;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Returns true if the text contains a known raw HTML/SVG tag or HTML comment
+ * marker (`<!--`), while allowing non-HTML angle-bracket tokens such as GNOME
+ * accelerators (`<Super>v`, `<Super><Alt>i`) and technical placeholders
+ * (`<uuid>.shell-extension.zip`).
+ *
+ * @param {string} value
+ * @returns {boolean}
+ */
+export function containsRawHtmlTag(value) {
+    const text = String(value ?? '');
+    if (!text.includes('<'))
+        return false;
+    if (RAW_HTML_COMMENT_REGEX.test(text))
+        return true;
+
+    RAW_HTML_TAG_REGEX.lastIndex = 0;
+    let match;
+    while ((match = RAW_HTML_TAG_REGEX.exec(text)) !== null) {
+        if (RAW_HTML_TAG_NAMES.has(match[1].toLowerCase()))
+            return true;
+    }
+    return false;
+}
 
 /**
  * Normalizes a repository-relative file path.
@@ -402,9 +453,40 @@ export function inferAreaTitle(changedFiles = [], prTitle = '') {
 }
 
 /**
+ * Coalesces parsed release note entries sharing the same normalized title
+ * (case-insensitive) in order, deduplicating identical or substring descriptions.
+ *
+ * @param {Array<{ title: string, description: string }>} entries
+ * @returns {Array<{ title: string, description: string }>}
+ */
+function coalesceParsedNotes(entries) {
+    const coalesced = [];
+    const byKey = new Map();
+    for (const entry of entries) {
+        const key = entry.title.toLowerCase();
+        if (byKey.has(key)) {
+            const existing = byKey.get(key);
+            const existingLower = existing.description.toLowerCase();
+            const incomingLower = entry.description.toLowerCase();
+            if (existingLower !== incomingLower && !existingLower.includes(incomingLower)) {
+                existing.description = truncateDescription(
+                    `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(entry.description)}`,
+                    MAX_DESCRIPTION_LENGTH
+                );
+            }
+        } else {
+            const copy = {title: entry.title, description: entry.description};
+            byKey.set(key, copy);
+            coalesced.push(copy);
+        }
+    }
+    return coalesced;
+}
+
+/**
  * Extracts and parses the `## Release Note` section from a PR description into
  * one or more `{ title, description }` entries. Supports:
- * - Structured `Title:` / `Description:` blocks
+ * - Single or multi-block structured `Title:` / `Description:` entries
  * - Multi-bullet area-prefixed notes (e.g. `- **Nomon Inset**: ...`)
  * - Inline `Title — Description` notes
  * - Plain prose or plain bullet lists (with inferred area title)
@@ -450,10 +532,10 @@ export function parseReleaseNotes(prBody, context = {}) {
     if (!joinedCheck || PLACEHOLDER_PATTERNS.some(rx => rx.test(joinedCheck)))
         return [];
 
-    let title = '';
     let hasExplicitFields = false;
     let sawBulletLine = false;
-    const descLines = [];
+    const blocks = [];
+    let currentBlock = {title: '', descLines: []};
 
     for (const rawLine of rawLines) {
         if (/^[-*]\s+/.test(rawLine))
@@ -463,61 +545,75 @@ export function parseReleaseNotes(prBody, context = {}) {
             continue;
 
         const titleMatch = /^(?:\*\*)?Title(?:\*\*)?\s*:\s*(.+)$/i.exec(line);
-        if (titleMatch && !title) {
+        if (titleMatch) {
             hasExplicitFields = true;
-            title = normalizeAreaTitle(titleMatch[1]);
+            const parsedTitle = normalizeAreaTitle(titleMatch[1]);
+            if (currentBlock.title || currentBlock.descLines.length > 0) {
+                blocks.push(currentBlock);
+                currentBlock = {title: parsedTitle, descLines: []};
+            } else {
+                currentBlock.title = parsedTitle;
+            }
             continue;
         }
 
         const descMatch = /^(?:\*\*)?Description(?:\*\*)?\s*:\s*(.+)$/i.exec(line);
         if (descMatch) {
             hasExplicitFields = true;
-            descLines.push(cleanSingleLine(descMatch[1]));
+            currentBlock.descLines.push(cleanSingleLine(descMatch[1]));
             continue;
         }
 
-        descLines.push(line);
+        currentBlock.descLines.push(line);
     }
 
+    if (currentBlock.title || currentBlock.descLines.length > 0)
+        blocks.push(currentBlock);
+
+    if (hasExplicitFields) {
+        const parsedEntries = [];
+        for (const block of blocks) {
+            if (block.descLines.length === 0)
+                continue;
+            const description = truncateDescription(
+                stripInlineMarkdown(block.descLines.join(' ')),
+                MAX_DESCRIPTION_LENGTH
+            );
+            if (!description || PLACEHOLDER_PATTERNS.some(rx => rx.test(description)))
+                continue;
+
+            const resolvedTitle = block.title || truncateTitle(
+                inferAreaTitle(context.changedFiles, context.prTitle),
+                MAX_TITLE_LENGTH
+            );
+            if (!resolvedTitle || PLACEHOLDER_PATTERNS.some(rx => rx.test(resolvedTitle)))
+                continue;
+
+            parsedEntries.push({
+                title: resolvedTitle,
+                description,
+            });
+        }
+        return coalesceParsedNotes(parsedEntries);
+    }
+
+    const descLines = blocks.length > 0 ? blocks[0].descLines : [];
     if (descLines.length === 0)
         return [];
 
     // Multi-line or single-line area-prefixed bullets (when no explicit Title/Description fields)
-    if (!hasExplicitFields) {
-        const parsedPerLine = descLines.map(parseAreaPrefixedLine);
-        if (parsedPerLine.every(Boolean)) {
-            const coalesced = [];
-            const byKey = new Map();
-            for (const entry of parsedPerLine) {
-                const key = entry.title.toLowerCase();
-                if (byKey.has(key)) {
-                    const existing = byKey.get(key);
-                    const existingLower = existing.description.toLowerCase();
-                    const incomingLower = entry.description.toLowerCase();
-                    if (existingLower !== incomingLower && !existingLower.includes(incomingLower)) {
-                        existing.description = truncateDescription(
-                            `${ensureTerminalPunctuation(existing.description)} ${ensureTerminalPunctuation(entry.description)}`,
-                            MAX_DESCRIPTION_LENGTH
-                        );
-                    }
-                } else {
-                    const copy = {title: entry.title, description: entry.description};
-                    byKey.set(key, copy);
-                    coalesced.push(copy);
-                }
-            }
-            return coalesced;
-        }
-    }
+    const parsedPerLine = descLines.map(parseAreaPrefixedLine);
+    if (parsedPerLine.every(Boolean))
+        return coalesceParsedNotes(parsedPerLine);
 
-    const joinedDesc = sawBulletLine && !hasExplicitFields && descLines.length > 1
+    const joinedDesc = sawBulletLine && descLines.length > 1
         ? descLines.map(line => ensureTerminalPunctuation(stripInlineMarkdown(line))).join(' ')
         : stripInlineMarkdown(descLines.join(' '));
     const description = truncateDescription(joinedDesc, MAX_DESCRIPTION_LENGTH);
     if (!description || PLACEHOLDER_PATTERNS.some(rx => rx.test(description)))
         return [];
 
-    const resolvedTitle = title || truncateTitle(
+    const resolvedTitle = truncateTitle(
         inferAreaTitle(context.changedFiles, context.prTitle),
         MAX_TITLE_LENGTH
     );
@@ -944,7 +1040,7 @@ export function validateUpdatesData(data) {
                 errors.push(`${prefix}: "title" must be single-line.`);
             if (title.trim().length < MIN_TITLE_LENGTH || title.trim().length > MAX_TITLE_LENGTH)
                 errors.push(`${prefix}: "title" length must be between ${MIN_TITLE_LENGTH} and ${MAX_TITLE_LENGTH} characters.`);
-            if (HTML_TAG_PATTERN.test(title))
+            if (containsRawHtmlTag(title))
                 errors.push(`${prefix}: "title" must not contain raw HTML tags.`);
             for (const violation of scanOpsecViolations(title))
                 errors.push(`${prefix}: OPSEC violation in title (${violation}).`);
@@ -957,7 +1053,7 @@ export function validateUpdatesData(data) {
                 errors.push(`${prefix}: "description" must be single-line.`);
             if (description.trim().length < MIN_DESCRIPTION_LENGTH || description.trim().length > MAX_DESCRIPTION_LENGTH)
                 errors.push(`${prefix}: "description" length must be between ${MIN_DESCRIPTION_LENGTH} and ${MAX_DESCRIPTION_LENGTH} characters.`);
-            if (HTML_TAG_PATTERN.test(description))
+            if (containsRawHtmlTag(description))
                 errors.push(`${prefix}: "description" must not contain raw HTML tags.`);
             for (const violation of scanOpsecViolations(description))
                 errors.push(`${prefix}: OPSEC violation in description (${violation}).`);

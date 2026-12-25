@@ -56,6 +56,24 @@ function isActiveAction(action) {
 }
 
 /**
+ * Normalize a layout rect entry from `computeSurfaceLayout(...)`.
+ * @param {object} entry
+ * @returns {{x: number, y: number, w: number, h: number}|null}
+ */
+export function readLayoutRect(entry) {
+    const src = entry?.rect ?? entry;
+    if (!src)
+        return null;
+    const x = Number(src.x);
+    const y = Number(src.y);
+    const w = Number(src.w ?? src.width);
+    const h = Number(src.h ?? src.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h))
+        return null;
+    return {x, y, w, h};
+}
+
+/**
  * Parse a grid layout string into dimensions.
  * Unknown layouts default to '2x3'.
  * @param {string} layout

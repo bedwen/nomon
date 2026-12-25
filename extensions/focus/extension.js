@@ -67,10 +67,6 @@ export default class NomonFocusExtension extends Extension {
         });
         fullscreenService.sync();
 
-        this._tracker.connect(this._settings, 'changed::auto-dnd', () => {
-            dndService.sync(timerService.getState());
-        });
-
         new FocusKeybindingService(this._tracker, this._settings, {
             onToggle: () => timerService.toggle(),
         });

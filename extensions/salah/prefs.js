@@ -19,9 +19,12 @@ import {SALAH_LABELS} from './lib/shared/salah/salahReminderLogic.js';
 import {
     CLOCK_FORMAT_24H,
     UNCONFIGURED_TIME_LABEL,
-    formatPrayerTimeParts,
     normalizeClockFormat,
 } from './logic/prayerFormatter.js';
+import {
+    formatLocalPrayerTime,
+    readSalahCalcConfig,
+} from './logic/salahFormatLogic.js';
 import {
     formatCoordinateText,
     hasConfiguredCoordinates,
@@ -157,13 +160,6 @@ function readClockFormat(interfaceSettings) {
     } catch {
         return CLOCK_FORMAT_24H;
     }
-}
-
-function formatLocalPrayerTime(epochMs, clockFormat) {
-    if (typeof epochMs !== 'number' || !Number.isFinite(epochMs))
-        return UNCONFIGURED_TIME_LABEL;
-    const dt = GLib.DateTime.new_from_unix_utc(Math.round(epochMs / 1000)).to_local();
-    return formatPrayerTimeParts(dt.get_hour(), dt.get_minute(), clockFormat);
 }
 
 export default class NomonSalahPreferences extends ExtensionPreferences {
@@ -414,21 +410,7 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
                     year,
                     month,
                     day,
-                    latitude,
-                    longitude,
-                    elevationMeters: settings.get_int('elevation-meters'),
-                    method: settings.get_string('calculation-method'),
-                    madhab: settings.get_string('madhab'),
-                    highLatitudeRule: settings.get_string('high-latitude-rule'),
-                    rounding: settings.get_string('rounding-mode'),
-                    adjustments: {
-                        fajr: settings.get_int('offset-fajr'),
-                        sunrise: settings.get_int('offset-sunrise'),
-                        dhuhr: settings.get_int('offset-dhuhr'),
-                        asr: settings.get_int('offset-asr'),
-                        maghrib: settings.get_int('offset-maghrib'),
-                        isha: settings.get_int('offset-isha'),
-                    },
+                    ...readSalahCalcConfig(settings),
                 });
             } catch {
                 times = null;
