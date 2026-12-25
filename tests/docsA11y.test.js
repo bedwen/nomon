@@ -9,7 +9,7 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
-import {assert, describe, test} from './harness.js';
+import {assert, assertEqual, describe, test} from './harness.js';
 
 const ROOT_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_path();
 
@@ -19,9 +19,56 @@ function readRepoFile(...segments) {
     return new TextDecoder('utf-8').decode(bytes);
 }
 
-function extractFunctionBody(source, fnName) {
+function writeTmpFile(filePath, content) {
+    const file = Gio.File.new_for_path(filePath);
+    const parent = file.get_parent();
+    if (parent && !parent.query_exists(null))
+        parent.make_directory_with_parents(null);
+    const bytes = new TextEncoder().encode(content);
+    file.replace_contents(bytes, null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+}
+
+function removeDirRecursive(dirPath) {
+    const dir = Gio.File.new_for_path(dirPath);
+    if (!dir.query_exists(null))
+        return;
+    const enumerator = dir.enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    let info;
+    while ((info = enumerator.next_file(null)) !== null) {
+        const childPath = GLib.build_filenamev([dirPath, info.get_name()]);
+        if (info.get_file_type() === Gio.FileType.DIRECTORY)
+            removeDirRecursive(childPath);
+        else
+            Gio.File.new_for_path(childPath).delete(null);
+    }
+    dir.delete(null);
+}
+
+function execCommand(argv) {
+    return new Promise((resolve, reject) => {
+        const proc = new Gio.Subprocess({
+            argv,
+            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+        });
+        proc.init(null);
+        proc.communicate_utf8_async(null, null, (source, result) => {
+            try {
+                const [, stdout, stderr] = source.communicate_utf8_finish(result);
+                resolve({
+                    ok: source.get_successful(),
+                    stdout: stdout || '',
+                    stderr: stderr || '',
+                });
+            } catch (err) {
+                reject(err);
+            }
+        });
+    });
+}
+
+function extractFunctionBody(source, fnName, sourceLabel = 'docs/app.js') {
     const start = source.indexOf(`function ${fnName}(`);
-    assert(start >= 0, `Expected function ${fnName} in docs/app.js`);
+    assert(start >= 0, `Expected function ${fnName} in ${sourceLabel}`);
     const paramClose = source.indexOf(')', start);
     assert(paramClose >= 0, `Expected closing parenthesis for ${fnName}`);
     const braceStart = source.indexOf('{', paramClose);
@@ -43,6 +90,13 @@ function extractFunctionBody(source, fnName) {
 describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
     const indexHtml = readRepoFile('docs', 'index.html');
     const appJs = readRepoFile('docs', 'app.js');
+    const presetsJs = readRepoFile('docs', 'js', 'presets.js');
+    const domHelpersJs = readRepoFile('docs', 'js', 'domHelpers.js');
+    const radialWheelJs = readRepoFile('docs', 'js', 'radialWheel.js');
+    const clipPaletteJs = readRepoFile('docs', 'js', 'clipPalette.js');
+    const managerPreviewJs = readRepoFile('docs', 'js', 'managerPreview.js');
+    const focusPreviewJs = readRepoFile('docs', 'js', 'focusPreview.js');
+    const stagePreviewJs = readRepoFile('docs', 'js', 'stagePreview.js');
     const stylesCss = readRepoFile('docs', 'styles.css');
 
     test('docs/index.html uses role="list" for #mgrList and #clipList and bumps cache-busting params', () => {
@@ -78,8 +132,8 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             'docs/index.html must not nest <button> inside role="option"'
         );
 
-        const renderManagerBody = extractFunctionBody(appJs, 'renderManager');
-        const renderClipListBody = extractFunctionBody(appJs, 'renderClipList');
+        const renderManagerBody = extractFunctionBody(managerPreviewJs, 'renderManager', 'docs/js/managerPreview.js');
+        const renderClipListBody = extractFunctionBody(clipPaletteJs, 'renderClipList', 'docs/js/clipPalette.js');
 
         assert(
             !renderManagerBody.includes("'option'") && !renderManagerBody.includes('"option"'),
@@ -92,7 +146,7 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
     });
 
     test('renderManager uses role="listitem", sibling .mgr-row-select button, roving tabindex, and keyboard navigation', () => {
-        const body = extractFunctionBody(appJs, 'renderManager');
+        const body = extractFunctionBody(managerPreviewJs, 'renderManager', 'docs/js/managerPreview.js');
 
         assert(body.includes("row.setAttribute('role', 'listitem')"), 'renderManager rows must have role="listitem"');
         assert(body.includes("selectBtn.className = 'mgr-row-select'"), 'renderManager must create .mgr-row-select button');
@@ -115,7 +169,7 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
     });
 
     test('renderClipList uses role="listitem", sibling .clip-row-select button, roving tabindex, and footer shortcuts', () => {
-        const body = extractFunctionBody(appJs, 'renderClipList');
+        const body = extractFunctionBody(clipPaletteJs, 'renderClipList', 'docs/js/clipPalette.js');
 
         assert(body.includes("row.setAttribute('role', 'listitem')"), 'renderClipList rows must have role="listitem"');
         assert(body.includes("selectBtn.className = 'clip-row-select'"), 'renderClipList must create .clip-row-select button');
@@ -144,7 +198,7 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
     });
 
     test('renderRadialWheel adds keyboard focusability, ARIA attributes, activation, and Escape sub-ring handling', () => {
-        const body = extractFunctionBody(appJs, 'renderRadialWheel');
+        const body = extractFunctionBody(radialWheelJs, 'renderRadialWheel', 'docs/js/radialWheel.js');
 
         assert(body.includes("g.setAttribute('tabindex', '0')"), 'Primary radial slices must have tabindex="0"');
         assert(body.includes("g.setAttribute('role', 'button')"), 'Primary radial slices must have role="button"');
@@ -216,20 +270,20 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             );
         }
 
-        const managerExtsMatch = appJs.match(/const MANAGER_EXTS = \[([\s\S]*?)\];/);
-        assert(Boolean(managerExtsMatch), 'Expected MANAGER_EXTS in docs/app.js');
+        const managerExtsMatch = presetsJs.match(/const MANAGER_EXTS = \[([\s\S]*?)\];/);
+        assert(Boolean(managerExtsMatch), 'Expected MANAGER_EXTS in docs/js/presets.js');
         const managerExtsBlock = managerExtsMatch[1];
         assert(
             !/name:\s*'[^']*\(Experimental\)'/.test(managerExtsBlock),
-            'docs/app.js MANAGER_EXTS names must not duplicate (Experimental) suffix'
+            'docs/js/presets.js MANAGER_EXTS names must not duplicate (Experimental) suffix'
         );
         assert(
             /id:\s*'salah',\s*name:\s*'Salah',\s*badge:\s*'Experimental'/.test(managerExtsBlock),
-            'docs/app.js MANAGER_EXTS must render Salah with an Experimental badge'
+            'docs/js/presets.js MANAGER_EXTS must render Salah with an Experimental badge'
         );
         assert(
             /id:\s*'touchpad',\s*name:\s*'Touchpad',\s*badge:\s*'Beta · Experimental'/.test(managerExtsBlock),
-            'docs/app.js MANAGER_EXTS must render Touchpad with a Beta · Experimental badge'
+            'docs/js/presets.js MANAGER_EXTS must render Touchpad with a Beta · Experimental badge'
         );
 
         const shelfMeta = JSON.parse(readRepoFile('extensions', 'shelf', 'metadata.json'));
@@ -250,10 +304,10 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
     });
 
     test('overlays restore keyboard focus safely on Escape and close-button clicks after inert is applied', () => {
-        const candidateBody = extractFunctionBody(appJs, 'isFocusableCandidate');
-        const restoreBody = extractFunctionBody(appJs, 'restoreFocusSafely');
-        const openFocusBody = extractFunctionBody(appJs, 'openFocusApp');
-        const closeFocusBody = extractFunctionBody(appJs, 'closeFocusApp');
+        const candidateBody = extractFunctionBody(domHelpersJs, 'isFocusableCandidate', 'docs/js/domHelpers.js');
+        const restoreBody = extractFunctionBody(domHelpersJs, 'restoreFocusSafely', 'docs/js/domHelpers.js');
+        const openFocusBody = extractFunctionBody(focusPreviewJs, 'openFocusApp', 'docs/js/focusPreview.js');
+        const closeFocusBody = extractFunctionBody(focusPreviewJs, 'closeFocusApp', 'docs/js/focusPreview.js');
 
         assert(
             candidateBody.includes("el.closest('[inert]')"),
@@ -274,19 +328,19 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             'closeFocusApp must restore focus after render() applies inert, with safe fallbacks'
         );
         assert(
-            appJs.includes('fappCloseBtn.addEventListener(\'click\', closeFocusApp)'),
+            focusPreviewJs.includes('fappCloseBtn.addEventListener(\'click\', closeFocusApp)'),
             '#fappCloseBtn must restore focus via closeFocusApp'
         );
         assert(
-            /mgrCloseBtn\.addEventListener\('click',\s*\(\)\s*=>\s*\{[\s\S]*?applyScene\('focus'\);[\s\S]*?restoreFocusSafely\(getActiveSceneTab\(\),\s*islandCompactBtn\);/.test(appJs),
+            /mgrCloseBtn\.addEventListener\('click',\s*\(\)\s*=>\s*\{[\s\S]*?applyScene\('focus'\);[\s\S]*?restoreFocusSafely\(getActiveSceneTab\(\),\s*islandCompactBtn\);/.test(managerPreviewJs),
             '#mgrCloseBtn must restore focus to the active .scene-tab after closing Manager'
         );
         assert(
-            /islandCloseBtn\.addEventListener\('click',\s*\(\)\s*=>\s*\{[\s\S]*?render\(\);[\s\S]*?restoreFocusSafely\(returnTarget,\s*islandCompactBtn,\s*getActiveSceneTab\(\)\);/.test(appJs),
+            /islandCloseBtn\.addEventListener\('click',\s*\(\)\s*=>\s*\{[\s\S]*?render\(\);[\s\S]*?restoreFocusSafely\(returnTarget,\s*islandCompactBtn,\s*getActiveSceneTab\(\)\);/.test(stagePreviewJs),
             '#islandCloseBtn must restore focus to #islandCompactBtn after closing expanded Island'
         );
         assert(
-            /document\.addEventListener\('keydown'[\s\S]*?event\.key !== 'Escape'[\s\S]*?restoreFocusSafely\(fappTagTrigger,\s*fappCloseBtn\)[\s\S]*?closeFocusApp\(\)[\s\S]*?restoreFocusSafely\(returnTarget,\s*islandCompactBtn,\s*getActiveSceneTab\(\)\)[\s\S]*?restoreFocusSafely\(getActiveSceneTab\(\),\s*islandCompactBtn\)/.test(appJs),
+            /document\.addEventListener\('keydown'[\s\S]*?event\.key !== 'Escape'[\s\S]*?restoreFocusSafely\(fappTagTrigger,\s*fappCloseBtn\)[\s\S]*?closeFocusApp\(\)[\s\S]*?restoreFocusSafely\(returnTarget,\s*islandCompactBtn,\s*getActiveSceneTab\(\)\)[\s\S]*?restoreFocusSafely\(getActiveSceneTab\(\),\s*islandCompactBtn\)/.test(stagePreviewJs),
             'document Escape handler must restore focus for #fappTagMenu, #focusAppOverlay, #islandExpanded, and scene overlays'
         );
     });
@@ -323,7 +377,7 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             assert(re.test(indexHtml), `.scene-tab #${id} must define aria-controls="stage" and roving tabindex="${tabIdx}"`);
         }
 
-        const renderBody = extractFunctionBody(appJs, 'render');
+        const renderBody = extractFunctionBody(stagePreviewJs, 'render', 'docs/js/stagePreview.js');
         assert(
             renderBody.includes("fappTabTimer.setAttribute('tabindex'") &&
             renderBody.includes("fappTabStats.setAttribute('tabindex'"),
@@ -335,13 +389,13 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             'render() must update roving tabindex on scene-tabs and dynamic aria-labelledby on #stage'
         );
         assert(
-            /fappTabsList[\s\S]*?ArrowRight[\s\S]*?ArrowLeft[\s\S]*?Home[\s\S]*?End/.test(appJs),
+            /fappTabsList[\s\S]*?ArrowRight[\s\S]*?ArrowLeft[\s\S]*?Home[\s\S]*?End/.test(focusPreviewJs),
             'fapp-switcher must handle ArrowLeft, ArrowRight, Home, and End keyboard navigation'
         );
     });
 
     test('#fappTagList supports ArrowUp/ArrowDown/Home/End keyboard navigation and aria-pressed groups stay synchronized', () => {
-        const dropdownBody = extractFunctionBody(appJs, 'renderFocusTagDropdown');
+        const dropdownBody = extractFunctionBody(focusPreviewJs, 'renderFocusTagDropdown', 'docs/js/focusPreview.js');
         for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', "' '"]) {
             assert(
                 dropdownBody.includes(key),
@@ -369,7 +423,7 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             '.fapp-chip[data-faudio] buttons must declare initial aria-pressed attributes'
         );
 
-        const renderBody = extractFunctionBody(appJs, 'render');
+        const renderBody = extractFunctionBody(stagePreviewJs, 'render', 'docs/js/stagePreview.js');
         assert(
             /for \(const btn of fappPhaseBtns\)[\s\S]{0,200}aria-pressed/.test(renderBody),
             'render() must synchronize aria-pressed on .fapp-phase-btn'
@@ -383,7 +437,7 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             'render() must synchronize aria-pressed on .clip-filter'
         );
         assert(
-            appJs.includes('clip: \'Search, filter, pin, or copy clipboard entries') &&
+            presetsJs.includes('clip: \'Search, filter, pin, or copy clipboard entries') &&
             renderBody.includes('clipOpen ? SCENE_HINTS.clip'),
             'render() must display the Clip Palette hint in #sceneHint when Clip Palette is active'
         );
@@ -405,5 +459,78 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             !/\.island-shell\.is-expanded\s*\{[^}]*scrollbar-width:\s*none;/.test(stylesCss),
             '.island-shell.is-expanded must show a subtle scrollbar instead of hiding it'
         );
+    });
+
+    test('docs/app.js is a thin native ES module entrypoint composing docs/js/ modules', () => {
+        const lineCount = appJs.trim().split('\n').length;
+        assert(lineCount <= 150, `Expected thin docs/app.js entrypoint (<= 150 lines), got ${lineCount}`);
+        for (const modPath of [
+            './js/presets.js',
+            './js/domElements.js',
+            './js/domHelpers.js',
+            './js/radialWheel.js',
+            './js/clipPalette.js',
+            './js/managerPreview.js',
+            './js/focusPreview.js',
+            './js/stagePreview.js',
+            './js/installSelector.js',
+            './js/updatesPanel.js',
+        ]) {
+            assert(
+                appJs.includes(`from '${modPath}'`),
+                `docs/app.js must import ${modPath}`
+            );
+        }
+    });
+
+    test('scripts/check-docs.mjs validates split docs/js/ modules for DOM IDs, sinks, and missing imports', async () => {
+        const checkDocsPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'check-docs.mjs']);
+        const baseHtml = [
+            '<!doctype html>',
+            '<html lang="en">',
+            '<head>',
+            '  <meta charset="utf-8">',
+            '  <meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\'">',
+            '  <meta name="referrer" content="no-referrer">',
+            '  <link rel="stylesheet" href="./styles.css">',
+            '</head>',
+            '<body>',
+            '  <div id="root"></div>',
+            '  <script type="module" src="./app.js?v=1"></script>',
+            '</body>',
+            '</html>',
+            '',
+        ].join('\n');
+
+        async function runSplitFixture(subModuleJs) {
+            const tmpRoot = GLib.dir_make_tmp('nomon-docs-split-XXXXXX');
+            try {
+                writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'index.html']), baseHtml);
+                writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'styles.css']), 'body { color: #fff; }\n');
+                writeTmpFile(
+                    GLib.build_filenamev([tmpRoot, 'docs', 'app.js']),
+                    "import {run} from './js/sub.js';\nrun();\n"
+                );
+                writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'js', 'sub.js']), subModuleJs);
+                return await execCommand(['node', checkDocsPath, tmpRoot]);
+            } finally {
+                removeDirRecursive(tmpRoot);
+            }
+        }
+
+        const cleanRes = await runSplitFixture("export function run() { return document.getElementById('root'); }\n");
+        assertEqual(cleanRes.ok, true, `Expected valid split docs fixture to pass: ${cleanRes.stderr}`);
+
+        const badDomRes = await runSplitFixture("export function run() { return document.getElementById('missingId'); }\n");
+        assertEqual(badDomRes.ok, false, 'check-docs.mjs must catch broken DOM ID inside docs/js/*.js');
+        assert(badDomRes.stderr.includes('docs/js/sub.js') && badDomRes.stderr.includes('missingId'), badDomRes.stderr);
+
+        const badSinkRes = await runSplitFixture("export function run() { document.getElementById('root').innerHTML = 'x'; }\n");
+        assertEqual(badSinkRes.ok, false, 'check-docs.mjs must catch dangerous innerHTML sink inside docs/js/*.js');
+        assert(badSinkRes.stderr.includes('docs/js/sub.js') && badSinkRes.stderr.includes('innerHTML'), badSinkRes.stderr);
+
+        const badImportRes = await runSplitFixture("import {nope} from './doesNotExist.js';\nexport function run() { return nope; }\n");
+        assertEqual(badImportRes.ok, false, 'check-docs.mjs must catch missing local ES module imports inside docs/js/*.js');
+        assert(badImportRes.stderr.includes('doesNotExist.js'), badImportRes.stderr);
     });
 });
