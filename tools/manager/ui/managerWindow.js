@@ -1,83 +1,55 @@
 /**
  * tools/manager/ui/managerWindow.js
  *
- * GTK 4 + Libadwaita (Adw) split-view window for Nomon Manager.
+ * GTK 4 + Libadwaita (Adw) split-view window coordinator for Nomon Manager.
  * Pure UI layer: receives view-model snapshots and dispatches user actions
- * through injected callbacks, with zero direct D-Bus or filesystem imports.
+ * through injected callbacks, delegating section rendering, sidebar row
+ * reconciliation, dialogs, and unified button loading to focused UI submodules.
  */
 
 import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
-import Pango from 'gi://Pango';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
-import {getDependenciesForExtension} from '../../../shared/packageUpdatesLogic.js';
 import {
-    formatManagerDisplayName,
-    resolveExtensionSecurityNotice,
-    resolvePrefsAvailability,
-    shouldShowStatusPill,
-} from '../logic/extensionModel.js';
+    ButtonLoadingController,
+    createLoadingChild,
+} from './buttonLoading.js';
+import {
+    buildDependencySection,
+    createDependencyLoadingRow,
+    createDependencyRow,
+    syncDependencyGroup,
+    updateDependencyRow,
+} from './dependencySection.js';
+import {
+    buildControlsSection,
+    buildHeroSection,
+    buildRepoPackageSection,
+    buildSecurityNoticeSection,
+    syncControlsSection,
+    syncHeroSection,
+    syncRepoPackageSection,
+    syncSecurityNoticeSection,
+} from './detailSections.js';
+import {
+    confirmUninstallDialog,
+    showCheckFailureDialog,
+    showToast,
+} from './dialogs.js';
 import {PreviewCard} from './previewCard.js';
+import {
+    buildSidebarPage,
+    createSidebarRow,
+    reconcileSidebarRows,
+    syncSidebarRowSwitch,
+    updateSidebarRow,
+} from './sidebarPane.js';
 import {buildManagerCssForTheme} from './styles.js';
+import {isWidgetDescendantOf} from './uiHelpers.js';
 
 const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
-
-const PILL_TONE_CLASSES = [
-    'nomon-manager-pill-error',
-    'nomon-manager-pill-warning',
-    'nomon-manager-pill-neutral',
-];
-
-function getExtensionDisplayName(ext) {
-    if (!ext)
-        return '';
-    return ext.displayName || formatManagerDisplayName(ext.name) || ext.name || '';
-}
-
-function setLabelIfChanged(label, nextText) {
-    if (!label)
-        return;
-    if (typeof label.get_label === 'function' && label.get_label() === nextText)
-        return;
-    label.set_label(nextText);
-}
-
-function applyBadgePill(label, badgeLabel) {
-    if (!label)
-        return;
-    const text = typeof badgeLabel === 'string' ? badgeLabel.trim() : '';
-    const visible = text.length > 0;
-    if (label.visible !== visible)
-        label.visible = visible;
-    if (visible)
-        setLabelIfChanged(label, text);
-}
-
-function applyStatusPill(label, status) {
-    const visible = shouldShowStatusPill(status);
-    if (label.visible !== visible)
-        label.visible = visible;
-    if (!visible)
-        return;
-
-    setLabelIfChanged(label, status.label);
-
-    const targetClass = `nomon-manager-pill-${status.tone}`;
-    if (label._nomonToneClass === targetClass)
-        return;
-
-    for (const cls of PILL_TONE_CLASSES) {
-        if (cls === targetClass)
-            continue;
-        if (typeof label.has_css_class !== 'function' || label.has_css_class(cls))
-            label.remove_css_class(cls);
-    }
-    if (typeof label.has_css_class !== 'function' || !label.has_css_class(targetClass))
-        label.add_css_class(targetClass);
-    label._nomonToneClass = targetClass;
-}
 
 export class NomonManagerWindow {
     /**
@@ -97,8 +69,7 @@ export class NomonManagerWindow {
         this._wordmarkPath = wordmarkPath;
         this._listScope = this._tracker.createScope();
         this._rowMap = new Map();
-        this._buttonState = new WeakMap();
-        this._perExtButtonState = new WeakMap();
+        this._buttonLoader = this._createButtonLoader();
         this._extensionBusyActions = new Map();
         this._suppressSidebarSelect = false;
         this._suppressDetailSwitch = false;
@@ -119,6 +90,7 @@ export class NomonManagerWindow {
         this._depLoadingRow = null;
         this._depMode = 'none';
         this._lastDepsDescription = null;
+        this._securityNoticeRows = [];
 
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._styleManager = Adw.StyleManager.get_default();
@@ -129,6 +101,23 @@ export class NomonManagerWindow {
         this._installCss();
         this._buildWindow(previewRegistry);
         this._bindStyleManager();
+    }
+
+    _createButtonLoader() {
+        return new ButtonLoadingController({
+            isDisposed: () => Boolean(this._tracker?.disposed),
+            createChild: loadingLabel => this._createLoadingChild(loadingLabel),
+        });
+    }
+
+    _getButtonLoader() {
+        if (!this._buttonLoader)
+            this._buttonLoader = this._createButtonLoader();
+        return this._buttonLoader;
+    }
+
+    _createLoadingChild(loadingLabel = null) {
+        return createLoadingChild(loadingLabel);
     }
 
     _registerAppIcon() {
@@ -145,31 +134,6 @@ export class NomonManagerWindow {
         } catch {
             // Optional icon path unavailable in headless environments
         }
-    }
-
-    _createBrandHeaderWidget() {
-        const brandBox = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            halign: Gtk.Align.START,
-            valign: Gtk.Align.CENTER,
-            spacing: 5,
-            margin_start: 10,
-        });
-
-        this._wordmarkLabel = new Gtk.Label({
-            label: 'nomon',
-            css_classes: ['nomon-manager-brand-wordmark'],
-            valign: Gtk.Align.CENTER,
-        });
-        brandBox.append(this._wordmarkLabel);
-
-        brandBox.append(new Gtk.Label({
-            label: 'manager',
-            css_classes: ['nomon-manager-brand-suffix'],
-            valign: Gtk.Align.CENTER,
-        }));
-
-        return brandBox;
     }
 
     get widget() {
@@ -306,9 +270,10 @@ export class NomonManagerWindow {
     }
 
     showToast(message, timeout = 3) {
-        if (!this._toastOverlay || this._tracker.disposed)
-            return;
-        this._toastOverlay.add_toast(new Adw.Toast({title: message, timeout, use_markup: false}));
+        showToast(this._toastOverlay, message, {
+            timeout,
+            disposed: Boolean(this._tracker?.disposed),
+        });
     }
 
     setConnectionBanner(connected, errorMessage = null) {
@@ -357,12 +322,12 @@ export class NomonManagerWindow {
             const focusWidget = this._window?.get_focus?.() ?? null;
             if (focusWidget) {
                 const entry = this._rowMap?.get(uuid);
-                if (entry?.quickSwitch && this._isDescendantOf(focusWidget, entry.quickSwitch)) {
+                if (entry?.quickSwitch && isWidgetDescendantOf(focusWidget, entry.quickSwitch)) {
                     this._pendingToggleFocus.set(uuid, 'sidebar-switch');
                 } else if (
                     uuid === this._selectedUuid &&
                     this._enableSwitchRow &&
-                    this._isDescendantOf(focusWidget, this._enableSwitchRow)
+                    isWidgetDescendantOf(focusWidget, this._enableSwitchRow)
                 ) {
                     this._pendingToggleFocus.set(uuid, 'detail-switch');
                 }
@@ -395,7 +360,7 @@ export class NomonManagerWindow {
             if (
                 !currentFocus ||
                 currentFocus === entry.row ||
-                this._isDescendantOf(currentFocus, entry.row)
+                isWidgetDescendantOf(currentFocus, entry.row)
             ) {
                 if (currentFocus !== entry.quickSwitch)
                     entry.quickSwitch.grab_focus?.();
@@ -406,7 +371,7 @@ export class NomonManagerWindow {
         if (savedTarget === 'detail-switch') {
             if (uuid !== this._selectedUuid || !this._enableSwitchRow?.sensitive)
                 return;
-            if (!currentFocus || this._isDescendantOf(currentFocus, this._enableSwitchRow)) {
+            if (!currentFocus || isWidgetDescendantOf(currentFocus, this._enableSwitchRow)) {
                 if (currentFocus !== this._enableSwitchRow)
                     this._enableSwitchRow.grab_focus?.();
             }
@@ -466,105 +431,24 @@ export class NomonManagerWindow {
         if (!button)
             return fn();
 
-        this._setButtonLoading(button, true, loadingLabel);
-        try {
-            return await fn();
-        } finally {
-            this._setButtonLoading(button, false);
-        }
+        const resolveLabel = button === this._installBtn
+            ? () => {
+                const selectedExt = this._getSelectedExtension?.();
+                if (selectedExt?.inRepo)
+                    return selectedExt.installedOnDisk ? 'Update' : 'Install';
+                return null;
+            }
+            : null;
+
+        return this._getButtonLoader().withLoading(button, fn, {loadingLabel, resolveLabel});
     }
 
     confirmUninstall(displayName, uuid, {inRepo = true} = {}) {
-        return new Promise(resolve => {
-            const heading = `Uninstall "${displayName}"?`;
-            const body = inRepo
-                ? `This will remove ${uuid} from your local GNOME Shell extensions directory. ` +
-                  'Source files in this repository will not be deleted.'
-                : `This will remove ${uuid} from your local GNOME Shell extensions directory. ` +
-                  'This extension is not in the current repository and cannot be reinstalled from here.';
-
-            if (Adw.AlertDialog) {
-                const dialog = new Adw.AlertDialog({heading, body});
-                dialog.add_response('cancel', 'Cancel');
-                dialog.add_response('uninstall', 'Uninstall');
-                dialog.set_response_appearance('uninstall', Adw.ResponseAppearance.DESTRUCTIVE);
-                dialog.set_default_response('cancel');
-                dialog.set_close_response('cancel');
-                dialog.connect('response', (_dlg, response) => {
-                    resolve(response === 'uninstall');
-                });
-                dialog.present(this._window);
-                return;
-            }
-
-            const dialog = new Adw.MessageDialog({
-                transient_for: this._window,
-                modal: true,
-                heading,
-                body,
-            });
-            dialog.add_response('cancel', 'Cancel');
-            dialog.add_response('uninstall', 'Uninstall');
-            dialog.set_response_appearance('uninstall', Adw.ResponseAppearance.DESTRUCTIVE);
-            dialog.set_default_response('cancel');
-            dialog.set_close_response('cancel');
-            dialog.connect('response', (_dlg, response) => {
-                resolve(response === 'uninstall');
-            });
-            dialog.present();
-        });
+        return confirmUninstallDialog(this._window, displayName, uuid, {inRepo});
     }
 
     showCheckFailureDialog(output) {
-        const text = output.trim() || 'Quality checks exited with a non-zero status.';
-        const buffer = new Gtk.TextBuffer();
-        buffer.set_text(text, -1);
-
-        const textView = new Gtk.TextView({
-            buffer,
-            editable: false,
-            cursor_visible: false,
-            monospace: true,
-            wrap_mode: Gtk.WrapMode.WORD_CHAR,
-            top_margin: 8,
-            bottom_margin: 8,
-            left_margin: 8,
-            right_margin: 8,
-        });
-
-        const scrolled = new Gtk.ScrolledWindow({
-            min_content_width: 560,
-            min_content_height: 260,
-            hexpand: true,
-            vexpand: true,
-            has_frame: true,
-            child: textView,
-        });
-
-        if (Adw.AlertDialog) {
-            const dialog = new Adw.AlertDialog({
-                heading: 'Quality Checks Failed',
-                body: 'Review the output from scripts/check.sh below:',
-                extra_child: scrolled,
-            });
-            dialog.add_response('close', 'Close');
-            dialog.set_default_response('close');
-            dialog.set_close_response('close');
-            dialog.present(this._window);
-            return;
-        }
-
-        const dialog = new Adw.MessageDialog({
-            transient_for: this._window,
-            modal: true,
-            heading: 'Quality Checks Failed',
-            body: 'Review the output from scripts/check.sh below:',
-            extra_child: scrolled,
-        });
-        dialog.add_response('close', 'Close');
-        dialog.set_default_response('close');
-        dialog.set_close_response('close');
-        dialog.present();
+        showCheckFailureDialog(this._window, output);
     }
 
     _installCss() {
@@ -659,7 +543,20 @@ export class NomonManagerWindow {
             this._window.add_breakpoint(breakpoint);
         }
 
-        this._splitView.set_sidebar(this._buildSidebarPage());
+        const sidebar = buildSidebarPage({
+            tracker: this._tracker,
+            callbacks: this._callbacks,
+            onRowSelected: row => this._handleSidebarRowSelect(row),
+            onRowActivated: row => this._handleSidebarRowActivate(row),
+        });
+        this._wordmarkLabel = sidebar.wordmarkLabel;
+        this._refreshBtn = sidebar.refreshBtn;
+        this._checkBtn = sidebar.checkBtn;
+        this._installAllBtn = sidebar.installAllBtn;
+        this._sidebarStack = sidebar.sidebarStack;
+        this._listBox = sidebar.listBox;
+
+        this._splitView.set_sidebar(sidebar.page);
         this._splitView.set_content(this._buildDetailPage(previewRegistry));
 
         this._tracker.connect(this._splitView, 'notify::show-content', () => {
@@ -776,90 +673,6 @@ export class NomonManagerWindow {
             target.grab_focus?.();
     }
 
-    _buildSidebarPage() {
-        const toolbarView = new Adw.ToolbarView({
-            top_bar_style: Adw.ToolbarStyle.FLAT,
-            css_classes: ['nomon-manager-sidebar-pane'],
-        });
-
-        const header = new Adw.HeaderBar({
-            css_classes: ['nomon-manager-headerbar'],
-        });
-        header.pack_start(this._createBrandHeaderWidget());
-        header.set_title_widget(new Gtk.Box());
-
-        this._refreshBtn = new Gtk.Button({
-            icon_name: 'view-refresh-symbolic',
-            tooltip_text: 'Refresh extensions (Ctrl+R)',
-            css_classes: ['flat', 'nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._refreshBtn, 'clicked', () => {
-            this._callbacks.onRefresh?.();
-        });
-        header.pack_end(this._refreshBtn);
-
-        this._checkBtn = new Gtk.Button({
-            icon_name: 'object-select-symbolic',
-            tooltip_text: 'Run quality checks',
-            css_classes: ['flat', 'nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._checkBtn, 'clicked', () => {
-            this._callbacks.onRunCheck?.();
-        });
-        header.pack_end(this._checkBtn);
-
-        this._installAllBtn = new Gtk.Button({
-            icon_name: 'folder-download-symbolic',
-            tooltip_text: 'Install all extensions',
-            css_classes: ['flat', 'nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._installAllBtn, 'clicked', () => {
-            this._callbacks.onInstallAll?.();
-        });
-        header.pack_end(this._installAllBtn);
-
-        toolbarView.add_top_bar(header);
-
-        this._sidebarStack = new Gtk.Stack({
-            transition_type: Gtk.StackTransitionType.CROSSFADE,
-            vexpand: true,
-        });
-
-        this._listBox = new Gtk.ListBox({
-            selection_mode: Gtk.SelectionMode.SINGLE,
-            activate_on_single_click: true,
-            css_classes: ['nomon-manager-sidebar-list'],
-        });
-        this._tracker.connect(this._listBox, 'row-selected', (_box, row) => {
-            this._handleSidebarRowSelect(row);
-        });
-        this._tracker.connect(this._listBox, 'row-activated', (_box, row) => {
-            this._handleSidebarRowActivate(row);
-        });
-
-        const scrolled = new Gtk.ScrolledWindow({
-            hscrollbar_policy: Gtk.PolicyType.NEVER,
-            vexpand: true,
-            child: this._listBox,
-        });
-        this._sidebarStack.add_named(scrolled, 'list');
-
-        const sidebarEmpty = new Adw.StatusPage({
-            icon_name: 'application-x-addon-symbolic',
-            title: 'No Extensions',
-            description: 'No @nomon.local extensions discovered yet.',
-        });
-        this._sidebarStack.add_named(sidebarEmpty, 'empty');
-
-        toolbarView.set_content(this._sidebarStack);
-
-        return new Adw.NavigationPage({
-            title: 'Nomon Manager',
-            tag: 'sidebar',
-            child: toolbarView,
-        });
-    }
-
     _buildDetailPage(previewRegistry) {
         const toolbarView = new Adw.ToolbarView({
             top_bar_style: Adw.ToolbarStyle.FLAT,
@@ -930,6 +743,7 @@ export class NomonManagerWindow {
         this._detailStack.add_named(this._emptyDetailPage, 'empty');
 
         const prefsPage = new Adw.PreferencesPage();
+        const getSelectedExtension = () => this._getSelectedExtension();
 
         // 1. Mini GNOME Desktop Vector Preview Card
         const previewGroup = new Adw.PreferencesGroup();
@@ -938,221 +752,70 @@ export class NomonManagerWindow {
         prefsPage.add(previewGroup);
 
         // 2. Hero Metadata & Error Details Card
-        const heroGroup = new Adw.PreferencesGroup();
-        const heroBox = new Gtk.Box({
-            orientation: Gtk.Orientation.VERTICAL,
-            spacing: 8,
-            css_classes: ['nomon-manager-hero-card'],
-        });
-
-        const heroHeader = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 8,
-        });
-        this._heroName = new Gtk.Label({
-            label: '',
-            xalign: 0,
-            hexpand: true,
-            ellipsize: Pango.EllipsizeMode.END,
-            css_classes: ['nomon-manager-hero-title'],
-        });
-        this._heroBadgePill = new Gtk.Label({
-            visible: false,
-            valign: Gtk.Align.CENTER,
-            css_classes: ['nomon-manager-badge-pill'],
-        });
-        this._heroVersionPill = new Gtk.Label({
-            label: 'v1',
-            valign: Gtk.Align.CENTER,
-            css_classes: ['nomon-manager-version-pill'],
-        });
-        this._heroStatusPill = new Gtk.Label({
-            visible: false,
-            valign: Gtk.Align.CENTER,
-            css_classes: ['nomon-manager-pill'],
-        });
-        heroHeader.append(this._heroName);
-        heroHeader.append(this._heroBadgePill);
-        heroHeader.append(this._heroVersionPill);
-        heroHeader.append(this._heroStatusPill);
-        heroBox.append(heroHeader);
-
-        this._heroUuid = new Gtk.Label({
-            label: '',
-            xalign: 0,
-            selectable: true,
-            css_classes: ['nomon-manager-hero-uuid'],
-        });
-        heroBox.append(this._heroUuid);
-
-        this._heroDescription = new Gtk.Label({
-            label: '',
-            xalign: 0,
-            wrap: true,
-            wrap_mode: Pango.WrapMode.WORD_CHAR,
-            css_classes: ['nomon-manager-hero-description'],
-        });
-        heroBox.append(this._heroDescription);
-
-        this._heroStatusDetail = new Gtk.Label({
-            label: '',
-            xalign: 0,
-            wrap: true,
-            css_classes: ['nomon-manager-row-meta'],
-        });
-        heroBox.append(this._heroStatusDetail);
-
-        // Error card shown when GNOME Shell reports an extension error
-        this._errorBox = new Gtk.Box({
-            orientation: Gtk.Orientation.VERTICAL,
-            spacing: 4,
-            visible: false,
-            margin_top: 4,
-            css_classes: ['nomon-manager-error-card'],
-        });
-        this._errorBox.append(new Gtk.Label({
-            label: 'GNOME Shell Error Details',
-            xalign: 0,
-            css_classes: ['nomon-manager-error-title'],
-        }));
-        this._errorBody = new Gtk.Label({
-            label: '',
-            xalign: 0,
-            wrap: true,
-            selectable: true,
-            css_classes: ['nomon-manager-error-body'],
-        });
-        this._errorBox.append(this._errorBody);
-        heroBox.append(this._errorBox);
-
-        heroGroup.add(heroBox);
-        prefsPage.add(heroGroup);
+        const hero = buildHeroSection();
+        this._heroName = hero.heroName;
+        this._heroBadgePill = hero.heroBadgePill;
+        this._heroVersionPill = hero.heroVersionPill;
+        this._heroStatusPill = hero.heroStatusPill;
+        this._heroUuid = hero.heroUuid;
+        this._heroDescription = hero.heroDescription;
+        this._heroStatusDetail = hero.heroStatusDetail;
+        this._errorBox = hero.errorBox;
+        this._errorBody = hero.errorBody;
+        prefsPage.add(hero.group);
 
         // 3. Extension Controls Group (Enable/Disable + Open Preferences)
-        const controlsGroup = new Adw.PreferencesGroup();
-
         this._enableSwitchRow = new Adw.SwitchRow({
             title: 'Enabled',
             use_markup: false,
         });
-        this._tracker.connect(this._enableSwitchRow, 'notify::active', () => {
-            if (this._suppressDetailSwitch)
-                return;
-            const ext = this._getSelectedExtension();
-            if (!ext)
-                return;
-            this._callbacks.onToggleExtension?.(ext, this._enableSwitchRow.active);
+        const controls = buildControlsSection({
+            tracker: this._tracker,
+            getSelectedExtension,
+            isDetailSwitchSuppressed: () => this._suppressDetailSwitch,
+            onToggleExtension: (ext, active) => this._callbacks.onToggleExtension?.(ext, active),
+            onOpenPrefs: ext => this._callbacks.onOpenPrefs?.(ext),
+            enableSwitchRow: this._enableSwitchRow,
         });
-        controlsGroup.add(this._enableSwitchRow);
+        this._prefsRow = controls.prefsRow;
+        this._openPrefsBtn = controls.openPrefsBtn;
+        prefsPage.add(controls.group);
 
-        this._prefsRow = new Adw.ActionRow({
-            title: 'Preferences',
-        });
-        this._openPrefsBtn = new Gtk.Button({
-            label: 'Open',
-            valign: Gtk.Align.CENTER,
-            css_classes: ['nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._openPrefsBtn, 'clicked', () => {
-            const ext = this._getSelectedExtension();
-            if (ext)
-                this._callbacks.onOpenPrefs?.(ext);
-        });
-        this._prefsRow.add_suffix(this._openPrefsBtn);
-        this._prefsRow.set_activatable_widget(this._openPrefsBtn);
-        controlsGroup.add(this._prefsRow);
-
-        prefsPage.add(controlsGroup);
-
-        // 4. Repository Package Group (Install/Update + Uninstall when in repo)
-        this._repoGroup = new Adw.PreferencesGroup({
-            title: 'Repository Package',
-        });
-
+        // 4. Repository Package Group (Install/Update + Uninstall)
         this._installRow = new Adw.ActionRow({
             title: 'Install from Repository',
             subtitle: '',
             use_markup: false,
         });
-        this._installBtn = new Gtk.Button({
-            label: 'Install',
-            valign: Gtk.Align.CENTER,
-            css_classes: ['suggested-action', 'nomon-manager-action-btn'],
+        const repo = buildRepoPackageSection({
+            tracker: this._tracker,
+            getSelectedExtension,
+            onInstallExtension: ext => this._callbacks.onInstallExtension?.(ext),
+            onUninstallExtension: ext => this._callbacks.onUninstallExtension?.(ext),
+            installRow: this._installRow,
         });
-        this._tracker.connect(this._installBtn, 'clicked', () => {
-            const ext = this._getSelectedExtension();
-            if (ext)
-                this._callbacks.onInstallExtension?.(ext);
-        });
-        this._installRow.add_suffix(this._installBtn);
-        this._repoGroup.add(this._installRow);
+        this._repoGroup = repo.group;
+        this._installBtn = repo.installBtn;
+        this._uninstallRow = repo.uninstallRow;
+        this._uninstallBtn = repo.uninstallBtn;
+        prefsPage.add(repo.group);
 
-        this._uninstallRow = new Adw.ActionRow({
-            title: 'Uninstall Extension',
-            subtitle: 'Removes installed files from your local GNOME Shell extensions folder.',
+        // 5. Offline CLI Dependencies & Security Updates Group
+        const deps = buildDependencySection({
+            tracker: this._tracker,
+            getSelectedExtension,
+            onOpenSoftwareUpdates: () => this._callbacks.onOpenSoftwareUpdates?.(),
+            onRefreshDependencies: uuid => this._callbacks.onRefreshDependencies?.(uuid),
         });
-        this._uninstallBtn = new Gtk.Button({
-            label: 'Uninstall',
-            valign: Gtk.Align.CENTER,
-            css_classes: ['destructive-action', 'nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._uninstallBtn, 'clicked', () => {
-            const ext = this._getSelectedExtension();
-            if (ext)
-                this._callbacks.onUninstallExtension?.(ext);
-        });
-        this._uninstallRow.add_suffix(this._uninstallBtn);
-        this._repoGroup.add(this._uninstallRow);
-
-        prefsPage.add(this._repoGroup);
-
-        // 5. Offline CLI Dependencies & Security Updates Group (shown for extensions declaring CLI tools)
-        this._depsGroup = new Adw.PreferencesGroup({
-            title: 'CLI Dependencies &amp; Security Updates',
-            description: 'Checked offline from your local package cache without network access.',
-            visible: false,
-        });
-
-        const depsHeaderBox = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 6,
-            valign: Gtk.Align.CENTER,
-        });
-
-        this._depsUpdatesBtn = new Gtk.Button({
-            label: 'Software Updates',
-            valign: Gtk.Align.CENTER,
-            visible: false,
-            css_classes: ['suggested-action', 'nomon-manager-action-btn'],
-        });
-        this._tracker.connect(this._depsUpdatesBtn, 'clicked', () => {
-            this._callbacks.onOpenSoftwareUpdates?.();
-        });
-        depsHeaderBox.append(this._depsUpdatesBtn);
-
-        this._depsRefreshBtn = new Gtk.Button({
-            icon_name: 'view-refresh-symbolic',
-            valign: Gtk.Align.CENTER,
-            tooltip_text: 'Re-check local package cache for CLI tool updates',
-            css_classes: ['flat'],
-        });
-        this._tracker.connect(this._depsRefreshBtn, 'clicked', () => {
-            const ext = this._getSelectedExtension();
-            if (ext)
-                this._callbacks.onRefreshDependencies?.(ext.uuid);
-        });
-        depsHeaderBox.append(this._depsRefreshBtn);
-        this._depsGroup.set_header_suffix(depsHeaderBox);
-
-        prefsPage.add(this._depsGroup);
+        this._depsGroup = deps.group;
+        this._depsUpdatesBtn = deps.updatesBtn;
+        this._depsRefreshBtn = deps.refreshBtn;
+        prefsPage.add(deps.group);
 
         // 6. Optional Architecture & Permissions Disclosure Group
-        this._securityNoticeRows = [];
-        this._securityNoticeGroup = new Adw.PreferencesGroup({
-            title: 'Architecture &amp; Permissions',
-            visible: false,
-        });
-        prefsPage.add(this._securityNoticeGroup);
+        const security = buildSecurityNoticeSection();
+        this._securityNoticeGroup = security.group;
+        prefsPage.add(security.group);
 
         this._detailStack.add_named(prefsPage, 'detail');
         toolbarView.set_content(this._detailStack);
@@ -1194,315 +857,53 @@ export class NomonManagerWindow {
         }
     }
 
-    _isDescendantOf(widget, ancestor) {
-        let cursor = widget;
-        while (cursor) {
-            if (cursor === ancestor)
-                return true;
-            cursor = cursor.get_parent?.() ?? null;
-        }
-        return false;
-    }
-
-    _captureSidebarFocus() {
-        const focusWidget = this._window?.get_focus?.() ?? null;
-        if (!focusWidget || !this._listBox)
-            return null;
-
-        let cursor = focusWidget;
-        let focusedUuid = null;
-        let insideListBox = false;
-        while (cursor) {
-            if (cursor === this._listBox) {
-                insideListBox = true;
-                break;
-            }
-            if (!focusedUuid && cursor._nomonUuid)
-                focusedUuid = cursor._nomonUuid;
-            cursor = cursor.get_parent?.() ?? null;
-        }
-
-        if (!insideListBox)
-            return null;
-
-        const entry = focusedUuid ? this._rowMap?.get(focusedUuid) : null;
-        const isSwitch = Boolean(
-            entry?.quickSwitch && this._isDescendantOf(focusWidget, entry.quickSwitch)
-        );
-        return {uuid: focusedUuid, isSwitch};
-    }
-
-    _restoreSidebarFocus(focusState, fallbackRow) {
-        if (!focusState)
-            return;
-
-        const currentFocus = this._window?.get_focus?.() ?? null;
-        const entry = focusState.uuid ? this._rowMap?.get(focusState.uuid) : null;
-
-        let target = null;
-        if (entry) {
-            if (focusState.isSwitch && entry.quickSwitch?.sensitive)
-                target = entry.quickSwitch;
-            else
-                target = entry.row;
-        } else {
-            target = fallbackRow ?? null;
-        }
-
-        if (target && currentFocus !== target)
-            target.grab_focus?.();
-    }
-
-    _removeSidebarRow(uuid) {
-        const entry = this._rowMap.get(uuid);
-        if (!entry)
-            return;
-
-        entry.scope?.dispose();
-        if (entry.row?.get_parent?.() === this._listBox)
-            this._listBox.remove(entry.row);
-        this._rowMap.delete(uuid);
-    }
-
     _reconcileSidebarRows() {
         if (!this._listScope || this._listScope.disposed)
             this._listScope = this._tracker.createScope();
         if (!this._rowMap)
             this._rowMap = new Map();
 
-        const focusState = this._captureSidebarFocus();
-        let rowToSelect = null;
-
-        this._suppressSidebarSelect = true;
-        try {
-            if (this._extensions.length === 0) {
-                for (const uuid of Array.from(this._rowMap.keys()))
-                    this._removeSidebarRow(uuid);
-                this._sidebarStack.set_visible_child_name('empty');
-                return;
-            }
-
-            this._sidebarStack.set_visible_child_name('list');
-
-            const nextUuids = new Set(this._extensions.map(ext => ext.uuid));
-            for (const uuid of Array.from(this._rowMap.keys())) {
-                if (!nextUuids.has(uuid))
-                    this._removeSidebarRow(uuid);
-            }
-
-            for (const ext of this._extensions) {
-                const existing = this._rowMap.get(ext.uuid);
-                if (existing) {
-                    this._updateSidebarRow(existing, ext);
-                } else {
-                    const entry = this._createSidebarRow(ext);
-                    this._rowMap.set(ext.uuid, entry);
-                }
-            }
-
-            // Reconcile ListBox child order with minimal widget tree mutations
-            let currentChild = this._listBox.get_first_child?.() ?? null;
-            for (let i = 0; i < this._extensions.length; i++) {
-                const ext = this._extensions[i];
-                const entry = this._rowMap.get(ext.uuid);
-                const desiredRow = entry.row;
-
-                if (currentChild === desiredRow) {
-                    currentChild = currentChild.get_next_sibling?.() ?? null;
-                } else {
-                    if (desiredRow.get_parent?.() === this._listBox)
-                        this._listBox.remove(desiredRow);
-                    this._listBox.insert(desiredRow, i);
-                }
-
-                if (ext.uuid === this._selectedUuid)
-                    rowToSelect = desiredRow;
-            }
-
-            const currentSelected = this._listBox.get_selected_row?.() ?? null;
-            if (rowToSelect && currentSelected !== rowToSelect)
-                this._listBox.select_row(rowToSelect);
-            else if (!rowToSelect && currentSelected)
-                this._listBox.select_row(null);
-        } finally {
-            this._suppressSidebarSelect = false;
-        }
-
-        this._restoreSidebarFocus(focusState, rowToSelect);
-    }
-
-    _updateSidebarRow(entry, ext) {
-        entry.ext = ext;
-        const displayName = getExtensionDisplayName(ext);
-
-        if (entry.titleLabel.get_label?.() !== displayName)
-            entry.titleLabel.set_label(displayName);
-
-        applyStatusPill(entry.statusPill, ext.status);
-        applyBadgePill(entry.badgePill, ext.badgeLabel);
-
-        if (entry.versionLabel.get_label?.() !== ext.versionLabel)
-            entry.versionLabel.set_label(ext.versionLabel);
-
-        const isPending = this._pendingToggles.has(ext.uuid);
-        const busyActions = this._extensionBusyActions?.get(ext.uuid);
-        const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
-        const hasPendingTarget = isPending && this._pendingToggleTargets?.has(ext.uuid);
-        const targetActive = hasPendingTarget
-            ? this._pendingToggleTargets.get(ext.uuid)
-            : ext.status.isActive;
-        const canInteract = this._shellConnected && ext.status.canToggle;
-        const nextSensitive = canInteract && !isPending && !isPackageBusy;
-        const nextTooltip = canInteract
-            ? `Toggle ${displayName}`
-            : (this._shellConnected ? ext.status.detail : 'GNOME Shell is unavailable.');
-
-        entry.suppressSwitch = true;
-        try {
-            if (!isPending || hasPendingTarget) {
-                if (entry.quickSwitch.active !== targetActive)
-                    entry.quickSwitch.active = targetActive;
-                if (entry.quickSwitch.state !== targetActive)
-                    entry.quickSwitch.state = targetActive;
-            }
-        } finally {
-            entry.suppressSwitch = false;
-        }
-
-        if (entry.quickSwitch.sensitive !== nextSensitive)
-            entry.quickSwitch.sensitive = nextSensitive;
-        if (entry._lastSwitchTooltip !== nextTooltip) {
-            entry._lastSwitchTooltip = nextTooltip;
-            if (typeof entry.quickSwitch.set_tooltip_text === 'function')
-                entry.quickSwitch.set_tooltip_text(nextTooltip);
-            else
-                entry.quickSwitch.tooltip_text = nextTooltip;
-        }
+        reconcileSidebarRows({
+            window: this._window,
+            listBox: this._listBox,
+            sidebarStack: this._sidebarStack,
+            rowMap: this._rowMap,
+            extensions: this._extensions,
+            selectedUuid: this._selectedUuid,
+            setSuppressSelect: value => {
+                this._suppressSidebarSelect = value;
+            },
+            createRow: ext => this._createSidebarRow(ext),
+            updateRow: (entry, ext) => this._updateSidebarRow(entry, ext),
+        });
     }
 
     _createSidebarRow(ext) {
-        const rowScope = this._listScope.createScope();
-        const row = new Gtk.ListBoxRow({
-            css_classes: ['nomon-manager-ext-row'],
+        return createSidebarRow(ext, {
+            listScope: this._listScope,
+            pendingToggles: this._pendingToggles,
+            onToggleExtension: (item, desired) => this._callbacks.onToggleExtension?.(item, desired),
         });
-        row._nomonUuid = ext.uuid;
+    }
 
-        const root = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 10,
-            hexpand: true,
+    _updateSidebarRow(entry, ext) {
+        updateSidebarRow(entry, ext, {
+            shellConnected: this._shellConnected,
+            pendingToggles: this._pendingToggles,
+            pendingToggleTargets: this._pendingToggleTargets,
+            extensionBusyActions: this._extensionBusyActions,
         });
-
-        const textCol = new Gtk.Box({
-            orientation: Gtk.Orientation.VERTICAL,
-            spacing: 4,
-            hexpand: true,
-            valign: Gtk.Align.CENTER,
-        });
-
-        const displayName = getExtensionDisplayName(ext);
-
-        const titleLabel = new Gtk.Label({
-            label: displayName,
-            xalign: 0,
-            ellipsize: Pango.EllipsizeMode.END,
-            css_classes: ['nomon-manager-row-title'],
-        });
-        textCol.append(titleLabel);
-
-        const metaRow = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 6,
-        });
-
-        const statusPill = new Gtk.Label({
-            visible: false,
-            css_classes: ['nomon-manager-pill'],
-        });
-        applyStatusPill(statusPill, ext.status);
-        metaRow.append(statusPill);
-
-        const badgePill = new Gtk.Label({
-            visible: false,
-            css_classes: ['nomon-manager-badge-pill'],
-        });
-        applyBadgePill(badgePill, ext.badgeLabel);
-        metaRow.append(badgePill);
-
-        const versionLabel = new Gtk.Label({
-            label: ext.versionLabel,
-            css_classes: ['nomon-manager-row-meta'],
-        });
-        metaRow.append(versionLabel);
-
-        textCol.append(metaRow);
-        root.append(textCol);
-
-        const quickSwitch = new Gtk.Switch({
-            active: ext.status.isActive,
-            state: ext.status.isActive,
-            sensitive: ext.status.canToggle && !this._pendingToggles.has(ext.uuid),
-            valign: Gtk.Align.CENTER,
-            tooltip_text: ext.status.canToggle
-                ? `Toggle ${displayName}`
-                : ext.status.detail,
-        });
-
-        const entry = {
-            uuid: ext.uuid,
-            row,
-            scope: rowScope,
-            titleLabel,
-            statusPill,
-            badgePill,
-            versionLabel,
-            quickSwitch,
-            ext,
-            suppressSwitch: false,
-        };
-
-        rowScope.connect(quickSwitch, 'state-set', (_sw, desired) => {
-            if (entry.suppressSwitch)
-                return false;
-            this._callbacks.onToggleExtension?.(entry.ext, desired);
-            // Return true so GTK waits for the async GNOME Shell state update
-            return true;
-        });
-
-        root.append(quickSwitch);
-        row.set_child(root);
-        return entry;
     }
 
     _syncSidebarRowSensitivity(uuid) {
         const entry = this._rowMap?.get(uuid);
         const ext = this._extensions.find(item => item.uuid === uuid);
-        if (!entry?.quickSwitch || !ext)
-            return;
-
-        const isPending = this._pendingToggles.has(uuid);
-        const busyActions = this._extensionBusyActions?.get(uuid);
-        const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
-        const hasPendingTarget = isPending && this._pendingToggleTargets?.has(uuid);
-        const targetActive = hasPendingTarget
-            ? this._pendingToggleTargets.get(uuid)
-            : ext.status.isActive;
-
-        entry.suppressSwitch = true;
-        try {
-            if (!isPending || hasPendingTarget) {
-                if (entry.quickSwitch.active !== targetActive)
-                    entry.quickSwitch.active = targetActive;
-                if (entry.quickSwitch.state !== targetActive)
-                    entry.quickSwitch.state = targetActive;
-            }
-        } finally {
-            entry.suppressSwitch = false;
-        }
-
-        const nextSensitive = this._shellConnected && ext.status.canToggle && !isPending && !isPackageBusy;
-        if (entry.quickSwitch.sensitive !== nextSensitive)
-            entry.quickSwitch.sensitive = nextSensitive;
+        syncSidebarRowSwitch(entry, ext, {
+            shellConnected: this._shellConnected,
+            pendingToggles: this._pendingToggles,
+            pendingToggleTargets: this._pendingToggleTargets,
+            extensionBusyActions: this._extensionBusyActions,
+        });
     }
 
     _getSelectedExtension() {
@@ -1524,245 +925,64 @@ export class NomonManagerWindow {
         }
 
         this._detailStack.set_visible_child_name('detail');
-
         this._previewCard.setExtension(ext);
 
         const busyState = this.getExtensionBusyState(ext.uuid);
         const busyActions = this._extensionBusyActions?.get(ext.uuid);
-        const isInstalling = Boolean(busyActions?.has('install'));
-        const isUninstalling = Boolean(busyActions?.has('uninstall'));
-        const isOpeningPrefs = Boolean(busyActions?.has('prefs'));
-        const isPackageBusy = isInstalling || isUninstalling;
+        const syncButtonState = (button, opts) => this._getButtonLoader().syncState(button, opts);
 
-        setLabelIfChanged(this._heroName, getExtensionDisplayName(ext));
-        applyBadgePill(this._heroBadgePill, ext.badgeLabel);
-        setLabelIfChanged(this._heroVersionPill, ext.versionLabel);
-        applyStatusPill(this._heroStatusPill, ext.status);
-        setLabelIfChanged(this._heroUuid, ext.uuid);
-        setLabelIfChanged(this._heroDescription, ext.description);
-        setLabelIfChanged(this._heroStatusDetail, busyState ? busyState.detail : ext.status.detail);
+        syncHeroSection({
+            heroName: this._heroName,
+            heroBadgePill: this._heroBadgePill,
+            heroVersionPill: this._heroVersionPill,
+            heroStatusPill: this._heroStatusPill,
+            heroUuid: this._heroUuid,
+            heroDescription: this._heroDescription,
+            heroStatusDetail: this._heroStatusDetail,
+            errorBox: this._errorBox,
+            errorBody: this._errorBody,
+        }, ext, busyState);
 
-        this._errorBox.visible = ext.status.hasError;
-        if (ext.status.hasError)
-            setLabelIfChanged(this._errorBody, ext.status.errorText);
-
-        const isPending = this._pendingToggles.has(ext.uuid);
-        const hasPendingTarget = isPending && this._pendingToggleTargets?.has(ext.uuid);
-        const targetActive = hasPendingTarget
-            ? this._pendingToggleTargets.get(ext.uuid)
-            : ext.status.isActive;
-        const nextSwitchSensitive = this._shellConnected && ext.status.canToggle && !isPending && !isPackageBusy;
-        const nextSwitchSubtitle = busyState
-            ? busyState.detail
-            : (this._shellConnected
-                ? ext.status.detail
-                : 'Unavailable while disconnected from GNOME Shell.');
-
-        this._suppressDetailSwitch = true;
-        try {
-            if (!isPending || hasPendingTarget) {
-                if (this._enableSwitchRow.active !== targetActive)
-                    this._enableSwitchRow.active = targetActive;
-            }
-            if (this._enableSwitchRow.sensitive !== nextSwitchSensitive)
-                this._enableSwitchRow.sensitive = nextSwitchSensitive;
-            if (this._enableSwitchRow.subtitle !== nextSwitchSubtitle)
-                this._enableSwitchRow.subtitle = nextSwitchSubtitle;
-        } finally {
-            this._suppressDetailSwitch = false;
-        }
-
-        const prefsState = resolvePrefsAvailability(ext, {
+        syncControlsSection({
+            enableSwitchRow: this._enableSwitchRow,
+            prefsRow: this._prefsRow,
+            openPrefsBtn: this._openPrefsBtn,
+        }, ext, {
             shellConnected: this._shellConnected,
+            busyState,
+            busyActions,
+            pendingToggles: this._pendingToggles,
+            pendingToggleTargets: this._pendingToggleTargets,
+            setSuppressDetailSwitch: value => {
+                this._suppressDetailSwitch = value;
+            },
+            syncButtonState,
         });
-        const prefsSensitive = prefsState.sensitive && !isUninstalling;
-        this._prefsRow.subtitle = prefsState.subtitle;
-        this._prefsRow.sensitive = prefsSensitive;
-        this._applyPerExtensionButtonState(this._openPrefsBtn, {
-            busy: isOpeningPrefs,
-            loadingLabel: isOpeningPrefs ? busyActions.get('prefs') : null,
-            label: 'Open',
-            sensitive: prefsSensitive,
+
+        syncRepoPackageSection({
+            repoGroup: this._repoGroup,
+            installRow: this._installRow,
+            installBtn: this._installBtn,
+            uninstallRow: this._uninstallRow,
+            uninstallBtn: this._uninstallBtn,
+        }, ext, {
+            busyActions,
+            syncButtonState,
         });
-
-        const displayName = getExtensionDisplayName(ext);
-        const showInstallRow = Boolean(ext.inRepo);
-        const showUninstallRow = ext.status?.isInstalled !== undefined
-            ? Boolean(ext.status.isInstalled)
-            : Boolean(ext.installedOnDisk || ext.inShell);
-
-        this._repoGroup.visible = showInstallRow || showUninstallRow;
-        this._repoGroup.title = showInstallRow ? 'Repository Package' : 'Installed Extension';
-
-        if (this._installRow)
-            this._installRow.visible = showInstallRow;
-
-        if (showInstallRow) {
-            const installLabel = ext.installedOnDisk ? 'Update' : 'Install';
-            this._installRow.title = ext.installedOnDisk
-                ? 'Update from Repository'
-                : 'Install from Repository';
-            this._installRow.subtitle = `Source: extensions/${ext.slug}`;
-            this._setButtonAccessibleLabel(this._installBtn, `${installLabel} ${displayName}`);
-            this._applyPerExtensionButtonState(this._installBtn, {
-                busy: isInstalling,
-                loadingLabel: isInstalling ? busyActions.get('install') : null,
-                label: installLabel,
-                sensitive: !isUninstalling,
-            });
-        }
-
-        this._uninstallRow.visible = showUninstallRow;
-        if (showUninstallRow) {
-            this._uninstallRow.subtitle = showInstallRow
-                ? 'Removes installed files from your local GNOME Shell extensions folder.'
-                : 'Not present in this repository. Removes installed files from your local GNOME Shell extensions folder.';
-            if (this._uninstallBtn) {
-                this._setButtonAccessibleLabel(this._uninstallBtn, `Uninstall ${displayName}`);
-                this._applyPerExtensionButtonState(this._uninstallBtn, {
-                    busy: isUninstalling,
-                    loadingLabel: isUninstalling ? busyActions.get('uninstall') : null,
-                    label: 'Uninstall',
-                    sensitive: !isInstalling,
-                });
-            }
-        }
 
         this._syncDependencyGroup(ext);
-        this._syncSecurityNoticeGroup(ext);
-    }
-
-    _syncSecurityNoticeGroup(ext) {
-        if (!this._securityNoticeGroup)
-            return;
-
-        for (const row of this._securityNoticeRows)
-            this._securityNoticeGroup.remove(row);
-        this._securityNoticeRows = [];
-
-        const notice = resolveExtensionSecurityNotice(ext?.uuid);
-        if (!notice) {
-            this._securityNoticeGroup.visible = false;
-            return;
-        }
-
-        this._securityNoticeGroup.title = notice.title;
-        this._securityNoticeGroup.description = notice.description;
-
-        for (const item of notice.rows) {
-            const row = new Adw.ActionRow({
-                title: item.title,
-                subtitle: item.subtitle,
-                use_markup: false,
-                title_lines: 2,
-                subtitle_lines: 6,
-            });
-            if (item.icon) {
-                row.add_prefix(new Gtk.Image({
-                    icon_name: item.icon,
-                    valign: Gtk.Align.CENTER,
-                }));
-            }
-            this._securityNoticeGroup.add(row);
-            this._securityNoticeRows.push(row);
-        }
-
-        this._securityNoticeGroup.visible = true;
-    }
-
-    _setButtonAccessibleLabel(button, labelText) {
-        if (!button || !labelText)
-            return;
-        if (typeof button.set_tooltip_text === 'function')
-            button.set_tooltip_text(labelText);
-        if (typeof button.update_property === 'function' && Gtk.AccessibleProperty?.LABEL !== undefined)
-            button.update_property([Gtk.AccessibleProperty.LABEL], [labelText]);
-    }
-
-    _applyPerExtensionButtonState(button, {busy, loadingLabel = null, label = null, iconName = null, sensitive = true}) {
-        if (!button)
-            return;
-
-        // Preserve legacy non-UUID withActionLoading callers
-        const legacyState = this._buttonState?.get(button);
-        if (legacyState) {
-            if (label !== null)
-                legacyState.label = label;
-            legacyState.sensitive = sensitive;
-            return;
-        }
-
-        if (!this._perExtButtonState)
-            this._perExtButtonState = new WeakMap();
-
-        const current = this._perExtButtonState.get(button);
-        if (busy) {
-            if (current && current.loadingLabel === loadingLabel) {
-                if (button.sensitive !== false)
-                    button.sensitive = false;
-                return;
-            }
-            if (!this._isWidgetAttached(button))
-                return;
-            try {
-                const loadingChild = this._createLoadingChild(loadingLabel);
-                let restoreWidthRequest = current?.restoreWidthRequest;
-                if (!current) {
-                    const currentWidth = button.get_width?.() ?? 0;
-                    const prevWidthRequest = typeof button.width_request === 'number'
-                        ? button.width_request
-                        : -1;
-                    if (currentWidth > 0 && prevWidthRequest < currentWidth) {
-                        button.width_request = currentWidth;
-                        restoreWidthRequest = prevWidthRequest;
-                    }
-                }
-                this._perExtButtonState.set(button, {
-                    loadingLabel,
-                    loadingChild,
-                    restoreWidthRequest,
-                });
-                button.sensitive = false;
-                button.set_child(loadingChild);
-            } catch (err) {
-                this._perExtButtonState.delete(button);
-                console.warn('[Nomon Manager] Failed to set per-extension button busy state:', err);
-            }
-            return;
-        }
-
-        if (current) {
-            this._perExtButtonState.delete(button);
-            if (this._isWidgetAttached(button)) {
-                try {
-                    if (current.restoreWidthRequest !== undefined)
-                        button.width_request = current.restoreWidthRequest;
-                    if (button.get_child?.() === current.loadingChild) {
-                        if (iconName)
-                            button.set_icon_name(iconName);
-                        else if (label !== null)
-                            button.set_label(label);
-                    }
-                } catch (err) {
-                    console.warn('[Nomon Manager] Failed to restore per-extension button:', err);
-                }
-            }
-        } else if (iconName) {
-            if (button.icon_name !== iconName)
-                button.set_icon_name(iconName);
-        } else if (label !== null && button.label !== label) {
-            button.set_label(label);
-        }
-
-        if (button.sensitive !== sensitive)
-            button.sensitive = sensitive;
+        this._securityNoticeRows = syncSecurityNoticeSection(
+            this._securityNoticeGroup,
+            this._securityNoticeRows ?? [],
+            ext
+        );
     }
 
     _syncDepsRefreshButton(uuid) {
         if (!this._depsRefreshBtn)
             return;
         const isChecking = Boolean(uuid && this._depCheckingUuids?.has(uuid));
-        this._applyPerExtensionButtonState(this._depsRefreshBtn, {
+        this._getButtonLoader().syncState(this._depsRefreshBtn, {
             busy: isChecking,
             loadingLabel: null,
             iconName: 'view-refresh-symbolic',
@@ -1771,81 +991,15 @@ export class NomonManagerWindow {
     }
 
     _createDependencyLoadingRow() {
-        const loadingRow = new Adw.ActionRow({
-            title: 'Scanning local CLI tools…',
-            subtitle: 'Reading installed versions and local distro cache (offline).',
-        });
-        loadingRow.add_suffix(new Gtk.Spinner({spinning: true, valign: Gtk.Align.CENTER}));
-        return loadingRow;
+        return createDependencyLoadingRow();
     }
 
     _createDependencyRow(item) {
-        const row = new Adw.ActionRow({
-            title: item.label,
-            subtitle: item.summary,
-            use_markup: false,
-        });
-        const pill = new Gtk.Label({
-            valign: Gtk.Align.CENTER,
-            css_classes: ['nomon-manager-pill'],
-        });
-        const entry = {row, pill, toneClass: null};
-        this._updateDependencyRow(entry, item);
-        row.add_suffix(pill);
-        return entry;
+        return createDependencyRow(item);
     }
 
     _updateDependencyRow(entry, item) {
-        const {row, pill} = entry;
-        if (row.title !== item.label)
-            row.title = item.label;
-        if (row.subtitle !== item.summary)
-            row.subtitle = item.summary;
-
-        let pillLabel;
-        let targetClass;
-        if (item.status === 'update-available') {
-            pillLabel = 'Update';
-            targetClass = 'nomon-manager-pill-warning';
-        } else if (item.status === 'outdated-floor') {
-            pillLabel = 'Outdated';
-            targetClass = 'nomon-manager-pill-error';
-        } else if (item.status === 'up-to-date') {
-            pillLabel = 'Up to date';
-            targetClass = 'nomon-manager-pill-neutral';
-        } else {
-            pillLabel = 'Missing';
-            targetClass = 'nomon-manager-pill-neutral';
-        }
-
-        setLabelIfChanged(pill, pillLabel);
-        if (entry.toneClass !== targetClass) {
-            for (const cls of PILL_TONE_CLASSES) {
-                if (cls === targetClass)
-                    continue;
-                if (typeof pill.has_css_class !== 'function' || pill.has_css_class(cls))
-                    pill.remove_css_class(cls);
-            }
-            if (typeof pill.has_css_class !== 'function' || !pill.has_css_class(targetClass))
-                pill.add_css_class(targetClass);
-            entry.toneClass = targetClass;
-        }
-    }
-
-    _clearDependencyRows() {
-        if (this._depLoadingRow) {
-            this._depsGroup.remove(this._depLoadingRow);
-            this._depLoadingRow = null;
-        }
-        if (this._depRows?.length) {
-            for (const row of this._depRows)
-                this._depsGroup.remove(row);
-            this._depRows.length = 0;
-        }
-        this._depRowEntries?.clear();
-        if (this._depRowOrder)
-            this._depRowOrder.length = 0;
-        this._depMode = 'none';
+        updateDependencyRow(entry, item);
     }
 
     _syncDependencyGroup(ext) {
@@ -1861,78 +1015,28 @@ export class NomonManagerWindow {
         if (!this._depRowOrder)
             this._depRowOrder = [];
 
-        const specs = ext ? getDependenciesForExtension(ext.uuid) : [];
-        if (!ext || specs.length === 0) {
-            this._depsGroup.visible = false;
-            return;
-        }
+        const depState = {
+            depsGroup: this._depsGroup,
+            updatesBtn: this._depsUpdatesBtn,
+            reports: this._dependencyReports,
+            rows: this._depRows,
+            rowEntries: this._depRowEntries,
+            rowOrder: this._depRowOrder,
+            loadingRow: this._depLoadingRow ?? null,
+            mode: this._depMode ?? 'none',
+            lastDescription: this._lastDepsDescription ?? null,
+        };
 
-        this._depsGroup.visible = true;
-        this._syncDepsRefreshButton(ext.uuid);
+        syncDependencyGroup(depState, ext, {
+            syncRefreshButton: uuid => this._syncDepsRefreshButton(uuid),
+            createLoadingRow: () => this._createDependencyLoadingRow(),
+            createRow: item => this._createDependencyRow(item),
+            updateRow: (entry, item) => this._updateDependencyRow(entry, item),
+        });
 
-        const report = this._dependencyReports.get(ext.uuid);
-        if (!report) {
-            if (this._depsUpdatesBtn)
-                this._depsUpdatesBtn.visible = false;
-            const loadingDesc = 'Checking local package cache and tool versions…';
-            if (this._lastDepsDescription !== loadingDesc) {
-                this._lastDepsDescription = loadingDesc;
-                this._depsGroup.description = loadingDesc;
-            }
-            if (this._depMode === 'loading' && this._depLoadingRow)
-                return;
-
-            this._clearDependencyRows();
-            this._depLoadingRow = this._createDependencyLoadingRow();
-            this._depsGroup.add(this._depLoadingRow);
-            this._depMode = 'loading';
-            return;
-        }
-
-        if (this._depsUpdatesBtn)
-            this._depsUpdatesBtn.visible = report.pendingCount > 0;
-        const sourceLabel = report.backend === 'local-only'
-            ? 'local version baseline'
-            : `${report.backend} local cache`;
-        const nextDesc = report.pendingCount > 0
-            ? `${report.pendingCount} CLI tool update(s) detected via ${sourceLabel} (offline).`
-            : `All installed CLI tools are up to date via ${sourceLabel} (offline).`;
-        if (this._lastDepsDescription !== nextDesc) {
-            this._lastDepsDescription = nextDesc;
-            this._depsGroup.description = nextDesc;
-        }
-
-        if (this._depLoadingRow) {
-            this._depsGroup.remove(this._depLoadingRow);
-            this._depLoadingRow = null;
-        }
-
-        const items = Array.isArray(report.reports) ? report.reports : [];
-        const nextKeys = items.map((item, idx) => item.id || item.label || String(idx));
-        const sameOrder =
-            this._depMode === 'report' &&
-            nextKeys.length === this._depRowOrder.length &&
-            nextKeys.every((key, idx) => key === this._depRowOrder[idx]);
-
-        if (sameOrder) {
-            for (let i = 0; i < items.length; i++) {
-                const entry = this._depRowEntries.get(nextKeys[i]);
-                if (entry)
-                    this._updateDependencyRow(entry, items[i]);
-            }
-            return;
-        }
-
-        this._clearDependencyRows();
-        for (let i = 0; i < items.length; i++) {
-            const key = nextKeys[i];
-            const entry = this._createDependencyRow(items[i]);
-            this._depsGroup.add(entry.row);
-            this._depRows.push(entry.row);
-            this._depRowEntries.set(key, entry);
-            this._depRowOrder.push(key);
-        }
-        this._depMode = 'report';
+        this._depLoadingRow = depState.loadingRow;
+        this._depMode = depState.mode;
+        this._lastDepsDescription = depState.lastDescription;
     }
 
     _getActionButton(actionKey) {
@@ -1951,118 +1055,6 @@ export class NomonManagerWindow {
             return this._uninstallBtn;
         default:
             return null;
-        }
-    }
-
-    _isWidgetAttached(widget) {
-        if (!widget || this._tracker.disposed)
-            return false;
-
-        try {
-            if (typeof widget.get_parent === 'function' && !widget.get_parent())
-                return false;
-            if (typeof widget.get_root === 'function' && !widget.get_root())
-                return false;
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    _createLoadingChild(loadingLabel = null) {
-        const spinner = new Gtk.Spinner({spinning: true});
-        if (!loadingLabel)
-            return spinner;
-
-        const box = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 6,
-            halign: Gtk.Align.CENTER,
-        });
-        box.append(spinner);
-        box.append(new Gtk.Label({label: loadingLabel}));
-        return box;
-    }
-
-    _setButtonLoading(button, loading, loadingLabel = null) {
-        if (!button)
-            return;
-
-        if (!loading) {
-            const saved = this._buttonState.get(button);
-            if (saved && saved.count > 1) {
-                saved.count -= 1;
-                return;
-            }
-            this._buttonState.delete(button);
-
-            if (!this._isWidgetAttached(button))
-                return;
-
-            try {
-                if (saved) {
-                    if (saved.restoreWidthRequest !== undefined)
-                        button.width_request = saved.restoreWidthRequest;
-
-                    if (button.get_child?.() === saved.loadingChild) {
-                        if (saved.iconName) {
-                            button.set_icon_name(saved.iconName);
-                        } else {
-                            let nextLabel = saved.label;
-                            if (button === this._installBtn) {
-                                const selectedExt = this._getSelectedExtension?.();
-                                if (selectedExt?.inRepo)
-                                    nextLabel = selectedExt.installedOnDisk ? 'Update' : 'Install';
-                            }
-                            if (nextLabel !== null && nextLabel !== undefined)
-                                button.set_label(nextLabel);
-                        }
-                    }
-                    button.sensitive = saved.sensitive ?? true;
-                } else {
-                    button.sensitive = true;
-                }
-            } catch (err) {
-                console.warn('[Nomon Manager] Skipping button restore for detached widget:', err);
-            }
-            return;
-        }
-
-        if (!this._isWidgetAttached(button))
-            return;
-
-        try {
-            const loadingChild = this._createLoadingChild(loadingLabel);
-            const existing = this._buttonState.get(button);
-            if (existing) {
-                existing.count += 1;
-                existing.loadingChild = loadingChild;
-            } else {
-                const currentWidth = button.get_width?.() ?? 0;
-                const prevWidthRequest = typeof button.width_request === 'number'
-                    ? button.width_request
-                    : -1;
-                let restoreWidthRequest;
-                if (currentWidth > 0 && prevWidthRequest < currentWidth) {
-                    button.width_request = currentWidth;
-                    restoreWidthRequest = prevWidthRequest;
-                }
-
-                this._buttonState.set(button, {
-                    label: button.label,
-                    iconName: button.icon_name,
-                    sensitive: button.sensitive,
-                    restoreWidthRequest,
-                    loadingChild,
-                    count: 1,
-                });
-            }
-
-            button.sensitive = false;
-            button.set_child(loadingChild);
-        } catch (err) {
-            this._buttonState.delete(button);
-            console.warn('[Nomon Manager] Failed to set button loading state:', err);
         }
     }
 }

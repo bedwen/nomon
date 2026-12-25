@@ -1,0 +1,520 @@
+/**
+ * tools/manager/ui/sidebarPane.js
+ *
+ * Sidebar navigation page builder, extension list row builders/updaters,
+ * in-place Gtk.ListBox reconciliation, and keyboard focus preservation.
+ */
+
+import Adw from 'gi://Adw?version=1';
+import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
+
+import {
+    applyBadgePill,
+    applyStatusPill,
+    getExtensionDisplayName,
+    isWidgetDescendantOf,
+} from './uiHelpers.js';
+
+/**
+ * Builds the themed Nomon Manager brand header widget.
+ *
+ * @returns {{brandBox: Gtk.Box, wordmarkLabel: Gtk.Label}}
+ */
+export function createBrandHeaderWidget() {
+    const brandBox = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        halign: Gtk.Align.START,
+        valign: Gtk.Align.CENTER,
+        spacing: 5,
+        margin_start: 10,
+    });
+
+    const wordmarkLabel = new Gtk.Label({
+        label: 'nomon',
+        css_classes: ['nomon-manager-brand-wordmark'],
+        valign: Gtk.Align.CENTER,
+    });
+    brandBox.append(wordmarkLabel);
+
+    brandBox.append(new Gtk.Label({
+        label: 'manager',
+        css_classes: ['nomon-manager-brand-suffix'],
+        valign: Gtk.Align.CENTER,
+    }));
+
+    return {brandBox, wordmarkLabel};
+}
+
+/**
+ * Builds the sidebar Adw.NavigationPage including header toolbar actions and extension list.
+ *
+ * @param {object} options
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker} options.tracker
+ * @param {object} options.callbacks
+ * @param {(row: Gtk.ListBoxRow|null) => void} options.onRowSelected
+ * @param {(row: Gtk.ListBoxRow|null) => void} options.onRowActivated
+ * @returns {object}
+ */
+export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActivated}) {
+    const toolbarView = new Adw.ToolbarView({
+        top_bar_style: Adw.ToolbarStyle.FLAT,
+        css_classes: ['nomon-manager-sidebar-pane'],
+    });
+
+    const header = new Adw.HeaderBar({
+        css_classes: ['nomon-manager-headerbar'],
+    });
+    const {brandBox, wordmarkLabel} = createBrandHeaderWidget();
+    header.pack_start(brandBox);
+    header.set_title_widget(new Gtk.Box());
+
+    const refreshBtn = new Gtk.Button({
+        icon_name: 'view-refresh-symbolic',
+        tooltip_text: 'Refresh extensions (Ctrl+R)',
+        css_classes: ['flat', 'nomon-manager-action-btn'],
+    });
+    tracker.connect(refreshBtn, 'clicked', () => {
+        callbacks.onRefresh?.();
+    });
+    header.pack_end(refreshBtn);
+
+    const checkBtn = new Gtk.Button({
+        icon_name: 'object-select-symbolic',
+        tooltip_text: 'Run quality checks',
+        css_classes: ['flat', 'nomon-manager-action-btn'],
+    });
+    tracker.connect(checkBtn, 'clicked', () => {
+        callbacks.onRunCheck?.();
+    });
+    header.pack_end(checkBtn);
+
+    const installAllBtn = new Gtk.Button({
+        icon_name: 'folder-download-symbolic',
+        tooltip_text: 'Install all extensions',
+        css_classes: ['flat', 'nomon-manager-action-btn'],
+    });
+    tracker.connect(installAllBtn, 'clicked', () => {
+        callbacks.onInstallAll?.();
+    });
+    header.pack_end(installAllBtn);
+
+    toolbarView.add_top_bar(header);
+
+    const sidebarStack = new Gtk.Stack({
+        transition_type: Gtk.StackTransitionType.CROSSFADE,
+        vexpand: true,
+    });
+
+    const listBox = new Gtk.ListBox({
+        selection_mode: Gtk.SelectionMode.SINGLE,
+        activate_on_single_click: true,
+        css_classes: ['nomon-manager-sidebar-list'],
+    });
+    tracker.connect(listBox, 'row-selected', (_box, row) => {
+        onRowSelected(row);
+    });
+    tracker.connect(listBox, 'row-activated', (_box, row) => {
+        onRowActivated(row);
+    });
+
+    const scrolled = new Gtk.ScrolledWindow({
+        hscrollbar_policy: Gtk.PolicyType.NEVER,
+        vexpand: true,
+        child: listBox,
+    });
+    sidebarStack.add_named(scrolled, 'list');
+
+    const sidebarEmpty = new Adw.StatusPage({
+        icon_name: 'application-x-addon-symbolic',
+        title: 'No Extensions',
+        description: 'No @nomon.local extensions discovered yet.',
+    });
+    sidebarStack.add_named(sidebarEmpty, 'empty');
+
+    toolbarView.set_content(sidebarStack);
+
+    const page = new Adw.NavigationPage({
+        title: 'Nomon Manager',
+        tag: 'sidebar',
+        child: toolbarView,
+    });
+
+    return {
+        page,
+        wordmarkLabel,
+        refreshBtn,
+        checkBtn,
+        installAllBtn,
+        sidebarStack,
+        listBox,
+    };
+}
+
+/**
+ * Captures which sidebar row or quickSwitch currently holds keyboard focus.
+ *
+ * @param {Gtk.Window|null|undefined} window
+ * @param {Gtk.ListBox|null|undefined} listBox
+ * @param {Map<string, object>|null|undefined} rowMap
+ * @returns {{uuid: string|null, isSwitch: boolean}|null}
+ */
+export function captureSidebarFocus(window, listBox, rowMap) {
+    const focusWidget = window?.get_focus?.() ?? null;
+    if (!focusWidget || !listBox)
+        return null;
+
+    let cursor = focusWidget;
+    let focusedUuid = null;
+    let insideListBox = false;
+    while (cursor) {
+        if (cursor === listBox) {
+            insideListBox = true;
+            break;
+        }
+        if (!focusedUuid && cursor._nomonUuid)
+            focusedUuid = cursor._nomonUuid;
+        cursor = cursor.get_parent?.() ?? null;
+    }
+
+    if (!insideListBox)
+        return null;
+
+    const entry = focusedUuid ? rowMap?.get(focusedUuid) : null;
+    const isSwitch = Boolean(
+        entry?.quickSwitch && isWidgetDescendantOf(focusWidget, entry.quickSwitch)
+    );
+    return {uuid: focusedUuid, isSwitch};
+}
+
+/**
+ * Restores keyboard focus after in-place sidebar row reconciliation.
+ *
+ * @param {Gtk.Window|null|undefined} window
+ * @param {Map<string, object>|null|undefined} rowMap
+ * @param {{uuid: string|null, isSwitch: boolean}|null} focusState
+ * @param {Gtk.ListBoxRow|null} fallbackRow
+ */
+export function restoreSidebarFocus(window, rowMap, focusState, fallbackRow) {
+    if (!focusState)
+        return;
+
+    const currentFocus = window?.get_focus?.() ?? null;
+    const entry = focusState.uuid ? rowMap?.get(focusState.uuid) : null;
+
+    let target = null;
+    if (entry) {
+        if (focusState.isSwitch && entry.quickSwitch?.sensitive)
+            target = entry.quickSwitch;
+        else
+            target = entry.row;
+    } else {
+        target = fallbackRow ?? null;
+    }
+
+    if (target && currentFocus !== target)
+        target.grab_focus?.();
+}
+
+/**
+ * Removes a single sidebar row, disposing its scoped signal handlers.
+ *
+ * @param {Gtk.ListBox} listBox
+ * @param {Map<string, object>} rowMap
+ * @param {string} uuid
+ */
+export function removeSidebarRow(listBox, rowMap, uuid) {
+    const entry = rowMap.get(uuid);
+    if (!entry)
+        return;
+
+    entry.scope?.dispose();
+    if (entry.row?.get_parent?.() === listBox)
+        listBox.remove(entry.row);
+    rowMap.delete(uuid);
+}
+
+/**
+ * Creates a sidebar Gtk.ListBoxRow for an extension with scoped switch signal tracking.
+ *
+ * @param {object} ext
+ * @param {object} options
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker} options.listScope
+ * @param {Set<string>} options.pendingToggles
+ * @param {(ext: object, desired: boolean) => void} [options.onToggleExtension]
+ * @returns {object}
+ */
+export function createSidebarRow(ext, {listScope, pendingToggles, onToggleExtension}) {
+    const rowScope = listScope.createScope();
+    const row = new Gtk.ListBoxRow({
+        css_classes: ['nomon-manager-ext-row'],
+    });
+    row._nomonUuid = ext.uuid;
+
+    const root = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 10,
+        hexpand: true,
+    });
+
+    const textCol = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 4,
+        hexpand: true,
+        valign: Gtk.Align.CENTER,
+    });
+
+    const displayName = getExtensionDisplayName(ext);
+
+    const titleLabel = new Gtk.Label({
+        label: displayName,
+        xalign: 0,
+        ellipsize: Pango.EllipsizeMode.END,
+        css_classes: ['nomon-manager-row-title'],
+    });
+    textCol.append(titleLabel);
+
+    const metaRow = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 6,
+    });
+
+    const statusPill = new Gtk.Label({
+        visible: false,
+        css_classes: ['nomon-manager-pill'],
+    });
+    applyStatusPill(statusPill, ext.status);
+    metaRow.append(statusPill);
+
+    const badgePill = new Gtk.Label({
+        visible: false,
+        css_classes: ['nomon-manager-badge-pill'],
+    });
+    applyBadgePill(badgePill, ext.badgeLabel);
+    metaRow.append(badgePill);
+
+    const versionLabel = new Gtk.Label({
+        label: ext.versionLabel,
+        css_classes: ['nomon-manager-row-meta'],
+    });
+    metaRow.append(versionLabel);
+
+    textCol.append(metaRow);
+    root.append(textCol);
+
+    const quickSwitch = new Gtk.Switch({
+        active: ext.status.isActive,
+        state: ext.status.isActive,
+        sensitive: ext.status.canToggle && !pendingToggles.has(ext.uuid),
+        valign: Gtk.Align.CENTER,
+        tooltip_text: ext.status.canToggle
+            ? `Toggle ${displayName}`
+            : ext.status.detail,
+    });
+
+    const entry = {
+        uuid: ext.uuid,
+        row,
+        scope: rowScope,
+        titleLabel,
+        statusPill,
+        badgePill,
+        versionLabel,
+        quickSwitch,
+        ext,
+        suppressSwitch: false,
+    };
+
+    rowScope.connect(quickSwitch, 'state-set', (_sw, desired) => {
+        if (entry.suppressSwitch)
+            return false;
+        onToggleExtension?.(entry.ext, desired);
+        // Return true so GTK waits for the async GNOME Shell state update
+        return true;
+    });
+
+    root.append(quickSwitch);
+    row.set_child(root);
+    return entry;
+}
+
+/**
+ * Updates an existing sidebar row entry in place.
+ *
+ * @param {object} entry
+ * @param {object} ext
+ * @param {object} state
+ */
+export function updateSidebarRow(entry, ext, {
+    shellConnected,
+    pendingToggles,
+    pendingToggleTargets,
+    extensionBusyActions,
+}) {
+    entry.ext = ext;
+    const displayName = getExtensionDisplayName(ext);
+
+    if (entry.titleLabel.get_label?.() !== displayName)
+        entry.titleLabel.set_label(displayName);
+
+    applyStatusPill(entry.statusPill, ext.status);
+    applyBadgePill(entry.badgePill, ext.badgeLabel);
+
+    if (entry.versionLabel.get_label?.() !== ext.versionLabel)
+        entry.versionLabel.set_label(ext.versionLabel);
+
+    const isPending = pendingToggles.has(ext.uuid);
+    const busyActions = extensionBusyActions?.get(ext.uuid);
+    const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
+    const hasPendingTarget = isPending && pendingToggleTargets?.has(ext.uuid);
+    const targetActive = hasPendingTarget
+        ? pendingToggleTargets.get(ext.uuid)
+        : ext.status.isActive;
+    const canInteract = shellConnected && ext.status.canToggle;
+    const nextSensitive = canInteract && !isPending && !isPackageBusy;
+    const nextTooltip = canInteract
+        ? `Toggle ${displayName}`
+        : (shellConnected ? ext.status.detail : 'GNOME Shell is unavailable.');
+
+    entry.suppressSwitch = true;
+    try {
+        if (!isPending || hasPendingTarget) {
+            if (entry.quickSwitch.active !== targetActive)
+                entry.quickSwitch.active = targetActive;
+            if (entry.quickSwitch.state !== targetActive)
+                entry.quickSwitch.state = targetActive;
+        }
+    } finally {
+        entry.suppressSwitch = false;
+    }
+
+    if (entry.quickSwitch.sensitive !== nextSensitive)
+        entry.quickSwitch.sensitive = nextSensitive;
+    if (entry._lastSwitchTooltip !== nextTooltip) {
+        entry._lastSwitchTooltip = nextTooltip;
+        if (typeof entry.quickSwitch.set_tooltip_text === 'function')
+            entry.quickSwitch.set_tooltip_text(nextTooltip);
+        else
+            entry.quickSwitch.tooltip_text = nextTooltip;
+    }
+}
+
+/**
+ * Updates only the quickSwitch active/state/sensitivity of a single sidebar row.
+ *
+ * @param {object} entry
+ * @param {object} ext
+ * @param {object} state
+ */
+export function syncSidebarRowSwitch(entry, ext, {
+    shellConnected,
+    pendingToggles,
+    pendingToggleTargets,
+    extensionBusyActions,
+}) {
+    if (!entry?.quickSwitch || !ext)
+        return;
+
+    const uuid = ext.uuid;
+    const isPending = pendingToggles.has(uuid);
+    const busyActions = extensionBusyActions?.get(uuid);
+    const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
+    const hasPendingTarget = isPending && pendingToggleTargets?.has(uuid);
+    const targetActive = hasPendingTarget
+        ? pendingToggleTargets.get(uuid)
+        : ext.status.isActive;
+
+    entry.suppressSwitch = true;
+    try {
+        if (!isPending || hasPendingTarget) {
+            if (entry.quickSwitch.active !== targetActive)
+                entry.quickSwitch.active = targetActive;
+            if (entry.quickSwitch.state !== targetActive)
+                entry.quickSwitch.state = targetActive;
+        }
+    } finally {
+        entry.suppressSwitch = false;
+    }
+
+    const nextSensitive = shellConnected && ext.status.canToggle && !isPending && !isPackageBusy;
+    if (entry.quickSwitch.sensitive !== nextSensitive)
+        entry.quickSwitch.sensitive = nextSensitive;
+}
+
+/**
+ * Reconciles sidebar ListBox rows in place with minimal widget mutations,
+ * preserving selection and keyboard focus.
+ *
+ * @param {object} ctx
+ */
+export function reconcileSidebarRows({
+    window,
+    listBox,
+    sidebarStack,
+    rowMap,
+    extensions,
+    selectedUuid,
+    setSuppressSelect,
+    createRow,
+    updateRow,
+}) {
+    const focusState = captureSidebarFocus(window, listBox, rowMap);
+    let rowToSelect = null;
+
+    setSuppressSelect(true);
+    try {
+        if (extensions.length === 0) {
+            for (const uuid of Array.from(rowMap.keys()))
+                removeSidebarRow(listBox, rowMap, uuid);
+            sidebarStack.set_visible_child_name('empty');
+            return;
+        }
+
+        sidebarStack.set_visible_child_name('list');
+
+        const nextUuids = new Set(extensions.map(ext => ext.uuid));
+        for (const uuid of Array.from(rowMap.keys())) {
+            if (!nextUuids.has(uuid))
+                removeSidebarRow(listBox, rowMap, uuid);
+        }
+
+        for (const ext of extensions) {
+            const existing = rowMap.get(ext.uuid);
+            if (existing) {
+                updateRow(existing, ext);
+            } else {
+                const entry = createRow(ext);
+                rowMap.set(ext.uuid, entry);
+            }
+        }
+
+        // Reconcile ListBox child order with minimal widget tree mutations
+        let currentChild = listBox.get_first_child?.() ?? null;
+        for (let i = 0; i < extensions.length; i++) {
+            const ext = extensions[i];
+            const entry = rowMap.get(ext.uuid);
+            const desiredRow = entry.row;
+
+            if (currentChild === desiredRow) {
+                currentChild = currentChild.get_next_sibling?.() ?? null;
+            } else {
+                if (desiredRow.get_parent?.() === listBox)
+                    listBox.remove(desiredRow);
+                listBox.insert(desiredRow, i);
+            }
+
+            if (ext.uuid === selectedUuid)
+                rowToSelect = desiredRow;
+        }
+
+        const currentSelected = listBox.get_selected_row?.() ?? null;
+        if (rowToSelect && currentSelected !== rowToSelect)
+            listBox.select_row(rowToSelect);
+        else if (!rowToSelect && currentSelected)
+            listBox.select_row(null);
+    } finally {
+        setSuppressSelect(false);
+    }
+
+    restoreSidebarFocus(window, rowMap, focusState, rowToSelect);
+}
