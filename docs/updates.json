@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-12-25",
+    "title": "Website",
+    "description": "Fixed horizontal clipping in the interactive Manager preview on mobile screens, prevented sidebar badge overlap on desktop, and improved button text contrast for accessibility.",
+    "pr": 93
+  },
+  {
     "date": "2026-12-24",
     "title": "Core Extensions",
     "description": "Fixed Super + Right-Click triggering in File, automatic inset padding for newly opened maximized Wayland windows in Inset, in-memory image restoration in Clip, live-test error display in Touchpad preferences, and edge-case reliability in Island and Salah.",
