@@ -71,6 +71,7 @@ export default class DynamicIslandExtension extends Extension {
         let shell = null;
         const shellMenus = new ShellMenuService(this._tracker, this._settings, {
             onMenuOpenChanged: open => shell?.setMenuOpen(open),
+            getAnchorActor: () => shell?.anchorActor ?? null,
         });
 
         let mprisService = null;

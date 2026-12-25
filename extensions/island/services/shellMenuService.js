@@ -16,6 +16,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {dbusCall} from '../lib/shared/async.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
+    shouldAnchorNativeShellMenu,
     shouldAnchorShellMenu,
     shouldRepositionAnchoredMenuAfterOpen,
     shouldRestoreMenuAnchor,
@@ -30,13 +31,15 @@ const SCREENSAVER_INTERFACE = 'org.gnome.ScreenSaver';
 const LOCK_TIMEOUT_MS = 3000;
 
 export class ShellMenuService {
-    constructor(tracker, settings, {onMenuOpenChanged = null} = {}) {
+    constructor(tracker, settings, {onMenuOpenChanged = null, getAnchorActor = null} = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._onMenuOpenChanged = onMenuOpenChanged;
+        this._getAnchorActor = getAnchorActor;
         this._stSettings = St.Settings?.get?.() ?? null;
         this._reanchoredMenus = new Map();
         this._menuCloseScopes = new Map();
+        this._observedMenus = new Set();
         this._styledMenuActors = new Set();
         this._lastReportedMenuOpen = false;
         this._pendingOpenTimer = 0;
@@ -59,13 +62,16 @@ export class ShellMenuService {
             }
             this._restoreAllAnchors({closeOpenMenus: true});
             this._unobserveAllMenuCloses();
+            this._observedMenus.clear();
             this._setMenuThemeClass(false);
             this._stSettings = null;
             this._onMenuOpenChanged = null;
+            this._getAnchorActor = null;
             this._settings = null;
             this._tracker = null;
         });
 
+        this._observeManagedMenus();
         this.syncMenuTheme();
     }
 
@@ -91,6 +97,40 @@ export class ShellMenuService {
 
     _getStatusMenu(name) {
         return Main.panel?.statusArea?.[name]?.menu ?? null;
+    }
+
+    _observeManagedMenus() {
+        if (this._disposed || !this._tracker)
+            return;
+
+        for (const name of ['quickSettings', 'dateMenu']) {
+            const menu = this._getStatusMenu(name);
+            if (!menu || this._observedMenus.has(menu))
+                continue;
+
+            this._observedMenus.add(menu);
+            this._tracker.connect(menu, 'open-state-changed', (_m, isOpen) => {
+                this._handleManagedMenuOpenState(menu, Boolean(isOpen));
+            });
+        }
+    }
+
+    _handleManagedMenuOpenState(menu, isOpen) {
+        if (this._disposed)
+            return;
+
+        this._notifyMenuOpenState();
+
+        const anchorActor = this._getAnchorActor?.() ?? null;
+        const hideTopPanel = Boolean(this._settings?.get_boolean('hide-top-panel'));
+        if (shouldAnchorNativeShellMenu({
+            isOpen,
+            hideTopPanel,
+            alreadyAnchored: this._reanchoredMenus.has(menu),
+            hasAnchorActor: Boolean(anchorActor),
+            anchorDisposed: Boolean(anchorActor && isObjectDisposed(anchorActor)),
+        }))
+            this._anchorMenuTo(menu, anchorActor);
     }
 
     _getThemedActor(menu) {

@@ -15,6 +15,7 @@ import {
 } from './harness.js';
 import {readTextFile} from '../shared/async.js';
 import {
+    shouldAnchorNativeShellMenu,
     shouldAnchorShellMenu,
     shouldRepositionAnchoredMenuAfterOpen,
     shouldRestoreMenuAnchor,
@@ -212,5 +213,209 @@ describe('ShellMenuService Quick Settings & Calendar Centering', () => {
             !extSrc.includes('new ShellMenuService(this._tracker, this._settings, {\n            isPanelHidden:'),
             'extension.js should not pass unused isPanelHidden to ShellMenuService'
         );
+        assert(
+            menuSrc.includes('shouldAnchorNativeShellMenu('),
+            'ShellMenuService must use shouldAnchorNativeShellMenu for native open-state-changed handling'
+        );
+        assert(
+            menuSrc.includes('_observeManagedMenus(') &&
+            menuSrc.includes("this._tracker.connect(menu, 'open-state-changed'"),
+            'ShellMenuService must observe open-state-changed on managed shell menus via ResourceTracker'
+        );
+        assert(
+            menuSrc.includes('this._observedMenus.has(menu)') &&
+            menuSrc.includes('this._observedMenus.clear()'),
+            'ShellMenuService must deduplicate managed menu listeners and clear observed set on cleanup'
+        );
+        assert(
+            extSrc.includes('getAnchorActor: () => shell?.anchorActor ?? null'),
+            'extension.js must pass live getAnchorActor callback to ShellMenuService'
+        );
+    });
+
+    test('shouldAnchorNativeShellMenu() only anchors when opened natively with hide-top-panel = true and live unanchored menu', () => {
+        assertEqual(shouldAnchorNativeShellMenu({
+            isOpen: true,
+            hideTopPanel: true,
+            alreadyAnchored: false,
+            hasAnchorActor: true,
+            anchorDisposed: false,
+        }), true);
+
+        // Must NOT anchor when hide-top-panel = false (native top panel is visible)
+        assertEqual(shouldAnchorNativeShellMenu({
+            isOpen: true,
+            hideTopPanel: false,
+            alreadyAnchored: false,
+            hasAnchorActor: true,
+            anchorDisposed: false,
+        }), false);
+
+        // Must NOT re-anchor when already anchored by ShellMenuService
+        assertEqual(shouldAnchorNativeShellMenu({
+            isOpen: true,
+            hideTopPanel: true,
+            alreadyAnchored: true,
+            hasAnchorActor: true,
+            anchorDisposed: false,
+        }), false);
+
+        // Must NOT anchor when closing or when anchor actor is missing/disposed
+        assertEqual(shouldAnchorNativeShellMenu({
+            isOpen: false,
+            hideTopPanel: true,
+            alreadyAnchored: false,
+            hasAnchorActor: true,
+            anchorDisposed: false,
+        }), false);
+        assertEqual(shouldAnchorNativeShellMenu({
+            isOpen: true,
+            hideTopPanel: true,
+            alreadyAnchored: false,
+            hasAnchorActor: true,
+            anchorDisposed: true,
+        }), false);
+        assertEqual(shouldAnchorNativeShellMenu({
+            isOpen: true,
+            hideTopPanel: true,
+            alreadyAnchored: false,
+            hasAnchorActor: false,
+            anchorDisposed: false,
+        }), false);
+    });
+
+    test('native Super+S / menu.toggle() centers Quick Settings under Island when hide-top-panel = true and restores cleanly on close', () => {
+        const monitorWidth = 1920;
+        const islandWidth = 160;
+        const islandX = (monitorWidth - islandWidth) / 2; // 880, center = 960
+        const quickSettingsWidth = 400;
+
+        const hiddenPanelButton = {name: 'panel-quickSettings', x: 0, width: 0};
+        const islandAnchor = {name: 'nomon-island-anchor', x: islandX, width: islandWidth};
+
+        const boxPointer = {
+            sourceActor: hiddenPanelButton,
+            sourceAlignment: 0.5,
+            arrowAlignment: 0,
+            visible: false,
+            setSourceAlignment(a) {
+                this.sourceAlignment = a;
+                this.setPosition(this.sourceActor, this.arrowAlignment);
+            },
+            setPosition(actor, alignment) {
+                this.sourceActor = actor;
+                this.arrowAlignment = alignment;
+            },
+        };
+
+        const listeners = new Map();
+        let nextId = 1;
+        const quickSettingsMenu = {
+            sourceActor: hiddenPanelButton,
+            isOpen: false,
+            connect(signal, cb) {
+                const id = nextId++;
+                listeners.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                listeners.delete(id);
+            },
+            emit(signal, ...args) {
+                for (const entry of Array.from(listeners.values())) {
+                    if (entry.signal === signal)
+                        entry.cb(this, ...args);
+                }
+            },
+            setSourceAlignment(a) {
+                boxPointer.setSourceAlignment(a);
+            },
+            toggle() {
+                if (this.isOpen) {
+                    this.isOpen = false;
+                    this.emit('open-state-changed', false);
+                } else {
+                    this.isOpen = true;
+                    // Native GNOME open uses hidden panel button with arrowAlignment = 0
+                    boxPointer.setPosition(this.sourceActor, 0);
+                    boxPointer.visible = true;
+                    this.emit('open-state-changed', true);
+                }
+            },
+        };
+
+        let hideTopPanel = true;
+        const reanchored = new Map();
+
+        quickSettingsMenu.connect('open-state-changed', (menu, isOpen) => {
+            if (shouldAnchorNativeShellMenu({
+                isOpen,
+                hideTopPanel,
+                alreadyAnchored: reanchored.has(menu),
+                hasAnchorActor: Boolean(islandAnchor),
+                anchorDisposed: false,
+            })) {
+                const originalSourceActor = menu.sourceActor;
+                reanchored.set(menu, {originalSourceActor});
+                menu.sourceActor = islandAnchor;
+                menu.setSourceAlignment(0.5);
+                boxPointer.setPosition(islandAnchor, 0.5);
+            } else if (reanchored.has(menu) && shouldRestoreMenuAnchor({
+                event: 'open-state-changed',
+                isOpen,
+                boxPointerVisible: boxPointer.visible,
+            })) {
+                const saved = reanchored.get(menu);
+                reanchored.delete(menu);
+                menu.sourceActor = saved.originalSourceActor;
+                menu.setSourceAlignment(0.5);
+                boxPointer.setPosition(saved.originalSourceActor, 0.5);
+            }
+        });
+
+        quickSettingsMenu.connect('menu-closed', menu => {
+            if (reanchored.has(menu) && shouldRestoreMenuAnchor({
+                event: 'menu-closed',
+                isOpen: menu.isOpen,
+                boxPointerVisible: boxPointer.visible,
+            })) {
+                const saved = reanchored.get(menu);
+                reanchored.delete(menu);
+                menu.sourceActor = saved.originalSourceActor;
+                menu.setSourceAlignment(0.5);
+                boxPointer.setPosition(saved.originalSourceActor, 0.5);
+            }
+        });
+
+        // 1. Native Super+S while hide-top-panel = true -> centered beneath Island
+        quickSettingsMenu.toggle();
+        assertEqual(quickSettingsMenu.sourceActor, islandAnchor);
+        assertEqual(boxPointer.sourceActor, islandAnchor);
+        assertEqual(boxPointer.arrowAlignment, 0.5);
+        const centeredX = computeBoxPointerX({
+            anchorX: boxPointer.sourceActor.x,
+            anchorWidth: boxPointer.sourceActor.width,
+            menuWidth: quickSettingsWidth,
+            sourceAlignment: boxPointer.sourceAlignment,
+            arrowAlignment: boxPointer.arrowAlignment,
+        });
+        assertEqual(centeredX, (monitorWidth - quickSettingsWidth) / 2);
+
+        // 2. Closing keeps Island anchor during close animation, restores on menu-closed
+        quickSettingsMenu.toggle();
+        assertEqual(quickSettingsMenu.sourceActor, islandAnchor);
+        boxPointer.visible = false;
+        quickSettingsMenu.emit('menu-closed');
+        assertEqual(quickSettingsMenu.sourceActor, hiddenPanelButton);
+        assertEqual(boxPointer.sourceActor, hiddenPanelButton);
+        assertEqual(reanchored.size, 0);
+
+        // 3. Native Super+S while hide-top-panel = false -> untouched native panel anchor
+        hideTopPanel = false;
+        quickSettingsMenu.toggle();
+        assertEqual(quickSettingsMenu.sourceActor, hiddenPanelButton);
+        assertEqual(boxPointer.sourceActor, hiddenPanelButton);
+        assertEqual(boxPointer.arrowAlignment, 0);
+        assertEqual(reanchored.size, 0);
     });
 });

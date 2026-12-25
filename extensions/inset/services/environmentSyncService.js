@@ -16,10 +16,12 @@ import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js
 import {createNegativeSchemaCache} from '../logic/dockAutoHideLogic.js';
 import {
     DEFAULT_ISLAND_CLEARANCE_PX,
+    DEFAULT_TOP_PANEL_HEIGHT_PX,
     DOCK_EDGES,
     computeDockClearance,
     computeIslandClearance,
     resolveDockPreferredMonitor,
+    sanitizeScaleFactor,
 } from '../logic/insetGeometry.js';
 
 const ISLAND_SCHEMA_ID = 'org.gnome.shell.extensions.nomon-island';
@@ -31,7 +33,9 @@ const DOCK_EXTENSION_UUIDS = [
 ];
 
 const ISLAND_WATCH_KEYS = [
+    'hide-top-panel',
     'top-hugging-mode',
+    'micro-pill-mode',
     'top-margin',
     'compact-height',
 ];
@@ -149,6 +153,12 @@ export class EnvironmentSyncService {
             });
         }
 
+        if (global.display) {
+            this._tracker.connect(global.display, 'workareas-changed', () => {
+                this._invalidateCacheAndNotify();
+            });
+        }
+
         if (Main.extensionManager) {
             this._tracker.connect(Main.extensionManager, 'extension-state-changed', (_mgr, ext) => {
                 if (ext?.uuid === ISLAND_EXTENSION_UUID) {
@@ -223,6 +233,37 @@ export class EnvironmentSyncService {
         }
     }
 
+    _getTopPanelLogicalHeight() {
+        const primaryIndex = Main.layoutManager?.primaryIndex ?? 0;
+        const monitor = Main.layoutManager?.monitors?.[primaryIndex] ?? Main.layoutManager?.primaryMonitor ?? null;
+        const scaleFactor = sanitizeScaleFactor(
+            Number.isFinite(monitor?.geometry_scale) && monitor.geometry_scale > 0
+                ? monitor.geometry_scale
+                : 1
+        );
+
+        try {
+            const workArea = Main.layoutManager?.getWorkAreaForMonitor?.(primaryIndex);
+            if (workArea && monitor && Number.isFinite(workArea.y) && Number.isFinite(monitor.y)) {
+                const topStrut = workArea.y - monitor.y;
+                if (topStrut > 0)
+                    return Math.round(topStrut / scaleFactor);
+            }
+        } catch {
+            // Fall through to panelBox / default height
+        }
+
+        try {
+            const panelHeight = Main.layoutManager?.panelBox?.height;
+            if (Number.isFinite(panelHeight) && panelHeight > 0)
+                return Math.round(panelHeight / scaleFactor);
+        } catch {
+            // Fall through to default height
+        }
+
+        return DEFAULT_TOP_PANEL_HEIGHT_PX;
+    }
+
     /**
      * Returns live detected clearances for Nomon Island and Ubuntu Dock / Dash-to-Dock.
      * Results are cached and invalidated automatically on watched GSettings or
@@ -236,8 +277,14 @@ export class EnvironmentSyncService {
         if (this._isIslandActive()) {
             detectedIslandClearance = DEFAULT_ISLAND_CLEARANCE_PX;
             if (this._islandSettings) {
+                const hideTopPanel = this._hasKey(this._islandSettings, 'hide-top-panel')
+                    ? Boolean(this._islandSettings.get_boolean('hide-top-panel'))
+                    : true;
                 const topHuggingMode = this._hasKey(this._islandSettings, 'top-hugging-mode')
                     ? Boolean(this._islandSettings.get_boolean('top-hugging-mode'))
+                    : false;
+                const microPillMode = this._hasKey(this._islandSettings, 'micro-pill-mode')
+                    ? Boolean(this._islandSettings.get_boolean('micro-pill-mode'))
                     : false;
                 const topMargin = this._hasKey(this._islandSettings, 'top-margin')
                     ? this._islandSettings.get_int('top-margin')
@@ -245,11 +292,17 @@ export class EnvironmentSyncService {
                 const compactHeight = this._hasKey(this._islandSettings, 'compact-height')
                     ? this._islandSettings.get_int('compact-height')
                     : 32;
+                const topPanelHeight = hideTopPanel
+                    ? DEFAULT_TOP_PANEL_HEIGHT_PX
+                    : this._getTopPanelLogicalHeight();
 
                 detectedIslandClearance = computeIslandClearance({
+                    hideTopPanel,
                     topHuggingMode,
+                    microPillMode,
                     topMargin,
                     compactHeight,
+                    topPanelHeight,
                 });
             }
         }

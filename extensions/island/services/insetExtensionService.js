@@ -269,8 +269,6 @@ export class InsetExtensionService {
                 return false;
 
             if (!extensionEnabled) {
-                if (this._insetSettings.settings_schema?.has_key(INSET_ENABLED_KEY))
-                    this._insetSettings.set_boolean(INSET_ENABLED_KEY, false);
                 this._insetSettings.set_boolean(AUTO_TILE_KEY, true);
                 this._extensionManager?.enableExtension?.(INSET_EXTENSION_UUID);
                 this._emit();
