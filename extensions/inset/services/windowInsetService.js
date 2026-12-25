@@ -24,30 +24,24 @@ import {
     TILE_SLOTS,
     computePaddedRect,
     computeTiledRect,
-    hasAnyMaximizeFlag,
     isEligibleWindow,
     isTrackableWindow,
     isValidTileSlot,
     isWindowCoveringWorkArea,
     rectsMatch,
-    sanitizeScaleFactor,
     shouldApplyDockClearance,
     shouldWindowInsetHandleGeometry,
     shouldWindowInsetTrackWindows,
 } from '../logic/insetGeometry.js';
-
-const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
-const GAP_SETTING_KEYS = [
-    'inset-enabled',
-    'top-gap',
-    'bottom-gap',
-    'side-gap',
-    'inner-gap',
-    'respect-island-top-gap',
-    'island-top-clearance',
-    'respect-dock-gap',
-    'dock-clearance',
-];
+import {
+    InsetGapSettingsReader,
+    extractEligibilityInfo,
+    getMonitorScale,
+    isWindowAnyMaximized,
+    isWindowMoveOrResizeGrab,
+    scheduleUnmaximizeConfirm,
+    unmaximizeWindow,
+} from './insetWindowUtils.js';
 
 function readFrameRect(metaWindow) {
     try {
@@ -65,18 +59,6 @@ function readFrameRect(metaWindow) {
     }
 }
 
-function isWindowMoveOrResizeGrab(grabOp) {
-    if (grabOp === undefined || grabOp === null)
-        return false;
-    if (Meta.GrabOp?.NONE !== undefined && grabOp === Meta.GrabOp.NONE)
-        return false;
-    if (Meta.GrabOp?.COMPOSITOR !== undefined && grabOp === Meta.GrabOp.COMPOSITOR)
-        return false;
-    if (Meta.GrabOp?.WAYLAND_POPUP !== undefined && grabOp === Meta.GrabOp.WAYLAND_POPUP)
-        return false;
-    return true;
-}
-
 function isWindowMaximized(metaWindow) {
     if (typeof metaWindow.is_maximized === 'function')
         return Boolean(metaWindow.is_maximized());
@@ -85,74 +67,6 @@ function isWindowMaximized(metaWindow) {
         metaWindow.maximized_horizontally &&
         metaWindow.maximized_vertically
     );
-}
-
-function isWindowAnyMaximized(metaWindow) {
-    let maximizedFlags = 0;
-    try {
-        if (typeof metaWindow.get_maximized === 'function')
-            maximizedFlags = metaWindow.get_maximized();
-    } catch {
-        maximizedFlags = 0;
-    }
-
-    return hasAnyMaximizeFlag({
-        isMaximized: typeof metaWindow.is_maximized === 'function'
-            ? Boolean(metaWindow.is_maximized())
-            : false,
-        maximizedFlags,
-        maximizedHorizontally: Boolean(metaWindow.maximized_horizontally),
-        maximizedVertically: Boolean(metaWindow.maximized_vertically),
-    });
-}
-
-function unmaximizeWindow(metaWindow) {
-    if (typeof metaWindow.unmaximize !== 'function')
-        return;
-
-    try {
-        // Mutter 49+/50 removed the flags parameter from unmaximize().
-        metaWindow.unmaximize();
-    } catch {
-        const bothFlags = Meta.MaximizeFlags?.BOTH ??
-            ((Meta.MaximizeFlags?.HORIZONTAL ?? 1) | (Meta.MaximizeFlags?.VERTICAL ?? 2));
-        metaWindow.unmaximize(bothFlags);
-    }
-}
-
-function extractEligibilityInfo(metaWindow) {
-    let transientFor = null;
-    try {
-        transientFor = typeof metaWindow.get_transient_for === 'function'
-            ? metaWindow.get_transient_for()
-            : null;
-    } catch {
-        transientFor = null;
-    }
-
-    return {
-        windowType: typeof metaWindow.get_window_type === 'function'
-            ? metaWindow.get_window_type()
-            : metaWindow.window_type,
-        isFullscreen: typeof metaWindow.is_fullscreen === 'function'
-            ? Boolean(metaWindow.is_fullscreen())
-            : false,
-        isMaximized: isWindowAnyMaximized(metaWindow),
-        isModal: typeof metaWindow.is_modal === 'function'
-            ? Boolean(metaWindow.is_modal())
-            : false,
-        hasTransientFor: Boolean(transientFor),
-        allowsResize: typeof metaWindow.allows_resize === 'function'
-            ? Boolean(metaWindow.allows_resize())
-            : true,
-        isOverrideRedirect: typeof metaWindow.is_override_redirect === 'function'
-            ? Boolean(metaWindow.is_override_redirect())
-            : false,
-        isSkipTaskbar: typeof metaWindow.is_skip_taskbar === 'function'
-            ? Boolean(metaWindow.is_skip_taskbar())
-            : false,
-        isMinimized: Boolean(metaWindow.minimized),
-    };
 }
 
 export class WindowInsetService {
@@ -183,17 +97,9 @@ export class WindowInsetService {
         this._pendingWindows = new Map();
         this._flushIdleId = 0;
 
-        this._insetEnabled = this._readInsetEnabled();
+        this._gapSettings = new InsetGapSettingsReader(this._tracker, this._settings);
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
-        this._cachedGaps = null;
-
-        if (this._settings.settings_schema?.has_key('inset-enabled')) {
-            this._tracker.connect(this._settings, 'changed::inset-enabled', () => {
-                this._insetEnabled = this._readInsetEnabled();
-                this._cachedGaps = null;
-            });
-        }
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
             this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
@@ -203,16 +109,10 @@ export class WindowInsetService {
             this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
         });
 
-        for (const key of GAP_SETTING_KEYS) {
-            this._tracker.connect(this._settings, `changed::${key}`, () => {
-                this._cachedGaps = null;
-            });
-        }
-
         this._tracker.connect(this._display, 'grab-op-begin', (_display, metaWindow, grabOp) => {
             if (!metaWindow || isObjectDisposed(metaWindow))
                 return;
-            if (!isWindowMoveOrResizeGrab(grabOp))
+            if (!isWindowMoveOrResizeGrab(grabOp, Meta.GrabOp))
                 return;
             if (this._adjustingWindows.has(metaWindow))
                 return;
@@ -280,7 +180,6 @@ export class WindowInsetService {
 
         this._tracker.addCleanup(() => {
             this._cancelPendingFlush();
-            this._cachedGaps = null;
             this._detachAutoPadTracking();
             this._clearWindowScopes();
             this._pendingWindows.clear();
@@ -294,31 +193,8 @@ export class WindowInsetService {
         this.syncTrackingState();
     }
 
-    _readInsetEnabled() {
-        try {
-            if (this._settings.settings_schema?.has_key('inset-enabled'))
-                return Boolean(this._settings.get_boolean('inset-enabled'));
-        } catch {
-            // Fall through to default true
-        }
-        return true;
-    }
-
     _readGapSettings() {
-        if (!this._cachedGaps) {
-            this._cachedGaps = {
-                insetEnabled: this._insetEnabled,
-                topGap: this._settings.get_int('top-gap'),
-                bottomGap: this._settings.get_int('bottom-gap'),
-                sideGap: this._settings.get_int('side-gap'),
-                innerGap: this._settings.get_int('inner-gap'),
-                respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
-                islandTopClearance: this._settings.get_int('island-top-clearance'),
-                respectDockGap: this._settings.get_boolean('respect-dock-gap'),
-                dockClearance: this._settings.get_int('dock-clearance'),
-            };
-        }
-        return this._cachedGaps;
+        return this._gapSettings.read();
     }
 
     _isAutoTileEnabled() {
@@ -335,7 +211,7 @@ export class WindowInsetService {
         return shouldWindowInsetTrackWindows({
             autoTileEnabled: this._isAutoTileEnabled(),
             autoPadMaximize: this._autoPadMaximize,
-            insetEnabled: this._insetEnabled,
+            insetEnabled: this._gapSettings.isInsetEnabled(),
         });
     }
 
@@ -446,8 +322,7 @@ export class WindowInsetService {
         if (this._tracker.disposed)
             return;
 
-        this._insetEnabled = this._readInsetEnabled();
-        this._cachedGaps = null;
+        this._gapSettings.invalidate();
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
 
@@ -502,22 +377,7 @@ export class WindowInsetService {
     }
 
     _getMonitorScale(monitorIndex) {
-        try {
-            const monitor = this._layoutManager.monitors?.[monitorIndex];
-            if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
-                return sanitizeScaleFactor(monitor.geometry_scale);
-        } catch {
-            // Fall through
-        }
-
-        try {
-            if (typeof this._display.get_monitor_scale === 'function')
-                return sanitizeScaleFactor(this._display.get_monitor_scale(monitorIndex));
-        } catch {
-            // Fall through
-        }
-
-        return 1;
+        return getMonitorScale(this._layoutManager, this._display, monitorIndex);
     }
 
     _getMonitorContext(metaWindow) {
@@ -784,7 +644,7 @@ export class WindowInsetService {
 
             const currentRect = readFrameRect(metaWindow);
             if (isWindowAnyMaximized(metaWindow))
-                unmaximizeWindow(metaWindow);
+                unmaximizeWindow(metaWindow, Meta.MaximizeFlags);
 
             if (!currentRect || !rectsMatch(currentRect, savedRect, DEFAULT_RECT_TOLERANCE_PX)) {
                 metaWindow.move_resize_frame(
@@ -819,23 +679,12 @@ export class WindowInsetService {
                 }
             };
 
-            if (wasMaximized) {
-                this._tracker.timeout(UNMAXIMIZE_CONFIRM_DELAY_MS, () => {
-                    try {
-                        moveToSaved(false);
-                    } catch (err) {
-                        console.error('[Nomon Inset] Failed to confirm restored window bounds:', err);
-                    } finally {
-                        releaseGuard();
-                    }
-                    return false;
-                });
-            } else {
-                this._tracker.idle(() => {
-                    releaseGuard();
-                    return false;
-                });
-            }
+            scheduleUnmaximizeConfirm(this._tracker, {
+                wasMaximized,
+                onConfirm: () => moveToSaved(false),
+                onError: err => console.error('[Nomon Inset] Failed to confirm restored window bounds:', err),
+                onFinish: releaseGuard,
+            });
 
             return true;
         } catch (err) {
@@ -916,7 +765,7 @@ export class WindowInsetService {
             const currentRect = readFrameRect(metaWindow);
 
             if (isWindowAnyMaximized(metaWindow))
-                unmaximizeWindow(metaWindow);
+                unmaximizeWindow(metaWindow, Meta.MaximizeFlags);
 
             if (!currentRect || !rectsMatch(currentRect, targetRect, DEFAULT_RECT_TOLERANCE_PX)) {
                 metaWindow.move_resize_frame(
@@ -954,29 +803,16 @@ export class WindowInsetService {
                 }
             };
 
-            if (wasMaximized) {
-                // On Wayland, unmaximize() queues an async configure that can
-                // overwrite a same-tick move_resize_frame(). Recompute fresh
-                // workArea/clearances once the compositor settles, then release
-                // the re-entrancy guard.
-                this._tracker.timeout(UNMAXIMIZE_CONFIRM_DELAY_MS, () => {
-                    try {
-                        moveToTarget(false, true);
-                    } catch (err) {
-                        console.error('[Nomon Inset] Failed to confirm window bounds:', err);
-                    } finally {
-                        releaseGuard();
-                    }
-                    return false;
-                });
-            } else {
-                // Release the re-entrancy guard on the next idle tick so async
-                // Wayland/Mutter notify echoes do not trigger a feedback loop.
-                this._tracker.idle(() => {
-                    releaseGuard();
-                    return false;
-                });
-            }
+            // On Wayland, unmaximize() queues an async configure that can
+            // overwrite a same-tick move_resize_frame(). Recompute fresh
+            // workArea/clearances once the compositor settles, then release
+            // the re-entrancy guard.
+            scheduleUnmaximizeConfirm(this._tracker, {
+                wasMaximized,
+                onConfirm: () => moveToTarget(false, true),
+                onError: err => console.error('[Nomon Inset] Failed to confirm window bounds:', err),
+                onFinish: releaseGuard,
+            });
 
             return true;
         } catch (err) {

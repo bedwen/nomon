@@ -732,7 +732,10 @@ describe('insetGeometry: HiDPI scaling, dock eligibility, FLIP visual continuity
 
         const envSyncSrc = await readTextFile('extensions/inset/services/environmentSyncService.js');
         assert(envSyncSrc.includes('_isDockActive'), 'EnvironmentSyncService must verify dock extension is active');
-        assert(envSyncSrc.includes('dash-to-dock@micxgx.gmail.com'), 'EnvironmentSyncService must support Dash-to-Dock UUID');
+        assert(
+            envSyncSrc.includes('DOCK_EXTENSION_UUIDS') && envSyncSrc.includes("from '../logic/dockAutoHideLogic.js'"),
+            'EnvironmentSyncService must import DOCK_EXTENSION_UUIDS from dockAutoHideLogic.js'
+        );
         assert(envSyncSrc.includes('multi-monitor'), 'EnvironmentSyncService must read multi-monitor dock setting');
 
         const motionSrc = await readTextFile('extensions/inset/services/windowMotionService.js');
@@ -811,7 +814,7 @@ describe('insetGeometry: window tracking filter, auto-tile coordination, caching
         assert(insetServiceSrc.includes('shouldWindowInsetHandleGeometry'), 'WindowInsetService must gate monitor/workarea updates on single geometry authority');
         assert(insetServiceSrc.includes('shouldWindowInsetTrackWindows'), 'WindowInsetService must gate proactive window tracking on auto-tile/auto-pad state');
         assert(insetServiceSrc.includes('syncTrackingState'), 'WindowInsetService must attach/detach tracking cleanly on toggle');
-        assert(insetServiceSrc.includes('_cachedGaps'), 'WindowInsetService must cache GSettings gap values');
+        assert(insetServiceSrc.includes('InsetGapSettingsReader'), 'WindowInsetService must cache GSettings gap values via InsetGapSettingsReader');
         assert(insetServiceSrc.includes('if (this._tracker.disposed || !this._shouldHandleGeometry())'),
             'reapplyManagedWindows must be a no-op while auto-tile is enabled');
 

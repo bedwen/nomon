@@ -6,7 +6,6 @@
  * Completely inert when shelf@nomon.local is not installed or active.
  */
 
-import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -16,6 +15,7 @@ import {
     DEFAULT_SHELF_SLOTS,
     normalizeShelfRemoteState,
 } from '../logic/shelfDropLogic.js';
+import {DbusCompanionBridge} from './dbusCompanionBridge.js';
 
 export {normalizeShelfRemoteState};
 
@@ -23,8 +23,6 @@ export const SHELF_EXTENSION_UUID = 'shelf@nomon.local';
 export const SHELF_DBUS_NAME = 'org.nomon.Shelf';
 export const SHELF_DBUS_PATH = '/org/nomon/Shelf';
 export const SHELF_DBUS_INTERFACE = 'org.nomon.Shelf';
-
-const EXTENSION_STATE_ACTIVE = 1;
 
 const UNAVAILABLE_STATE = Object.freeze({
     available: false,
@@ -40,155 +38,31 @@ export class ShelfExtensionService {
     constructor(tracker, onChange, {extensionManager = Main.extensionManager} = {}) {
         this._tracker = tracker;
         this._onChange = onChange;
-        this._extensionManager = extensionManager;
         this._state = {...UNAVAILABLE_STATE, items: []};
-        this._proxy = null;
-        this._proxyScope = null;
-        this._callCancellable = null;
         this._pinnedBusName = null;
-        this._watchId = 0;
-        this._busAvailable = false;
-        this._connectScope = null;
         this._disposed = false;
 
-        if (this._extensionManager && typeof this._extensionManager.connect === 'function') {
-            this._tracker.connect(
-                this._extensionManager,
-                'extension-state-changed',
-                (_manager, extension) => {
-                    if (extension && extension.uuid !== SHELF_EXTENSION_UUID)
-                        return;
-                    if (this._isExtensionActive())
-                        this._attach().catch(() => {});
-                    else
-                        this._setUnavailable();
-                }
-            );
-        }
-
-        this._watchBusName();
-
-        this._tracker.addCleanup(() => {
-            this._disposed = true;
-            if (this._watchId) {
-                try {
-                    Gio.bus_unwatch_name(this._watchId);
-                } catch {
-                    // Already unwatched
-                }
-                this._watchId = 0;
-            }
-            this._connectScope?.dispose();
-            this._connectScope = null;
-            this._clearProxy();
-            this._onChange = null;
-            this._extensionManager = null;
-        });
-
-        this._emit();
-    }
-
-    _isExtensionActive() {
-        try {
-            const ext = this._extensionManager?.lookup?.(SHELF_EXTENSION_UUID) ?? null;
-            return Boolean(ext && ext.state === EXTENSION_STATE_ACTIVE);
-        } catch {
-            return false;
-        }
-    }
-
-    _watchBusName() {
-        try {
-            this._watchId = Gio.bus_watch_name(
-                Gio.BusType.SESSION,
-                SHELF_DBUS_NAME,
-                Gio.BusNameWatcherFlags.NONE,
-                (_conn, _name, nameOwner) => {
-                    const localUniqueName = Gio.DBus.session?.get_unique_name?.() ?? null;
-                    if (!localUniqueName || nameOwner !== localUniqueName) {
-                        this._setUnavailable();
-                        return;
-                    }
-                    this._attach().catch(() => {});
-                },
-                () => this._setUnavailable()
-            );
-        } catch {
-            // D-Bus unavailable
-        }
-    }
-
-    async _attach() {
-        if (this._disposed)
-            return;
-
-        if (this._extensionManager && !this._isExtensionActive()) {
-            this._setUnavailable();
-            return;
-        }
-
-        this._connectScope?.dispose();
-        const scope = this._tracker.createScope();
-        this._connectScope = scope;
-        const cancellable = scope.createCancellable();
-
-        try {
-            const localUniqueName = Gio.DBus.session?.get_unique_name?.() ?? null;
-            if (!localUniqueName) {
-                this._setUnavailable();
-                return;
-            }
-
-            const ownerReply = await dbusCall(
-                'org.freedesktop.DBus',
-                '/org/freedesktop/DBus',
-                'org.freedesktop.DBus',
-                'GetNameOwner',
-                {
-                    parameters: new GLib.Variant('(s)', [SHELF_DBUS_NAME]),
+        this._bridge = new DbusCompanionBridge(tracker, {
+            extensionUuid: SHELF_EXTENSION_UUID,
+            dbusName: SHELF_DBUS_NAME,
+            dbusPath: SHELF_DBUS_PATH,
+            dbusInterface: SHELF_DBUS_INTERFACE,
+            createDbusProxy,
+            dbusCall,
+            extensionManager,
+            onAttached: async ({busName: localUniqueName, cancellable}) => {
+                this._pinnedBusName = localUniqueName;
+                const reply = await this._bridge.call('GetState', {
                     replyType: '(s)',
                     timeoutMs: 2000,
                     cancellable,
-                }
-            );
-            if (this._disposed || scope.disposed)
-                return;
-            const [owner] = ownerReply?.deepUnpack?.() ?? [''];
-            if (owner !== localUniqueName) {
-                this._setUnavailable();
-                return;
-            }
-
-            const proxy = await createDbusProxy(
-                localUniqueName,
-                SHELF_DBUS_PATH,
-                SHELF_DBUS_INTERFACE,
-                {
-                    flags: Gio.DBusProxyFlags.DO_NOT_AUTO_START | Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES,
-                    cancellable,
-                }
-            );
-            if (this._disposed || scope.disposed)
-                return;
-
-            if (proxy.g_name_owner && proxy.g_name_owner !== localUniqueName) {
-                this._setUnavailable();
-                return;
-            }
-
-            this._clearProxy();
-            this._proxy = proxy;
-            this._pinnedBusName = localUniqueName;
-            this._proxyScope = this._tracker.createScope();
-            this._callCancellable = this._proxyScope.createCancellable();
-            this._proxyScope.connect(proxy, 'notify::g-name-owner', () => {
-                if (this._disposed)
+                });
+                if (this._disposed || cancellable.is_cancelled())
                     return;
-                const currentOwner = proxy.g_name_owner ?? '';
-                if (!currentOwner || currentOwner !== this._pinnedBusName)
-                    this._setUnavailable();
-            });
-            this._proxyScope.connect(proxy, 'g-signal', (_p, sender, signalName, params) => {
+                const [raw] = reply?.deepUnpack?.() ?? ['{}'];
+                this._applyRemoteState(JSON.parse(raw || '{}'));
+            },
+            onSignal: (sender, signalName, params) => {
                 if (this._disposed || signalName !== 'StateChanged')
                     return;
                 if (!this._pinnedBusName || sender !== this._pinnedBusName)
@@ -201,41 +75,20 @@ export class ShelfExtensionService {
                 } catch {
                     // Malformed signal payload
                 }
-            });
+            },
+            onUnavailable: () => {
+                this._pinnedBusName = null;
+                this._state = {...UNAVAILABLE_STATE, items: []};
+                this._emit();
+            },
+        });
 
-            this._busAvailable = true;
+        this._tracker.addCleanup(() => {
+            this._disposed = true;
+            this._pinnedBusName = null;
+            this._onChange = null;
+        });
 
-            const reply = await dbusCall(
-                this._pinnedBusName,
-                SHELF_DBUS_PATH,
-                SHELF_DBUS_INTERFACE,
-                'GetState',
-                {replyType: '(s)', timeoutMs: 2000, cancellable}
-            );
-            if (this._disposed || scope.disposed)
-                return;
-            const [raw] = reply?.deepUnpack?.() ?? ['{}'];
-            this._applyRemoteState(JSON.parse(raw || '{}'));
-        } catch {
-            if (!this._disposed && !scope.disposed)
-                this._setUnavailable();
-        }
-    }
-
-    _clearProxy() {
-        this._proxyScope?.dispose();
-        this._proxyScope = null;
-        this._callCancellable = null;
-        this._pinnedBusName = null;
-        this._proxy = null;
-    }
-
-    _setUnavailable() {
-        this._connectScope?.dispose();
-        this._connectScope = null;
-        this._clearProxy();
-        this._busAvailable = false;
-        this._state = {...UNAVAILABLE_STATE, items: []};
         this._emit();
     }
 
@@ -254,79 +107,52 @@ export class ShelfExtensionService {
     }
 
     isAvailable() {
-        return Boolean(this._busAvailable && this._state.available);
+        return Boolean(this._bridge.available && this._state.available);
     }
 
     _invokeBool(methodName, parameters = null) {
-        if (this._disposed || !this._busAvailable || !this._pinnedBusName)
+        if (this._disposed)
             return false;
-        dbusCall(
-            this._pinnedBusName,
-            SHELF_DBUS_PATH,
-            SHELF_DBUS_INTERFACE,
-            methodName,
-            {parameters, replyType: '(b)', timeoutMs: 2500, cancellable: this._callCancellable}
-        ).catch(() => {});
-        return true;
+        return this._bridge.invoke(methodName, {
+            parameters,
+            replyType: '(b)',
+            timeoutMs: 2500,
+        });
     }
 
     addFileUri(uri, slotIndex = -1) {
-        if (this._disposed || !this._busAvailable || !this._pinnedBusName || typeof uri !== 'string' || !uri)
+        if (this._disposed || typeof uri !== 'string' || !uri)
             return false;
-        dbusCall(
-            this._pinnedBusName,
-            SHELF_DBUS_PATH,
-            SHELF_DBUS_INTERFACE,
-            'AddFileUri',
-            {
-                parameters: new GLib.Variant('(si)', [uri, Number.isInteger(slotIndex) ? slotIndex : -1]),
-                replyType: '(s)',
-                timeoutMs: 3000,
-                cancellable: this._callCancellable,
-            }
-        ).catch(() => {});
-        return true;
+        return this._bridge.invoke('AddFileUri', {
+            parameters: new GLib.Variant('(si)', [uri, Number.isInteger(slotIndex) ? slotIndex : -1]),
+            replyType: '(s)',
+            timeoutMs: 3000,
+        });
     }
 
     addText(text, slotIndex = -1) {
-        if (this._disposed || !this._busAvailable || !this._pinnedBusName || typeof text !== 'string' || !text.trim())
+        if (this._disposed || typeof text !== 'string' || !text.trim())
             return false;
-        dbusCall(
-            this._pinnedBusName,
-            SHELF_DBUS_PATH,
-            SHELF_DBUS_INTERFACE,
-            'AddText',
-            {
-                parameters: new GLib.Variant('(si)', [text, Number.isInteger(slotIndex) ? slotIndex : -1]),
-                replyType: '(s)',
-                timeoutMs: 2500,
-                cancellable: this._callCancellable,
-            }
-        ).catch(() => {});
-        return true;
+        return this._bridge.invoke('AddText', {
+            parameters: new GLib.Variant('(si)', [text, Number.isInteger(slotIndex) ? slotIndex : -1]),
+            replyType: '(s)',
+            timeoutMs: 2500,
+        });
     }
 
     addImageBase64(mimeType, base64Data, label = '', slotIndex = -1) {
-        if (this._disposed || !this._busAvailable || !this._pinnedBusName || typeof base64Data !== 'string' || !base64Data)
+        if (this._disposed || typeof base64Data !== 'string' || !base64Data)
             return false;
-        dbusCall(
-            this._pinnedBusName,
-            SHELF_DBUS_PATH,
-            SHELF_DBUS_INTERFACE,
-            'AddImageBase64',
-            {
-                parameters: new GLib.Variant('(sssi)', [
-                    String(mimeType || 'image/png'),
-                    base64Data,
-                    String(label || ''),
-                    Number.isInteger(slotIndex) ? slotIndex : -1,
-                ]),
-                replyType: '(s)',
-                timeoutMs: 4000,
-                cancellable: this._callCancellable,
-            }
-        ).catch(() => {});
-        return true;
+        return this._bridge.invoke('AddImageBase64', {
+            parameters: new GLib.Variant('(sssi)', [
+                String(mimeType || 'image/png'),
+                base64Data,
+                String(label || ''),
+                Number.isInteger(slotIndex) ? slotIndex : -1,
+            ]),
+            replyType: '(s)',
+            timeoutMs: 4000,
+        });
     }
 
     removeItem(id) {

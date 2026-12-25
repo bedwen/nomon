@@ -13,7 +13,11 @@ import Gio from 'gi://Gio';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 
-import {createNegativeSchemaCache} from '../logic/dockAutoHideLogic.js';
+import {
+    DOCK_EXTENSION_UUIDS,
+    DOCK_SCHEMA_ID,
+    createNegativeSchemaCache,
+} from '../logic/dockAutoHideLogic.js';
 import {
     DEFAULT_ISLAND_CLEARANCE_PX,
     DEFAULT_TOP_PANEL_HEIGHT_PX,
@@ -26,11 +30,6 @@ import {
 
 const ISLAND_SCHEMA_ID = 'org.gnome.shell.extensions.nomon-island';
 const ISLAND_EXTENSION_UUID = 'island@nomon.local';
-const DOCK_SCHEMA_ID = 'org.gnome.shell.extensions.dash-to-dock';
-const DOCK_EXTENSION_UUIDS = [
-    'ubuntu-dock@ubuntu.com',
-    'dash-to-dock@micxgx.gmail.com',
-];
 
 const ISLAND_WATCH_KEYS = [
     'hide-top-panel',

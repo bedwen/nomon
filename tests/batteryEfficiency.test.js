@@ -371,10 +371,10 @@ describe('services - Timer Coalescing, Lock Pause & Resilient Sensor Contracts',
             'BatteryService should cache emitted snapshot');
     });
 
-    test('systemStatsService.js uses GLib.timeout_add_seconds, visibility/lock/setting pause, stale refresh, and resilient sensor scan', async () => {
+    test('systemStatsService.js uses scope.timeoutSeconds, visibility/lock/setting pause, stale refresh, and resilient sensor scan', async () => {
         const src = await readTextFile('extensions/island/services/systemStatsService.js');
 
-        assert(src.includes('GLib.timeout_add_seconds('), 'Should use GLib.timeout_add_seconds for polling');
+        assert(src.includes('scope.timeoutSeconds('), 'Should use ResourceTracker scope.timeoutSeconds for polling');
         assert(src.includes('Main.sessionMode'), 'Should observe Main.sessionMode for lock screen');
         assert(src.includes('isLocked'), 'Should check Main.sessionMode.isLocked');
         assert(src.includes("'updated'"), 'Should connect to Main.sessionMode updated signal');
@@ -387,12 +387,12 @@ describe('services - Timer Coalescing, Lock Pause & Resilient Sensor Contracts',
         assert(src.includes('this._lastSampleTimeMs = this._now()'), 'Should record monotonic sample timestamp after successful sample');
     });
 
-    test('screenRecordingService.js uses GLib.timeout_add_seconds with safe cleanup', async () => {
+    test('screenRecordingService.js uses ResourceTracker.timeoutSeconds with safe cleanup', async () => {
         const src = await readTextFile('extensions/island/services/screenRecordingService.js');
 
-        assert(src.includes('GLib.timeout_add_seconds('), 'Should use GLib.timeout_add_seconds for elapsed timer');
+        assert(src.includes('this._tracker.timeoutSeconds('), 'Should use ResourceTracker timeoutSeconds for elapsed timer');
         assert(!src.includes('this._tracker.timeout(1000'), 'Should not use millisecond GLib.timeout_add for 1s timer');
-        assert(src.includes('GLib.Source.remove('), 'Should remove timeout_add_seconds source in _stopTimer()');
+        assert(src.includes('this._tracker.removeSource('), 'Should remove timeoutSeconds source via ResourceTracker in _stopTimer()');
     });
 });
 

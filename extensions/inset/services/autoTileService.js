@@ -29,71 +29,22 @@ import {
     DEFAULT_RECT_TOLERANCE_PX,
     computePaddedRect,
     dispatchOsdFeedback,
-    hasAnyMaximizeFlag,
     isEligibleWindow,
     isTrackableWindow,
     rectsMatch,
-    sanitizeScaleFactor,
     shouldApplyDockClearance,
 } from '../logic/insetGeometry.js';
+import {
+    InsetGapSettingsReader,
+    extractEligibilityInfo,
+    getMonitorScale,
+    isWindowAnyMaximized,
+    isWindowMoveOrResizeGrab,
+    scheduleUnmaximizeConfirm,
+    unmaximizeWindow,
+} from './insetWindowUtils.js';
 
-const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
 const RELAYOUT_DEBOUNCE_MS = 50;
-const GAP_SETTING_KEYS = [
-    'inset-enabled',
-    'top-gap',
-    'bottom-gap',
-    'side-gap',
-    'inner-gap',
-    'respect-island-top-gap',
-    'island-top-clearance',
-    'respect-dock-gap',
-    'dock-clearance',
-];
-
-function isWindowMoveOrResizeGrab(grabOp) {
-    if (grabOp === undefined || grabOp === null)
-        return false;
-    if (Meta.GrabOp?.NONE !== undefined && grabOp === Meta.GrabOp.NONE)
-        return false;
-    if (Meta.GrabOp?.COMPOSITOR !== undefined && grabOp === Meta.GrabOp.COMPOSITOR)
-        return false;
-    if (Meta.GrabOp?.WAYLAND_POPUP !== undefined && grabOp === Meta.GrabOp.WAYLAND_POPUP)
-        return false;
-    return true;
-}
-
-function isWindowAnyMaximized(metaWindow) {
-    let maximizedFlags = 0;
-    try {
-        if (typeof metaWindow.get_maximized === 'function')
-            maximizedFlags = metaWindow.get_maximized();
-    } catch {
-        maximizedFlags = 0;
-    }
-
-    return hasAnyMaximizeFlag({
-        isMaximized: typeof metaWindow.is_maximized === 'function'
-            ? Boolean(metaWindow.is_maximized())
-            : false,
-        maximizedFlags,
-        maximizedHorizontally: Boolean(metaWindow.maximized_horizontally),
-        maximizedVertically: Boolean(metaWindow.maximized_vertically),
-    });
-}
-
-function unmaximizeWindow(metaWindow) {
-    if (typeof metaWindow.unmaximize !== 'function')
-        return;
-
-    try {
-        metaWindow.unmaximize();
-    } catch {
-        const bothFlags = Meta.MaximizeFlags?.BOTH ??
-            ((Meta.MaximizeFlags?.HORIZONTAL ?? 1) | (Meta.MaximizeFlags?.VERTICAL ?? 2));
-        metaWindow.unmaximize(bothFlags);
-    }
-}
 
 function getWindowId(metaWindow) {
     try {
@@ -103,41 +54,6 @@ function getWindowId(metaWindow) {
         // Fallback below
     }
     return null;
-}
-
-function extractEligibilityInfo(metaWindow) {
-    let transientFor = null;
-    try {
-        transientFor = typeof metaWindow.get_transient_for === 'function'
-            ? metaWindow.get_transient_for()
-            : null;
-    } catch {
-        transientFor = null;
-    }
-
-    return {
-        windowType: typeof metaWindow.get_window_type === 'function'
-            ? metaWindow.get_window_type()
-            : metaWindow.window_type,
-        isFullscreen: typeof metaWindow.is_fullscreen === 'function'
-            ? Boolean(metaWindow.is_fullscreen())
-            : false,
-        isMaximized: isWindowAnyMaximized(metaWindow),
-        isModal: typeof metaWindow.is_modal === 'function'
-            ? Boolean(metaWindow.is_modal())
-            : false,
-        hasTransientFor: Boolean(transientFor),
-        allowsResize: typeof metaWindow.allows_resize === 'function'
-            ? Boolean(metaWindow.allows_resize())
-            : true,
-        isOverrideRedirect: typeof metaWindow.is_override_redirect === 'function'
-            ? Boolean(metaWindow.is_override_redirect())
-            : false,
-        isSkipTaskbar: typeof metaWindow.is_skip_taskbar === 'function'
-            ? Boolean(metaWindow.is_skip_taskbar())
-            : false,
-        isMinimized: Boolean(metaWindow.minimized),
-    };
 }
 
 export class AutoTileService {
@@ -167,23 +83,16 @@ export class AutoTileService {
         this._relayoutPendingWhileApplying = false;
 
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
-        this._cachedGaps = null;
+        this._gapSettings = new InsetGapSettingsReader(this._tracker, this._settings);
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
             this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         });
 
-        for (const key of GAP_SETTING_KEYS) {
-            this._tracker.connect(this._settings, `changed::${key}`, () => {
-                this._cachedGaps = null;
-            });
-        }
-
         this._tracker.addCleanup(() => {
             this._cancelScheduledRelayout();
             this._applyingLayout = false;
             this._relayoutPendingWhileApplying = false;
-            this._cachedGaps = null;
             this._trees.clear();
             this._floatingWindowIds.clear();
             this._detachEnabledListeners();
@@ -220,7 +129,7 @@ export class AutoTileService {
                 return;
             if (!metaWindow || isObjectDisposed(metaWindow))
                 return;
-            if (!isWindowMoveOrResizeGrab(grabOp))
+            if (!isWindowMoveOrResizeGrab(grabOp, Meta.GrabOp))
                 return;
 
             const id = getWindowId(metaWindow);
@@ -416,50 +325,12 @@ export class AutoTileService {
         }
     }
 
-    _readInsetEnabled() {
-        try {
-            if (this._settings.settings_schema?.has_key('inset-enabled'))
-                return Boolean(this._settings.get_boolean('inset-enabled'));
-        } catch {
-            // Fall through to default true
-        }
-        return true;
-    }
-
     _readGapSettings() {
-        if (!this._cachedGaps) {
-            this._cachedGaps = {
-                insetEnabled: this._readInsetEnabled(),
-                topGap: this._settings.get_int('top-gap'),
-                bottomGap: this._settings.get_int('bottom-gap'),
-                sideGap: this._settings.get_int('side-gap'),
-                innerGap: this._settings.get_int('inner-gap'),
-                respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
-                islandTopClearance: this._settings.get_int('island-top-clearance'),
-                respectDockGap: this._settings.get_boolean('respect-dock-gap'),
-                dockClearance: this._settings.get_int('dock-clearance'),
-            };
-        }
-        return this._cachedGaps;
+        return this._gapSettings.read();
     }
 
     _getMonitorScale(monitorIndex) {
-        try {
-            const monitor = this._layoutManager.monitors?.[monitorIndex];
-            if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
-                return sanitizeScaleFactor(monitor.geometry_scale);
-        } catch {
-            // Fall through
-        }
-
-        try {
-            if (typeof this._display.get_monitor_scale === 'function')
-                return sanitizeScaleFactor(this._display.get_monitor_scale(monitorIndex));
-        } catch {
-            // Fall through
-        }
-
-        return 1;
+        return getMonitorScale(this._layoutManager, this._display, monitorIndex);
     }
 
     _isWindowTrackable(metaWindow) {
@@ -760,22 +631,14 @@ export class AutoTileService {
                 }
             };
 
-            if (pendingConfirm.length > 0) {
-                this._tracker.timeout(UNMAXIMIZE_CONFIRM_DELAY_MS, () => {
-                    try {
-                        for (const {metaWindow, targetRect} of pendingConfirm)
-                            this._applyFrameRect(metaWindow, targetRect, {animate: false});
-                    } finally {
-                        finishApply();
-                    }
-                    return false;
-                });
-            } else {
-                this._tracker.idle(() => {
-                    finishApply();
-                    return false;
-                });
-            }
+            scheduleUnmaximizeConfirm(this._tracker, {
+                wasMaximized: pendingConfirm.length > 0,
+                onConfirm: () => {
+                    for (const {metaWindow, targetRect} of pendingConfirm)
+                        this._applyFrameRect(metaWindow, targetRect, {animate: false});
+                },
+                onFinish: finishApply,
+            });
         }
     }
 
@@ -800,7 +663,7 @@ export class AutoTileService {
             }
 
             if (isWindowAnyMaximized(metaWindow))
-                unmaximizeWindow(metaWindow);
+                unmaximizeWindow(metaWindow, Meta.MaximizeFlags);
 
             if (!currentRect || !rectsMatch(currentRect, targetRect, DEFAULT_RECT_TOLERANCE_PX)) {
                 metaWindow.move_resize_frame(
