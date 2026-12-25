@@ -63,12 +63,12 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             '#clipList must not use role="listbox"'
         );
         assert(
-            indexHtml.includes('./styles.css?v=8'),
-            'docs/index.html must bump styles.css cache-busting query param to v=8'
+            /\.\/styles\.css\?v=\d+/.test(indexHtml),
+            'docs/index.html must include a versioned ./styles.css?v=<n> cache-busting query param'
         );
         assert(
-            indexHtml.includes('./app.js?v=11'),
-            'docs/index.html must bump app.js cache-busting query param to v=11'
+            /\.\/app\.js\?v=\d+/.test(indexHtml),
+            'docs/index.html must include a versioned ./app.js?v=<n> cache-busting query param'
         );
     });
 
@@ -232,14 +232,178 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             'docs/app.js MANAGER_EXTS must render Touchpad with a Beta · Experimental badge'
         );
 
+        const shelfMeta = JSON.parse(readRepoFile('extensions', 'shelf', 'metadata.json'));
         const salahMeta = JSON.parse(readRepoFile('extensions', 'salah', 'metadata.json'));
         const touchpadMeta = JSON.parse(readRepoFile('extensions', 'touchpad', 'metadata.json'));
+        assert(shelfMeta.beta === true, 'extensions/shelf/metadata.json must remain beta: true');
+        assert(
+            indexHtml.includes('<tr><td>Shelf (Beta)</td><td>shelf@nomon.local</td>'),
+            'docs/index.html technical reference table must label Shelf as "Shelf (Beta)"'
+        );
         assert(salahMeta.name === 'Nomon Salah', 'extensions/salah/metadata.json name must be "Nomon Salah"');
         assert(salahMeta.experimental === true, 'extensions/salah/metadata.json must remain experimental: true');
         assert(touchpadMeta.name === 'Nomon Touchpad', 'extensions/touchpad/metadata.json name must be "Nomon Touchpad"');
         assert(
             touchpadMeta.beta === true && touchpadMeta.experimental === true,
             'extensions/touchpad/metadata.json must remain beta: true and experimental: true'
+        );
+    });
+
+    test('overlays restore keyboard focus safely on Escape and close-button clicks after inert is applied', () => {
+        const candidateBody = extractFunctionBody(appJs, 'isFocusableCandidate');
+        const restoreBody = extractFunctionBody(appJs, 'restoreFocusSafely');
+        const openFocusBody = extractFunctionBody(appJs, 'openFocusApp');
+        const closeFocusBody = extractFunctionBody(appJs, 'closeFocusApp');
+
+        assert(
+            candidateBody.includes("el.closest('[inert]')"),
+            'isFocusableCandidate must reject elements inside [inert] containers'
+        );
+        assert(
+            restoreBody.includes('el.focus()'),
+            'restoreFocusSafely must focus the first valid focusable candidate'
+        );
+        assert(
+            openFocusBody.includes('focusAppReturnTarget'),
+            'openFocusApp must record focusAppReturnTarget'
+        );
+        assert(
+            closeFocusBody.includes('render()') &&
+            closeFocusBody.includes('restoreFocusSafely(returnTarget, dockFocusItem, islandCompactBtn, getActiveSceneTab())') &&
+            closeFocusBody.indexOf('render()') < closeFocusBody.indexOf('restoreFocusSafely('),
+            'closeFocusApp must restore focus after render() applies inert, with safe fallbacks'
+        );
+        assert(
+            appJs.includes('fappCloseBtn.addEventListener(\'click\', closeFocusApp)'),
+            '#fappCloseBtn must restore focus via closeFocusApp'
+        );
+        assert(
+            /mgrCloseBtn\.addEventListener\('click',\s*\(\)\s*=>\s*\{[\s\S]*?applyScene\('focus'\);[\s\S]*?restoreFocusSafely\(getActiveSceneTab\(\),\s*islandCompactBtn\);/.test(appJs),
+            '#mgrCloseBtn must restore focus to the active .scene-tab after closing Manager'
+        );
+        assert(
+            /islandCloseBtn\.addEventListener\('click',\s*\(\)\s*=>\s*\{[\s\S]*?render\(\);[\s\S]*?restoreFocusSafely\(returnTarget,\s*islandCompactBtn,\s*getActiveSceneTab\(\)\);/.test(appJs),
+            '#islandCloseBtn must restore focus to #islandCompactBtn after closing expanded Island'
+        );
+        assert(
+            /document\.addEventListener\('keydown'[\s\S]*?event\.key !== 'Escape'[\s\S]*?restoreFocusSafely\(fappTagTrigger,\s*fappCloseBtn\)[\s\S]*?closeFocusApp\(\)[\s\S]*?restoreFocusSafely\(returnTarget,\s*islandCompactBtn,\s*getActiveSceneTab\(\)\)[\s\S]*?restoreFocusSafely\(getActiveSceneTab\(\),\s*islandCompactBtn\)/.test(appJs),
+            'document Escape handler must restore focus for #fappTagMenu, #focusAppOverlay, #islandExpanded, and scene overlays'
+        );
+    });
+
+    test('fapp-switcher and scene-tabs implement WAI-ARIA tablist/tabpanel, roving tabindex, and arrow navigation', () => {
+        assert(
+            /<button[^>]*id="fappTabTimer"[^>]*aria-selected="true"[^>]*aria-controls="fappTimerView"[^>]*tabindex="0"/.test(indexHtml),
+            '#fappTabTimer must define aria-controls="fappTimerView" and tabindex="0"'
+        );
+        assert(
+            /<button[^>]*id="fappTabStats"[^>]*aria-selected="false"[^>]*aria-controls="fappStatsView"[^>]*tabindex="-1"/.test(indexHtml),
+            '#fappTabStats must define aria-controls="fappStatsView" and tabindex="-1"'
+        );
+        assert(
+            /<div[^>]*id="fappTimerView"[^>]*role="tabpanel"[^>]*aria-labelledby="fappTabTimer"/.test(indexHtml),
+            '#fappTimerView must define role="tabpanel" and aria-labelledby="fappTabTimer"'
+        );
+        assert(
+            /<div[^>]*id="fappStatsView"[^>]*role="tabpanel"[^>]*aria-labelledby="fappTabStats"/.test(indexHtml),
+            '#fappStatsView must define role="tabpanel" and aria-labelledby="fappTabStats"'
+        );
+        assert(
+            /<div[^>]*id="stage"[^>]*role="tabpanel"[^>]*aria-labelledby="sceneTabFocus"/.test(indexHtml),
+            '#stage must define role="tabpanel" and initial aria-labelledby="sceneTabFocus"'
+        );
+        for (const [id, scene, tabIdx] of [
+            ['sceneTabFocus', 'focus', '0'],
+            ['sceneTabWorkspace', 'workspace', '-1'],
+            ['sceneTabTools', 'tools', '-1'],
+            ['sceneTabManager', 'manager', '-1'],
+            ['sceneTabFullscreen', 'fullscreen', '-1'],
+        ]) {
+            const re = new RegExp(`<button[^>]*id="${id}"[^>]*role="tab"[^>]*aria-controls="stage"[^>]*tabindex="${tabIdx}"[^>]*data-scene="${scene}"`);
+            assert(re.test(indexHtml), `.scene-tab #${id} must define aria-controls="stage" and roving tabindex="${tabIdx}"`);
+        }
+
+        const renderBody = extractFunctionBody(appJs, 'render');
+        assert(
+            renderBody.includes("fappTabTimer.setAttribute('tabindex'") &&
+            renderBody.includes("fappTabStats.setAttribute('tabindex'"),
+            'render() must update roving tabindex on fapp-switcher tabs'
+        );
+        assert(
+            renderBody.includes("tab.setAttribute('tabindex'") &&
+            renderBody.includes("stage.setAttribute('aria-labelledby', activeSceneTabId)"),
+            'render() must update roving tabindex on scene-tabs and dynamic aria-labelledby on #stage'
+        );
+        assert(
+            /fappTabsList[\s\S]*?ArrowRight[\s\S]*?ArrowLeft[\s\S]*?Home[\s\S]*?End/.test(appJs),
+            'fapp-switcher must handle ArrowLeft, ArrowRight, Home, and End keyboard navigation'
+        );
+    });
+
+    test('#fappTagList supports ArrowUp/ArrowDown/Home/End keyboard navigation and aria-pressed groups stay synchronized', () => {
+        const dropdownBody = extractFunctionBody(appJs, 'renderFocusTagDropdown');
+        for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', "' '"]) {
+            assert(
+                dropdownBody.includes(key),
+                `renderFocusTagDropdown must handle ${key} keyboard navigation on #fappTagList options`
+            );
+        }
+        assert(
+            dropdownBody.includes("item.setAttribute('tabindex'"),
+            'renderFocusTagDropdown must manage roving tabindex on #fappTagList options'
+        );
+
+        assert(
+            /<button[^>]*class="clip-filter is-active"[^>]*data-clip-filter="all"[^>]*aria-pressed="true"/.test(indexHtml) &&
+            /<button[^>]*class="clip-filter"[^>]*data-clip-filter="pinned"[^>]*aria-pressed="false"/.test(indexHtml),
+            '.clip-filter buttons must declare initial aria-pressed attributes'
+        );
+        assert(
+            /<button[^>]*class="fapp-phase-btn is-active"[^>]*data-fphase="focus"[^>]*aria-pressed="true"/.test(indexHtml) &&
+            /<button[^>]*class="fapp-phase-btn"[^>]*data-fphase="short_break"[^>]*aria-pressed="false"/.test(indexHtml),
+            '.fapp-phase-btn buttons must declare initial aria-pressed attributes'
+        );
+        assert(
+            /<button[^>]*class="fapp-chip is-active"[^>]*data-faudio="Brown Noise"[^>]*aria-pressed="true"/.test(indexHtml) &&
+            /<button[^>]*class="fapp-chip"[^>]*data-faudio="Off"[^>]*aria-pressed="false"/.test(indexHtml),
+            '.fapp-chip[data-faudio] buttons must declare initial aria-pressed attributes'
+        );
+
+        const renderBody = extractFunctionBody(appJs, 'render');
+        assert(
+            /for \(const btn of fappPhaseBtns\)[\s\S]{0,200}aria-pressed/.test(renderBody),
+            'render() must synchronize aria-pressed on .fapp-phase-btn'
+        );
+        assert(
+            /for \(const btn of fappAudioBtns\)[\s\S]{0,200}aria-pressed/.test(renderBody),
+            'render() must synchronize aria-pressed on .fapp-chip[data-faudio]'
+        );
+        assert(
+            /for \(const btn of clipFilterBtns\)[\s\S]{0,200}aria-pressed/.test(renderBody),
+            'render() must synchronize aria-pressed on .clip-filter'
+        );
+        assert(
+            appJs.includes('clip: \'Search, filter, pin, or copy clipboard entries') &&
+            renderBody.includes('clipOpen ? SCENE_HINTS.clip'),
+            'render() must display the Clip Palette hint in #sceneHint when Clip Palette is active'
+        );
+    });
+
+    test('docs/styles.css enforces single-line quick-switcher, responsive radial-hub, and visible expanded Island scrollbar', () => {
+        assert(
+            /\.quick-switcher\s*\{[\s\S]*?width:\s*max-content;[\s\S]*?max-width:/.test(stylesCss) &&
+            /\.quick-switcher button\s*\{[\s\S]*?white-space:\s*nowrap;/.test(stylesCss),
+            '.quick-switcher must use width: max-content, max-width, and white-space: nowrap on buttons'
+        );
+        assert(
+            /\.radial-hub\s*\{[\s\S]*?max-width:\s*clamp\([\s\S]*?overflow:\s*hidden;/.test(stylesCss) &&
+            /\.radial-hub strong\s*\{[\s\S]*?text-overflow:\s*ellipsis;/.test(stylesCss),
+            '.radial-hub must use responsive clamp() sizing and ellipsis overflow'
+        );
+        assert(
+            /\.island-shell\.is-expanded\s*\{[\s\S]*?scrollbar-width:\s*thin;/.test(stylesCss) &&
+            !/\.island-shell\.is-expanded\s*\{[^}]*scrollbar-width:\s*none;/.test(stylesCss),
+            '.island-shell.is-expanded must show a subtle scrollbar instead of hiding it'
         );
     });
 });

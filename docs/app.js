@@ -30,6 +30,7 @@ const SCENE_HINTS = {
     focus: 'Click the timer to start, or click the bar to expand all controls.',
     workspace: 'Inset tiles windows cleanly between Nomon Island and the dock (micro-capsule paused).',
     tools: 'Hover Convert, Compress, or Archive for sub-arcs, or switch to Clip Palette.',
+    clip: 'Search, filter, pin, or copy clipboard entries, or toggle incognito pause.',
     manager: 'Select any extension to preview it, toggle it on or off, or run quality checks.',
     fullscreen: 'Inset off & fullscreen: dock hides, Focus hides, and Island rests as a micro-capsule.',
 };
@@ -1088,7 +1089,8 @@ function renderManager(options = {}) {
         focusEl.focus();
 }
 
-function renderFocusTagDropdown() {
+function renderFocusTagDropdown(options = {}) {
+    const {focusActive = false} = options;
     fappTagSelected.textContent = state.focusTag;
     fappTagDropdown.classList.toggle('is-open', state.focusTagMenuOpen);
     fappTagTrigger.setAttribute('aria-expanded', String(state.focusTagMenuOpen));
@@ -1097,13 +1099,17 @@ function renderFocusTagDropdown() {
         return;
 
     fappTagList.textContent = '';
-    for (const tag of state.focusTags) {
+    const activeIndex = Math.max(0, state.focusTags.indexOf(state.focusTag));
+    const items = [];
+
+    state.focusTags.forEach((tag, index) => {
         const isActive = tag === state.focusTag;
         const item = document.createElement('button');
         item.type = 'button';
-        item.role = 'option';
+        item.setAttribute('role', 'option');
         item.className = `fapp-dropdown-item${isActive ? ' is-active' : ''}`;
         item.setAttribute('aria-selected', String(isActive));
+        item.setAttribute('tabindex', index === activeIndex ? '0' : '-1');
 
         const label = document.createElement('span');
         label.textContent = tag;
@@ -1117,14 +1123,50 @@ function renderFocusTagDropdown() {
             item.appendChild(check);
         }
 
-        item.addEventListener('click', event => {
-            event.stopPropagation();
+        const selectTag = restoreFocus => {
             state.focusTag = tag;
             state.focusTagMenuOpen = false;
             render();
+            if (restoreFocus)
+                restoreFocusSafely(fappTagTrigger, fappCloseBtn);
+        };
+
+        item.addEventListener('click', event => {
+            event.stopPropagation();
+            selectTag(event.detail === 0);
         });
+        item.addEventListener('keydown', event => {
+            let nextIndex = -1;
+            if (event.key === 'ArrowDown')
+                nextIndex = (index + 1) % items.length;
+            else if (event.key === 'ArrowUp')
+                nextIndex = (index - 1 + items.length) % items.length;
+            else if (event.key === 'Home')
+                nextIndex = 0;
+            else if (event.key === 'End')
+                nextIndex = items.length - 1;
+
+            if (nextIndex >= 0) {
+                event.preventDefault();
+                event.stopPropagation();
+                items.forEach((el, idx) => el.setAttribute('tabindex', idx === nextIndex ? '0' : '-1'));
+                items[nextIndex].focus();
+                return;
+            }
+
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                event.stopPropagation();
+                selectTag(true);
+            }
+        });
+
+        items.push(item);
         fappTagList.appendChild(item);
-    }
+    });
+
+    if (focusActive && items[activeIndex])
+        items[activeIndex].focus();
 }
 
 function addCustomFocusTag() {
@@ -1288,8 +1330,10 @@ function render() {
     setOverlayInteractivity(focusAppOverlay, state.focusAppOpen);
     fappTabTimer.classList.toggle('is-active', state.focusAppTab === 'timer');
     fappTabTimer.setAttribute('aria-selected', String(state.focusAppTab === 'timer'));
+    fappTabTimer.setAttribute('tabindex', state.focusAppTab === 'timer' ? '0' : '-1');
     fappTabStats.classList.toggle('is-active', state.focusAppTab === 'stats');
     fappTabStats.setAttribute('aria-selected', String(state.focusAppTab === 'stats'));
+    fappTabStats.setAttribute('tabindex', state.focusAppTab === 'stats' ? '0' : '-1');
     fappTimerView.hidden = state.focusAppTab !== 'timer';
     fappStatsView.hidden = state.focusAppTab !== 'stats';
 
@@ -1300,11 +1344,17 @@ function render() {
     paneFocusTag.textContent = state.focusTag;
     paneFocusAudio.textContent = state.focusAudio === 'Off' ? 'Sound off' : state.focusAudio;
 
-    for (const btn of fappPhaseBtns)
-        btn.classList.toggle('is-active', btn.dataset.fphase === state.focusPhase);
+    for (const btn of fappPhaseBtns) {
+        const active = btn.dataset.fphase === state.focusPhase;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+    }
     renderFocusTagDropdown();
-    for (const btn of fappAudioBtns)
-        btn.classList.toggle('is-active', btn.dataset.faudio === state.focusAudio);
+    for (const btn of fappAudioBtns) {
+        const active = btn.dataset.faudio === state.focusAudio;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+    }
 
     // Overlays
     const managerOpen = state.scene === 'manager';
@@ -1324,6 +1374,11 @@ function render() {
     clipIncognitoBtn.classList.toggle('is-active', state.clipIncognito);
     clipIncognitoBtn.setAttribute('aria-pressed', String(state.clipIncognito));
     clipIncognitoBanner.classList.toggle('is-visible', state.clipIncognito);
+    for (const btn of clipFilterBtns) {
+        const active = btn.dataset.clipFilter === state.clipFilter;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+    }
     if (clipOpen)
         renderClipList();
 
@@ -1362,12 +1417,51 @@ function render() {
     expandedFocusMode.textContent = state.focusMode === 'companion' ? 'Side' : 'Inline';
 
     // Scene tabs & hint
-    for (const tab of sceneTabs)
-        tab.setAttribute('aria-selected', String(tab.dataset.scene === state.scene));
+    let activeSceneTabId = '';
+    for (const tab of sceneTabs) {
+        const active = tab.dataset.scene === state.scene;
+        tab.setAttribute('aria-selected', String(active));
+        tab.setAttribute('tabindex', active ? '0' : '-1');
+        if (active && tab.id)
+            activeSceneTabId = tab.id;
+    }
+    if (activeSceneTabId)
+        stage.setAttribute('aria-labelledby', activeSceneTabId);
 
     sceneHint.textContent = state.expanded
         ? 'Try Workspaces, Inset / Auto-Tile, Volume mute, or customize the compact pill.'
-        : (SCENE_HINTS[state.scene] || SCENE_HINTS.focus);
+        : (clipOpen ? SCENE_HINTS.clip : (SCENE_HINTS[state.scene] || SCENE_HINTS.focus));
+}
+
+let focusAppReturnTarget = null;
+let islandReturnTarget = null;
+
+function isFocusableCandidate(el) {
+    if (!el || typeof el.focus !== 'function' || !el.isConnected)
+        return false;
+    if (el.disabled || el.hidden)
+        return false;
+    if (el.closest('[inert]') || el.closest('[hidden]'))
+        return false;
+    if (el.closest('.island-expanded') && !state.expanded)
+        return false;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0)
+        return false;
+    return true;
+}
+
+function restoreFocusSafely(...candidates) {
+    for (const el of candidates) {
+        if (isFocusableCandidate(el)) {
+            el.focus();
+            return el;
+        }
+    }
+    return null;
+}
+
+function getActiveSceneTab() {
+    return sceneTabsList.find(tab => tab.dataset.scene === state.scene) || sceneTabsList[0] || null;
 }
 
 function clearInitialIslandCue() {
@@ -1377,16 +1471,20 @@ function clearInitialIslandCue() {
 // Event bindings
 islandCompactBtn.addEventListener('click', () => {
     clearInitialIslandCue();
+    islandReturnTarget = islandCompactBtn;
     state.expanded = true;
     state.micro = false;
     render();
 });
 islandMicroBtn.addEventListener('click', () => applyScene('focus'));
 islandCloseBtn.addEventListener('click', () => {
+    const returnTarget = islandReturnTarget;
+    islandReturnTarget = null;
     state.expanded = false;
     state.editPillOpen = false;
     showToast('Opened Quick Settings');
     render();
+    restoreFocusSafely(returnTarget, islandCompactBtn, getActiveSceneTab());
 });
 expOverviewBtn.addEventListener('click', () => {
     state.expanded = false;
@@ -1509,7 +1607,10 @@ mgrDetailSwitch.addEventListener('click', () => {
 });
 mgrRefreshBtn.addEventListener('click', () => showToast('Refreshed extensions from GNOME Shell'));
 mgrInstallAllBtn.addEventListener('click', () => showToast(`All ${MANAGER_EXTS.length} extensions are up to date`));
-mgrCloseBtn.addEventListener('click', () => applyScene('focus'));
+mgrCloseBtn.addEventListener('click', () => {
+    applyScene('focus');
+    restoreFocusSafely(getActiveSceneTab(), islandCompactBtn);
+});
 mgrUpdateBtn.addEventListener('click', () => {
     const active = MANAGER_EXTS.find(e => e.id === state.selectedMgrId);
     showToast(`${active?.name || 'Extension'} updated`);
@@ -1536,30 +1637,65 @@ function toggleFocusDisplayMode() {
     render();
 }
 
-function openFocusApp() {
+function openFocusApp(triggerEl = null) {
+    const candidate = triggerEl instanceof HTMLElement
+        ? triggerEl
+        : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    focusAppReturnTarget = candidate;
     state.expanded = false;
     state.editPillOpen = false;
     state.focusAppOpen = true;
     render();
 }
 
-capsuleOpenBtn.addEventListener('click', openFocusApp);
-expandedOpenFocusAppBtn.addEventListener('click', openFocusApp);
-dockFocusItem.addEventListener('click', openFocusApp);
-fappCloseBtn.addEventListener('click', () => {
+function closeFocusApp() {
+    const returnTarget = focusAppReturnTarget;
+    focusAppReturnTarget = null;
     state.focusAppOpen = false;
     state.focusTagMenuOpen = false;
     render();
-});
-fappTabTimer.addEventListener('click', () => {
-    state.focusAppTab = 'timer';
-    render();
-});
-fappTabStats.addEventListener('click', () => {
-    state.focusAppTab = 'stats';
-    state.focusTagMenuOpen = false;
-    render();
-});
+    restoreFocusSafely(returnTarget, dockFocusItem, islandCompactBtn, getActiveSceneTab());
+}
+
+capsuleOpenBtn.addEventListener('click', () => openFocusApp(capsuleOpenBtn));
+expandedOpenFocusAppBtn.addEventListener('click', () => openFocusApp(expandedOpenFocusAppBtn));
+dockFocusItem.addEventListener('click', () => openFocusApp(dockFocusItem));
+fappCloseBtn.addEventListener('click', closeFocusApp);
+
+const fappTabsList = [
+    {el: fappTabTimer, tab: 'timer'},
+    {el: fappTabStats, tab: 'stats'},
+];
+for (const entry of fappTabsList) {
+    entry.el.addEventListener('click', () => {
+        state.focusAppTab = entry.tab;
+        if (entry.tab === 'stats')
+            state.focusTagMenuOpen = false;
+        render();
+    });
+    entry.el.addEventListener('keydown', event => {
+        const index = fappTabsList.indexOf(entry);
+        let nextIndex = -1;
+        if (event.key === 'ArrowRight')
+            nextIndex = (index + 1) % fappTabsList.length;
+        else if (event.key === 'ArrowLeft')
+            nextIndex = (index - 1 + fappTabsList.length) % fappTabsList.length;
+        else if (event.key === 'Home')
+            nextIndex = 0;
+        else if (event.key === 'End')
+            nextIndex = fappTabsList.length - 1;
+
+        if (nextIndex >= 0) {
+            event.preventDefault();
+            const next = fappTabsList[nextIndex];
+            state.focusAppTab = next.tab;
+            if (next.tab === 'stats')
+                state.focusTagMenuOpen = false;
+            render();
+            next.el.focus();
+        }
+    });
+}
 fappToggleBtn.addEventListener('click', toggleFocus);
 fappResetBtn.addEventListener('click', resetFocus);
 fappSkipBtn.addEventListener('click', skipPhase);
@@ -1567,8 +1703,20 @@ for (const btn of fappPhaseBtns)
     btn.addEventListener('click', () => setFocusPhase(btn.dataset.fphase));
 fappTagTrigger.addEventListener('click', event => {
     event.stopPropagation();
+    const isKeyboard = event.detail === 0;
     state.focusTagMenuOpen = !state.focusTagMenuOpen;
     render();
+    if (state.focusTagMenuOpen && isKeyboard)
+        renderFocusTagDropdown({focusActive: true});
+});
+fappTagTrigger.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        state.focusTagMenuOpen = true;
+        render();
+        renderFocusTagDropdown({focusActive: true});
+    }
 });
 fappTagMenu.addEventListener('click', event => {
     event.stopPropagation();
@@ -1614,8 +1762,11 @@ clipClearBtn.addEventListener('click', () => {
 for (const btn of clipFilterBtns) {
     btn.addEventListener('click', () => {
         state.clipFilter = btn.dataset.clipFilter;
-        for (const other of clipFilterBtns)
-            other.classList.toggle('is-active', other === btn);
+        for (const other of clipFilterBtns) {
+            const active = other === btn;
+            other.classList.toggle('is-active', active);
+            other.setAttribute('aria-pressed', String(active));
+        }
         renderClipList();
     });
 }
@@ -1672,15 +1823,19 @@ document.addEventListener('keydown', event => {
     if (state.focusTagMenuOpen) {
         state.focusTagMenuOpen = false;
         render();
+        restoreFocusSafely(fappTagTrigger, fappCloseBtn);
     } else if (state.focusAppOpen) {
-        state.focusAppOpen = false;
-        render();
+        closeFocusApp();
     } else if (state.expanded) {
+        const returnTarget = islandReturnTarget;
+        islandReturnTarget = null;
         state.expanded = false;
         state.editPillOpen = false;
         render();
+        restoreFocusSafely(returnTarget, islandCompactBtn, getActiveSceneTab());
     } else if (state.scene === 'tools' || state.scene === 'manager' || state.fullscreen || state.micro) {
         applyScene('focus');
+        restoreFocusSafely(getActiveSceneTab(), islandCompactBtn);
     }
 });
 

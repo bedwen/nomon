@@ -17,7 +17,7 @@
   <meta name="twitter:description" content="Eight GNOME Shell extensions and two native GTK 4 apps for top-bar control, window tiling, file actions, clipboard history, drag-and-drop shelf, focus sessions, offline prayer times, and touchpad controls. Offline by default with zero telemetry or external dependencies.">
   <meta name="twitter:image" content="https://bedwen.github.io/nomon/assets/wallpaper.jpg">
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=8">
+  <link rel="stylesheet" href="./styles.css?v=9">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -62,7 +62,7 @@ make install</code></pre>
 
         <div class="hero-stage-grid">
           <div class="stage-column">
-            <div class="stage-frame" id="stage" aria-label="Interactive Nomon desktop preview">
+            <div class="stage-frame" id="stage" role="tabpanel" aria-labelledby="sceneTabFocus">
           <div class="radial-toast" id="stageToast" role="status" aria-live="polite"></div>
 
           <!-- Top Cluster: Real Nomon Island + Companion Focus Capsule -->
@@ -341,11 +341,11 @@ make install</code></pre>
             </div>
             <div class="clip-incognito-banner" id="clipIncognitoBanner">Incognito active: new copies are paused</div>
             <div class="clip-filters" role="group" aria-label="Filter clipboard">
-              <button class="clip-filter is-active" type="button" data-clip-filter="all">All</button>
-              <button class="clip-filter" type="button" data-clip-filter="pinned">Pinned</button>
-              <button class="clip-filter" type="button" data-clip-filter="image">Images</button>
-              <button class="clip-filter" type="button" data-clip-filter="link">Links</button>
-              <button class="clip-filter" type="button" data-clip-filter="color">Colors</button>
+              <button class="clip-filter is-active" type="button" data-clip-filter="all" aria-pressed="true">All</button>
+              <button class="clip-filter" type="button" data-clip-filter="pinned" aria-pressed="false">Pinned</button>
+              <button class="clip-filter" type="button" data-clip-filter="image" aria-pressed="false">Images</button>
+              <button class="clip-filter" type="button" data-clip-filter="link" aria-pressed="false">Links</button>
+              <button class="clip-filter" type="button" data-clip-filter="color" aria-pressed="false">Colors</button>
             </div>
             <div class="clip-list" id="clipList" role="list" aria-label="Clipboard entries"></div>
             <div class="clip-footer">
@@ -434,18 +434,18 @@ make install</code></pre>
               <div class="fapp-headerbar">
                 <span aria-hidden="true"></span>
                 <div class="fapp-switcher" role="tablist" aria-label="Focus app views">
-                  <button type="button" role="tab" class="fapp-switch-btn is-active" id="fappTabTimer" aria-selected="true">Timer</button>
+                  <button type="button" role="tab" class="fapp-switch-btn is-active" id="fappTabTimer" aria-selected="true" aria-controls="fappTimerView" tabindex="0">Timer</button>
                   <span class="fapp-sep" aria-hidden="true">|</span>
-                  <button type="button" role="tab" class="fapp-switch-btn" id="fappTabStats" aria-selected="false">Statistics</button>
+                  <button type="button" role="tab" class="fapp-switch-btn" id="fappTabStats" aria-selected="false" aria-controls="fappStatsView" tabindex="-1">Statistics</button>
                 </div>
                 <button class="mgr-close-btn" type="button" id="fappCloseBtn" aria-label="Close Nomon Focus app">×</button>
               </div>
 
-              <div class="fapp-body" id="fappTimerView">
+              <div class="fapp-body" id="fappTimerView" role="tabpanel" aria-labelledby="fappTabTimer">
                 <div class="fapp-phase-bar" role="group" aria-label="Timer phase">
-                  <button type="button" class="fapp-phase-btn is-active" data-fphase="focus">Focus</button>
-                  <button type="button" class="fapp-phase-btn" data-fphase="short_break">Short Break</button>
-                  <button type="button" class="fapp-phase-btn" data-fphase="long_break">Long Break</button>
+                  <button type="button" class="fapp-phase-btn is-active" data-fphase="focus" aria-pressed="true">Focus</button>
+                  <button type="button" class="fapp-phase-btn" data-fphase="short_break" aria-pressed="false">Short Break</button>
+                  <button type="button" class="fapp-phase-btn" data-fphase="long_break" aria-pressed="false">Long Break</button>
                 </div>
 
                 <div class="fapp-ring-wrap">
@@ -490,16 +490,16 @@ make install</code></pre>
                 <div class="fapp-section">
                   <span class="fapp-card-label">Ambient Sound</span>
                   <div class="fapp-chip-row" id="fappAudioRow">
-                    <button type="button" class="fapp-chip" data-faudio="Off">Off</button>
-                    <button type="button" class="fapp-chip is-active" data-faudio="Brown Noise">Brown Noise</button>
-                    <button type="button" class="fapp-chip" data-faudio="Pink Noise">Pink Noise</button>
-                    <button type="button" class="fapp-chip" data-faudio="Soft Rain">Soft Rain</button>
-                    <button type="button" class="fapp-chip" data-faudio="Gentle Wind">Gentle Wind</button>
+                    <button type="button" class="fapp-chip" data-faudio="Off" aria-pressed="false">Off</button>
+                    <button type="button" class="fapp-chip is-active" data-faudio="Brown Noise" aria-pressed="true">Brown Noise</button>
+                    <button type="button" class="fapp-chip" data-faudio="Pink Noise" aria-pressed="false">Pink Noise</button>
+                    <button type="button" class="fapp-chip" data-faudio="Soft Rain" aria-pressed="false">Soft Rain</button>
+                    <button type="button" class="fapp-chip" data-faudio="Gentle Wind" aria-pressed="false">Gentle Wind</button>
                   </div>
                 </div>
               </div>
 
-              <div class="fapp-body" id="fappStatsView" hidden>
+              <div class="fapp-body" id="fappStatsView" role="tabpanel" aria-labelledby="fappTabStats" hidden>
                 <div class="fapp-kpi-grid">
                   <div class="fapp-kpi"><strong>1h 40m</strong><span>Today</span></div>
                   <div class="fapp-kpi"><strong>18</strong><span>Sessions</span></div>
@@ -570,11 +570,11 @@ make install</code></pre>
 
           <div class="stage-bar">
             <div class="scene-tabs" role="tablist" aria-label="Desktop scenes">
-              <button class="scene-tab" type="button" role="tab" aria-selected="true" data-scene="focus">Island &amp; Focus</button>
-              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="workspace">Inset Tiling</button>
-              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="tools">File &amp; Clip</button>
-              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="manager">Manager</button>
-              <button class="scene-tab" type="button" role="tab" aria-selected="false" data-scene="fullscreen">Fullscreen</button>
+              <button class="scene-tab" id="sceneTabFocus" type="button" role="tab" aria-selected="true" aria-controls="stage" tabindex="0" data-scene="focus">Island &amp; Focus</button>
+              <button class="scene-tab" id="sceneTabWorkspace" type="button" role="tab" aria-selected="false" aria-controls="stage" tabindex="-1" data-scene="workspace">Inset Tiling</button>
+              <button class="scene-tab" id="sceneTabTools" type="button" role="tab" aria-selected="false" aria-controls="stage" tabindex="-1" data-scene="tools">File &amp; Clip</button>
+              <button class="scene-tab" id="sceneTabManager" type="button" role="tab" aria-selected="false" aria-controls="stage" tabindex="-1" data-scene="manager">Manager</button>
+              <button class="scene-tab" id="sceneTabFullscreen" type="button" role="tab" aria-selected="false" aria-controls="stage" tabindex="-1" data-scene="fullscreen">Fullscreen</button>
             </div>
             <p class="scene-hint" id="sceneHint" role="status" aria-live="polite">Click the timer to start, or click the bar to expand all controls.</p>
           </div>
@@ -833,7 +833,7 @@ make install</code></pre>
                   <tr><td>File</td><td>file@nomon.local</td><td>org.nomon.File</td><td>Super + Right-Click</td></tr>
                   <tr><td>Clip</td><td>clip@nomon.local</td><td>org.nomon.Clip</td><td>&lt;Super&gt;v</td></tr>
                   <tr><td>Focus</td><td>focus@nomon.local</td><td>org.nomon.Focus</td><td>&lt;Super&gt;&lt;Alt&gt;f</td></tr>
-                  <tr><td>Shelf</td><td>shelf@nomon.local</td><td>org.nomon.Shelf</td><td>Drag &amp; drop / Island</td></tr>
+                  <tr><td>Shelf (Beta)</td><td>shelf@nomon.local</td><td>org.nomon.Shelf</td><td>Drag &amp; drop / Island</td></tr>
                   <tr><td>Salah (Experimental)</td><td>salah@nomon.local</td><td>org.nomon.Salah</td><td>D-Bus / Island card</td></tr>
                   <tr><td>Touchpad (Beta · Experimental)</td><td>touchpad@nomon.local</td><td>nomon-touchpad</td><td>&lt;Super&gt;z</td></tr>
                   <tr><td>Manager</td><td>local.nomon.Manager</td><td>GTK 4 / Adw</td><td>make ui</td></tr>
@@ -921,6 +921,6 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
     </div>
   </footer>
 
-  <script type="module" src="./app.js?v=11"></script>
+  <script type="module" src="./app.js?v=12"></script>
 </body>
 </html>
