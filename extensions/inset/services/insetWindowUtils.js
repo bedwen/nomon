@@ -1,0 +1,241 @@
+/**
+ * extensions/inset/services/insetWindowUtils.js
+ *
+ * Shared Meta.Window inspection/unmaximize helpers, cached gap GSettings
+ * reader, and Wayland unmaximize confirmation scheduler reused by both
+ * WindowInsetService and AutoTileService.
+ *
+ * Zero static GNOME Shell (`resource:///`), `gi://Meta`, or `../lib/shared/`
+ * imports so this module can be directly unit-tested in standalone GJS.
+ */
+
+import {
+    hasAnyMaximizeFlag,
+    sanitizeScaleFactor,
+} from '../logic/insetGeometry.js';
+
+export const UNMAXIMIZE_CONFIRM_DELAY_MS = 80;
+
+export const GAP_SETTING_KEYS = Object.freeze([
+    'inset-enabled',
+    'top-gap',
+    'bottom-gap',
+    'side-gap',
+    'inner-gap',
+    'respect-island-top-gap',
+    'island-top-clearance',
+    'respect-dock-gap',
+    'dock-clearance',
+]);
+
+/**
+ * Returns true when `grabOp` represents an interactive window move or resize
+ * grab rather than NONE, COMPOSITOR, or WAYLAND_POPUP.
+ */
+export function isWindowMoveOrResizeGrab(grabOp, grabOpEnum = null) {
+    if (grabOp === undefined || grabOp === null)
+        return false;
+    if (grabOpEnum?.NONE !== undefined && grabOp === grabOpEnum.NONE)
+        return false;
+    if (grabOpEnum?.COMPOSITOR !== undefined && grabOp === grabOpEnum.COMPOSITOR)
+        return false;
+    if (grabOpEnum?.WAYLAND_POPUP !== undefined && grabOp === grabOpEnum.WAYLAND_POPUP)
+        return false;
+    return true;
+}
+
+/**
+ * Returns true if `metaWindow` is maximized horizontally, vertically, or both.
+ */
+export function isWindowAnyMaximized(metaWindow) {
+    let maximizedFlags = 0;
+    try {
+        if (typeof metaWindow.get_maximized === 'function')
+            maximizedFlags = metaWindow.get_maximized();
+    } catch {
+        maximizedFlags = 0;
+    }
+
+    return hasAnyMaximizeFlag({
+        isMaximized: typeof metaWindow.is_maximized === 'function'
+            ? Boolean(metaWindow.is_maximized())
+            : false,
+        maximizedFlags,
+        maximizedHorizontally: Boolean(metaWindow.maximized_horizontally),
+        maximizedVertically: Boolean(metaWindow.maximized_vertically),
+    });
+}
+
+/**
+ * Unmaximizes a Meta.Window compatibly across Mutter 49+/50 (0-argument
+ * `unmaximize()`) and older Mutter versions requiring `Meta.MaximizeFlags.BOTH`.
+ */
+export function unmaximizeWindow(metaWindow, maximizeFlagsEnum = null) {
+    if (typeof metaWindow?.unmaximize !== 'function')
+        return;
+
+    try {
+        // Mutter 49+/50 removed the flags parameter from unmaximize().
+        metaWindow.unmaximize();
+    } catch {
+        const bothFlags = maximizeFlagsEnum?.BOTH ??
+            ((maximizeFlagsEnum?.HORIZONTAL ?? 1) | (maximizeFlagsEnum?.VERTICAL ?? 2));
+        metaWindow.unmaximize(bothFlags);
+    }
+}
+
+/**
+ * Extracts a plain eligibility descriptor from a Meta.Window for pure
+ * `isTrackableWindow` / `isEligibleWindow` checks.
+ */
+export function extractEligibilityInfo(metaWindow) {
+    let transientFor = null;
+    try {
+        transientFor = typeof metaWindow.get_transient_for === 'function'
+            ? metaWindow.get_transient_for()
+            : null;
+    } catch {
+        transientFor = null;
+    }
+
+    return {
+        windowType: typeof metaWindow.get_window_type === 'function'
+            ? metaWindow.get_window_type()
+            : metaWindow.window_type,
+        isFullscreen: typeof metaWindow.is_fullscreen === 'function'
+            ? Boolean(metaWindow.is_fullscreen())
+            : false,
+        isMaximized: isWindowAnyMaximized(metaWindow),
+        isModal: typeof metaWindow.is_modal === 'function'
+            ? Boolean(metaWindow.is_modal())
+            : false,
+        hasTransientFor: Boolean(transientFor),
+        allowsResize: typeof metaWindow.allows_resize === 'function'
+            ? Boolean(metaWindow.allows_resize())
+            : true,
+        isOverrideRedirect: typeof metaWindow.is_override_redirect === 'function'
+            ? Boolean(metaWindow.is_override_redirect())
+            : false,
+        isSkipTaskbar: typeof metaWindow.is_skip_taskbar === 'function'
+            ? Boolean(metaWindow.is_skip_taskbar())
+            : false,
+        isMinimized: Boolean(metaWindow.minimized),
+    };
+}
+
+/**
+ * Resolves the sanitized HiDPI geometry scale factor for a monitor index.
+ */
+export function getMonitorScale(layoutManager, display, monitorIndex) {
+    try {
+        const monitor = layoutManager?.monitors?.[monitorIndex];
+        if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
+            return sanitizeScaleFactor(monitor.geometry_scale);
+    } catch {
+        // Fall through
+    }
+
+    try {
+        if (typeof display?.get_monitor_scale === 'function')
+            return sanitizeScaleFactor(display.get_monitor_scale(monitorIndex));
+    } catch {
+        // Fall through
+    }
+
+    return 1;
+}
+
+/**
+ * Cached reader for Nomon Inset gap/clearance GSettings keys with automatic
+ * invalidation whenever any watched key changes or the tracker disposes.
+ */
+export class InsetGapSettingsReader {
+    constructor(tracker, settings) {
+        this._settings = settings;
+        this._cachedGaps = null;
+        this._insetEnabled = this._readInsetEnabled();
+
+        for (const key of GAP_SETTING_KEYS) {
+            if (key === 'inset-enabled' &&
+                this._settings.settings_schema &&
+                !this._settings.settings_schema.has_key('inset-enabled')) {
+                continue;
+            }
+            tracker.connect(this._settings, `changed::${key}`, () => {
+                if (key === 'inset-enabled')
+                    this._insetEnabled = this._readInsetEnabled();
+                this._cachedGaps = null;
+            });
+        }
+
+        tracker.addCleanup(() => {
+            this._cachedGaps = null;
+        });
+    }
+
+    _readInsetEnabled() {
+        try {
+            if (!this._settings.settings_schema || this._settings.settings_schema.has_key('inset-enabled'))
+                return Boolean(this._settings.get_boolean('inset-enabled'));
+        } catch {
+            // Fall through to default true
+        }
+        return true;
+    }
+
+    isInsetEnabled() {
+        return this._insetEnabled;
+    }
+
+    invalidate() {
+        this._insetEnabled = this._readInsetEnabled();
+        this._cachedGaps = null;
+    }
+
+    read() {
+        if (!this._cachedGaps) {
+            this._cachedGaps = {
+                insetEnabled: this._insetEnabled,
+                topGap: this._settings.get_int('top-gap'),
+                bottomGap: this._settings.get_int('bottom-gap'),
+                sideGap: this._settings.get_int('side-gap'),
+                innerGap: this._settings.get_int('inner-gap'),
+                respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
+                islandTopClearance: this._settings.get_int('island-top-clearance'),
+                respectDockGap: this._settings.get_boolean('respect-dock-gap'),
+                dockClearance: this._settings.get_int('dock-clearance'),
+            };
+        }
+        return this._cachedGaps;
+    }
+}
+
+/**
+ * Schedules Wayland post-unmaximize bounds confirmation (capped at 80ms) or
+ * an idle guard release when the window was not maximized.
+ */
+export function scheduleUnmaximizeConfirm(tracker, {
+    wasMaximized = false,
+    onConfirm = null,
+    onFinish = null,
+    onError = null,
+    delayMs = UNMAXIMIZE_CONFIRM_DELAY_MS,
+} = {}) {
+    if (wasMaximized) {
+        return tracker.timeout(delayMs, () => {
+            try {
+                onConfirm?.();
+            } catch (err) {
+                onError?.(err);
+            } finally {
+                onFinish?.();
+            }
+            return false;
+        });
+    }
+
+    return tracker.idle(() => {
+        onFinish?.();
+        return false;
+    });
+}

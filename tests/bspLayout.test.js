@@ -348,7 +348,7 @@ describe('bspLayout: reconciliation & edge cases', () => {
         assert(autoTileSrc.includes('_isWindowInActiveWorkspaceTree'), 'AutoTileService must distinguish active workspace trees from inactive ones');
 
         // GSettings caching and single clearances lookup outside per-monitor loop
-        assert(autoTileSrc.includes('_cachedGaps'), 'AutoTileService must cache GSettings gap values');
+        assert(autoTileSrc.includes('InsetGapSettingsReader'), 'AutoTileService must cache GSettings gap values via InsetGapSettingsReader');
         assert(autoTileSrc.includes('this._getMonitorLayoutInfo(monitorIndex, gaps, envClearances)'),
             'AutoTileService must pass pre-fetched envClearances into per-monitor loop');
     });

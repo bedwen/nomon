@@ -6,8 +6,6 @@
  * expose a one-click stop() command.
  */
 
-import GLib from 'gi://GLib';
-
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export class ScreenRecordingService {
@@ -35,14 +33,14 @@ export class ScreenRecordingService {
             if (!this._timerId) {
                 this._seconds = 0;
                 this._emit(true);
-                this._timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+                this._timerId = this._tracker.timeoutSeconds(1, () => {
                     if (this._tracker.disposed) {
                         this._timerId = 0;
-                        return GLib.SOURCE_REMOVE;
+                        return false;
                     }
                     this._seconds += 1;
                     this._emit(true);
-                    return GLib.SOURCE_CONTINUE;
+                    return true;
                 });
             }
         } else {
@@ -56,11 +54,7 @@ export class ScreenRecordingService {
         if (this._timerId) {
             const id = this._timerId;
             this._timerId = 0;
-            try {
-                GLib.Source.remove(id);
-            } catch {
-                // Source already removed
-            }
+            this._tracker.removeSource(id);
         }
     }
 

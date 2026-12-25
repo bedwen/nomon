@@ -11,12 +11,14 @@
  *   and acceptDrop.
  * - Animates exclusively with GPU-composited properties (opacity, scale_x,
  *   scale_y, translation_y) — never eases x, y, width, or height.
+ * - Delegates Meta.Selection DND payload transfers to the injected
+ *   DndTransferService (which streams via `new BoundedOutputStream(...)`,
+ *   enforces `_transferInFlight` single-flight + timeout via ResourceTracker
+ *   instead of raw `GLib.timeout_add(...)`, and parses text via
+ *   `parseDroppedPayloadText(...)`).
  */
 
 import Clutter from 'gi://Clutter';
-import Gio from 'gi://Gio';
-import GLib from 'gi://GLib';
-import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
@@ -34,7 +36,6 @@ import {
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
 } from '../logic/shelfDropLogic.js';
-import {BoundedOutputStream} from './boundedOutputStream.js';
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
 const DRAWER_ANIM_MS = 160;
@@ -42,17 +43,6 @@ const FALLBACK_STRIP_WIDTH = 360;
 const FALLBACK_STRIP_HEIGHT = 48;
 const FALLBACK_DRAWER_WIDTH = 360;
 const FALLBACK_DRAWER_HEIGHT = 74;
-const MAX_DND_TEXT_BYTES = 256 * 1024;
-const MAX_DND_IMAGE_BYTES = 25 * 1024 * 1024;
-const DND_TRANSFER_TIMEOUT_MS = 4000;
-const PREFERRED_DND_MIMES = Object.freeze([
-    'text/uri-list',
-    'image/png',
-    'image/jpeg',
-    'text/plain;charset=utf-8',
-    'text/plain',
-]);
-const textDecoder = new TextDecoder('utf-8');
 
 function iconNameForDropSlot(item) {
     if (!item)
@@ -79,6 +69,8 @@ export class ShelfDropOverlay {
         onDropFileUri = null,
         onDropText = null,
         onDropImageBase64 = null,
+        readSelectionDndPayload = null,
+        cancelActiveTransfer = null,
     } = {}) {
         this._tracker = tracker;
         this._getAnchorRect = getAnchorRect;
@@ -88,6 +80,8 @@ export class ShelfDropOverlay {
         this._onDropFileUri = onDropFileUri;
         this._onDropText = onDropText;
         this._onDropImageBase64 = onDropImageBase64;
+        this._readSelectionDndPayloadFn = readSelectionDndPayload;
+        this._cancelActiveTransferFn = cancelActiveTransfer;
 
         this._machine = new ShelfDragStateMachine();
         this._available = false;
@@ -104,9 +98,6 @@ export class ShelfDropOverlay {
         this._drawer = null;
         this._slotActors = [];
         this._lastDrawerRect = null;
-        this._transferInFlight = false;
-        this._activeTransferCancellable = null;
-        this._activeTransferTimeoutId = 0;
         this._destroyed = false;
 
         this._tracker.addCleanup(() => {
@@ -231,27 +222,7 @@ export class ShelfDropOverlay {
     }
 
     _cancelActiveTransfer() {
-        const timeoutId = this._activeTransferTimeoutId;
-        this._activeTransferTimeoutId = 0;
-        if (timeoutId) {
-            try {
-                GLib.Source.remove(timeoutId);
-            } catch {
-                // Source already removed
-            }
-        }
-
-        const cancellable = this._activeTransferCancellable;
-        this._activeTransferCancellable = null;
-        this._transferInFlight = false;
-        if (cancellable) {
-            try {
-                cancellable.cancel();
-            } catch {
-                // Already cancelled
-            }
-            this._tracker.releaseCancellable(cancellable);
-        }
+        this._cancelActiveTransferFn?.();
     }
 
     _unmountOverlay() {
@@ -594,126 +565,15 @@ export class ShelfDropOverlay {
     }
 
     _readSelectionDndPayload(slotIndex) {
-        if (!this._isAlive() || !this._available || this._transferInFlight)
+        if (!this._isAlive() || !this._available || typeof this._readSelectionDndPayloadFn !== 'function')
             return false;
 
-        const selection = globalThis.global?.display?.get_selection?.() ?? null;
-        if (!selection ||
-            typeof selection.get_mimetypes !== 'function' ||
-            typeof selection.transfer_async !== 'function') {
-            return false;
-        }
-
-        const selectionType = Meta.SelectionType?.SELECTION_DND;
-        if (selectionType === undefined)
-            return false;
-
-        let availableMimes;
-        try {
-            availableMimes = selection.get_mimetypes(selectionType) ?? [];
-        } catch {
-            return false;
-        }
-
-        const chosenMime = PREFERRED_DND_MIMES.find(mime => availableMimes.includes(mime));
-        if (!chosenMime)
-            return false;
-
-        const isImage = chosenMime === 'image/png' || chosenMime === 'image/jpeg';
-        const maxBytes = isImage ? MAX_DND_IMAGE_BYTES : MAX_DND_TEXT_BYTES;
-        const cancellable = this._tracker.createCancellable();
-        const stream = new BoundedOutputStream(maxBytes, cancellable);
-        this._transferInFlight = true;
-        this._activeTransferCancellable = cancellable;
-
-        let timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DND_TRANSFER_TIMEOUT_MS, () => {
-            if (this._activeTransferTimeoutId === timeoutId)
-                this._activeTransferTimeoutId = 0;
-            timeoutId = 0;
-            try {
-                cancellable.cancel();
-            } catch {
-                // Already cancelled
-            }
-            return GLib.SOURCE_REMOVE;
-        });
-        this._activeTransferTimeoutId = timeoutId;
-
-        const cleanupTransfer = () => {
-            const activeTimeout = timeoutId;
-            timeoutId = 0;
-            if (activeTimeout) {
-                if (this._activeTransferTimeoutId === activeTimeout)
-                    this._activeTransferTimeoutId = 0;
-                try {
-                    GLib.Source.remove(activeTimeout);
-                } catch {
-                    // Source already removed
-                }
-            }
-            if (this._activeTransferCancellable === cancellable) {
-                this._activeTransferCancellable = null;
-                this._transferInFlight = false;
-            }
-            this._tracker.releaseCancellable(cancellable);
-        };
-
-        try {
-            selection.transfer_async(selectionType, chosenMime, stream, cancellable, (sel, res) => {
-                let rawBytes = null;
-                try {
-                    sel.transfer_finish(res);
-                    if (!stream.exceeded)
-                        rawBytes = stream.toUint8Array();
-                } catch {
-                    return;
-                } finally {
-                    try {
-                        stream.close(null);
-                    } catch {
-                        // Stream already closed
-                    }
-                    cleanupTransfer();
-                }
-
-                if (!this._isAlive() || !this._available || stream.exceeded || !rawBytes || rawBytes.length === 0)
-                    return;
-
-                if (isImage) {
-                    if (rawBytes.length > MAX_DND_IMAGE_BYTES)
-                        return;
-                    const base64Data = GLib.base64_encode(rawBytes);
-                    const label = chosenMime === 'image/jpeg' ? 'Dropped image.jpg' : 'Dropped image.png';
-                    this._onDropImageBase64?.(chosenMime, base64Data, label, slotIndex);
-                    return;
-                }
-
-                if (rawBytes.length > MAX_DND_TEXT_BYTES)
-                    return;
-                const decodedText = textDecoder.decode(rawBytes);
-                const parsed = parseDroppedPayloadText(decodedText, MAX_SHELF_SLOTS);
-                if (parsed.kind === 'file') {
-                    for (const uri of parsed.values)
-                        this._onDropFileUri?.(uri, slotIndex);
-                } else if (parsed.kind === 'text') {
-                    this._onDropText?.(parsed.values[0], slotIndex);
-                }
-            });
-            return true;
-        } catch {
-            try {
-                cancellable.cancel();
-            } catch {
-                // Already cancelled
-            }
-            try {
-                stream.close(null);
-            } catch {
-                // Stream already closed
-            }
-            cleanupTransfer();
-            return false;
-        }
+        return Boolean(this._readSelectionDndPayloadFn(slotIndex, {
+            isAvailable: () => this._isAlive() && this._available,
+            onDropFileUri: this._onDropFileUri,
+            onDropText: this._onDropText,
+            onDropImageBase64: this._onDropImageBase64,
+        }));
     }
 
     _acceptDropPayload(source, slotIndex) {

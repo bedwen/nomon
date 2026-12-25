@@ -363,31 +363,31 @@ export class IslandRevealController {
         return this._fullscreen.isPointerHoldingReveal(options);
     }
 
+    _canCollapseToMicro({checkHover = false} = {}) {
+        if (!this._hasLivePill())
+            return false;
+        if (checkHover && this._getPill().hover)
+            return false;
+        return Boolean(
+            this.isMicroPillMode() &&
+            this._state.mode === 'compact' &&
+            !this._state.isMicroCapsule &&
+            !this._state.inOverview &&
+            !this._state.menuOpen &&
+            !this._state.shelfDragActive &&
+            !this.hiddenForFullscreen &&
+            !this._fullscreenState.isRevealed
+        );
+    }
+
     scheduleMicroCollapse(delayMs = MICRO_CAPSULE_COLLAPSE_DELAY_MS, {retryCount = 0} = {}) {
         this.cancelMicroCollapseTimer();
-        if (!this._hasLivePill() ||
-            !this.isMicroPillMode() ||
-            this._state.mode !== 'compact' ||
-            this._state.isMicroCapsule ||
-            this._state.inOverview ||
-            this._state.menuOpen ||
-            this._state.shelfDragActive ||
-            this.hiddenForFullscreen ||
-            this._fullscreenState.isRevealed)
+        if (!this._canCollapseToMicro())
             return;
 
         this._microCollapseTimer = this._scope.timeout(delayMs, () => {
             this._microCollapseTimer = 0;
-            if (!this._hasLivePill() ||
-                this._getPill().hover ||
-                !this.isMicroPillMode() ||
-                this._state.mode !== 'compact' ||
-                this._state.isMicroCapsule ||
-                this._state.inOverview ||
-                this._state.menuOpen ||
-                this._state.shelfDragActive ||
-                this.hiddenForFullscreen ||
-                this._fullscreenState.isRevealed)
+            if (!this._canCollapseToMicro({checkHover: true}))
                 return false;
             if (this.isPointerInPillOrTopMargin()) {
                 if (retryCount + 1 < MAX_MICRO_COLLAPSE_DEAD_ZONE_RETRIES) {

@@ -7,6 +7,7 @@
  * teardown in disable().
  */
 
+import Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -23,6 +24,7 @@ import {BatteryService} from './services/batteryService.js';
 import {ClockService} from './services/clockService.js';
 import {CompanionRegistry, createCompanionDescriptors} from './services/companionRegistry.js';
 import {DndService} from './services/dndService.js';
+import {DndTransferService} from './services/dndTransferService.js';
 import {FocusExtensionService} from './services/focusExtensionService.js';
 import {FullscreenService} from './services/fullscreenService.js';
 import {InsetExtensionService} from './services/insetExtensionService.js';
@@ -369,6 +371,10 @@ export default class DynamicIslandExtension extends Extension {
             },
         });
 
+        const dndTransferService = new DndTransferService(this._tracker, {
+            selectionType: Meta.SelectionType?.SELECTION_DND,
+        });
+
         shelfDropOverlay = new ShelfDropOverlay(this._tracker, {
             getAnchorRect: () => shell?.getHostAnchor(),
             getMonitorRect: () => Main.layoutManager?.primaryMonitor ?? null,
@@ -386,6 +392,9 @@ export default class DynamicIslandExtension extends Extension {
             onDropText: (text, slotIndex) => companions?.getService('shelf')?.addText(text, slotIndex),
             onDropImageBase64: (mimeType, base64, label, slotIndex) =>
                 companions?.getService('shelf')?.addImageBase64(mimeType, base64, label, slotIndex),
+            readSelectionDndPayload: (slotIndex, callbacks) =>
+                dndTransferService.readSelectionDndPayload(slotIndex, callbacks),
+            cancelActiveTransfer: () => dndTransferService.cancelActiveTransfer(),
         });
 
         new ThemeService(this._tracker, themeState => {

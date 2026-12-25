@@ -143,25 +143,11 @@ export class SystemStatsService {
             this._emit();
         }
 
-        let timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
-            if (scope.disposed || !this._active) {
-                timerId = 0;
-                return GLib.SOURCE_REMOVE;
-            }
+        scope.timeoutSeconds(seconds, () => {
+            if (scope.disposed || !this._active)
+                return false;
             this._sample(scope, cancellable);
-            return GLib.SOURCE_CONTINUE;
-        });
-
-        scope.addCleanup(() => {
-            if (timerId) {
-                const id = timerId;
-                timerId = 0;
-                try {
-                    GLib.Source.remove(id);
-                } catch {
-                    // Source already removed
-                }
-            }
+            return true;
         });
     }
 
