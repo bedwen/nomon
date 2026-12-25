@@ -417,32 +417,7 @@ export class GestureStateMachine {
             action: targetEdge.action,
         });
 
-        const spec = getEdgeActionSpec(targetEdge.action);
-        if (spec.kind === 'continuous' && rawDelta !== 0) {
-            events.push({
-                type: 'continuous',
-                zoneId: targetEdge.id,
-                edge: targetEdge.edge,
-                action: targetEdge.action,
-                delta: rawDelta,
-            });
-            events.push({type: 'interaction'});
-        } else if (spec.kind === 'stepped' && rawDelta !== 0) {
-            this._scrollStepAccum += rawDelta;
-            while (Math.abs(this._scrollStepAccum) >= STEP_THRESHOLD) {
-                const step = this._scrollStepAccum > 0 ? 1 : -1;
-                this._scrollStepAccum -= step * STEP_THRESHOLD;
-                events.push({
-                    type: 'step',
-                    zoneId: targetEdge.id,
-                    edge: targetEdge.edge,
-                    action: targetEdge.action,
-                    step,
-                });
-                events.push({type: 'interaction'});
-            }
-        }
-
+        this._emitMappedEdgeAction(targetEdge, rawDelta, events);
         return {events, snapshot: this.getSnapshot()};
     }
 

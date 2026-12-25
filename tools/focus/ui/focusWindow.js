@@ -37,6 +37,7 @@ export class NomonFocusWindow {
         this._presetButtons = new Map();
         this._presetSelectionSeq = 0;
         this._lastState = null;
+        this._tagMenuScope = null;
 
         this._styleManager = Adw.StyleManager.get_default();
         this._themeState = resolveThemeState(this._styleManager);
@@ -74,8 +75,8 @@ export class NomonFocusWindow {
             label: 'Statistics',
             css_classes: ['nomon-focus-nav-btn'],
         });
-        this._timerNavBtn.connect('clicked', () => this._setActiveTab('timer'));
-        this._statsNavBtn.connect('clicked', () => this._setActiveTab('stats'));
+        this._tracker.connect(this._timerNavBtn, 'clicked', () => this._setActiveTab('timer'));
+        this._tracker.connect(this._statsNavBtn, 'clicked', () => this._setActiveTab('stats'));
         navBox.append(this._timerNavBtn);
         navBox.append(new Gtk.Label({
             label: '|',
@@ -98,8 +99,6 @@ export class NomonFocusWindow {
             this._tracker.connect(this._styleManager, 'notify::dark', () => this._syncTheme());
             this._tracker.connect(this._styleManager, 'notify::high-contrast', () => this._syncTheme());
         }
-
-        this.setSyncedMode(false);
     }
 
     _applyThemeClasses(themeState) {
@@ -195,7 +194,7 @@ export class NomonFocusWindow {
                 label: getPhaseLabel(phase),
                 css_classes: ['nomon-focus-chip'],
             });
-            btn.connect('clicked', () => this._callbacks.onSetPhase?.(phase));
+            this._tracker.connect(btn, 'clicked', () => this._callbacks.onSetPhase?.(phase));
             this._phaseButtons.set(phase, btn);
             phaseBar.append(btn);
         }
@@ -217,14 +216,14 @@ export class NomonFocusWindow {
             tooltip_text: 'Reset Timer',
             css_classes: ['nomon-focus-secondary-btn'],
         });
-        this._stopBtn.connect('clicked', () => this._callbacks.onStop?.());
+        this._tracker.connect(this._stopBtn, 'clicked', () => this._callbacks.onStop?.());
         controlsRow.append(this._stopBtn);
 
         this._toggleBtn = new Gtk.Button({
             label: 'Start Focus',
             css_classes: ['nomon-focus-primary-btn'],
         });
-        this._toggleBtn.connect('clicked', () => {
+        this._tracker.connect(this._toggleBtn, 'clicked', () => {
             this._callbacks.onToggle?.(this._selectedTag);
         });
         controlsRow.append(this._toggleBtn);
@@ -234,7 +233,7 @@ export class NomonFocusWindow {
             tooltip_text: 'Skip Phase',
             css_classes: ['nomon-focus-secondary-btn'],
         });
-        this._skipBtn.connect('clicked', () => this._callbacks.onSkip?.());
+        this._tracker.connect(this._skipBtn, 'clicked', () => this._callbacks.onSkip?.());
         controlsRow.append(this._skipBtn);
 
         root.append(controlsRow);
@@ -297,13 +296,13 @@ export class NomonFocusWindow {
             max_length: 32,
             css_classes: ['nomon-focus-dropdown-entry'],
         });
-        this._newTagEntry.connect('activate', () => this._addCustomTag());
+        this._tracker.connect(this._newTagEntry, 'activate', () => this._addCustomTag());
         const addBtn = new Gtk.Button({
             icon_name: 'list-add-symbolic',
             tooltip_text: 'Add tag',
             css_classes: ['nomon-focus-dropdown-add-btn'],
         });
-        addBtn.connect('clicked', () => this._addCustomTag());
+        this._tracker.connect(addBtn, 'clicked', () => this._addCustomTag());
         addRow.append(this._newTagEntry);
         addRow.append(addBtn);
         popoverBox.append(addRow);
@@ -345,7 +344,7 @@ export class NomonFocusWindow {
                 label: preset.label,
                 css_classes: ['nomon-focus-tag-chip'],
             });
-            btn.connect('clicked', () => {
+            this._tracker.connect(btn, 'clicked', () => {
                 const seq = ++this._presetSelectionSeq;
                 Promise.resolve(this._callbacks.onSelectPreset?.(preset.id))
                     .then(ok => {
@@ -384,7 +383,7 @@ export class NomonFocusWindow {
             }),
             draw_value: false,
         });
-        this._volumeScale.connect('value-changed', () => {
+        this._tracker.connect(this._volumeScale, 'value-changed', () => {
             this._callbacks.onVolumeChanged?.(this._volumeScale.get_value());
         });
         volumeBox.append(this._volumeScale);
@@ -459,8 +458,8 @@ export class NomonFocusWindow {
             label: 'Weekly',
             css_classes: ['nomon-focus-chip'],
         });
-        this._dailyBtn.connect('clicked', () => this._setChartGranularity('daily'));
-        this._weeklyBtn.connect('clicked', () => this._setChartGranularity('weekly'));
+        this._tracker.connect(this._dailyBtn, 'clicked', () => this._setChartGranularity('daily'));
+        this._tracker.connect(this._weeklyBtn, 'clicked', () => this._setChartGranularity('weekly'));
         toggleBox.append(this._dailyBtn);
         toggleBox.append(this._weeklyBtn);
         chartHeader.append(toggleBox);
@@ -577,6 +576,8 @@ export class NomonFocusWindow {
     _rebuildTagMenu() {
         if (!this._tagListBox)
             return;
+        this._tagMenuScope?.dispose();
+        this._tagMenuScope = this._tracker.createScope();
         this._clearBox(this._tagListBox);
         for (const tag of this._tags) {
             const isActive = tag === this._selectedTag;
@@ -601,7 +602,7 @@ export class NomonFocusWindow {
                     ? ['nomon-focus-dropdown-item', 'nomon-focus-dropdown-item-active']
                     : ['nomon-focus-dropdown-item'],
             });
-            btn.connect('clicked', () => {
+            this._tagMenuScope.connect(btn, 'clicked', () => {
                 this._tagPopover?.popdown();
                 this._selectTag(tag, true);
             });
@@ -628,10 +629,6 @@ export class NomonFocusWindow {
             else
                 btn.remove_css_class('nomon-focus-tag-chip-active');
         }
-    }
-
-    setSyncedMode(_connected) {
-        // Intentionally quiet UI: no sync badge shown in header.
     }
 
     updateTimerState(state) {
