@@ -20,6 +20,15 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_COLORS, NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {
+    POPUP_CHROME_OPTIONS,
+    animatePopupClose,
+    animatePopupOpen,
+    destroyTopChromeActor,
+    getStageScaleFactor,
+    mountTopChromeActor,
+    observeStageScaleFactor,
+} from '../lib/shared/popupModal.js';
+import {
     OUTER_RING_INNER,
     OUTER_RING_OUTER,
     WHEEL_INNER_DEAD_ZONE,
@@ -34,11 +43,6 @@ import {
     resolveRadialKeyAction,
 } from '../logic/radialGeometry.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
-
-const CHROME_OPTIONS = {
-    affectsStruts: false,
-    trackFullscreen: false,
-};
 
 /**
  * Parses a hex (`#rrggbb`) or `rgba(r, g, b, a)` design token into [r, g, b, a] floats.
@@ -149,12 +153,7 @@ export class RadialMenuView {
     }
 
     _getScaleFactor() {
-        try {
-            const themeContext = St.ThemeContext.get_for_stage(global.stage);
-            return normalizeScaleFactor(themeContext?.scale_factor ?? 1);
-        } catch {
-            return 1;
-        }
+        return normalizeScaleFactor(getStageScaleFactor(St, global.stage));
     }
 
     _applyCanvasScale() {
@@ -259,18 +258,13 @@ export class RadialMenuView {
         this._tracker.connect(this._root, 'button-press-event', (_actor, event) => this._onButtonPress(event));
         this._tracker.connect(this._root, 'key-press-event', (_actor, event) => this._onKeyPress(event));
 
-        try {
-            const themeContext = St.ThemeContext.get_for_stage(global.stage);
-            if (themeContext) {
-                this._tracker.connect(themeContext, 'notify::scale-factor', () => {
-                    this._onScaleFactorChanged();
-                });
-            }
-        } catch {
-            // Headless safety
-        }
+        observeStageScaleFactor(this._tracker, {
+            St,
+            stage: global.stage,
+            onChange: () => this._onScaleFactorChanged(),
+        });
 
-        Main.layoutManager.addTopChrome(this._root, CHROME_OPTIONS);
+        mountTopChromeActor(this._root, Main.layoutManager, POPUP_CHROME_OPTIONS);
     }
 
     _positionCenterPill() {
@@ -337,14 +331,6 @@ export class RadialMenuView {
         this._activeSubSlices = computeSubArcAngles(angle.mid, slice.subActions.length);
     }
 
-    _animationsEnabled() {
-        try {
-            return Boolean(St.Settings.get().enable_animations);
-        } catch {
-            return true;
-        }
-    }
-
     /**
      * Opens the radial wheel centered at (pointerX, pointerY), clamped inside
      * the monitor work area.
@@ -390,23 +376,12 @@ export class RadialMenuView {
         this._canvas.queue_repaint();
 
         this._visible = true;
-        this._root.remove_all_transitions();
-        this._root.show();
-
-        if (this._animationsEnabled()) {
-            this._root.opacity = 0;
-            this._root.set_scale(0.86, 0.86);
-            this._root.ease({
-                opacity: 255,
-                scale_x: 1,
-                scale_y: 1,
-                duration: NOMON_MOTION.transitionMs,
-                mode: Clutter.AnimationMode.EASE_OUT_EXPO,
-            });
-        } else {
-            this._root.opacity = 255;
-            this._root.set_scale(1, 1);
-        }
+        animatePopupOpen(this._root, {
+            St,
+            Clutter,
+            openScale: 0.86,
+            duration: NOMON_MOTION.transitionMs,
+        });
     }
 
     /**
@@ -449,25 +424,13 @@ export class RadialMenuView {
         this._visible = false;
         this._busy = false;
         this._tooltip.hide();
-        this._root.remove_all_transitions();
-
-        if (this._animationsEnabled()) {
-            this._root.ease({
-                opacity: 0,
-                scale_x: 0.90,
-                scale_y: 0.90,
-                duration: NOMON_MOTION.microMs,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-                onComplete: () => {
-                    if (!this._visible && this._root)
-                        this._root.hide();
-                },
-            });
-        } else {
-            this._root.opacity = 0;
-            this._root.set_scale(1, 1);
-            this._root.hide();
-        }
+        animatePopupClose(this._root, {
+            St,
+            Clutter,
+            closeScale: 0.90,
+            duration: NOMON_MOTION.microMs,
+            isVisible: () => this._visible,
+        });
     }
 
     _getPointerOffset(event) {
@@ -831,14 +794,7 @@ export class RadialMenuView {
     _destroy() {
         this._visible = false;
         if (this._root) {
-            this._root.remove_all_transitions();
-            this._root.set_scale(1, 1);
-            try {
-                Main.layoutManager.removeChrome(this._root);
-            } catch {
-                // Already removed
-            }
-            this._root.destroy();
+            destroyTopChromeActor(this._root, Main.layoutManager);
             this._root = null;
         }
         this._canvas = null;

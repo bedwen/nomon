@@ -15,11 +15,15 @@ import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
-
-const CHROME_OPTIONS = {
-    affectsStruts: false,
-    trackFullscreen: false,
-};
+import {
+    POPUP_CHROME_OPTIONS,
+    animatePopupClose,
+    animatePopupOpen,
+    clampRectToWorkArea,
+    destroyTopChromeActor,
+    getWorkAreaAtPoint,
+    mountTopChromeActor,
+} from '../lib/shared/popupModal.js';
 
 const OFFSET_X = 28;
 const OFFSET_Y = 24;
@@ -77,40 +81,28 @@ export class DropCapsuleView {
             return Clutter.EVENT_PROPAGATE;
         });
 
-        Main.layoutManager.addTopChrome(this._actor, CHROME_OPTIONS);
+        mountTopChromeActor(this._actor, Main.layoutManager, POPUP_CHROME_OPTIONS);
         this._tracker.addCleanup(() => this._destroy());
     }
 
-    _animationsEnabled() {
-        try {
-            return Boolean(St.Settings.get().enable_animations);
-        } catch {
-            return true;
-        }
-    }
-
     _clampToWorkArea(x, y) {
-        let monitorIndex = Main.layoutManager.primaryIndex;
-        try {
-            const rect = new Mtk.Rectangle({
-                x: Math.round(x),
-                y: Math.round(y),
-                width: 1,
-                height: 1,
-            });
-            const found = global.display?.get_monitor_index_for_rect?.(rect);
-            if (Number.isInteger(found) && found >= 0)
-                monitorIndex = found;
-        } catch {
-            monitorIndex = Main.layoutManager.primaryIndex;
-        }
-        const wa = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
+        const wa = getWorkAreaAtPoint(x, y, {
+            layoutManager: Main.layoutManager,
+            display: global.display,
+            Mtk,
+        });
         const [, natW] = this._actor.get_preferred_width(-1);
         const [, natH] = this._actor.get_preferred_height(-1);
 
-        const px = Math.min(Math.max(x + OFFSET_X, wa.x + 12), wa.x + wa.width - natW - 12);
-        const py = Math.min(Math.max(y + OFFSET_Y, wa.y + 12), wa.y + wa.height - natH - 12);
-        return [Math.round(px), Math.round(py)];
+        const pos = clampRectToWorkArea({
+            x: x + OFFSET_X,
+            y: y + OFFSET_Y,
+            width: natW,
+            height: natH,
+            workArea: wa,
+            padding: 12,
+        });
+        return [pos.x, pos.y];
     }
 
     showAt(x, y) {
@@ -121,23 +113,12 @@ export class DropCapsuleView {
             return;
 
         this._visible = true;
-        this._actor.remove_all_transitions();
-        this._actor.show();
-
-        if (this._animationsEnabled()) {
-            this._actor.opacity = 0;
-            this._actor.set_scale(0.88, 0.88);
-            this._actor.ease({
-                opacity: 255,
-                scale_x: 1,
-                scale_y: 1,
-                duration: NOMON_MOTION.stateMs,
-                mode: Clutter.AnimationMode.EASE_OUT_EXPO,
-            });
-        } else {
-            this._actor.opacity = 255;
-            this._actor.set_scale(1, 1);
-        }
+        animatePopupOpen(this._actor, {
+            St,
+            Clutter,
+            openScale: 0.88,
+            duration: NOMON_MOTION.stateMs,
+        });
     }
 
     moveTo(x, y) {
@@ -163,39 +144,20 @@ export class DropCapsuleView {
 
         this._visible = false;
         this._actor.remove_style_class_name('nomon-file-drop-capsule-hover');
-        this._actor.remove_all_transitions();
-
-        if (this._animationsEnabled()) {
-            this._actor.ease({
-                opacity: 0,
-                scale_x: 0.90,
-                scale_y: 0.90,
-                duration: NOMON_MOTION.microMs,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-                onComplete: () => {
-                    if (!this._visible && this._actor)
-                        this._actor.hide();
-                },
-            });
-        } else {
-            this._actor.opacity = 0;
-            this._actor.set_scale(1, 1);
-            this._actor.hide();
-        }
+        animatePopupClose(this._actor, {
+            St,
+            Clutter,
+            closeScale: 0.90,
+            duration: NOMON_MOTION.microMs,
+            isVisible: () => this._visible,
+        });
     }
 
     _destroy() {
         this._visible = false;
         if (this._actor) {
             this._actor._delegate = null;
-            this._actor.remove_all_transitions();
-            this._actor.set_scale(1, 1);
-            try {
-                Main.layoutManager.removeChrome(this._actor);
-            } catch {
-                // Already removed
-            }
-            this._actor.destroy();
+            destroyTopChromeActor(this._actor, Main.layoutManager);
             this._actor = null;
         }
     }

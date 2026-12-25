@@ -289,34 +289,55 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
         }
     });
 
-    test('clipController disconnects global.stage with 2 args, supports TOUCH_BEGIN, uses Mtk.Rectangle, and aligns auto-paste delay', async () => {
-        const src = await readTextFile('extensions/clip/ui/clipController.js');
+    test('clipController and clipPaletteView delegate modal grab, TOUCH_BEGIN, Mtk.Rectangle lookup, chrome, and animations to shared/popupModal.js', async () => {
+        const [src, viewSrc, sharedSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipController.js'),
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('shared/popupModal.js'),
+        ]);
+
+        // Delegation to shared/popupModal.js
+        assert(
+            src.includes("from '../lib/shared/popupModal.js'") &&
+            src.includes('new PopupModalSession(') &&
+            src.includes('getWorkAreaAtPointer('),
+            'clipController must delegate modal grab and monitor lookup to ../lib/shared/popupModal.js'
+        );
+        assert(
+            viewSrc.includes("from '../lib/shared/popupModal.js'") &&
+            viewSrc.includes('animatePopupOpen(') &&
+            viewSrc.includes('animatePopupClose(') &&
+            viewSrc.includes('mountTopChromeActor(') &&
+            viewSrc.includes('destroyTopChromeActor('),
+            'clipPaletteView must delegate chrome and GPU animations to ../lib/shared/popupModal.js'
+        );
 
         // Zero 1-argument ResourceTracker.disconnect(id) calls
         assert(
-            src.includes('this._tracker.disconnect(global.stage, this._stageCaptureId)'),
-            'clipController must pass global.stage to ResourceTracker.disconnect'
+            sharedSrc.includes('this._tracker.disconnect(this._stage, this._stageCaptureId)'),
+            'shared/popupModal.js must pass stage to ResourceTracker.disconnect'
         );
         assert(
-            !/this\._tracker\.disconnect\(\s*[^,)]+\s*\)/.test(src),
-            'clipController must not call 1-arg ResourceTracker.disconnect(id)'
+            !/this\._tracker\.disconnect\(\s*[^,)]+\s*\)/.test(src) &&
+            !/this\._tracker\.disconnect\(\s*[^,)]+\s*\)/.test(sharedSrc),
+            'clipController and shared/popupModal.js must not call 1-arg ResourceTracker.disconnect(id)'
         );
 
         // Touchscreen dismissal alongside pointer press
         assert(
-            src.includes('Clutter.EventType.TOUCH_BEGIN'),
-            'clipController must dismiss palette on TOUCH_BEGIN outside taps'
+            sharedSrc.includes('eventTypes.TOUCH_BEGIN'),
+            'shared/popupModal.js must dismiss popup on TOUCH_BEGIN outside taps'
         );
 
         // GNOME Shell 50/51 Mtk.Rectangle monitor lookup
         assert(src.includes("import Mtk from 'gi://Mtk'"), 'clipController must import gi://Mtk');
         assert(
-            src.includes('new Mtk.Rectangle(') && src.includes('get_monitor_index_for_rect'),
-            'clipController must use global.display.get_monitor_index_for_rect with Mtk.Rectangle'
+            sharedSrc.includes('new Mtk.Rectangle(') && sharedSrc.includes('get_monitor_index_for_rect'),
+            'shared/popupModal.js must use display.get_monitor_index_for_rect with Mtk.Rectangle'
         );
         assert(
-            !src.includes('findMonitorIndexForRect'),
-            'clipController must not call removed findMonitorIndexForRect'
+            !src.includes('findMonitorIndexForRect') && !sharedSrc.includes('findMonitorIndexForRect'),
+            'clipController and shared/popupModal.js must not call removed findMonitorIndexForRect'
         );
 
         // Auto-paste scheduling aligned past close animation (NOMON_MOTION.microMs = 120 ms)

@@ -18,6 +18,23 @@ import {
 } from './harness.js';
 
 import {execCommand, listDirectory, readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
+import {
+    POPUP_CHROME_OPTIONS,
+    PopupModalSession,
+    animatePopupClose,
+    animatePopupOpen,
+    areAnimationsEnabled,
+    clampRectToWorkArea,
+    computePointerCenteredPosition,
+    destroyTopChromeActor,
+    getStageScaleFactor,
+    getWorkAreaAtPoint,
+    getWorkAreaAtPointer,
+    isPointInsideActorBounds,
+    mountTopChromeActor,
+    observeStageScaleFactor,
+} from '../shared/popupModal.js';
 import {
     buildActionPlan,
     buildArchive,
@@ -829,25 +846,57 @@ describe('Nomon File - triggerPolicy & layering', () => {
         }
     });
 
-    test('fileMenuController and dropCapsuleView avoid stage signal leaks and use Mtk.Rectangle monitor lookup', async () => {
-        const menuSrc = await readTextFile('extensions/file/ui/fileMenuController.js');
-        const capsuleSrc = await readTextFile('extensions/file/ui/dropCapsuleView.js');
+    test('fileMenuController, radialMenuView, and dropCapsuleView delegate modal/chrome/positioning to shared/popupModal.js', async () => {
+        const [menuSrc, radialSrc, capsuleSrc, sharedSrc] = await Promise.all([
+            readTextFile('extensions/file/ui/fileMenuController.js'),
+            readTextFile('extensions/file/ui/radialMenuView.js'),
+            readTextFile('extensions/file/ui/dropCapsuleView.js'),
+            readTextFile('shared/popupModal.js'),
+        ]);
 
         assert(
-            menuSrc.includes('this._tracker.disconnect(global.stage, this._stageCaptureId)'),
-            'fileMenuController must pass global.stage to ResourceTracker.disconnect'
+            menuSrc.includes("from '../lib/shared/popupModal.js'") &&
+            menuSrc.includes('new PopupModalSession(') &&
+            menuSrc.includes('getWorkAreaAtPoint('),
+            'fileMenuController must delegate modal grab and monitor lookup to ../lib/shared/popupModal.js'
         );
         assert(
+            radialSrc.includes("from '../lib/shared/popupModal.js'") &&
+            radialSrc.includes('animatePopupOpen(') &&
+            radialSrc.includes('animatePopupClose(') &&
+            radialSrc.includes('mountTopChromeActor(') &&
+            radialSrc.includes('destroyTopChromeActor('),
+            'radialMenuView must delegate chrome and GPU animations to ../lib/shared/popupModal.js'
+        );
+        assert(
+            capsuleSrc.includes("from '../lib/shared/popupModal.js'") &&
+            capsuleSrc.includes('getWorkAreaAtPoint(') &&
+            capsuleSrc.includes('clampRectToWorkArea(') &&
+            capsuleSrc.includes('mountTopChromeActor(') &&
+            capsuleSrc.includes('destroyTopChromeActor('),
+            'dropCapsuleView must delegate work-area clamping, chrome, and animations to ../lib/shared/popupModal.js'
+        );
+
+        // Shared module enforces 2-arg ResourceTracker.disconnect, Mtk.Rectangle lookup, and TOUCH_BEGIN
+        assert(
+            sharedSrc.includes('this._tracker.disconnect(this._stage, this._stageCaptureId)'),
+            'shared/popupModal.js must pass stage to ResourceTracker.disconnect'
+        );
+        assert(
+            !/this\._tracker\.disconnect\(\s*[^,)]+\s*\)/.test(sharedSrc) &&
             !/this\._tracker\.disconnect\(\s*[^,)]+\s*\)/.test(menuSrc),
-            'fileMenuController must not call 1-arg ResourceTracker.disconnect(id)'
+            'shared/popupModal.js and fileMenuController must not call 1-arg ResourceTracker.disconnect(id)'
+        );
+        assert(
+            sharedSrc.includes('new Mtk.Rectangle(') && sharedSrc.includes('get_monitor_index_for_rect'),
+            'shared/popupModal.js must use display.get_monitor_index_for_rect with Mtk.Rectangle'
         );
 
-        for (const [name, src] of [['fileMenuController', menuSrc], ['dropCapsuleView', capsuleSrc]]) {
-            assert(src.includes("import Mtk from 'gi://Mtk'"), `${name} must import gi://Mtk`);
-            assert(
-                src.includes('new Mtk.Rectangle(') && src.includes('get_monitor_index_for_rect'),
-                `${name} must use global.display.get_monitor_index_for_rect with Mtk.Rectangle`
-            );
+        for (const [name, src] of [
+            ['fileMenuController', menuSrc],
+            ['dropCapsuleView', capsuleSrc],
+            ['shared/popupModal', sharedSrc],
+        ]) {
             assert(
                 !src.includes('findMonitorIndexForRect'),
                 `${name} must not call removed findMonitorIndexForRect`
@@ -1200,5 +1249,358 @@ describe('Nomon File - triggerPolicy & layering', () => {
         const clipSrc = await readTextFile('extensions/file/services/clipboardService.js');
         assert(clipSrc.includes('byteLimit + 1'), 'clipboardService must pass explicit byteLimit + 1 to transfer_async');
         assert(!clipSrc.includes('Meta.SelectionType.SELECTION_DND,\n                    mimeType,\n                    -1,'), 'clipboardService must not pass -1 to SELECTION_DND transfer_async');
+    });
+});
+
+describe('shared/popupModal.js - Modal Lifecycle, Positioning & Animations', () => {
+    const FAKE_CLUTTER = {
+        EVENT_PROPAGATE: false,
+        EVENT_STOP: true,
+        KEY_Escape: 0xff1b,
+        EventType: {
+            BUTTON_PRESS: 1,
+            TOUCH_BEGIN: 2,
+            KEY_PRESS: 3,
+            MOTION: 4,
+        },
+        AnimationMode: {
+            EASE_OUT_EXPO: 10,
+            EASE_OUT_QUAD: 11,
+        },
+    };
+
+    function createMockStage() {
+        let nextId = 1;
+        const listeners = new Map();
+        const focusHistory = [];
+        let currentFocus = null;
+
+        return {
+            focusHistory,
+            get_key_focus: () => currentFocus,
+            set_key_focus(actor) {
+                currentFocus = actor;
+                focusHistory.push(actor);
+            },
+            setFocusAndNotify(actor) {
+                currentFocus = actor;
+                this.emit('notify::key-focus');
+            },
+            connect(signal, cb) {
+                const id = nextId++;
+                if (!listeners.has(signal))
+                    listeners.set(signal, new Map());
+                listeners.get(signal).set(id, cb);
+                return id;
+            },
+            disconnect(id) {
+                for (const map of listeners.values()) {
+                    if (map.delete(id))
+                        return;
+                }
+            },
+            emit(signal, ...args) {
+                const map = listeners.get(signal);
+                if (!map)
+                    return FAKE_CLUTTER.EVENT_PROPAGATE;
+                let res = FAKE_CLUTTER.EVENT_PROPAGATE;
+                for (const cb of Array.from(map.values()))
+                    res = cb(this, ...args);
+                return res;
+            },
+            listenerCount(signal) {
+                return listeners.get(signal)?.size ?? 0;
+            },
+        };
+    }
+
+    test('getWorkAreaAtPoint and getWorkAreaAtPointer resolve monitor via Mtk.Rectangle with primary fallback', () => {
+        const rects = [];
+        const FakeMtk = {
+            Rectangle: class {
+                constructor(props) {
+                    Object.assign(this, props);
+                    rects.push(props);
+                }
+            },
+        };
+        const workAreas = {
+            0: {x: 0, y: 28, width: 1920, height: 1052},
+            1: {x: 1920, y: 0, width: 2560, height: 1440},
+        };
+        const layoutManager = {
+            primaryIndex: 0,
+            getWorkAreaForMonitor: idx => workAreas[idx] ?? workAreas[0],
+        };
+        const display = {
+            get_monitor_index_for_rect: rect => (rect.x >= 1920 ? 1 : 0),
+        };
+
+        assertDeepEqual(
+            getWorkAreaAtPoint(2100.4, 300.6, {layoutManager, display, Mtk: FakeMtk}),
+            workAreas[1]
+        );
+        assertDeepEqual(rects[0], {x: 2100, y: 301, width: 1, height: 1});
+
+        assertDeepEqual(
+            getWorkAreaAtPointer({
+                getPointer: () => [2000, 100],
+                layoutManager,
+                display,
+                Mtk: FakeMtk,
+            }),
+            workAreas[1]
+        );
+
+        // Falls back cleanly when display throws or returns -1
+        const failingDisplay = {
+            get_monitor_index_for_rect: () => {
+                throw new Error('headless');
+            },
+        };
+        assertDeepEqual(
+            getWorkAreaAtPoint(2100, 300, {layoutManager, display: failingDisplay, Mtk: FakeMtk}),
+            workAreas[0]
+        );
+        assertDeepEqual(
+            getWorkAreaAtPoint(2100, 300, {
+                layoutManager,
+                display: {get_monitor_index_for_rect: () => -1},
+                Mtk: FakeMtk,
+            }),
+            workAreas[0]
+        );
+        assertEqual(getWorkAreaAtPoint(0, 0, {}), null);
+    });
+
+    test('clampRectToWorkArea, computePointerCenteredPosition, and isPointInsideActorBounds handle edges and oversized rects', () => {
+        const wa = {x: 0, y: 28, width: 1920, height: 1052};
+
+        // Clamping within bounds
+        assertDeepEqual(
+            clampRectToWorkArea({x: -50, y: 0, width: 200, height: 100, workArea: wa, padding: 12}),
+            {x: 12, y: 40}
+        );
+        assertDeepEqual(
+            clampRectToWorkArea({x: 1850, y: 1050, width: 200, height: 100, workArea: wa, padding: 12}),
+            {x: 1708, y: 968}
+        );
+
+        // Oversized rect centers within workArea
+        assertDeepEqual(
+            clampRectToWorkArea({x: 0, y: 0, width: 500, height: 400, workArea: {x: 10, y: 20, width: 300, height: 200}, padding: 12}),
+            {x: -90, y: -80}
+        );
+
+        // Pointer-centered positioning
+        const centered = computePointerCenteredPosition(960, 500, 400, 400, wa, 12);
+        assertDeepEqual(centered, {x: 760, y: 300, centerX: 960, centerY: 500});
+
+        const topLeft = computePointerCenteredPosition(10, 10, 400, 400, wa, 12);
+        assertDeepEqual(topLeft, {x: 12, y: 40, centerX: 212, centerY: 240});
+
+        // Actor bounds check
+        const actor = {
+            get_transformed_position: () => [100, 200],
+            get_transformed_size: () => [300, 150],
+        };
+        assertEqual(isPointInsideActorBounds(100, 200, actor), true);
+        assertEqual(isPointInsideActorBounds(400, 350, actor), true);
+        assertEqual(isPointInsideActorBounds(250, 275, actor), true);
+        assertEqual(isPointInsideActorBounds(99, 250, actor), false);
+        assertEqual(isPointInsideActorBounds(401, 250, actor), false);
+        assertEqual(isPointInsideActorBounds(NaN, 250, actor), false);
+        assertEqual(isPointInsideActorBounds(250, 250, null), false);
+    });
+
+    test('PopupModalSession manages pushModal/popModal, outside click/touch, Escape, focus loss, and ResourceTracker cleanup', () => {
+        const tracker = new ResourceTracker();
+        const stage = createMockStage();
+        const rootChild = {name: 'searchEntry'};
+        const outsideActor = {name: 'desktop'};
+        const actor = {
+            get_transformed_position: () => [100, 100],
+            get_transformed_size: () => [200, 200],
+            contains: target => target === rootChild,
+        };
+
+        let visible = true;
+        let dismissCount = 0;
+        const pushed = [];
+        const popped = [];
+
+        const session = new PopupModalSession(tracker, {
+            getActor: () => actor,
+            getFocusActor: () => rootChild,
+            isVisible: () => visible,
+            onDismiss: () => {
+                dismissCount++;
+                visible = false;
+                session.release();
+            },
+            pushModal: (target, params) => {
+                const grab = {id: pushed.length + 1, target, params};
+                pushed.push(grab);
+                return grab;
+            },
+            popModal: grab => popped.push(grab),
+            stage,
+            Clutter: FAKE_CLUTTER,
+            actionMode: 42,
+            dismissOnOutsidePress: true,
+            dismissOnEscape: true,
+            dismissOnFocusLoss: true,
+        });
+
+        assertEqual(session.acquire(), true);
+        assertEqual(session.isActive, true);
+        assertEqual(pushed.length, 1);
+        assertEqual(pushed[0].params.actionMode, 42);
+        assertEqual(stage.focusHistory[0], rootChild);
+        assertEqual(stage.listenerCount('captured-event'), 1);
+        assertEqual(stage.listenerCount('notify::key-focus'), 1);
+
+        // Inside click propagates and does not dismiss
+        const insideRes = stage.emit('captured-event', {
+            type: () => FAKE_CLUTTER.EventType.BUTTON_PRESS,
+            get_coords: () => [150, 150],
+        });
+        assertEqual(insideRes, FAKE_CLUTTER.EVENT_PROPAGATE);
+        assertEqual(dismissCount, 0);
+
+        // Focus staying inside actor (or child) does not dismiss
+        stage.setFocusAndNotify(rootChild);
+        assertEqual(dismissCount, 0);
+
+        // Outside TOUCH_BEGIN dismisses and stops event propagation
+        const touchRes = stage.emit('captured-event', {
+            type: () => FAKE_CLUTTER.EventType.TOUCH_BEGIN,
+            get_coords: () => [50, 50],
+        });
+        assertEqual(touchRes, FAKE_CLUTTER.EVENT_STOP);
+        assertEqual(dismissCount, 1);
+        assertEqual(popped.length, 1);
+        assertEqual(stage.listenerCount('captured-event'), 0);
+        assertEqual(stage.listenerCount('notify::key-focus'), 0);
+
+        // Re-acquire and test Escape dismissal
+        visible = true;
+        assertEqual(session.acquire(), true);
+        const escRes = stage.emit('captured-event', {
+            type: () => FAKE_CLUTTER.EventType.KEY_PRESS,
+            get_key_symbol: () => FAKE_CLUTTER.KEY_Escape,
+        });
+        assertEqual(escRes, FAKE_CLUTTER.EVENT_STOP);
+        assertEqual(dismissCount, 2);
+
+        // Re-acquire and test focus-loss dismissal to an outside actor
+        visible = true;
+        assertEqual(session.acquire(), true);
+        stage.setFocusAndNotify(outsideActor);
+        assertEqual(dismissCount, 3);
+
+        // Re-acquire and verify ResourceTracker.dispose() releases modal and signals deterministically
+        visible = true;
+        assertEqual(session.acquire(), true);
+        assertEqual(session.isActive, true);
+        tracker.dispose();
+        assertEqual(session.isActive, false);
+        assertEqual(popped.length, 4);
+        assertEqual(stage.listenerCount('captured-event'), 0);
+        assertEqual(stage.listenerCount('notify::key-focus'), 0);
+        assertEqual(session.acquire(), false);
+    });
+
+    test('scale factor, animations, and top-chrome helpers work safely across animated, static, and headless modes', () => {
+        const tracker = new ResourceTracker();
+        const themeContext = createMockStage();
+        themeContext.scale_factor = 2;
+
+        let animationsOn = true;
+        const FakeSt = {
+            ThemeContext: {get_for_stage: () => themeContext},
+            Settings: {get: () => ({enable_animations: animationsOn})},
+        };
+
+        assertEqual(getStageScaleFactor(FakeSt, {}), 2);
+        themeContext.scale_factor = 0;
+        assertEqual(getStageScaleFactor(FakeSt, {}), 1);
+        assertEqual(getStageScaleFactor(null, null), 1);
+
+        let scaleChanges = 0;
+        const sigId = observeStageScaleFactor(tracker, {
+            St: FakeSt,
+            stage: {},
+            onChange: () => { scaleChanges++; },
+        });
+        assert(sigId > 0);
+        themeContext.emit('notify::scale-factor');
+        assertEqual(scaleChanges, 1);
+
+        // Animated open/close + re-open race guard
+        let lastEase = null;
+        let shown = false;
+        let hidden = false;
+        let scale = [1, 1];
+        let destroyed = false;
+        const actor = {
+            opacity: 0,
+            remove_all_transitions() {},
+            show() { shown = true; hidden = false; },
+            hide() { hidden = true; shown = false; },
+            set_scale(sx, sy) { scale = [sx, sy]; },
+            ease(params) { lastEase = params; },
+            destroy() { destroyed = true; },
+        };
+
+        assertEqual(areAnimationsEnabled(FakeSt), true);
+        animatePopupOpen(actor, {St: FakeSt, Clutter: FAKE_CLUTTER, openScale: 0.86, duration: 180});
+        assertEqual(shown, true);
+        assertDeepEqual(scale, [0.86, 0.86]);
+        assertEqual(lastEase.opacity, 255);
+        assertEqual(lastEase.scale_x, 1);
+        assertEqual(lastEase.duration, 180);
+
+        // Close while visible flips back to true before onComplete -> must not hide
+        let isVis = true;
+        animatePopupClose(actor, {
+            St: FakeSt,
+            Clutter: FAKE_CLUTTER,
+            closeScale: 0.90,
+            duration: 120,
+            isVisible: () => isVis,
+        });
+        lastEase.onComplete();
+        assertEqual(hidden, false, 'onComplete must not hide actor if reopened');
+        isVis = false;
+        lastEase.onComplete();
+        assertEqual(hidden, true, 'onComplete must hide actor when still closed');
+
+        // Disabled animations snap immediately
+        animationsOn = false;
+        assertEqual(areAnimationsEnabled(FakeSt), false);
+        animatePopupOpen(actor, {St: FakeSt, Clutter: FAKE_CLUTTER, openScale: 0.86});
+        assertEqual(actor.opacity, 255);
+        assertDeepEqual(scale, [1, 1]);
+        animatePopupClose(actor, {St: FakeSt, Clutter: FAKE_CLUTTER, closeScale: 0.90});
+        assertEqual(actor.opacity, 0);
+        assertEqual(hidden, true);
+
+        // Top chrome mount and destroy
+        const chromeAdded = [];
+        const chromeRemoved = [];
+        const layoutManager = {
+            addTopChrome: (a, opts) => chromeAdded.push({a, opts}),
+            removeChrome: a => chromeRemoved.push(a),
+        };
+        mountTopChromeActor(actor, layoutManager);
+        assertEqual(chromeAdded.length, 1);
+        assertDeepEqual(chromeAdded[0].opts, POPUP_CHROME_OPTIONS);
+        destroyTopChromeActor(actor, layoutManager);
+        assertEqual(chromeRemoved.length, 1);
+        assertEqual(destroyed, true);
+
+        tracker.dispose();
+        assertEqual(themeContext.listenerCount('notify::scale-factor'), 0);
     });
 });
