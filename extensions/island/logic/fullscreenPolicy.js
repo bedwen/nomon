@@ -491,6 +491,28 @@ export function shouldAnchorShellMenu({
 }
 
 /**
+ * Pure policy helper deciding whether a shell popup (Quick Settings or Calendar)
+ * opened natively (e.g. Super+S / menu.toggle() bypassing Island buttons) should
+ * be anchored and centered beneath the live Island capsule.
+ * Only anchors when the menu just opened, hide-top-panel is active, the menu is
+ * not already anchored by ShellMenuService, and a live Island anchor exists.
+ */
+export function shouldAnchorNativeShellMenu({
+    isOpen = false,
+    hideTopPanel = false,
+    alreadyAnchored = false,
+    hasAnchorActor = false,
+    anchorDisposed = false,
+} = {}) {
+    return Boolean(
+        isOpen &&
+        hideTopPanel &&
+        !alreadyAnchored &&
+        shouldAnchorShellMenu({hasAnchorActor, anchorDisposed})
+    );
+}
+
+/**
  * Pure policy helper deciding whether an anchored shell popup must re-apply
  * centered BoxPointer positioning right after menu.open().
  * GNOME Shell's QuickSettingsMenu constructs PopupMenu with arrowAlignment = 0,

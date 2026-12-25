@@ -495,6 +495,17 @@ describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
         assert(insetExtSrc.includes('new DockAutoHideService('), 'inset extension.js must wire DockAutoHideService');
 
         assert(islandInsetSvcSrc.includes("'inset-enabled'"), 'InsetExtensionService must observe and toggle inset-enabled');
+        const toggleAutoTileMatch = islandInsetSvcSrc.match(/toggleAutoTile\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(toggleAutoTileMatch, 'InsetExtensionService must define toggleAutoTile()');
+        assert(
+            !toggleAutoTileMatch[0].includes('set_boolean(INSET_ENABLED_KEY, false)'),
+            'InsetExtensionService.toggleAutoTile() must not force inset-enabled = false when enabling Inset from a disabled state'
+        );
+        assert(
+            toggleAutoTileMatch[0].includes('set_boolean(AUTO_TILE_KEY, true)') &&
+            toggleAutoTileMatch[0].includes('enableExtension?.(INSET_EXTENSION_UUID)'),
+            'InsetExtensionService.toggleAutoTile() must enable auto-tile and enable inset@nomon.local while preserving inset-enabled'
+        );
         assert(
             !islandInsetViewSrc.includes('Auto-Tiling requires Nomon Inset'),
             'InsetControlsView must not gate Auto-Tile on Inset framing being enabled'

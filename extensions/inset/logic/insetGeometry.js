@@ -50,6 +50,10 @@ export const MAX_GAP_PX = 256;
 export const DEFAULT_RECT_TOLERANCE_PX = 2;
 export const DEFAULT_WORKAREA_COVER_TOLERANCE_PX = 8;
 export const DEFAULT_ISLAND_CLEARANCE_PX = 40;
+export const DEFAULT_TOP_PANEL_HEIGHT_PX = 32;
+export const TOP_HUGGING_ISLAND_CLEARANCE_PX = 26;
+export const MICRO_CAPSULE_HEIGHT_PX = 18;
+export const MICRO_CAPSULE_TOP_MARGIN_PX = 4;
 export const DOCK_CHROME_PADDING_PX = 20;
 export const MIN_FLIP_SCALE = 0.25;
 export const MAX_FLIP_SCALE = 4.0;
@@ -230,15 +234,50 @@ function sanitizeWorkArea(workArea) {
 
 /**
  * Computes Nomon Island's vertical clearance from its layout settings.
+ *
+ * - Floating default (`hideTopPanel = true`, `topHuggingMode = false`,
+ *   `microPillMode = false`): `topMargin + compactHeight` (default 40px).
+ * - Slim top-hugging mode (`topHuggingMode = true`): uses the actual
+ *   top-hugging pill height + border (`TOP_HUGGING_ISLAND_CLEARANCE_PX`, 26px)
+ *   instead of raw `compact-height`.
+ * - Micro-capsule mode (`microPillMode = true`): matches Nomon Island's
+ *   `resolveMicroCapsuleState()` contract — only reduces clearance to the 18px
+ *   micro-capsule height plus 4px top margin (22px floating, 18px top-hugging)
+ *   when `!insetActive`. While Inset framing is active (`insetActive = true`,
+ *   the default), Island suppresses micro-capsule mode and stays rendered as
+ *   the full compact pill, so full compact clearance is preserved.
+ * - Visible top panel (`hideTopPanel = false`): subtracts the top panel's
+ *   reserved work-area strut (`topPanelHeight`, default 32px) so `workArea.y`
+ *   is never double-counted, returning only positive excess (or 0).
  */
 export function computeIslandClearance({
+    hideTopPanel = true,
     topHuggingMode = false,
+    microPillMode = false,
+    insetActive = true,
     topMargin = 8,
     compactHeight = 32,
+    topPanelHeight = DEFAULT_TOP_PANEL_HEIGHT_PX,
 } = {}) {
-    const margin = topHuggingMode ? 0 : sanitizeNonNegativeInt(topMargin, 8, 64);
-    const height = sanitizeNonNegativeInt(compactHeight, 32, 64);
-    return margin + height;
+    const effectiveMicroPill = Boolean(microPillMode && !insetActive);
+    let pillBottom;
+    if (effectiveMicroPill) {
+        const margin = topHuggingMode ? 0 : MICRO_CAPSULE_TOP_MARGIN_PX;
+        pillBottom = margin + MICRO_CAPSULE_HEIGHT_PX;
+    } else if (topHuggingMode) {
+        pillBottom = TOP_HUGGING_ISLAND_CLEARANCE_PX;
+    } else {
+        const margin = sanitizeNonNegativeInt(topMargin, 8, 64);
+        const height = sanitizeNonNegativeInt(compactHeight, 32, 64);
+        pillBottom = margin + height;
+    }
+
+    if (!hideTopPanel) {
+        const reservedTop = sanitizeNonNegativeInt(topPanelHeight, DEFAULT_TOP_PANEL_HEIGHT_PX, 128);
+        return Math.max(0, pillBottom - reservedTop);
+    }
+
+    return pillBottom;
 }
 
 /**
