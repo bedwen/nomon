@@ -108,14 +108,21 @@ describe('insetGeometry: helpers & gap normalization', () => {
         // Top-hugging pill uses actual top-hugging height + border (26px) instead of raw compactHeight
         assertEqual(computeIslandClearance({topHuggingMode: true, topMargin: 8, compactHeight: 32}), 26);
         assertEqual(computeIslandClearance({topHuggingMode: true, topMargin: 12, compactHeight: 44}), 26);
-        // Micro-capsule mode uses 18px height + 4px top margin (22px floating, 18px top-hugging)
-        assertEqual(computeIslandClearance({microPillMode: true, topHuggingMode: false, topMargin: 8, compactHeight: 32}), 22);
-        assertEqual(computeIslandClearance({microPillMode: true, topHuggingMode: true, topMargin: 8, compactHeight: 32}), 18);
+        // Micro-capsule mode with Inset active (default): Island suppresses micro-pill-mode and stays full compact pill
+        assertEqual(computeIslandClearance({microPillMode: true, insetActive: true, topHuggingMode: false, topMargin: 8, compactHeight: 32}), 40);
+        assertEqual(computeIslandClearance({microPillMode: true, topHuggingMode: false, topMargin: 8, compactHeight: 32}), 40);
+        assertEqual(computeIslandClearance({microPillMode: true, insetActive: true, topHuggingMode: true, topMargin: 8, compactHeight: 32}), 26);
+        assertEqual(computeIslandClearance({microPillMode: true, topHuggingMode: true, topMargin: 8, compactHeight: 32}), 26);
+        // Micro-capsule mode when Inset is inactive: uses 18px height + 4px top margin (22px floating, 18px top-hugging)
+        assertEqual(computeIslandClearance({microPillMode: true, insetActive: false, topHuggingMode: false, topMargin: 8, compactHeight: 32}), 22);
+        assertEqual(computeIslandClearance({microPillMode: true, insetActive: false, topHuggingMode: true, topMargin: 8, compactHeight: 32}), 18);
         // Visible top panel (hideTopPanel = false) subtracts workArea.y top panel height without double-counting
         assertEqual(computeIslandClearance({hideTopPanel: false, topHuggingMode: false, topMargin: 8, compactHeight: 32, topPanelHeight: 32}), 8);
         assertEqual(computeIslandClearance({hideTopPanel: false, topHuggingMode: false, topMargin: 0, compactHeight: 32, topPanelHeight: 32}), 0);
         assertEqual(computeIslandClearance({hideTopPanel: false, topHuggingMode: true, topMargin: 8, compactHeight: 32, topPanelHeight: 32}), 0);
-        assertEqual(computeIslandClearance({hideTopPanel: false, microPillMode: true, topMargin: 8, compactHeight: 32, topPanelHeight: 32}), 0);
+        assertEqual(computeIslandClearance({hideTopPanel: false, microPillMode: true, insetActive: true, topMargin: 8, compactHeight: 32, topPanelHeight: 32}), 8);
+        assertEqual(computeIslandClearance({hideTopPanel: false, microPillMode: true, insetActive: true, topHuggingMode: true, topMargin: 8, compactHeight: 32, topPanelHeight: 32}), 0);
+        assertEqual(computeIslandClearance({hideTopPanel: false, microPillMode: true, insetActive: false, topMargin: 8, compactHeight: 32, topPanelHeight: 32}), 0);
         assertEqual(computeIslandClearance({hideTopPanel: false, topHuggingMode: false, topMargin: 16, compactHeight: 40, topPanelHeight: 32}), 24);
 
         assertEqual(computeDockClearance({dockFixed: false, dashMaxIconSize: 44}), 64);
@@ -1030,8 +1037,9 @@ describe('insetGeometry: GNOME 50/51 OSD, partial-maximize, connector resolution
         assert(
             envSyncSrc.includes('hideTopPanel,') &&
             envSyncSrc.includes('microPillMode,') &&
+            envSyncSrc.includes('insetActive: true,') &&
             envSyncSrc.includes('topPanelHeight,'),
-            'environmentSyncService must pass hideTopPanel, microPillMode, and topPanelHeight into computeIslandClearance'
+            'environmentSyncService must pass hideTopPanel, microPillMode, insetActive: true, and topPanelHeight into computeIslandClearance'
         );
         assert(
             envSyncSrc.includes("'workareas-changed'"),

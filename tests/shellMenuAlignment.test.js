@@ -228,6 +228,11 @@ describe('ShellMenuService Quick Settings & Calendar Centering', () => {
             'ShellMenuService must deduplicate managed menu listeners and clear observed set on cleanup'
         );
         assert(
+            menuSrc.includes('_schedulePostOpenReposition(') &&
+            menuSrc.includes('saved.scope.timeout(0,'),
+            'ShellMenuService must schedule a tracked zero-delay post-open reposition on the anchor scope for native opens'
+        );
+        assert(
             extSrc.includes('getAnchorActor: () => shell?.anchorActor ?? null'),
             'extension.js must pass live getAnchorActor callback to ShellMenuService'
         );
@@ -417,5 +422,251 @@ describe('ShellMenuService Quick Settings & Calendar Centering', () => {
         assertEqual(boxPointer.sourceActor, hiddenPanelButton);
         assertEqual(boxPointer.arrowAlignment, 0);
         assertEqual(reanchored.size, 0);
+    });
+
+    test('native PopupMenu.open() clobbering arrowAlignment to 0 after open-state-changed(true) is restored by post-open timeout and cleans up on close/dispose', () => {
+        const monitorWidth = 1920;
+        const islandWidth = 160;
+        const islandX = (monitorWidth - islandWidth) / 2; // 880, center = 960
+        const quickSettingsWidth = 400;
+
+        const hiddenPanelButton = {name: 'panel-quickSettings', x: 0, width: 0};
+        const islandAnchor = {name: 'nomon-island-anchor', x: islandX, width: islandWidth};
+
+        const createHarness = () => {
+            const boxPointer = {
+                sourceActor: hiddenPanelButton,
+                sourceAlignment: 0.5,
+                arrowAlignment: 0,
+                visible: false,
+                setPositionCalls: 0,
+                setSourceAlignment(a) {
+                    this.sourceAlignment = a;
+                    this.setPosition(this.sourceActor, this.arrowAlignment);
+                },
+                setPosition(actor, alignment) {
+                    this.sourceActor = actor;
+                    this.arrowAlignment = alignment;
+                    this.setPositionCalls++;
+                },
+            };
+
+            const pendingTimeouts = new Map();
+            let nextTimerId = 1;
+            const createScope = () => {
+                const ownedTimers = new Set();
+                let scopeDisposed = false;
+                return {
+                    timeout(ms, cb) {
+                        if (scopeDisposed)
+                            return 0;
+                        const id = nextTimerId++;
+                        ownedTimers.add(id);
+                        pendingTimeouts.set(id, {ms, cb, ownedTimers});
+                        return id;
+                    },
+                    dispose() {
+                        scopeDisposed = true;
+                        for (const id of ownedTimers)
+                            pendingTimeouts.delete(id);
+                        ownedTimers.clear();
+                    },
+                };
+            };
+
+            const listeners = new Map();
+            let nextSignalId = 1;
+            const quickSettingsMenu = {
+                sourceActor: hiddenPanelButton,
+                isOpen: false,
+                connect(signal, cb) {
+                    const id = nextSignalId++;
+                    listeners.set(id, {signal, cb});
+                    return id;
+                },
+                emit(signal, ...args) {
+                    for (const entry of Array.from(listeners.values())) {
+                        if (entry.signal === signal)
+                            entry.cb(this, ...args);
+                    }
+                },
+                setSourceAlignment(a) {
+                    boxPointer.setSourceAlignment(a);
+                },
+                open() {
+                    // Matches GNOME Shell 51.2 PopupMenu.open():
+                    // super.open() emits open-state-changed(true) BEFORE
+                    // _boxPointer.setPosition(this.sourceActor, this._arrowAlignment) (0)
+                    this.isOpen = true;
+                    this.emit('open-state-changed', true);
+                    boxPointer.setPosition(this.sourceActor, 0);
+                    boxPointer.visible = true;
+                },
+                close() {
+                    this.isOpen = false;
+                    this.emit('open-state-changed', false);
+                },
+            };
+
+            let disposed = false;
+            const reanchored = new Map();
+
+            const positionMenu = (menu, anchor, alignment = 0.5) => {
+                menu.setSourceAlignment(alignment);
+                boxPointer.setPosition(anchor, alignment);
+            };
+
+            const restoreAnchor = menu => {
+                const saved = reanchored.get(menu);
+                if (!saved)
+                    return;
+                reanchored.delete(menu);
+                saved.scope.dispose();
+                menu.sourceActor = saved.originalSourceActor;
+                menu.setSourceAlignment(0.5);
+                boxPointer.setPosition(saved.originalSourceActor, 0.5);
+            };
+
+            quickSettingsMenu.connect('open-state-changed', (menu, isOpen) => {
+                if (disposed)
+                    return;
+
+                if (shouldAnchorNativeShellMenu({
+                    isOpen,
+                    hideTopPanel: true,
+                    alreadyAnchored: reanchored.has(menu),
+                    hasAnchorActor: Boolean(islandAnchor),
+                    anchorDisposed: false,
+                })) {
+                    const scope = createScope();
+                    reanchored.set(menu, {
+                        originalSourceActor: menu.sourceActor,
+                        scope,
+                    });
+                    menu.sourceActor = islandAnchor;
+                    positionMenu(menu, islandAnchor, 0.5);
+
+                    scope.timeout(0, () => {
+                        if (disposed || !menu.isOpen || !reanchored.has(menu))
+                            return false;
+                        if (menu.sourceActor !== islandAnchor)
+                            menu.sourceActor = islandAnchor;
+                        positionMenu(menu, islandAnchor, 0.5);
+                        return false;
+                    });
+                } else if (reanchored.has(menu) && shouldRestoreMenuAnchor({
+                    event: 'open-state-changed',
+                    isOpen,
+                    boxPointerVisible: boxPointer.visible,
+                })) {
+                    restoreAnchor(menu);
+                }
+            });
+
+            quickSettingsMenu.connect('menu-closed', menu => {
+                if (reanchored.has(menu) && shouldRestoreMenuAnchor({
+                    event: 'menu-closed',
+                    isOpen: menu.isOpen,
+                    boxPointerVisible: boxPointer.visible,
+                }))
+                    restoreAnchor(menu);
+            });
+
+            const flushTimeouts = () => {
+                for (const [id, entry] of Array.from(pendingTimeouts.entries())) {
+                    pendingTimeouts.delete(id);
+                    entry.ownedTimers.delete(id);
+                    entry.cb();
+                }
+            };
+
+            const disposeService = () => {
+                disposed = true;
+                for (const menu of Array.from(reanchored.keys()))
+                    restoreAnchor(menu);
+            };
+
+            return {
+                boxPointer,
+                quickSettingsMenu,
+                pendingTimeouts,
+                reanchored,
+                flushTimeouts,
+                disposeService,
+            };
+        };
+
+        // Case 1: Native open clobbers arrowAlignment to 0 synchronously; scheduled 0ms timeout restores 0.5
+        {
+            const {boxPointer, quickSettingsMenu, pendingTimeouts, flushTimeouts} = createHarness();
+            quickSettingsMenu.open();
+
+            // Immediately after PopupMenu.open(), GNOME Shell overwrote arrowAlignment back to 0
+            assertEqual(quickSettingsMenu.sourceActor, islandAnchor);
+            assertEqual(boxPointer.sourceActor, islandAnchor);
+            assertEqual(boxPointer.arrowAlignment, 0);
+            assertEqual(pendingTimeouts.size, 1);
+            const [scheduled] = Array.from(pendingTimeouts.values());
+            assertEqual(scheduled.ms, 0);
+
+            // Running the scheduled post-open callback restores 0.5 alignment and exact centering
+            flushTimeouts();
+            assertEqual(pendingTimeouts.size, 0);
+            assertEqual(quickSettingsMenu.sourceActor, islandAnchor);
+            assertEqual(boxPointer.sourceActor, islandAnchor);
+            assertEqual(boxPointer.arrowAlignment, 0.5);
+            const centeredX = computeBoxPointerX({
+                anchorX: boxPointer.sourceActor.x,
+                anchorWidth: boxPointer.sourceActor.width,
+                menuWidth: quickSettingsWidth,
+                sourceAlignment: boxPointer.sourceAlignment,
+                arrowAlignment: boxPointer.arrowAlignment,
+            });
+            assertEqual(centeredX, (monitorWidth - quickSettingsWidth) / 2);
+        }
+
+        // Case 2: Menu closes (animation still visible -> !menu.isOpen) before timeout fires -> no-op
+        {
+            const {boxPointer, quickSettingsMenu, pendingTimeouts, flushTimeouts} = createHarness();
+            quickSettingsMenu.open();
+            quickSettingsMenu.close();
+            const callsBeforeFlush = boxPointer.setPositionCalls;
+            assertEqual(pendingTimeouts.size, 1);
+
+            flushTimeouts();
+            assertEqual(boxPointer.setPositionCalls, callsBeforeFlush);
+            assertEqual(boxPointer.arrowAlignment, 0);
+        }
+
+        // Case 3: Menu finishes closing (menu-closed -> scope.dispose()) before timeout fires -> timer cancelled
+        {
+            const {boxPointer, quickSettingsMenu, pendingTimeouts, reanchored} = createHarness();
+            quickSettingsMenu.open();
+            assertEqual(pendingTimeouts.size, 1);
+
+            quickSettingsMenu.close();
+            boxPointer.visible = false;
+            quickSettingsMenu.emit('menu-closed');
+            assertEqual(pendingTimeouts.size, 0);
+            assertEqual(reanchored.size, 0);
+            assertEqual(quickSettingsMenu.sourceActor, hiddenPanelButton);
+        }
+
+        // Case 4: Service is disposed before timeout fires -> timer cancelled and anchor restored
+        {
+            const {boxPointer, quickSettingsMenu, pendingTimeouts, reanchored, disposeService, flushTimeouts} = createHarness();
+            quickSettingsMenu.open();
+            assertEqual(pendingTimeouts.size, 1);
+
+            disposeService();
+            assertEqual(pendingTimeouts.size, 0);
+            assertEqual(reanchored.size, 0);
+            assertEqual(quickSettingsMenu.sourceActor, hiddenPanelButton);
+            assertEqual(boxPointer.sourceActor, hiddenPanelButton);
+
+            const callsAfterDispose = boxPointer.setPositionCalls;
+            flushTimeouts();
+            assertEqual(boxPointer.setPositionCalls, callsAfterDispose);
+        }
     });
 });

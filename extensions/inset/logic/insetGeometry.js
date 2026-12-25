@@ -240,8 +240,12 @@ function sanitizeWorkArea(workArea) {
  * - Slim top-hugging mode (`topHuggingMode = true`): uses the actual
  *   top-hugging pill height + border (`TOP_HUGGING_ISLAND_CLEARANCE_PX`, 26px)
  *   instead of raw `compact-height`.
- * - Micro-capsule mode (`microPillMode = true`): uses the 18px micro-capsule
- *   height plus 4px top margin (22px floating, 18px top-hugging).
+ * - Micro-capsule mode (`microPillMode = true`): matches Nomon Island's
+ *   `resolveMicroCapsuleState()` contract — only reduces clearance to the 18px
+ *   micro-capsule height plus 4px top margin (22px floating, 18px top-hugging)
+ *   when `!insetActive`. While Inset framing is active (`insetActive = true`,
+ *   the default), Island suppresses micro-capsule mode and stays rendered as
+ *   the full compact pill, so full compact clearance is preserved.
  * - Visible top panel (`hideTopPanel = false`): subtracts the top panel's
  *   reserved work-area strut (`topPanelHeight`, default 32px) so `workArea.y`
  *   is never double-counted, returning only positive excess (or 0).
@@ -250,12 +254,14 @@ export function computeIslandClearance({
     hideTopPanel = true,
     topHuggingMode = false,
     microPillMode = false,
+    insetActive = true,
     topMargin = 8,
     compactHeight = 32,
     topPanelHeight = DEFAULT_TOP_PANEL_HEIGHT_PX,
 } = {}) {
+    const effectiveMicroPill = Boolean(microPillMode && !insetActive);
     let pillBottom;
-    if (microPillMode) {
+    if (effectiveMicroPill) {
         const margin = topHuggingMode ? 0 : MICRO_CAPSULE_TOP_MARGIN_PX;
         pillBottom = margin + MICRO_CAPSULE_HEIGHT_PX;
     } else if (topHuggingMode) {

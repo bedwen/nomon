@@ -129,8 +129,36 @@ export class ShellMenuService {
             alreadyAnchored: this._reanchoredMenus.has(menu),
             hasAnchorActor: Boolean(anchorActor),
             anchorDisposed: Boolean(anchorActor && isObjectDisposed(anchorActor)),
-        }))
+        })) {
             this._anchorMenuTo(menu, anchorActor);
+            this._schedulePostOpenReposition(menu, anchorActor);
+        }
+    }
+
+    _schedulePostOpenReposition(menu, anchorActor) {
+        const saved = this._reanchoredMenus.get(menu);
+        if (!saved?.scope || this._disposed)
+            return;
+
+        // PopupMenu.open() emits open-state-changed(true) during super.open()
+        // before resetting its BoxPointer position with its default arrow
+        // alignment (0 for QuickSettingsMenu). Re-apply 0.5 alignment on the
+        // menu's anchor scope strictly after PopupMenu.open() returns.
+        saved.scope.timeout(0, () => {
+            if (
+                this._disposed ||
+                !menu.isOpen ||
+                !this._reanchoredMenus.has(menu) ||
+                !anchorActor ||
+                isObjectDisposed(anchorActor)
+            )
+                return false;
+
+            if (menu.sourceActor !== anchorActor)
+                menu.sourceActor = anchorActor;
+            this._positionMenu(menu, anchorActor, 0.5);
+            return false;
+        });
     }
 
     _getThemedActor(menu) {

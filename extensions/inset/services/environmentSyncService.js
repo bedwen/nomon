@@ -300,6 +300,7 @@ export class EnvironmentSyncService {
                     hideTopPanel,
                     topHuggingMode,
                     microPillMode,
+                    insetActive: true,
                     topMargin,
                     compactHeight,
                     topPanelHeight,
