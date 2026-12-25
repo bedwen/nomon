@@ -513,11 +513,21 @@ summary:focus-visible {
   max-height: calc(clamp(460px, 64vh, 560px) - 32px);
   overflow-y: auto;
   border-radius: var(--radius-expanded);
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
 }
 
 .island-shell.is-expanded::-webkit-scrollbar {
-  display: none;
+  width: 5px;
+}
+
+.island-shell.is-expanded::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.island-shell.is-expanded::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.24);
+  border-radius: var(--radius-pill);
 }
 
 .island-compact {
@@ -1671,26 +1681,32 @@ summary:focus-visible {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  padding: 5px 11px;
+  max-width: clamp(64px, 24%, 88px);
+  padding: clamp(3px, 0.8vw, 5px) clamp(6px, 1.4vw, 9px);
   border-radius: var(--radius-pill);
   background-color: rgba(10, 10, 12, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.14);
   text-align: center;
   pointer-events: none;
   white-space: nowrap;
+  overflow: hidden;
 }
 
 .radial-hub strong {
   display: block;
-  font-size: 10px;
+  font-size: clamp(7.5px, 1.4vw, 9px);
   font-weight: 600;
   color: var(--ink-highlight);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .radial-hub span {
   display: block;
-  font-size: 8.5px;
+  font-size: clamp(6.5px, 1.1vw, 7.5px);
   color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .radial-toast {
@@ -2912,6 +2928,8 @@ summary:focus-visible {
   left: 50%;
   transform: translateX(-50%) translateY(8px);
   display: inline-flex;
+  width: max-content;
+  max-width: calc(100% - 24px);
   gap: 4px;
   padding: 4px;
   border-radius: var(--radius-pill);
@@ -2930,6 +2948,10 @@ summary:focus-visible {
 }
 
 .quick-switcher button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   height: 28px;
   padding: 0 13px;
   border: 0;
@@ -2937,6 +2959,7 @@ summary:focus-visible {
   background: transparent;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   color: var(--ink-muted);
   transition: background-color var(--t-micro) ease, color var(--t-micro) ease;
 }
@@ -3688,7 +3711,29 @@ summary:focus-visible {
   }
   .island-shell.is-expanded {
     width: calc(100vw - 56px);
-    max-height: 380px;
+    max-height: 348px;
+  }
+  .island-expanded {
+    padding: 8px 10px;
+  }
+  .island-shell.is-expanded .island-expanded {
+    gap: 5px;
+  }
+  .exp-card {
+    padding: 4px 7px;
+  }
+  .exp-ws-bar {
+    min-height: 22px;
+  }
+  .exp-chip {
+    height: 24px;
+  }
+  .exp-volume-row {
+    padding: 4px 8px;
+  }
+  .quick-switcher button {
+    padding: 0 10px;
+    font-size: 11.5px;
   }
   .top-cluster:has(.island-shell.is-expanded) .focus-capsule {
     opacity: 0;
