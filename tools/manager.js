@@ -17,12 +17,16 @@ import {ResourceTracker} from '../shared/lifecycle.js';
 import {PackageUpdateService} from '../shared/packageUpdateService.js';
 import {getDependenciesForExtension} from '../shared/packageUpdatesLogic.js';
 import {
+    formatBulkUpdateSummary,
     formatManagerDisplayName,
+    getUpdatableRepoExtensions,
+    isValidExtensionSlug,
     isValidNomonUuid,
     mergeAndSortExtensions,
     resolveSelection,
 } from './manager/logic/extensionModel.js';
 import {createNomonPreviewRegistry} from './manager/previews/desktopPreviews.js';
+import {ExtensionInstallService} from './manager/services/extensionInstallService.js';
 import {
     RepoExtensionScanner,
     ShellDbusService,
@@ -96,6 +100,7 @@ export class NomonManagerApp {
         createProxy = createDbusProxy,
         exec = execCommand,
         scanner = null,
+        installService = null,
         removeExtensionDir = removeInstalledExtensionDir,
         packageUpdates = null,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
@@ -113,11 +118,16 @@ export class NomonManagerApp {
         this._shell = new ShellDbusService(this._tracker, {createProxy});
         this._shellSettings = new ShellSettingsService(this._tracker);
         this._scanner = scanner ?? new RepoExtensionScanner(this._rootDir);
+        this._installService = installService ?? new ExtensionInstallService(this._rootDir, {
+            runCommand: (argv, opts) => this._runCommand(argv, opts),
+        });
         this._packageUpdates = packageUpdates ?? new PackageUpdateService();
         this._depCache = new Map();
         this._depCheckInFlight = new Map();
         this._depCheckSeq = new Map();
         this._activePackageActions = new Set();
+        this._bulkPackageAction = null;
+        this._extensions = [];
         this._window = null;
         this._selectedUuid = null;
         this._refreshSeq = 0;
@@ -232,6 +242,7 @@ export class NomonManagerApp {
         this._disposeDepCheckScopes();
         this._disposeCommandScopes();
         this._activePackageActions.clear();
+        this._bulkPackageAction = null;
         this._shellSettings.dispose();
         this._shell.dispose();
         this._tracker.dispose();
@@ -312,6 +323,10 @@ export class NomonManagerApp {
                 onInstallAll: () => {
                     this._runInstallAll().catch(err =>
                         this._handleActionError('install all extensions', err));
+                },
+                onUpdateAll: () => {
+                    this._runUpdateAll().catch(err =>
+                        this._handleActionError('update installed extensions', err));
                 },
                 onRunCheck: () => {
                     this._runCheck().catch(err =>
@@ -549,6 +564,7 @@ export class NomonManagerApp {
                 installedExtensions: installedExts,
             });
 
+            this._extensions = merged;
             this._selectedUuid = resolveSelection(merged, this._selectedUuid);
             this._window?.renderState(merged, this._selectedUuid, {
                 shellConnected: this._shell.isConnected,
@@ -604,13 +620,17 @@ export class NomonManagerApp {
         );
     }
 
+    _hasActivePackageMutation() {
+        return Boolean(this._bulkPackageAction || this._activePackageActions.size > 0);
+    }
+
     async _handleInstallExtension(ext) {
-        if (!ext?.slug || !ext?.uuid || this._activePackageActions.has(ext.uuid))
+        if (!ext?.slug || !ext?.uuid || this._bulkPackageAction || this._activePackageActions.has(ext.uuid))
             return;
 
         const isUpdate = Boolean(ext.installedOnDisk);
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
-        if (typeof ext.slug !== 'string' || !/^[a-z][a-z0-9-]*$/.test(ext.slug)) {
+        if (!isValidExtensionSlug(ext.slug)) {
             this._window?.showToast(`Invalid extension identifier for ${displayName}.`);
             return;
         }
@@ -619,12 +639,7 @@ export class NomonManagerApp {
             await this._window.withActionLoading(
                 'install',
                 async () => {
-                    const res = await this._runCommand([
-                        GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
-                        '--install',
-                        '--',
-                        ext.slug,
-                    ]);
+                    const res = await this._installService.installExtension(ext.slug);
                     if (this._tracker.disposed)
                         return;
                     this._window?.showToast(
@@ -685,7 +700,7 @@ export class NomonManagerApp {
     }
 
     async _handleUninstallExtension(ext) {
-        if (!ext?.uuid || this._activePackageActions.has(ext.uuid))
+        if (!ext?.uuid || this._bulkPackageAction || this._activePackageActions.has(ext.uuid))
             return;
 
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name || ext.uuid;
@@ -696,7 +711,7 @@ export class NomonManagerApp {
 
         const hasSlug = ext.slug !== null && ext.slug !== undefined && ext.slug !== '';
         const useRepoScript = hasSlug && ext.inRepo !== false;
-        if (useRepoScript && (typeof ext.slug !== 'string' || !/^[a-z][a-z0-9-]*$/.test(ext.slug))) {
+        if (useRepoScript && !isValidExtensionSlug(ext.slug)) {
             this._window?.showToast(`Invalid extension identifier for ${displayName}.`);
             return;
         }
@@ -704,7 +719,7 @@ export class NomonManagerApp {
         const confirmed = await this._window.confirmUninstall(displayName, ext.uuid, {
             inRepo: useRepoScript,
         });
-        if (!confirmed || this._tracker.disposed || this._activePackageActions.has(ext.uuid))
+        if (!confirmed || this._tracker.disposed || this._bulkPackageAction || this._activePackageActions.has(ext.uuid))
             return;
 
         this._activePackageActions.add(ext.uuid);
@@ -721,12 +736,7 @@ export class NomonManagerApp {
                     }
 
                     if (useRepoScript) {
-                        const res = await this._runCommand([
-                            GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
-                            '--uninstall',
-                            '--',
-                            ext.slug,
-                        ]);
+                        const res = await this._installService.uninstallExtension(ext.slug);
                         if (this._tracker.disposed)
                             return;
                         this._window?.showToast(
@@ -756,18 +766,57 @@ export class NomonManagerApp {
     }
 
     async _runInstallAll() {
-        await this._window.withActionLoading('installAll', async () => {
-            const res = await this._runCommand([
-                GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']),
-                '--install',
-            ]);
-            if (this._tracker.disposed)
-                return;
-            this._window?.showToast(
-                res.ok ? 'All extensions installed' : `Install all failed: ${this._formatCommandFailure(res)}`
-            );
-            await this._refresh();
-        });
+        if (this._hasActivePackageMutation())
+            return;
+
+        this._bulkPackageAction = 'installAll';
+        try {
+            await this._window.withActionLoading('installAll', async () => {
+                const res = await this._installService.installAll();
+                if (this._tracker.disposed)
+                    return;
+                this._window?.showToast(
+                    res.ok ? 'All extensions installed' : `Install all failed: ${this._formatCommandFailure(res)}`
+                );
+                await this._refresh();
+            });
+        } finally {
+            this._bulkPackageAction = null;
+        }
+    }
+
+    async _runUpdateAll() {
+        if (this._hasActivePackageMutation())
+            return;
+
+        const eligible = getUpdatableRepoExtensions(this._extensions);
+        if (eligible.length === 0) {
+            this._window?.showToast('No installed repository extensions to update');
+            return;
+        }
+
+        this._bulkPackageAction = 'updateAll';
+        try {
+            await this._window.withActionLoading('updateAll', async () => {
+                const outcome = await this._installService.updateInstalledExtensions(eligible);
+                if (this._tracker.disposed)
+                    return;
+                if (outcome.skipped) {
+                    this._window?.showToast('No installed repository extensions to update');
+                    return;
+                }
+                if (outcome.ok) {
+                    this._window?.showToast(formatBulkUpdateSummary(outcome.updatedCount), 6);
+                } else {
+                    this._window?.showToast(
+                        `Update all failed: ${this._formatCommandFailure(outcome.result)}`
+                    );
+                }
+                await this._refresh();
+            });
+        } finally {
+            this._bulkPackageAction = null;
+        }
     }
 
     async _runCheck() {

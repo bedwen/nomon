@@ -106,12 +106,13 @@ export function applyStatusPill(label, status) {
  *
  * @param {Gtk.Button|null|undefined} button
  * @param {string|null|undefined} labelText
+ * @param {string|null|undefined} [tooltipText=labelText]
  */
-export function setButtonAccessibleLabel(button, labelText) {
+export function setButtonAccessibleLabel(button, labelText, tooltipText = labelText) {
     if (!button || !labelText)
         return;
-    if (typeof button.set_tooltip_text === 'function')
-        button.set_tooltip_text(labelText);
+    if (tooltipText && typeof button.set_tooltip_text === 'function')
+        button.set_tooltip_text(tooltipText);
     if (typeof button.update_property === 'function' && Gtk.AccessibleProperty?.LABEL !== undefined)
         button.update_property([Gtk.AccessibleProperty.LABEL], [labelText]);
 }

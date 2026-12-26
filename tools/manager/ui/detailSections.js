@@ -228,11 +228,12 @@ export function syncControlsSection(widgets, ext, {
     pendingToggleTargets,
     setSuppressDetailSwitch,
     syncButtonState,
+    bulkPackageBusy = false,
 }) {
     const isInstalling = Boolean(busyActions?.has('install'));
     const isUninstalling = Boolean(busyActions?.has('uninstall'));
     const isOpeningPrefs = Boolean(busyActions?.has('prefs'));
-    const isPackageBusy = isInstalling || isUninstalling;
+    const isPackageBusy = Boolean(bulkPackageBusy || isInstalling || isUninstalling);
 
     const isPending = pendingToggles.has(ext.uuid);
     const hasPendingTarget = isPending && pendingToggleTargets?.has(ext.uuid);
@@ -344,7 +345,11 @@ export function buildRepoPackageSection({
  * @param {object} ext
  * @param {object} state
  */
-export function syncRepoPackageSection(widgets, ext, {busyActions, syncButtonState}) {
+export function syncRepoPackageSection(widgets, ext, {
+    busyActions,
+    syncButtonState,
+    bulkPackageBusy = false,
+}) {
     const isInstalling = Boolean(busyActions?.has('install'));
     const isUninstalling = Boolean(busyActions?.has('uninstall'));
     const displayName = getExtensionDisplayName(ext);
@@ -370,7 +375,7 @@ export function syncRepoPackageSection(widgets, ext, {busyActions, syncButtonSta
             busy: isInstalling,
             loadingLabel: isInstalling ? busyActions.get('install') : null,
             label: installLabel,
-            sensitive: !isUninstalling,
+            sensitive: !isUninstalling && !bulkPackageBusy,
         });
     }
 
@@ -385,7 +390,7 @@ export function syncRepoPackageSection(widgets, ext, {busyActions, syncButtonSta
                 busy: isUninstalling,
                 loadingLabel: isUninstalling ? busyActions.get('uninstall') : null,
                 label: 'Uninstall',
-                sensitive: !isInstalling,
+                sensitive: !isInstalling && !bulkPackageBusy,
             });
         }
     }

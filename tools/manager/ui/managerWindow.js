@@ -12,6 +12,7 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
+import {getUpdatableRepoExtensions} from '../logic/extensionModel.js';
 import {
     ButtonLoadingController,
     createLoadingChild,
@@ -47,7 +48,10 @@ import {
     updateSidebarRow,
 } from './sidebarPane.js';
 import {buildManagerCssForTheme} from './styles.js';
-import {isWidgetDescendantOf} from './uiHelpers.js';
+import {
+    isWidgetDescendantOf,
+    setButtonAccessibleLabel,
+} from './uiHelpers.js';
 
 const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
 
@@ -71,6 +75,7 @@ export class NomonManagerWindow {
         this._rowMap = new Map();
         this._buttonLoader = this._createButtonLoader();
         this._extensionBusyActions = new Map();
+        this._bulkPackageAction = null;
         this._suppressSidebarSelect = false;
         this._suppressDetailSwitch = false;
         this._extensions = [];
@@ -261,6 +266,7 @@ export class NomonManagerWindow {
         }
 
         this._syncSidebarRowSensitivity(uuid);
+        this._syncBulkActionButtons();
         if (this._detailStack)
             this._syncSelectedDetail();
     }
@@ -406,6 +412,7 @@ export class NomonManagerWindow {
 
         try {
             this._reconcileSidebarRows();
+            this._syncBulkActionButtons();
             this._syncSelectedDetail();
         } finally {
             if (isInitialRender) {
@@ -428,6 +435,34 @@ export class NomonManagerWindow {
         }
 
         const button = this._getActionButton(actionKey);
+        const isBulkPackageAction = actionKey === 'updateAll' || actionKey === 'installAll';
+        if (isBulkPackageAction) {
+            this._bulkPackageAction = actionKey;
+            this._syncAllSidebarRowsSensitivity();
+            if (this._detailStack)
+                this._syncSelectedDetail();
+            try {
+                if (!button) {
+                    this._syncBulkActionButtons();
+                    return await fn();
+                }
+                return await this._getButtonLoader().withLoading(
+                    button,
+                    () => {
+                        this._syncBulkActionButtons();
+                        return fn();
+                    },
+                    {loadingLabel}
+                );
+            } finally {
+                this._bulkPackageAction = null;
+                this._syncBulkActionButtons();
+                this._syncAllSidebarRowsSensitivity();
+                if (this._detailStack)
+                    this._syncSelectedDetail();
+            }
+        }
+
         if (!button)
             return fn();
 
@@ -553,6 +588,7 @@ export class NomonManagerWindow {
         this._refreshBtn = sidebar.refreshBtn;
         this._checkBtn = sidebar.checkBtn;
         this._installAllBtn = sidebar.installAllBtn;
+        this._updateAllBtn = sidebar.updateAllBtn;
         this._sidebarStack = sidebar.sidebarStack;
         this._listBox = sidebar.listBox;
 
@@ -568,6 +604,7 @@ export class NomonManagerWindow {
         this._tracker.addCleanup(() => {
             this._rowMap?.clear();
             this._extensionBusyActions?.clear();
+            this._bulkPackageAction = null;
             this._pendingToggleFocus?.clear();
             this._depCheckingUuids?.clear();
             this._depRowEntries?.clear();
@@ -886,12 +923,75 @@ export class NomonManagerWindow {
         });
     }
 
+    _hasPerExtensionPackageBusy() {
+        if (!this._extensionBusyActions)
+            return false;
+        for (const actions of this._extensionBusyActions.values()) {
+            if (actions?.has('install') || actions?.has('uninstall'))
+                return true;
+        }
+        return false;
+    }
+
+    _isBulkPackageBusy() {
+        return Boolean(this._bulkPackageAction);
+    }
+
+    _syncAllSidebarRowsSensitivity() {
+        if (!this._rowMap)
+            return;
+        for (const uuid of this._rowMap.keys())
+            this._syncSidebarRowSensitivity(uuid);
+    }
+
+    _syncBulkActionButtons() {
+        if (this._tracker?.disposed)
+            return;
+
+        const eligibleCount = getUpdatableRepoExtensions(this._extensions).length;
+        const perExtBusy = this._hasPerExtensionPackageBusy();
+        const isUpdatingAll = this._bulkPackageAction === 'updateAll';
+        const isInstallingAll = this._bulkPackageAction === 'installAll';
+        const hasOtherPackageBusy = isInstallingAll || perExtBusy;
+
+        if (this._updateAllBtn) {
+            let tooltip;
+            if (isUpdatingAll)
+                tooltip = 'Updating installed repository extensions…';
+            else if (hasOtherPackageBusy)
+                tooltip = 'Wait for the current extension operation to finish';
+            else if (eligibleCount === 0)
+                tooltip = 'No installed repository extensions to update';
+            else if (eligibleCount === 1)
+                tooltip = 'Update 1 installed repository extension from local checkout';
+            else
+                tooltip = `Update all ${eligibleCount} installed repository extensions from local checkout`;
+
+            setButtonAccessibleLabel(this._updateAllBtn, 'Update All', tooltip);
+            this._getButtonLoader().syncState(this._updateAllBtn, {
+                busy: false,
+                iconName: 'software-update-available-symbolic',
+                sensitive: eligibleCount > 0 && !isUpdatingAll && !hasOtherPackageBusy,
+            });
+        }
+
+        if (this._installAllBtn) {
+            const installAllSensitive = !isUpdatingAll && !isInstallingAll && !perExtBusy;
+            this._getButtonLoader().syncState(this._installAllBtn, {
+                busy: false,
+                iconName: 'folder-download-symbolic',
+                sensitive: installAllSensitive,
+            });
+        }
+    }
+
     _updateSidebarRow(entry, ext) {
         updateSidebarRow(entry, ext, {
             shellConnected: this._shellConnected,
             pendingToggles: this._pendingToggles,
             pendingToggleTargets: this._pendingToggleTargets,
             extensionBusyActions: this._extensionBusyActions,
+            bulkPackageBusy: this._isBulkPackageBusy(),
         });
     }
 
@@ -903,6 +1003,7 @@ export class NomonManagerWindow {
             pendingToggles: this._pendingToggles,
             pendingToggleTargets: this._pendingToggleTargets,
             extensionBusyActions: this._extensionBusyActions,
+            bulkPackageBusy: this._isBulkPackageBusy(),
         });
     }
 
@@ -957,6 +1058,7 @@ export class NomonManagerWindow {
                 this._suppressDetailSwitch = value;
             },
             syncButtonState,
+            bulkPackageBusy: this._isBulkPackageBusy(),
         });
 
         syncRepoPackageSection({
@@ -968,6 +1070,7 @@ export class NomonManagerWindow {
         }, ext, {
             busyActions,
             syncButtonState,
+            bulkPackageBusy: this._isBulkPackageBusy(),
         });
 
         this._syncDependencyGroup(ext);
@@ -1045,6 +1148,8 @@ export class NomonManagerWindow {
             return this._refreshBtn;
         case 'installAll':
             return this._installAllBtn;
+        case 'updateAll':
+            return this._updateAllBtn;
         case 'check':
             return this._checkBtn;
         case 'prefs':

@@ -14,6 +14,7 @@ import {
     applyStatusPill,
     getExtensionDisplayName,
     isWidgetDescendantOf,
+    setButtonAccessibleLabel,
 } from './uiHelpers.js';
 
 /**
@@ -94,10 +95,27 @@ export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActiva
         tooltip_text: 'Install all extensions',
         css_classes: ['flat', 'nomon-manager-action-btn'],
     });
+    setButtonAccessibleLabel(installAllBtn, 'Install All', 'Install all extensions');
     tracker.connect(installAllBtn, 'clicked', () => {
         callbacks.onInstallAll?.();
     });
     header.pack_end(installAllBtn);
+
+    const updateAllBtn = new Gtk.Button({
+        icon_name: 'software-update-available-symbolic',
+        tooltip_text: 'No installed repository extensions to update',
+        sensitive: false,
+        css_classes: ['flat', 'nomon-manager-action-btn'],
+    });
+    setButtonAccessibleLabel(
+        updateAllBtn,
+        'Update All',
+        'No installed repository extensions to update'
+    );
+    tracker.connect(updateAllBtn, 'clicked', () => {
+        callbacks.onUpdateAll?.();
+    });
+    header.pack_end(updateAllBtn);
 
     toolbarView.add_top_bar(header);
 
@@ -146,6 +164,7 @@ export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActiva
         refreshBtn,
         checkBtn,
         installAllBtn,
+        updateAllBtn,
         sidebarStack,
         listBox,
     };
@@ -350,6 +369,7 @@ export function updateSidebarRow(entry, ext, {
     pendingToggles,
     pendingToggleTargets,
     extensionBusyActions,
+    bulkPackageBusy = false,
 }) {
     entry.ext = ext;
     const displayName = getExtensionDisplayName(ext);
@@ -365,7 +385,9 @@ export function updateSidebarRow(entry, ext, {
 
     const isPending = pendingToggles.has(ext.uuid);
     const busyActions = extensionBusyActions?.get(ext.uuid);
-    const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
+    const isPackageBusy = Boolean(
+        bulkPackageBusy || busyActions?.has('install') || busyActions?.has('uninstall')
+    );
     const hasPendingTarget = isPending && pendingToggleTargets?.has(ext.uuid);
     const targetActive = hasPendingTarget
         ? pendingToggleTargets.get(ext.uuid)
@@ -411,6 +433,7 @@ export function syncSidebarRowSwitch(entry, ext, {
     pendingToggles,
     pendingToggleTargets,
     extensionBusyActions,
+    bulkPackageBusy = false,
 }) {
     if (!entry?.quickSwitch || !ext)
         return;
@@ -418,7 +441,9 @@ export function syncSidebarRowSwitch(entry, ext, {
     const uuid = ext.uuid;
     const isPending = pendingToggles.has(uuid);
     const busyActions = extensionBusyActions?.get(uuid);
-    const isPackageBusy = Boolean(busyActions?.has('install') || busyActions?.has('uninstall'));
+    const isPackageBusy = Boolean(
+        bulkPackageBusy || busyActions?.has('install') || busyActions?.has('uninstall')
+    );
     const hasPendingTarget = isPending && pendingToggleTargets?.has(uuid);
     const targetActive = hasPendingTarget
         ? pendingToggleTargets.get(uuid)
