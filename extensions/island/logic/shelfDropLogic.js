@@ -279,8 +279,9 @@ export function computeDropShelfRect(anchorRect, monitorRect, slotCount = DEFAUL
 }
 
 /**
- * Pure parser for dropped text/uri-list or text/plain strings.
- * Deduplicates `file://` URI lists and caps the result at `MAX_SHELF_SLOTS`.
+ * Pure parser for dropped text/uri-list, x-special/gnome-copied-files, or
+ * text/plain strings. Deduplicates `file://` URI lists and caps the result
+ * at `MAX_SHELF_SLOTS`.
  *
  * @param {string} rawText
  * @param {number} [maxItems=MAX_SHELF_SLOTS]
@@ -299,13 +300,20 @@ export function parseDroppedPayloadText(rawText, maxItems = MAX_SHELF_SLOTS) {
         .map(line => line.trim())
         .filter(line => line.length > 0 && !line.startsWith('#'));
 
-    if (lines.length > 0 && lines.every(line => line.toLowerCase().startsWith('file://'))) {
+    let uriLines = lines;
+    if (lines.length > 1) {
+        const action = lines[0].toLowerCase();
+        if (action === 'copy' || action === 'cut')
+            uriLines = lines.slice(1);
+    }
+
+    if (uriLines.length > 0 && uriLines.every(line => line.toLowerCase().startsWith('file://'))) {
         const cap = Number.isInteger(maxItems) && maxItems > 0
             ? Math.min(maxItems, MAX_SHELF_SLOTS)
             : MAX_SHELF_SLOTS;
         const unique = [];
         const seen = new Set();
-        for (const uri of lines) {
+        for (const uri of uriLines) {
             if (seen.has(uri))
                 continue;
             seen.add(uri);
@@ -323,6 +331,252 @@ export function parseDroppedPayloadText(rawText, maxItems = MAX_SHELF_SLOTS) {
         kind: 'text',
         values: [trimmed],
     };
+}
+
+/**
+ * Pure dispatcher for a parsed DND payload object to Shelf drop callbacks.
+ *
+ * @param {{kind: 'file', uris: string[]}|{kind: 'text', text: string}|{kind: 'image', mimeType: string, base64: string, label: string}|null} payload
+ * @param {number} slotIndex
+ * @param {object} [callbacks]
+ * @param {(uri: string, slotIndex: number) => unknown} [callbacks.onDropFileUri]
+ * @param {(text: string, slotIndex: number) => unknown} [callbacks.onDropText]
+ * @param {(mime: string, base64: string, label: string, slotIndex: number) => unknown} [callbacks.onDropImageBase64]
+ * @returns {boolean}
+ */
+export function dispatchDndPayload(payload, slotIndex, {
+    onDropFileUri = null,
+    onDropText = null,
+    onDropImageBase64 = null,
+} = {}) {
+    if (!payload || typeof payload !== 'object')
+        return false;
+
+    if (payload.kind === 'file' && Array.isArray(payload.uris)) {
+        let any = false;
+        for (const uri of payload.uris)
+            any = Boolean(onDropFileUri?.(uri, slotIndex)) || any;
+        return any;
+    }
+
+    if (payload.kind === 'text' && typeof payload.text === 'string' && payload.text)
+        return Boolean(onDropText?.(payload.text, slotIndex));
+
+    if (payload.kind === 'image' && typeof payload.base64 === 'string' && payload.base64) {
+        return Boolean(onDropImageBase64?.(
+            payload.mimeType || 'image/png',
+            payload.base64,
+            payload.label || 'Dropped image',
+            slotIndex
+        ));
+    }
+
+    return false;
+}
+
+/**
+ * Pure coordinator for external Wayland DND prefetching and release-to-commit
+ * lifecycle around `ShelfDragStateMachine`.
+ *
+ * On Mutter Wayland, releasing an external drag over a GNOME Shell St.Widget
+ * clears `META_SELECTION_DND` before emitting `dnd-leave` / `drag-end` and
+ * never invokes `acceptDrop()`. This coordinator prefetches the payload while
+ * hovering in the Shelf drop zone, commits once on release over a hovered
+ * slot (or defers commit if the transfer is still in-flight), discards/cancels
+ * on leave/cancel/destroy, and prevents duplicate commits across `dnd-leave`,
+ * `drag-end`, and internal `acceptDrop`.
+ */
+export class ShelfExternalDropCoordinator {
+    constructor({
+        machine,
+        isAvailable = () => true,
+        prefetchPayload = null,
+        cancelTransfer = null,
+        onDropFileUri = null,
+        onDropText = null,
+        onDropImageBase64 = null,
+        getPointerModifiers = () => 0,
+        primaryButtonMask = 1 << 8,
+    } = {}) {
+        this._machine = machine;
+        this._isAvailable = isAvailable;
+        this._prefetchPayload = prefetchPayload;
+        this._cancelTransfer = cancelTransfer;
+        this._onDropFileUri = onDropFileUri;
+        this._onDropText = onDropText;
+        this._onDropImageBase64 = onDropImageBase64;
+        this._getPointerModifiers = getPointerModifiers;
+        this._primaryButtonMask = Number.isFinite(primaryButtonMask) ? primaryButtonMask : (1 << 8);
+
+        this._prefetchedPayload = null;
+        this._prefetchInFlight = false;
+        this._pendingCommitSlot = -1;
+        this._dropHandled = false;
+        this._cancelledCurrentDrag = false;
+        this._generation = 0;
+    }
+
+    get cancelledCurrentDrag() {
+        return this._cancelledCurrentDrag;
+    }
+
+    get dropHandled() {
+        return this._dropHandled;
+    }
+
+    get prefetchedPayload() {
+        return this._prefetchedPayload;
+    }
+
+    get prefetchInFlight() {
+        return this._prefetchInFlight;
+    }
+
+    get pendingCommitSlot() {
+        return this._pendingCommitSlot;
+    }
+
+    resetCancelledFlag() {
+        this._cancelledCurrentDrag = false;
+    }
+
+    onDragStart() {
+        if (!this._machine?.active) {
+            this._dropHandled = false;
+            this._cancelledCurrentDrag = false;
+        }
+    }
+
+    startPrefetch() {
+        this._dropHandled = false;
+        if (this._prefetchInFlight || this._prefetchedPayload || this._pendingCommitSlot >= 0)
+            return false;
+        if (typeof this._prefetchPayload !== 'function')
+            return false;
+
+        const gen = ++this._generation;
+        this._prefetchInFlight = true;
+        const started = Boolean(this._prefetchPayload({
+            isAvailable: () => Boolean(this._isAvailable?.()),
+            onPayloadReady: payload => this._handlePrefetchReady(gen, payload),
+            onTransferSettled: () => this._handlePrefetchSettled(gen),
+        }));
+        if (!started && this._generation === gen)
+            this._prefetchInFlight = false;
+        return started;
+    }
+
+    _handlePrefetchReady(gen, payload) {
+        if (gen !== this._generation || !payload || !this._isAvailable?.())
+            return;
+
+        if (this._pendingCommitSlot >= 0) {
+            const slot = this._pendingCommitSlot;
+            this._pendingCommitSlot = -1;
+            this._prefetchedPayload = null;
+            this._prefetchInFlight = false;
+            dispatchDndPayload(payload, slot, {
+                onDropFileUri: this._onDropFileUri,
+                onDropText: this._onDropText,
+                onDropImageBase64: this._onDropImageBase64,
+            });
+            return;
+        }
+
+        if (!this._machine?.active || this._cancelledCurrentDrag || this._dropHandled)
+            return;
+
+        this._prefetchedPayload = payload;
+    }
+
+    _handlePrefetchSettled(gen) {
+        if (gen !== this._generation)
+            return;
+        this._prefetchInFlight = false;
+        if (this._pendingCommitSlot >= 0)
+            this._pendingCommitSlot = -1;
+    }
+
+    discardPrefetch({cancelTransfer = true} = {}) {
+        this._generation += 1;
+        this._prefetchedPayload = null;
+        this._pendingCommitSlot = -1;
+        this._prefetchInFlight = false;
+        if (cancelTransfer)
+            this._cancelTransfer?.();
+    }
+
+    prepareInternalAcceptDrop() {
+        this._dropHandled = true;
+        this.discardPrefetch({cancelTransfer: true});
+    }
+
+    handleExternalDragFinish() {
+        if (!this._cancelledCurrentDrag &&
+            !this._dropHandled &&
+            this._machine?.active &&
+            this._machine.hoveredSlotIndex >= 0) {
+            const modifiers = Number(this._getPointerModifiers?.() ?? 0);
+            const primaryHeld = this._primaryButtonMask > 0 &&
+                ((modifiers & this._primaryButtonMask) !== 0);
+            if (primaryHeld) {
+                this.discardPrefetch({cancelTransfer: true});
+                this._cancelledCurrentDrag = false;
+                return {action: 'cancel', committed: false, deferred: false, targetSlot: -1};
+            }
+
+            const targetSlot = this._machine.hoveredSlotIndex;
+            this._dropHandled = true;
+            this._cancelledCurrentDrag = false;
+
+            if (this._prefetchedPayload) {
+                const payload = this._prefetchedPayload;
+                this._prefetchedPayload = null;
+                const committed = dispatchDndPayload(payload, targetSlot, {
+                    onDropFileUri: this._onDropFileUri,
+                    onDropText: this._onDropText,
+                    onDropImageBase64: this._onDropImageBase64,
+                });
+                return {action: 'drop', committed, deferred: false, targetSlot};
+            }
+
+            if (this._prefetchInFlight) {
+                this._pendingCommitSlot = targetSlot;
+                return {action: 'drop', committed: false, deferred: true, targetSlot};
+            }
+
+            return {action: 'drop', committed: false, deferred: false, targetSlot};
+        }
+
+        this._cancelledCurrentDrag = false;
+        if (this._machine?.active) {
+            this.discardPrefetch({cancelTransfer: true});
+            return {action: 'leave', committed: false, deferred: false, targetSlot: -1};
+        }
+
+        if (this._pendingCommitSlot < 0)
+            this.discardPrefetch({cancelTransfer: true});
+        return {action: 'noop', committed: false, deferred: false, targetSlot: -1};
+    }
+
+    onEndDrag(reason) {
+        if (reason === 'cancel')
+            this._cancelledCurrentDrag = true;
+
+        if (reason === 'drop') {
+            if (this._pendingCommitSlot < 0)
+                this._prefetchedPayload = null;
+            return;
+        }
+
+        this.discardPrefetch({cancelTransfer: true});
+    }
+
+    reset() {
+        this._cancelledCurrentDrag = false;
+        this._dropHandled = false;
+        this.discardPrefetch({cancelTransfer: true});
+    }
 }
 
 const UNAVAILABLE_REMOTE_STATE = Object.freeze({

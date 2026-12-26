@@ -31,6 +31,7 @@ import {
     DndTransferService,
     MAX_DND_IMAGE_BYTES,
     MAX_DND_TEXT_BYTES,
+    PREFERRED_DND_MIMES,
 } from '../extensions/island/services/dndTransferService.js';
 import {
     GAP_SETTING_KEYS,
@@ -400,6 +401,111 @@ describe('DndTransferService - Signature, Bounds, Single-Flight & Timeout', () =
             tracker.dispose();
         }
     });
+
+    test('prefetchSelectionDndPayload supports x-special/gnome-copied-files fallback, parsed payload shapes, and cancellation suppression', () => {
+        const tracker = new ResourceTracker();
+        try {
+            const SELECTION_DND = 2;
+            assertEqual(PREFERRED_DND_MIMES[0], 'text/uri-list');
+            assertEqual(PREFERRED_DND_MIMES[1], 'x-special/gnome-copied-files');
+
+            let offeredMimes = ['x-special/gnome-copied-files', 'text/plain'];
+            let nextBytes = new TextEncoder().encode('copy\nfile:///tmp/first.pdf\nfile:///tmp/second.pdf\n');
+            let chosenMimes = [];
+            let pendingCb = null;
+            let pendingCancellable = null;
+            let deferTransfer = false;
+
+            const fakeSelection = {
+                get_mimetypes: () => offeredMimes,
+                transfer_async(_type, mime, _size, stream, cancellable, cb) {
+                    chosenMimes.push(mime);
+                    if (deferTransfer) {
+                        pendingCancellable = cancellable;
+                        pendingCb = () => {
+                            if (!cancellable.is_cancelled())
+                                stream.write(nextBytes, cancellable);
+                            cb(fakeSelection, 'ok');
+                        };
+                        return;
+                    }
+                    stream.write(nextBytes, cancellable);
+                    cb(fakeSelection, 'ok');
+                },
+                transfer_finish: () => true,
+            };
+
+            const svc = new DndTransferService(tracker, {
+                getSelection: () => fakeSelection,
+                selectionType: SELECTION_DND,
+            });
+
+            // 1. x-special/gnome-copied-files preferred over text/plain when text/uri-list is absent
+            const payloads = [];
+            let settledCount = 0;
+            assertEqual(svc.prefetchSelectionDndPayload({
+                onPayloadReady: payload => payloads.push(payload),
+                onTransferSettled: hasPayload => {
+                    assertEqual(hasPayload, true);
+                    settledCount++;
+                },
+            }), true);
+            assertEqual(chosenMimes[0], 'x-special/gnome-copied-files');
+            assertDeepEqual(payloads[0], {
+                kind: 'file',
+                uris: ['file:///tmp/first.pdf', 'file:///tmp/second.pdf'],
+            });
+            assertEqual(settledCount, 1);
+
+            // 2. Plain text payload shape
+            offeredMimes = ['text/plain;charset=utf-8'];
+            nextBytes = new TextEncoder().encode('dragged snippet');
+            assertEqual(svc.prefetchSelectionDndPayload({
+                onPayloadReady: payload => payloads.push(payload),
+            }), true);
+            assertDeepEqual(payloads[1], {
+                kind: 'text',
+                text: 'dragged snippet',
+            });
+
+            // 3. Image payload shape
+            offeredMimes = ['image/jpeg'];
+            nextBytes = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0]);
+            assertEqual(svc.prefetchSelectionDndPayload({
+                onPayloadReady: payload => payloads.push(payload),
+            }), true);
+            assertDeepEqual(payloads[2], {
+                kind: 'image',
+                mimeType: 'image/jpeg',
+                base64: GLib.base64_encode(nextBytes),
+                label: 'Dropped image.jpg',
+            });
+
+            // 4. Cancelled in-flight prefetch suppresses onPayloadReady even if transfer_finish returns true
+            deferTransfer = true;
+            offeredMimes = ['text/plain'];
+            nextBytes = new TextEncoder().encode('should not deliver');
+            let cancelledReadyCalled = false;
+            let cancelledSettledValue = null;
+            assertEqual(svc.prefetchSelectionDndPayload({
+                onPayloadReady: () => {
+                    cancelledReadyCalled = true;
+                },
+                onTransferSettled: hasPayload => {
+                    cancelledSettledValue = hasPayload;
+                },
+            }), true);
+            assertEqual(svc.transferInFlight, true);
+            svc.cancelActiveTransfer();
+            assertEqual(pendingCancellable.is_cancelled(), true);
+            assertEqual(svc.transferInFlight, false);
+            pendingCb();
+            assertEqual(cancelledReadyCalled, false, 'Cancelled prefetch must not invoke onPayloadReady');
+            assertEqual(cancelledSettledValue, false);
+        } finally {
+            tracker.dispose();
+        }
+    });
 });
 
 describe('insetWindowUtils - Shared Window Helpers, Gap Settings Cache & Confirm Timing', () => {
@@ -569,11 +675,12 @@ describe('insetWindowUtils - Shared Window Helpers, Gap Settings Cache & Confirm
 
 describe('SOLID Cleanup - Architecture & Deduplication Source Contracts', () => {
     test('Island companion services compose DbusCompanionBridge, ShelfDropOverlay delegates transfers, and IslandRevealController factors _canCollapseToMicro', async () => {
-        const [focusSrc, salahSrc, shelfSrc, overlaySrc, revealSrc, envSrc] = await Promise.all([
+        const [focusSrc, salahSrc, shelfSrc, overlaySrc, extensionSrc, revealSrc, envSrc] = await Promise.all([
             readTextFile('extensions/island/services/focusExtensionService.js'),
             readTextFile('extensions/island/services/salahExtensionService.js'),
             readTextFile('extensions/island/services/shelfExtensionService.js'),
             readTextFile('extensions/island/ui/shelfDropOverlay.js'),
+            readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/islandRevealController.js'),
             readTextFile('extensions/inset/services/environmentSyncService.js'),
         ]);
@@ -590,6 +697,10 @@ describe('SOLID Cleanup - Architecture & Deduplication Source Contracts', () => 
         assert(!overlaySrc.includes("from 'gi://Meta'"), 'ShelfDropOverlay must not import gi://Meta');
         assert(!overlaySrc.includes("from 'gi://Gio'"), 'ShelfDropOverlay must not import gi://Gio');
         assert(!overlaySrc.includes("from 'gi://GLib'"), 'ShelfDropOverlay must not import gi://GLib');
+        assert(
+            extensionSrc.includes('prefetchSelectionDndPayload'),
+            'extension.js must wire prefetchSelectionDndPayload from DndTransferService into ShelfDropOverlay'
+        );
         assert(revealSrc.includes('_canCollapseToMicro('), 'IslandRevealController must factor _canCollapseToMicro()');
         assert(
             envSrc.includes('DOCK_SCHEMA_ID') &&

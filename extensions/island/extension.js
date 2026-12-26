@@ -394,6 +394,8 @@ export default class DynamicIslandExtension extends Extension {
                 companions?.getService('shelf')?.addImageBase64(mimeType, base64, label, slotIndex),
             readSelectionDndPayload: (slotIndex, callbacks) =>
                 dndTransferService.readSelectionDndPayload(slotIndex, callbacks),
+            prefetchSelectionDndPayload: callbacks =>
+                dndTransferService.prefetchSelectionDndPayload(callbacks),
             cancelActiveTransfer: () => dndTransferService.cancelActiveTransfer(),
         });
 

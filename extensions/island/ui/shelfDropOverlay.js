@@ -35,6 +35,7 @@ import {
     parseDroppedPayloadText,
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
+    ShelfExternalDropCoordinator,
 } from '../logic/shelfDropLogic.js';
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
@@ -70,7 +71,16 @@ export class ShelfDropOverlay {
         onDropText = null,
         onDropImageBase64 = null,
         readSelectionDndPayload = null,
+        prefetchSelectionDndPayload = null,
         cancelActiveTransfer = null,
+        getPointerModifiers = () => {
+            const pointer = typeof globalThis.global?.get_pointer === 'function'
+                ? globalThis.global.get_pointer()
+                : null;
+            return Array.isArray(pointer) && pointer.length >= 3 && Number.isFinite(pointer[2])
+                ? pointer[2]
+                : 0;
+        },
     } = {}) {
         this._tracker = tracker;
         this._getAnchorRect = getAnchorRect;
@@ -81,11 +91,23 @@ export class ShelfDropOverlay {
         this._onDropText = onDropText;
         this._onDropImageBase64 = onDropImageBase64;
         this._readSelectionDndPayloadFn = readSelectionDndPayload;
+        this._prefetchSelectionDndPayloadFn = prefetchSelectionDndPayload;
         this._cancelActiveTransferFn = cancelActiveTransfer;
+        this._getPointerModifiers = getPointerModifiers;
 
         this._machine = new ShelfDragStateMachine();
         this._available = false;
-        this._cancelledCurrentDrag = false;
+        this._dropCoordinator = new ShelfExternalDropCoordinator({
+            machine: this._machine,
+            isAvailable: () => this._isAlive() && this._available,
+            prefetchPayload: this._prefetchSelectionDndPayloadFn,
+            cancelTransfer: () => this._cancelActiveTransfer(),
+            onDropFileUri: this._onDropFileUri,
+            onDropText: this._onDropText,
+            onDropImageBase64: this._onDropImageBase64,
+            getPointerModifiers: this._getPointerModifiers,
+            primaryButtonMask: Clutter.ModifierType.BUTTON1_MASK,
+        });
         this._state = {
             available: false,
             slotCount: DEFAULT_SHELF_SLOTS,
@@ -124,7 +146,7 @@ export class ShelfDropOverlay {
     _canActivate() {
         return this._available &&
             this._isAlive() &&
-            !this._cancelledCurrentDrag &&
+            !this._dropCoordinator.cancelledCurrentDrag &&
             !this._isSuppressed();
     }
 
@@ -226,14 +248,13 @@ export class ShelfDropOverlay {
     }
 
     _unmountOverlay() {
-        this._cancelActiveTransfer();
+        this._dropCoordinator.reset();
         this._xdndScope?.dispose();
         this._xdndScope = null;
         this._keyScope?.dispose();
         this._keyScope = null;
         this._slotActors = [];
         this._lastDrawerRect = null;
-        this._cancelledCurrentDrag = false;
 
         for (const actor of [this._dropStrip, this._drawer]) {
             if (!actor)
@@ -253,6 +274,7 @@ export class ShelfDropOverlay {
     }
 
     _handleDragStart() {
+        this._dropCoordinator.onDragStart();
         if (!this._canActivate())
             return;
         this._positionDropStrip();
@@ -263,10 +285,21 @@ export class ShelfDropOverlay {
     _handleDragFinish() {
         if (!this._isAlive())
             return;
-        this._cancelledCurrentDrag = false;
         if (isActorAlive(this._dropStrip))
             this._dropStrip.visible = false;
-        this._endDrag('leave');
+
+        const outcome = this._dropCoordinator.handleExternalDragFinish();
+        if (outcome.action === 'drop') {
+            this._endDrag('drop');
+            return;
+        }
+        if (outcome.action === 'cancel') {
+            this._endDrag('cancel');
+            this._dropCoordinator.resetCancelledFlag();
+            return;
+        }
+        if (outcome.action === 'leave')
+            this._endDrag('leave');
     }
 
     _attachXdndListeners() {
@@ -330,6 +363,7 @@ export class ShelfDropOverlay {
             acceptDrop: (source, _actor, x, y) => {
                 if (!this._canActivate())
                     return false;
+                this._dropCoordinator.prepareInternalAcceptDrop();
                 const [stageX] = this._toStageCoords(targetActor, x, y);
                 const slotIndex = this._resolveSlotIndex(stageX);
                 const accepted = this._acceptDropPayload(source, slotIndex);
@@ -340,7 +374,7 @@ export class ShelfDropOverlay {
     }
 
     _handlePointerMove(x, y) {
-        if (!this._available || !this._isAlive() || this._cancelledCurrentDrag)
+        if (!this._available || !this._isAlive() || this._dropCoordinator.cancelledCurrentDrag)
             return;
 
         if (this._isSuppressed()) {
@@ -398,14 +432,14 @@ export class ShelfDropOverlay {
         this._positionDrawer();
         this._showDrawer();
         this._attachEscapeListener();
+        this._dropCoordinator.startPrefetch();
     }
 
     _endDrag(reason) {
         this._keyScope?.dispose();
         this._keyScope = null;
 
-        if (reason === 'cancel')
-            this._cancelledCurrentDrag = true;
+        this._dropCoordinator.onEndDrag(reason);
 
         if ((reason === 'cancel' || reason === 'drop') && isActorAlive(this._dropStrip))
             this._dropStrip.visible = false;
@@ -622,7 +656,7 @@ export class ShelfDropOverlay {
             return;
         this._destroyed = true;
         this._available = false;
-        this._cancelledCurrentDrag = false;
+        this._dropCoordinator.onEndDrag('destroy');
         this._machine.endDrag('destroy');
         this._unmountOverlay();
     }
