@@ -53,15 +53,18 @@ import {ShelfManagerService} from '../extensions/shelf/services/shelfManagerServ
 import {ShelfStorageService} from '../extensions/shelf/services/shelfStorageService.js';
 import {
     computeDropShelfRect,
+    dispatchDndPayload,
     isPointerInShelfDropZone,
     MAX_SHELF_SLOTS,
     normalizeShelfRemoteState,
     parseDroppedPayloadText,
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
+    ShelfExternalDropCoordinator,
     shouldRemoveItemOnDragOut,
     shouldShowExpandedShelf,
 } from '../extensions/island/logic/shelfDropLogic.js';
+import {DndTransferService} from '../extensions/island/services/dndTransferService.js';
 import {BoundedOutputStream} from '../extensions/island/ui/boundedOutputStream.js';
 import {
     canHoverExpand,
@@ -597,6 +600,22 @@ describe('Nomon Shelf - Trust Boundary Hardening, Rate Limiting & Lifecycle', ()
         // Explicit smaller cap is respected
         const smallCap = parseDroppedPayloadText(lines.join('\n'), 3);
         assertEqual(smallCap.values.length, 3);
+
+        // x-special/gnome-copied-files copy/cut leading action line with file:// URIs
+        const gnomeCopy = parseDroppedPayloadText('copy\nfile:///tmp/one.txt\nfile:///tmp/two.txt\nfile:///tmp/one.txt');
+        assertEqual(gnomeCopy.kind, 'file');
+        assertDeepEqual(gnomeCopy.values, ['file:///tmp/one.txt', 'file:///tmp/two.txt']);
+
+        const gnomeCut = parseDroppedPayloadText('cut\r\nfile:///tmp/moved.pdf\r\n');
+        assertEqual(gnomeCut.kind, 'file');
+        assertDeepEqual(gnomeCut.values, ['file:///tmp/moved.pdf']);
+
+        // Plain text starting with copy/cut without file:// URIs remains text
+        assertDeepEqual(parseDroppedPayloadText('copy'), {kind: 'text', values: ['copy']});
+        assertDeepEqual(parseDroppedPayloadText('cut\nnot a file uri'), {
+            kind: 'text',
+            values: ['cut\nnot a file uri'],
+        });
     });
 
     test('normalizeShelfRemoteState() caps items array at MAX_SHELF_SLOTS', () => {
@@ -951,6 +970,315 @@ describe('Nomon Island - Shelf Drop Logic, Micro-Capsule Preservation & Companio
         registry.applyExpandedSections(new Set(['inset', 'focus']));
         assertEqual(setSectionEnabledCalled, false, 'Shelf view should not be toggled by expanded-sections');
         tracker.dispose();
+    });
+
+    test('ShelfExternalDropCoordinator commits prefetched Wayland payload once on dnd-leave + drag-end without acceptDrop', () => {
+        const tracker = new ResourceTracker();
+        try {
+            const BUTTON1_MASK = 1 << 8;
+            const droppedFiles = [];
+            const droppedTexts = [];
+            const droppedImages = [];
+            let modifiers = 0;
+
+            const fakeSelection = {
+                get_mimetypes: () => ['text/uri-list'],
+                transfer_async(_type, _mime, _size, stream, cancellable, cb) {
+                    stream.write(new TextEncoder().encode('file:///tmp/report.pdf\n'), cancellable);
+                    cb(fakeSelection, 'ok');
+                },
+                transfer_finish: () => true,
+            };
+
+            const transferSvc = new DndTransferService(tracker, {
+                getSelection: () => fakeSelection,
+                selectionType: 2,
+            });
+            const machine = new ShelfDragStateMachine();
+            const coordinator = new ShelfExternalDropCoordinator({
+                machine,
+                isAvailable: () => true,
+                prefetchPayload: callbacks => transferSvc.prefetchSelectionDndPayload(callbacks),
+                cancelTransfer: () => transferSvc.cancelActiveTransfer(),
+                onDropFileUri: (uri, slot) => {
+                    droppedFiles.push({uri, slot});
+                    return true;
+                },
+                onDropText: (text, slot) => {
+                    droppedTexts.push({text, slot});
+                    return true;
+                },
+                onDropImageBase64: (mime, b64, label, slot) => {
+                    droppedImages.push({mime, b64, label, slot});
+                    return true;
+                },
+                getPointerModifiers: () => modifiers,
+                primaryButtonMask: BUTTON1_MASK,
+            });
+
+            // Hover enters drop zone -> drawer opens & prefetch runs, nothing committed during hover
+            coordinator.onDragStart();
+            machine.beginDrag({slotCount: 5});
+            coordinator.startPrefetch();
+            machine.setHoveredSlot(3);
+            assertEqual(droppedFiles.length, 0, 'Hovering must never commit to Shelf');
+            assertDeepEqual(coordinator.prefetchedPayload, {
+                kind: 'file',
+                uris: ['file:///tmp/report.pdf'],
+            });
+
+            // MetaDnd::dnd-leave fires on release over slot 3 (no acceptDrop)
+            const firstFinish = coordinator.handleExternalDragFinish();
+            assertEqual(firstFinish.action, 'drop');
+            assertEqual(firstFinish.committed, true);
+            assertEqual(firstFinish.targetSlot, 3);
+            coordinator.onEndDrag('drop');
+            machine.endDrag('drop');
+
+            assertDeepEqual(droppedFiles, [{uri: 'file:///tmp/report.pdf', slot: 3}]);
+
+            // XdndHandler::drag-end fires immediately afterward for the same drag -> must not duplicate
+            const secondFinish = coordinator.handleExternalDragFinish();
+            assertEqual(secondFinish.action, 'noop');
+            assertEqual(droppedFiles.length, 1, 'Duplicate drag-end must not double-commit');
+            assertEqual(droppedTexts.length, 0);
+            assertEqual(droppedImages.length, 0);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('ShelfExternalDropCoordinator defers commit on fast release while prefetch is in-flight and commits once transfer completes', () => {
+        const tracker = new ResourceTracker();
+        try {
+            const droppedTexts = [];
+            let completeTransfer = null;
+            let transferCancelled = false;
+
+            const fakeSelection = {
+                get_mimetypes: () => ['text/plain'],
+                transfer_async(_type, _mime, _size, stream, cancellable, cb) {
+                    completeTransfer = () => {
+                        if (cancellable.is_cancelled()) {
+                            transferCancelled = true;
+                            cb(fakeSelection, 'cancelled');
+                            return;
+                        }
+                        stream.write(new TextEncoder().encode('fast drop snippet'), cancellable);
+                        cb(fakeSelection, 'ok');
+                    };
+                },
+                transfer_finish: () => true,
+            };
+
+            const transferSvc = new DndTransferService(tracker, {
+                getSelection: () => fakeSelection,
+                selectionType: 2,
+            });
+            const machine = new ShelfDragStateMachine();
+            const coordinator = new ShelfExternalDropCoordinator({
+                machine,
+                isAvailable: () => true,
+                prefetchPayload: callbacks => transferSvc.prefetchSelectionDndPayload(callbacks),
+                cancelTransfer: () => transferSvc.cancelActiveTransfer(),
+                onDropText: (text, slot) => {
+                    droppedTexts.push({text, slot});
+                    return true;
+                },
+            });
+
+            coordinator.onDragStart();
+            machine.beginDrag({slotCount: 5});
+            coordinator.startPrefetch();
+            machine.setHoveredSlot(1);
+            assertEqual(coordinator.prefetchInFlight, true);
+
+            // Fast release on dnd-leave before transfer_async finishes
+            const leaveOutcome = coordinator.handleExternalDragFinish();
+            assertEqual(leaveOutcome.action, 'drop');
+            assertEqual(leaveOutcome.deferred, true);
+            assertEqual(leaveOutcome.targetSlot, 1);
+            coordinator.onEndDrag('drop');
+            machine.endDrag('drop');
+            assertEqual(transferSvc.transferInFlight, true, 'Deferred drop must keep in-flight transfer alive');
+
+            // Duplicate drag-end while transfer is still in-flight must NOT cancel it
+            const dragEndOutcome = coordinator.handleExternalDragFinish();
+            assertEqual(dragEndOutcome.action, 'noop');
+            assertEqual(transferSvc.transferInFlight, true, 'Duplicate drag-end must not cancel deferred transfer');
+            assertEqual(droppedTexts.length, 0);
+
+            // Transfer completes -> commits once to slot 1
+            completeTransfer();
+            assertEqual(transferCancelled, false);
+            assertEqual(coordinator.pendingCommitSlot, -1);
+            assertEqual(coordinator.prefetchInFlight, false);
+            assertDeepEqual(droppedTexts, [{text: 'fast drop snippet', slot: 1}]);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('ShelfExternalDropCoordinator cancels/discards prefetch on !inZone leave, Escape cancel, BUTTON1_MASK held, and destroy', () => {
+        const tracker = new ResourceTracker();
+        try {
+            const BUTTON1_MASK = 1 << 8;
+            const droppedFiles = [];
+            let modifiers = 0;
+            let cancelCount = 0;
+            let available = true;
+            let pendingComplete = null;
+
+            const fakeSelection = {
+                get_mimetypes: () => ['text/uri-list'],
+                transfer_async(_type, _mime, _size, stream, cancellable, cb) {
+                    pendingComplete = () => {
+                        if (!cancellable.is_cancelled())
+                            stream.write(new TextEncoder().encode('file:///tmp/ghost.txt'), cancellable);
+                        cb(fakeSelection, 'ok');
+                    };
+                },
+                transfer_finish: () => true,
+            };
+
+            const transferSvc = new DndTransferService(tracker, {
+                getSelection: () => fakeSelection,
+                selectionType: 2,
+            });
+            const machine = new ShelfDragStateMachine();
+            const coordinator = new ShelfExternalDropCoordinator({
+                machine,
+                isAvailable: () => available,
+                prefetchPayload: callbacks => transferSvc.prefetchSelectionDndPayload(callbacks),
+                cancelTransfer: () => {
+                    cancelCount++;
+                    transferSvc.cancelActiveTransfer();
+                },
+                onDropFileUri: (uri, slot) => {
+                    droppedFiles.push({uri, slot});
+                    return true;
+                },
+                getPointerModifiers: () => modifiers,
+                primaryButtonMask: BUTTON1_MASK,
+            });
+
+            // Case 1: Drag across drop zone and leave (!inZone) before release
+            coordinator.onDragStart();
+            machine.beginDrag({slotCount: 5});
+            coordinator.startPrefetch();
+            machine.setHoveredSlot(2);
+            coordinator.onEndDrag('leave');
+            machine.endDrag('leave');
+            pendingComplete();
+            assertEqual(coordinator.prefetchedPayload, null);
+            assertEqual(coordinator.handleExternalDragFinish().action, 'noop');
+            assertEqual(droppedFiles.length, 0, 'Leaving drop zone before release must commit nothing');
+            assert(cancelCount >= 1, 'Leaving drop zone must cancel in-flight transfer');
+
+            // Case 2: Escape cancel via captured-event (_endDrag('cancel'))
+            coordinator.onDragStart();
+            machine.beginDrag({slotCount: 5});
+            coordinator.startPrefetch();
+            pendingComplete();
+            machine.setHoveredSlot(0);
+            assert(coordinator.prefetchedPayload !== null);
+            coordinator.onEndDrag('cancel');
+            machine.endDrag('cancel');
+            assertEqual(coordinator.cancelledCurrentDrag, true);
+            assertEqual(coordinator.prefetchedPayload, null);
+            assertEqual(coordinator.handleExternalDragFinish().action, 'noop');
+            assertEqual(coordinator.cancelledCurrentDrag, false, 'Finish resets cancelled flag for next drag');
+            assertEqual(droppedFiles.length, 0, 'Escape cancel must commit nothing');
+
+            // Case 3: Escape cancel detected via BUTTON1_MASK still held on dnd-leave
+            modifiers = BUTTON1_MASK;
+            coordinator.onDragStart();
+            machine.beginDrag({slotCount: 5});
+            coordinator.startPrefetch();
+            pendingComplete();
+            machine.setHoveredSlot(4);
+            const maskOutcome = coordinator.handleExternalDragFinish();
+            assertEqual(maskOutcome.action, 'cancel');
+            coordinator.onEndDrag('cancel');
+            machine.endDrag('cancel');
+            coordinator.resetCancelledFlag();
+            assertEqual(droppedFiles.length, 0, 'BUTTON1_MASK still held on dnd-leave must cancel instead of dropping');
+
+            // Case 4: Destroy/unavailable while deferred commit is in-flight cancels transfer and commits nothing
+            modifiers = 0;
+            coordinator.onDragStart();
+            machine.beginDrag({slotCount: 5});
+            coordinator.startPrefetch();
+            machine.setHoveredSlot(2);
+            const deferredOutcome = coordinator.handleExternalDragFinish();
+            assertEqual(deferredOutcome.deferred, true);
+            coordinator.onEndDrag('drop');
+            machine.endDrag('drop');
+            available = false;
+            coordinator.onEndDrag('destroy');
+            pendingComplete();
+            assertEqual(droppedFiles.length, 0, 'Destroy during deferred transfer must commit nothing');
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('ShelfExternalDropCoordinator preserves internal acceptDrop without double-committing on subsequent dnd-leave', () => {
+        const tracker = new ResourceTracker();
+        try {
+            const droppedFiles = [];
+            const fakeSelection = {
+                get_mimetypes: () => ['text/uri-list'],
+                transfer_async(_type, _mime, _size, stream, cancellable, cb) {
+                    stream.write(new TextEncoder().encode('file:///tmp/external-stale.txt'), cancellable);
+                    cb(fakeSelection, 'ok');
+                },
+                transfer_finish: () => true,
+            };
+
+            const transferSvc = new DndTransferService(tracker, {
+                getSelection: () => fakeSelection,
+                selectionType: 2,
+            });
+            const machine = new ShelfDragStateMachine();
+            const coordinator = new ShelfExternalDropCoordinator({
+                machine,
+                isAvailable: () => true,
+                prefetchPayload: callbacks => transferSvc.prefetchSelectionDndPayload(callbacks),
+                cancelTransfer: () => transferSvc.cancelActiveTransfer(),
+                onDropFileUri: (uri, slot) => {
+                    droppedFiles.push({uri, slot});
+                    return true;
+                },
+            });
+
+            coordinator.onDragStart();
+            machine.beginDrag({slotCount: 5});
+            coordinator.startPrefetch();
+            machine.setHoveredSlot(2);
+
+            // Internal GNOME Shell DND acceptDrop runs
+            coordinator.prepareInternalAcceptDrop();
+            assertEqual(coordinator.dropHandled, true);
+            assertEqual(coordinator.prefetchedPayload, null);
+            assertEqual(
+                dispatchDndPayload({kind: 'file', uris: ['file:///tmp/internal.txt']}, 2, {
+                    onDropFileUri: (uri, slot) => {
+                        droppedFiles.push({uri, slot});
+                        return true;
+                    },
+                }),
+                true
+            );
+            coordinator.onEndDrag('drop');
+            machine.endDrag('drop');
+
+            // Subsequent dnd-leave / drag-end must not double-commit
+            assertEqual(coordinator.handleExternalDragFinish().action, 'noop');
+            assertDeepEqual(droppedFiles, [{uri: 'file:///tmp/internal.txt', slot: 2}]);
+        } finally {
+            tracker.dispose();
+        }
     });
 });
 

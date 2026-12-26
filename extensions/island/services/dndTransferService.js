@@ -13,7 +13,11 @@
 
 import GLib from 'gi://GLib';
 
-import {MAX_SHELF_SLOTS, parseDroppedPayloadText} from '../logic/shelfDropLogic.js';
+import {
+    dispatchDndPayload,
+    MAX_SHELF_SLOTS,
+    parseDroppedPayloadText,
+} from '../logic/shelfDropLogic.js';
 import {BoundedOutputStream} from './boundedOutputStream.js';
 
 export const MAX_DND_TEXT_BYTES = 256 * 1024;
@@ -21,6 +25,7 @@ export const MAX_DND_IMAGE_BYTES = 25 * 1024 * 1024;
 export const DND_TRANSFER_TIMEOUT_MS = 4000;
 export const PREFERRED_DND_MIMES = Object.freeze([
     'text/uri-list',
+    'x-special/gnome-copied-files',
     'image/png',
     'image/jpeg',
     'text/plain;charset=utf-8',
@@ -99,24 +104,54 @@ export class DndTransferService {
         }
     }
 
+    _decodeTransferPayload(rawBytes, chosenMime, isImage) {
+        if (isImage) {
+            if (rawBytes.length > this._maxImageBytes)
+                return null;
+            const base64 = GLib.base64_encode(rawBytes);
+            const label = chosenMime === 'image/jpeg' ? 'Dropped image.jpg' : 'Dropped image.png';
+            return {
+                kind: 'image',
+                mimeType: chosenMime,
+                base64,
+                label,
+            };
+        }
+
+        if (rawBytes.length > this._maxTextBytes)
+            return null;
+        const decodedText = textDecoder.decode(rawBytes);
+        const parsed = parseDroppedPayloadText(decodedText, MAX_SHELF_SLOTS);
+        if (parsed.kind === 'file' && parsed.values.length > 0) {
+            return {
+                kind: 'file',
+                uris: parsed.values,
+            };
+        }
+        if (parsed.kind === 'text' && parsed.values.length > 0) {
+            return {
+                kind: 'text',
+                text: parsed.values[0],
+            };
+        }
+        return null;
+    }
+
     /**
      * Initiates a bounded asynchronous `Meta.Selection.transfer_async` read
-     * for the active DND offer and dispatches parsed file URIs, text, or
-     * base64-encoded image payloads to the configured callbacks.
+     * for the active DND offer while the drag is live, returning the parsed
+     * payload via `onPayloadReady` without mutating Shelf directly.
      *
-     * @param {number} slotIndex
      * @param {object} [callbacks]
      * @param {() => boolean} [callbacks.isAvailable]
-     * @param {(uri: string, slotIndex: number) => void} [callbacks.onDropFileUri]
-     * @param {(text: string, slotIndex: number) => void} [callbacks.onDropText]
-     * @param {(mime: string, base64: string, label: string, slotIndex: number) => void} [callbacks.onDropImageBase64]
+     * @param {(payload: {kind: 'file', uris: string[]}|{kind: 'text', text: string}|{kind: 'image', mimeType: string, base64: string, label: string}) => void} [callbacks.onPayloadReady]
+     * @param {(hasPayload: boolean) => void} [callbacks.onTransferSettled]
      * @returns {boolean}
      */
-    readSelectionDndPayload(slotIndex, {
+    prefetchSelectionDndPayload({
         isAvailable = () => true,
-        onDropFileUri = this._onDropFileUri,
-        onDropText = this._onDropText,
-        onDropImageBase64 = this._onDropImageBase64,
+        onPayloadReady = null,
+        onTransferSettled = null,
     } = {}) {
         if (this._destroyed || this._tracker.disposed || this._transferInFlight || !isAvailable())
             return false;
@@ -192,12 +227,14 @@ export class DndTransferService {
                 cancellable,
                 (sel, res) => {
                     let rawBytes = null;
+                    let cancelled = false;
                     try {
                         sel.transfer_finish(res);
-                        if (!stream.exceeded)
+                        cancelled = Boolean(cancellable.is_cancelled());
+                        if (!cancelled && !stream.exceeded)
                             rawBytes = stream.toUint8Array();
                     } catch {
-                        return;
+                        rawBytes = null;
                     } finally {
                         try {
                             stream.close(null);
@@ -207,34 +244,21 @@ export class DndTransferService {
                         cleanupTransfer();
                     }
 
-                    if (this._destroyed ||
-                        this._tracker.disposed ||
-                        !isAvailable() ||
-                        stream.exceeded ||
-                        !rawBytes ||
-                        rawBytes.length === 0) {
-                        return;
+                    let payload = null;
+                    if (!this._destroyed &&
+                        !this._tracker.disposed &&
+                        !cancelled &&
+                        isAvailable() &&
+                        !stream.exceeded &&
+                        rawBytes &&
+                        rawBytes.length > 0) {
+                        payload = this._decodeTransferPayload(rawBytes, chosenMime, isImage);
                     }
 
-                    if (isImage) {
-                        if (rawBytes.length > this._maxImageBytes)
-                            return;
-                        const base64Data = GLib.base64_encode(rawBytes);
-                        const label = chosenMime === 'image/jpeg' ? 'Dropped image.jpg' : 'Dropped image.png';
-                        onDropImageBase64?.(chosenMime, base64Data, label, slotIndex);
-                        return;
-                    }
-
-                    if (rawBytes.length > this._maxTextBytes)
-                        return;
-                    const decodedText = textDecoder.decode(rawBytes);
-                    const parsed = parseDroppedPayloadText(decodedText, MAX_SHELF_SLOTS);
-                    if (parsed.kind === 'file') {
-                        for (const uri of parsed.values)
-                            onDropFileUri?.(uri, slotIndex);
-                    } else if (parsed.kind === 'text') {
-                        onDropText?.(parsed.values[0], slotIndex);
-                    }
+                    if (payload)
+                        onPayloadReady?.(payload);
+                    if (!this._destroyed && !this._tracker.disposed)
+                        onTransferSettled?.(payload !== null);
                 }
             );
             return true;
@@ -252,5 +276,34 @@ export class DndTransferService {
             cleanupTransfer();
             return false;
         }
+    }
+
+    /**
+     * Initiates a bounded asynchronous `Meta.Selection.transfer_async` read
+     * for the active DND offer and dispatches parsed file URIs, text, or
+     * base64-encoded image payloads to the configured callbacks.
+     *
+     * @param {number} slotIndex
+     * @param {object} [callbacks]
+     * @param {() => boolean} [callbacks.isAvailable]
+     * @param {(uri: string, slotIndex: number) => void} [callbacks.onDropFileUri]
+     * @param {(text: string, slotIndex: number) => void} [callbacks.onDropText]
+     * @param {(mime: string, base64: string, label: string, slotIndex: number) => void} [callbacks.onDropImageBase64]
+     * @returns {boolean}
+     */
+    readSelectionDndPayload(slotIndex, {
+        isAvailable = () => true,
+        onDropFileUri = this._onDropFileUri,
+        onDropText = this._onDropText,
+        onDropImageBase64 = this._onDropImageBase64,
+    } = {}) {
+        return this.prefetchSelectionDndPayload({
+            isAvailable,
+            onPayloadReady: payload => dispatchDndPayload(payload, slotIndex, {
+                onDropFileUri,
+                onDropText,
+                onDropImageBase64,
+            }),
+        });
     }
 }
