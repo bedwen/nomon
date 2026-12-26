@@ -9,6 +9,7 @@
 
 export const NOMON_UUID_SUFFIX = '@nomon.local';
 export const NOMON_UUID_PATTERN = /^[a-z0-9][a-z0-9._-]*@nomon\.local$/i;
+export const VALID_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export const EXT_STATE = Object.freeze({
     ACTIVE: 1,
@@ -567,4 +568,72 @@ export function resolveSelection(extensions, currentUuid = null) {
         return currentUuid;
 
     return extensions[0].uuid;
+}
+
+/**
+ * Strictly validates a local repository extension slug for argv invocation.
+ *
+ * @param {string|null|undefined} slug
+ * @returns {boolean}
+ */
+export function isValidExtensionSlug(slug) {
+    return typeof slug === 'string' && VALID_SLUG_PATTERN.test(slug);
+}
+
+/**
+ * Returns true when an extension is present in the local repository checkout,
+ * has a valid slug, and is currently installed (on disk or reported installed).
+ * Orphaned/legacy (!inRepo) and uninstalled extensions return false.
+ *
+ * @param {object|null|undefined} ext
+ * @returns {boolean}
+ */
+export function isInstalledRepoExtension(ext) {
+    if (!ext || ext.inRepo !== true)
+        return false;
+
+    if (!isValidExtensionSlug(ext.slug))
+        return false;
+
+    return Boolean(ext.installedOnDisk || ext.status?.isInstalled || ext.installed);
+}
+
+/**
+ * Filters an extension list down to unique, currently installed repository
+ * extensions eligible for offline local bulk update.
+ *
+ * @param {Array<object>|null|undefined} extensions
+ * @returns {Array<object>}
+ */
+export function getUpdatableRepoExtensions(extensions = []) {
+    if (!Array.isArray(extensions))
+        return [];
+
+    const seenSlugs = new Set();
+    const eligible = [];
+    for (const ext of extensions) {
+        if (!isInstalledRepoExtension(ext))
+            continue;
+        if (seenSlugs.has(ext.slug))
+            continue;
+        seenSlugs.add(ext.slug);
+        eligible.push(ext);
+    }
+    return eligible;
+}
+
+/**
+ * Formats a concise user-facing summary for a completed local bulk update,
+ * including the Wayland session reload note.
+ *
+ * @param {number} count
+ * @returns {string}
+ */
+export function formatBulkUpdateSummary(count) {
+    const safeCount = Number.isInteger(count) && count > 0 ? count : 0;
+    if (safeCount === 0)
+        return 'No installed repository extensions to update';
+
+    const noun = safeCount === 1 ? 'extension' : 'extensions';
+    return `Updated ${safeCount} ${noun} — log out and back in on Wayland to reload`;
 }

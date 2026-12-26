@@ -35,9 +35,13 @@ import {execCommand, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     EXT_STATE,
+    formatBulkUpdateSummary,
     formatManagerDisplayName,
     formatVersion,
+    getUpdatableRepoExtensions,
+    isInstalledRepoExtension,
     isNomonUuid,
+    isValidExtensionSlug,
     isValidNomonUuid,
     mergeAndSortExtensions,
     resolveExtensionBadge,
@@ -62,6 +66,7 @@ import {
     drawShelfPreview,
     drawTouchpadPreview,
 } from '../tools/manager/previews/desktopPreviews.js';
+import {ExtensionInstallService} from '../tools/manager/services/extensionInstallService.js';
 import {
     DISABLE_USER_EXTENSIONS_KEY,
     RepoExtensionScanner,
@@ -1497,6 +1502,10 @@ function createMockWindowForDetailActions() {
     win._uninstallBtn = createMockActionButton({label: 'Uninstall', sensitive: true});
     win._refreshBtn = createMockActionButton({iconName: 'view-refresh-symbolic', sensitive: true});
     win._installAllBtn = createMockActionButton({iconName: 'folder-download-symbolic', sensitive: true});
+    win._updateAllBtn = createMockActionButton({
+        iconName: 'software-update-available-symbolic',
+        sensitive: false,
+    });
     win._checkBtn = createMockActionButton({iconName: 'object-select-symbolic', sensitive: true});
     win._depsGroup = null;
     win._createLoadingChild = loadingLabel => ({type: 'spinner', loadingLabel});
@@ -3527,6 +3536,421 @@ describe('Nomon Manager - Unified ButtonLoadingController & UI Submodules', () =
         setButtonAccessibleLabel(btn, 'Install Island');
         assertEqual(tooltip, 'Install Island');
         assert(a11yUpdate && a11yUpdate.vals[0] === 'Install Island', 'Expected accessible label update');
+
+        setButtonAccessibleLabel(btn, 'Update All', 'Update 2 installed repository extensions');
+        assertEqual(tooltip, 'Update 2 installed repository extensions');
+        assert(a11yUpdate && a11yUpdate.vals[0] === 'Update All', 'Expected distinct accessible label');
+    });
+});
+
+describe('Nomon Manager - Bulk Update All (Offline Local Rebuild)', () => {
+    test('getUpdatableRepoExtensions() filters installed repo extensions, skips orphaned/uninstalled/invalid slugs, and formats summary', () => {
+        assertEqual(isValidExtensionSlug('island'), true);
+        assertEqual(isValidExtensionSlug('my-ext-2'), true);
+        assertEqual(isValidExtensionSlug('../evil'), false);
+        assertEqual(isValidExtensionSlug('bad slug'), false);
+        assertEqual(isValidExtensionSlug(''), false);
+        assertEqual(isValidExtensionSlug(null), false);
+
+        const installedRepoA = createSampleExtension('island@nomon.local', {
+            slug: 'island',
+            displayName: 'Island',
+            installedOnDisk: true,
+        });
+        const installedRepoB = createSampleExtension('inset@nomon.local', {
+            slug: 'inset',
+            displayName: 'Inset',
+            installedOnDisk: true,
+        });
+        const uninstalledRepo = createSampleExtension('clip@nomon.local', {
+            slug: 'clip',
+            displayName: 'Clip',
+            installedOnDisk: false,
+            statusKey: 'not-installed',
+            statusLabel: 'Not Installed',
+            isActive: false,
+            canToggle: false,
+        });
+        const orphanedInstalled = createSampleExtension('legacy@nomon.local', {
+            slug: null,
+            displayName: 'Legacy',
+            installedOnDisk: true,
+        });
+        orphanedInstalled.inRepo = false;
+
+        const invalidSlugRepo = createSampleExtension('bad@nomon.local', {
+            slug: '../escape',
+            displayName: 'Bad',
+            installedOnDisk: true,
+        });
+
+        assertEqual(isInstalledRepoExtension(installedRepoA), true);
+        assertEqual(isInstalledRepoExtension(uninstalledRepo), false);
+        assertEqual(isInstalledRepoExtension(orphanedInstalled), false);
+        assertEqual(isInstalledRepoExtension(invalidSlugRepo), false);
+        assertEqual(isInstalledRepoExtension(null), false);
+
+        const eligible = getUpdatableRepoExtensions([
+            installedRepoA,
+            uninstalledRepo,
+            orphanedInstalled,
+            invalidSlugRepo,
+            installedRepoB,
+            installedRepoA, // duplicate slug must be deduplicated
+        ]);
+        assertDeepEqual(eligible.map(e => e.slug), ['island', 'inset']);
+        assertDeepEqual(getUpdatableRepoExtensions([]), []);
+        assertDeepEqual(getUpdatableRepoExtensions([orphanedInstalled, uninstalledRepo]), []);
+
+        assertEqual(
+            formatBulkUpdateSummary(0),
+            'No installed repository extensions to update'
+        );
+        const singular = formatBulkUpdateSummary(1);
+        assert(singular.includes('1 extension') && singular.includes('Wayland'), `Unexpected singular summary: ${singular}`);
+        const plural = formatBulkUpdateSummary(3);
+        assert(plural.includes('3 extensions') && plural.includes('Wayland'), `Unexpected plural summary: ${plural}`);
+    });
+
+    test('ExtensionInstallService invokes offline scripts/build.sh --install for eligible slugs, short-circuits empty lists, and handles errors', async () => {
+        const calls = [];
+        const service = new ExtensionInstallService('/tmp/nomon-repo', {
+            runCommand: async argv => {
+                calls.push(argv);
+                return {ok: true, exitStatus: 0, stdout: 'Installed', stderr: ''};
+            },
+        });
+
+        // Empty or orphan-only list must never spawn a subprocess
+        const orphan = createSampleExtension('legacy@nomon.local', {slug: null, installedOnDisk: true});
+        orphan.inRepo = false;
+        const skippedOutcome = await service.updateInstalledExtensions([orphan]);
+        assertEqual(skippedOutcome.ok, true);
+        assertEqual(skippedOutcome.skipped, true);
+        assertEqual(skippedOutcome.updatedCount, 0);
+        assertDeepEqual(skippedOutcome.slugs, []);
+        assertEqual(calls.length, 0);
+
+        // Eligible installed repo extensions invoke build.sh --install -- <slugs...>
+        const island = createSampleExtension('island@nomon.local', {slug: 'island', installedOnDisk: true});
+        const file = createSampleExtension('file@nomon.local', {slug: 'file', installedOnDisk: true});
+        const clip = createSampleExtension('clip@nomon.local', {slug: 'clip', installedOnDisk: false});
+        const okOutcome = await service.updateInstalledExtensions([island, orphan, clip, file]);
+        assertEqual(okOutcome.ok, true);
+        assertEqual(okOutcome.skipped, false);
+        assertEqual(okOutcome.updatedCount, 2);
+        assertDeepEqual(okOutcome.slugs, ['island', 'file']);
+        assertDeepEqual(calls, [
+            ['/tmp/nomon-repo/scripts/build.sh', '--install', '--', 'island', 'file'],
+        ]);
+
+        // Non-zero exit returns ok: false and updatedCount: 0
+        const failingService = new ExtensionInstallService('/tmp/nomon-repo', {
+            runCommand: async () => ({ok: false, exitStatus: 1, stdout: '', stderr: 'schema compile error'}),
+        });
+        const failOutcome = await failingService.updateInstalledExtensions([island]);
+        assertEqual(failOutcome.ok, false);
+        assertEqual(failOutcome.skipped, false);
+        assertEqual(failOutcome.updatedCount, 0);
+        assertEqual(failOutcome.result.stderr, 'schema compile error');
+
+        // Rejects invalid slugs in single install/uninstall
+        let installRejected = false;
+        try {
+            await service.installExtension('../evil');
+        } catch {
+            installRejected = true;
+        }
+        assertEqual(installRejected, true);
+    });
+
+    test('ExtensionInstallService.updateInstalledExtensions() rebuilds only installed repo extensions in an isolated temp directory', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-bulk-update-XXXXXX');
+        const installDir = GLib.build_filenamev([tmpRoot, 'install']);
+        const distDir = GLib.build_filenamev([tmpRoot, 'dist']);
+        const repoRoot = GLib.get_current_dir();
+
+        // Pre-seed one installed repo extension (clip) with stale marker and one orphaned (!inRepo) extension
+        const clipInstallDir = GLib.build_filenamev([installDir, 'clip@nomon.local']);
+        const orphanInstallDir = GLib.build_filenamev([installDir, 'orphan@nomon.local']);
+        GLib.mkdir_with_parents(clipInstallDir, 0o700);
+        GLib.mkdir_with_parents(orphanInstallDir, 0o700);
+        GLib.file_set_contents(GLib.build_filenamev([clipInstallDir, 'stale-marker.txt']), 'old');
+        GLib.file_set_contents(GLib.build_filenamev([orphanInstallDir, 'keep.txt']), 'orphan');
+
+        try {
+            const service = new ExtensionInstallService(repoRoot, {
+                runCommand: argv => execCommand([
+                    'env',
+                    `NOMON_INSTALL_DIR=${installDir}`,
+                    `DIST_DIR=${distDir}`,
+                    ...argv,
+                ], {cwd: repoRoot}),
+            });
+
+            const clipInstalled = createSampleExtension('clip@nomon.local', {
+                slug: 'clip',
+                displayName: 'Clip',
+                installedOnDisk: true,
+            });
+            const fileNotInstalled = createSampleExtension('file@nomon.local', {
+                slug: 'file',
+                displayName: 'File',
+                installedOnDisk: false,
+            });
+            const orphanExt = createSampleExtension('orphan@nomon.local', {
+                slug: null,
+                displayName: 'Orphan',
+                installedOnDisk: true,
+            });
+            orphanExt.inRepo = false;
+
+            const outcome = await service.updateInstalledExtensions([
+                clipInstalled,
+                fileNotInstalled,
+                orphanExt,
+            ]);
+            assertEqual(outcome.ok, true, `Expected isolated build.sh --install to succeed: ${outcome.result?.stderr}`);
+            assertEqual(outcome.updatedCount, 1);
+            assertDeepEqual(outcome.slugs, ['clip']);
+
+            // clip@nomon.local was rebuilt and reinstalled (stale marker gone, metadata.json present)
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([clipInstallDir, 'stale-marker.txt'])).query_exists(null),
+                false
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([clipInstallDir, 'metadata.json'])).query_exists(null),
+                true
+            );
+            // Uninstalled repo extension (file@nomon.local) must NOT have been installed
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([installDir, 'file@nomon.local'])).query_exists(null),
+                false
+            );
+            // Orphaned (!inRepo) extension must remain untouched without failing
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([orphanInstallDir, 'keep.txt'])).query_exists(null),
+                true
+            );
+        } finally {
+            await execCommand(['rm', '-rf', '--', tmpRoot]);
+        }
+    });
+
+    test('NomonManagerApp._runUpdateAll() updates eligible extensions, refreshes, blocks concurrent mutations, and handles errors/cancellation', async () => {
+        const execCalls = [];
+        let releaseBulk = null;
+        let mode = 'success';
+
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            exec: (argv, options) => {
+                execCalls.push({argv, options});
+                if (mode === 'pending') {
+                    return new Promise((resolve, reject) => {
+                        releaseBulk = resolve;
+                        options.cancellable.connect(() => {
+                            reject(new Gio.IOErrorEnum({
+                                code: Gio.IOErrorEnum.CANCELLED,
+                                message: 'Cancelled',
+                            }));
+                        });
+                    });
+                }
+                if (mode === 'fail')
+                    return Promise.resolve({ok: false, exitStatus: 1, stdout: '', stderr: 'disk full'});
+                return Promise.resolve({ok: true, exitStatus: 0, stdout: 'ok', stderr: ''});
+            },
+        });
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+        let refreshCount = 0;
+        app._refresh = async () => {
+            refreshCount += 1;
+        };
+
+        const island = createSampleExtension('island@nomon.local', {slug: 'island', installedOnDisk: true});
+        const inset = createSampleExtension('inset@nomon.local', {slug: 'inset', installedOnDisk: true});
+        const clipNotInstalled = createSampleExtension('clip@nomon.local', {slug: 'clip', installedOnDisk: false});
+        const orphan = createSampleExtension('legacy@nomon.local', {slug: null, installedOnDisk: true});
+        orphan.inRepo = false;
+
+        // 1. 0 installed repo extensions -> toast only, zero subprocesses
+        app._extensions = [clipNotInstalled, orphan];
+        await app._runUpdateAll();
+        assertEqual(execCalls.length, 0);
+        assertEqual(refreshCount, 0);
+        assert(mockWindow.toasts.at(-1).includes('No installed repository extensions'));
+
+        // 2. Success path with 2 eligible repo extensions -> refreshes and shows Wayland reload note
+        app._extensions = [island, clipNotInstalled, orphan, inset];
+        await app._runUpdateAll();
+        assertEqual(execCalls.length, 1);
+        assertDeepEqual(execCalls[0].argv, [
+            '/tmp/nomon-test/scripts/build.sh',
+            '--install',
+            '--',
+            'island',
+            'inset',
+        ]);
+        assertEqual(refreshCount, 1);
+        const okToast = mockWindow.toasts.at(-1);
+        assert(okToast.includes('2 extensions') && okToast.includes('Wayland'), `Unexpected toast: ${okToast}`);
+        assertDeepEqual(mockWindow.loadingEvents, [
+            {actionKey: 'updateAll', phase: 'start'},
+            {actionKey: 'updateAll', phase: 'end'},
+        ]);
+
+        // 3. Failure path -> error toast + still refreshes
+        mode = 'fail';
+        await app._runUpdateAll();
+        assertEqual(refreshCount, 2);
+        assert(mockWindow.toasts.at(-1).includes('Update all failed: disk full'));
+
+        // 4. Concurrency prevention while _runUpdateAll is in flight
+        mode = 'pending';
+        execCalls.length = 0;
+        const inFlight = app._runUpdateAll();
+        assertEqual(app._bulkPackageAction, 'updateAll');
+        assertEqual(execCalls.length, 1);
+
+        // Concurrent bulk & per-extension mutations must be ignored
+        await app._runUpdateAll();
+        await app._runInstallAll();
+        await app._handleInstallExtension(island);
+        await app._handleUninstallExtension(island);
+        assertEqual(execCalls.length, 1, 'Conflicting concurrent package mutations must be blocked');
+
+        releaseBulk({ok: true, exitStatus: 0, stdout: 'ok', stderr: ''});
+        await inFlight;
+        assertEqual(app._bulkPackageAction, null);
+
+        // 5. Cancellation via _onShutdown() clears state without error toast
+        mockWindow.toasts.length = 0;
+        const cancelRun = app._runUpdateAll().catch(err =>
+            app._handleActionError('update installed extensions', err));
+        assertEqual(app._bulkPackageAction, 'updateAll');
+        app._onShutdown();
+        assertEqual(app._bulkPackageAction, null);
+        await cancelRun;
+        assertEqual(mockWindow.toasts.length, 0, 'Shutdown cancellation must not emit error toast');
+    });
+
+    test('NomonManagerWindow Update All button disables when 0 eligible, coordinates ButtonLoadingController, and restores on success/error', async () => {
+        const {win, tracker} = createMockWindowForDetailActions();
+        win._sidebarStack = {set_visible_child_name() {}, set_transition_type() {}};
+        win._reconcileSidebarRows = () => {};
+
+        let lastUpdateAllTooltip = null;
+        let lastUpdateAllA11y = null;
+        win._updateAllBtn.set_tooltip_text = text => {
+            lastUpdateAllTooltip = text;
+        };
+        win._updateAllBtn.update_property = (_props, vals) => {
+            lastUpdateAllA11y = vals[0];
+        };
+
+        const clipNotInstalled = createSampleExtension('clip@nomon.local', {
+            slug: 'clip',
+            displayName: 'Clip',
+            installedOnDisk: false,
+            statusKey: 'not-installed',
+            statusLabel: 'Not Installed',
+            isActive: false,
+            canToggle: false,
+        });
+        const orphan = createSampleExtension('legacy@nomon.local', {
+            slug: null,
+            displayName: 'Legacy',
+            installedOnDisk: true,
+        });
+        orphan.inRepo = false;
+
+        // 1. 0 installed repo extensions (even with orphaned extension present) -> disabled with helpful tooltip
+        win.renderState([clipNotInstalled, orphan], clipNotInstalled.uuid, {shellConnected: true});
+        assertEqual(win._updateAllBtn.sensitive, false);
+        assertEqual(lastUpdateAllA11y, 'Update All');
+        assertEqual(lastUpdateAllTooltip, 'No installed repository extensions to update');
+        assertEqual(win._installAllBtn.sensitive, true);
+
+        // 2. 1 installed repo extension -> enabled with singular tooltip
+        const island = createSampleExtension('island@nomon.local', {
+            slug: 'island',
+            displayName: 'Island',
+            installedOnDisk: true,
+            isActive: true,
+            canToggle: true,
+        });
+        const inset = createSampleExtension('inset@nomon.local', {
+            slug: 'inset',
+            displayName: 'Inset',
+            installedOnDisk: true,
+            isActive: true,
+            canToggle: true,
+        });
+        win.renderState([island, orphan], island.uuid, {shellConnected: true});
+        assertEqual(win._updateAllBtn.sensitive, true);
+        assertEqual(lastUpdateAllTooltip, 'Update 1 installed repository extension from local checkout');
+
+        // 3. 2 installed repo extensions -> plural tooltip
+        win.renderState([island, inset, orphan], island.uuid, {shellConnected: true});
+        assertEqual(win._updateAllBtn.sensitive, true);
+        assertEqual(lastUpdateAllTooltip, 'Update all 2 installed repository extensions from local checkout');
+
+        // 4. Bulk update in flight -> spinner on Update All, conflicting controls disabled, clean restore on success
+        await win.withActionLoading('updateAll', async () => {
+            assertEqual(win._updateAllBtn.sensitive, false);
+            assertEqual(win._updateAllBtn.get_child().type, 'spinner');
+            assertEqual(lastUpdateAllTooltip, 'Updating installed repository extensions…');
+            assertEqual(win._installAllBtn.sensitive, false);
+            assertEqual(win._installBtn.sensitive, false);
+            assertEqual(win._uninstallBtn.sensitive, false);
+            assertEqual(win._enableSwitchRow.sensitive, false);
+
+            // Simulate mid-action renderState refresh: spinner must remain intact
+            win.renderState([island, inset, orphan], island.uuid, {shellConnected: true});
+            assertEqual(win._updateAllBtn.sensitive, false);
+            assertEqual(win._updateAllBtn.get_child().type, 'spinner');
+        });
+        assertEqual(win._updateAllBtn.sensitive, true);
+        assertEqual(win._updateAllBtn.icon_name, 'software-update-available-symbolic');
+        assertEqual(win._installAllBtn.sensitive, true);
+        assertEqual(win._installBtn.sensitive, true);
+        assertEqual(win._uninstallBtn.sensitive, true);
+        assertEqual(win._enableSwitchRow.sensitive, true);
+
+        // 5. Error during bulk update -> still restores Update All and conflicting buttons cleanly
+        let threw = false;
+        try {
+            await win.withActionLoading('updateAll', async () => {
+                assertEqual(win._updateAllBtn.sensitive, false);
+                assertEqual(win._installAllBtn.sensitive, false);
+                throw new Error('simulated failure');
+            });
+        } catch {
+            threw = true;
+        }
+        assertEqual(threw, true);
+        assertEqual(win._updateAllBtn.sensitive, true);
+        assertEqual(win._updateAllBtn.icon_name, 'software-update-available-symbolic');
+        assertEqual(win._installAllBtn.sensitive, true);
+
+        // 6. Per-extension install busy -> disables Update All & Install All, restores after completion
+        await win.withActionLoading(
+            'install',
+            async () => {
+                assertEqual(win._updateAllBtn.sensitive, false);
+                assertEqual(win._installAllBtn.sensitive, false);
+                assertEqual(lastUpdateAllTooltip, 'Wait for the current extension operation to finish');
+            },
+            'Updating…',
+            {uuid: island.uuid}
+        );
+        assertEqual(win._updateAllBtn.sensitive, true);
+        assertEqual(win._installAllBtn.sensitive, true);
+        assertEqual(lastUpdateAllTooltip, 'Update all 2 installed repository extensions from local checkout');
+
+        tracker.dispose();
     });
 });
 
