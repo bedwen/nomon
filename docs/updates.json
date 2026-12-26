@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-12-26",
+    "title": "Manager",
+    "description": "Added an offline Update All button in Nomon Manager to rebuild and reinstall all currently installed repository extensions from your local checkout in one click.",
+    "pr": 106
+  },
+  {
     "date": "2026-12-25",
     "title": "Security",
     "description": "Isolated Python execution in the Nomon File Nautilus helper script, hardened local clipboard image and artwork cache storage against symbolic links and oversized files, and disabled markup parsing on dynamic Manager rows.",
