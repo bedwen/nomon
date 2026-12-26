@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-26",
+    "title": "Shelf",
+    "description": "Fixed external Wayland drag-and-drop so files, text, and images dragged from other apps onto Nomon Island Shelf slots are reliably saved on release.",
+    "pr": 107
+  },
+  {
+    "date": "2026-12-26",
     "title": "Manager",
     "description": "Added an offline Update All button in Nomon Manager to rebuild and reinstall all currently installed repository extensions from your local checkout in one click.",
     "pr": 106
