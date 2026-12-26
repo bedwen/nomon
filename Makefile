@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 ROOT_DIR := $(CURDIR)
-EXT_TARGETS := $(strip $(EXT) $(EXTS))
+EXT_TARGETS := $(strip $(value EXT) $(value EXTS))
 SQUOTE := '
 # Single-quote a value for bash so globs and shell metacharacters cannot expand or inject
 SHELL_QUOTE = '$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(1))'
@@ -31,7 +31,7 @@ help:
 	@echo "  make clean                              Remove dist/ build artifacts"
 
 new:
-	@$(if $(strip $(NAME)),./scripts/new-extension.sh -- $(call SHELL_QUOTE,$(NAME)) $(call SHELL_QUOTE,$(TITLE)),echo 'Usage: make new NAME=sample-extension [TITLE="Sample"]'; exit 1)
+	@$(if $(strip $(value NAME)),./scripts/new-extension.sh -- $(call SHELL_QUOTE,$(value NAME)) $(call SHELL_QUOTE,$(value TITLE)),echo 'Usage: make new NAME=sample-extension [TITLE="Sample"]'; exit 1)
 
 build:
 	@./scripts/build.sh --build $(if $(EXT_TARGETS),-- $(EXT_ARGS))
@@ -70,10 +70,10 @@ site:
 	@python3 -m http.server 8080 --directory "$(ROOT_DIR)/docs"
 
 dev:
-	@./scripts/dev.sh $(if $(strip $(EXT)),-- $(call SHELL_QUOTE,$(EXT)))
+	@./scripts/dev.sh $(if $(strip $(value EXT)),-- $(call SHELL_QUOTE,$(value EXT)))
 
 test-visual:
-	@./scripts/test-visual.sh $(if $(strip $(EXT)),-- $(call SHELL_QUOTE,$(EXT)))
+	@./scripts/test-visual.sh $(if $(strip $(value EXT)),-- $(call SHELL_QUOTE,$(value EXT)))
 
 logs:
 	@journalctl -f -o cat /usr/bin/gnome-shell | grep --line-buffered -iE 'nomon|error|warning|gjs'

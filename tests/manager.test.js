@@ -34,7 +34,9 @@ import {
 import {execCommand, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
+    EXTENSION_PRESETS,
     EXT_STATE,
+    filterExtensionsForSidebar,
     formatBulkUpdateSummary,
     formatManagerDisplayName,
     formatVersion,
@@ -3950,7 +3952,31 @@ describe('Nomon Manager - Bulk Update All (Offline Local Rebuild)', () => {
         assertEqual(win._installAllBtn.sensitive, true);
         assertEqual(lastUpdateAllTooltip, 'Update all 2 installed repository extensions from local checkout');
 
+        // 7. Text-labeled menu button preserves its label during _syncBulkActionButtons()
+        let currentLabel = 'Install All Extensions';
+        win._installAllBtn.get_label = () => currentLabel;
+        win._installAllBtn.set_label = next => { currentLabel = next; };
+        win._syncBulkActionButtons();
+        assertEqual(currentLabel, 'Install All Extensions');
+
         tracker.dispose();
+    });
+
+    test('filterExtensionsForSidebar() and EXTENSION_PRESETS filter sidebar rows accurately', () => {
+        const items = [
+            {uuid: 'island@nomon.local', name: 'Nomon Island', description: 'Top pill', installedOnDisk: true, enabled: true, state: EXT_STATE.ACTIVE, inRepo: true},
+            {uuid: 'inset@nomon.local', name: 'Nomon Inset', description: 'Tiling', installedOnDisk: true, enabled: false, state: EXT_STATE.INACTIVE, inRepo: true},
+            {uuid: 'clip@nomon.local', name: 'Nomon Clip', description: 'Clipboard', installedOnDisk: false, enabled: false, state: EXT_STATE.UNINSTALLED, inRepo: true},
+        ];
+
+        assertEqual(filterExtensionsForSidebar(items, {filter: 'all'}).length, 3);
+        assertEqual(filterExtensionsForSidebar(items, {filter: 'installed'}).length, 2);
+        assertDeepEqual(filterExtensionsForSidebar(items, {filter: 'active'}).map(i => i.uuid), ['island@nomon.local']);
+        assertEqual(filterExtensionsForSidebar(items, {filter: 'updates'}).length, 2);
+        assertDeepEqual(filterExtensionsForSidebar(items, {query: 'clipboard'}).map(i => i.uuid), ['clip@nomon.local']);
+        assert(EXTENSION_PRESETS.some(p => p.id === 'minimal'), 'Expected minimal preset');
+        assert(EXTENSION_PRESETS.some(p => p.id === 'productivity'), 'Expected productivity preset');
+        assert(EXTENSION_PRESETS.some(p => p.id === 'full'), 'Expected full preset');
     });
 });
 

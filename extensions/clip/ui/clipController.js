@@ -104,6 +104,9 @@ export class ClipController {
             stage: global.stage,
             Clutter,
             actionMode: Shell.ActionMode.POPUP,
+            dismissOnOutsidePress: true,
+            dismissOnEscape: true,
+            dismissOnFocusLoss: true,
         });
 
         this._tracker.addCleanup(() => this._clearPendingSelectTimer());

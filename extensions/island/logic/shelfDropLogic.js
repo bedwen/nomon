@@ -375,6 +375,60 @@ export function dispatchDndPayload(payload, slotIndex, {
 }
 
 /**
+ * Pure dispatcher for internal DND drag sources (re-dropped shelf items,
+ * URI strings, text/uri-list strings, or base64 image sources).
+ * Returns `{handled: boolean, accepted: boolean}` so callers know whether
+ * to fall back to external Meta.Selection DND reads.
+ */
+export function dispatchInternalDndSource(source, slotIndex, {
+    onDropFileUri = null,
+    onDropText = null,
+    onDropImageBase64 = null,
+} = {}) {
+    if (source?._shelfItem) {
+        source._droppedOnShelf = true;
+        const item = source._shelfItem;
+        const kind = item.kind ?? item.type;
+        if (kind === 'file' && item.uri)
+            return {handled: true, accepted: Boolean(onDropFileUri?.(item.uri, slotIndex))};
+        if (kind === 'text' && item.text)
+            return {handled: true, accepted: Boolean(onDropText?.(item.text, slotIndex))};
+        if (kind === 'image')
+            return {handled: true, accepted: true};
+        return {handled: true, accepted: false};
+    }
+
+    if (typeof source?.uri === 'string' && source.uri)
+        return {handled: true, accepted: Boolean(onDropFileUri?.(source.uri, slotIndex))};
+
+    if (typeof source?.text === 'string' && source.text.trim()) {
+        const parsed = parseDroppedPayloadText(source.text, MAX_SHELF_SLOTS);
+        if (parsed.kind === 'file') {
+            let any = false;
+            for (const uri of parsed.values)
+                any = Boolean(onDropFileUri?.(uri, slotIndex)) || any;
+            return {handled: true, accepted: any};
+        }
+        if (parsed.kind === 'text')
+            return {handled: true, accepted: Boolean(onDropText?.(parsed.values[0], slotIndex))};
+    }
+
+    if (source?.imageBase64 && typeof source.imageBase64 === 'string') {
+        return {
+            handled: true,
+            accepted: Boolean(onDropImageBase64?.(
+                source.mimeType || 'image/png',
+                source.imageBase64,
+                source.label || 'Dropped image',
+                slotIndex
+            )),
+        };
+    }
+
+    return {handled: false, accepted: false};
+}
+
+/**
  * Pure coordinator for external Wayland DND prefetching and release-to-commit
  * lifecycle around `ShelfDragStateMachine`.
  *
@@ -437,6 +491,15 @@ export class ShelfExternalDropCoordinator {
     }
 
     resetCancelledFlag() {
+        this._cancelledCurrentDrag = false;
+    }
+
+    /**
+     * Clears per-drag drop flags so a pinned-open Shelf drawer can accept
+     * consecutive drops without cancelling an in-flight deferred commit.
+     */
+    resetForNextDrop() {
+        this._dropHandled = false;
         this._cancelledCurrentDrag = false;
     }
 

@@ -662,8 +662,8 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
         // Stylesheet adjustments for sleek 26-32px compact rendering
         assert(!cssSrc.includes('min-height: 36px;'),
             'stylesheet.css must remove hardcoded min-height: 36px from .nomon-island-compact');
-        assert(cssSrc.includes('padding: 3px 14px;'),
-            'stylesheet.css must use slimmer vertical padding (3px 14px) on .nomon-island-compact');
+        assert(cssSrc.includes('padding: 3px 12px 3px 6px;'),
+            'stylesheet.css must use slimmer vertical padding and balanced left clearance (3px 12px 3px 6px) on .nomon-island-compact');
     });
 });
 

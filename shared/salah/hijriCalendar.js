@@ -34,7 +34,7 @@ export const GREGORIAN_MONTHS = Object.freeze([
 /**
  * Converts a Gregorian calendar date (year, month 1-12, day 1-31) to the
  * tabular Islamic (Hijri) calendar with an optional integer day adjustment
- * (-2..+2) for local sighting alignment.
+ * (-1..+1) for local sighting alignment.
  */
 export function gregorianToHijri(year, month, day, dayAdjustment = 0) {
     const jdn = Math.floor(julianDay(year, month, day, 12)) + Math.trunc(dayAdjustment);

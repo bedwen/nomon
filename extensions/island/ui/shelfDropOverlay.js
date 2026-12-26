@@ -30,9 +30,8 @@ import {
     clampShelfSlotCount,
     computeDropShelfRect,
     DEFAULT_SHELF_SLOTS,
+    dispatchInternalDndSource,
     isPointerInShelfDropZone,
-    MAX_SHELF_SLOTS,
-    parseDroppedPayloadText,
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
     ShelfExternalDropCoordinator,
@@ -67,9 +66,11 @@ export class ShelfDropOverlay {
             inOverview: false,
         }),
         onDragActiveChanged = null,
+        onActivateItem = null,
         onDropFileUri = null,
         onDropText = null,
         onDropImageBase64 = null,
+        expandedTarget = null,
         readSelectionDndPayload = null,
         prefetchSelectionDndPayload = null,
         cancelActiveTransfer = null,
@@ -87,9 +88,11 @@ export class ShelfDropOverlay {
         this._getMonitorRect = getMonitorRect;
         this._getRestingState = getRestingState;
         this._onDragActiveChanged = onDragActiveChanged;
+        this._onActivateItem = onActivateItem;
         this._onDropFileUri = onDropFileUri;
         this._onDropText = onDropText;
         this._onDropImageBase64 = onDropImageBase64;
+        this._expandedTarget = expandedTarget;
         this._readSelectionDndPayloadFn = readSelectionDndPayload;
         this._prefetchSelectionDndPayloadFn = prefetchSelectionDndPayload;
         this._cancelActiveTransferFn = cancelActiveTransfer;
@@ -119,7 +122,10 @@ export class ShelfDropOverlay {
         this._dropStrip = null;
         this._drawer = null;
         this._slotActors = [];
+        this._drawerSlotScope = null;
         this._lastDrawerRect = null;
+        this._pinnedOpen = false;
+        this._usingExpandedTarget = false;
         this._destroyed = false;
 
         this._tracker.addCleanup(() => {
@@ -131,6 +137,11 @@ export class ShelfDropOverlay {
         return !this._destroyed;
     }
 
+    _isExpandedMode() {
+        const resting = this._getRestingState?.() ?? {};
+        return Boolean(resting.isExpanded);
+    }
+
     _isSuppressed() {
         if (Main.overview?.visible)
             return true;
@@ -138,9 +149,52 @@ export class ShelfDropOverlay {
         return Boolean(
             resting.inOverview ||
             resting.editMode ||
-            resting.isExpanded ||
             resting.hiddenForFullscreen
         );
+    }
+
+    get isPinnedOpen() {
+        return this._pinnedOpen;
+    }
+
+    toggle() {
+        if (!this._available || !this._isAlive())
+            return false;
+        if (this._pinnedOpen) {
+            this.close();
+            return true;
+        }
+        if (this._isSuppressed() || this._isExpandedMode())
+            return false;
+
+        this._pinnedOpen = true;
+        this._usingExpandedTarget = false;
+        const resting = this._getRestingState?.() ?? {};
+        const result = this._machine.beginDrag({
+            wasMicroCapsule: Boolean(resting.isMicroCapsule),
+            wasExpanded: false,
+            wasHiddenForFullscreen: Boolean(resting.hiddenForFullscreen),
+            slotCount: this._state.slotCount,
+        });
+        if (!result.changed && !this._machine.active) {
+            this._pinnedOpen = false;
+            return false;
+        }
+
+        this._onDragActiveChanged?.(true, result);
+        this._rebuildDrawerSlots();
+        this._positionDrawer();
+        this._showDrawer();
+        this._attachEscapeListener();
+        return true;
+    }
+
+    close() {
+        if (!this._pinnedOpen && !this._machine.active)
+            return;
+        this._pinnedOpen = false;
+        this._endDrag('cancel');
+        this._dropCoordinator.resetCancelledFlag();
     }
 
     _canActivate() {
@@ -186,6 +240,10 @@ export class ShelfDropOverlay {
             this._endDrag('unavailable');
             this._unmountOverlay();
         } else if (this._available && this._machine.active) {
+            if (this._pinnedOpen && (this._isExpandedMode() || this._isSuppressed())) {
+                this.close();
+                return;
+            }
             this._rebuildDrawerSlots();
             this._positionDrawer();
         }
@@ -194,6 +252,10 @@ export class ShelfDropOverlay {
     syncAnchor() {
         if (!this._available || !this._isAlive())
             return;
+        if (this._pinnedOpen && (this._isExpandedMode() || this._isSuppressed())) {
+            this.close();
+            return;
+        }
         this._positionDropStrip();
         if (this._machine.active)
             this._positionDrawer();
@@ -253,8 +315,12 @@ export class ShelfDropOverlay {
         this._xdndScope = null;
         this._keyScope?.dispose();
         this._keyScope = null;
+        this._drawerSlotScope?.dispose();
+        this._drawerSlotScope = null;
         this._slotActors = [];
         this._lastDrawerRect = null;
+        this._pinnedOpen = false;
+        this._usingExpandedTarget = false;
 
         for (const actor of [this._dropStrip, this._drawer]) {
             if (!actor)
@@ -289,6 +355,12 @@ export class ShelfDropOverlay {
             this._dropStrip.visible = false;
 
         const outcome = this._dropCoordinator.handleExternalDragFinish();
+        if (this._pinnedOpen) {
+            this._machine.setHoveredSlot(-1);
+            this._syncSlotHighlights();
+            this._dropCoordinator.resetForNextDrop();
+            return;
+        }
         if (outcome.action === 'drop') {
             this._endDrag('drop');
             return;
@@ -378,10 +450,41 @@ export class ShelfDropOverlay {
             return;
 
         if (this._isSuppressed()) {
-            if (this._machine.active)
+            if (this._machine.active) {
+                this._pinnedOpen = false;
                 this._endDrag('suppressed');
+            }
             return;
         }
+
+        const isExpanded = this._isExpandedMode();
+        const expandedRect = isExpanded ? (this._expandedTarget?.getDropRect?.() ?? null) : null;
+        if (isExpanded) {
+            if (!expandedRect) {
+                if (this._machine.active)
+                    this._endDrag('leave');
+                return;
+            }
+            const sf = getScaleFactor(this._drawer);
+            const inExpanded = isPointerInShelfDropZone(x, y, null, expandedRect, {
+                monitorY: this._getMonitorRect?.()?.y ?? 0,
+                marginX: Math.round(28 * sf),
+                marginY: Math.round(24 * sf),
+            });
+            if (inExpanded) {
+                if (!this._machine.active)
+                    this._beginDrag({useExpanded: true});
+                const slotIdx = this._resolveExpandedSlotIndex(x, expandedRect);
+                if (this._machine.setHoveredSlot(slotIdx))
+                    this._expandedTarget?.setHoveredSlot?.(slotIdx);
+            } else if (this._machine.active && this._usingExpandedTarget) {
+                this._endDrag('leave');
+            }
+            return;
+        }
+
+        if (this._usingExpandedTarget && this._machine.active)
+            this._endDrag('leave');
 
         const anchor = this._getAnchorRect?.();
         const monitor = this._getMonitorRect?.();
@@ -393,13 +496,30 @@ export class ShelfDropOverlay {
 
         if (inZone) {
             if (!this._machine.active)
-                this._beginDrag();
+                this._beginDrag({useExpanded: false});
+            else if (this._pinnedOpen)
+                this._dropCoordinator.startPrefetch();
             const slotIdx = this._resolveSlotIndex(x);
             if (this._machine.setHoveredSlot(slotIdx))
                 this._syncSlotHighlights();
-        } else if (this._machine.active) {
+        } else if (this._machine.active && !this._pinnedOpen) {
             this._endDrag('leave');
+        } else if (this._pinnedOpen && this._machine.setHoveredSlot(-1)) {
+            this._syncSlotHighlights();
         }
+    }
+
+    _resolveExpandedSlotIndex(pointerX, expandedRect) {
+        if (typeof this._expandedTarget?.resolveSlotAtX === 'function')
+            return this._expandedTarget.resolveSlotAtX(pointerX);
+        if (!expandedRect)
+            return -1;
+        return resolveSlotIndexAtX(
+            pointerX,
+            expandedRect.x,
+            expandedRect.width,
+            this._state.slotCount
+        );
     }
 
     _resolveSlotIndex(pointerX) {
@@ -413,7 +533,7 @@ export class ShelfDropOverlay {
         );
     }
 
-    _beginDrag() {
+    _beginDrag({useExpanded = false} = {}) {
         if (!this._canActivate())
             return;
 
@@ -427,11 +547,16 @@ export class ShelfDropOverlay {
         if (!result.changed)
             return;
 
-        this._onDragActiveChanged?.(true, result);
-        this._rebuildDrawerSlots();
-        this._positionDrawer();
-        this._showDrawer();
-        this._attachEscapeListener();
+        this._usingExpandedTarget = Boolean(useExpanded);
+        if (this._usingExpandedTarget) {
+            this._expandedTarget?.setHoveredSlot?.(-1);
+        } else {
+            this._onDragActiveChanged?.(true, result);
+            this._rebuildDrawerSlots();
+            this._positionDrawer();
+            this._showDrawer();
+            this._attachEscapeListener();
+        }
         this._dropCoordinator.startPrefetch();
     }
 
@@ -441,6 +566,13 @@ export class ShelfDropOverlay {
 
         this._dropCoordinator.onEndDrag(reason);
 
+        const wasExpandedTarget = this._usingExpandedTarget;
+        this._usingExpandedTarget = false;
+        this._pinnedOpen = false;
+
+        if (wasExpandedTarget)
+            this._expandedTarget?.setHoveredSlot?.(-1);
+
         if ((reason === 'cancel' || reason === 'drop') && isActorAlive(this._dropStrip))
             this._dropStrip.visible = false;
 
@@ -448,8 +580,10 @@ export class ShelfDropOverlay {
         if (!result.changed)
             return;
 
-        this._hideDrawer();
-        this._onDragActiveChanged?.(false, result);
+        if (!wasExpandedTarget) {
+            this._hideDrawer();
+            this._onDragActiveChanged?.(false, result);
+        }
     }
 
     _attachEscapeListener() {
@@ -460,10 +594,26 @@ export class ShelfDropOverlay {
             this._keyScope.connect(stage, 'captured-event', (_s, event) => {
                 if (!this._machine.active)
                     return Clutter.EVENT_PROPAGATE;
-                if (event.type() === Clutter.EventType.KEY_PRESS &&
+                const type = event.type();
+                if (type === Clutter.EventType.KEY_PRESS &&
                     event.get_key_symbol() === Clutter.KEY_Escape) {
                     this._endDrag('cancel');
                     return Clutter.EVENT_PROPAGATE;
+                }
+                if (this._pinnedOpen && type === Clutter.EventType.BUTTON_PRESS) {
+                    const [px, py] = event.get_coords?.() ?? [NaN, NaN];
+                    const rect = this._lastDrawerRect;
+                    const insideDrawer = rect &&
+                        Number.isFinite(px) &&
+                        Number.isFinite(py) &&
+                        px >= rect.x &&
+                        px <= rect.x + rect.width &&
+                        py >= rect.y &&
+                        py <= rect.y + rect.height;
+                    if (!insideDrawer) {
+                        this._endDrag('cancel');
+                        this._dropCoordinator.resetCancelledFlag();
+                    }
                 }
                 return Clutter.EVENT_PROPAGATE;
             });
@@ -511,6 +661,8 @@ export class ShelfDropOverlay {
     _rebuildDrawerSlots() {
         if (!isActorAlive(this._drawer))
             return;
+        this._drawerSlotScope?.dispose();
+        this._drawerSlotScope = this._tracker.createScope();
         this._drawer.destroy_all_children();
         this._slotActors = [];
 
@@ -519,15 +671,14 @@ export class ShelfDropOverlay {
 
         for (let i = 0; i < count; i++) {
             const item = items[i] ?? null;
-            const slot = new St.BoxLayout({
-                style_class: `nomon-island-shelf-drop-slot${item ? ' nomon-island-shelf-drop-slot-filled' : ''}`,
+            const slotContent = new St.BoxLayout({
                 orientation: Clutter.Orientation.VERTICAL,
                 x_expand: true,
                 y_expand: true,
                 x_align: Clutter.ActorAlign.FILL,
                 y_align: Clutter.ActorAlign.CENTER,
             });
-            slot.add_child(new St.Icon({
+            slotContent.add_child(new St.Icon({
                 style_class: 'nomon-island-shelf-drop-slot-icon',
                 icon_name: iconNameForDropSlot(item),
                 x_align: Clutter.ActorAlign.CENTER,
@@ -538,7 +689,37 @@ export class ShelfDropOverlay {
                 x_align: Clutter.ActorAlign.CENTER,
             });
             lbl.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            slot.add_child(lbl);
+            slotContent.add_child(lbl);
+
+            let slot;
+            if (item && this._onActivateItem) {
+                slot = new St.Button({
+                    style_class: 'nomon-island-shelf-drop-slot nomon-island-shelf-drop-slot-filled',
+                    accessible_name: item.missing
+                        ? `Missing file: ${item.label || 'Item'}`
+                        : `Use shelf item: ${item.label || 'Item'}`,
+                    reactive: true,
+                    can_focus: true,
+                    x_expand: true,
+                    y_expand: true,
+                    child: slotContent,
+                });
+                this._drawerSlotScope.connect(slot, 'clicked', () => {
+                    this._onActivateItem?.(item.id, item);
+                    if (this._pinnedOpen && (item.kind === 'file' || item.type === 'file') && !item.missing)
+                        this.close();
+                });
+            } else {
+                slot = new St.BoxLayout({
+                    style_class: `nomon-island-shelf-drop-slot${item ? ' nomon-island-shelf-drop-slot-filled' : ''}`,
+                    orientation: Clutter.Orientation.VERTICAL,
+                    x_expand: true,
+                    y_expand: true,
+                    x_align: Clutter.ActorAlign.FILL,
+                    y_align: Clutter.ActorAlign.CENTER,
+                });
+                slot.add_child(slotContent);
+            }
 
             this._drawer.add_child(slot);
             this._slotActors.push(slot);
@@ -611,42 +792,13 @@ export class ShelfDropOverlay {
     }
 
     _acceptDropPayload(source, slotIndex) {
-        if (source?._shelfItem) {
-            source._droppedOnShelf = true;
-            const item = source._shelfItem;
-            const kind = item.kind ?? item.type;
-            if (kind === 'file' && item.uri)
-                return Boolean(this._onDropFileUri?.(item.uri, slotIndex));
-            if (kind === 'text' && item.text)
-                return Boolean(this._onDropText?.(item.text, slotIndex));
-            if (kind === 'image')
-                return true;
-            return false;
-        }
-
-        if (typeof source?.uri === 'string' && source.uri)
-            return Boolean(this._onDropFileUri?.(source.uri, slotIndex));
-
-        if (typeof source?.text === 'string' && source.text.trim()) {
-            const parsed = parseDroppedPayloadText(source.text, MAX_SHELF_SLOTS);
-            if (parsed.kind === 'file') {
-                let any = false;
-                for (const uri of parsed.values)
-                    any = Boolean(this._onDropFileUri?.(uri, slotIndex)) || any;
-                return any;
-            }
-            if (parsed.kind === 'text')
-                return Boolean(this._onDropText?.(parsed.values[0], slotIndex));
-        }
-
-        if (source?.imageBase64 && typeof source.imageBase64 === 'string') {
-            return Boolean(this._onDropImageBase64?.(
-                source.mimeType || 'image/png',
-                source.imageBase64,
-                source.label || 'Dropped image',
-                slotIndex
-            ));
-        }
+        const internal = dispatchInternalDndSource(source, slotIndex, {
+            onDropFileUri: this._onDropFileUri,
+            onDropText: this._onDropText,
+            onDropImageBase64: this._onDropImageBase64,
+        });
+        if (internal.handled)
+            return internal.accepted;
 
         return this._readSelectionDndPayload(slotIndex);
     }

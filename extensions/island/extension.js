@@ -21,6 +21,7 @@ import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
 
 import {ArtLoader} from './services/artLoader.js';
 import {BatteryService} from './services/batteryService.js';
+import {BluetoothService} from './services/bluetoothService.js';
 import {ClockService} from './services/clockService.js';
 import {CompanionRegistry, createCompanionDescriptors} from './services/companionRegistry.js';
 import {DndService} from './services/dndService.js';
@@ -173,12 +174,7 @@ export default class DynamicIslandExtension extends Extension {
             onLockScreen: lockScreen,
         });
 
-        const topActionsRow = new ExpandedSplitRow(
-            this._tracker,
-            workspaceSection,
-            miniQuickActionsView
-        );
-
+        let topActionsRow = null;
         companions = new CompanionRegistry(this._tracker, createCompanionDescriptors({
             InsetServiceClass: InsetExtensionService,
             FocusServiceClass: FocusExtensionService,
@@ -213,10 +209,14 @@ export default class DynamicIslandExtension extends Extension {
                 onTogglePin: id => getService()?.togglePin(id),
                 onClear: () => getService()?.clear(),
                 onRefreshStatus: () => getService()?.refreshFileStatus(),
+                onDropFileUri: (uri, slotIndex) => getService()?.addFileUri(uri, slotIndex),
+                onDropText: (text, slotIndex) => getService()?.addText(text, slotIndex),
+                onDropImageBase64: (mimeType, base64, label, slotIndex) =>
+                    getService()?.addImageBase64(mimeType, base64, label, slotIndex),
             }),
             onInsetState: insetState => {
                 shell?.setInsetActive(Boolean(insetState.installed && insetState.enabled));
-                return false;
+                return topActionsRow?.syncVisibility?.() ?? false;
             },
             onFocusState: (focusState, {service}) => {
                 const pillChanged = compactView.updateFocus(focusState);
@@ -230,8 +230,12 @@ export default class DynamicIslandExtension extends Extension {
             },
         }));
         companions.initViews();
+        const insetView = companions.getView('inset');
         const shelfView = companions.getView('shelf');
-        const upperCompanionViews = companions.getViews().filter(v => v !== shelfView);
+        const upperCompanionViews = companions.getViews().filter(v => v !== shelfView && v !== insetView);
+        topActionsRow = insetView
+            ? new ExpandedSplitRow(this._tracker, workspaceSection, insetView)
+            : workspaceSection;
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
@@ -304,9 +308,9 @@ export default class DynamicIslandExtension extends Extension {
             );
             const wsChanged = workspaceSection.setSectionEnabled(enabledSet.has('workspaces'));
             const quickChanged = miniQuickActionsView.setSectionEnabled(enabledSet.has('quick-actions'));
-            const rowChanged = topActionsRow.syncVisibility();
             const volChanged = quickControlsSection.setSectionEnabled(enabledSet.has('volume'));
             const compChanged = companions.applyExpandedSections(enabledSet);
+            const rowChanged = topActionsRow.syncVisibility?.() ?? false;
             return wsChanged || quickChanged || rowChanged || volChanged || compChanged;
         };
         applyExpandedSections();
@@ -316,6 +320,7 @@ export default class DynamicIslandExtension extends Extension {
         const expandedView = new ExpandedView(this._tracker, {
             sections: [
                 topActionsRow,
+                miniQuickActionsView,
                 ...upperCompanionViews,
                 quickControlsSection,
                 mediaCardView,
@@ -388,6 +393,16 @@ export default class DynamicIslandExtension extends Extension {
             onDragActiveChanged: (active, result) => shell?.setShelfDragActive(active, {
                 restoreMicroCapsule: Boolean(result?.restoreMicroCapsule),
             }),
+            onActivateItem: (id, item) => {
+                if (item && (item.kind === 'file' || item.type === 'file') && !item.missing)
+                    shell?.setExpanded(false);
+                companions?.getService('shelf')?.activateItem(id);
+            },
+            expandedTarget: shelfView ? {
+                getDropRect: () => shelfView.getDropRect?.() ?? null,
+                resolveSlotAtX: x => shelfView.resolveSlotAtX?.(x) ?? -1,
+                setHoveredSlot: idx => shelfView.setHoveredDropSlot?.(idx),
+            } : null,
             onDropFileUri: (uri, slotIndex) => companions?.getService('shelf')?.addFileUri(uri, slotIndex),
             onDropText: (text, slotIndex) => companions?.getService('shelf')?.addText(text, slotIndex),
             onDropImageBase64: (mimeType, base64, label, slotIndex) =>
@@ -486,6 +501,11 @@ export default class DynamicIslandExtension extends Extension {
                 shell.relayout(true, 'resize');
         });
 
+        new BluetoothService(this._tracker, btState => {
+            if (compactView.updateBluetooth(btState))
+                shell.relayout(true, 'resize');
+        });
+
         new ClockService(this._tracker, clockState => {
             const compactChanged = compactView.updateClock(clockState);
             expandedView.updateClock(clockState);
@@ -501,6 +521,7 @@ export default class DynamicIslandExtension extends Extension {
 
         new KeybindingService(this._tracker, this._settings, {
             onToggle: () => shell.toggleFromShortcut(),
+            onToggleShelf: () => shelfDropOverlay?.toggle(),
         });
 
         this._tracker.connect(Main.layoutManager, 'monitors-changed', () => {

@@ -480,10 +480,10 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
         }));
         calcGroup.add(createIntSpinRow(settings, {
             title: 'Hijri Date Adjustment (Days)',
-            subtitle: 'Shift the tabular Hijri calendar date by -2 to +2 days.',
+            subtitle: 'Shift the tabular Hijri calendar date by -1 to +1 day.',
             key: 'hijri-adjustment',
-            min: -2,
-            max: 2,
+            min: -1,
+            max: 1,
         }));
         page.add(calcGroup);
 

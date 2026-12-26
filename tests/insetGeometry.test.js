@@ -29,6 +29,7 @@ import {
     clamp,
     clampGapsToWorkArea,
     computeDockClearance,
+    computeFallbackRestoreRect,
     computeFlipTransform,
     computeIslandClearance,
     computePaddedRect,
@@ -46,6 +47,7 @@ import {
     normalizeGaps,
     rebaseFlipFromRect,
     rectsMatch,
+    shouldRestoreOnMaximize,
     resolveDockPreferredMonitor,
     sanitizeScaleFactor,
     shouldApplyDockClearance,
@@ -1063,5 +1065,36 @@ describe('insetGeometry: GNOME 50/51 OSD, partial-maximize, connector resolution
             prefsSrc.includes('org.gnome.shell.extensions.nomon-focus') &&
             prefsSrc.includes('org.gnome.shell.extensions.nomon-file'),
             'Inset prefs.js must also scan sibling Nomon extension schemas for shortcut conflicts');
+    });
+
+    test('computeFallbackRestoreRect returns centered clamped bounds and WindowInsetService handles partial-max & fallback restore', async () => {
+        const wa = {x: 100, y: 40, width: 1280, height: 720};
+        const r = computeFallbackRestoreRect(wa);
+        assertEqual(r.width, 960);
+        assertEqual(r.height, 540);
+        assertEqual(r.x, 260);
+        assertEqual(r.y, 130);
+
+        const tiny = computeFallbackRestoreRect({x: 0, y: 0, width: 50, height: 40});
+        assertEqual(tiny.width, 50);
+        assertEqual(tiny.height, 40);
+        assertEqual(tiny.x, 0);
+        assertEqual(tiny.y, 0);
+
+        assertEqual(computeFallbackRestoreRect(null), null);
+        assertEqual(computeFallbackRestoreRect({x: 0, y: 0, width: 0, height: 100}), null);
+
+        const insetServiceSrc = await readTextFile('extensions/inset/services/windowInsetService.js');
+        assert(insetServiceSrc.includes('computeFallbackRestoreRect('),
+            'WindowInsetService must fall back to computeFallbackRestoreRect when pre-maximize bounds are absent');
+        assert(
+            /GNOME built-in horizontal\/vertical half-tile[\s\S]*?this\._managedSlots\.delete\(metaWindow\);/.test(insetServiceSrc),
+            'WindowInsetService must yield ownership on GNOME native half-tile maximize'
+        );
+
+        assertEqual(shouldRestoreOnMaximize({isPaddedMaximized: true, hasObservedUnmaximized: false, elapsedMs: 1000}), false);
+        assertEqual(shouldRestoreOnMaximize({isPaddedMaximized: true, hasObservedUnmaximized: true, elapsedMs: 100}), false);
+        assertEqual(shouldRestoreOnMaximize({isPaddedMaximized: true, hasObservedUnmaximized: true, elapsedMs: 350}), true);
+        assertEqual(shouldRestoreOnMaximize({isPaddedMaximized: false, hasObservedUnmaximized: true, elapsedMs: 1000}), false);
     });
 });

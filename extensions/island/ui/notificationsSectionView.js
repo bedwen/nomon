@@ -98,10 +98,9 @@ export class NotificationsSectionView {
                 visible: false,
             });
 
-            const topRow = new St.BoxLayout({
-                style_class: 'nomon-island-notif-row-box',
+            const topRow = new St.Widget({
+                layout_manager: new Clutter.BinLayout(),
                 x_expand: true,
-                y_align: Clutter.ActorAlign.CENTER,
             });
 
             const rowContent = new St.BoxLayout({
@@ -145,6 +144,7 @@ export class NotificationsSectionView {
                 accessible_name: 'Open notification',
                 child: rowContent,
                 x_expand: true,
+                y_expand: true,
                 reactive: true,
                 can_focus: true,
             });
@@ -159,12 +159,15 @@ export class NotificationsSectionView {
             topRow.add_child(rowBtn);
 
             const dismissBtn = new St.Button({
-                style_class: 'nomon-island-ctrl-btn',
+                style_class: 'nomon-island-ctrl-btn nomon-island-notif-dismiss',
                 accessible_name: 'Dismiss notification',
                 child: new St.Icon({
                     style_class: 'nomon-island-ctrl-icon',
                     icon_name: 'window-close-symbolic',
                 }),
+                x_expand: true,
+                y_expand: true,
+                x_align: Clutter.ActorAlign.END,
                 y_align: Clutter.ActorAlign.CENTER,
                 reactive: true,
                 can_focus: true,

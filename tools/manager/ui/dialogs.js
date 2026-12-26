@@ -132,3 +132,64 @@ export function showCheckFailureDialog(parentWindow, output) {
     dialog.set_close_response('close');
     dialog.present();
 }
+
+/**
+ * Presents a scrollable monospace log viewer dialog for extension journal output.
+ *
+ * @param {Gtk.Window} parentWindow
+ * @param {string} title
+ * @param {string} output
+ */
+export function showLogsDialog(parentWindow, title, output) {
+    const text = (typeof output === 'string' && output.trim())
+        ? output.trim()
+        : 'No recent GNOME Shell log entries found for this extension.';
+    const buffer = new Gtk.TextBuffer();
+    buffer.set_text(text, -1);
+
+    const textView = new Gtk.TextView({
+        buffer,
+        editable: false,
+        cursor_visible: false,
+        monospace: true,
+        wrap_mode: Gtk.WrapMode.WORD_CHAR,
+        top_margin: 10,
+        bottom_margin: 10,
+        left_margin: 10,
+        right_margin: 10,
+    });
+
+    const scrolled = new Gtk.ScrolledWindow({
+        hscrollbar_policy: Gtk.PolicyType.AUTOMATIC,
+        vscrollbar_policy: Gtk.PolicyType.AUTOMATIC,
+        hexpand: true,
+        vexpand: true,
+        child: textView,
+    });
+
+    const toolbarView = new Adw.ToolbarView();
+    toolbarView.add_top_bar(new Adw.HeaderBar());
+    toolbarView.set_content(scrolled);
+
+    if (Adw.Dialog) {
+        const dialog = new Adw.Dialog({
+            title: title || 'Extension Logs',
+            content_width: 680,
+            content_height: 440,
+            can_close: true,
+            child: toolbarView,
+        });
+        dialog.present(parentWindow);
+        return;
+    }
+
+    const dialog = new Adw.Window({
+        transient_for: parentWindow,
+        modal: true,
+        title: title || 'Extension Logs',
+        default_width: 680,
+        default_height: 440,
+        content: toolbarView,
+    });
+    dialog.present();
+}

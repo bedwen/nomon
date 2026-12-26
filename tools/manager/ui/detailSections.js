@@ -455,3 +455,72 @@ export function syncSecurityNoticeSection(group, existingRows, ext) {
     group.visible = true;
     return nextRows;
 }
+
+/**
+ * Builds the Extension Logs ActionRow wired to the injected callback.
+ *
+ * @param {object} options
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker} options.tracker
+ * @param {() => object|null} options.getSelectedExtension
+ * @param {(ext: object) => void} [options.onShowLogs]
+ * @returns {{row: Adw.ActionRow, button: Gtk.Button}}
+ */
+export function buildLogsRow({tracker, getSelectedExtension, onShowLogs}) {
+    const row = new Adw.ActionRow({
+        title: 'Extension Logs',
+        subtitle: 'Inspect recent GNOME Shell journal entries for this extension.',
+        use_markup: false,
+    });
+    const button = new Gtk.Button({
+        label: 'View Logs',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-action-btn'],
+    });
+    tracker.connect(button, 'clicked', () => {
+        const ext = getSelectedExtension?.();
+        if (ext)
+            onShowLogs?.(ext);
+    });
+    row.add_suffix(button);
+    row.set_activatable_widget(button);
+    return {row, button};
+}
+
+/**
+ * Builds the Quick Overview PreferencesGroup shown for extensions that expose
+ * a compact read-only summary (e.g. Island, Salah).
+ *
+ * @returns {{group: Adw.PreferencesGroup, row: Adw.ActionRow}}
+ */
+export function buildQuickSettingsSection() {
+    const group = new Adw.PreferencesGroup({
+        title: 'Quick Overview',
+        visible: false,
+    });
+    const row = new Adw.ActionRow({
+        title: '',
+        subtitle: '',
+        use_markup: false,
+    });
+    group.add(row);
+    return {group, row};
+}
+
+/**
+ * Synchronizes the Quick Overview section with the given summary snapshot.
+ *
+ * @param {{group: Adw.PreferencesGroup|null, row: Adw.ActionRow|null}} widgets
+ * @param {{title?: string, subtitle?: string}|null} summary
+ */
+export function syncQuickSettingsSection(widgets, summary) {
+    if (!widgets?.group || !widgets?.row)
+        return;
+
+    if (summary && summary.title) {
+        widgets.row.title = summary.title;
+        widgets.row.subtitle = summary.subtitle || '';
+        widgets.group.visible = true;
+    } else {
+        widgets.group.visible = false;
+    }
+}

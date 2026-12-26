@@ -10,6 +10,10 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {
+    EXTENSION_PRESETS,
+    SIDEBAR_FILTERS,
+} from '../logic/extensionModel.js';
+import {
     applyBadgePill,
     applyStatusPill,
     getExtensionDisplayName,
@@ -57,7 +61,13 @@ export function createBrandHeaderWidget() {
  * @param {(row: Gtk.ListBoxRow|null) => void} options.onRowActivated
  * @returns {object}
  */
-export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActivated}) {
+export function buildSidebarPage({
+    tracker,
+    callbacks,
+    onRowSelected,
+    onRowActivated,
+    onFilterChanged = null,
+}) {
     const toolbarView = new Adw.ToolbarView({
         top_bar_style: Adw.ToolbarStyle.FLAT,
         css_classes: ['nomon-manager-sidebar-pane'],
@@ -70,6 +80,75 @@ export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActiva
     header.pack_start(brandBox);
     header.set_title_widget(new Gtk.Box());
 
+    // Keep only Refresh + Update All + Overflow menu in the header bar
+    const moreBtn = new Gtk.MenuButton({
+        icon_name: 'view-more-symbolic',
+        tooltip_text: 'Actions & profiles',
+        css_classes: ['flat', 'nomon-manager-action-btn'],
+    });
+    const morePopover = new Gtk.Popover();
+    const moreBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 2,
+        margin_top: 4,
+        margin_bottom: 4,
+        margin_start: 4,
+        margin_end: 4,
+    });
+
+    const installAllBtn = new Gtk.Button({
+        label: 'Install All Extensions',
+        tooltip_text: 'Install all repository extensions',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(installAllBtn, 'Install All', 'Install all extensions');
+    tracker.connect(installAllBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onInstallAll?.();
+    });
+    moreBox.append(installAllBtn);
+
+    const checkBtn = new Gtk.Button({
+        label: 'Run Quality Checks',
+        tooltip_text: 'Run repository quality checks',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    tracker.connect(checkBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onRunCheck?.();
+    });
+    moreBox.append(checkBtn);
+
+    moreBox.append(new Gtk.Separator({
+        margin_top: 4,
+        margin_bottom: 4,
+    }));
+    moreBox.append(new Gtk.Label({
+        label: 'Profiles',
+        xalign: 0,
+        margin_start: 8,
+        margin_bottom: 2,
+        css_classes: ['dimmed', 'caption'],
+    }));
+    for (const preset of EXTENSION_PRESETS) {
+        const presetBtn = new Gtk.Button({
+            label: preset.label,
+            halign: Gtk.Align.FILL,
+            css_classes: ['flat', 'nomon-manager-menu-item'],
+        });
+        tracker.connect(presetBtn, 'clicked', () => {
+            morePopover.popdown();
+            callbacks.onApplyPreset?.(preset.id);
+        });
+        moreBox.append(presetBtn);
+    }
+
+    morePopover.set_child(moreBox);
+    moreBtn.set_popover(morePopover);
+    header.pack_end(moreBtn);
+
     const refreshBtn = new Gtk.Button({
         icon_name: 'view-refresh-symbolic',
         tooltip_text: 'Refresh extensions (Ctrl+R)',
@@ -79,27 +158,6 @@ export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActiva
         callbacks.onRefresh?.();
     });
     header.pack_end(refreshBtn);
-
-    const checkBtn = new Gtk.Button({
-        icon_name: 'object-select-symbolic',
-        tooltip_text: 'Run quality checks',
-        css_classes: ['flat', 'nomon-manager-action-btn'],
-    });
-    tracker.connect(checkBtn, 'clicked', () => {
-        callbacks.onRunCheck?.();
-    });
-    header.pack_end(checkBtn);
-
-    const installAllBtn = new Gtk.Button({
-        icon_name: 'folder-download-symbolic',
-        tooltip_text: 'Install all extensions',
-        css_classes: ['flat', 'nomon-manager-action-btn'],
-    });
-    setButtonAccessibleLabel(installAllBtn, 'Install All', 'Install all extensions');
-    tracker.connect(installAllBtn, 'clicked', () => {
-        callbacks.onInstallAll?.();
-    });
-    header.pack_end(installAllBtn);
 
     const updateAllBtn = new Gtk.Button({
         icon_name: 'software-update-available-symbolic',
@@ -118,6 +176,60 @@ export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActiva
     header.pack_end(updateAllBtn);
 
     toolbarView.add_top_bar(header);
+
+    // Search + status filter bar
+    const filterBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 6,
+        margin_start: 10,
+        margin_end: 10,
+        margin_top: 4,
+        margin_bottom: 6,
+    });
+    const searchEntry = new Gtk.SearchEntry({
+        placeholder_text: 'Search extensions…',
+        hexpand: true,
+        css_classes: ['nomon-manager-search'],
+    });
+    filterBox.append(searchEntry);
+
+    const chipsBox = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 4,
+    });
+    const filterButtons = new Map();
+    let activeFilter = 'all';
+    const syncFilterChips = () => {
+        for (const [id, btn] of filterButtons.entries()) {
+            if (id === activeFilter)
+                btn.add_css_class('nomon-manager-filter-active');
+            else
+                btn.remove_css_class('nomon-manager-filter-active');
+        }
+    };
+    for (const f of SIDEBAR_FILTERS) {
+        const chip = new Gtk.Button({
+            label: f.label,
+            hexpand: true,
+            css_classes: ['flat', 'nomon-manager-filter-chip'],
+        });
+        tracker.connect(chip, 'clicked', () => {
+            if (activeFilter === f.id)
+                return;
+            activeFilter = f.id;
+            syncFilterChips();
+            onFilterChanged?.({query: searchEntry.get_text(), filter: activeFilter});
+        });
+        chipsBox.append(chip);
+        filterButtons.set(f.id, chip);
+    }
+    syncFilterChips();
+    filterBox.append(chipsBox);
+
+    tracker.connect(searchEntry, 'search-changed', () => {
+        onFilterChanged?.({query: searchEntry.get_text(), filter: activeFilter});
+    });
+    toolbarView.add_top_bar(filterBox);
 
     const sidebarStack = new Gtk.Stack({
         transition_type: Gtk.StackTransitionType.CROSSFADE,
@@ -146,7 +258,7 @@ export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActiva
     const sidebarEmpty = new Adw.StatusPage({
         icon_name: 'application-x-addon-symbolic',
         title: 'No Extensions',
-        description: 'No @nomon.local extensions discovered yet.',
+        description: 'No @nomon.local extensions match the current filter.',
     });
     sidebarStack.add_named(sidebarEmpty, 'empty');
 
@@ -165,6 +277,7 @@ export function buildSidebarPage({tracker, callbacks, onRowSelected, onRowActiva
         checkBtn,
         installAllBtn,
         updateAllBtn,
+        searchEntry,
         sidebarStack,
         listBox,
     };

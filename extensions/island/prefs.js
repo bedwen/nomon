@@ -48,6 +48,9 @@ import {
 const TOGGLE_SHORTCUT_KEY = 'toggle-island-shortcut';
 const TOGGLE_SHORTCUT_DEFAULT_SUBTITLE =
     'Reveal the pill in fullscreen or toggle the expanded island.';
+const TOGGLE_SHELF_SHORTCUT_KEY = 'toggle-shelf-shortcut';
+const TOGGLE_SHELF_SHORTCUT_DEFAULT_SUBTITLE =
+    'Open or close the floating Nomon Shelf slot drawer beneath the pill.';
 const EXTERNAL_KEYBINDING_SCHEMAS = [
     {schemaId: 'org.gnome.desktop.wm.keybindings', source: 'GNOME WM'},
     {schemaId: 'org.gnome.shell.keybindings', source: 'GNOME Shell'},
@@ -394,7 +397,16 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             description: 'Configure global keyboard shortcuts for toggling the island.',
         });
         page.add(shortcutsGroup);
-        this._addShortcutRow(shortcutsGroup, window, settings, signalIds);
+        this._addShortcutRow(shortcutsGroup, window, settings, signalIds, {
+            key: TOGGLE_SHORTCUT_KEY,
+            title: 'Toggle Nomon Island',
+            subtitle: TOGGLE_SHORTCUT_DEFAULT_SUBTITLE,
+        });
+        this._addShortcutRow(shortcutsGroup, window, settings, signalIds, {
+            key: TOGGLE_SHELF_SHORTCUT_KEY,
+            title: 'Toggle Nomon Shelf',
+            subtitle: TOGGLE_SHELF_SHORTCUT_DEFAULT_SUBTITLE,
+        });
 
         const resetGroup = new Adw.PreferencesGroup({
             title: 'Reset',
@@ -646,12 +658,16 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         return row;
     }
 
-    _addShortcutRow(group, window, settings, signalIds) {
+    _addShortcutRow(group, window, settings, signalIds, {
+        key = TOGGLE_SHORTCUT_KEY,
+        title = 'Toggle Nomon Island',
+        subtitle = TOGGLE_SHORTCUT_DEFAULT_SUBTITLE,
+    } = {}) {
         const externalBindings = readExternalKeybindings();
 
         const row = new Adw.ActionRow({
-            title: 'Toggle Nomon Island',
-            subtitle: TOGGLE_SHORTCUT_DEFAULT_SUBTITLE,
+            title,
+            subtitle,
             activatable: true,
         });
 
@@ -690,7 +706,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
         const readDefaultShortcuts = () => {
             try {
-                const defaultVariant = settings.get_default_value(TOGGLE_SHORTCUT_KEY);
+                const defaultVariant = settings.get_default_value(key);
                 return defaultVariant ? defaultVariant.deep_unpack() : [];
             } catch {
                 return [];
@@ -698,7 +714,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         };
 
         const syncShortcutUi = () => {
-            const shortcuts = settings.get_strv(TOGGLE_SHORTCUT_KEY);
+            const shortcuts = settings.get_strv(key);
             const nonEmpty = shortcuts.filter(entry => typeof entry === 'string' && entry.trim().length > 0);
             const activeAccel = nonEmpty.find(validateShortcutAccelerator) ?? '';
             const displayLabel = activeAccel ? formatShortcutLabel(activeAccel) : '';
@@ -717,10 +733,10 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
             const hasInvalidShortcut = nonEmpty.some(accel => !validateShortcutAccelerator(accel));
             const conflicts = findShortcutConflicts(
-                [{key: TOGGLE_SHORTCUT_KEY, label: 'Toggle Nomon Island', accelerators: shortcuts}],
+                [{key, label: title, accelerators: shortcuts}],
                 externalBindings
             );
-            const keyConflicts = conflicts.get(TOGGLE_SHORTCUT_KEY) ?? [];
+            const keyConflicts = conflicts.get(key) ?? [];
             const warnings = [];
             if (hasInvalidShortcut)
                 warnings.push('Invalid shortcut format');
@@ -739,14 +755,14 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
                 conflictIcon.tooltip_text = message;
                 conflictIcon.visible = true;
             } else {
-                row.subtitle = TOGGLE_SHORTCUT_DEFAULT_SUBTITLE;
+                row.subtitle = subtitle;
                 conflictIcon.tooltip_text = '';
                 conflictIcon.visible = false;
             }
         };
 
         const openCaptureDialog = () => {
-            this._openShortcutCaptureDialog(window, settings);
+            this._openShortcutCaptureDialog(window, settings, key, title);
         };
 
         row.add_suffix(conflictIcon);
@@ -758,13 +774,13 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
         editBtn.connect('clicked', openCaptureDialog);
         resetBtn.connect('clicked', () => {
-            settings.reset(TOGGLE_SHORTCUT_KEY);
+            settings.reset(key);
         });
         clearBtn.connect('clicked', () => {
-            settings.set_strv(TOGGLE_SHORTCUT_KEY, []);
+            settings.set_strv(key, []);
         });
 
-        const changedId = settings.connect(`changed::${TOGGLE_SHORTCUT_KEY}`, syncShortcutUi);
+        const changedId = settings.connect(`changed::${key}`, syncShortcutUi);
         signalIds.push(changedId);
 
         syncShortcutUi();
@@ -772,9 +788,9 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         return row;
     }
 
-    _openShortcutCaptureDialog(parentWindow, settings) {
+    _openShortcutCaptureDialog(parentWindow, settings, settingKey = TOGGLE_SHORTCUT_KEY, title = 'Set Shortcut') {
         const dialog = new Adw.Dialog({
-            title: 'Set Shortcut',
+            title: title ? `Set ${title}` : 'Set Shortcut',
             content_width: 380,
             content_height: 220,
             can_close: true,
@@ -865,7 +881,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             }
 
             if (keyval === Gdk.KEY_BackSpace && mods === 0) {
-                settings.set_strv(TOGGLE_SHORTCUT_KEY, []);
+                settings.set_strv(settingKey, []);
                 dialog.close();
                 return Gdk.EVENT_STOP;
             }
@@ -891,7 +907,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
             if (!accelerator)
                 return Gdk.EVENT_STOP;
 
-            settings.set_strv(TOGGLE_SHORTCUT_KEY, [accelerator]);
+            settings.set_strv(settingKey, [accelerator]);
             dialog.close();
             return Gdk.EVENT_STOP;
         });

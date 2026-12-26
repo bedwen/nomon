@@ -1419,7 +1419,7 @@ describe('6. Battery Efficiency, Themes, Transitions, Volume Feedback & Notifica
         ]);
 
         const prefsSrc = await readTextFile('extensions/island/prefs.js');
-        assert(prefsSrc.includes('edit-undo-symbolic') && prefsSrc.includes('settings.reset(TOGGLE_SHORTCUT_KEY)'),
+        assert(prefsSrc.includes('edit-undo-symbolic') && prefsSrc.includes('settings.reset(key)'),
             'Island prefs.js must provide a per-shortcut reset button');
         assert(prefsSrc.includes('dialog-warning-symbolic') && prefsSrc.includes('findShortcutConflicts('),
             'Island prefs.js must detect and display shortcut conflicts');

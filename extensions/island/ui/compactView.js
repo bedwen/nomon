@@ -66,11 +66,14 @@ export class CompactView {
         this._batteryText = '';
         this._batteryIconName = 'battery-good-symbolic';
         this._batteryTextLength = 0;
+        this._btConnected = false;
+        this._btCount = 0;
         this._clockText = '--:--';
         this._clockTextLength = 0;
         this._mediaHasPlayer = false;
         this._mediaPlaying = false;
         this._mediaTrackText = '';
+        this._mediaAmbientRunning = false;
         this._showWorkspaceIndicator = true;
         this._workspaceCount = 0;
         this._volumeAvailable = true;
@@ -95,6 +98,10 @@ export class CompactView {
         tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
             this._cancelVolumeFeedbackTimer();
+            this._stopMediaAmbient();
+        });
+        tracker.addCleanup(() => {
+            this._stopMediaAmbient();
         });
 
         this._liveActivity = new CompactLiveActivityView(tracker, {
@@ -195,6 +202,7 @@ export class CompactView {
             workspaceExtra +
             (this._pillItemSet.has('battery') && this._batteryPresent ? BATTERY_EXTRA_WIDTH : 0) +
             (this._pillItemSet.has('notifications') && this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0) +
+            (this._btConnected ? (this._btCount > 1 ? 30 : 20) : 0) +
             (this._volumeFeedbackVisible ? VOLUME_FEEDBACK_EXTRA_WIDTH : 0) +
             this._liveActivity.getExtraWidth() +
             quickIconsExtra;
@@ -205,6 +213,35 @@ export class CompactView {
         if (!this._isAlive())
             return false;
         return this._liveActivity.updateFocus(focusState);
+    }
+
+    updateBluetooth({connected = false, count = 0, deviceName = ''} = {}) {
+        if (!this._isAlive() || isObjectDisposed(this._btBadge))
+            return false;
+
+        const nextConnected = Boolean(connected);
+        const nextCount = Number.isInteger(count) && count > 0 ? count : (nextConnected ? 1 : 0);
+        const changed = this._btConnected !== nextConnected || this._btCount !== nextCount;
+
+        this._btConnected = nextConnected;
+        this._btCount = nextCount;
+        this._btBadge.visible = nextConnected;
+
+        if (!isObjectDisposed(this._btCountLabel)) {
+            const showCount = nextConnected && nextCount > 1;
+            this._btCountLabel.visible = showCount;
+            if (showCount)
+                this._btCountLabel.text = String(nextCount);
+        }
+
+        const label = nextConnected
+            ? (nextCount > 1
+                ? `${nextCount} Bluetooth devices connected`
+                : (deviceName ? `Bluetooth connected: ${deviceName}` : 'Bluetooth connected'))
+            : 'Bluetooth disconnected';
+        this._btBadge.accessible_name = label;
+
+        return changed;
     }
 
     _buildWorkspaceBadge(tracker, onWorkspaceClick) {
@@ -278,18 +315,46 @@ export class CompactView {
         // 1. Workspace indicator
         this._itemActors.set('workspace', this._buildWorkspaceBadge(tracker, onWorkspaceClick));
 
-        // 2. Live media indicator (dot + active track title)
-        this._mediaBox = new St.BoxLayout({
-            style_class: 'nomon-island-media-compact',
+        // 2. Live media indicator (dot + active track title + GPU-only ambient glow loop)
+        this._mediaBox = new St.Widget({
+            style_class: 'nomon-island-media-compact-shell',
+            layout_manager: new Clutter.BinLayout(),
             y_align: Clutter.ActorAlign.CENTER,
+            clip_to_allocation: true,
             visible: false,
+        });
+        this._mediaAmbientA = new St.Widget({
+            style_class: 'nomon-island-media-ambient nomon-island-media-ambient-a',
+            x_expand: true,
+            y_expand: true,
+            reactive: false,
+            opacity: 0,
+            visible: false,
+        });
+        this._mediaAmbientA.set_pivot_point(0.5, 0.5);
+        this._mediaAmbientB = new St.Widget({
+            style_class: 'nomon-island-media-ambient nomon-island-media-ambient-b',
+            x_expand: true,
+            y_expand: true,
+            reactive: false,
+            opacity: 0,
+            visible: false,
+        });
+        this._mediaAmbientB.set_pivot_point(0.5, 0.5);
+        this._mediaBox.add_child(this._mediaAmbientA);
+        this._mediaBox.add_child(this._mediaAmbientB);
+
+        const mediaRow = new St.BoxLayout({
+            style_class: 'nomon-island-media-compact',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
         });
         this._activityDot = new St.Widget({
             style_class: 'nomon-island-dot',
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
         });
-        this._mediaBox.add_child(this._activityDot);
+        mediaRow.add_child(this._activityDot);
 
         this._trackLabel = new St.Label({
             style_class: 'nomon-island-compact-track',
@@ -297,7 +362,18 @@ export class CompactView {
             visible: false,
         });
         this._trackLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this._mediaBox.add_child(this._trackLabel);
+        mediaRow.add_child(this._trackLabel);
+        this._mediaBox.add_child(mediaRow);
+        tracker.connect(this._mediaBox, 'notify::mapped', () => {
+            if (!this._isAlive() || isObjectDisposed(this._mediaBox))
+                return;
+            if (this._mediaBox.mapped) {
+                if (this._mediaHasPlayer && this._mediaPlaying && this._pillItemSet.has('media'))
+                    this._startMediaAmbient();
+            } else {
+                this._stopMediaAmbient();
+            }
+        });
         this._itemActors.set('media', this._mediaBox);
 
         // 3. Clock
@@ -402,6 +478,28 @@ export class CompactView {
         // Attach all persistent item actors to _infoRow once
         for (const actor of this._itemActors.values())
             this._infoRow.add_child(actor);
+
+        // Dynamic Bluetooth connected indicator (hidden when no device is connected)
+        this._btBadge = new St.BoxLayout({
+            style_class: 'nomon-island-bt-badge',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._btIcon = new St.Icon({
+            style_class: 'nomon-island-bt-icon',
+            icon_name: 'bluetooth-active-symbolic',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._btCountLabel = new St.Label({
+            style_class: 'nomon-island-bt-count',
+            text: '',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._btCountLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        this._btBadge.add_child(this._btIcon);
+        this._btBadge.add_child(this._btCountLabel);
+        this._infoRow.add_child(this._btBadge);
 
         // Transient inline volume-scroll feedback badge (hidden until wheel scroll)
         this._volumeFeedbackBox = new St.BoxLayout({
@@ -847,11 +945,76 @@ export class CompactView {
             this._trackLabel.text = nextTitle;
         }
 
+        if (nextBoxVisible && this._mediaPlaying)
+            this._startMediaAmbient();
+        else
+            this._stopMediaAmbient();
+
         return this._pillItemSet.has('media') && (
             boxChanged ||
             dotChanged ||
             trackVisibleChanged ||
             (nextTrackVisible && trackTextChanged)
         );
+    }
+
+    _startMediaAmbient() {
+        if (!this._isAlive() || this._mediaAmbientRunning)
+            return;
+        if (isObjectDisposed(this._mediaBox) || this._mediaBox.mapped === false)
+            return;
+        if (isObjectDisposed(this._mediaAmbientA) || isObjectDisposed(this._mediaAmbientB))
+            return;
+
+        this._mediaAmbientRunning = true;
+        this._mediaAmbientA.visible = true;
+        this._mediaAmbientB.visible = true;
+
+        const animationsEnabled = St.Settings?.get?.()?.enable_animations !== false;
+        if (!animationsEnabled) {
+            this._mediaAmbientA.opacity = 160;
+            this._mediaAmbientB.opacity = 100;
+            return;
+        }
+
+        const pulse = (actor, forward, duration, tx, minOp, maxOp, minScale, maxScale) => {
+            if (!this._mediaAmbientRunning || !this._isAlive() || isObjectDisposed(actor))
+                return;
+            actor.remove_all_transitions();
+            actor.ease({
+                opacity: forward ? maxOp : minOp,
+                translation_x: forward ? tx : -tx,
+                scale_x: forward ? maxScale : minScale,
+                duration,
+                mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
+                onComplete: () => {
+                    if (this._mediaAmbientRunning && this._isAlive() && !isObjectDisposed(actor))
+                        pulse(actor, !forward, duration, tx, minOp, maxOp, minScale, maxScale);
+                },
+            });
+        };
+
+        this._mediaAmbientA.opacity = 110;
+        this._mediaAmbientA.translation_x = -8;
+        this._mediaAmbientA.scale_x = 1.04;
+        this._mediaAmbientB.opacity = 175;
+        this._mediaAmbientB.translation_x = 8;
+        this._mediaAmbientB.scale_x = 1.12;
+
+        pulse(this._mediaAmbientA, true, 2800, 10, 95, 200, 1.02, 1.18);
+        pulse(this._mediaAmbientB, false, 3600, 12, 85, 190, 1.0, 1.22);
+    }
+
+    _stopMediaAmbient() {
+        this._mediaAmbientRunning = false;
+        for (const layer of [this._mediaAmbientA, this._mediaAmbientB]) {
+            if (!layer || isObjectDisposed(layer))
+                continue;
+            try { layer.remove_all_transitions(); } catch { /* already gone */ }
+            layer.opacity = 0;
+            layer.translation_x = 0;
+            layer.scale_x = 1.0;
+            layer.visible = false;
+        }
     }
 }

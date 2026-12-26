@@ -299,6 +299,37 @@ window.nomon-manager-window .nomon-manager-error-body {
     font-size: 16px;
     font-weight: 700;
 }
+
+.nomon-manager-menu-item {
+    border-radius: 8px;
+    padding: 4px 10px;
+}
+
+.nomon-manager-search {
+    min-height: 30px;
+    border-radius: 10px;
+}
+
+.nomon-manager-filter-chip {
+    min-height: 24px;
+    padding: 2px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background-color: transparent;
+    color: ${colors.inkSecondary};
+}
+
+.nomon-manager-filter-chip:hover {
+    background-color: ${dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)'};
+    color: ${colors.inkPrimary};
+}
+
+.nomon-manager-filter-active,
+.nomon-manager-filter-active:hover {
+    background-color: ${selectedRowBg};
+    color: ${colors.inkHighlight};
+}
 `;
 }
 

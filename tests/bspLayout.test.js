@@ -351,5 +351,13 @@ describe('bspLayout: reconciliation & edge cases', () => {
         assert(autoTileSrc.includes('InsetGapSettingsReader'), 'AutoTileService must cache GSettings gap values via InsetGapSettingsReader');
         assert(autoTileSrc.includes('this._getMonitorLayoutInfo(monitorIndex, gaps, envClearances)'),
             'AutoTileService must pass pre-fetched envClearances into per-monitor loop');
+
+        // Inactive tree pruning, windowManager map/first-frame tracking, and confirm timer cancellation
+        assert(autoTileSrc.includes('removeLeaf(tree, id)'),
+            'AutoTileService._untrackWindow must prune closed window IDs from every workspace tree');
+        assert(autoTileSrc.includes("scope.connect(this._windowManager, 'map'"),
+            'AutoTileService must watch windowManager map + first-frame for Wayland windows that launch maximized');
+        assert(autoTileSrc.includes('_cancelConfirmTimer()'),
+            'AutoTileService must cancel pending post-unmaximize confirm timers when disabled or destroyed');
     });
 });

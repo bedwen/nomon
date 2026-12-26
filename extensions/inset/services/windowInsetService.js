@@ -13,6 +13,7 @@
  * - Frame tolerance matching skips redundant move_resize_frame() calls.
  */
 
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -22,6 +23,7 @@ import {
     DEFAULT_RECT_TOLERANCE_PX,
     DEFAULT_WORKAREA_COVER_TOLERANCE_PX,
     TILE_SLOTS,
+    computeFallbackRestoreRect,
     computePaddedRect,
     computeTiledRect,
     isEligibleWindow,
@@ -30,6 +32,7 @@ import {
     isWindowCoveringWorkArea,
     rectsMatch,
     shouldApplyDockClearance,
+    shouldRestoreOnMaximize,
     shouldWindowInsetHandleGeometry,
     shouldWindowInsetTrackWindows,
 } from '../logic/insetGeometry.js';
@@ -92,6 +95,7 @@ export class WindowInsetService {
         this._managedSlots = new Map();
         this._preMaximizeBounds = new Map();
         this._paddedMaximized = new Set();
+        this._paddedMaximizedMeta = new Map();
         this._grabbedWindows = new Set();
         this._adjustingWindows = new Set();
         this._pendingWindows = new Map();
@@ -121,6 +125,7 @@ export class WindowInsetService {
             this._pendingWindows.delete(metaWindow);
             this._managedSlots.delete(metaWindow);
             this._paddedMaximized.delete(metaWindow);
+            this._paddedMaximizedMeta.delete(metaWindow);
         });
 
         this._tracker.connect(this._display, 'grab-op-end', (_display, metaWindow) => {
@@ -187,6 +192,7 @@ export class WindowInsetService {
             this._managedSlots.clear();
             this._preMaximizeBounds.clear();
             this._paddedMaximized.clear();
+            this._paddedMaximizedMeta.clear();
             this._grabbedWindows.clear();
         });
 
@@ -332,6 +338,7 @@ export class WindowInsetService {
             this._managedSlots.clear();
             this._preMaximizeBounds.clear();
             this._paddedMaximized.clear();
+            this._paddedMaximizedMeta.clear();
             this._grabbedWindows.clear();
             this._detachAutoPadTracking();
             this._clearWindowScopes();
@@ -503,10 +510,28 @@ export class WindowInsetService {
                 return;
             if (isObjectDisposed(metaWindow))
                 return;
-            if (!isWindowMaximized(metaWindow))
+            if (!isWindowMaximized(metaWindow)) {
+                if (!isWindowAnyMaximized(metaWindow)) {
+                    const meta = this._paddedMaximizedMeta.get(metaWindow);
+                    if (meta)
+                        meta.observedUnmaximized = true;
+                } else {
+                    // GNOME built-in horizontal/vertical half-tile: yield ownership
+                    // so reapplyManagedWindows() never fights native half-tiling.
+                    this._managedSlots.delete(metaWindow);
+                    this._paddedMaximized.delete(metaWindow);
+                    this._paddedMaximizedMeta.delete(metaWindow);
+                }
                 return;
+            }
 
-            if (this._paddedMaximized.has(metaWindow) && this._preMaximizeBounds.has(metaWindow)) {
+            const meta = this._paddedMaximizedMeta.get(metaWindow);
+            const elapsedMs = meta ? (GLib.get_monotonic_time() / 1000) - meta.appliedAtMs : 0;
+            if (shouldRestoreOnMaximize({
+                isPaddedMaximized: this._paddedMaximized.has(metaWindow),
+                hasObservedUnmaximized: Boolean(meta?.observedUnmaximized),
+                elapsedMs,
+            })) {
                 this._scheduleRestore(metaWindow);
                 return;
             }
@@ -526,6 +551,7 @@ export class WindowInsetService {
                 this._pendingWindows.delete(metaWindow);
                 this._managedSlots.delete(metaWindow);
                 this._paddedMaximized.delete(metaWindow);
+                this._paddedMaximizedMeta.delete(metaWindow);
             }
         });
 
@@ -540,6 +566,7 @@ export class WindowInsetService {
         this._managedSlots.delete(metaWindow);
         this._preMaximizeBounds.delete(metaWindow);
         this._paddedMaximized.delete(metaWindow);
+        this._paddedMaximizedMeta.delete(metaWindow);
         this._grabbedWindows.delete(metaWindow);
 
         const scope = this._windowScopes.get(metaWindow);
@@ -558,6 +585,7 @@ export class WindowInsetService {
         this._pendingWindows.delete(metaWindow);
         this._managedSlots.delete(metaWindow);
         this._paddedMaximized.delete(metaWindow);
+        this._paddedMaximizedMeta.delete(metaWindow);
     }
 
     _scheduleRestore(metaWindow) {
@@ -631,7 +659,11 @@ export class WindowInsetService {
             return false;
         }
 
-        const savedRect = this._preMaximizeBounds.get(metaWindow);
+        let savedRect = this._preMaximizeBounds.get(metaWindow);
+        if (!savedRect) {
+            const ctx = this._getMonitorContext(metaWindow);
+            savedRect = ctx ? computeFallbackRestoreRect(ctx.workArea) : null;
+        }
         if (!savedRect)
             return false;
 
@@ -663,6 +695,7 @@ export class WindowInsetService {
             moveToSaved(true);
             this._managedSlots.delete(metaWindow);
             this._paddedMaximized.delete(metaWindow);
+            this._paddedMaximizedMeta.delete(metaWindow);
 
             const releaseGuard = () => {
                 this._adjustingWindows.delete(metaWindow);
@@ -783,13 +816,24 @@ export class WindowInsetService {
         try {
             moveToTarget(true, false);
             this._managedSlots.set(metaWindow, slot);
-            if (fromAutoMaximize)
+            if (fromAutoMaximize) {
                 this._paddedMaximized.add(metaWindow);
-            else if (slot !== TILE_SLOTS.FILL)
+                this._paddedMaximizedMeta.set(metaWindow, {
+                    appliedAtMs: GLib.get_monotonic_time() / 1000,
+                    observedUnmaximized: !isWindowAnyMaximized(metaWindow),
+                });
+            } else if (slot !== TILE_SLOTS.FILL) {
                 this._paddedMaximized.delete(metaWindow);
+                this._paddedMaximizedMeta.delete(metaWindow);
+            }
 
             const releaseGuard = () => {
                 this._adjustingWindows.delete(metaWindow);
+                const meta = this._paddedMaximizedMeta.get(metaWindow);
+                if (meta && !isObjectDisposed(metaWindow) && !isWindowAnyMaximized(metaWindow)) {
+                    meta.observedUnmaximized = true;
+                    meta.appliedAtMs = GLib.get_monotonic_time() / 1000;
+                }
                 const deferred = this._pendingWindows.get(metaWindow);
                 if (deferred) {
                     this._pendingWindows.delete(metaWindow);
@@ -864,6 +908,7 @@ export class WindowInsetService {
             if (!this._isWindowEligible(metaWindow)) {
                 this._managedSlots.delete(metaWindow);
                 this._paddedMaximized.delete(metaWindow);
+                this._paddedMaximizedMeta.delete(metaWindow);
                 continue;
             }
             this._scheduleApply(metaWindow, slot, {fromAutoMaximize: false});

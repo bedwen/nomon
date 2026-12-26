@@ -158,7 +158,7 @@ export class PillEditorView {
 
         this._hintLabel = new St.Label({
             style_class: 'nomon-island-editor-hint',
-            text: 'Drag chips to reorder, or click a chip to move or remove.',
+            text: 'Drag to reorder · Click to select',
         });
         this._hintLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this.actor.add_child(this._hintLabel);
@@ -246,26 +246,6 @@ export class PillEditorView {
         });
         this._tooltip?.attach(this._moveRightBtn);
         this._reorderBar.add_child(this._moveRightBtn);
-
-        this._removeSelectedBtn = new St.Button({
-            style_class: 'nomon-island-editor-nudge-btn nomon-island-editor-remove-btn',
-            accessible_name: 'Remove selected item from compact pill',
-            child: new St.Icon({
-                style_class: 'nomon-island-editor-nudge-icon',
-                icon_name: 'user-trash-symbolic',
-            }),
-            reactive: true,
-            can_focus: true,
-        });
-        this._tracker.connect(this._removeSelectedBtn, 'clicked', () => {
-            if (!this._selectedId)
-                return;
-            const res = removePillItem(this._items, this._selectedId);
-            if (res.changed)
-                this._commitItems(res.items);
-        });
-        this._tooltip?.attach(this._removeSelectedBtn);
-        this._reorderBar.add_child(this._removeSelectedBtn);
         this.actor.add_child(this._reorderBar);
 
         // Available items picker tray
@@ -366,8 +346,6 @@ export class PillEditorView {
             return {kind: 'move-left'};
         if (focused === this._moveRightBtn)
             return {kind: 'move-right'};
-        if (focused === this._removeSelectedBtn)
-            return {kind: 'remove-selected'};
 
         for (let i = 0; i < this._activeChipRecords.length; i++) {
             const rec = this._activeChipRecords[i];
@@ -418,11 +396,6 @@ export class PillEditorView {
         }
         if (focusState.kind === 'move-right') {
             if (!tryFocus(this._moveRightBtn) && !tryFocus(this._moveLeftBtn))
-                tryFocus(fallbackSelectedChip());
-            return;
-        }
-        if (focusState.kind === 'remove-selected') {
-            if (!tryFocus(this._removeSelectedBtn))
                 tryFocus(fallbackSelectedChip());
             return;
         }
@@ -568,10 +541,8 @@ export class PillEditorView {
 
             for (let col = 0; col < 2; col++) {
                 const def = available[i + col];
-                if (!def) {
-                    row.add_child(new St.Widget({x_expand: true}));
+                if (!def)
                     continue;
-                }
 
                 const btn = new St.Button({
                     style_class: atMax
@@ -657,7 +628,6 @@ export class PillEditorView {
         const selectedDef = getPillItemDefinition(this._selectedId);
         const canLeft = selectedIdx > 0;
         const canRight = selectedIdx >= 0 && selectedIdx < this._items.length - 1;
-        const canRemove = selectedIdx >= 0 && !atMin;
 
         if (!isObjectDisposed(this._selectedLabel)) {
             const nextText = selectedDef
@@ -668,7 +638,6 @@ export class PillEditorView {
         }
         this._setButtonEnabled(this._moveLeftBtn, canLeft);
         this._setButtonEnabled(this._moveRightBtn, canRight);
-        this._setButtonEnabled(this._removeSelectedBtn, canRemove);
     }
 
     _setButtonEnabled(btn, enabled) {

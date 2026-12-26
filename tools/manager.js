@@ -17,6 +17,7 @@ import {ResourceTracker} from '../shared/lifecycle.js';
 import {PackageUpdateService} from '../shared/packageUpdateService.js';
 import {getDependenciesForExtension} from '../shared/packageUpdatesLogic.js';
 import {
+    EXTENSION_PRESETS,
     formatBulkUpdateSummary,
     formatManagerDisplayName,
     getUpdatableRepoExtensions,
@@ -328,6 +329,18 @@ export class NomonManagerApp {
                     this._runUpdateAll().catch(err =>
                         this._handleActionError('update installed extensions', err));
                 },
+                onShowLogs: ext => {
+                    this._handleShowLogs(ext).catch(err =>
+                        this._handleActionError('load extension logs', err));
+                },
+                onApplyPreset: presetId => {
+                    this._handleApplyPreset(presetId).catch(err =>
+                        this._handleActionError('apply preset', err));
+                },
+                onLogOut: () => {
+                    this._runCommand(['gnome-session-quit', '--logout']).catch(() => {});
+                },
+                onGetQuickSettings: ext => this._readQuickSettingsSummary(ext),
                 onRunCheck: () => {
                     this._runCheck().catch(err =>
                         this._handleActionError('run quality checks', err));
@@ -647,6 +660,8 @@ export class NomonManagerApp {
                             ? `${isUpdate ? 'Updated' : 'Installed'} ${displayName}`
                             : `${isUpdate ? 'Update' : 'Install'} failed for ${displayName}: ${this._formatCommandFailure(res)}`
                     );
+                    if (res.ok)
+                        this._notifyWaylandRestartIfNeeded();
                     await this._refresh();
                 },
                 isUpdate ? 'Updating…' : 'Installing…',
@@ -778,6 +793,8 @@ export class NomonManagerApp {
                 this._window?.showToast(
                     res.ok ? 'All extensions installed' : `Install all failed: ${this._formatCommandFailure(res)}`
                 );
+                if (res.ok)
+                    this._notifyWaylandRestartIfNeeded();
                 await this._refresh();
             });
         } finally {
@@ -807,6 +824,7 @@ export class NomonManagerApp {
                 }
                 if (outcome.ok) {
                     this._window?.showToast(formatBulkUpdateSummary(outcome.updatedCount), 6);
+                    this._notifyWaylandRestartIfNeeded();
                 } else {
                     this._window?.showToast(
                         `Update all failed: ${this._formatCommandFailure(outcome.result)}`
@@ -817,6 +835,126 @@ export class NomonManagerApp {
         } finally {
             this._bulkPackageAction = null;
         }
+    }
+
+    _notifyWaylandRestartIfNeeded() {
+        if (GLib.getenv('XDG_SESSION_TYPE') === 'wayland')
+            this._window?.showWaylandRestartBanner?.();
+    }
+
+    async _handleShowLogs(ext) {
+        if (!ext?.uuid)
+            return;
+        const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.uuid;
+        const slug = ext.uuid.replace(/@nomon\.local$/i, '');
+        const res = await this._runCommand([
+            'journalctl',
+            '--user',
+            '-n',
+            '200',
+            '--no-pager',
+            '-o',
+            'cat',
+            '/usr/bin/gnome-shell',
+        ]);
+        if (this._tracker.disposed)
+            return;
+        const lines = String(res?.stdout ?? '')
+            .split('\n')
+            .filter(line => {
+                const lower = line.toLowerCase();
+                return lower.includes(ext.uuid.toLowerCase()) ||
+                    lower.includes(`nomon-${slug.toLowerCase()}`) ||
+                    lower.includes(`/${slug.toLowerCase()}@`);
+            });
+        this._window?.showLogsDialog(`${displayName} Logs`, lines.slice(-100).join('\n'));
+    }
+
+    async _handleApplyPreset(presetId) {
+        const preset = EXTENSION_PRESETS.find(p => p.id === presetId);
+        if (!preset)
+            return;
+        const targetSet = new Set(preset.uuids);
+        let changed = 0;
+        for (const ext of this._extensions) {
+            if (!ext?.installedOnDisk || !ext.uuid)
+                continue;
+            const shouldEnable = targetSet.has(ext.uuid);
+            if (Boolean(ext.enabled) === shouldEnable)
+                continue;
+            try {
+                if (shouldEnable)
+                    await this._shell.enableExtension(ext.uuid);
+                else
+                    await this._shell.disableExtension(ext.uuid);
+                changed += 1;
+            } catch {
+                // Best-effort per extension
+            }
+        }
+        await this._refresh();
+        this._window?.showToast(
+            changed > 0
+                ? `Applied "${preset.label}" profile (${changed} updated)`
+                : `"${preset.label}" profile is already active`
+        );
+    }
+
+    _readExtensionSettings(schemaId, schemaDir) {
+        try {
+            const source = Gio.SettingsSchemaSource.new_from_directory(
+                schemaDir,
+                Gio.SettingsSchemaSource.get_default(),
+                false
+            );
+            const schema = source.lookup(schemaId, false);
+            if (!schema)
+                return null;
+            return new Gio.Settings({settings_schema: schema});
+        } catch {
+            return null;
+        }
+    }
+
+    _readQuickSettingsSummary(ext) {
+        if (!ext?.installedOnDisk || !ext?.uuid)
+            return null;
+        const home = GLib.get_home_dir();
+        const schemaDir = GLib.build_filenamev([
+            home,
+            '.local/share/gnome-shell/extensions',
+            ext.uuid,
+            'schemas',
+        ]);
+
+        if (ext.uuid === 'island@nomon.local') {
+            const settings = this._readExtensionSettings('org.gnome.shell.extensions.nomon-island', schemaDir);
+            if (!settings)
+                return null;
+            const sections = settings.get_strv('expanded-sections');
+            const shortcut = settings.get_strv('toggle-shelf-shortcut')?.[0] ?? 'disabled';
+            return {
+                title: 'Expanded Sections',
+                subtitle: `${sections.length > 0 ? sections.join(', ') : 'none'} · Shelf shortcut: ${shortcut}`,
+            };
+        }
+
+        if (ext.uuid === 'salah@nomon.local') {
+            const settings = this._readExtensionSettings('org.gnome.shell.extensions.nomon-salah', schemaDir);
+            if (!settings)
+                return null;
+            const configured = settings.get_boolean('location-configured');
+            const method = settings.get_string('calculation-method');
+            const lat = settings.get_double('latitude').toFixed(4);
+            const lon = settings.get_double('longitude').toFixed(4);
+            const hijriAdj = settings.get_int('hijri-adjustment');
+            return {
+                title: configured ? `Method: ${method} (${lat}, ${lon})` : 'Location not configured',
+                subtitle: `Hijri adjustment: ${hijriAdj >= 0 ? `+${hijriAdj}` : hijriAdj} day`,
+            };
+        }
+
+        return null;
     }
 
     async _runCheck() {

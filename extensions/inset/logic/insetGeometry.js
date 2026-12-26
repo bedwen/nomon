@@ -474,6 +474,57 @@ export function clampGapsToWorkArea(
     };
 }
 
+export const PAD_MAXIMIZE_TOGGLE_COOLDOWN_MS = 350;
+
+/**
+ * Pure policy deciding whether a `notify::maximized-*` transition on a window
+ * should restore its previous (or fallback) unmaximized bounds instead of
+ * re-applying auto-pad-maximize. Prevents late Wayland unmaximize acks on
+ * newly launched maximized windows from immediately un-padding themselves.
+ */
+export function shouldRestoreOnMaximize({
+    isPaddedMaximized = false,
+    hasObservedUnmaximized = false,
+    elapsedMs = 0,
+    minToggleDelayMs = PAD_MAXIMIZE_TOGGLE_COOLDOWN_MS,
+} = {}) {
+    if (!isPaddedMaximized || !hasObservedUnmaximized)
+        return false;
+    const threshold = Number.isFinite(minToggleDelayMs) && minToggleDelayMs >= 0
+        ? minToggleDelayMs
+        : PAD_MAXIMIZE_TOGGLE_COOLDOWN_MS;
+    return Number.isFinite(elapsedMs) && elapsedMs >= threshold;
+}
+
+/**
+ * Computes a centered fallback restore rectangle sized to `ratio` (default 75%)
+ * of `workArea`, clamped safely within `workArea` bounds. Used when a window
+ * that originally launched maximized is unmaximized without recorded pre-maximize
+ * bounds.
+ */
+export function computeFallbackRestoreRect(
+    workArea,
+    {
+        ratio = 0.75,
+        minWidth = MIN_WINDOW_WIDTH,
+        minHeight = MIN_WINDOW_HEIGHT,
+    } = {}
+) {
+    const safeArea = sanitizeWorkArea(workArea);
+    if (!safeArea)
+        return null;
+
+    const safeRatio = clamp(Number.isFinite(ratio) ? ratio : 0.75, 0.3, 0.95);
+    const safeMinW = Math.min(safeArea.width, Math.max(1, Math.round(minWidth)));
+    const safeMinH = Math.min(safeArea.height, Math.max(1, Math.round(minHeight)));
+    const width = Math.min(safeArea.width, Math.max(safeMinW, Math.round(safeArea.width * safeRatio)));
+    const height = Math.min(safeArea.height, Math.max(safeMinH, Math.round(safeArea.height * safeRatio)));
+    const x = Math.round(safeArea.x + (safeArea.width - width) / 2);
+    const y = Math.round(safeArea.y + (safeArea.height - height) / 2);
+
+    return {x, y, width, height};
+}
+
 /**
  * Computes a padded rectangle inset cleanly within `workArea`.
  *

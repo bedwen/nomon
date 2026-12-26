@@ -21,6 +21,7 @@ import {
     containsLeaf,
     findNeighborLeaf,
     reconcileTree,
+    removeLeaf,
     rotateSplitForLeaf,
     shouldScheduleAutoTileRelayout,
     swapLeaves,
@@ -59,6 +60,7 @@ function getWindowId(metaWindow) {
 export class AutoTileService {
     constructor(tracker, settings, {
         display = global.display,
+        windowManager = global.window_manager,
         workspaceManager = global.workspace_manager,
         layoutManager = Main.layoutManager,
         getEnvironmentClearances = null,
@@ -68,6 +70,7 @@ export class AutoTileService {
         this._tracker = tracker;
         this._settings = settings;
         this._display = display;
+        this._windowManager = windowManager;
         this._workspaceManager = workspaceManager;
         this._layoutManager = layoutManager;
         this._getEnvironmentClearances = getEnvironmentClearances;
@@ -79,6 +82,7 @@ export class AutoTileService {
         this._windowScopes = new Map();
         this._enabledScope = null;
         this._layoutTimerId = 0;
+        this._confirmTimerId = 0;
         this._applyingLayout = false;
         this._relayoutPendingWhileApplying = false;
 
@@ -91,6 +95,7 @@ export class AutoTileService {
 
         this._tracker.addCleanup(() => {
             this._cancelScheduledRelayout();
+            this._cancelConfirmTimer();
             this._applyingLayout = false;
             this._relayoutPendingWhileApplying = false;
             this._trees.clear();
@@ -181,9 +186,51 @@ export class AutoTileService {
                     this.scheduleRelayout();
             });
         }
+
+        if (this._windowManager && typeof this._windowManager.connect === 'function') {
+            scope.connect(this._windowManager, 'map', (_wm, actor) => {
+                this._handleWindowMap(scope, actor);
+            });
+        }
+    }
+
+    _handleWindowMap(parentScope, actor) {
+        if (this._tracker.disposed || !this.isEnabled() || isObjectDisposed(actor))
+            return;
+
+        const metaWindow = typeof actor.get_meta_window === 'function'
+            ? actor.get_meta_window()
+            : null;
+        if (!metaWindow || isObjectDisposed(metaWindow))
+            return;
+
+        this._trackWindow(metaWindow);
+        if (this._shouldScheduleForWindow(metaWindow))
+            this.scheduleRelayout();
+
+        const id = getWindowId(metaWindow);
+        if (this._isWindowInAnyTree(id) || typeof actor.connect !== 'function')
+            return;
+
+        const actorScope = parentScope.createScope();
+        try {
+            actorScope.connect(actor, 'first-frame', () => {
+                actorScope.dispose();
+                if (this._tracker.disposed || !this.isEnabled() || isObjectDisposed(metaWindow))
+                    return;
+                if (this._shouldScheduleForWindow(metaWindow))
+                    this.scheduleRelayout();
+            });
+            actorScope.connect(actor, 'destroy', () => {
+                actorScope.dispose();
+            });
+        } catch {
+            actorScope.dispose();
+        }
     }
 
     _detachEnabledListeners() {
+        this._cancelConfirmTimer();
         this._clearWindowScopes();
         if (this._enabledScope) {
             const scope = this._enabledScope;
@@ -209,6 +256,9 @@ export class AutoTileService {
             this.scheduleRelayout({immediate: true});
         } else {
             this._cancelScheduledRelayout();
+            this._cancelConfirmTimer();
+            this._applyingLayout = false;
+            this._relayoutPendingWhileApplying = false;
             this._trees.clear();
             this._detachEnabledListeners();
         }
@@ -292,6 +342,13 @@ export class AutoTileService {
         if (this._layoutTimerId) {
             this._tracker.removeSource(this._layoutTimerId);
             this._layoutTimerId = 0;
+        }
+    }
+
+    _cancelConfirmTimer() {
+        if (this._confirmTimerId) {
+            this._tracker.removeSource(this._confirmTimerId);
+            this._confirmTimerId = 0;
         }
     }
 
@@ -418,8 +475,18 @@ export class AutoTileService {
 
     _untrackWindow(metaWindow) {
         const id = getWindowId(metaWindow);
-        if (id !== null)
+        if (id !== null) {
             this._floatingWindowIds.delete(id);
+            for (const [key, tree] of Array.from(this._trees.entries())) {
+                if (!containsLeaf(tree, id))
+                    continue;
+                const nextTree = removeLeaf(tree, id);
+                if (nextTree)
+                    this._trees.set(key, nextTree);
+                else
+                    this._trees.delete(key);
+            }
+        }
 
         const scope = this._windowScopes.get(metaWindow);
         if (scope) {
@@ -623,6 +690,7 @@ export class AutoTileService {
             }
         } finally {
             const finishApply = () => {
+                this._confirmTimerId = 0;
                 this._applyingLayout = false;
                 if (this._relayoutPendingWhileApplying) {
                     this._relayoutPendingWhileApplying = false;
@@ -631,11 +699,21 @@ export class AutoTileService {
                 }
             };
 
-            scheduleUnmaximizeConfirm(this._tracker, {
+            this._cancelConfirmTimer();
+            this._confirmTimerId = scheduleUnmaximizeConfirm(this._tracker, {
                 wasMaximized: pendingConfirm.length > 0,
                 onConfirm: () => {
-                    for (const {metaWindow, targetRect} of pendingConfirm)
+                    this._confirmTimerId = 0;
+                    if (this._tracker.disposed || !this.isEnabled())
+                        return;
+                    for (const {metaWindow, targetRect} of pendingConfirm) {
+                        if (isObjectDisposed(metaWindow))
+                            continue;
+                        const id = getWindowId(metaWindow);
+                        if (id !== null && this._floatingWindowIds.has(id))
+                            continue;
                         this._applyFrameRect(metaWindow, targetRect, {animate: false});
+                    }
                 },
                 onFinish: finishApply,
             });

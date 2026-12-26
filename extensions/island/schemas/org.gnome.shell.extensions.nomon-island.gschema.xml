@@ -76,6 +76,11 @@
       <summary>Toggle Nomon Island shortcut</summary>
       <description>Global shortcut to reveal the compact pill in fullscreen or toggle the island.</description>
     </key>
+    <key name="toggle-shelf-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;s']</default>
+      <summary>Toggle Nomon Shelf shortcut</summary>
+      <description>Global shortcut to open or close the floating Nomon Shelf slot drawer beneath the pill.</description>
+    </key>
     <key name="top-hugging-mode" type="b">
       <default>false</default>
       <summary>Slim top-hugging mode</summary>

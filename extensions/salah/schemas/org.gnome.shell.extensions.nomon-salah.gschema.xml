@@ -46,9 +46,9 @@
     </key>
     <key name="hijri-adjustment" type="i">
       <default>0</default>
-      <range min="-2" max="2"/>
+      <range min="-1" max="1"/>
       <summary>Hijri date adjustment</summary>
-      <description>Day offset applied to the tabular Hijri calendar date (-2 to +2 days).</description>
+      <description>Day offset applied to the tabular Hijri calendar date (-1 to +1 day).</description>
     </key>
     <key name="reminder-enabled" type="b">
       <default>true</default>

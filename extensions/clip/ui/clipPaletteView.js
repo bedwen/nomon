@@ -637,6 +637,16 @@ export class ClipPaletteView {
             x_expand: true,
         });
 
+        // Clickable item main area (sibling of action buttons so pin/delete/send
+        // clicks can never trigger item selection or close the palette).
+        const itemMain = new St.BoxLayout({
+            style_class: 'nomon-clip-item-main',
+            orientation: Clutter.Orientation.HORIZONTAL,
+            reactive: true,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
         // Leading swatch (colors), thumbnail (images), or symbolic icon
         const preview = resolveItemPreviewModel(item, {
             resolveImagePath: this._callbacks.resolveImagePath,
@@ -650,9 +660,9 @@ export class ClipPaletteView {
                     y_align: Clutter.ActorAlign.CENTER,
                     style: `background-color: ${safeColor};`,
                 });
-                row.add_child(swatch);
+                itemMain.add_child(swatch);
             } else {
-                row.add_child(new St.Icon({
+                itemMain.add_child(new St.Icon({
                     icon_name: KIND_ICONS.color,
                     style_class: 'nomon-clip-item-icon',
                     y_align: Clutter.ActorAlign.CENTER,
@@ -664,9 +674,9 @@ export class ClipPaletteView {
                 y_align: Clutter.ActorAlign.CENTER,
             });
             this._pendingThumbs.push({thumb, style: preview.style});
-            row.add_child(thumb);
+            itemMain.add_child(thumb);
         } else {
-            row.add_child(new St.Icon({
+            itemMain.add_child(new St.Icon({
                 icon_name: preview.iconName,
                 style_class: 'nomon-clip-item-icon',
                 y_align: Clutter.ActorAlign.CENTER,
@@ -688,9 +698,19 @@ export class ClipPaletteView {
             style_class: 'nomon-clip-item-meta',
             text: formatMeta(item),
         }));
-        row.add_child(textCol);
+        itemMain.add_child(textCol);
 
-        // Row action buttons
+        this._rowScope.connect(itemMain, 'button-press-event', (_actor, event) => {
+            if (event.get_button() !== 1)
+                return Clutter.EVENT_PROPAGATE;
+            this._selectedIndex = index;
+            this._syncSelectionClasses();
+            this._callbacks.onSelectItem?.(item);
+            return Clutter.EVENT_STOP;
+        });
+        row.add_child(itemMain);
+
+        // Row action buttons (isolated sibling of itemMain)
         const actions = new St.BoxLayout({
             style_class: 'nomon-clip-row-actions',
             orientation: Clutter.Orientation.HORIZONTAL,
@@ -738,18 +758,6 @@ export class ClipPaletteView {
         actions.add_child(delBtn);
 
         row.add_child(actions);
-
-        this._rowScope.connect(row, 'button-press-event', (_actor, event) => {
-            if (event.get_button() !== 1)
-                return Clutter.EVENT_PROPAGATE;
-            const source = event.get_source?.();
-            if (source && (source === actions || actions.contains(source)))
-                return Clutter.EVENT_PROPAGATE;
-            this._selectedIndex = index;
-            this._syncSelectionClasses();
-            this._callbacks.onSelectItem?.(item);
-            return Clutter.EVENT_STOP;
-        });
 
         return row;
     }

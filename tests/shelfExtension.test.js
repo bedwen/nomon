@@ -54,6 +54,7 @@ import {ShelfStorageService} from '../extensions/shelf/services/shelfStorageServ
 import {
     computeDropShelfRect,
     dispatchDndPayload,
+    dispatchInternalDndSource,
     isPointerInShelfDropZone,
     MAX_SHELF_SLOTS,
     normalizeShelfRemoteState,
@@ -1334,8 +1335,13 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         assert(islandDropOverlay.includes('GLib.timeout_add(') && islandDropOverlay.includes('_transferInFlight'),
             'Drop overlay must enforce transfer timeout and single-flight guard');
         assert(
-            (islandDropOverlay.match(/parseDroppedPayloadText\(/g) ?? []).length >= 2,
-            'Drop overlay must use parseDroppedPayloadText() in both selection transfer and source.text paths'
+            islandDropOverlay.includes('dispatchInternalDndSource('),
+            'Drop overlay must delegate internal/source payload dispatch to dispatchInternalDndSource()'
+        );
+        const shelfSectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        assert(
+            shelfSectionSrc.includes('dispatchInternalDndSource('),
+            'ShelfSectionView must delegate internal drop dispatch to dispatchInternalDndSource()'
         );
         assert(
             islandDropOverlay.includes("(reason === 'cancel' || reason === 'drop') && isActorAlive(this._dropStrip)"),
@@ -1356,12 +1362,60 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             'ShelfExtensionService must pin outgoing dbusCall() invocations to localUniqueName');
 
         // ShelfSectionView must bind slot button tooltips to _slotsScope
-        const shelfSectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
         assert(shelfSectionSrc.includes('_tooltip?.attach(activateBtn, {scope: this._slotsScope})'),
             'activateBtn tooltip must bind to _slotsScope');
         assert(shelfSectionSrc.includes('_tooltip?.attach(pinBtn, {scope: this._slotsScope})'),
             'pinBtn tooltip must bind to _slotsScope');
         assert(shelfSectionSrc.includes('_tooltip?.attach(removeBtn, {scope: this._slotsScope})'),
             'removeBtn tooltip must bind to _slotsScope');
+    });
+
+    test('dispatchInternalDndSource and ShelfExternalDropCoordinator.resetForNextDrop handle consecutive pinned drops', () => {
+        const events = [];
+        const cbs = {
+            onDropFileUri: (uri, slot) => { events.push(['file', uri, slot]); return true; },
+            onDropText: (text, slot) => { events.push(['text', text, slot]); return true; },
+            onDropImageBase64: (mime, b64, label, slot) => { events.push(['img', mime, b64, label, slot]); return true; },
+        };
+
+        const shelfSrc = {_shelfItem: {kind: 'file', uri: 'file:///tmp/a.txt'}, _droppedOnShelf: false};
+        assertDeepEqual(dispatchInternalDndSource(shelfSrc, 1, cbs), {handled: true, accepted: true});
+        assertEqual(shelfSrc._droppedOnShelf, true);
+
+        assertDeepEqual(dispatchInternalDndSource({uri: 'file:///tmp/b.txt'}, 2, cbs), {handled: true, accepted: true});
+        assertDeepEqual(dispatchInternalDndSource({text: 'file:///tmp/c.txt\nfile:///tmp/d.txt'}, 0, cbs), {handled: true, accepted: true});
+        assertDeepEqual(dispatchInternalDndSource({text: 'plain note'}, 3, cbs), {handled: true, accepted: true});
+        assertDeepEqual(dispatchInternalDndSource({imageBase64: 'AAAA', mimeType: 'image/png', label: 'shot'}, 4, cbs), {handled: true, accepted: true});
+        assertDeepEqual(dispatchInternalDndSource({}, 0, cbs), {handled: false, accepted: false});
+        assertEqual(events.length, 6);
+
+        const machine = new ShelfDragStateMachine();
+        const drops = [];
+        const coord = new ShelfExternalDropCoordinator({
+            machine,
+            onDropText: (text, slot) => { drops.push([text, slot]); return true; },
+        });
+        machine.beginDrag({slotCount: 5});
+        machine.setHoveredSlot(0);
+        coord.resetForNextDrop();
+        assertEqual(coord.dropHandled, false);
+        assertEqual(coord.cancelledCurrentDrag, false);
+
+        // Simulate two consecutive drops via direct prefetch + resetForNextDrop
+        let readyCb = null;
+        const coord2 = new ShelfExternalDropCoordinator({
+            machine,
+            prefetchPayload: ({onPayloadReady}) => { readyCb = onPayloadReady; return true; },
+            onDropText: (text, slot) => { drops.push([text, slot]); return true; },
+        });
+        coord2.startPrefetch();
+        readyCb({kind: 'text', text: 'first'});
+        assertEqual(coord2.handleExternalDragFinish().committed, true);
+        coord2.resetForNextDrop();
+        machine.setHoveredSlot(2);
+        coord2.startPrefetch();
+        readyCb({kind: 'text', text: 'second'});
+        assertEqual(coord2.handleExternalDragFinish().committed, true);
+        assertDeepEqual(drops, [['first', 0], ['second', 2]]);
     });
 });

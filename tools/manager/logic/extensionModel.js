@@ -11,6 +11,80 @@ export const NOMON_UUID_SUFFIX = '@nomon.local';
 export const NOMON_UUID_PATTERN = /^[a-z0-9][a-z0-9._-]*@nomon\.local$/i;
 export const VALID_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 
+export const SIDEBAR_FILTERS = Object.freeze([
+    Object.freeze({id: 'all', label: 'All'}),
+    Object.freeze({id: 'installed', label: 'Installed'}),
+    Object.freeze({id: 'active', label: 'Active'}),
+    Object.freeze({id: 'updates', label: 'Updates'}),
+]);
+
+export const EXTENSION_PRESETS = Object.freeze([
+    Object.freeze({
+        id: 'minimal',
+        label: 'Minimal',
+        uuids: Object.freeze(['island@nomon.local']),
+    }),
+    Object.freeze({
+        id: 'productivity',
+        label: 'Productivity',
+        uuids: Object.freeze([
+            'island@nomon.local',
+            'focus@nomon.local',
+            'clip@nomon.local',
+            'shelf@nomon.local',
+        ]),
+    }),
+    Object.freeze({
+        id: 'full',
+        label: 'Full Suite',
+        uuids: Object.freeze([
+            'island@nomon.local',
+            'focus@nomon.local',
+            'clip@nomon.local',
+            'shelf@nomon.local',
+            'inset@nomon.local',
+            'file@nomon.local',
+            'salah@nomon.local',
+            'touchpad@nomon.local',
+        ]),
+    }),
+]);
+
+/**
+ * Pure filter for the Nomon Manager sidebar list by search query and status chip.
+ *
+ * @param {Array<object>} extensions
+ * @param {{query?: string, filter?: string}} [options]
+ * @returns {Array<object>}
+ */
+export function filterExtensionsForSidebar(extensions, {query = '', filter = 'all'} = {}) {
+    if (!Array.isArray(extensions))
+        return [];
+
+    const needle = String(query ?? '').trim().toLowerCase();
+    const mode = String(filter ?? 'all').trim().toLowerCase();
+
+    return extensions.filter(ext => {
+        if (!ext || typeof ext !== 'object')
+            return false;
+
+        if (mode === 'installed' && !ext.installedOnDisk)
+            return false;
+        if (mode === 'active' && !ext.enabled && ext.state !== EXT_STATE.ACTIVE)
+            return false;
+        if (mode === 'updates' && !(ext.inRepo && ext.installedOnDisk))
+            return false;
+
+        if (!needle)
+            return true;
+
+        const name = String(ext.name ?? '').toLowerCase();
+        const uuid = String(ext.uuid ?? '').toLowerCase();
+        const desc = String(ext.description ?? '').toLowerCase();
+        return name.includes(needle) || uuid.includes(needle) || desc.includes(needle);
+    });
+}
+
 export const EXT_STATE = Object.freeze({
     ACTIVE: 1,
     INACTIVE: 2,

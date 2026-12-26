@@ -12,7 +12,10 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
-import {getUpdatableRepoExtensions} from '../logic/extensionModel.js';
+import {
+    filterExtensionsForSidebar,
+    getUpdatableRepoExtensions,
+} from '../logic/extensionModel.js';
 import {
     ButtonLoadingController,
     createLoadingChild,
@@ -27,16 +30,20 @@ import {
 import {
     buildControlsSection,
     buildHeroSection,
+    buildLogsRow,
+    buildQuickSettingsSection,
     buildRepoPackageSection,
     buildSecurityNoticeSection,
     syncControlsSection,
     syncHeroSection,
+    syncQuickSettingsSection,
     syncRepoPackageSection,
     syncSecurityNoticeSection,
 } from './detailSections.js';
 import {
     confirmUninstallDialog,
     showCheckFailureDialog,
+    showLogsDialog,
     showToast,
 } from './dialogs.js';
 import {PreviewCard} from './previewCard.js';
@@ -79,6 +86,8 @@ export class NomonManagerWindow {
         this._suppressSidebarSelect = false;
         this._suppressDetailSwitch = false;
         this._extensions = [];
+        this._sidebarQuery = '';
+        this._sidebarFilter = 'all';
         this._selectedUuid = null;
         this._hasInitialRender = false;
         this._pendingToggles = new Set();
@@ -486,6 +495,17 @@ export class NomonManagerWindow {
         showCheckFailureDialog(this._window, output);
     }
 
+    showLogsDialog(title, output) {
+        showLogsDialog(this._window, title, output);
+    }
+
+    showWaylandRestartBanner(message = 'Changes installed — log out and back in to reload on Wayland.') {
+        if (!this._waylandBanner)
+            return;
+        this._waylandBanner.title = message;
+        this._waylandBanner.revealed = true;
+    }
+
     _installCss() {
         const display = Gdk.Display.get_default();
         if (!display)
@@ -583,6 +603,11 @@ export class NomonManagerWindow {
             callbacks: this._callbacks,
             onRowSelected: row => this._handleSidebarRowSelect(row),
             onRowActivated: row => this._handleSidebarRowActivate(row),
+            onFilterChanged: ({query, filter}) => {
+                this._sidebarQuery = query ?? '';
+                this._sidebarFilter = filter ?? 'all';
+                this._reconcileSidebarRows();
+            },
         });
         this._wordmarkLabel = sidebar.wordmarkLabel;
         this._refreshBtn = sidebar.refreshBtn;
@@ -742,6 +767,17 @@ export class NomonManagerWindow {
         });
         toolbarView.add_top_bar(this._globalDisabledBanner);
 
+        this._waylandBanner = new Adw.Banner({
+            title: 'Changes installed — log out and back in to reload on Wayland.',
+            button_label: 'Log Out',
+            revealed: false,
+        });
+        this._tracker.connect(this._waylandBanner, 'button-clicked', () => {
+            this._waylandBanner.revealed = false;
+            this._callbacks.onLogOut?.();
+        });
+        toolbarView.add_top_bar(this._waylandBanner);
+
         this._detailStack = new Gtk.Stack({
             transition_type: Gtk.StackTransitionType.CROSSFADE,
             vexpand: true,
@@ -816,7 +852,21 @@ export class NomonManagerWindow {
         });
         this._prefsRow = controls.prefsRow;
         this._openPrefsBtn = controls.openPrefsBtn;
+        const logs = buildLogsRow({
+            tracker: this._tracker,
+            getSelectedExtension,
+            onShowLogs: ext => this._callbacks.onShowLogs?.(ext),
+        });
+        this._logsRow = logs.row;
+        this._logsBtn = logs.button;
+        controls.group.add(this._logsRow);
         prefsPage.add(controls.group);
+
+        // Quick Settings preview group (Island & Salah highlights)
+        const quickSettings = buildQuickSettingsSection();
+        this._quickSettingsGroup = quickSettings.group;
+        this._quickSettingsRow = quickSettings.row;
+        prefsPage.add(this._quickSettingsGroup);
 
         // 4. Repository Package Group (Install/Update + Uninstall)
         this._installRow = new Adw.ActionRow({
@@ -900,12 +950,16 @@ export class NomonManagerWindow {
         if (!this._rowMap)
             this._rowMap = new Map();
 
+        const filtered = filterExtensionsForSidebar(this._extensions, {
+            query: this._sidebarQuery,
+            filter: this._sidebarFilter,
+        });
         reconcileSidebarRows({
             window: this._window,
             listBox: this._listBox,
             sidebarStack: this._sidebarStack,
             rowMap: this._rowMap,
-            extensions: this._extensions,
+            extensions: filtered,
             selectedUuid: this._selectedUuid,
             setSuppressSelect: value => {
                 this._suppressSidebarSelect = value;
@@ -977,11 +1031,24 @@ export class NomonManagerWindow {
 
         if (this._installAllBtn) {
             const installAllSensitive = !isUpdatingAll && !isInstallingAll && !perExtBusy;
-            this._getButtonLoader().syncState(this._installAllBtn, {
-                busy: false,
-                iconName: 'folder-download-symbolic',
-                sensitive: installAllSensitive,
-            });
+            const hasTextLabel = Boolean(
+                typeof this._installAllBtn.get_label === 'function' &&
+                this._installAllBtn.get_label()
+            );
+            this._getButtonLoader().syncState(
+                this._installAllBtn,
+                hasTextLabel
+                    ? {
+                        busy: false,
+                        label: 'Install All Extensions',
+                        sensitive: installAllSensitive,
+                    }
+                    : {
+                        busy: false,
+                        iconName: 'folder-download-symbolic',
+                        sensitive: installAllSensitive,
+                    }
+            );
         }
     }
 
@@ -1027,6 +1094,11 @@ export class NomonManagerWindow {
 
         this._detailStack.set_visible_child_name('detail');
         this._previewCard.setExtension(ext);
+
+        syncQuickSettingsSection(
+            {group: this._quickSettingsGroup, row: this._quickSettingsRow},
+            this._callbacks?.onGetQuickSettings?.(ext) ?? null
+        );
 
         const busyState = this.getExtensionBusyState(ext.uuid);
         const busyActions = this._extensionBusyActions?.get(ext.uuid);
