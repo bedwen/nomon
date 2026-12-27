@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-27",
+    "title": "Manager",
+    "description": "Improved offline update checks so failed PackageKit queries automatically fall back to your distribution's package manager cache instead of reporting zero updates, and standardized CLI output parsing across non-English system locales.",
+    "pr": 108
+  },
+  {
+    "date": "2026-12-27",
     "title": "Security & Memory Hardening",
     "description": "Hardened remote album art fetching against DNS rebinding, tightened local D-Bus sender and ownership checks across Shelf, Salah, and Focus, added symlink-safe storage checks, and bounded clipboard image memory usage.",
     "pr": 110
