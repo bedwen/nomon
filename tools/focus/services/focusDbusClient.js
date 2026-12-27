@@ -15,6 +15,163 @@ export const FOCUS_DBUS_NAME = 'org.nomon.Focus';
 export const FOCUS_DBUS_PATH = '/org/nomon/Focus';
 export const FOCUS_DBUS_INTERFACE = 'org.nomon.Focus';
 
+export const MAX_DBUS_JSON_BYTES = 16 * 1024;
+const MAX_TAG_LENGTH = 64;
+const MAX_ISO_LENGTH = 64;
+const MAX_SESSION_ID_LENGTH = 128;
+const MAX_DURATION_SEC = 86400;
+const MAX_COMPLETED_SESSIONS = 100000;
+const VALID_PHASES = new Set(['focus', 'short_break', 'long_break']);
+const VALID_STATUSES = new Set(['idle', 'running', 'paused']);
+const CONTROL_CHARS_RE = /[\x00-\x1F\x7F-\x9F]/g;
+
+function sanitizeBoundedString(value, maxLen, fallback = '') {
+    if (typeof value !== 'string')
+        return fallback;
+    const cleaned = value.replace(CONTROL_CHARS_RE, '').trim().slice(0, maxLen);
+    return cleaned || fallback;
+}
+
+/**
+ * Validates and sanitizes an incoming Focus D-Bus timer state JSON payload.
+ * Returns a clean bounded state object, or `null` if the payload exceeds size
+ * bounds or fails schema/type/range checks.
+ *
+ * @param {unknown} rawJson
+ * @returns {object|null}
+ */
+export function validateFocusDbusStatePayload(rawJson) {
+    if (typeof rawJson !== 'string' || rawJson.length === 0 || rawJson.length > MAX_DBUS_JSON_BYTES)
+        return null;
+
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJson);
+    } catch {
+        return null;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        return null;
+
+    if (typeof parsed.status !== 'string' || !VALID_STATUSES.has(parsed.status))
+        return null;
+    if (typeof parsed.phase !== 'string' || !VALID_PHASES.has(parsed.phase))
+        return null;
+
+    if (
+        typeof parsed.remainingSec !== 'number' ||
+        !Number.isFinite(parsed.remainingSec) ||
+        parsed.remainingSec < 0 ||
+        parsed.remainingSec > MAX_DURATION_SEC
+    ) {
+        return null;
+    }
+
+    let totalSec = Math.max(parsed.remainingSec, 1);
+    if (parsed.totalSec !== undefined) {
+        if (
+            typeof parsed.totalSec !== 'number' ||
+            !Number.isFinite(parsed.totalSec) ||
+            parsed.totalSec < 0 ||
+            parsed.totalSec > MAX_DURATION_SEC
+        ) {
+            return null;
+        }
+        totalSec = parsed.totalSec;
+    }
+
+    let completedSessions = 0;
+    if (parsed.completedSessions !== undefined) {
+        if (
+            typeof parsed.completedSessions !== 'number' ||
+            !Number.isFinite(parsed.completedSessions) ||
+            parsed.completedSessions < 0 ||
+            parsed.completedSessions > MAX_COMPLETED_SESSIONS
+        ) {
+            return null;
+        }
+        completedSessions = Math.floor(parsed.completedSessions);
+    }
+
+    let sessionsBeforeLongBreak = 4;
+    if (parsed.sessionsBeforeLongBreak !== undefined) {
+        if (
+            typeof parsed.sessionsBeforeLongBreak !== 'number' ||
+            !Number.isFinite(parsed.sessionsBeforeLongBreak) ||
+            parsed.sessionsBeforeLongBreak < 1 ||
+            parsed.sessionsBeforeLongBreak > 12
+        ) {
+            return null;
+        }
+        sessionsBeforeLongBreak = Math.round(parsed.sessionsBeforeLongBreak);
+    }
+
+    const sanitized = {
+        phase: parsed.phase,
+        status: parsed.status,
+        remainingSec: parsed.remainingSec,
+        totalSec,
+        completedSessions,
+        sessionsBeforeLongBreak,
+        tag: sanitizeBoundedString(parsed.tag, MAX_TAG_LENGTH, 'Deep Work'),
+        startedAtIso: typeof parsed.startedAtIso === 'string'
+            ? sanitizeBoundedString(parsed.startedAtIso, MAX_ISO_LENGTH, null)
+            : null,
+    };
+
+    if (typeof parsed.autoStartBreaks === 'boolean')
+        sanitized.autoStartBreaks = parsed.autoStartBreaks;
+    if (typeof parsed.autoStartFocus === 'boolean')
+        sanitized.autoStartFocus = parsed.autoStartFocus;
+
+    return sanitized;
+}
+
+/**
+ * Validates and sanitizes an incoming Focus D-Bus SessionCompleted JSON payload.
+ * Returns a clean bounded session object, or `null` if invalid or oversized.
+ *
+ * @param {unknown} rawJson
+ * @returns {object|null}
+ */
+export function validateFocusSessionPayload(rawJson) {
+    if (typeof rawJson !== 'string' || rawJson.length === 0 || rawJson.length > MAX_DBUS_JSON_BYTES)
+        return null;
+
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJson);
+    } catch {
+        return null;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        return null;
+
+    if (typeof parsed.phase !== 'string' || !VALID_PHASES.has(parsed.phase))
+        return null;
+
+    if (
+        typeof parsed.durationSec !== 'number' ||
+        !Number.isFinite(parsed.durationSec) ||
+        parsed.durationSec < 0 ||
+        parsed.durationSec > MAX_DURATION_SEC
+    ) {
+        return null;
+    }
+
+    return {
+        id: sanitizeBoundedString(parsed.id, MAX_SESSION_ID_LENGTH, ''),
+        phase: parsed.phase,
+        durationSec: Math.round(parsed.durationSec),
+        tag: sanitizeBoundedString(parsed.tag, MAX_TAG_LENGTH, 'Deep Work'),
+        startedAt: sanitizeBoundedString(parsed.startedAt, MAX_ISO_LENGTH, ''),
+        endedAt: sanitizeBoundedString(parsed.endedAt, MAX_ISO_LENGTH, ''),
+        completed: Boolean(parsed.completed),
+    };
+}
+
 export class FocusDbusClient {
     constructor(tracker, {
         onConnectionChanged = null,
@@ -103,11 +260,15 @@ export class FocusDbusClient {
                     const jsonStr = unpacked[0];
                     if (typeof jsonStr !== 'string')
                         return;
-                    const payload = JSON.parse(jsonStr);
-                    if (signalName === 'StateChanged')
-                        this._onStateChanged?.(payload);
-                    else if (signalName === 'SessionCompleted')
-                        this._onSessionCompleted?.(payload);
+                    if (signalName === 'StateChanged') {
+                        const state = validateFocusDbusStatePayload(jsonStr);
+                        if (state)
+                            this._onStateChanged?.(state);
+                    } else if (signalName === 'SessionCompleted') {
+                        const session = validateFocusSessionPayload(jsonStr);
+                        if (session)
+                            this._onSessionCompleted?.(session);
+                    }
                 } catch {
                     // Malformed signal payload
                 }
@@ -162,8 +323,8 @@ export class FocusDbusClient {
             'GetState',
             {replyType: '(s)', timeoutMs: 2000, cancellable}
         );
-        const [raw] = reply?.deepUnpack?.() ?? ['{}'];
-        return JSON.parse(raw || '{}');
+        const [raw] = reply?.deepUnpack?.() ?? [''];
+        return validateFocusDbusStatePayload(raw);
     }
 
     async _callBool(methodName, parameters = null) {

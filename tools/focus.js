@@ -30,6 +30,8 @@ export class NomonFocusApp {
         this._localTimer = null;
         this._sessionStore = null;
         this._audio = null;
+        this._reloadCancellable = null;
+        this._reloadCoalesceId = 0;
 
         this._app = new Adw.Application({
             application_id: 'local.nomon.Focus',
@@ -121,6 +123,11 @@ export class NomonFocusApp {
     }
 
     _onShutdown() {
+        this._cancelActiveReload();
+        if (this._reloadCoalesceId) {
+            this._tracker.removeSource(this._reloadCoalesceId);
+            this._reloadCoalesceId = 0;
+        }
         this._tracker.dispose();
         this._window = null;
     }
@@ -203,20 +210,69 @@ export class NomonFocusApp {
 
         this._attachWindowShortcuts(this._window);
         this._window.updateTimerState(this._localTimer.getState());
-        this._reloadSessions();
+        this._reloadSessions({immediate: true});
         this._window.present();
     }
 
-    _reloadSessions() {
+    _cancelActiveReload() {
+        if (!this._reloadCancellable)
+            return;
+        const active = this._reloadCancellable;
+        this._reloadCancellable = null;
+        try {
+            active.cancel();
+        } catch {
+            // Already cancelled
+        }
+        this._tracker?.releaseCancellable(active);
+    }
+
+    _reloadSessions({immediate = false} = {}) {
         if (!this._sessionStore || this._tracker.disposed)
             return;
+
+        if (this._reloadCoalesceId) {
+            this._tracker.removeSource(this._reloadCoalesceId);
+            this._reloadCoalesceId = 0;
+        }
+
+        if (immediate) {
+            this._executeReloadSessions();
+            return;
+        }
+
+        // Coalesce duplicate file-monitor + D-Bus SessionCompleted triggers
+        this._reloadCoalesceId = this._tracker.timeout(50, () => {
+            this._reloadCoalesceId = 0;
+            this._executeReloadSessions();
+            return false;
+        });
+    }
+
+    _executeReloadSessions() {
+        if (!this._sessionStore || this._tracker.disposed)
+            return;
+
+        this._cancelActiveReload();
         const cancellable = this._tracker.createCancellable();
+        this._reloadCancellable = cancellable;
+
         this._sessionStore.loadSessions(cancellable)
             .then(sessions => {
-                if (!this._tracker.disposed)
+                if (
+                    !this._tracker.disposed &&
+                    !cancellable.is_cancelled() &&
+                    this._reloadCancellable === cancellable
+                ) {
                     this._window?.updateSessions(sessions);
+                }
             })
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => {
+                if (this._reloadCancellable === cancellable)
+                    this._reloadCancellable = null;
+                this._tracker.releaseCancellable(cancellable);
+            });
     }
 }
 

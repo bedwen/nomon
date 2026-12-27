@@ -70,11 +70,17 @@ import {
 import {buildFocusAppCss} from '../tools/focus/ui/styles.js';
 import {drawTabularTime} from '../tools/focus/ui/timerRingWidget.js';
 import {AmbientAudioService} from '../tools/focus/services/ambientAudioService.js';
+import {
+    MAX_DBUS_JSON_BYTES,
+    validateFocusDbusStatePayload,
+    validateFocusSessionPayload,
+} from '../tools/focus/services/focusDbusClient.js';
 import {FocusSessionFileService} from '../tools/focus/services/focusSessionFileService.js';
+import {NomonFocusApp} from '../tools/focus.js';
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {createNomonPreviewRegistry} from '../tools/manager/previews/desktopPreviews.js';
-import {assert, assertDeepEqual, assertEqual, describe, test} from './harness.js';
+import {assert, assertDeepEqual, assertEqual, describe, sleep, test} from './harness.js';
 
 describe('shared/focusTimerLogic', () => {
     test('formats remaining time as MM:SS', () => {
@@ -1004,5 +1010,220 @@ describe('Nomon Focus hardening, efficiency, and UX', () => {
         assertEqual(launchCount, 2);
 
         tracker.dispose();
+    });
+
+    test('FocusSessionFileService and FocusStorageService reject symlinked directories and session files', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-focus-symlink-sec-XXXXXX');
+        const removeRecursive = dirPath => {
+            const file = Gio.File.new_for_path(dirPath);
+            try {
+                const info = file.query_info(
+                    'standard::type,standard::is-symlink',
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                    null
+                );
+                if (!info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY) {
+                    const enumerator = file.enumerate_children(
+                        'standard::name',
+                        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                        null
+                    );
+                    let child;
+                    while ((child = enumerator.next_file(null)) !== null)
+                        removeRecursive(GLib.build_filenamev([dirPath, child.get_name()]));
+                    enumerator.close(null);
+                }
+                file.delete(null);
+            } catch {
+                // Ignore
+            }
+        };
+
+        try {
+            const outsideDir = GLib.build_filenamev([tmpRoot, 'outside']);
+            GLib.mkdir_with_parents(outsideDir, 0o700);
+            const outsideFile = GLib.build_filenamev([outsideDir, 'sessions.json']);
+            const samplePayload = JSON.stringify({
+                version: 1,
+                sessions: [{
+                    id: 's1',
+                    startedAt: '2026-12-20T09:00:00.000Z',
+                    endedAt: '2026-12-20T09:25:00.000Z',
+                    durationSec: 1500,
+                    phase: 'focus',
+                    tag: 'Work',
+                    completed: true,
+                }],
+            });
+            GLib.file_set_contents(outsideFile, samplePayload);
+
+            // 1. Symlinked baseDir is rejected for load and save
+            const tracker = new ResourceTracker();
+            const linkBase = GLib.build_filenamev([tmpRoot, 'link-base']);
+            Gio.File.new_for_path(linkBase).make_symbolic_link(outsideDir, null);
+            const svcLinkBase = new FocusSessionFileService(tracker, {baseDir: linkBase});
+            assertDeepEqual(await svcLinkBase.loadSessions(), [],
+                'loadSessions must return empty array for symlinked baseDir');
+            const recorded = await svcLinkBase.recordSession({
+                id: 's2',
+                startedAt: '2026-12-20T10:00:00.000Z',
+                endedAt: '2026-12-20T10:25:00.000Z',
+                durationSec: 1500,
+                phase: 'focus',
+                tag: 'Blocked',
+                completed: true,
+            });
+            assertDeepEqual(recorded, [],
+                'recordSession must refuse symlinked baseDir');
+            assertEqual(await readTextFile(outsideFile), samplePayload,
+                'Outside sessions.json must remain untouched when baseDir is a symlink');
+
+            // 2. Real baseDir with symlinked sessions.json is rejected on load
+            const realBase = GLib.build_filenamev([tmpRoot, 'real-base']);
+            GLib.mkdir_with_parents(realBase, 0o700);
+            Gio.File.new_for_path(GLib.build_filenamev([realBase, 'sessions.json'])).make_symbolic_link(outsideFile, null);
+            const svcLinkFile = new FocusSessionFileService(tracker, {baseDir: realBase});
+            assertDeepEqual(await svcLinkFile.loadSessions(), [],
+                'loadSessions must refuse symlinked sessions.json via noFollowSymlinks');
+            tracker.dispose();
+
+            // 3. FocusStorageService upholds identical symlink rejection contract
+            const storageSrc = await readTextFile('extensions/focus/services/focusStorageService.js');
+            assert(storageSrc.includes('isRealDirectoryAsync('),
+                'FocusStorageService must verify _baseDir with isRealDirectoryAsync before every read/write');
+            assert(storageSrc.includes('noFollowSymlinks: true'),
+                'FocusStorageService must pass {noFollowSymlinks: true} to readTextFile');
+            assert(!storageSrc.includes('_dirReady'),
+                'FocusStorageService must not cache _dirReady across filesystem operations');
+        } finally {
+            removeRecursive(tmpRoot);
+        }
+    });
+
+    test('FocusDbusClient validates incoming D-Bus state and session JSON payloads', () => {
+        // 1. Oversized payload rejected
+        const oversized = 'x'.repeat(MAX_DBUS_JSON_BYTES + 1);
+        assertEqual(validateFocusDbusStatePayload(oversized), null);
+        assertEqual(validateFocusSessionPayload(oversized), null);
+
+        // 2. Malformed JSON and non-object payloads rejected
+        assertEqual(validateFocusDbusStatePayload('{not-json'), null);
+        assertEqual(validateFocusDbusStatePayload('[]'), null);
+        assertEqual(validateFocusSessionPayload('null'), null);
+
+        // 3. Invalid enum / numeric bounds rejected
+        assertEqual(validateFocusDbusStatePayload(JSON.stringify({
+            phase: 'bogus',
+            status: 'running',
+            remainingSec: 60,
+            totalSec: 1500,
+        })), null);
+        assertEqual(validateFocusDbusStatePayload(JSON.stringify({
+            phase: 'focus',
+            status: 'running',
+            remainingSec: -5,
+            totalSec: 1500,
+        })), null);
+        assertEqual(validateFocusDbusStatePayload(JSON.stringify({
+            phase: 'focus',
+            status: 'running',
+            remainingSec: 60,
+            totalSec: 999999,
+        })), null);
+
+        // 4. Valid state payload is sanitized (tag stripped of control chars & bounded to 64 chars)
+        const validState = validateFocusDbusStatePayload(JSON.stringify({
+            phase: 'focus',
+            status: 'running',
+            remainingSec: 1200,
+            totalSec: 1500,
+            completedFocusSessions: 2,
+            sessionsBeforeLongBreak: 4,
+            tag: `Deep\n\tWork ${'a'.repeat(100)}`,
+            startedAt: '2026-12-20T09:00:00.000Z',
+        }));
+        assert(validState !== null, 'Valid state payload should be accepted');
+        assertEqual(validState.phase, 'focus');
+        assertEqual(validState.remainingSec, 1200);
+        assert(!/[\n\t]/.test(validState.tag), 'Control chars must be stripped from tag');
+        assert(validState.tag.length <= 64, 'Tag must be bounded to 64 chars');
+
+        // 5. Valid & invalid session payloads
+        assertEqual(validateFocusSessionPayload(JSON.stringify({phase: 'invalid', durationSec: 60})), null);
+        assertEqual(validateFocusSessionPayload(JSON.stringify({phase: 'focus', durationSec: -1})), null);
+        const validSession = validateFocusSessionPayload(JSON.stringify({
+            id: 'sess-1',
+            startedAt: '2026-12-20T09:00:00.000Z',
+            endedAt: '2026-12-20T09:25:00.000Z',
+            durationSec: 1500,
+            phase: 'focus',
+            tag: 'Study\x07',
+            completed: true,
+        }));
+        assert(validSession !== null, 'Valid session payload should be accepted');
+        assertEqual(validSession.tag, 'Study');
+    });
+
+    test('NomonFocusApp._reloadSessions coalesces rapid triggers, cancels in-flight reloads, and releases cancellables', async () => {
+        const tracker = new ResourceTracker();
+        let loadCalls = 0;
+        const observedCancellables = [];
+        const appliedSessions = [];
+        let pendingResolvers = [];
+
+        const mockApp = {
+            _tracker: tracker,
+            _reloadCoalesceId: 0,
+            _reloadCancellable: null,
+            _window: {
+                updateSessions(sessions) {
+                    appliedSessions.push(sessions);
+                },
+            },
+            _sessionStore: {
+                loadSessions(cancellable) {
+                    loadCalls += 1;
+                    observedCancellables.push(cancellable);
+                    return new Promise(resolve => {
+                        pendingResolvers.push(() => resolve([{id: `run-${loadCalls}`}]));
+                    });
+                },
+            },
+            _cancelActiveReload: NomonFocusApp.prototype._cancelActiveReload,
+            _executeReloadSessions: NomonFocusApp.prototype._executeReloadSessions,
+            _reloadSessions: NomonFocusApp.prototype._reloadSessions,
+        };
+
+        try {
+            // 1. Multiple rapid coalesced triggers result in a single loadSessions() call
+            mockApp._reloadSessions();
+            mockApp._reloadSessions();
+            mockApp._reloadSessions();
+            await sleep(80);
+            assertEqual(loadCalls, 1, 'Rapid duplicate triggers should coalesce into one reload');
+            assertEqual(tracker._cancellables.size, 1, 'One active reload cancellable should be tracked while in-flight');
+
+            // 2. Starting a new immediate reload cancels the in-flight cancellable and ignores stale completion
+            mockApp._reloadSessions({immediate: true});
+            assertEqual(loadCalls, 2);
+            assertEqual(observedCancellables[0].is_cancelled(), true,
+                'First in-flight reload cancellable must be cancelled when a newer reload starts');
+
+            // Resolve stale first call, then second call
+            pendingResolvers[0]();
+            await sleep(10);
+            assertEqual(appliedSessions.length, 0, 'Stale cancelled reload must not overwrite UI state');
+
+            pendingResolvers[1]();
+            await sleep(10);
+            assertEqual(appliedSessions.length, 1);
+            assertEqual(appliedSessions[0][0].id, 'run-2');
+
+            // 3. All reload cancellables have been released from ResourceTracker (no leak)
+            assertEqual(tracker._cancellables.size, 0,
+                'Completed and cancelled reload cancellables must be released from ResourceTracker');
+        } finally {
+            tracker.dispose();
+        }
     });
 });

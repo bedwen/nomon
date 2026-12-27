@@ -18,6 +18,7 @@ export const SHELF_DBUS_INTERFACE = 'org.nomon.Shelf';
 const DEFAULT_MAX_CONCURRENT_MUTATIONS = 8;
 const DEFAULT_MAX_MUTATIONS_PER_WINDOW = 32;
 const DEFAULT_RATE_WINDOW_MS = 1000;
+export const OPEN_PREFERENCES_COOLDOWN_MS = 1500;
 
 const DBUS_INTERFACE_XML = `
 <node>
@@ -87,7 +88,9 @@ export class ShelfDbusService {
         maxConcurrentMutations = DEFAULT_MAX_CONCURRENT_MUTATIONS,
         maxMutationsPerWindow = DEFAULT_MAX_MUTATIONS_PER_WINDOW,
         rateWindowMs = DEFAULT_RATE_WINDOW_MS,
+        openPreferencesCooldownMs = OPEN_PREFERENCES_COOLDOWN_MS,
         nowMs = () => GLib.get_monotonic_time() / 1000,
+        getLocalUniqueName = () => Gio.DBus.session?.get_unique_name?.() ?? null,
     } = {}) {
         this._tracker = tracker;
         this._getState = getState;
@@ -112,7 +115,14 @@ export class ShelfDbusService {
         this._rateWindowMs = Number.isFinite(rateWindowMs) && rateWindowMs > 0
             ? rateWindowMs
             : DEFAULT_RATE_WINDOW_MS;
+        this._openPreferencesCooldownMs = Number.isFinite(openPreferencesCooldownMs) && openPreferencesCooldownMs >= 0
+            ? openPreferencesCooldownMs
+            : OPEN_PREFERENCES_COOLDOWN_MS;
         this._nowMs = typeof nowMs === 'function' ? nowMs : () => GLib.get_monotonic_time() / 1000;
+        this._getLocalUniqueName = typeof getLocalUniqueName === 'function'
+            ? getLocalUniqueName
+            : () => Gio.DBus.session?.get_unique_name?.() ?? null;
+        this._lastOpenPreferencesAtMs = -Infinity;
         this._inFlightMutations = 0;
         this._mutationTimestamps = [];
         this._impl = this._createDbusImpl();
@@ -124,6 +134,7 @@ export class ShelfDbusService {
         this._tracker.addCleanup(() => {
             this._disposed = true;
             this._lastEmittedJson = null;
+            this._lastOpenPreferencesAtMs = -Infinity;
             this._inFlightMutations = 0;
             this._mutationTimestamps = [];
             if (this._ownerId) {
@@ -169,6 +180,30 @@ export class ShelfDbusService {
         } catch {
             // Invocation already settled
         }
+    }
+
+    _isLocalShellSender(invocation) {
+        if (this._disposed || !invocation || typeof invocation.get_sender !== 'function')
+            return false;
+
+        let localUniqueName = null;
+        try {
+            localUniqueName = this._getLocalUniqueName?.() ?? null;
+        } catch {
+            return false;
+        }
+
+        if (typeof localUniqueName !== 'string' || !localUniqueName)
+            return false;
+
+        let sender = null;
+        try {
+            sender = invocation.get_sender();
+        } catch {
+            return false;
+        }
+
+        return typeof sender === 'string' && sender.length > 0 && sender === localUniqueName;
     }
 
     _consumeMutationSlot() {
@@ -266,10 +301,16 @@ export class ShelfDbusService {
                 }
             },
             ActivateItemAsync: ([id], invocation) => {
-                Promise.resolve()
-                    .then(() => this._onActivateItem?.(id))
-                    .then(ok => this._replyBool(invocation, ok))
-                    .catch(() => this._replyBool(invocation, false));
+                if (!this._isLocalShellSender(invocation)) {
+                    this._replyBool(invocation, false);
+                    return;
+                }
+                this._runAsyncMutation(
+                    () => this._onActivateItem?.(id),
+                    ok => this._replyBool(invocation, ok),
+                    () => this._replyBool(invocation, false),
+                    () => this._replyBool(invocation, false)
+                );
             },
             RefreshFileStatusAsync: (_params, invocation) => {
                 this._runAsyncMutation(
@@ -279,12 +320,29 @@ export class ShelfDbusService {
                     () => this._replyBool(invocation, false)
                 );
             },
-            OpenPreferences: () => {
+            OpenPreferencesAsync: (_params, invocation) => {
+                if (!this._isLocalShellSender(invocation)) {
+                    this._replyBool(invocation, false);
+                    return;
+                }
+                const now = this._nowMs();
+                if (
+                    this._openPreferencesCooldownMs > 0 &&
+                    (now - this._lastOpenPreferencesAtMs) < this._openPreferencesCooldownMs
+                ) {
+                    this._replyBool(invocation, false);
+                    return;
+                }
+                if (!this._consumeMutationSlot()) {
+                    this._replyBool(invocation, false);
+                    return;
+                }
+                this._lastOpenPreferencesAtMs = now;
                 try {
                     this._onOpenPreferences?.();
-                    return true;
+                    this._replyBool(invocation, true);
                 } catch {
-                    return false;
+                    this._replyBool(invocation, false);
                 }
             },
         };

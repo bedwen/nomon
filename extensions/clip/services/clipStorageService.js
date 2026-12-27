@@ -54,7 +54,6 @@ export class ClipStorageService {
             : GLib.build_filenamev([dataDir, 'nomon-clip']);
         this._imagesDir = GLib.build_filenamev([this._baseDir, 'images']);
         this._historyPath = GLib.build_filenamev([this._baseDir, 'history.json']);
-        this._dirsReady = false;
     }
 
     get imagesDir() {
@@ -65,13 +64,24 @@ export class ClipStorageService {
         return this._historyPath;
     }
 
+    async _isRealDirectoryAsync(dirPath, cancellable = null) {
+        const {isRealDirectoryAsync} = await ensureAsyncHelpers();
+        return isRealDirectoryAsync(dirPath, cancellable);
+    }
+
     async _ensureDirs(cancellable = null) {
-        if (this._dirsReady)
-            return;
         const {ensureDirectoryAsync} = await ensureAsyncHelpers();
         await ensureDirectoryAsync(this._baseDir, cancellable, OWNER_DIR_MODE);
         await ensureDirectoryAsync(this._imagesDir, cancellable, OWNER_DIR_MODE);
-        this._dirsReady = true;
+
+        const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+        const imagesDirSafe = baseDirSafe && await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+        if (!baseDirSafe || !imagesDirSafe) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.PERMISSION_DENIED,
+                message: 'Refusing to write inside symlinked Clip storage directory',
+            });
+        }
     }
 
     /**
@@ -96,6 +106,9 @@ export class ClipStorageService {
      */
     async loadHistory(cancellable = null) {
         try {
+            const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!baseDirSafe || cancellable?.is_cancelled())
+                return [];
             const {readTextFile} = await ensureAsyncHelpers();
             const raw = await readTextFile(this._historyPath, cancellable, {
                 maxBytes: MAX_HISTORY_FILE_BYTES,
@@ -174,6 +187,13 @@ export class ClipStorageService {
         }
 
         try {
+            const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!baseDirSafe || cancellable?.is_cancelled())
+                return null;
+            const imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+            if (!imagesDirSafe || cancellable?.is_cancelled())
+                return null;
+
             const {readBytesFile} = await ensureAsyncHelpers();
             const file = Gio.File.new_for_path(targetPath);
             const raw = await readBytesFile(file, {
@@ -188,30 +208,51 @@ export class ClipStorageService {
     }
 
     /**
-     * Deletes one or more persisted image thumbnail files asynchronously.
+     * Deletes one or more persisted image thumbnail files asynchronously after
+     * verifying storage directories and each target are non-symlink regular files.
      *
      * @param {string[]} filenames
      * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<string[]>}
      */
     async deleteImages(filenames = [], cancellable = null) {
+        if (!Array.isArray(filenames) || filenames.length === 0 || cancellable?.is_cancelled())
+            return [];
+
+        try {
+            const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!baseDirSafe || cancellable?.is_cancelled())
+                return [];
+            const imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+            if (!imagesDirSafe || cancellable?.is_cancelled())
+                return [];
+        } catch {
+            return [];
+        }
+
+        const {deleteFileNoFollowAsync} = await ensureAsyncHelpers();
+        const deleted = [];
         for (const name of filenames) {
             if (cancellable?.is_cancelled())
-                return;
+                return deleted;
             const targetPath = this.getImagePath(name);
             if (!targetPath)
                 continue;
             try {
                 const file = Gio.File.new_for_path(targetPath);
-                await file.delete_async(GLib.PRIORITY_DEFAULT, cancellable);
+                if (await deleteFileNoFollowAsync(file, cancellable))
+                    deleted.push(name);
             } catch {
                 // Already removed or cancelled
             }
         }
+        return deleted;
     }
 
     /**
      * Scans `images/` asynchronously and removes any `.png` files that are no
-     * longer referenced by any entry in `activeItems`.
+     * longer referenced by any entry in `activeItems`, only when both storage
+     * directories are real non-symlink directories.
      *
      * @param {Array<object>} [activeItems=[]]
      * @param {Gio.Cancellable|null} [cancellable=null]
@@ -220,6 +261,17 @@ export class ClipStorageService {
     async cleanupOrphanImages(activeItems = [], cancellable = null) {
         if (cancellable?.is_cancelled())
             return [];
+
+        try {
+            const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!baseDirSafe || cancellable?.is_cancelled())
+                return [];
+            const imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+            if (!imagesDirSafe || cancellable?.is_cancelled())
+                return [];
+        } catch {
+            return [];
+        }
 
         let entries;
         try {
@@ -234,8 +286,8 @@ export class ClipStorageService {
 
         const orphans = findOrphanImageFiles(entries, activeItems);
         if (orphans.length > 0)
-            await this.deleteImages(orphans, cancellable);
+            return this.deleteImages(orphans, cancellable);
 
-        return orphans;
+        return [];
     }
 }
