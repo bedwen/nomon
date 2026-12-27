@@ -167,14 +167,39 @@ export function appendSession(sessions, rawRecord, maxRecords = DEFAULT_MAX_SESS
     return base.length > limit ? base.slice(base.length - limit) : base;
 }
 
-function getCompletedFocusSessions(sessions) {
-    const result = [];
-    for (const item of Array.isArray(sessions) ? sessions : []) {
-        const record = normalizeSessionRecord(item);
-        if (record && record.completed && record.phase === FOCUS_PHASES.FOCUS)
-            result.push(record);
+const MAX_DATE_MS = 8640000000000000;
+
+function formatLocalDateKey(date) {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+function parseEndedAtMs(rawEndedAt) {
+    if (!rawEndedAt)
+        return NaN;
+    if (typeof rawEndedAt === 'string')
+        return Date.parse(rawEndedAt);
+    if (typeof rawEndedAt === 'number') {
+        return Number.isFinite(rawEndedAt) && Math.abs(rawEndedAt) <= MAX_DATE_MS
+            ? Math.trunc(rawEndedAt)
+            : NaN;
     }
-    return result;
+    if (rawEndedAt instanceof Date)
+        return rawEndedAt.getTime();
+    return new Date(rawEndedAt).getTime();
+}
+
+function extractCompletedFocusDurationSec(raw) {
+    if (!raw || typeof raw !== 'object' || raw.completed === false)
+        return 0;
+
+    if (raw.phase !== FOCUS_PHASES.FOCUS && isValidPhase(raw.phase))
+        return 0;
+
+    if (typeof raw.durationSec !== 'number' || !Number.isFinite(raw.durationSec))
+        return 0;
+
+    const durationSec = Math.round(raw.durationSec);
+    return durationSec > 0 ? durationSec : 0;
 }
 
 function computeStreaks(dayKeySet, nowDate) {
@@ -184,12 +209,12 @@ function computeStreaks(dayKeySet, nowDate) {
     // Current streak: consecutive local days ending today (or yesterday if today has no session yet)
     const today = getLocalDayStart(nowDate);
     let cursor = new Date(today.getTime());
-    if (!dayKeySet.has(toLocalDateKey(cursor))) {
+    if (!dayKeySet.has(formatLocalDateKey(cursor))) {
         cursor.setDate(cursor.getDate() - 1);
     }
 
     let currentStreakDays = 0;
-    while (dayKeySet.has(toLocalDateKey(cursor))) {
+    while (dayKeySet.has(formatLocalDateKey(cursor))) {
         currentStreakDays += 1;
         cursor.setDate(cursor.getDate() - 1);
     }
@@ -224,7 +249,6 @@ function computeStreaks(dayKeySet, nowDate) {
  * @returns {{todayFocusSec: number, todaySessions: number, totalFocusSec: number, totalSessions: number, currentStreakDays: number, bestStreakDays: number, tagBreakdown: Array<{tag: string, totalSec: number, count: number}>}}
  */
 export function computeFocusStats(sessions, nowDate = new Date()) {
-    const focusSessions = getCompletedFocusSessions(sessions);
     const todayKey = toLocalDateKey(nowDate);
     const dayKeys = new Set();
     const tagMap = new Map();
@@ -232,21 +256,38 @@ export function computeFocusStats(sessions, nowDate = new Date()) {
     let todayFocusSec = 0;
     let todaySessions = 0;
     let totalFocusSec = 0;
+    let totalSessions = 0;
 
-    for (const s of focusSessions) {
-        totalFocusSec += s.durationSec;
-        const key = toLocalDateKey(s.endedAt);
-        if (key)
+    if (Array.isArray(sessions)) {
+        for (let i = 0; i < sessions.length; i++) {
+            const raw = sessions[i];
+            const durationSec = extractCompletedFocusDurationSec(raw);
+            if (durationSec <= 0)
+                continue;
+
+            const endedAtMs = parseEndedAtMs(raw.endedAt);
+            if (Number.isNaN(endedAtMs))
+                continue;
+
+            totalSessions += 1;
+            totalFocusSec += durationSec;
+
+            const key = formatLocalDateKey(new Date(endedAtMs));
             dayKeys.add(key);
-        if (key === todayKey) {
-            todayFocusSec += s.durationSec;
-            todaySessions += 1;
-        }
+            if (key === todayKey) {
+                todayFocusSec += durationSec;
+                todaySessions += 1;
+            }
 
-        const existing = tagMap.get(s.tag) ?? {tag: s.tag, totalSec: 0, count: 0};
-        existing.totalSec += s.durationSec;
-        existing.count += 1;
-        tagMap.set(s.tag, existing);
+            const tag = normalizeTag(raw.tag, DEFAULT_FOCUS_CONFIG.defaultTag);
+            const existing = tagMap.get(tag);
+            if (existing) {
+                existing.totalSec += durationSec;
+                existing.count += 1;
+            } else {
+                tagMap.set(tag, {tag, totalSec: durationSec, count: 1});
+            }
+        }
     }
 
     const {currentStreakDays, bestStreakDays} = computeStreaks(dayKeys, nowDate);
@@ -256,7 +297,7 @@ export function computeFocusStats(sessions, nowDate = new Date()) {
         todayFocusSec,
         todaySessions,
         totalFocusSec,
-        totalSessions: focusSessions.length,
+        totalSessions,
         currentStreakDays,
         bestStreakDays,
         tagBreakdown,
@@ -273,15 +314,26 @@ export function computeFocusStats(sessions, nowDate = new Date()) {
  */
 export function computeDailySeries(sessions, days = 7, nowDate = new Date()) {
     const count = Math.max(1, Math.round(days));
-    const focusSessions = getCompletedFocusSessions(sessions);
     const buckets = new Map();
     const series = [];
 
     const today = getLocalDayStart(nowDate);
+    const windowStartMs = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate() - (count - 1),
+        0, 0, 0, 0
+    ).getTime();
+    const windowEndMs = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate() + 1,
+        0, 0, 0, 0
+    ).getTime();
+
     for (let i = count - 1; i >= 0; i--) {
-        const d = new Date(today.getTime());
-        d.setDate(today.getDate() - i);
-        const dateKey = toLocalDateKey(d);
+        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i, 0, 0, 0, 0);
+        const dateKey = formatLocalDateKey(d);
         const entry = {
             dateKey,
             label: DAY_LABELS[d.getDay()],
@@ -293,12 +345,23 @@ export function computeDailySeries(sessions, days = 7, nowDate = new Date()) {
         series.push(entry);
     }
 
-    for (const s of focusSessions) {
-        const key = toLocalDateKey(s.endedAt);
-        const bucket = buckets.get(key);
-        if (bucket) {
-            bucket.totalSec += s.durationSec;
-            bucket.count += 1;
+    if (Array.isArray(sessions)) {
+        for (let i = 0; i < sessions.length; i++) {
+            const raw = sessions[i];
+            const durationSec = extractCompletedFocusDurationSec(raw);
+            if (durationSec <= 0)
+                continue;
+
+            const endedAtMs = parseEndedAtMs(raw.endedAt);
+            if (Number.isNaN(endedAtMs) || endedAtMs < windowStartMs || endedAtMs >= windowEndMs)
+                continue;
+
+            const key = formatLocalDateKey(new Date(endedAtMs));
+            const bucket = buckets.get(key);
+            if (bucket) {
+                bucket.totalSec += durationSec;
+                bucket.count += 1;
+            }
         }
     }
 
@@ -319,15 +382,31 @@ export function computeDailySeries(sessions, days = 7, nowDate = new Date()) {
  */
 export function computeWeeklySeries(sessions, weeks = 6, nowDate = new Date()) {
     const count = Math.max(1, Math.round(weeks));
-    const focusSessions = getCompletedFocusSessions(sessions);
     const buckets = new Map();
     const series = [];
 
     const currentMonday = getMondayStart(nowDate);
+    const windowStartMs = new Date(
+        currentMonday.getFullYear(),
+        currentMonday.getMonth(),
+        currentMonday.getDate() - (count - 1) * 7,
+        0, 0, 0, 0
+    ).getTime();
+    const windowEndMs = new Date(
+        currentMonday.getFullYear(),
+        currentMonday.getMonth(),
+        currentMonday.getDate() + 7,
+        0, 0, 0, 0
+    ).getTime();
+
     for (let i = count - 1; i >= 0; i--) {
-        const monday = new Date(currentMonday.getTime());
-        monday.setDate(currentMonday.getDate() - i * 7);
-        const weekKey = toLocalDateKey(monday);
+        const monday = new Date(
+            currentMonday.getFullYear(),
+            currentMonday.getMonth(),
+            currentMonday.getDate() - i * 7,
+            0, 0, 0, 0
+        );
+        const weekKey = formatLocalDateKey(monday);
         const label = `${pad2(monday.getMonth() + 1)}/${pad2(monday.getDate())}`;
         const entry = {
             weekKey,
@@ -340,15 +419,23 @@ export function computeWeeklySeries(sessions, weeks = 6, nowDate = new Date()) {
         series.push(entry);
     }
 
-    for (const s of focusSessions) {
-        const d = new Date(s.endedAt);
-        if (Number.isNaN(d.getTime()))
-            continue;
-        const weekKey = toLocalDateKey(getMondayStart(d));
-        const bucket = buckets.get(weekKey);
-        if (bucket) {
-            bucket.totalSec += s.durationSec;
-            bucket.count += 1;
+    if (Array.isArray(sessions)) {
+        for (let i = 0; i < sessions.length; i++) {
+            const raw = sessions[i];
+            const durationSec = extractCompletedFocusDurationSec(raw);
+            if (durationSec <= 0)
+                continue;
+
+            const endedAtMs = parseEndedAtMs(raw.endedAt);
+            if (Number.isNaN(endedAtMs) || endedAtMs < windowStartMs || endedAtMs >= windowEndMs)
+                continue;
+
+            const weekKey = formatLocalDateKey(getMondayStart(new Date(endedAtMs)));
+            const bucket = buckets.get(weekKey);
+            if (bucket) {
+                bucket.totalSec += durationSec;
+                bucket.count += 1;
+            }
         }
     }
 

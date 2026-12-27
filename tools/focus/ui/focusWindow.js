@@ -706,10 +706,12 @@ export class NomonFocusWindow {
 
         // Recent sessions
         this._clearBox(this._recentListBox);
-        const recent = this._sessions
-            .filter(s => s && s.completed && s.phase === FOCUS_PHASES.FOCUS)
-            .slice(-6)
-            .reverse();
+        const recent = [];
+        for (let i = this._sessions.length - 1; i >= 0 && recent.length < 6; i--) {
+            const s = this._sessions[i];
+            if (s && s.completed && s.phase === FOCUS_PHASES.FOCUS)
+                recent.push(s);
+        }
         if (recent.length === 0) {
             this._recentListBox.append(new Gtk.Label({
                 label: 'No sessions recorded yet.',

@@ -223,6 +223,113 @@ describe('shared/focusSessionsLogic', () => {
         assertEqual(weekly.length, 6);
         assert(weekly[5].minutes >= 55, 'Expected current week bucket to include today');
     });
+
+    test('single-pass stats and series match edge cases (raw/normalized, invalid fields, boundaries, DST) and prune out-of-window records', async () => {
+        const now = new Date(2026, 2, 12, 18, 0, 0); // Mar 12, 2026 (crosses spring DST in US/EU zones)
+        const localIso = (y, m, d, h = 12, min = 0, sec = 0) => new Date(y, m, d, h, min, sec).toISOString();
+
+        const mixedSessions = [
+            // Invalid records that must be skipped identically to normalizeSessionRecord
+            null,
+            undefined,
+            'not-an-object',
+            {endedAt: 0, durationSec: 1500, phase: 'focus', completed: true},
+            {endedAt: '', durationSec: 1500, phase: 'focus', completed: true},
+            {endedAt: null, durationSec: 1500, phase: 'focus', completed: true},
+            {endedAt: 'not-a-date', durationSec: 1500, phase: 'focus', completed: true},
+            {endedAt: localIso(2026, 2, 12, 10), durationSec: 0, phase: 'focus', completed: true},
+            {endedAt: localIso(2026, 2, 12, 10), durationSec: -30, phase: 'focus', completed: true},
+            {endedAt: localIso(2026, 2, 12, 10), durationSec: NaN, phase: 'focus', completed: true},
+            {endedAt: localIso(2026, 2, 12, 10), durationSec: 1500, phase: 'focus', completed: false},
+            {endedAt: localIso(2026, 2, 12, 10), durationSec: 300, phase: 'short_break', completed: true},
+            {endedAt: localIso(2026, 2, 12, 10), durationSec: 900, phase: 'long_break', completed: true},
+            // Valid records with missing/unknown phase (defaults to focus), numeric/Date endedAt, and boundary timestamps
+            {endedAt: localIso(2026, 2, 12, 0, 0, 1), durationSec: 1200.4, tag: '  Deep Work  '},
+            {endedAt: new Date(2026, 2, 11, 23, 59, 59), durationSec: 600, phase: 'unknown-phase', tag: ''},
+            {endedAt: new Date(2026, 2, 6, 0, 0, 0).getTime(), durationSec: 900, phase: 'focus', tag: 'Boundary'},
+            // Just before 7-day window (Mar 5 23:59:59) -> must be excluded from 7-day daily series
+            {endedAt: localIso(2026, 2, 5, 23, 59, 59), durationSec: 1800, phase: 'focus', tag: 'OutsideDaily'},
+            // Future record (tomorrow 00:00:00) -> must be excluded from daily series ending today
+            {endedAt: localIso(2026, 2, 13, 0, 0, 0), durationSec: 1800, phase: 'focus', tag: 'Future'},
+        ];
+
+        const stats = computeFocusStats(mixedSessions, now);
+        assertEqual(stats.totalSessions, 5);
+        assertEqual(stats.todaySessions, 1);
+        assertEqual(stats.todayFocusSec, 1200);
+        assertEqual(stats.totalFocusSec, 1200 + 600 + 900 + 1800 + 1800);
+        assertEqual(stats.tagBreakdown.find(t => t.tag === 'Deep Work').totalSec, 1800);
+        assertEqual(stats.tagBreakdown.find(t => t.tag === 'Deep Work').count, 2);
+
+        const daily = computeDailySeries(mixedSessions, 7, now);
+        assertEqual(daily.length, 7);
+        assertEqual(daily[0].dateKey, '2026-03-06');
+        assertEqual(daily[0].totalSec, 900);
+        assertEqual(daily[5].dateKey, '2026-03-11');
+        assertEqual(daily[5].totalSec, 600);
+        assertEqual(daily[6].dateKey, '2026-03-12');
+        assertEqual(daily[6].totalSec, 1200);
+        assertEqual(daily.reduce((sum, d) => sum + d.totalSec, 0), 2700);
+
+        const weekly = computeWeeklySeries(mixedSessions, 6, now);
+        assertEqual(weekly.length, 6);
+        // Week of Mar 2 (includes Mar 5 & Mar 6 = 2700s), Week of Mar 9 (includes Mar 11, Mar 12, Mar 13 = 3600s)
+        assertEqual(weekly[4].weekKey, '2026-03-02');
+        assertEqual(weekly[4].totalSec, 2700);
+        assertEqual(weekly[5].weekKey, '2026-03-09');
+        assertEqual(weekly[5].totalSec, 3600);
+
+        // 2000-session dataset: out-of-window historical records do not pollute daily/weekly buckets
+        const largeHistory = [];
+        for (let i = 0; i < 1995; i++) {
+            const d = new Date(2025, 0, 1 + (i % 300), 10, 0, 0);
+            largeHistory.push({
+                id: `old-${i}`,
+                startedAt: d.toISOString(),
+                endedAt: new Date(d.getTime() + 1500_000).toISOString(),
+                durationSec: 1500,
+                phase: 'focus',
+                tag: i % 2 === 0 ? 'Coding' : 'Deep Work',
+                completed: true,
+            });
+        }
+        for (let i = 0; i < 5; i++) {
+            const d = new Date(2026, 2, 12, 9 + i, 0, 0);
+            largeHistory.push({
+                id: `recent-${i}`,
+                startedAt: d.toISOString(),
+                endedAt: new Date(d.getTime() + 1500_000).toISOString(),
+                durationSec: 1500,
+                phase: 'focus',
+                tag: 'Coding',
+                completed: true,
+            });
+        }
+
+        const largeStats = computeFocusStats(largeHistory, now);
+        assertEqual(largeStats.totalSessions, 2000);
+        assertEqual(largeStats.todaySessions, 5);
+        assertEqual(largeStats.todayFocusSec, 7500);
+
+        const largeDaily = computeDailySeries(largeHistory, 7, now);
+        assertEqual(largeDaily[6].totalSec, 7500);
+        assertEqual(largeDaily.reduce((sum, d) => sum + d.count, 0), 5);
+
+        const largeWeekly = computeWeeklySeries(largeHistory, 6, now);
+        assertEqual(largeWeekly[5].totalSec, 7500);
+        assertEqual(largeWeekly.reduce((sum, w) => sum + w.count, 0), 5);
+
+        // Verify focusWindow.js uses bounded reverse loop instead of full-array filter/slice/reverse
+        const winSrc = await readTextFile('tools/focus/ui/focusWindow.js');
+        assert(
+            !winSrc.includes('.slice(-6)'),
+            'focusWindow.js updateSessions should use a bounded reverse loop instead of filter().slice(-6).reverse()'
+        );
+        assert(
+            winSrc.includes('recent.length < 6'),
+            'focusWindow.js updateSessions should stop once 6 recent completed focus sessions are collected'
+        );
+    });
 });
 
 describe('extensions/focus/logic/focusGeometryLogic', () => {

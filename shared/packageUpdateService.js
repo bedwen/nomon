@@ -32,6 +32,7 @@ const PK_ROOT_PATH = '/org/freedesktop/PackageKit';
 const PK_ROOT_IFACE = 'org.freedesktop.PackageKit';
 const PK_TX_IFACE = 'org.freedesktop.PackageKit.Transaction';
 const PK_EXIT_ENUM_SUCCESS = 1;
+const PK_OFFLINE_HINTS = Object.freeze(['cache-age=4294967295']);
 
 const CLI_LOCALE_ENV = Object.freeze({LC_ALL: 'C', LANG: 'C'});
 
@@ -221,12 +222,34 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
     if (!txPath || cancellable?.is_cancelled())
         return {updates: null, failed: !cancellable?.is_cancelled()};
 
+    try {
+        await callDbus(
+            PK_BUS_NAME,
+            txPath,
+            PK_TX_IFACE,
+            'SetHints',
+            {
+                bus: systemBus,
+                parameters: new GLib.Variant('(as)', [PK_OFFLINE_HINTS]),
+                timeoutMs: pkCreateTimeoutMs,
+                cancellable,
+            }
+        );
+    } catch {
+        return {updates: null, failed: !cancellable?.is_cancelled()};
+    }
+
+    if (cancellable?.is_cancelled())
+        return {updates: null, failed: false};
+
     const updates = await new Promise(resolve => {
         const entries = [];
         let pkgSubId = 0;
+        let errorSubId = 0;
         let finishSubId = 0;
         let timeoutId = 0;
         let cancelHandlerId = 0;
+        let txError = false;
         let settled = false;
 
         const done = (result, inCancelCallback = false) => {
@@ -248,6 +271,14 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
                     // Already unsubscribed
                 }
                 pkgSubId = 0;
+            }
+            if (errorSubId) {
+                try {
+                    systemBus.signal_unsubscribe(errorSubId);
+                } catch {
+                    // Already unsubscribed
+                }
+                errorSubId = 0;
             }
             if (finishSubId) {
                 try {
@@ -289,6 +320,20 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
             }
         );
 
+        errorSubId = systemBus.signal_subscribe(
+            PK_BUS_NAME,
+            PK_TX_IFACE,
+            'ErrorCode',
+            txPath,
+            null,
+            Gio.DBusSignalFlags.NONE,
+            () => {
+                if (settled || cancellable?.is_cancelled())
+                    return;
+                txError = true;
+            }
+        );
+
         finishSubId = systemBus.signal_subscribe(
             PK_BUS_NAME,
             PK_TX_IFACE,
@@ -307,7 +352,7 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
                 } catch {
                     exitCode = null;
                 }
-                if (exitCode !== PK_EXIT_ENUM_SUCCESS) {
+                if (txError || exitCode !== PK_EXIT_ENUM_SUCCESS) {
                     done(null, false);
                     return;
                 }

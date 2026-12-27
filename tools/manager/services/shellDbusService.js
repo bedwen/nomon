@@ -467,14 +467,80 @@ export class ShellSettingsService {
     }
 }
 
+const DEFAULT_SCAN_CONCURRENCY = 6;
+
+/**
+ * Runs an async worker over `items` with a fixed concurrency cap, stopping new
+ * dispatches immediately when cancelled or when a worker throws a fatal error.
+ *
+ * @template T, R
+ * @param {Array<T>} items
+ * @param {number} concurrency
+ * @param {Gio.Cancellable|null} cancellable
+ * @param {(item: T) => Promise<R>} workerFn
+ * @returns {Promise<Array<R>>}
+ */
+async function mapWithConcurrency(items, concurrency, cancellable, workerFn) {
+    if (!Array.isArray(items) || items.length === 0)
+        return [];
+
+    const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
+    const results = new Array(items.length);
+    let nextIndex = 0;
+    let fatalError = null;
+
+    const runWorker = async () => {
+        while (fatalError === null) {
+            if (cancellable?.is_cancelled()) {
+                fatalError = new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.CANCELLED,
+                    message: 'Operation was cancelled',
+                });
+                return;
+            }
+            const index = nextIndex++;
+            if (index >= items.length)
+                return;
+            try {
+                results[index] = await workerFn(items[index]);
+            } catch (err) {
+                if (fatalError === null)
+                    fatalError = err;
+                return;
+            }
+        }
+    };
+
+    const workers = [];
+    for (let i = 0; i < limit; i++)
+        workers.push(runWorker());
+
+    await Promise.all(workers);
+    if (fatalError !== null)
+        throw fatalError;
+
+    return results;
+}
+
 /**
  * Single responsibility: scans the local Nomon repository's extensions/ directory
  * asynchronously using Gio without blocking the GTK main thread.
  */
 export class RepoExtensionScanner {
-    constructor(rootDir, {installBase = INSTALL_BASE} = {}) {
+    constructor(
+        rootDir,
+        {
+            installBase = INSTALL_BASE,
+            readTextFileFn = readTextFile,
+            isDirectoryAsyncFn = isDirectoryAsync,
+            scanConcurrency = DEFAULT_SCAN_CONCURRENCY,
+        } = {}
+    ) {
         this._rootDir = typeof rootDir === 'string' && rootDir.trim() ? rootDir.trim() : null;
         this._installBase = installBase;
+        this._readTextFile = readTextFileFn;
+        this._isDirectoryAsync = isDirectoryAsyncFn;
+        this._scanConcurrency = Math.max(1, Math.floor(scanConcurrency) || DEFAULT_SCAN_CONCURRENCY);
     }
 
     get extensionsDir() {
@@ -526,37 +592,43 @@ export class RepoExtensionScanner {
             await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
         }
 
-        const results = [];
-        for (const slug of slugs) {
-            const metaPath = GLib.build_filenamev([extRoot, slug, 'metadata.json']);
-            let raw;
-            try {
-                raw = await readTextFile(metaPath, cancellable);
-            } catch (err) {
-                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                    continue;
-                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    throw err;
-                console.error(`[Nomon Manager] Failed to read metadata.json (${slug}):`, err);
-                continue;
-            }
+        const scanned = await mapWithConcurrency(
+            slugs,
+            this._scanConcurrency,
+            cancellable,
+            async slug => {
+                const metaPath = GLib.build_filenamev([extRoot, slug, 'metadata.json']);
+                let raw;
+                try {
+                    raw = await this._readTextFile(metaPath, cancellable);
+                } catch (err) {
+                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                        return null;
+                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        throw err;
+                    console.error(`[Nomon Manager] Failed to read metadata.json (${slug}):`, err);
+                    return null;
+                }
 
-            try {
-                const meta = JSON.parse(raw);
-                const installedDir = GLib.build_filenamev([this._installBase, meta.uuid]);
-                const installedOnDisk = await isDirectoryAsync(installedDir, cancellable);
-                results.push({
-                    slug,
-                    meta,
-                    installedOnDisk,
-                });
-            } catch (err) {
-                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    throw err;
-                console.error(`[Nomon Manager] Failed to parse metadata.json (${slug}):`, err);
+                try {
+                    const meta = JSON.parse(raw);
+                    const installedDir = GLib.build_filenamev([this._installBase, meta.uuid]);
+                    const installedOnDisk = await this._isDirectoryAsync(installedDir, cancellable);
+                    return {
+                        slug,
+                        meta,
+                        installedOnDisk,
+                    };
+                } catch (err) {
+                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        throw err;
+                    console.error(`[Nomon Manager] Failed to parse metadata.json (${slug}):`, err);
+                    return null;
+                }
             }
-        }
+        );
 
+        const results = scanned.filter(Boolean);
         results.sort((a, b) => a.slug.localeCompare(b.slug));
         return results;
     }
@@ -616,27 +688,31 @@ export class RepoExtensionScanner {
             await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
         }
 
-        const results = [];
-        for (const uuid of uuids) {
-            const metaPath = GLib.build_filenamev([this._installBase, uuid, 'metadata.json']);
-            let meta = {uuid};
-            try {
-                const raw = await readTextFile(metaPath, cancellable);
-                const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
-                    meta = {...parsed, uuid};
-            } catch (err) {
-                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    throw err;
-                // Missing or malformed metadata.json: still surface orphaned entry for uninstall
-            }
+        const results = await mapWithConcurrency(
+            uuids,
+            this._scanConcurrency,
+            cancellable,
+            async uuid => {
+                const metaPath = GLib.build_filenamev([this._installBase, uuid, 'metadata.json']);
+                let meta = {uuid};
+                try {
+                    const raw = await this._readTextFile(metaPath, cancellable);
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+                        meta = {...parsed, uuid};
+                } catch (err) {
+                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                        throw err;
+                    // Missing or malformed metadata.json: still surface orphaned entry for uninstall
+                }
 
-            results.push({
-                uuid,
-                meta,
-                installedOnDisk: true,
-            });
-        }
+                return {
+                    uuid,
+                    meta,
+                    installedOnDisk: true,
+                };
+            }
+        );
 
         results.sort((a, b) => a.uuid.localeCompare(b.uuid, 'en'));
         return results;
