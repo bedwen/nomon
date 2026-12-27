@@ -79,6 +79,7 @@ export default class NomonShelfExtension extends Extension {
                 this._manager?.addImageBase64(mimeType, base64Data, label, slotIndex),
             onRemoveItem: id => this._manager?.removeItem(id),
             onTogglePin: id => this._manager?.togglePin(id),
+            onMoveItem: (id, slotIndex) => this._manager?.moveItem(id, slotIndex),
             onClear: () => this._manager?.clear(),
             onActivateItem: id => this._manager?.activateItem(id),
             onRefreshFileStatus: () => this._manager?.refreshFileStatus(),

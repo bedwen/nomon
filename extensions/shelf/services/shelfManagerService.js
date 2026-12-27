@@ -24,6 +24,7 @@ import {
     clampSlotCount,
     clearShelfItems,
     markMissingFiles,
+    moveItemToSlot,
     normalizeOverflowPolicy,
     removeItemById,
     resizeShelfCapacity,
@@ -451,6 +452,23 @@ export class ShelfManagerService {
         this._items = res.items;
         this._persistAsync();
         this._emit();
+        return true;
+    }
+
+    moveItem(id, slotIndex = -1) {
+        if (this._disposed || typeof id !== 'string' || !id)
+            return false;
+        const res = moveItemToSlot(this._items, id, slotIndex, {
+            slotCount: this._slotCount,
+        });
+        if (!res.ok)
+            return false;
+        if (res.changed) {
+            this._mutationEpoch += 1;
+            this._items = res.items;
+            this._persistAsync();
+            this._emit();
+        }
         return true;
     }
 

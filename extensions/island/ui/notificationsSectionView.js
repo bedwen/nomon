@@ -34,6 +34,8 @@ export class NotificationsSectionView {
         this._visibleCount = 0;
         this._overflowCount = 0;
         this._rowsWithActionsCount = 0;
+        this._visible = false;
+        this._pendingState = null;
         this._rowPool = [];
 
         this.actor = new St.BoxLayout({
@@ -80,6 +82,7 @@ export class NotificationsSectionView {
         this._initOverflowButton();
 
         this._tracker.addCleanup(() => {
+            this._pendingState = null;
             for (const slot of this._rowPool) {
                 slot.item = null;
                 slot.groupItems = null;
@@ -334,7 +337,28 @@ export class NotificationsSectionView {
         return bodyVisibleChanged || prevActionsVisible !== hasActions;
     }
 
-    updateNotifications({count, items, groups = null}) {
+    setVisible(visible) {
+        const nextVisible = Boolean(visible);
+        if (this._visible === nextVisible)
+            return;
+        this._visible = nextVisible;
+        if (this._visible && this._pendingState !== null) {
+            const pending = this._pendingState;
+            this._pendingState = null;
+            this._applyNotifications(pending);
+        }
+    }
+
+    updateNotifications(state) {
+        if (!this._visible) {
+            this._pendingState = state ?? {count: 0, items: [], groups: null};
+            return false;
+        }
+        this._pendingState = null;
+        return this._applyNotifications(state ?? {});
+    }
+
+    _applyNotifications({count, items, groups = null}) {
         const allGroups = Array.isArray(groups) ? groups : groupNotificationsByApp(items ?? []);
         const visibleGroups = allGroups.slice(0, MAX_VISIBLE_ROWS);
         const visibleNotificationTotal = visibleGroups.reduce(
@@ -395,6 +419,11 @@ export class NotificationsSectionView {
     }
 
     getPreferredHeight() {
+        if (this._pendingState !== null) {
+            const pending = this._pendingState;
+            this._pendingState = null;
+            this._applyNotifications(pending);
+        }
         if (this._visibleCount === 0)
             return 0;
 
