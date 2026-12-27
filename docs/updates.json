@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-27",
+    "title": "Website",
+    "description": "Faster initial page loads with responsive WebP showcase wallpapers, browser-cached changelog fetches, and incremental updates list rendering.",
+    "pr": 111
+  },
+  {
+    "date": "2026-12-27",
     "title": "Lower memory usage, fewer idle wake-ups, and smoother responsiveness across…",
     "description": "Improves battery life, memory hygiene, and input responsiveness across four extensions by releasing window animation references and file operation cancellables promptly, yielding to the compositor during multi-image PDF exports, aborting oversized drag-and-drop transfers mid-stream, aligning Salah timers to exact prayer and minute boundaries, caching…",
     "pr": 109
