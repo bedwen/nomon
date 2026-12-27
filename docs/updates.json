@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-27",
+    "title": "Clip, File, and Touchpad",
+    "description": "Significantly improves responsiveness across Clip, File, and Touchpad with faster clipboard history search and saving, parallel multi-file processing, and smoother, lower-latency media gesture controls.",
+    "pr": 114
+  },
+  {
+    "date": "2026-12-27",
     "title": "Island & Shelf",
     "description": "Coalesced notification bursts, deferred offscreen notification drawer updates, and switched Shelf sync to lightweight metadata with in-place slot updates for smoother shell responsiveness.",
     "pr": 113
