@@ -15,6 +15,20 @@ const St = await import('gi://St').then(m => m.default).catch(() => null);
 
 import {parseUriArray, parseUriList} from '../logic/uriParser.js';
 
+// Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
+// repository-tree fallback for direct GJS unit tests (tests/fileExtension.test.js).
+let sharedAsyncPromise = null;
+
+function loadSharedAsync() {
+    if (!sharedAsyncPromise) {
+        sharedAsyncPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'));
+    }
+    return sharedAsyncPromise;
+}
+
+const FILE_EXISTENCE_CONCURRENCY = 8;
+
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.OutputStream.prototype, 'close_async', 'close_finish');
 
@@ -141,7 +155,8 @@ export async function isExistingRegularFile(path, cancellable = null) {
 }
 
 /**
- * Filters candidate paths to existing regular files asynchronously.
+ * Filters candidate paths to existing regular files asynchronously using
+ * bounded concurrency while preserving input order.
  *
  * @param {string[]} paths
  * @param {Gio.Cancellable|null} cancellable
@@ -151,12 +166,28 @@ export async function filterExistingFiles(paths, cancellable = null) {
     if (!Array.isArray(paths) || paths.length === 0)
         return [];
 
+    if (cancellable?.is_cancelled())
+        return [];
+
+    const {mapWithConcurrency} = await loadSharedAsync();
+    let flags;
+    try {
+        flags = await mapWithConcurrency(
+            paths,
+            FILE_EXISTENCE_CONCURRENCY,
+            (path, _index, workerCancellable) => isExistingRegularFile(path, workerCancellable),
+            {cancellable, failFast: false}
+        );
+    } catch (err) {
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) || cancellable?.is_cancelled())
+            return [];
+        throw err;
+    }
+
     const valid = [];
-    for (const path of paths) {
-        if (cancellable?.is_cancelled())
-            break;
-        if (await isExistingRegularFile(path, cancellable))
-            valid.push(path);
+    for (let i = 0; i < paths.length; i++) {
+        if (flags[i])
+            valid.push(paths[i]);
     }
     return valid;
 }

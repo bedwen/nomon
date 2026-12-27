@@ -49,36 +49,127 @@ export function parseColorLiteral(trimmed) {
     return null;
 }
 
+const MAX_COLOR_LITERAL_LEN = 128;
+const MAX_URL_LEN = 8192;
+const MAX_CODE_SCAN_CHARS = 16384;
+
+function isWhitespaceChar(str, index) {
+    const code = str.charCodeAt(index);
+    if (code <= 0x20)
+        return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0b || code === 0x0c;
+    if (code < 0x80)
+        return false;
+    return /\s/.test(str[index]);
+}
+
+function findTrimBounds(str, start = 0, end = str.length) {
+    let s = start;
+    let e = end;
+    while (s < e && isWhitespaceChar(str, s))
+        s++;
+    while (e > s && isWhitespaceChar(str, e - 1))
+        e--;
+    return [s, e];
+}
+
+function isLocalFileUri(line) {
+    if (line.startsWith('file:///'))
+        return true;
+    return line.length >= 17 && line.slice(0, 17).toLowerCase() === 'file://localhost/';
+}
+
 /**
  * Parses a local `file://` URI list or `x-special/gnome-copied-files` text
- * payload into deduplicated URIs.
+ * payload into deduplicated URIs in a single pass.
  *
  * @param {string} raw
  * @returns {string[]}
  */
 export function extractLocalFileUris(raw) {
-    if (typeof raw !== 'string' || !raw.trim())
+    if (typeof raw !== 'string' || raw.length === 0)
         return [];
 
-    const lines = raw.split(/\r?\n/);
     const uris = [];
     const seen = new Set();
+    let pos = 0;
+    let lineIndex = 0;
+    const len = raw.length;
 
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line || line.startsWith('#'))
-            continue;
-        if (i === 0 && (line === 'copy' || line === 'cut'))
-            continue;
-        if (line.startsWith('file:///') || line.toLowerCase().startsWith('file://localhost/')) {
-            if (!seen.has(line)) {
-                seen.add(line);
-                uris.push(line);
+    while (pos <= len) {
+        let nl = raw.indexOf('\n', pos);
+        if (nl === -1)
+            nl = len;
+        const lineEnd = nl > pos && raw.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl;
+        const [s, e] = findTrimBounds(raw, pos, lineEnd);
+
+        if (s < e) {
+            const firstChar = raw.charCodeAt(s);
+            if (firstChar !== 0x23 /* '#' */) {
+                const line = raw.slice(s, e);
+                if (!(lineIndex === 0 && (line === 'copy' || line === 'cut'))) {
+                    if (isLocalFileUri(line) && !seen.has(line)) {
+                        seen.add(line);
+                        uris.push(line);
+                    }
+                }
             }
         }
+
+        if (nl === len)
+            break;
+        pos = nl + 1;
+        lineIndex++;
     }
 
     return uris;
+}
+
+/**
+ * Single-pass file-URI block validator for `classifyTextContent`.
+ * Returns deduplicated local file URIs if and only if at least one local
+ * `file:///` (or `file://localhost/`) URI is present and every non-empty line
+ * (other than `copy`/`cut`) starts with `file://`.
+ *
+ * @param {string} rawText
+ * @param {number} start
+ * @param {number} end
+ * @returns {string[]|null}
+ */
+function parseStrictFileUriBlock(rawText, start, end) {
+    const uris = [];
+    const seen = new Set();
+    let pos = start;
+    let lineIndex = 0;
+
+    while (pos <= end) {
+        let nl = rawText.indexOf('\n', pos);
+        if (nl === -1 || nl > end)
+            nl = end;
+        const lineEnd = nl > pos && rawText.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl;
+        const [s, e] = findTrimBounds(rawText, pos, lineEnd);
+
+        if (s < e) {
+            const line = rawText.slice(s, e);
+            if (line !== 'copy' && line !== 'cut') {
+                if (!line.startsWith('file://'))
+                    return null;
+                if (isLocalFileUri(line) && !seen.has(line)) {
+                    seen.add(line);
+                    uris.push(line);
+                }
+            } else if (lineIndex > 0) {
+                // `copy`/`cut` only ignored by extractLocalFileUris on line 0,
+                // while classifyTextContent's filter allows them on any line.
+            }
+        }
+
+        if (nl === end)
+            break;
+        pos = nl + 1;
+        lineIndex++;
+    }
+
+    return uris.length > 0 ? uris : null;
 }
 
 /**
@@ -101,50 +192,107 @@ export function extractUrlHost(url) {
  * @returns {{kind: 'color'|'url'|'files'|'code'|'text', colorValue: string|null, host: string|null, uris: string[]}}
  */
 export function classifyTextContent(rawText) {
-    if (typeof rawText !== 'string')
+    if (typeof rawText !== 'string' || rawText.length === 0)
         return {kind: 'text', colorValue: null, host: null, uris: []};
 
-    const trimmed = rawText.trim();
-    if (!trimmed)
+    const [start, end] = findTrimBounds(rawText, 0, rawText.length);
+    if (start >= end)
         return {kind: 'text', colorValue: null, host: null, uris: []};
 
-    const uris = extractLocalFileUris(trimmed);
-    if (uris.length > 0 && trimmed.split(/\r?\n/).filter(l => l.trim() && l.trim() !== 'copy' && l.trim() !== 'cut').every(l => l.trim().startsWith('file://'))) {
-        return {kind: 'files', colorValue: null, host: null, uris};
+    // Fast-path check on the first non-empty line before scanning for file URIs
+    const firstNl = rawText.indexOf('\n', start);
+    const isMultiline = firstNl !== -1 && firstNl < end;
+    const firstLineRawEnd = isMultiline ? firstNl : end;
+    const firstLineEnd = firstLineRawEnd > start && rawText.charCodeAt(firstLineRawEnd - 1) === 0x0d
+        ? firstLineRawEnd - 1
+        : firstLineRawEnd;
+    const [flStart, flEnd] = findTrimBounds(rawText, start, firstLineEnd);
+    const flLen = flEnd - flStart;
+
+    if (
+        (flLen === 4 && rawText.startsWith('copy', flStart)) ||
+        (flLen === 3 && rawText.startsWith('cut', flStart)) ||
+        (flLen >= 7 && rawText.startsWith('file://', flStart))
+    ) {
+        const uris = parseStrictFileUriBlock(rawText, start, end);
+        if (uris)
+            return {kind: 'files', colorValue: null, host: null, uris};
     }
 
-    if (!trimmed.includes('\n')) {
-        const colorValue = parseColorLiteral(trimmed);
-        if (colorValue)
-            return {kind: 'color', colorValue, host: null, uris: []};
-
-        if (URL_RE.test(trimmed))
-            return {kind: 'url', colorValue: null, host: extractUrlHost(trimmed), uris: []};
+    const trimmedLen = end - start;
+    if (!isMultiline) {
+        if (trimmedLen <= MAX_COLOR_LITERAL_LEN) {
+            const candidate = rawText.slice(start, end);
+            const colorValue = parseColorLiteral(candidate);
+            if (colorValue)
+                return {kind: 'color', colorValue, host: null, uris: []};
+            if (URL_RE.test(candidate))
+                return {kind: 'url', colorValue: null, host: extractUrlHost(candidate), uris: []};
+        } else if (trimmedLen <= MAX_URL_LEN) {
+            const firstCode = rawText.charCodeAt(start);
+            if (firstCode === 0x68 /* 'h' */ || firstCode === 0x48 /* 'H' */) {
+                const candidate = rawText.slice(start, end);
+                if (URL_RE.test(candidate))
+                    return {kind: 'url', colorValue: null, host: extractUrlHost(candidate), uris: []};
+            }
+        }
     }
 
-    if (trimmed.includes('\n') && CODE_HINT_RE.test(trimmed))
-        return {kind: 'code', colorValue: null, host: null, uris: []};
-
-    if (CODE_HINT_RE.test(trimmed) && (trimmed.includes('{') || trimmed.includes('=>') || trimmed.includes(';')))
-        return {kind: 'code', colorValue: null, host: null, uris: []};
+    const scanEnd = Math.min(end, start + MAX_CODE_SCAN_CHARS);
+    const sample = rawText.slice(start, scanEnd);
+    if (CODE_HINT_RE.test(sample)) {
+        if (isMultiline || sample.includes('{') || sample.includes('=>') || sample.includes(';'))
+            return {kind: 'code', colorValue: null, host: null, uris: []};
+    }
 
     return {kind: 'text', colorValue: null, host: null, uris: []};
 }
 
 /**
  * Formats a concise single-line preview string safe for plain St.Label display.
+ * Scans only enough characters to build at most `maxChars` visible characters.
  *
  * @param {string} rawText
  * @param {number} [maxChars=140]
  * @returns {string}
  */
 export function formatPreviewText(rawText, maxChars = 140) {
-    if (typeof rawText !== 'string')
+    if (typeof rawText !== 'string' || rawText.length === 0)
         return '';
-    const collapsed = rawText.replace(/\s+/g, ' ').trim();
-    if (collapsed.length <= maxChars)
-        return collapsed;
-    return `${collapsed.slice(0, Math.max(1, maxChars - 1))}…`;
+
+    let out = '';
+    let pendingSpace = false;
+    let truncated = false;
+    const len = rawText.length;
+    const minKeep = Math.max(1, maxChars);
+
+    for (let i = 0; i < len; i++) {
+        if (isWhitespaceChar(rawText, i)) {
+            if (out.length > 0)
+                pendingSpace = true;
+            continue;
+        }
+
+        if (pendingSpace) {
+            if (out.length >= maxChars && out.length >= minKeep) {
+                truncated = true;
+                break;
+            }
+            out += ' ';
+            pendingSpace = false;
+        }
+
+        if (out.length >= maxChars && out.length >= minKeep) {
+            truncated = true;
+            break;
+        }
+
+        out += rawText[i];
+    }
+
+    if (truncated || out.length > maxChars)
+        return `${out.slice(0, Math.max(1, maxChars - 1))}…`;
+    return out;
 }
 
 /**

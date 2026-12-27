@@ -4,15 +4,20 @@
  * Lean unit tests for Nomon Touchpad (touchpad@nomon.local) pure logic modules.
  */
 
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
 import {
     assert,
     assertDeepEqual,
     assertEqual,
     describe,
+    sleep,
     test,
 } from './harness.js';
 
 import {readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     ActivationController,
     EDGE_ACTION_SPECS,
@@ -681,5 +686,183 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
         assertEqual(timers.size, 1);
         actions.dispose();
         assertEqual(timers.size, 0, 'dispose() must cancel pending trailing volume flush timers');
+    });
+
+    test('MprisPlayerCache caches players via D-Bus signals, coalesces Seek calls, and cleans up on dispose', async () => {
+        const {MprisPlayerCache} = await import('../extensions/touchpad/services/mprisPlayerCache.js');
+
+        class MockDBusConnection {
+            constructor() {
+                this._nextSubId = 1;
+                this.subscriptions = new Map();
+                this.unsubscribedIds = [];
+                this.calls = [];
+                this._responder = null;
+            }
+
+            setResponder(fn) {
+                this._responder = fn;
+            }
+
+            signal_subscribe(sender, interfaceName, member, objectPath, arg0, flags, callback) {
+                const id = this._nextSubId++;
+                this.subscriptions.set(id, {id, sender, interfaceName, member, objectPath, arg0, flags, callback});
+                return id;
+            }
+
+            signal_unsubscribe(id) {
+                this.unsubscribedIds.push(id);
+                this.subscriptions.delete(id);
+            }
+
+            call(busName, objectPath, interfaceName, methodName, parameters, replyType, flags, timeout, cancellable, callback) {
+                const record = {busName, objectPath, interfaceName, methodName, parameters, replyType, flags, timeout, cancellable};
+                this.calls.push(record);
+
+                const outcome = this._responder?.(record);
+                if (!outcome || outcome.manual)
+                    return;
+
+                const deliver = () => {
+                    callback?.(this, {result: outcome.result, error: outcome.error, cancellable});
+                };
+
+                if (outcome.delayMs > 0) {
+                    GLib.timeout_add(GLib.PRIORITY_DEFAULT, outcome.delayMs, () => {
+                        deliver();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                } else {
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        deliver();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+            }
+
+            call_finish(res) {
+                if (res.cancellable?.is_cancelled())
+                    throw new Gio.IOErrorEnum({code: Gio.IOErrorEnum.CANCELLED, message: 'Cancelled'});
+                if (res.error)
+                    throw res.error;
+                return res.result;
+            }
+
+            emitSignal(predicate, params) {
+                for (const sub of this.subscriptions.values()) {
+                    if (predicate(sub))
+                        sub.callback(this, sub.sender, sub.objectPath, sub.interfaceName, sub.member, params);
+                }
+            }
+        }
+
+        const bus = new MockDBusConnection();
+        const players = [
+            'org.mpris.MediaPlayer2.vlc',
+            'org.mpris.MediaPlayer2.spotify',
+            'org.mpris.MediaPlayer2.firefox',
+        ];
+        const statuses = new Map([
+            ['org.mpris.MediaPlayer2.vlc', 'Paused'],
+            ['org.mpris.MediaPlayer2.spotify', 'Playing'],
+            ['org.mpris.MediaPlayer2.firefox', 'Paused'],
+        ]);
+
+        bus.setResponder(rec => {
+            if (rec.methodName === 'ListNames')
+                return {result: new GLib.Variant('(as)', [players])};
+            if (rec.interfaceName === 'org.freedesktop.DBus.Properties' && rec.methodName === 'Get') {
+                const status = statuses.get(rec.busName) ?? 'Stopped';
+                return {result: new GLib.Variant('(v)', [new GLib.Variant('s', status)])};
+            }
+            return {result: new GLib.Variant('()', [])};
+        });
+
+        const tracker = new ResourceTracker();
+        const cache = new MprisPlayerCache({tracker, bus, seekThrottleMs: 20});
+
+        // Lazy initialization: no subscriptions or calls until first media command
+        assertEqual(bus.subscriptions.size, 0, 'Must not subscribe before first media command');
+        assertEqual(bus.calls.length, 0);
+
+        // 5 sequential commands with 3 players -> ListNames called once, PlaybackStatus not repeated
+        for (const method of ['PlayPause', 'Next', 'Previous', 'PlayPause', 'Next'])
+            assertEqual(await cache.invoke(method), true);
+
+        const listNameCalls = bus.calls.filter(c => c.methodName === 'ListNames');
+        const statusCalls = bus.calls.filter(c => c.interfaceName === 'org.freedesktop.DBus.Properties');
+        const actionCalls = bus.calls.filter(c => c.interfaceName === 'org.mpris.MediaPlayer2.Player');
+        assertEqual(listNameCalls.length, 1, 'ListNames must be called once across 5 commands');
+        assertEqual(statusCalls.length, 3, 'PlaybackStatus must only be fetched once per player on discovery');
+        assertEqual(actionCalls.length, 5);
+        assert(actionCalls.every(c => c.busName === 'org.mpris.MediaPlayer2.spotify'),
+            'Must target the first Playing player (spotify)');
+
+        // PropertiesChanged updates active Playing target without extra ListNames/Get calls
+        bus.emitSignal(
+            s => s.member === 'PropertiesChanged' && s.sender === 'org.mpris.MediaPlayer2.spotify',
+            new GLib.Variant('(sa{sv}as)', ['org.mpris.MediaPlayer2.Player', {PlaybackStatus: new GLib.Variant('s', 'Paused')}, []])
+        );
+        // None playing -> falls back to first player in list (vlc)
+        assertEqual(cache.selectTargetPlayer(), 'org.mpris.MediaPlayer2.vlc');
+
+        bus.emitSignal(
+            s => s.member === 'PropertiesChanged' && s.sender === 'org.mpris.MediaPlayer2.firefox',
+            new GLib.Variant('(sa{sv}as)', ['org.mpris.MediaPlayer2.Player', {PlaybackStatus: new GLib.Variant('s', 'Playing')}, []])
+        );
+        assertEqual(cache.selectTargetPlayer(), 'org.mpris.MediaPlayer2.firefox');
+
+        // NameOwnerChanged removes firefox -> falls back to first remaining player (vlc)
+        bus.emitSignal(
+            s => s.member === 'NameOwnerChanged',
+            new GLib.Variant('(sss)', ['org.mpris.MediaPlayer2.firefox', ':1.99', ''])
+        );
+        assertEqual(cache.selectTargetPlayer(), 'org.mpris.MediaPlayer2.vlc');
+
+        // Single-flight Seek coalescing: slow first Seek blocks overlapping Seek and coalesces pending offsets
+        let inFlightSeeks = 0;
+        let maxConcurrentSeeks = 0;
+        const seekOffsets = [];
+        bus.setResponder(rec => {
+            if (rec.methodName === 'Seek') {
+                inFlightSeeks++;
+                if (inFlightSeeks > maxConcurrentSeeks)
+                    maxConcurrentSeeks = inFlightSeeks;
+                seekOffsets.push(rec.parameters.deepUnpack()[0]);
+                return {
+                    delayMs: 50,
+                    result: new GLib.Variant('()', []),
+                };
+            }
+            if (rec.methodName === 'ListNames')
+                return {result: new GLib.Variant('(as)', [players])};
+            return {result: new GLib.Variant('()', [])};
+        });
+
+        // Wrap call_finish to decrement inFlightSeeks when Seek completes
+        const origFinish = bus.call_finish.bind(bus);
+        bus.call_finish = res => {
+            if (inFlightSeeks > 0)
+                inFlightSeeks--;
+            return origFinish(res);
+        };
+
+        cache.queueSeek(1_000_000);
+        await sleep(25);
+        cache.queueSeek(2_000_000);
+        await sleep(10);
+        cache.queueSeek(3_000_000);
+        await sleep(140);
+
+        assertEqual(maxConcurrentSeeks, 1, 'Seek calls must never overlap in flight');
+        assertDeepEqual(seekOffsets, [1_000_000, 5_000_000],
+            'Pending Seek deltas accumulated during in-flight Seek must coalesce into one follow-up call');
+
+        // dispose() unsubscribes all D-Bus signals cleanly
+        const activeSubCount = bus.subscriptions.size;
+        assert(activeSubCount >= 2, 'Expected NameOwnerChanged + player PropertiesChanged subscriptions');
+        tracker.dispose();
+        assertEqual(bus.subscriptions.size, 0, 'dispose() must unsubscribe all D-Bus signals');
+        assert(bus.unsubscribedIds.length >= activeSubCount);
     });
 });
