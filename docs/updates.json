@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-27",
+    "title": "Manager & Focus",
+    "description": "Improved Nomon Manager startup and refresh responsiveness with parallel extension scanning, sped up Nomon Focus statistics and chart rendering for large session histories, and strengthened offline-only package update checks to prevent background network cache refreshes.",
+    "pr": 112
+  },
+  {
+    "date": "2026-12-27",
     "title": "Website",
     "description": "Faster initial page loads with responsive WebP showcase wallpapers, browser-cached changelog fetches, and incremental updates list rendering.",
     "pr": 111
