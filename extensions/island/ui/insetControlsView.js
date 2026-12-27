@@ -14,7 +14,7 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {shouldShowCompanionCard} from '../logic/expandedSectionsLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
-const FALLBACK_BAR_HEIGHT = 36;
+const FALLBACK_BAR_HEIGHT = 30;
 
 export class InsetControlsView {
     constructor(tracker, {
@@ -29,7 +29,8 @@ export class InsetControlsView {
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-card nomon-island-inset-card',
             x_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
+            y_expand: true,
+            y_align: Clutter.ActorAlign.FILL,
             visible: false,
         });
         this._tracker.connect(this.actor, 'destroy', () => {

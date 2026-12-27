@@ -468,7 +468,10 @@ describe('3. Integration & Architecture Contracts (Audio Switcher + 50/50 Split 
         // extension.js wiring
         assert(extSrc.includes('NightLightService'), 'extension.js must instantiate NightLightService');
         assert(extSrc.includes('MiniQuickActionsView'), 'extension.js must instantiate MiniQuickActionsView');
-        assert(extSrc.includes('new ExpandedSplitRow('), 'extension.js must compose top row with ExpandedSplitRow');
+        assert(
+            extSrc.includes('new ExpandedSplitRow(') || extSrc.includes('new ExpandedUnifiedBar('),
+            'extension.js must compose top row with ExpandedUnifiedBar or ExpandedSplitRow'
+        );
         assert(extSrc.includes('onLockScreen: lockScreen'),
             'extension.js must wire lockScreen action to MiniQuickActionsView');
         assert(extSrc.includes('shellMenus.lockScreen()'),

@@ -113,6 +113,91 @@ export class ExpandedSplitRow {
     }
 }
 
+/**
+ * Composes two compact control sections inside a single sleek obsidian pill
+ * capsule separated by a subtle vertical divider when both are visible.
+ * The left section takes only the space its content needs; the right section
+ * expands smoothly to fill the remaining width with zero dead space.
+ */
+export class ExpandedUnifiedBar {
+    constructor(tracker, leftSection, rightSection) {
+        this._tracker = tracker;
+        this._leftSection = leftSection;
+        this._rightSection = rightSection;
+        this._destroyed = false;
+
+        this.actor = new St.BoxLayout({
+            style_class: 'nomon-island-unified-bar',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this.actor, 'destroy', () => {
+            this._destroyed = true;
+        });
+
+        this._divider = new St.Widget({
+            style_class: 'nomon-island-unified-divider',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+
+        if (this._leftSection?.actor) {
+            this._leftSection.actor.x_expand = false;
+            this._leftSection.actor.y_align = Clutter.ActorAlign.CENTER;
+            this.actor.add_child(this._leftSection.actor);
+        }
+        this.actor.add_child(this._divider);
+        if (this._rightSection?.actor) {
+            this._rightSection.actor.x_expand = true;
+            this._rightSection.actor.y_align = Clutter.ActorAlign.CENTER;
+            this.actor.add_child(this._rightSection.actor);
+        }
+    }
+
+    _isAlive() {
+        return !this._destroyed && isActorAlive(this.actor);
+    }
+
+    syncVisibility() {
+        if (!this._isAlive())
+            return false;
+
+        const leftVisible = Boolean(
+            this._leftSection?.actor &&
+            isActorAlive(this._leftSection.actor) &&
+            this._leftSection.actor.visible
+        );
+        const rightVisible = Boolean(
+            this._rightSection?.actor &&
+            isActorAlive(this._rightSection.actor) &&
+            this._rightSection.actor.visible
+        );
+        const anyVisible = leftVisible || rightVisible;
+        const bothVisible = leftVisible && rightVisible;
+
+        if (!isObjectDisposed(this._divider))
+            this._divider.visible = bothVisible;
+
+        if (this._leftSection?.actor && isActorAlive(this._leftSection.actor))
+            this._leftSection.actor.x_expand = leftVisible && !rightVisible;
+
+        const changed = this.actor.visible !== anyVisible;
+        this.actor.visible = anyVisible;
+        return changed;
+    }
+
+    getPreferredHeight(forWidth = -1) {
+        if (!this._isAlive() || !this.actor.visible)
+            return 0;
+
+        return measurePreferredHeight(
+            this.actor,
+            scaleFactor => Math.ceil(32 * scaleFactor),
+            {requireStage: false, forWidth}
+        );
+    }
+}
+
 export class ExpandedView {
     constructor(tracker, {
         onToggleOverview,

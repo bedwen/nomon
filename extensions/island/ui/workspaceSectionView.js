@@ -14,7 +14,7 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {computeHorizontalScrollTarget} from '../logic/motionMath.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
-const FALLBACK_ROW_HEIGHT = 40;
+const FALLBACK_ROW_HEIGHT = 30;
 
 export class WorkspaceSectionView {
     constructor(tracker, {onSelectWorkspace} = {}) {
@@ -54,7 +54,7 @@ export class WorkspaceSectionView {
         this._pillsBox = new St.BoxLayout({
             style_class: 'nomon-island-workspace-pills',
             x_expand: true,
-            x_align: Clutter.ActorAlign.START,
+            x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._pillsScroll.set_child(this._pillsBox);

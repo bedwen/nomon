@@ -2,6 +2,11 @@
   {
     "date": "2026-12-27",
     "title": "Island",
+    "description": "Combined the expanded Workspace switcher and Inset/Auto-Tile controls into a single slim pill bar separated by a subtle divider, eliminating uneven heights and unused space."
+  },
+  {
+    "date": "2026-12-27",
+    "title": "Island",
     "description": "Grouped notifications from the same application in the expanded notification panel with a compact unread count badge, accurate overflow counting across all unread items, and one-click group dismissal."
   },
   {

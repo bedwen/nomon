@@ -49,7 +49,7 @@ import {WorkspaceService} from './services/workspaceService.js';
 
 import {IslandAnimator} from './ui/animator.js';
 import {CompactView} from './ui/compactView.js';
-import {ExpandedSplitRow, ExpandedView} from './ui/expandedView.js';
+import {ExpandedUnifiedBar, ExpandedView} from './ui/expandedView.js';
 import {FocusControlsView} from './ui/focusControlsView.js';
 import {InsetControlsView} from './ui/insetControlsView.js';
 import {IslandShell} from './ui/islandShell.js';
@@ -241,7 +241,7 @@ export default class DynamicIslandExtension extends Extension {
         const shelfView = companions.getView('shelf');
         const upperCompanionViews = companions.getViews().filter(v => v !== shelfView && v !== insetView);
         topActionsRow = insetView
-            ? new ExpandedSplitRow(this._tracker, workspaceSection, insetView)
+            ? new ExpandedUnifiedBar(this._tracker, workspaceSection, insetView)
             : workspaceSection;
 
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
