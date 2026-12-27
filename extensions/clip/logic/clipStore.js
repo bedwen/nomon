@@ -16,6 +16,110 @@ export const MAX_DESERIALIZED_TEXT_LENGTH = 1024 * 1024;
 export const MAX_DESERIALIZED_PREVIEW_LENGTH = 512;
 export const MAX_DESERIALIZED_URIS = 256;
 export const MAX_DESERIALIZED_URI_LENGTH = 4096;
+export const MAX_PINNED_IMAGES = 20;
+export const MAX_PINNED_IMAGE_BYTES = 64 * 1024 * 1024;
+export const MAX_MEMORY_IMAGE_BYTES = 32 * 1024 * 1024;
+
+function getItemImageBytesSize(item) {
+    if (!item || !item.imageBytes)
+        return 0;
+    if (typeof item.imageBytes.get_size === 'function')
+        return item.imageBytes.get_size();
+    if (typeof item.imageBytes.byteLength === 'number')
+        return item.imageBytes.byteLength;
+    return Number.isFinite(item.byteSize) && item.byteSize > 0 ? item.byteSize : 0;
+}
+
+/**
+ * Enforces a bounded total in-memory image buffer budget (LRU eviction by
+ * item recency order). Evicts raw `imageBytes` references on older items while
+ * preserving metadata and any persisted disk `imageFile` path.
+ *
+ * @param {Array<object>} items
+ * @param {object} [options]
+ * @param {number} [options.maxMemoryImageBytes=MAX_MEMORY_IMAGE_BYTES]
+ * @returns {Array<object>}
+ */
+export function enforceImageMemoryBudget(
+    items = [],
+    {maxMemoryImageBytes = MAX_MEMORY_IMAGE_BYTES} = {}
+) {
+    if (!Array.isArray(items) || items.length === 0)
+        return [];
+
+    const budget = Number.isFinite(maxMemoryImageBytes) && maxMemoryImageBytes >= 0
+        ? Math.floor(maxMemoryImageBytes)
+        : MAX_MEMORY_IMAGE_BYTES;
+
+    let usedBytes = 0;
+    return items.map(item => {
+        if (!item || !item.imageBytes)
+            return item;
+        const size = getItemImageBytesSize(item);
+        if (!Number.isFinite(size) || size <= 0 || usedBytes + size > budget)
+            return {...item, imageBytes: null};
+        usedBytes += size;
+        return item;
+    });
+}
+
+function splitPinnedImagesByLimit(
+    pinnedItems,
+    {
+        maxPinnedImages = MAX_PINNED_IMAGES,
+        maxPinnedImageBytes = MAX_PINNED_IMAGE_BYTES,
+        protectedId = null,
+    } = {}
+) {
+    const countLimit = Number.isFinite(maxPinnedImages) && maxPinnedImages >= 0
+        ? Math.floor(maxPinnedImages)
+        : MAX_PINNED_IMAGES;
+    const byteLimit = Number.isFinite(maxPinnedImageBytes) && maxPinnedImageBytes >= 0
+        ? Math.floor(maxPinnedImageBytes)
+        : MAX_PINNED_IMAGE_BYTES;
+
+    const nonImages = [];
+    const images = [];
+    for (const item of pinnedItems) {
+        if (item.kind === 'image')
+            images.push(item);
+        else
+            nonImages.push(item);
+    }
+
+    images.sort((a, b) => {
+        if (protectedId) {
+            if (a.id === protectedId && b.id !== protectedId)
+                return -1;
+            if (b.id === protectedId && a.id !== protectedId)
+                return 1;
+        }
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+
+    const keptImages = [];
+    const overflowImages = [];
+    let totalBytes = 0;
+
+    for (const img of images) {
+        const size = Number.isFinite(img.byteSize) && img.byteSize > 0
+            ? img.byteSize
+            : getItemImageBytesSize(img);
+        const fitsCount = keptImages.length < countLimit;
+        const fitsBytes = totalBytes + size <= byteLimit;
+        if (fitsCount && fitsBytes) {
+            keptImages.push(img);
+            totalBytes += size;
+        } else {
+            overflowImages.push(img);
+        }
+    }
+
+    return {
+        keptPinned: [...nonImages, ...keptImages],
+        overflowImages,
+    };
+}
 
 /**
  * Deterministic 32-bit FNV-1a hex hash for fast local content deduplication.
@@ -51,7 +155,16 @@ export function computeSimpleHash(input) {
  * @param {number} [options.maxHistory=100]
  * @returns {{items: Array<object>, evictedImageFiles: string[]}}
  */
-export function addClipItem(items = [], candidate, {maxHistory = 100} = {}) {
+export function addClipItem(
+    items = [],
+    candidate,
+    {
+        maxHistory = 100,
+        maxPinnedImages = MAX_PINNED_IMAGES,
+        maxPinnedImageBytes = MAX_PINNED_IMAGE_BYTES,
+        maxMemoryImageBytes = MAX_MEMORY_IMAGE_BYTES,
+    } = {}
+) {
     if (!candidate || !candidate.hash || !candidate.kind)
         return {items: Array.isArray(items) ? [...items] : [], evictedImageFiles: []};
 
@@ -85,14 +198,23 @@ export function addClipItem(items = [], candidate, {maxHistory = 100} = {}) {
     }
 
     const evictedImageFiles = [];
-    const pinned = [];
+    const pinnedRaw = [];
     const unpinned = [];
 
     for (const item of next) {
         if (item.pinned)
-            pinned.push(item);
+            pinnedRaw.push(item);
         else
             unpinned.push(item);
+    }
+
+    const {keptPinned, overflowImages} = splitPinnedImagesByLimit(pinnedRaw, {
+        maxPinnedImages,
+        maxPinnedImageBytes,
+    });
+    for (const overflow of overflowImages) {
+        if (overflow.imageFile)
+            evictedImageFiles.push(overflow.imageFile);
     }
 
     if (unpinned.length > limit) {
@@ -103,30 +225,68 @@ export function addClipItem(items = [], candidate, {maxHistory = 100} = {}) {
         }
     }
 
-    const merged = [...pinned, ...unpinned].sort((a, b) => {
+    const merged = [...keptPinned, ...unpinned].sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned))
             return a.pinned ? -1 : 1;
         return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
     });
 
-    return {items: merged, evictedImageFiles};
+    const budgeted = enforceImageMemoryBudget(merged, {maxMemoryImageBytes});
+
+    return {items: budgeted, evictedImageFiles};
 }
 
 /**
- * Toggles the pinned status of an entry by id.
+ * Toggles the pinned status of an entry by id while enforcing pinned image
+ * count and total byte bounds (oldest pinned images are unpinned when over cap).
  *
  * @param {Array<object>} items
  * @param {string} id
+ * @param {object} [options]
+ * @param {number} [options.maxPinnedImages=MAX_PINNED_IMAGES]
+ * @param {number} [options.maxPinnedImageBytes=MAX_PINNED_IMAGE_BYTES]
  * @returns {Array<object>}
  */
-export function togglePinItem(items = [], id) {
-    return items
-        .map(item => (item.id === id ? {...item, pinned: !item.pinned} : item))
-        .sort((a, b) => {
-            if (Boolean(a.pinned) !== Boolean(b.pinned))
-                return a.pinned ? -1 : 1;
-            return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-        });
+export function togglePinItem(
+    items = [],
+    id,
+    {
+        maxPinnedImages = MAX_PINNED_IMAGES,
+        maxPinnedImageBytes = MAX_PINNED_IMAGE_BYTES,
+    } = {}
+) {
+    let newlyPinnedId = null;
+    const toggled = items.map(item => {
+        if (item.id !== id)
+            return item;
+        const nextPinned = !item.pinned;
+        if (nextPinned)
+            newlyPinnedId = item.id;
+        return {...item, pinned: nextPinned};
+    });
+
+    const pinnedRaw = [];
+    const unpinned = [];
+    for (const item of toggled) {
+        if (item.pinned)
+            pinnedRaw.push(item);
+        else
+            unpinned.push(item);
+    }
+
+    const {keptPinned, overflowImages} = splitPinnedImagesByLimit(pinnedRaw, {
+        maxPinnedImages,
+        maxPinnedImageBytes,
+        protectedId: newlyPinnedId,
+    });
+
+    const unpinnedOverflow = overflowImages.map(item => ({...item, pinned: false}));
+
+    return [...keptPinned, ...unpinned, ...unpinnedOverflow].sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned))
+            return a.pinned ? -1 : 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
 }
 
 /**
@@ -374,6 +534,8 @@ export function deserializeHistory(
         maxItems = MAX_DESERIALIZED_ITEMS,
         maxTextLength = MAX_DESERIALIZED_TEXT_LENGTH,
         maxRawBytes = MAX_DESERIALIZED_RAW_BYTES,
+        maxPinnedImages = MAX_PINNED_IMAGES,
+        maxPinnedImageBytes = MAX_PINNED_IMAGE_BYTES,
     } = {}
 ) {
     if (typeof rawJson !== 'string' || !rawJson.trim())
@@ -460,5 +622,19 @@ export function deserializeHistory(
         });
     }
 
-    return valid;
+    const pinnedRaw = [];
+    const unpinned = [];
+    for (const item of valid) {
+        if (item.pinned)
+            pinnedRaw.push(item);
+        else
+            unpinned.push(item);
+    }
+
+    const {keptPinned, overflowImages} = splitPinnedImagesByLimit(pinnedRaw, {
+        maxPinnedImages,
+        maxPinnedImageBytes,
+    });
+    const demotedOverflow = overflowImages.map(item => ({...item, pinned: false}));
+    return [...keptPinned, ...unpinned, ...demotedOverflow];
 }

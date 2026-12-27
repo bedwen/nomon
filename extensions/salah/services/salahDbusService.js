@@ -88,7 +88,7 @@ export class SalahDbusService {
             this._ownerId = Gio.bus_own_name(
                 Gio.BusType.SESSION,
                 SALAH_DBUS_NAME,
-                Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE,
+                Gio.BusNameOwnerFlags.REPLACE,
                 null,
                 null,
                 null

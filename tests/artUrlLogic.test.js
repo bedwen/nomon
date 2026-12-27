@@ -533,4 +533,164 @@ describe('logic/artUrlLogic.js - Offline-Default, SSRF Hardening & CSS Sanitizat
         assertEqual(GLib.file_test(downloadedPath, GLib.FileTest.EXISTS), false);
         GLib.rmdir(cacheDir);
     });
+
+    test('ArtLoader aborts 2-stage DNS rebinding via Soup network-event peer IP verification and sets Connection: close', async () => {
+        const tracker = new ResourceTracker();
+        const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+        const cacheDir = GLib.build_filenamev([
+            GLib.get_tmp_dir(),
+            `nomon-art-rebind-test-${GLib.get_monotonic_time()}`,
+        ]);
+        GLib.mkdir_with_parents(cacheDir, 0o700);
+
+        const mockResolver = {
+            lookup_by_name_async(host, _cancellable, cb) {
+                GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                    cb(this, {host});
+                    return GLib.SOURCE_REMOVE;
+                });
+            },
+            lookup_by_name_finish() {
+                return [{to_string: () => '93.184.216.34'}];
+            },
+        };
+
+        let nextScenario = null;
+        const observedHeaders = [];
+        const observedCancelled = [];
+
+        const makePeerConn = (ip, wrappedTls = false) => {
+            const addr = {
+                get_address: () => ({to_string: () => ip}),
+            };
+            if (wrappedTls) {
+                return {
+                    get_base_io_stream: () => ({
+                        get_remote_address: () => addr,
+                    }),
+                };
+            }
+            return {
+                get_remote_address: () => addr,
+            };
+        };
+
+        const mockSoup = {
+            MessageFlags: {NO_REDIRECT: 1},
+            Session: class MockSoupSession {
+                constructor() {}
+                abort() {}
+                send_async(msg, _priority, cancellable, callback) {
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                        const scenario = nextScenario;
+                        if (scenario?.event !== undefined)
+                            msg._emitNetworkEvent(scenario.event, scenario.conn);
+                        observedCancelled.push(Boolean(cancellable?.is_cancelled()));
+                        callback(this, {msg, cancellable});
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+                send_finish(res) {
+                    if (res.cancellable?.is_cancelled())
+                        throw new Gio.IOErrorEnum({code: Gio.IOErrorEnum.CANCELLED, message: 'Cancelled'});
+                    return Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(pngBytes));
+                }
+            },
+            Message: {
+                new(_method, _url) {
+                    const headers = new Map();
+                    const handlers = new Map();
+                    let nextHandlerId = 1;
+                    return {
+                        set_flags() {},
+                        get_request_headers() {
+                            return {
+                                replace(k, v) {
+                                    headers.set(k.toLowerCase(), v);
+                                    observedHeaders.push([k.toLowerCase(), v]);
+                                },
+                                get_one(k) {
+                                    return headers.get(k.toLowerCase()) ?? null;
+                                },
+                            };
+                        },
+                        get_response_headers() {
+                            return {get_one: () => null};
+                        },
+                        get_status() {
+                            return 200;
+                        },
+                        connect(signal, fn) {
+                            const id = nextHandlerId++;
+                            handlers.set(id, {signal, fn});
+                            return id;
+                        },
+                        disconnect(id) {
+                            handlers.delete(id);
+                        },
+                        _emitNetworkEvent(event, conn) {
+                            for (const h of handlers.values()) {
+                                if (h.signal === 'network-event')
+                                    h.fn(this, event, conn);
+                            }
+                        },
+                    };
+                },
+            },
+        };
+
+        const loader = new ArtLoader(tracker, {
+            allowRemote: true,
+            cacheDir,
+            resolver: mockResolver,
+            soupLoader: async () => mockSoup,
+        });
+
+        try {
+            // 1. Rebound peer IP on CONNECTED (127.0.0.1 != resolved 93.184.216.34) is aborted fail-closed
+            nextScenario = {event: 3, conn: makePeerConn('127.0.0.1', false)};
+            assertEqual(await loader.resolve('https://rebind2.example.com/a.png'), null);
+            assertEqual(observedCancelled[observedCancelled.length - 1], true,
+                'CONNECTED peer IP mismatch must cancel the per-request cancellable immediately');
+
+            // 2. Rebound peer IP on TLS_HANDSHAKING via wrapped TLS stream (10.0.0.1) is aborted fail-closed
+            nextScenario = {event: 6, conn: makePeerConn('10.0.0.1', true)};
+            assertEqual(await loader.resolve('https://rebind2.example.com/b.png'), null);
+            assertEqual(observedCancelled[observedCancelled.length - 1], true,
+                'TLS_HANDSHAKING peer IP mismatch must cancel the per-request cancellable immediately');
+
+            // 3. Missing/uninspectable peer address is aborted fail-closed
+            nextScenario = {event: 3, conn: {}};
+            assertEqual(await loader.resolve('https://rebind2.example.com/c.png'), null);
+            assertEqual(observedCancelled[observedCancelled.length - 1], true,
+                'Uninspectable peer connection must fail closed');
+
+            // Verify Connection: close was set on every request
+            assert(
+                observedHeaders.some(([k, v]) => k === 'connection' && v === 'close'),
+                'ArtLoader must set Connection: close to prevent pooled-socket reuse across rebinding'
+            );
+
+            // 4. Matching validated public peer IP succeeds
+            nextScenario = {event: 6, conn: makePeerConn('93.184.216.34', true)};
+            const okUri = await loader.resolve('https://rebind2.example.com/ok.png');
+            assert(okUri !== null && okUri.startsWith('file://'),
+                'Matching validated public peer IP should succeed');
+            assertEqual(observedCancelled[observedCancelled.length - 1], false);
+        } finally {
+            tracker.dispose();
+            await sleep(40);
+            try {
+                const dir = Gio.File.new_for_path(cacheDir);
+                const enumerator = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+                let child;
+                while ((child = enumerator.next_file(null)) !== null)
+                    GLib.unlink(GLib.build_filenamev([cacheDir, child.get_name()]));
+                enumerator.close(null);
+            } catch {
+                // Ignore
+            }
+            GLib.rmdir(cacheDir);
+        }
+    });
 });

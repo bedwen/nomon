@@ -48,7 +48,7 @@ import {
     serializeStateIfChanged,
     togglePinItem,
 } from '../extensions/shelf/logic/shelfStoreLogic.js';
-import {ShelfDbusService} from '../extensions/shelf/services/shelfDbusService.js';
+import {OPEN_PREFERENCES_COOLDOWN_MS, ShelfDbusService} from '../extensions/shelf/services/shelfDbusService.js';
 import {ShelfManagerService} from '../extensions/shelf/services/shelfManagerService.js';
 import {ShelfStorageService} from '../extensions/shelf/services/shelfStorageService.js';
 import {
@@ -1348,10 +1348,13 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             'Drop overlay _endDrag() must defensively hide _dropStrip on drop as well as cancel'
         );
 
-        // ShelfDbusService must not allow local bus name hijacking
+        // ShelfDbusService and SalahDbusService must not allow local bus name hijacking
         const shelfDbusSrc = readRepoFile('extensions', 'shelf', 'services', 'shelfDbusService.js');
         assert(!shelfDbusSrc.includes('ALLOW_REPLACEMENT'),
             'ShelfDbusService must not pass ALLOW_REPLACEMENT to Gio.bus_own_name()');
+        const salahDbusSrc = readRepoFile('extensions', 'salah', 'services', 'salahDbusService.js');
+        assert(!salahDbusSrc.includes('ALLOW_REPLACEMENT'),
+            'SalahDbusService must not pass ALLOW_REPLACEMENT to Gio.bus_own_name()');
 
         // ShelfExtensionService must pin outgoing calls and verify g-signal sender against localUniqueName
         assert(islandShelfSvc.includes('this._pinnedBusName = localUniqueName'),
@@ -1439,5 +1442,102 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             'shelf/prefs.js must mark Reset response as DESTRUCTIVE');
         assert(prefsSrc.includes("window.connect('destroy'"),
             'shelf/prefs.js must disconnect GSettings signal IDs on window destroy');
+    });
+
+    test('ShelfDbusService enforces local shell sender verification and rate limits on ActivateItemAsync and OpenPreferencesAsync', async () => {
+        const tracker = new ResourceTracker();
+        let nowMs = 10_000;
+        let localUniqueName = ':1.42';
+        const activated = [];
+        let openPrefsCalls = 0;
+
+        const makeInvocation = sender => {
+            const results = [];
+            let resolveDone;
+            const done = new Promise(resolve => {
+                resolveDone = resolve;
+            });
+            return {
+                get_sender: () => sender,
+                return_value(variant) {
+                    results.push(variant ? variant.deep_unpack() : null);
+                    resolveDone();
+                },
+                results,
+                done,
+            };
+        };
+
+        try {
+            const svc = new ShelfDbusService(tracker, {
+                autoExport: false,
+                nowMs: () => nowMs,
+                getLocalUniqueName: () => localUniqueName,
+                maxMutationsPerWindow: 4,
+                rateWindowMs: 1000,
+                maxConcurrentMutations: 1,
+                openPreferencesCooldownMs: OPEN_PREFERENCES_COOLDOWN_MS,
+                onActivateItem: async itemId => {
+                    activated.push(itemId);
+                    return true;
+                },
+                onOpenPreferences: () => {
+                    openPrefsCalls += 1;
+                },
+            });
+
+            // 1. External sender is rejected on both ActivateItemAsync and OpenPreferencesAsync
+            const extAct = makeInvocation(':1.999');
+            await svc._impl.ActivateItemAsync(['item-1'], extAct);
+            assertDeepEqual(extAct.results, [[false]]);
+            assertEqual(activated.length, 0);
+
+            const extPrefs = makeInvocation(':1.999');
+            svc._impl.OpenPreferencesAsync([], extPrefs);
+            assertDeepEqual(extPrefs.results, [[false]]);
+            assertEqual(openPrefsCalls, 0);
+
+            // 2. Missing sender is rejected fail-closed
+            const nullSenderAct = makeInvocation(null);
+            await svc._impl.ActivateItemAsync(['item-1'], nullSenderAct);
+            assertDeepEqual(nullSenderAct.results, [[false]]);
+            assertEqual(activated.length, 0);
+
+            // 3. Null localUniqueName fails closed even when sender is present
+            localUniqueName = null;
+            const noLocalAct = makeInvocation(':1.42');
+            await svc._impl.ActivateItemAsync(['item-1'], noLocalAct);
+            assertDeepEqual(noLocalAct.results, [[false]]);
+            const noLocalPrefs = makeInvocation(':1.42');
+            svc._impl.OpenPreferencesAsync([], noLocalPrefs);
+            assertEqual(openPrefsCalls, 0);
+
+            // 4. Matching local shell sender succeeds
+            localUniqueName = ':1.42';
+            const okAct = makeInvocation(':1.42');
+            svc._impl.ActivateItemAsync(['item-1'], okAct);
+            await okAct.done;
+            await Promise.resolve();
+            await Promise.resolve();
+            assertDeepEqual(okAct.results, [[true]]);
+            assertDeepEqual(activated, ['item-1']);
+
+            // 5. OpenPreferencesAsync succeeds once, then respects 1500ms cooldown
+            const okPrefs1 = makeInvocation(':1.42');
+            svc._impl.OpenPreferencesAsync([], okPrefs1);
+            assertEqual(openPrefsCalls, 1);
+
+            nowMs += 500;
+            const throttledPrefs = makeInvocation(':1.42');
+            svc._impl.OpenPreferencesAsync([], throttledPrefs);
+            assertEqual(openPrefsCalls, 1, 'OpenPreferencesAsync must be throttled within cooldown window');
+
+            nowMs += OPEN_PREFERENCES_COOLDOWN_MS;
+            const okPrefs2 = makeInvocation(':1.42');
+            svc._impl.OpenPreferencesAsync([], okPrefs2);
+            assertEqual(openPrefsCalls, 2, 'OpenPreferencesAsync must succeed after cooldown elapses');
+        } finally {
+            tracker.dispose();
+        }
     });
 });

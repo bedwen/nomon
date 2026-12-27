@@ -8,6 +8,7 @@
  */
 
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -18,12 +19,98 @@ import {
     formatPreviewText,
     preparePasteText,
 } from '../logic/clipClassifier.js';
-import {computeSimpleHash} from '../logic/clipStore.js';
+import {computeSimpleHash, MAX_MEMORY_IMAGE_BYTES} from '../logic/clipStore.js';
 import {selectTextMimeCandidates, shouldIgnoreCapture} from '../logic/privacyFilter.js';
 
 const textDecoder = new TextDecoder('utf-8');
 const textEncoder = new TextEncoder();
 const TRANSFER_TIMEOUT_MS = 2000;
+const DEFAULT_MAX_STREAM_BYTES = 20 * 1024 * 1024;
+
+const BoundedClipboardOutputStream = GObject.registerClass({
+    Implements: [Gio.PollableOutputStream],
+}, class BoundedClipboardOutputStream extends Gio.OutputStream {
+    _init(maxBytes, cancellable = null) {
+        super._init();
+        this._maxBytes = Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : 0;
+        this._cancellable = cancellable;
+        this._chunks = [];
+        this._totalBytes = 0;
+        this._exceeded = false;
+    }
+
+    get exceeded() {
+        return this._exceeded;
+    }
+
+    get totalBytes() {
+        return this._totalBytes;
+    }
+
+    _appendChunk(buffer, cancellable) {
+        if (cancellable?.is_cancelled() || this._cancellable?.is_cancelled()) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Clipboard transfer cancelled',
+            });
+        }
+
+        const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+        if (this._totalBytes + bytes.length > this._maxBytes) {
+            this._exceeded = true;
+            this._chunks = [];
+            this._totalBytes = 0;
+            try {
+                this._cancellable?.cancel();
+            } catch {
+                // Already cancelled
+            }
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.NO_SPACE,
+                message: `Clipboard payload exceeded maximum size of ${this._maxBytes} bytes`,
+            });
+        }
+
+        if (bytes.length > 0) {
+            this._chunks.push(bytes.slice());
+            this._totalBytes += bytes.length;
+        }
+        return bytes.length;
+    }
+
+    vfunc_can_poll() {
+        return true;
+    }
+
+    vfunc_is_writable() {
+        return !this._exceeded;
+    }
+
+    vfunc_write_nonblocking(buffer, cancellable) {
+        return this._appendChunk(buffer, cancellable);
+    }
+
+    vfunc_create_source(cancellable) {
+        return Gio.pollable_source_new_full(this, null, cancellable);
+    }
+
+    vfunc_write_fn(buffer, cancellable) {
+        return this._appendChunk(buffer, cancellable);
+    }
+
+    toBytes() {
+        if (this._exceeded || this._totalBytes === 0)
+            return null;
+        const merged = new Uint8Array(this._totalBytes);
+        let offset = 0;
+        for (const chunk of this._chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.length;
+        }
+        this._chunks = [];
+        return GLib.Bytes.new(merged);
+    }
+});
 
 function generateItemId() {
     return `${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffff).toString(16)}`;
@@ -58,12 +145,59 @@ export class ClipboardMonitorService {
         this._debounceTimerId = 0;
         this._ignoreNextOwnerChange = false;
         this._captureSeq = 0;
+        this._maxMemoryImageBytes = MAX_MEMORY_IMAGE_BYTES;
+        this._memoryImageBuffers = new Map(); // hash -> {item, byteSize}
+        this._memoryImageTotalBytes = 0;
 
         this._tracker.addCleanup(() => {
             this._cancelDebounceTimer();
             this._cancelActiveTransfer();
+            this._clearMemoryImageBuffers();
         });
         this._connectSelectionListener();
+    }
+
+    _clearMemoryImageBuffers() {
+        for (const entry of this._memoryImageBuffers.values()) {
+            if (entry?.item)
+                entry.item.imageBytes = null;
+        }
+        this._memoryImageBuffers.clear();
+        this._memoryImageTotalBytes = 0;
+    }
+
+    _trackMemoryImageBuffer(item) {
+        if (!item || !item.imageBytes || !item.hash)
+            return;
+
+        const size = typeof item.imageBytes.get_size === 'function'
+            ? item.imageBytes.get_size()
+            : (item.byteSize ?? 0);
+
+        if (!Number.isFinite(size) || size <= 0 || size > this._maxMemoryImageBytes) {
+            item.imageBytes = null;
+            return;
+        }
+
+        const existing = this._memoryImageBuffers.get(item.hash);
+        if (existing) {
+            this._memoryImageTotalBytes = Math.max(0, this._memoryImageTotalBytes - existing.byteSize);
+            this._memoryImageBuffers.delete(item.hash);
+        }
+
+        this._memoryImageBuffers.set(item.hash, {item, byteSize: size});
+        this._memoryImageTotalBytes += size;
+
+        while (this._memoryImageTotalBytes > this._maxMemoryImageBytes && this._memoryImageBuffers.size > 0) {
+            const oldestKey = this._memoryImageBuffers.keys().next().value;
+            const oldest = this._memoryImageBuffers.get(oldestKey);
+            this._memoryImageBuffers.delete(oldestKey);
+            if (oldest) {
+                this._memoryImageTotalBytes = Math.max(0, this._memoryImageTotalBytes - oldest.byteSize);
+                if (oldest.item && oldest.item !== item)
+                    oldest.item.imageBytes = null;
+            }
+        }
     }
 
     _cancelDebounceTimer() {
@@ -134,7 +268,7 @@ export class ClipboardMonitorService {
     _getContentAsync(
         mimeType,
         maxBytes = -1,
-        {timeoutMs = TRANSFER_TIMEOUT_MS, allowClipboardFallback = true} = {}
+        {timeoutMs = TRANSFER_TIMEOUT_MS, allowClipboardFallback = true, onExceeded = null} = {}
     ) {
         return new Promise(resolve => {
             if (this._tracker.disposed) {
@@ -188,27 +322,34 @@ export class ClipboardMonitorService {
             const selection = global.display?.get_selection?.();
             if (selection && typeof selection.transfer_async === 'function') {
                 try {
-                    stream = Gio.MemoryOutputStream.new_resizable();
-                    const transferLimit = maxBytes > 0 && Number.isFinite(maxBytes)
-                        ? maxBytes + 1
-                        : -1;
+                    const streamLimit = Number.isFinite(maxBytes) && maxBytes > 0
+                        ? Math.floor(maxBytes)
+                        : DEFAULT_MAX_STREAM_BYTES;
+                    stream = new BoundedClipboardOutputStream(streamLimit, transferCancellable);
                     selection.transfer_async(
                         Meta.SelectionType.SELECTION_CLIPBOARD,
                         mimeType,
-                        transferLimit,
+                        streamLimit + 1,
                         stream,
                         transferCancellable,
                         (sourceSelection, res) => {
                             try {
                                 sourceSelection.transfer_finish(res);
+                                if (stream.exceeded) {
+                                    onExceeded?.();
+                                    settle(null);
+                                    return;
+                                }
                                 if (this._tracker.disposed || transferCancellable.is_cancelled()) {
                                     settle(null);
                                     return;
                                 }
                                 stream.close(null);
-                                const bytes = stream.steal_as_bytes();
+                                const bytes = stream.toBytes();
                                 settle(bytes && bytes.get_size() > 0 ? bytes : null);
                             } catch {
+                                if (stream?.exceeded)
+                                    onExceeded?.();
                                 settle(null);
                             } finally {
                                 closeStreamSafely();
@@ -301,11 +442,17 @@ export class ClipboardMonitorService {
         if (selection && typeof selection.transfer_async === 'function') {
             const candidates = selectTextMimeCandidates(mimeTypes);
             for (const mime of candidates) {
+                let exceeded = false;
                 const bytes = await this._getContentAsync(mime, maxTextBytes, {
                     allowClipboardFallback: false,
+                    onExceeded: () => {
+                        exceeded = true;
+                    },
                 });
                 if (isStale())
                     return {stale: true, oversized: false, text: null, byteSize: 0};
+                if (exceeded)
+                    return {stale: false, oversized: true, text: null, byteSize: maxTextBytes + 1};
                 if (!bytes)
                     continue;
 
@@ -404,7 +551,7 @@ export class ClipboardMonitorService {
                     return;
             }
 
-            this._onItemCaptured?.({
+            const capturedItem = {
                 id,
                 kind: 'image',
                 text: '',
@@ -419,7 +566,11 @@ export class ClipboardMonitorService {
                 pinned: false,
                 byteSize: size,
                 hash,
-            });
+            };
+            if (!persistHistory)
+                this._trackMemoryImageBuffer(capturedItem);
+
+            this._onItemCaptured?.(capturedItem);
             return;
         }
 
@@ -515,6 +666,11 @@ export class ClipboardMonitorService {
             let bytes = item.imageBytes ?? null;
             if (bytes && typeof bytes.get_size === 'function' && bytes.get_size() <= 0)
                 bytes = null;
+            if (bytes && item.hash && this._memoryImageBuffers.has(item.hash)) {
+                const entry = this._memoryImageBuffers.get(item.hash);
+                this._memoryImageBuffers.delete(item.hash);
+                this._memoryImageBuffers.set(item.hash, entry);
+            }
             if (!bytes && item.imageFile) {
                 const maxImageBytes = this._settings?.get_int('max-image-bytes');
                 bytes = await this._storage.loadImageBytes(

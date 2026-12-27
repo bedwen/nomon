@@ -28,10 +28,14 @@ import {
     preparePasteText,
 } from '../extensions/clip/logic/clipClassifier.js';
 import {
+    MAX_MEMORY_IMAGE_BYTES,
+    MAX_PINNED_IMAGE_BYTES,
+    MAX_PINNED_IMAGES,
     addClipItem,
     clearUnpinnedItems,
     computeSimpleHash,
     deserializeHistory,
+    enforceImageMemoryBudget,
     filterClipItems,
     findOrphanImageFiles,
     removeClipItem,
@@ -1339,5 +1343,172 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
         } finally {
             removeRecursive(tmpRoot);
         }
+    });
+
+    test('ClipStorageService rejects symlinked directories and symlinked image files across read, write, delete, and cleanup', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-clip-symlink-sec-XXXXXX');
+        const removeRecursive = dirPath => {
+            const file = Gio.File.new_for_path(dirPath);
+            try {
+                const info = file.query_info(
+                    'standard::type,standard::is-symlink',
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                    null
+                );
+                if (!info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY) {
+                    const enumerator = file.enumerate_children(
+                        'standard::name',
+                        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                        null
+                    );
+                    let child;
+                    while ((child = enumerator.next_file(null)) !== null)
+                        removeRecursive(GLib.build_filenamev([dirPath, child.get_name()]));
+                    enumerator.close(null);
+                }
+                file.delete(null);
+            } catch {
+                // Ignore
+            }
+        };
+
+        try {
+            const victimDir = GLib.build_filenamev([tmpRoot, 'victim']);
+            GLib.mkdir_with_parents(victimDir, 0o700);
+            const victimFile = GLib.build_filenamev([victimDir, 'keep.png']);
+            const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]);
+            GLib.file_set_contents(victimFile, pngBytes);
+
+            // 1. Real baseDir with symlinked images/ directory
+            const baseA = GLib.build_filenamev([tmpRoot, 'base-a']);
+            GLib.mkdir_with_parents(baseA, 0o700);
+            Gio.File.new_for_path(GLib.build_filenamev([baseA, 'images'])).make_symbolic_link(victimDir, null);
+
+            const storageA = new ClipStorageService({baseDir: baseA});
+            let saveImgRejected = false;
+            try {
+                await storageA.saveImageBytes('new.png', new GLib.Bytes(pngBytes));
+            } catch {
+                saveImgRejected = true;
+            }
+            assertEqual(saveImgRejected, true,
+                'saveImageBytes must refuse symlinked images directory');
+            assertEqual(GLib.file_test(GLib.build_filenamev([victimDir, 'new.png']), GLib.FileTest.EXISTS), false,
+                'saveImageBytes must not write into symlinked victim directory');
+            const deletedA = await storageA.deleteImages(['keep.png']);
+            assertEqual(deletedA.length, 0, 'deleteImages must refuse symlinked images directory');
+            const cleanedA = await storageA.cleanupOrphanImages(new Set());
+            assertEqual(cleanedA.length, 0, 'cleanupOrphanImages must refuse symlinked images directory');
+            assertEqual(GLib.file_test(victimFile, GLib.FileTest.EXISTS), true,
+                'Victim file outside symlinked images directory must remain untouched');
+
+            // 2. Real baseDir and real images/ containing a symlinked image file
+            const baseB = GLib.build_filenamev([tmpRoot, 'base-b']);
+            const storageB = new ClipStorageService({baseDir: baseB});
+            assertEqual(await storageB.saveImageBytes('real.png', new GLib.Bytes(pngBytes)), 'real.png');
+            const linkPath = storageB.getImagePath('link.png');
+            Gio.File.new_for_path(linkPath).make_symbolic_link(victimFile, null);
+            const deletedB = await storageB.deleteImages(['link.png', 'real.png']);
+            assertDeepEqual(deletedB, ['real.png'], 'deleteImages must skip symlinked file and delete regular file');
+            assertEqual(GLib.file_test(victimFile, GLib.FileTest.EXISTS), true,
+                'Victim file pointed to by symlink must remain untouched');
+
+            // 3. Symlinked baseDir is rejected on saveHistory / loadHistory
+            const baseLink = GLib.build_filenamev([tmpRoot, 'base-link']);
+            Gio.File.new_for_path(baseLink).make_symbolic_link(victimDir, null);
+            const storageC = new ClipStorageService({baseDir: baseLink});
+            let saveHistRejected = false;
+            try {
+                await storageC.saveHistory([]);
+            } catch {
+                saveHistRejected = true;
+            }
+            assertEqual(saveHistRejected, true, 'saveHistory must refuse symlinked baseDir');
+            assertDeepEqual(await storageC.loadHistory(), [],
+                'loadHistory must refuse symlinked baseDir and return empty array');
+        } finally {
+            removeRecursive(tmpRoot);
+        }
+    });
+
+    test('clipboardMonitorService uses BoundedClipboardOutputStream and clipStore enforces RAM and pinned image budgets', async () => {
+        const monitorSrc = await readTextFile('extensions/clip/services/clipboardMonitorService.js');
+        assert(monitorSrc.includes('BoundedClipboardOutputStream'),
+            'clipboardMonitorService must stream clipboard payloads via BoundedClipboardOutputStream');
+        assert(!monitorSrc.includes('MemoryOutputStream.new_resizable'),
+            'clipboardMonitorService must not use unbounded Gio.MemoryOutputStream.new_resizable()');
+        assert(monitorSrc.includes('_memoryImageBuffers') && monitorSrc.includes('MAX_MEMORY_IMAGE_BYTES'),
+            'clipboardMonitorService must bound in-memory image buffers');
+
+        // 1. RAM image memory budget evicts oldest imageBytes while preserving metadata
+        const makeImg = (id, size, pinned = false, updatedAt = 1) => ({
+            id,
+            kind: 'image',
+            text: '',
+            preview: `Image ${id}`,
+            imageFile: null,
+            imageBytes: new GLib.Bytes(new Uint8Array(size)),
+            byteSize: size,
+            pinned,
+            hash: `h-${id}`,
+            updatedAt,
+        });
+
+        let items = [];
+        items = addClipItem(items, makeImg('i1', 100, false, 1), {maxHistory: 10, maxMemoryImageBytes: 250}).items;
+        items = addClipItem(items, makeImg('i2', 100, false, 2), {maxHistory: 10, maxMemoryImageBytes: 250}).items;
+        items = addClipItem(items, makeImg('i3', 100, false, 3), {maxHistory: 10, maxMemoryImageBytes: 250}).items;
+
+        const byId = id => items.find(i => i.id === id);
+        assert(byId('i3').imageBytes !== null, 'Newest image keeps imageBytes');
+        assert(byId('i2').imageBytes !== null, 'Second newest image keeps imageBytes');
+        assertEqual(byId('i1').imageBytes, null, 'Oldest imageBytes must be evicted when RAM budget is exceeded');
+
+        // Direct enforceImageMemoryBudget sanity check
+        const budgeted = enforceImageMemoryBudget([
+            makeImg('a', 60, false, 2),
+            makeImg('b', 60, false, 1),
+        ], {maxMemoryImageBytes: 100});
+        assert(budgeted[0].imageBytes !== null, 'First image within budget retains imageBytes');
+        assertEqual(budgeted[1].imageBytes, null, 'Overflow image has imageBytes cleared');
+
+        // 2. Pinned image count cap and byte cap enforced in togglePinItem, addClipItem, and deserializeHistory
+        assert(MAX_PINNED_IMAGES > 0 && MAX_PINNED_IMAGE_BYTES > 0 && MAX_MEMORY_IMAGE_BYTES > 0);
+        let pinItems = [
+            makeImg('p1', 100, true, 1),
+            makeImg('p2', 100, true, 2),
+            makeImg('u1', 100, false, 3),
+        ];
+        // Exceeding maxPinnedImages (2) keeps newly pinned item and unpins oldest pinned image
+        const afterPinCount = togglePinItem(pinItems, 'u1', {maxPinnedImages: 2, maxPinnedImageBytes: 1000});
+        assertEqual(afterPinCount.filter(i => i.pinned).length, 2,
+            'togglePinItem must cap total pinned images at maxPinnedImages');
+        assertEqual(afterPinCount.find(i => i.id === 'u1').pinned, true,
+            'Newly pinned item should remain pinned');
+        assertEqual(afterPinCount.find(i => i.id === 'p1').pinned, false,
+            'Oldest pinned image should be unpinned when maxPinnedImages is exceeded');
+
+        // Exceeding maxPinnedImageBytes (150) keeps newly pinned item and unpins oldest pinned image
+        const afterPinBytes = togglePinItem([
+            makeImg('p1', 100, true, 1),
+            makeImg('u1', 100, false, 2),
+        ], 'u1', {maxPinnedImages: 10, maxPinnedImageBytes: 150});
+        assertEqual(afterPinBytes.filter(i => i.pinned).length, 1,
+            'togglePinItem must cap total pinned image bytes at maxPinnedImageBytes');
+        assertEqual(afterPinBytes.find(i => i.id === 'u1').pinned, true);
+        assertEqual(afterPinBytes.find(i => i.id === 'p1').pinned, false);
+
+        // deserializeHistory unpins excess pinned images beyond caps
+        const rawPinned = JSON.stringify({
+            version: 1,
+            items: [
+                {id: 'd1', kind: 'image', imageFile: 'd1.png', byteSize: 100, pinned: true, hash: 'd1', updatedAt: 3},
+                {id: 'd2', kind: 'image', imageFile: 'd2.png', byteSize: 100, pinned: true, hash: 'd2', updatedAt: 2},
+                {id: 'd3', kind: 'image', imageFile: 'd3.png', byteSize: 100, pinned: true, hash: 'd3', updatedAt: 1},
+            ],
+        });
+        const restoredPinned = deserializeHistory(rawPinned, {maxPinnedImages: 2, maxPinnedImageBytes: 250});
+        assertEqual(restoredPinned.filter(i => i.pinned).length, 2,
+            'deserializeHistory must cap pinned images at maxPinnedImages');
     });
 });

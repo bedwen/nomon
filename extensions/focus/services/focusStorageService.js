@@ -7,9 +7,15 @@
  * never overwrite each other.
  */
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {ensureDirectoryAsync, readTextFile, writeTextFile} from '../lib/shared/async.js';
+import {
+    ensureDirectoryAsync,
+    isRealDirectoryAsync,
+    readTextFile,
+    writeTextFile,
+} from '../lib/shared/async.js';
 import {
     appendSession,
     deserializeSessions,
@@ -25,7 +31,6 @@ export class FocusStorageService {
         const dataDir = GLib.get_user_data_dir();
         this._baseDir = GLib.build_filenamev([dataDir, 'nomon-focus']);
         this._sessionsPath = GLib.build_filenamev([this._baseDir, 'sessions.json']);
-        this._dirReady = false;
         this._queue = Promise.resolve();
         this._disposed = false;
 
@@ -39,16 +44,24 @@ export class FocusStorageService {
     }
 
     async _ensureDir(cancellable = null) {
-        if (this._dirReady)
-            return;
         await ensureDirectoryAsync(this._baseDir, cancellable, OWNER_DIR_MODE);
-        this._dirReady = true;
+        const dirSafe = await isRealDirectoryAsync(this._baseDir, cancellable);
+        if (!dirSafe) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.PERMISSION_DENIED,
+                message: 'Refusing to write inside symlinked Focus storage directory',
+            });
+        }
     }
 
     async loadSessions(cancellable = null) {
         try {
+            const dirSafe = await isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!dirSafe || cancellable?.is_cancelled())
+                return [];
             const raw = await readTextFile(this._sessionsPath, cancellable, {
                 maxBytes: MAX_SESSIONS_FILE_BYTES,
+                noFollowSymlinks: true,
             });
             return deserializeSessions(raw);
         } catch {

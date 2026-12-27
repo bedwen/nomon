@@ -163,6 +163,72 @@ function resolveHostAddressesAsync(resolver, host, cancellable) {
     });
 }
 
+function normalizeIpAddress(rawIp) {
+    if (typeof rawIp !== 'string')
+        return null;
+    let trimmed = rawIp.trim();
+    if (!trimmed)
+        return null;
+    if (trimmed.startsWith('[') && trimmed.endsWith(']'))
+        trimmed = trimmed.slice(1, -1).trim();
+    if (!trimmed)
+        return null;
+
+    try {
+        const inet = Gio.InetAddress.new_from_string(trimmed);
+        if (inet) {
+            const canonical = inet.to_string();
+            if (typeof canonical === 'string' && canonical)
+                return canonical.toLowerCase();
+        }
+    } catch {
+        // Fall through to lowercased trimmed string
+    }
+
+    return trimmed.toLowerCase();
+}
+
+function extractPeerIp(connection) {
+    if (!connection)
+        return null;
+
+    let remoteAddress = null;
+    if (typeof connection.get_remote_address === 'function') {
+        try {
+            remoteAddress = connection.get_remote_address();
+        } catch {
+            remoteAddress = null;
+        }
+    }
+
+    if (!remoteAddress && typeof connection.get_base_io_stream === 'function') {
+        try {
+            const baseStream = connection.get_base_io_stream();
+            if (typeof baseStream?.get_remote_address === 'function')
+                remoteAddress = baseStream.get_remote_address();
+        } catch {
+            remoteAddress = null;
+        }
+    }
+
+    if (!remoteAddress)
+        return null;
+
+    let inetAddress = remoteAddress;
+    if (typeof remoteAddress.get_address === 'function') {
+        try {
+            inetAddress = remoteAddress.get_address();
+        } catch {
+            return null;
+        }
+    }
+
+    const rawIp = typeof inetAddress === 'string'
+        ? inetAddress
+        : (typeof inetAddress?.to_string === 'function' ? inetAddress.to_string() : '');
+    return normalizeIpAddress(rawIp);
+}
+
 function ensureCacheDirAsync(cacheDir, cancellable) {
     return new Promise((resolve, reject) => {
         const dirFile = Gio.File.new_for_path(cacheDir);
@@ -471,6 +537,7 @@ export class ArtLoader {
         localFileFactory = uri => Gio.File.new_for_uri(uri),
         resolver = null,
         httpTransport = null,
+        soupLoader = loadSoup3,
         validateLocalFiles = undefined,
         validateMagicBytes = undefined,
         cleanupStaleOnInit = undefined,
@@ -489,6 +556,7 @@ export class ArtLoader {
         this._localFileFactory = localFileFactory;
         this._resolver = resolver;
         this._httpTransport = httpTransport;
+        this._soupLoader = typeof soupLoader === 'function' ? soupLoader : loadSoup3;
         this._useLegacyFileFactory = hasLegacyFileFactory;
         this._validateLocalFiles = validateLocalFiles ?? !hasLegacyFileFactory;
         this._validateMagicBytes = validateMagicBytes ?? !hasLegacyFileFactory;
@@ -634,28 +702,38 @@ export class ArtLoader {
     async _resolveAndValidateHost(host, cancellable) {
         const resolver = this._resolver ?? Gio.Resolver.get_default();
         if (!resolver || typeof resolver.lookup_by_name_async !== 'function')
-            return false;
+            return null;
 
         try {
             const addresses = await resolveHostAddressesAsync(resolver, host, cancellable);
             if (!addresses || addresses.length === 0)
-                return false;
+                return null;
 
+            const validatedIps = new Set();
             for (const addr of addresses) {
-                const ip = typeof addr === 'string'
+                const rawIp = typeof addr === 'string'
                     ? addr.trim()
                     : (typeof addr?.to_string === 'function' ? addr.to_string() : '');
-                if (!ip || isBlockedRemoteHost(ip, ip.includes(':')))
-                    return false;
+                if (!rawIp || isBlockedRemoteHost(rawIp, rawIp.includes(':')))
+                    return null;
+
+                const normalizedIp = normalizeIpAddress(rawIp);
+                if (!normalizedIp || isBlockedRemoteHost(normalizedIp, normalizedIp.includes(':')))
+                    return null;
+
+                validatedIps.add(normalizedIp);
             }
-            return true;
+            return validatedIps.size > 0 ? validatedIps : null;
         } catch {
-            return false;
+            return null;
         }
     }
 
-    async _sendSoupRequest(url, cancellable) {
-        const Soup = await loadSoup3();
+    async _sendSoupRequest(url, cancellable, allowedIps = null) {
+        if (!(allowedIps instanceof Set) || allowedIps.size === 0)
+            return null;
+
+        const Soup = await this._soupLoader();
         if (!Soup || this._tracker.disposed || cancellable?.is_cancelled())
             return null;
 
@@ -669,25 +747,103 @@ export class ArtLoader {
         if (!msg)
             return null;
 
-        msg.set_flags(Soup.MessageFlags.NO_REDIRECT);
+        msg.set_flags?.(Soup.MessageFlags?.NO_REDIRECT ?? 0);
+        const requestHeaders = typeof msg.get_request_headers === 'function'
+            ? msg.get_request_headers()
+            : msg.request_headers;
+        requestHeaders?.replace?.('Connection', 'close');
 
-        return new Promise((resolve, reject) => {
-            this._soupSession.send_async(
-                msg,
-                GLib.PRIORITY_DEFAULT,
-                cancellable ?? null,
-                (session, res) => {
+        const requestCancellable = new Gio.Cancellable();
+        let outerCancelId = 0;
+        let networkEventId = 0;
+        let blockedByPeerCheck = false;
+
+        if (cancellable?.is_cancelled()) {
+            requestCancellable.cancel();
+            return null;
+        }
+
+        const cleanup = (inCancelCallback = false) => {
+            if (networkEventId) {
+                const id = networkEventId;
+                networkEventId = 0;
+                try {
+                    msg.disconnect?.(id);
+                } catch {
+                    // Already disconnected
+                }
+            }
+            if (outerCancelId) {
+                const id = outerCancelId;
+                outerCancelId = 0;
+                disconnectCancellableHandler?.(cancellable, id, inCancelCallback);
+            }
+        };
+
+        if (cancellable) {
+            outerCancelId = cancellable.connect(() => {
+                try {
+                    requestCancellable.cancel();
+                } catch {
+                    // Already cancelled
+                }
+            });
+        }
+
+        if (typeof msg.connect === 'function') {
+            networkEventId = msg.connect('network-event', (_message, event, connection) => {
+                // GSocketClientEvent ABI values: CONNECTED = 3, TLS_HANDSHAKING = 6
+                if (event !== 3 && event !== 6)
+                    return;
+
+                const peerIp = extractPeerIp(connection);
+                if (
+                    !peerIp ||
+                    isBlockedRemoteHost(peerIp, peerIp.includes(':')) ||
+                    !allowedIps.has(peerIp)
+                ) {
+                    blockedByPeerCheck = true;
                     try {
-                        const stream = session.send_finish(res);
-                        const status = msg.get_status();
-                        const headers = msg.get_response_headers();
-                        const location = headers ? headers.get_one('Location') : null;
-                        resolve({status, location, stream});
-                    } catch (err) {
-                        reject(err);
+                        requestCancellable.cancel();
+                    } catch {
+                        // Already cancelled
                     }
                 }
-            );
+            });
+        }
+
+        return new Promise((resolve, reject) => {
+            try {
+                this._soupSession.send_async(
+                    msg,
+                    GLib.PRIORITY_DEFAULT,
+                    requestCancellable,
+                    (session, res) => {
+                        cleanup(false);
+                        let stream = null;
+                        try {
+                            stream = session.send_finish(res);
+                            if (blockedByPeerCheck || requestCancellable.is_cancelled()) {
+                                closeStreamQuietly(stream);
+                                reject(new Error('Artwork connection blocked by peer IP validation'));
+                                return;
+                            }
+                            const status = msg.get_status();
+                            const headers = typeof msg.get_response_headers === 'function'
+                                ? msg.get_response_headers()
+                                : msg.response_headers;
+                            const location = headers ? headers.get_one('Location') : null;
+                            resolve({status, location, stream});
+                        } catch (err) {
+                            closeStreamQuietly(stream);
+                            reject(err);
+                        }
+                    }
+                );
+            } catch (err) {
+                cleanup(false);
+                reject(err);
+            }
         });
     }
 
@@ -705,13 +861,13 @@ export class ArtLoader {
             if (!parsed)
                 return null;
 
-            const dnsOk = await this._resolveAndValidateHost(parsed.host, cancellable);
-            if (!dnsOk || this._tracker.disposed || cancellable?.is_cancelled())
+            const allowedIps = await this._resolveAndValidateHost(parsed.host, cancellable);
+            if (!allowedIps || allowedIps.size === 0 || this._tracker.disposed || cancellable?.is_cancelled())
                 return null;
 
             const response = this._httpTransport
-                ? await this._httpTransport(currentUrl, cancellable)
-                : await this._sendSoupRequest(currentUrl, cancellable);
+                ? await this._httpTransport(currentUrl, cancellable, allowedIps)
+                : await this._sendSoupRequest(currentUrl, cancellable, allowedIps);
 
             if (!response || this._tracker.disposed || cancellable?.is_cancelled()) {
                 closeStreamQuietly(response?.stream);
