@@ -381,6 +381,7 @@ export function dispatchDndPayload(payload, slotIndex, {
  * to fall back to external Meta.Selection DND reads.
  */
 export function dispatchInternalDndSource(source, slotIndex, {
+    onMoveItem = null,
     onDropFileUri = null,
     onDropText = null,
     onDropImageBase64 = null,
@@ -388,6 +389,8 @@ export function dispatchInternalDndSource(source, slotIndex, {
     if (source?._shelfItem) {
         source._droppedOnShelf = true;
         const item = source._shelfItem;
+        if (typeof onMoveItem === 'function' && typeof item.id === 'string' && item.id)
+            return {handled: true, accepted: Boolean(onMoveItem(item.id, slotIndex))};
         const kind = item.kind ?? item.type;
         if (kind === 'file' && item.uri)
             return {handled: true, accepted: Boolean(onDropFileUri?.(item.uri, slotIndex))};
@@ -683,7 +686,6 @@ export function normalizeShelfRemoteState(parsed) {
                     iconName: typeof item.iconName === 'string' ? item.iconName : null,
                     uri: typeof item.uri === 'string' ? item.uri : null,
                     path: typeof item.path === 'string' ? item.path : null,
-                    text: typeof item.text === 'string' ? item.text : null,
                     isLink: Boolean(item.isLink),
                     mimeType: typeof item.mimeType === 'string' ? item.mimeType : null,
                     imageFile: typeof item.imageFile === 'string' ? item.imageFile : null,
@@ -703,4 +705,32 @@ export function normalizeShelfRemoteState(parsed) {
         isFull: items.length >= slotCount,
         items,
     };
+}
+
+/**
+ * Computes a deterministic visual/interaction signature for a Shelf slot so UI
+ * views can patch only slots whose rendered metadata actually changed.
+ *
+ * @param {object|null} item
+ * @param {number} slotIndex
+ * @returns {string}
+ */
+export function computeShelfSlotSignature(item, slotIndex) {
+    const idx = Number.isInteger(slotIndex) ? slotIndex : -1;
+    if (!item || typeof item !== 'object')
+        return `empty:${idx}`;
+
+    const kind = item.kind ?? item.type ?? 'text';
+    return JSON.stringify([
+        idx,
+        typeof item.id === 'string' ? item.id : '',
+        kind,
+        typeof item.label === 'string' ? item.label : '',
+        typeof item.preview === 'string' ? item.preview : '',
+        typeof item.iconName === 'string' ? item.iconName : '',
+        typeof item.uri === 'string' ? item.uri : '',
+        Boolean(item.isLink),
+        Boolean(item.missing),
+        Boolean(item.pinned),
+    ]);
 }

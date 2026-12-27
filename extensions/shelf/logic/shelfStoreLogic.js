@@ -363,6 +363,91 @@ export function findOrphanImageFiles(dirEntries = [], activeItems = []) {
 }
 
 /**
+ * Moves an existing item by ID to a target slot index within the current list.
+ *
+ * @param {Array<object>} currentItems
+ * @param {string} id
+ * @param {number} targetSlotIndex
+ * @param {object} [options]
+ * @param {number} [options.slotCount=DEFAULT_SLOTS]
+ * @returns {{ok: boolean, changed?: boolean, reason?: string, items: Array<object>, item?: object}}
+ */
+export function moveItemToSlot(currentItems, id, targetSlotIndex, {
+    slotCount = DEFAULT_SLOTS,
+} = {}) {
+    const items = Array.isArray(currentItems) ? currentItems.map(item => ({...item})) : [];
+    if (typeof id !== 'string' || !id)
+        return {ok: false, reason: 'invalid-id', items};
+
+    const fromIdx = items.findIndex(item => item.id === id);
+    if (fromIdx < 0)
+        return {ok: false, reason: 'not-found', items};
+
+    const cap = clampSlotCount(slotCount);
+    const maxIdx = Math.min(items.length - 1, cap - 1);
+    if (!Number.isInteger(targetSlotIndex) || targetSlotIndex < 0)
+        return {ok: true, changed: false, items, item: items[fromIdx]};
+
+    const toIdx = Math.min(targetSlotIndex, maxIdx);
+    if (toIdx === fromIdx)
+        return {ok: true, changed: false, items, item: items[fromIdx]};
+
+    const [moved] = items.splice(fromIdx, 1);
+    items.splice(toIdx, 0, moved);
+    return {ok: true, changed: true, items, item: moved};
+}
+
+/**
+ * Projects Shelf state into a metadata-only snapshot for Session D-Bus
+ * transport, stripping raw text bodies while retaining all UI and interaction
+ * metadata.
+ *
+ * @param {object} state
+ * @returns {object}
+ */
+export function projectShelfDbusState(state) {
+    const rawItems = Array.isArray(state?.items) ? state.items : [];
+    const items = rawItems
+        .filter(item => item && typeof item === 'object' && typeof item.id === 'string')
+        .map(item => {
+            const label = typeof item.label === 'string' ? item.label : '';
+            const preview = typeof item.preview === 'string' ? item.preview : '';
+            const projected = {
+                id: item.id,
+                kind: item.kind,
+                label,
+                subtitle: typeof item.subtitle === 'string' ? item.subtitle : '',
+                iconName: typeof item.iconName === 'string' ? item.iconName : null,
+                pinned: Boolean(item.pinned),
+                createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0,
+            };
+            if (preview && preview !== label)
+                projected.preview = preview;
+            if (typeof item.uri === 'string' && item.uri)
+                projected.uri = item.uri;
+            if (typeof item.path === 'string' && item.path)
+                projected.path = item.path;
+            if (item.isLink)
+                projected.isLink = true;
+            if (typeof item.mimeType === 'string' && item.mimeType)
+                projected.mimeType = item.mimeType;
+            if (typeof item.imageFile === 'string' && item.imageFile)
+                projected.imageFile = item.imageFile;
+            if (item.missing)
+                projected.missing = true;
+            return projected;
+        });
+
+    return {
+        available: Boolean(state?.available),
+        slotCount: clampSlotCount(state?.slotCount),
+        overflowPolicy: normalizeOverflowPolicy(state?.overflowPolicy),
+        removeOnDragOut: state?.removeOnDragOut !== false,
+        items,
+    };
+}
+
+/**
  * Serializes D-Bus state JSON and reports whether it changed from the previous
  * emission so redundant StateChanged signals are suppressed.
  *

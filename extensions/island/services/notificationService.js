@@ -33,6 +33,7 @@ export class NotificationService {
         this._arrivalSeq = 0;
         this._items = [];
         this._suppressRebuild = false;
+        this._rebuildIdleId = 0;
         this._rebuildCount = 0;
         this._injectionManager = new InjectionManager();
         this._desktopNotificationsSettings = this._loadDesktopNotificationsSettings();
@@ -166,11 +167,21 @@ export class NotificationService {
         });
         scope.connect(source, 'destroy', () => {
             this._untrackSource(source);
-            this._rebuildList();
+            this._scheduleRebuild();
         });
 
-        for (const notification of source.notifications ?? [])
-            this._onNotificationAdded(source, notification, emitPushForExisting);
+        const existingNotifications = source.notifications ?? [];
+        const prevSuppress = this._suppressRebuild;
+        this._suppressRebuild = true;
+        try {
+            for (const notification of existingNotifications)
+                this._onNotificationAdded(source, notification, emitPushForExisting);
+        } finally {
+            this._suppressRebuild = prevSuppress;
+        }
+
+        if (existingNotifications.length > 0)
+            this._scheduleRebuild();
     }
 
     _untrackSource(source) {
@@ -205,7 +216,7 @@ export class NotificationService {
 
         scope.connect(notification, 'destroy', () => {
             this._untrackNotification(notification);
-            this._rebuildList();
+            this._scheduleRebuild();
         });
     }
 
@@ -218,18 +229,35 @@ export class NotificationService {
         entry.scope.dispose();
     }
 
+    _cancelScheduledRebuild() {
+        if (this._rebuildIdleId) {
+            this._tracker.removeSource(this._rebuildIdleId);
+            this._rebuildIdleId = 0;
+        }
+    }
+
+    _scheduleRebuild() {
+        if (this._suppressRebuild || this._rebuildIdleId)
+            return;
+
+        this._rebuildIdleId = this._tracker.idle(() => {
+            this._rebuildIdleId = 0;
+            this._rebuildList();
+            return false;
+        });
+    }
+
     _onNotificationAdded(source, notification, isLivePush) {
         if (!notification)
             return;
 
         this._trackNotification(notification, {bumpArrival: Boolean(isLivePush)});
-
-        const item = this._serialize(source, notification);
-        this._rebuildList();
+        this._scheduleRebuild();
 
         if (!isLivePush || !this._canDeliverPush(notification))
             return;
 
+        const item = this._serialize(source, notification);
         this._onPush?.(item);
     }
 
@@ -256,6 +284,7 @@ export class NotificationService {
         if (this._suppressRebuild)
             return;
 
+        this._cancelScheduledRebuild();
         this._rebuildCount += 1;
 
         const entries = [];
@@ -422,6 +451,7 @@ export class NotificationService {
     }
 
     _dispose() {
+        this._cancelScheduledRebuild();
         this._injectionManager.clear();
 
         for (const notification of Array.from(this._notifications.keys()))

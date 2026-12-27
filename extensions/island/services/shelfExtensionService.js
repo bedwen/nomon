@@ -167,6 +167,15 @@ export class ShelfExtensionService {
         return this._invokeBool('TogglePin', new GLib.Variant('(s)', [id]));
     }
 
+    moveItem(id, slotIndex = -1) {
+        if (typeof id !== 'string' || !id)
+            return false;
+        return this._invokeBool(
+            'MoveItem',
+            new GLib.Variant('(si)', [id, Number.isInteger(slotIndex) ? slotIndex : -1])
+        );
+    }
+
     clear() {
         return this._invokeBool('Clear');
     }

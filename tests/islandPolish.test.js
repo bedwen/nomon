@@ -1800,6 +1800,102 @@ describe('6. Bluetooth Connection State, Leading Capsule Padding & Rounded Media
             'stylesheet.css must style .nomon-island-dot-icon and replace hardcoded green media glow'
         );
     });
+
+    test('NotificationService coalesces dynamic source/notification bursts via ResourceTracker.idle and preserves live push + synchronous user actions', async () => {
+        const serviceSrc = await readTextFile('extensions/island/services/notificationService.js');
+
+        assert(
+            serviceSrc.includes('this._rebuildIdleId = 0;') &&
+            serviceSrc.includes('_cancelScheduledRebuild()') &&
+            serviceSrc.includes('_scheduleRebuild()') &&
+            serviceSrc.includes('this._tracker.idle(') &&
+            serviceSrc.includes('this._tracker.removeSource(this._rebuildIdleId)'),
+            'NotificationService must coalesce rebuilds via a tracked ResourceTracker.idle source with cancel helper'
+        );
+
+        const trackSourceBlock = serviceSrc.slice(
+            serviceSrc.indexOf('\n    _trackSource(source, emitPushForExisting)'),
+            serviceSrc.indexOf('\n    _untrackSource(source)')
+        );
+        assert(
+            trackSourceBlock.includes('const prevSuppress = this._suppressRebuild;') &&
+            trackSourceBlock.includes('this._suppressRebuild = true;') &&
+            trackSourceBlock.includes('this._suppressRebuild = prevSuppress;') &&
+            trackSourceBlock.includes('this._scheduleRebuild();'),
+            '_trackSource must batch existing notifications under _suppressRebuild and schedule one coalesced rebuild'
+        );
+
+        const onAddedBlock = serviceSrc.slice(
+            serviceSrc.indexOf('\n    _onNotificationAdded(source, notification, isLivePush)'),
+            serviceSrc.indexOf('\n    _serialize(source, notification)')
+        );
+        assert(
+            onAddedBlock.includes('this._scheduleRebuild();') &&
+            !onAddedBlock.includes('this._rebuildList();') &&
+            onAddedBlock.includes('this._onPush?.(item);'),
+            '_onNotificationAdded must schedule coalesced list rebuilds while delivering live pushes immediately'
+        );
+
+        const rebuildBlock = serviceSrc.slice(
+            serviceSrc.indexOf('\n    _rebuildList()'),
+            serviceSrc.indexOf('\n    activate(item)')
+        );
+        assert(
+            rebuildBlock.includes('this._cancelScheduledRebuild();') &&
+            rebuildBlock.includes('entries.sort((a, b) => b.arrivalSeq - a.arrivalSeq);') &&
+            rebuildBlock.includes('groupNotificationsByApp(all)'),
+            '_rebuildList must cancel any pending idle rebuild and preserve newest-first arrivalSeq + app grouping'
+        );
+
+        const disposeBlock = serviceSrc.slice(serviceSrc.indexOf('\n    _dispose()'));
+        assert(
+            disposeBlock.includes('this._cancelScheduledRebuild();'),
+            '_dispose must cancel any pending idle rebuild source'
+        );
+
+        // Verify synchronous user action paths still call _rebuildList() directly
+        const dismissBlock = serviceSrc.slice(
+            serviceSrc.indexOf('\n    dismiss(item)'),
+            serviceSrc.indexOf('\n    _dispose()')
+        );
+        assert(
+            dismissBlock.includes('this._rebuildList();'),
+            'dismiss/dismissGroup/clearAll must continue calling _rebuildList() synchronously'
+        );
+    });
+
+    test('NotificationsSectionView defers row binding while drawer is closed and flushes on setVisible(true) or getPreferredHeight()', async () => {
+        const viewSrc = await readTextFile('extensions/island/ui/notificationsSectionView.js');
+
+        assert(
+            viewSrc.includes('this._visible = false;') &&
+            viewSrc.includes('this._pendingState = null;'),
+            'NotificationsSectionView must track _visible and _pendingState'
+        );
+        assert(
+            viewSrc.includes('setVisible(visible)') &&
+            viewSrc.includes('if (this._visible && this._pendingState !== null)'),
+            'NotificationsSectionView.setVisible(true) must flush deferred notification state'
+        );
+
+        const updateBlock = viewSrc.slice(
+            viewSrc.indexOf('\n    updateNotifications(state)'),
+            viewSrc.indexOf('\n    _applyNotifications(')
+        );
+        assert(
+            updateBlock.includes('if (!this._visible)') &&
+            updateBlock.includes('this._pendingState = state') &&
+            updateBlock.includes('return false;'),
+            'updateNotifications must defer binding and return false while drawer is closed'
+        );
+
+        const prefHeightBlock = viewSrc.slice(viewSrc.indexOf('\n    getPreferredHeight()'));
+        assert(
+            prefHeightBlock.includes('if (this._pendingState !== null)') &&
+            prefHeightBlock.includes('this._applyNotifications(pending)'),
+            'getPreferredHeight must flush deferred state so first-frame expand height is accurate'
+        );
+    });
 });
 
 // Allow running this file standalone via `gjs -m tests/islandPolish.test.js`

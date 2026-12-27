@@ -41,7 +41,9 @@ import {
     deserializeShelfState,
     findOrphanImageFiles,
     markMissingFiles,
+    moveItemToSlot,
     normalizeOverflowPolicy,
+    projectShelfDbusState,
     removeItemById,
     resizeShelfCapacity,
     serializeShelfState,
@@ -53,6 +55,7 @@ import {ShelfManagerService} from '../extensions/shelf/services/shelfManagerServ
 import {ShelfStorageService} from '../extensions/shelf/services/shelfStorageService.js';
 import {
     computeDropShelfRect,
+    computeShelfSlotSignature,
     dispatchDndPayload,
     dispatchInternalDndSource,
     isPointerInShelfDropZone,
@@ -1539,5 +1542,227 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         } finally {
             tracker.dispose();
         }
+    });
+
+    test('projectShelfDbusState and ShelfDbusService strip raw text payloads (< 2048 bytes for 8x256KiB slots) while preserving full text in ShelfManagerService', async () => {
+        const tracker = new ResourceTracker();
+        const clipboardCalls = [];
+        const emittedSignals = [];
+        const fakeExported = {
+            emit_signal(name, variant) {
+                emittedSignals.push({name, payload: variant.deep_unpack()[0]});
+            },
+            unexport() {},
+        };
+        const fakeSettings = {
+            get_int: key => (key === 'slot-count' ? 8 : 10),
+            get_string: () => 'fifo',
+            get_boolean: key => key !== 'persist-items',
+        };
+
+        try {
+            const manager = new ShelfManagerService(tracker, fakeSettings, null, {
+                setClipboardText: text => clipboardCalls.push(text),
+            });
+
+            const payload256k = 'A'.repeat(256 * 1024 - 8);
+            for (let i = 0; i < 8; i++) {
+                const res = manager.addText(`slot-${i}:${payload256k}`);
+                assertEqual(res.ok, true);
+            }
+
+            // Full state inside ShelfManagerService retains raw text for ActivateItem and persistence
+            const fullState = manager.getState();
+            assertEqual(fullState.items.length, 8);
+            assertEqual(fullState.items[0].text.startsWith('slot-0:'), true);
+            assert(fullState.items[0].text.length > 200_000, 'ShelfManagerService must retain full raw text');
+
+            const okActivate = await manager.activateItem(fullState.items[0].id);
+            assertEqual(okActivate, true);
+            assertEqual(clipboardCalls.length, 1);
+            assertEqual(clipboardCalls[0], fullState.items[0].text,
+                'ActivateItem must still copy full raw text to clipboard');
+
+            // Projected D-Bus state strips raw text and stays well below 2048 bytes
+            const projected = projectShelfDbusState(fullState);
+            assertEqual(projected.items.length, 8);
+            for (const item of projected.items)
+                assertEqual('text' in item, false, 'projected D-Bus item must not contain raw text field');
+
+            const dbusSvc = new ShelfDbusService(tracker, {
+                exported: fakeExported,
+                autoExport: false,
+                getState: () => manager.getState(),
+            });
+
+            const getStateJson = dbusSvc._impl.GetState();
+            assert(getStateJson.length < 2048,
+                `GetState JSON for 8x256KiB text slots must be < 2048 bytes (got ${getStateJson.length})`);
+            const parsedGet = JSON.parse(getStateJson);
+            assertEqual(parsedGet.items.length, 8);
+            assertEqual('text' in parsedGet.items[0], false);
+            assert(parsedGet.items[0].label.startsWith('slot-0:'),
+                'projected item must keep preview label');
+            const normalizedGet = normalizeShelfRemoteState(parsedGet);
+            assert(normalizedGet.items[0].preview.startsWith('slot-0:'),
+                'normalized remote item must preserve preview summary');
+
+            const emitted = dbusSvc.emitStateChanged(fullState);
+            assertEqual(emitted, true);
+            assertEqual(emittedSignals.length, 1);
+            assertEqual(emittedSignals[0].name, 'StateChanged');
+            assert(emittedSignals[0].payload.length < 2048,
+                `StateChanged JSON for 8x256KiB text slots must be < 2048 bytes (got ${emittedSignals[0].payload.length})`);
+            const parsedSignal = JSON.parse(emittedSignals[0].payload);
+            assertEqual('text' in parsedSignal.items[0], false);
+
+            // Duplicate emit with unchanged projected metadata is suppressed
+            assertEqual(dbusSvc.emitStateChanged(fullState), false);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('moveItemToSlot, ShelfManagerService.moveItem, ShelfDbusService.MoveItem, and dispatchInternalDndSource support metadata-only slot moves with legacy fallback', () => {
+        const items = [
+            {id: 'a', kind: 'text', label: 'A'},
+            {id: 'b', kind: 'text', label: 'B'},
+            {id: 'c', kind: 'text', label: 'C'},
+        ];
+
+        const moved = moveItemToSlot(items, 'c', 0, {slotCount: 5});
+        assertEqual(moved.ok, true);
+        assertEqual(moved.changed, true);
+        assertDeepEqual(moved.items.map(i => i.id), ['c', 'a', 'b']);
+
+        const noop = moveItemToSlot(items, 'b', 1, {slotCount: 5});
+        assertEqual(noop.ok, true);
+        assertEqual(noop.changed, false);
+
+        const missing = moveItemToSlot(items, 'unknown', 0, {slotCount: 5});
+        assertEqual(missing.ok, false);
+
+        const tracker = new ResourceTracker();
+        let stateEmits = 0;
+        const fakeSettings = {
+            get_int: () => 5,
+            get_string: () => 'fifo',
+            get_boolean: key => key !== 'persist-items',
+        };
+        try {
+            const manager = new ShelfManagerService(tracker, fakeSettings, null, {
+                onStateChanged: () => { stateEmits += 1; },
+            });
+            const a = manager.addText('alpha').item;
+            const b = manager.addText('beta').item;
+            const c = manager.addText('gamma').item;
+            const emitsBeforeMove = stateEmits;
+
+            const dbusSvc = new ShelfDbusService(tracker, {
+                autoExport: false,
+                onMoveItem: (id, slotIdx) => manager.moveItem(id, slotIdx),
+            });
+
+            assertEqual(dbusSvc._impl.MoveItem(c.id, 0), true);
+            assertDeepEqual(manager.getState().items.map(i => i.id), [c.id, a.id, b.id]);
+            assertEqual(stateEmits, emitsBeforeMove + 1);
+
+            // Moving to same slot is a no-op without extra state emission
+            assertEqual(dbusSvc._impl.MoveItem(c.id, 0), true);
+            assertEqual(stateEmits, emitsBeforeMove + 1);
+            assertEqual(dbusSvc._impl.MoveItem('missing-id', 1), false);
+        } finally {
+            tracker.dispose();
+        }
+
+        // dispatchInternalDndSource prefers onMoveItem(id, slotIndex) over raw text/URI re-add
+        const moveCalls = [];
+        const fallbackCalls = [];
+        const src = {_shelfItem: {id: 'text-1', kind: 'text', label: 'Note'}, _droppedOnShelf: false};
+        assertDeepEqual(
+            dispatchInternalDndSource(src, 2, {
+                onMoveItem: (id, slot) => { moveCalls.push([id, slot]); return true; },
+                onDropText: (text, slot) => { fallbackCalls.push([text, slot]); return true; },
+            }),
+            {handled: true, accepted: true}
+        );
+        assertEqual(src._droppedOnShelf, true);
+        assertDeepEqual(moveCalls, [['text-1', 2]]);
+        assertEqual(fallbackCalls.length, 0);
+
+        // Legacy fallback when onMoveItem is absent still uses item.text
+        const legacySrc = {_shelfItem: {id: 'text-2', kind: 'text', text: 'legacy body'}, _droppedOnShelf: false};
+        assertDeepEqual(
+            dispatchInternalDndSource(legacySrc, 1, {
+                onDropText: (text, slot) => { fallbackCalls.push([text, slot]); return true; },
+            }),
+            {handled: true, accepted: true}
+        );
+        assertDeepEqual(fallbackCalls, [['legacy body', 1]]);
+
+        // normalizeShelfRemoteState works cleanly without item.text
+        const norm = normalizeShelfRemoteState({
+            slotCount: 5,
+            items: [{id: 't1', kind: 'text', label: 'Preview', preview: 'Preview', pinned: true}],
+        });
+        assertEqual(norm.items[0].id, 't1');
+        assertEqual(norm.items[0].preview, 'Preview');
+        assertEqual('text' in norm.items[0], false);
+    });
+
+    test('computeShelfSlotSignature and Island Shelf views use fixed slot pools without destroy_all_children', () => {
+        const sigEmpty0 = computeShelfSlotSignature(null, 0);
+        const sigEmpty1 = computeShelfSlotSignature(null, 1);
+        assert(sigEmpty0 !== sigEmpty1, 'empty slot signatures must distinguish slot index');
+
+        const baseItem = {
+            id: 'item-1',
+            kind: 'text',
+            label: 'Hello',
+            preview: 'Hello',
+            iconName: 'edit-paste-symbolic',
+            uri: null,
+            isLink: false,
+            missing: false,
+            pinned: false,
+        };
+        const sigUnpinned = computeShelfSlotSignature(baseItem, 0);
+        const sigSame = computeShelfSlotSignature({...baseItem}, 0);
+        const sigPinned = computeShelfSlotSignature({...baseItem, pinned: true}, 0);
+        assertEqual(sigUnpinned, sigSame);
+        assert(sigUnpinned !== sigPinned, 'toggling pinned must change slot signature');
+
+        const shelfSectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        const shelfOverlaySrc = readRepoFile('extensions', 'island', 'ui', 'shelfDropOverlay.js');
+        const shelfSvcSrc = readRepoFile('extensions', 'island', 'services', 'shelfExtensionService.js');
+        const islandExtSrc = readRepoFile('extensions', 'island', 'extension.js');
+
+        assert(!shelfSectionSrc.includes('destroy_all_children'),
+            'ShelfSectionView must reuse a fixed slot pool instead of calling destroy_all_children');
+        assert(
+            shelfSectionSrc.includes('this._slotPool') &&
+            shelfSectionSrc.includes('computeShelfSlotSignature(') &&
+            shelfSectionSrc.includes('return visibilityChanged || slotCountChanged;'),
+            'ShelfSectionView must patch pooled slots by signature and return visibilityChanged || slotCountChanged'
+        );
+
+        assert(!shelfOverlaySrc.includes('destroy_all_children'),
+            'ShelfDropOverlay must reuse a fixed drawer slot pool instead of calling destroy_all_children');
+        assert(
+            shelfOverlaySrc.includes('this._slotPool') &&
+            shelfOverlaySrc.includes('computeShelfSlotSignature(') &&
+            shelfOverlaySrc.includes('if (slotCountChanged || !this._lastDrawerRect)'),
+            'ShelfDropOverlay must patch pooled drawer slots by signature and skip redundant repositioning'
+        );
+
+        assert(
+            shelfSvcSrc.includes("this._invokeBool(\n            'MoveItem'"),
+            'ShelfExtensionService must expose MoveItem over the pinned D-Bus bridge'
+        );
+        assert(
+            islandExtSrc.includes('onMoveItem: (id, slotIndex) => getService()?.moveItem(id, slotIndex)') &&
+            islandExtSrc.includes("onMoveItem: (id, slotIndex) => companions?.getService('shelf')?.moveItem(id, slotIndex)"),
+            'Island extension.js must wire onMoveItem to ShelfSectionView and ShelfDropOverlay'
+        );
     });
 });

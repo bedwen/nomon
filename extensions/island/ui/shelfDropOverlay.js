@@ -29,9 +29,11 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     clampShelfSlotCount,
     computeDropShelfRect,
+    computeShelfSlotSignature,
     DEFAULT_SHELF_SLOTS,
     dispatchInternalDndSource,
     isPointerInShelfDropZone,
+    MAX_SHELF_SLOTS,
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
     ShelfExternalDropCoordinator,
@@ -67,6 +69,7 @@ export class ShelfDropOverlay {
         }),
         onDragActiveChanged = null,
         onActivateItem = null,
+        onMoveItem = null,
         onDropFileUri = null,
         onDropText = null,
         onDropImageBase64 = null,
@@ -89,6 +92,7 @@ export class ShelfDropOverlay {
         this._getRestingState = getRestingState;
         this._onDragActiveChanged = onDragActiveChanged;
         this._onActivateItem = onActivateItem;
+        this._onMoveItem = onMoveItem;
         this._onDropFileUri = onDropFileUri;
         this._onDropText = onDropText;
         this._onDropImageBase64 = onDropImageBase64;
@@ -121,7 +125,9 @@ export class ShelfDropOverlay {
         this._keyScope = null;
         this._dropStrip = null;
         this._drawer = null;
+        this._slotPool = [];
         this._slotActors = [];
+        this._renderedSlotCount = 0;
         this._drawerSlotScope = null;
         this._lastDrawerRect = null;
         this._pinnedOpen = false;
@@ -182,7 +188,7 @@ export class ShelfDropOverlay {
         }
 
         this._onDragActiveChanged?.(true, result);
-        this._rebuildDrawerSlots();
+        this._syncDrawerSlots();
         this._positionDrawer();
         this._showDrawer();
         this._attachEscapeListener();
@@ -223,6 +229,7 @@ export class ShelfDropOverlay {
         if (!this._isAlive())
             return;
 
+        const prevSlots = this._state.slotCount;
         const nextAvailable = Boolean(state?.available);
         const nextSlots = clampShelfSlotCount(state?.slotCount);
         this._state = {
@@ -244,8 +251,10 @@ export class ShelfDropOverlay {
                 this.close();
                 return;
             }
-            this._rebuildDrawerSlots();
-            this._positionDrawer();
+            const slotCountChanged = nextSlots !== prevSlots || this._renderedSlotCount !== nextSlots;
+            this._syncDrawerSlots();
+            if (slotCountChanged || !this._lastDrawerRect)
+                this._positionDrawer();
         }
     }
 
@@ -289,6 +298,7 @@ export class ShelfDropOverlay {
         for (const cls of this._themeClasses)
             this._drawer.add_style_class_name(cls);
         this._drawer._delegate = this._createDropDelegate(this._drawer);
+        this._initDrawerSlotPool();
 
         if (!isObjectDisposed(Main.layoutManager?.uiGroup)) {
             Main.layoutManager.addTopChrome(this._dropStrip, {
@@ -317,7 +327,13 @@ export class ShelfDropOverlay {
         this._keyScope = null;
         this._drawerSlotScope?.dispose();
         this._drawerSlotScope = null;
+        for (const slot of this._slotPool) {
+            slot.item = null;
+            slot.signature = null;
+        }
+        this._slotPool = [];
         this._slotActors = [];
+        this._renderedSlotCount = 0;
         this._lastDrawerRect = null;
         this._pinnedOpen = false;
         this._usingExpandedTarget = false;
@@ -547,7 +563,7 @@ export class ShelfDropOverlay {
             this._expandedTarget?.setHoveredSlot?.(-1);
         } else {
             this._onDragActiveChanged?.(true, result);
-            this._rebuildDrawerSlots();
+            this._syncDrawerSlots();
             this._positionDrawer();
             this._showDrawer();
             this._attachEscapeListener();
@@ -653,19 +669,25 @@ export class ShelfDropOverlay {
         this._drawer.set_size(rect.width, rect.height);
     }
 
-    _rebuildDrawerSlots() {
+    _initDrawerSlotPool() {
         if (!isActorAlive(this._drawer))
             return;
         this._drawerSlotScope?.dispose();
         this._drawerSlotScope = this._tracker.createScope();
-        this._drawer.destroy_all_children();
+        this._slotPool = [];
         this._slotActors = [];
+        this._renderedSlotCount = 0;
 
-        const count = clampShelfSlotCount(this._state.slotCount);
-        const items = this._state.items;
+        for (let i = 0; i < MAX_SHELF_SLOTS; i++) {
+            const slot = {
+                index: i,
+                item: null,
+                signature: null,
+                button: null,
+                icon: null,
+                label: null,
+            };
 
-        for (let i = 0; i < count; i++) {
-            const item = items[i] ?? null;
             const slotContent = new St.BoxLayout({
                 orientation: Clutter.Orientation.VERTICAL,
                 x_expand: true,
@@ -673,53 +695,131 @@ export class ShelfDropOverlay {
                 x_align: Clutter.ActorAlign.FILL,
                 y_align: Clutter.ActorAlign.CENTER,
             });
-            slotContent.add_child(new St.Icon({
+            const icon = new St.Icon({
                 style_class: 'nomon-island-shelf-drop-slot-icon',
-                icon_name: iconNameForDropSlot(item),
-                x_align: Clutter.ActorAlign.CENTER,
-            }));
-            const lbl = new St.Label({
-                style_class: 'nomon-island-shelf-drop-slot-label',
-                text: item ? (item.label || 'Item') : `Slot ${i + 1}`,
+                icon_name: 'list-add-symbolic',
                 x_align: Clutter.ActorAlign.CENTER,
             });
-            lbl.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            slotContent.add_child(lbl);
+            slotContent.add_child(icon);
+            const label = new St.Label({
+                style_class: 'nomon-island-shelf-drop-slot-label',
+                text: `Slot ${i + 1}`,
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+            label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            slotContent.add_child(label);
 
-            let slot;
-            if (item && this._onActivateItem) {
-                slot = new St.Button({
-                    style_class: 'nomon-island-shelf-drop-slot nomon-island-shelf-drop-slot-filled',
-                    accessible_name: item.missing
-                        ? `Missing file: ${item.label || 'Item'}`
-                        : `Use shelf item: ${item.label || 'Item'}`,
-                    reactive: true,
-                    can_focus: true,
-                    x_expand: true,
-                    y_expand: true,
-                    child: slotContent,
-                });
-                this._drawerSlotScope.connect(slot, 'clicked', () => {
-                    this._onActivateItem?.(item.id, item);
-                    if (this._pinnedOpen && (item.kind === 'file' || item.type === 'file') && !item.missing)
-                        this.close();
-                });
-            } else {
-                slot = new St.BoxLayout({
-                    style_class: `nomon-island-shelf-drop-slot${item ? ' nomon-island-shelf-drop-slot-filled' : ''}`,
-                    orientation: Clutter.Orientation.VERTICAL,
-                    x_expand: true,
-                    y_expand: true,
-                    x_align: Clutter.ActorAlign.FILL,
-                    y_align: Clutter.ActorAlign.CENTER,
-                });
-                slot.add_child(slotContent);
+            const button = new St.Button({
+                style_class: 'nomon-island-shelf-drop-slot',
+                accessible_name: `Slot ${i + 1}`,
+                reactive: false,
+                can_focus: false,
+                x_expand: true,
+                y_expand: true,
+                visible: false,
+                child: slotContent,
+            });
+            this._drawerSlotScope.connect(button, 'clicked', () => {
+                const currentItem = slot.item;
+                if (!currentItem || !this._onActivateItem)
+                    return;
+                this._onActivateItem(currentItem.id, currentItem);
+                if (this._pinnedOpen && (currentItem.kind === 'file' || currentItem.type === 'file') && !currentItem.missing)
+                    this.close();
+            });
+
+            slot.button = button;
+            slot.icon = icon;
+            slot.label = label;
+            this._slotPool.push(slot);
+            this._drawer.add_child(button);
+        }
+    }
+
+    _syncDrawerSlots() {
+        if (!isActorAlive(this._drawer))
+            return false;
+        if (this._slotPool.length === 0)
+            this._initDrawerSlotPool();
+
+        const count = clampShelfSlotCount(this._state.slotCount);
+        const items = this._state.items;
+        const visibleActors = [];
+        let changed = this._renderedSlotCount !== count;
+
+        for (let i = 0; i < this._slotPool.length; i++) {
+            const slot = this._slotPool[i];
+            if (i >= count) {
+                if (isActorAlive(slot.button))
+                    slot.button.visible = false;
+                if (slot.item !== null || slot.signature !== null) {
+                    slot.item = null;
+                    slot.signature = null;
+                    changed = true;
+                }
+                continue;
             }
 
-            this._drawer.add_child(slot);
-            this._slotActors.push(slot);
+            if (isActorAlive(slot.button))
+                slot.button.visible = true;
+            visibleActors.push(slot.button);
+
+            const item = items[i] ?? null;
+            const nextSig = computeShelfSlotSignature(item, i);
+            if (slot.signature !== nextSig) {
+                this._patchDrawerSlot(slot, item, nextSig);
+                changed = true;
+            }
         }
+
+        this._slotActors = visibleActors;
+        this._renderedSlotCount = count;
         this._syncSlotHighlights();
+        return changed;
+    }
+
+    _patchDrawerSlot(slot, item, signature) {
+        slot.item = item;
+        slot.signature = signature;
+        if (!isActorAlive(slot.button))
+            return;
+
+        const nextIcon = iconNameForDropSlot(item);
+        if (slot.icon.icon_name !== nextIcon)
+            slot.icon.icon_name = nextIcon;
+
+        if (!item) {
+            slot.button.remove_style_class_name('nomon-island-shelf-drop-slot-filled');
+            slot.button.remove_style_class_name('nomon-island-shelf-slot-missing');
+            slot.button.remove_style_class_name('nomon-island-shelf-slot-pinned');
+            slot.button.reactive = false;
+            slot.button.can_focus = false;
+            const emptyText = `Slot ${slot.index + 1}`;
+            slot.button.accessible_name = emptyText;
+            if (slot.label.text !== emptyText)
+                slot.label.text = emptyText;
+            return;
+        }
+
+        const itemLabel = item.label || item.preview || 'Item';
+        slot.button.add_style_class_name('nomon-island-shelf-drop-slot-filled');
+        if (item.missing)
+            slot.button.add_style_class_name('nomon-island-shelf-slot-missing');
+        else
+            slot.button.remove_style_class_name('nomon-island-shelf-slot-missing');
+        if (item.pinned)
+            slot.button.add_style_class_name('nomon-island-shelf-slot-pinned');
+        else
+            slot.button.remove_style_class_name('nomon-island-shelf-slot-pinned');
+
+        const canActivate = Boolean(this._onActivateItem);
+        slot.button.reactive = canActivate;
+        slot.button.can_focus = canActivate;
+        slot.button.accessible_name = item.missing
+            ? `Missing file: ${itemLabel}`
+            : `Use shelf item: ${itemLabel}`;
+        if (slot.label.text !== itemLabel)
+            slot.label.text = itemLabel;
     }
 
     _syncSlotHighlights() {
@@ -788,6 +888,7 @@ export class ShelfDropOverlay {
 
     _acceptDropPayload(source, slotIndex) {
         const internal = dispatchInternalDndSource(source, slotIndex, {
+            onMoveItem: this._onMoveItem,
             onDropFileUri: this._onDropFileUri,
             onDropText: this._onDropText,
             onDropImageBase64: this._onDropImageBase64,

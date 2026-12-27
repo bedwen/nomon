@@ -9,7 +9,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {serializeStateIfChanged} from '../logic/shelfStoreLogic.js';
+import {projectShelfDbusState, serializeStateIfChanged} from '../logic/shelfStoreLogic.js';
 
 export const SHELF_DBUS_NAME = 'org.nomon.Shelf';
 export const SHELF_DBUS_PATH = '/org/nomon/Shelf';
@@ -51,6 +51,11 @@ const DBUS_INTERFACE_XML = `
       <arg name="id" type="s" direction="in"/>
       <arg name="ok" type="b" direction="out"/>
     </method>
+    <method name="MoveItem">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="slotIndex" type="i" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+    </method>
     <method name="Clear">
       <arg name="ok" type="b" direction="out"/>
     </method>
@@ -79,6 +84,7 @@ export class ShelfDbusService {
         onAddImageBase64,
         onRemoveItem,
         onTogglePin,
+        onMoveItem,
         onClear,
         onActivateItem,
         onRefreshFileStatus,
@@ -99,6 +105,7 @@ export class ShelfDbusService {
         this._onAddImageBase64 = onAddImageBase64;
         this._onRemoveItem = onRemoveItem;
         this._onTogglePin = onTogglePin;
+        this._onMoveItem = onMoveItem;
         this._onClear = onClear;
         this._onActivateItem = onActivateItem;
         this._onRefreshFileStatus = onRefreshFileStatus;
@@ -159,6 +166,7 @@ export class ShelfDbusService {
             this._onAddImageBase64 = null;
             this._onRemoveItem = null;
             this._onTogglePin = null;
+            this._onMoveItem = null;
             this._onClear = null;
             this._onActivateItem = null;
             this._onRefreshFileStatus = null;
@@ -243,7 +251,8 @@ export class ShelfDbusService {
         return {
             GetState: () => {
                 try {
-                    return JSON.stringify(this._getState?.() ?? {});
+                    const projected = projectShelfDbusState(this._getState?.() ?? {});
+                    return JSON.stringify(projected);
                 } catch {
                     return '{}';
                 }
@@ -287,6 +296,15 @@ export class ShelfDbusService {
                     return false;
                 try {
                     return Boolean(this._onTogglePin?.(id));
+                } catch {
+                    return false;
+                }
+            },
+            MoveItem: (id, slotIndex) => {
+                if (!this._consumeMutationSlot())
+                    return false;
+                try {
+                    return Boolean(this._onMoveItem?.(id, slotIndex));
                 } catch {
                     return false;
                 }
@@ -370,7 +388,8 @@ export class ShelfDbusService {
         if (this._disposed || !this._exported)
             return false;
 
-        const {changed, json} = serializeStateIfChanged(this._lastEmittedJson, state);
+        const projected = projectShelfDbusState(state ?? {});
+        const {changed, json} = serializeStateIfChanged(this._lastEmittedJson, projected);
         if (!changed)
             return false;
 

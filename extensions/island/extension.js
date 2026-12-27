@@ -214,6 +214,7 @@ export default class DynamicIslandExtension extends Extension {
                 },
                 onRemoveItem: id => getService()?.removeItem(id),
                 onTogglePin: id => getService()?.togglePin(id),
+                onMoveItem: (id, slotIndex) => getService()?.moveItem(id, slotIndex),
                 onClear: () => getService()?.clear(),
                 onRefreshStatus: () => getService()?.refreshFileStatus(),
                 onDropFileUri: (uri, slotIndex) => getService()?.addFileUri(uri, slotIndex),
@@ -415,6 +416,7 @@ export default class DynamicIslandExtension extends Extension {
                 resolveSlotAtX: x => shelfView.resolveSlotAtX?.(x) ?? -1,
                 setHoveredSlot: idx => shelfView.setHoveredDropSlot?.(idx),
             } : null,
+            onMoveItem: (id, slotIndex) => companions?.getService('shelf')?.moveItem(id, slotIndex),
             onDropFileUri: (uri, slotIndex) => companions?.getService('shelf')?.addFileUri(uri, slotIndex),
             onDropText: (text, slotIndex) => companions?.getService('shelf')?.addText(text, slotIndex),
             onDropImageBase64: (mimeType, base64, label, slotIndex) =>
