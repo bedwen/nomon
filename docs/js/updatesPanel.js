@@ -8,6 +8,72 @@
 import {SVG_NS} from './presets.js';
 
 const UPDATES_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const UPDATES_INITIAL_BATCH = 12;
+const UPDATES_SCROLL_BATCH = 12;
+const UPDATES_SCROLL_THRESHOLD_PX = 120;
+
+const scrollCleanupMap = new WeakMap();
+
+function cleanupScrollListener(container) {
+    const cleanup = scrollCleanupMap.get(container);
+    if (cleanup) {
+        cleanup();
+        scrollCleanupMap.delete(container);
+    }
+}
+
+function createUpdateItem(entry, rank) {
+    const isStarred = entry.starred === true;
+    const li = document.createElement('li');
+    const itemClasses = ['update-item'];
+    if (rank <= 5)
+        itemClasses.push(`is-recent-${rank}`);
+    if (isStarred)
+        itemClasses.push('is-starred');
+    li.className = itemClasses.join(' ');
+
+    const head = document.createElement('div');
+    head.className = 'update-head';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'update-title';
+    const titleText = document.createElement('span');
+    titleText.className = 'update-title-text';
+    titleText.textContent = entry.title;
+    titleEl.appendChild(titleText);
+
+    if (isStarred) {
+        const starSvg = document.createElementNS(SVG_NS, 'svg');
+        starSvg.setAttribute('class', 'update-star');
+        starSvg.setAttribute('width', '11');
+        starSvg.setAttribute('height', '11');
+        starSvg.setAttribute('viewBox', '0 0 16 16');
+        starSvg.setAttribute('fill', 'currentColor');
+        starSvg.setAttribute('role', 'img');
+        starSvg.setAttribute('aria-label', 'Featured update');
+        const starPath = document.createElementNS(SVG_NS, 'path');
+        starPath.setAttribute('d', 'M8 1.5l1.95 4.05 4.45.62-3.23 3.12.78 4.43L8 11.6l-3.95 2.12.78-4.43L1.6 6.17l4.45-.62L8 1.5z');
+        starSvg.appendChild(starPath);
+        titleEl.appendChild(starSvg);
+    }
+    head.appendChild(titleEl);
+
+    if (entry.formattedDate) {
+        const timeEl = document.createElement('time');
+        timeEl.className = 'update-date';
+        timeEl.setAttribute('datetime', entry.rawDate);
+        timeEl.textContent = entry.formattedDate;
+        head.appendChild(timeEl);
+    }
+
+    const descEl = document.createElement('p');
+    descEl.className = 'update-desc';
+    descEl.textContent = entry.description;
+
+    li.appendChild(head);
+    li.appendChild(descEl);
+    return li;
+}
 
 export function formatUpdateDate(isoDate) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
@@ -23,6 +89,7 @@ export function formatUpdateDate(isoDate) {
 }
 
 export function renderUpdatesMessage(container, message) {
+    cleanupScrollListener(container);
     container.textContent = '';
     const li = document.createElement('li');
     li.className = 'updates-empty';
@@ -31,78 +98,95 @@ export function renderUpdatesMessage(container, message) {
 }
 
 export function renderUpdatesList(container, entries) {
+    cleanupScrollListener(container);
     if (!Array.isArray(entries) || entries.length === 0) {
         renderUpdatesMessage(container, 'No updates yet.');
         return;
     }
 
-    container.textContent = '';
-    let rendered = 0;
-
+    const validEntries = [];
     for (const entry of entries) {
         if (!entry || typeof entry !== 'object')
             continue;
         const title = typeof entry.title === 'string' ? entry.title.trim() : '';
         const description = typeof entry.description === 'string' ? entry.description.trim() : '';
-        const formattedDate = formatUpdateDate(entry.date);
         if (!title || !description)
             continue;
-
-        rendered += 1;
-        const isStarred = entry.starred === true;
-        const li = document.createElement('li');
-        const itemClasses = ['update-item'];
-        if (rendered <= 5)
-            itemClasses.push(`is-recent-${rendered}`);
-        if (isStarred)
-            itemClasses.push('is-starred');
-        li.className = itemClasses.join(' ');
-
-        const head = document.createElement('div');
-        head.className = 'update-head';
-
-        const titleEl = document.createElement('span');
-        titleEl.className = 'update-title';
-        const titleText = document.createElement('span');
-        titleText.className = 'update-title-text';
-        titleText.textContent = title;
-        titleEl.appendChild(titleText);
-
-        if (isStarred) {
-            const starSvg = document.createElementNS(SVG_NS, 'svg');
-            starSvg.setAttribute('class', 'update-star');
-            starSvg.setAttribute('width', '11');
-            starSvg.setAttribute('height', '11');
-            starSvg.setAttribute('viewBox', '0 0 16 16');
-            starSvg.setAttribute('fill', 'currentColor');
-            starSvg.setAttribute('role', 'img');
-            starSvg.setAttribute('aria-label', 'Featured update');
-            const starPath = document.createElementNS(SVG_NS, 'path');
-            starPath.setAttribute('d', 'M8 1.5l1.95 4.05 4.45.62-3.23 3.12.78 4.43L8 11.6l-3.95 2.12.78-4.43L1.6 6.17l4.45-.62L8 1.5z');
-            starSvg.appendChild(starPath);
-            titleEl.appendChild(starSvg);
-        }
-        head.appendChild(titleEl);
-
-        if (formattedDate) {
-            const timeEl = document.createElement('time');
-            timeEl.className = 'update-date';
-            timeEl.setAttribute('datetime', String(entry.date).trim());
-            timeEl.textContent = formattedDate;
-            head.appendChild(timeEl);
-        }
-
-        const descEl = document.createElement('p');
-        descEl.className = 'update-desc';
-        descEl.textContent = description;
-
-        li.appendChild(head);
-        li.appendChild(descEl);
-        container.appendChild(li);
+        validEntries.push({
+            title,
+            description,
+            rawDate: String(entry.date || '').trim(),
+            formattedDate: formatUpdateDate(entry.date),
+            starred: entry.starred === true,
+        });
     }
 
-    if (rendered === 0)
+    if (validEntries.length === 0) {
         renderUpdatesMessage(container, 'No updates yet.');
+        return;
+    }
+
+    container.textContent = '';
+    let renderedCount = 0;
+    let moreRow = null;
+    let moreBtn = null;
+
+    const updateMoreControl = () => {
+        const remaining = validEntries.length - renderedCount;
+        if (remaining <= 0) {
+            if (moreRow) {
+                moreRow.remove();
+                moreRow = null;
+                moreBtn = null;
+            }
+            cleanupScrollListener(container);
+            return;
+        }
+        if (!moreRow) {
+            moreRow = document.createElement('li');
+            moreRow.className = 'updates-more-row';
+            moreBtn = document.createElement('button');
+            moreBtn.type = 'button';
+            moreBtn.className = 'updates-more-btn';
+            moreBtn.addEventListener('click', () => {
+                appendBatch(UPDATES_SCROLL_BATCH);
+            });
+            moreRow.appendChild(moreBtn);
+            container.appendChild(moreRow);
+        }
+        moreBtn.textContent = `Show more updates (${remaining} remaining)`;
+    };
+
+    const appendBatch = batchSize => {
+        const limit = Math.min(renderedCount + batchSize, validEntries.length);
+        if (limit <= renderedCount)
+            return;
+        const fragment = document.createDocumentFragment();
+        for (let i = renderedCount; i < limit; i++)
+            fragment.appendChild(createUpdateItem(validEntries[i], i + 1));
+        renderedCount = limit;
+        if (moreRow)
+            container.insertBefore(fragment, moreRow);
+        else
+            container.appendChild(fragment);
+        updateMoreControl();
+    };
+
+    appendBatch(UPDATES_INITIAL_BATCH);
+
+    if (renderedCount < validEntries.length) {
+        const onScroll = () => {
+            if (renderedCount >= validEntries.length) {
+                cleanupScrollListener(container);
+                return;
+            }
+            const remainingScroll = container.scrollHeight - container.scrollTop - container.clientHeight;
+            if (remainingScroll <= UPDATES_SCROLL_THRESHOLD_PX)
+                appendBatch(UPDATES_SCROLL_BATCH);
+        };
+        container.addEventListener('scroll', onScroll, {passive: true});
+        scrollCleanupMap.set(container, () => container.removeEventListener('scroll', onScroll));
+    }
 }
 
 export async function loadUpdates() {
@@ -111,7 +195,7 @@ export async function loadUpdates() {
         return;
 
     try {
-        const response = await fetch('./updates.json', {cache: 'no-cache'});
+        const response = await fetch('./updates.json');
         if (!response.ok)
             throw new Error(`HTTP ${response.status}`);
         const data = await response.json();

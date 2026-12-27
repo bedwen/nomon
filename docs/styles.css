@@ -301,10 +301,25 @@ summary:focus-visible {
   height: clamp(460px, 64vh, 560px);
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.10);
-  background:
+  background-color: #0b0c10;
+  background-image:
     linear-gradient(to bottom, rgba(10, 10, 12, 0.34) 0%, rgba(10, 10, 12, 0.04) 28%, rgba(10, 10, 12, 0.16) 100%),
-    url("./assets/wallpaper.jpg") center / cover no-repeat,
-    #0b0c10;
+    url("./assets/wallpaper.jpg");
+  background-image:
+    linear-gradient(to bottom, rgba(10, 10, 12, 0.34) 0%, rgba(10, 10, 12, 0.04) 28%, rgba(10, 10, 12, 0.16) 100%),
+    -webkit-image-set(
+      url("./assets/wallpaper.webp") 1x,
+      url("./assets/wallpaper.jpg") 1x
+    );
+  background-image:
+    linear-gradient(to bottom, rgba(10, 10, 12, 0.34) 0%, rgba(10, 10, 12, 0.04) 28%, rgba(10, 10, 12, 0.16) 100%),
+    image-set(
+      url("./assets/wallpaper.webp") type("image/webp"),
+      url("./assets/wallpaper.jpg") type("image/jpeg")
+    );
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
   overflow: hidden;
   user-select: none;
 }
@@ -447,6 +462,36 @@ summary:focus-visible {
   padding: 18px 0;
   font-size: 12.5px;
   color: var(--ink-subtle);
+}
+
+.updates-more-row {
+  padding: 10px 0 4px;
+  text-align: center;
+}
+
+.updates-more-btn {
+  width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--t-micro) ease, color var(--t-micro) ease, border-color var(--t-micro) ease;
+}
+
+.updates-more-btn:hover {
+  background-color: var(--surface-control);
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.updates-more-btn:focus-visible {
+  outline: 2px solid var(--focus-accent);
+  outline-offset: 2px;
 }
 
 /* Top Cluster: Real Nomon Island + Companion Focus Capsule */
@@ -3708,6 +3753,21 @@ summary:focus-visible {
   }
   .stage-frame {
     height: 430px;
+    background-image:
+      linear-gradient(to bottom, rgba(10, 10, 12, 0.34) 0%, rgba(10, 10, 12, 0.04) 28%, rgba(10, 10, 12, 0.16) 100%),
+      url("./assets/wallpaper.jpg");
+    background-image:
+      linear-gradient(to bottom, rgba(10, 10, 12, 0.34) 0%, rgba(10, 10, 12, 0.04) 28%, rgba(10, 10, 12, 0.16) 100%),
+      -webkit-image-set(
+        url("./assets/wallpaper-sm.webp") 1x,
+        url("./assets/wallpaper.jpg") 1x
+      );
+    background-image:
+      linear-gradient(to bottom, rgba(10, 10, 12, 0.34) 0%, rgba(10, 10, 12, 0.04) 28%, rgba(10, 10, 12, 0.16) 100%),
+      image-set(
+        url("./assets/wallpaper-sm.webp") type("image/webp"),
+        url("./assets/wallpaper.jpg") type("image/jpeg")
+      );
   }
   .island-shell.is-expanded {
     width: calc(100vw - 56px);
