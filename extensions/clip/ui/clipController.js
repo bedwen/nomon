@@ -14,7 +14,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {PopupModalSession, getWorkAreaAtPointer} from '../lib/shared/popupModal.js';
-import {filterClipItems} from '../logic/clipStore.js';
+import {ClipSearchCache} from '../logic/clipStore.js';
 import {ClipPaletteView} from './clipPaletteView.js';
 
 // Wait past the palette close animation (NOMON_MOTION.microMs = 120 ms) before
@@ -42,6 +42,7 @@ export class ClipController {
         this._pendingSelectTimerId = 0;
         this._query = '';
         this._tab = 'all';
+        this._searchCache = new ClipSearchCache();
 
         this._view = new ClipPaletteView(tracker, {
             onQueryChanged: query => {
@@ -109,7 +110,10 @@ export class ClipController {
             dismissOnFocusLoss: true,
         });
 
-        this._tracker.addCleanup(() => this._clearPendingSelectTimer());
+        this._tracker.addCleanup(() => {
+            this._clearPendingSelectTimer();
+            this._searchCache.reset();
+        });
     }
 
     _clearPendingSelectTimer() {
@@ -144,6 +148,7 @@ export class ClipController {
             return;
 
         this._clearPendingSelectTimer();
+        this._searchCache.reset();
         this._query = '';
         this._tab = 'all';
         this._view.setActiveTab(this._tab);
@@ -158,7 +163,7 @@ export class ClipController {
     refresh() {
         if (!this._view.isVisible)
             return;
-        const filtered = filterClipItems(this._deps.getItems(), {
+        const filtered = this._searchCache.filter(this._deps.getItems(), {
             query: this._query,
             tab: this._tab,
         });
@@ -169,6 +174,7 @@ export class ClipController {
     }
 
     close() {
+        this._searchCache.reset();
         this._modal.release();
         this._view.close();
     }

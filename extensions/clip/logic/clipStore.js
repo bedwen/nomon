@@ -328,6 +328,56 @@ export function clearUnpinnedItems(items = []) {
     return {items: kept, removedImageFiles};
 }
 
+const searchHaystackCache = new WeakMap();
+const serializedItemCache = new WeakMap();
+
+/**
+ * Returns the cached lowercase search haystack for a clipboard item,
+ * recomputing only when relevant item fields change.
+ *
+ * @param {object} item
+ * @returns {string}
+ */
+function getSearchHaystack(item) {
+    if (!item || typeof item !== 'object')
+        return '';
+
+    const uris = Array.isArray(item.uris) ? item.uris : null;
+    const urisLength = uris ? uris.length : -1;
+    const cached = searchHaystackCache.get(item);
+    if (
+        cached &&
+        cached.text === item.text &&
+        cached.preview === item.preview &&
+        cached.host === item.host &&
+        cached.colorValue === item.colorValue &&
+        cached.uris === uris &&
+        cached.urisLength === urisLength
+    ) {
+        return cached.haystack;
+    }
+
+    const haystack = [
+        item.text,
+        item.preview,
+        item.host,
+        item.colorValue,
+        uris ? uris.join(' ') : '',
+    ].filter(Boolean).join(' ').toLowerCase();
+
+    searchHaystackCache.set(item, {
+        text: item.text,
+        preview: item.preview,
+        host: item.host,
+        colorValue: item.colorValue,
+        uris,
+        urisLength,
+        haystack,
+    });
+
+    return haystack;
+}
+
 /**
  * Filters and sorts items by active tab and search query.
  *
@@ -338,10 +388,15 @@ export function clearUnpinnedItems(items = []) {
  * @returns {Array<object>}
  */
 export function filterClipItems(items = [], {query = '', tab = 'all'} = {}) {
+    if (!Array.isArray(items) || items.length === 0)
+        return [];
+
     const safeTab = VALID_TABS.has(tab) ? tab : 'all';
     const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
 
     return items.filter(item => {
+        if (!item || typeof item !== 'object')
+            return false;
         if (safeTab === 'pinned' && !item.pinned)
             return false;
         if (safeTab === 'images' && item.kind !== 'image')
@@ -354,16 +409,67 @@ export function filterClipItems(items = [], {query = '', tab = 'all'} = {}) {
         if (!q)
             return true;
 
-        const haystack = [
-            item.text,
-            item.preview,
-            item.host,
-            item.colorValue,
-            Array.isArray(item.uris) ? item.uris.join(' ') : '',
-        ].filter(Boolean).join(' ').toLowerCase();
-
-        return haystack.includes(q);
+        return getSearchHaystack(item).includes(q);
     });
+}
+
+/**
+ * Stateful incremental filter cache for Clip palette search.
+ * Reuses the previous filtered subset whenever the items array reference and
+ * active tab are unchanged and the new query narrows the previous query.
+ */
+export class ClipSearchCache {
+    constructor() {
+        this._lastItems = null;
+        this._lastTab = null;
+        this._lastQuery = null;
+        this._lastFiltered = null;
+    }
+
+    /**
+     * Filters `items` with incremental narrowing and exact-match reuse.
+     *
+     * @param {Array<object>} items
+     * @param {object} [options]
+     * @param {string} [options.query='']
+     * @param {'all'|'pinned'|'images'|'links'|'colors'} [options.tab='all']
+     * @returns {Array<object>}
+     */
+    filter(items = [], {query = '', tab = 'all'} = {}) {
+        const safeItems = Array.isArray(items) ? items : [];
+        const safeTab = VALID_TABS.has(tab) ? tab : 'all';
+        const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+
+        if (safeItems === this._lastItems && safeTab === this._lastTab) {
+            if (q === this._lastQuery && this._lastFiltered !== null)
+                return this._lastFiltered;
+
+            if (
+                this._lastFiltered !== null &&
+                this._lastQuery !== null &&
+                q.includes(this._lastQuery)
+            ) {
+                const narrowed = filterClipItems(this._lastFiltered, {query: q, tab: safeTab});
+                this._lastQuery = q;
+                this._lastFiltered = narrowed;
+                return narrowed;
+            }
+        }
+
+        const filtered = filterClipItems(safeItems, {query: q, tab: safeTab});
+        this._lastItems = safeItems;
+        this._lastTab = safeTab;
+        this._lastQuery = q;
+        this._lastFiltered = filtered;
+        return filtered;
+    }
+
+    reset() {
+        this._lastItems = null;
+        this._lastTab = null;
+        this._lastQuery = null;
+        this._lastFiltered = null;
+    }
 }
 
 /**
@@ -504,16 +610,34 @@ export function findOrphanImageFiles(diskFilenames = [], items = []) {
 }
 
 /**
- * Serializes history entries to a versioned JSON string.
+ * Serializes history entries to a versioned JSON string, caching per-entry
+ * JSON fragments in a WeakMap so unchanged items are not re-serialized.
  *
  * @param {Array<object>} items
  * @returns {string}
  */
 export function serializeHistory(items = []) {
-    return JSON.stringify({
-        version: 1,
-        items: Array.isArray(items) ? items : [],
-    });
+    if (!Array.isArray(items) || items.length === 0)
+        return '{"version":1,"items":[]}';
+
+    const parts = new Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item !== null && typeof item === 'object') {
+            let serialized = serializedItemCache.get(item);
+            if (serialized === undefined) {
+                const raw = JSON.stringify(item);
+                serialized = raw === undefined ? 'null' : raw;
+                serializedItemCache.set(item, serialized);
+            }
+            parts[i] = serialized;
+        } else {
+            const raw = JSON.stringify(item);
+            parts[i] = raw === undefined ? 'null' : raw;
+        }
+    }
+
+    return `{"version":1,"items":[${parts.join(',')}]}`;
 }
 
 /**

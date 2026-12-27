@@ -129,6 +129,126 @@ export function disconnectCancellableHandler(cancellable, handlerId, defer = fal
 }
 
 /**
+ * Maps `items` asynchronously using a bounded pool of concurrent workers while
+ * preserving deterministic input order in the returned array.
+ *
+ * - Supports external `Gio.Cancellable` propagation via a linked internal
+ *   cancellable so cancellation stops new work and aborts active workers.
+ * - When `failFast` is `true` (default), the first worker error cancels the
+ *   internal cancellable for sibling workers and rejects once active workers
+ *   settle.
+ * - When `failFast` is `false`, all remaining items are processed despite
+ *   individual errors (unless cancelled), and the lowest-index error is thrown
+ *   after all workers complete.
+ *
+ * @template T, R
+ * @param {Iterable<T>} items Input items to process.
+ * @param {number} concurrency Maximum number of concurrent workers (>= 1).
+ * @param {(item: T, index: number, cancellable: Gio.Cancellable) => Promise<R>|R} worker
+ * @param {object} [options]
+ * @param {Gio.Cancellable|null} [options.cancellable=null] Optional external cancellable.
+ * @param {boolean} [options.failFast=true] Abort sibling workers on first error when true.
+ * @returns {Promise<R[]>}
+ */
+export async function mapWithConcurrency(
+    items,
+    concurrency,
+    worker,
+    {cancellable = null, failFast = true} = {}
+) {
+    if (typeof worker !== 'function')
+        throw new TypeError('mapWithConcurrency worker must be a function');
+
+    if (typeof concurrency !== 'number' || !Number.isFinite(concurrency) || concurrency < 1)
+        throw new RangeError(`Invalid concurrency value: ${concurrency}`);
+
+    const list = Array.isArray(items) ? items : Array.from(items ?? []);
+    if (cancellable?.is_cancelled())
+        throw createCancelledError('Concurrent map cancelled');
+
+    if (list.length === 0)
+        return [];
+
+    const workerCount = Math.min(Math.floor(concurrency), list.length);
+    const results = new Array(list.length);
+    const internalCancellable = new Gio.Cancellable();
+
+    let nextIndex = 0;
+    let firstError = null;
+    let hasError = false;
+    let lowestErrorIndex = Number.POSITIVE_INFINITY;
+    let cancelHandlerId = 0;
+    let cancelledViaCallback = false;
+
+    if (cancellable) {
+        cancelHandlerId = cancellable.connect(() => {
+            cancelledViaCallback = true;
+            try {
+                internalCancellable.cancel();
+            } catch {
+                // Already cancelled
+            }
+        });
+    }
+
+    const runWorker = async () => {
+        for (;;) {
+            if (cancellable?.is_cancelled() || internalCancellable.is_cancelled())
+                return;
+            if (failFast && hasError)
+                return;
+
+            const idx = nextIndex++;
+            if (idx >= list.length)
+                return;
+
+            try {
+                results[idx] = await worker(list[idx], idx, internalCancellable);
+            } catch (err) {
+                if (failFast) {
+                    if (!hasError) {
+                        hasError = true;
+                        firstError = err;
+                        try {
+                            internalCancellable.cancel();
+                        } catch {
+                            // Already cancelled
+                        }
+                    }
+                    return;
+                }
+                if (idx < lowestErrorIndex) {
+                    lowestErrorIndex = idx;
+                    firstError = err;
+                    hasError = true;
+                }
+            }
+        }
+    };
+
+    try {
+        const workers = new Array(workerCount);
+        for (let w = 0; w < workerCount; w++)
+            workers[w] = runWorker();
+        await Promise.all(workers);
+    } finally {
+        if (cancelHandlerId) {
+            const id = cancelHandlerId;
+            cancelHandlerId = 0;
+            disconnectCancellableHandler(cancellable, id, cancelledViaCallback);
+        }
+    }
+
+    if (cancellable?.is_cancelled())
+        throw createCancelledError('Concurrent map cancelled');
+
+    if (hasError)
+        throw firstError;
+
+    return results;
+}
+
+/**
  * Runs an asynchronous operation with linked Gio.Cancellable propagation and an
  * optional GLib timeout, guaranteeing timer and signal handler cleanup without
  * leaks.

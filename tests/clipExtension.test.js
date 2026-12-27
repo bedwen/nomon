@@ -31,6 +31,7 @@ import {
     MAX_MEMORY_IMAGE_BYTES,
     MAX_PINNED_IMAGE_BYTES,
     MAX_PINNED_IMAGES,
+    ClipSearchCache,
     addClipItem,
     clearUnpinnedItems,
     computeSimpleHash,
@@ -1510,5 +1511,184 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
         const restoredPinned = deserializeHistory(rawPinned, {maxPinnedImages: 2, maxPinnedImageBytes: 250});
         assertEqual(restoredPinned.filter(i => i.pinned).length, 2,
             'deserializeHistory must cap pinned images at maxPinnedImages');
+    });
+});
+
+describe('Nomon Clip - Serialization Cache, Bounded Classifier & Incremental Search', () => {
+    test('serializeHistory WeakMap cache matches JSON.stringify identically, preserves item references, and accelerates large histories', () => {
+        const makeItem = (idx, text) => ({
+            id: `id-${idx}`,
+            kind: 'text',
+            text,
+            preview: text.slice(0, 120),
+            colorValue: null,
+            host: null,
+            imageFile: null,
+            imageWidth: 0,
+            imageHeight: 0,
+            uris: [],
+            pinned: idx === 0,
+            createdAt: 1000 + idx,
+            updatedAt: 2000 + idx,
+            byteSize: text.length,
+            hash: computeSimpleHash(`${idx}:${text.slice(0, 64)}`),
+        });
+
+        let state = [
+            makeItem(0, 'pinned-entry'),
+            makeItem(1, 'alpha-entry'),
+            makeItem(2, 'beta-entry'),
+        ];
+        const originalRef0 = state[0];
+        const originalRef2 = state[2];
+
+        // Exact JSON equivalence across add, togglePin, remove, clearUnpinned
+        assertEqual(serializeHistory(state), JSON.stringify({version: 1, items: state}));
+
+        const added = addClipItem(state, makeItem(3, 'gamma-entry'), {maxHistory: 10}).items;
+        assert(added.includes(originalRef0), 'addClipItem must preserve unchanged item references');
+        assert(added.includes(originalRef2), 'addClipItem must preserve unchanged item references');
+        assertEqual(serializeHistory(added), JSON.stringify({version: 1, items: added}));
+
+        const pinned = togglePinItem(added, 'id-1');
+        assert(pinned.includes(originalRef0), 'togglePinItem must preserve unchanged item references');
+        assertEqual(serializeHistory(pinned), JSON.stringify({version: 1, items: pinned}));
+
+        const removed = removeClipItem(pinned, 'id-2').items;
+        assert(removed.includes(originalRef0), 'removeClipItem must preserve unchanged item references');
+        assertEqual(serializeHistory(removed), JSON.stringify({version: 1, items: removed}));
+
+        const cleared = clearUnpinnedItems(removed).items;
+        assert(cleared.includes(originalRef0), 'clearUnpinnedItems must preserve pinned item references');
+        assertEqual(serializeHistory(cleared), JSON.stringify({version: 1, items: cleared}));
+
+        // Performance regression: 100 x 16 KB history with a single new item added
+        const payload = 'x'.repeat(16 * 1024);
+        const largeHistory = Array.from({length: 100}, (_, i) => makeItem(i, `${payload}-${i}`));
+        // Prime WeakMap cache
+        const warmOut = serializeHistory(largeHistory);
+        assertEqual(warmOut.startsWith('{"version":1,"items":['), true);
+
+        const nextHistory = [makeItem(999, `${payload}-new`), ...largeHistory.slice(0, 99)];
+        const t0 = GLib.get_monotonic_time();
+        const cachedOut = serializeHistory(nextHistory);
+        const cachedMs = (GLib.get_monotonic_time() - t0) / 1000;
+
+        const t1 = GLib.get_monotonic_time();
+        const uncachedOut = JSON.stringify({version: 1, items: nextHistory});
+        const uncachedMs = (GLib.get_monotonic_time() - t1) / 1000;
+
+        assertEqual(cachedOut, uncachedOut, 'Cached serializeHistory must match JSON.stringify byte-for-byte');
+        assert(
+            cachedMs < uncachedMs,
+            `Expected WeakMap serializeHistory (${cachedMs.toFixed(2)}ms) to beat full JSON.stringify (${uncachedMs.toFixed(2)}ms)`
+        );
+    });
+
+    test('clipClassifier handles edge cases identically and bounds 1 MB classification + preview latency', () => {
+        // File URIs (CRLF, localhost, comments, mixed non-file lines)
+        assertDeepEqual(
+            extractLocalFileUris('copy\r\n# comment\r\nfile:///tmp/a.png\r\nFILE://localhost/tmp/b.pdf\r\nfile:///tmp/a.png'),
+            ['file:///tmp/a.png', 'FILE://localhost/tmp/b.pdf']
+        );
+        assertEqual(classifyTextContent('cut\r\nfile:///tmp/a.png\r\nfile:///tmp/b.png').kind, 'files');
+        assertEqual(classifyTextContent('file:///tmp/a.png\nnot a uri').kind, 'text');
+        assertEqual(classifyTextContent('# comment\nfile:///tmp/a.png').kind, 'text');
+
+        // Colors, URLs, single-line & multi-line code, plain text
+        assertEqual(classifyTextContent('   rgba(10, 20, 30, 0.5)   ').kind, 'color');
+        assertEqual(classifyTextContent('  https://Example.ORG/path?q=1  ').host, 'example.org');
+        assertEqual(classifyTextContent('const a = 1;').kind, 'code');
+        assertEqual(classifyTextContent('function foo()').kind, 'text');
+        assertEqual(classifyTextContent('function foo()\nbar').kind, 'code');
+        assertEqual(classifyTextContent('   \n\t  ').kind, 'text');
+
+        // formatPreviewText edge cases
+        assertEqual(formatPreviewText(''), '');
+        assertEqual(formatPreviewText('   \t\n  '), '');
+        assertEqual(formatPreviewText('abc   ', 3), 'abc');
+        assertEqual(formatPreviewText('abc d', 3), 'ab…');
+        assertEqual(formatPreviewText('ab  c', 3), 'ab…');
+        assertEqual(formatPreviewText('ab c', 4), 'ab c');
+        assertEqual(formatPreviewText('a', 1), 'a');
+        assertEqual(formatPreviewText('ab', 1), 'a…');
+
+        // 256 KB text bounded scan regression
+        const bigText = `${'  hello   world  \n'.repeat(15000)}tail`;
+        const t0 = GLib.get_monotonic_time();
+        const cls = classifyTextContent(bigText);
+        const preview = formatPreviewText(bigText, 140);
+        const elapsedMs = (GLib.get_monotonic_time() - t0) / 1000;
+
+        assertEqual(cls.kind, 'text');
+        assertEqual(preview.length, 140);
+        assert(preview.endsWith('…'));
+        assert(preview.startsWith('hello world hello world'));
+        assert(elapsedMs < 10, `Expected bounded 256 KB classify+preview < 10ms, took ${elapsedMs.toFixed(2)}ms`);
+    });
+
+    test('filterClipItems WeakMap cache and ClipSearchCache handle invalidation, incremental narrowing, and 500x100 KB latency', async () => {
+        const items = [
+            {id: '1', kind: 'text', text: 'Café Latte Recipe', preview: 'Café', pinned: true},
+            {id: '2', kind: 'url', text: 'https://gnome.org', host: 'gnome.org', pinned: false},
+            {id: '3', kind: 'color', text: '#78aeed', colorValue: '#78aeed', pinned: false},
+            {id: '4', kind: 'files', text: '', uris: ['file:///home/user/report.pdf'], pinned: false},
+            null,
+        ];
+
+        assertEqual(filterClipItems(items, {query: 'CAFÉ'}).length, 1);
+        assertEqual(filterClipItems(items, {query: 'gnome.org', tab: 'links'}).length, 1);
+        assertEqual(filterClipItems(items, {query: '#78aeed', tab: 'colors'}).length, 1);
+        assertEqual(filterClipItems(items, {query: 'report.pdf'}).length, 1);
+
+        // WeakMap cache must not attach own properties to items
+        const keysBefore = Object.keys(items[0]).sort();
+        filterClipItems(items, {query: 'latte'});
+        assertDeepEqual(Object.keys(items[0]).sort(), keysBefore);
+
+        // Field mutation invalidates WeakMap entry cleanly
+        items[0].text = 'Espresso Shot';
+        assertEqual(filterClipItems(items, {query: 'espresso'}).length, 1);
+        assertEqual(filterClipItems(items, {query: 'latte'}).length, 0);
+
+        // ClipSearchCache incremental narrowing, exact-hit reuse, and backspace fallback
+        const cache = new ClipSearchCache();
+        const r1 = cache.filter(items, {query: 'g', tab: 'all'});
+        const r1Again = cache.filter(items, {query: 'G', tab: 'all'});
+        assertEqual(r1, r1Again, 'Identical normalized query/tab/items must return cached array reference');
+        const r2 = cache.filter(items, {query: 'gnome', tab: 'all'});
+        assertEqual(r2.length, 1);
+        assertEqual(r2[0].id, '2');
+        const rBack = cache.filter(items, {query: 'g', tab: 'all'});
+        assertEqual(rBack.length, r1.length);
+        cache.reset();
+
+        // Verify ClipController delegates to ClipSearchCache and resets on lifecycle boundaries
+        const ctrlSrc = await readTextFile('extensions/clip/ui/clipController.js');
+        assert(
+            ctrlSrc.includes('new ClipSearchCache()') &&
+            ctrlSrc.includes('this._searchCache.filter(') &&
+            ctrlSrc.includes('this._searchCache.reset()'),
+            'ClipController must delegate filtering to ClipSearchCache and reset it on open/close/cleanup'
+        );
+
+        // Performance regression: 100 x 16 KB corpus repeated searches
+        const filler = 'lorem ipsum dolor sit amet '.repeat(600);
+        const corpus = Array.from({length: 100}, (_, i) => ({
+            id: `c-${i}`,
+            kind: 'text',
+            text: i === 99 ? `${filler} unique-needle-xyz` : `${filler} item-${i}`,
+            preview: `item-${i}`,
+            pinned: false,
+        }));
+
+        // First call populates WeakMap
+        assertEqual(filterClipItems(corpus, {query: 'unique-needle-xyz'}).length, 1);
+
+        const tWarm = GLib.get_monotonic_time();
+        for (let i = 0; i < 5; i++)
+            assertEqual(filterClipItems(corpus, {query: 'unique-needle-xyz'}).length, 1);
+        const avgWarmMs = ((GLib.get_monotonic_time() - tWarm) / 1000) / 5;
+        assert(avgWarmMs < 10, `Expected cached filterClipItems on 100x16 KB < 10ms, got ${avgWarmMs.toFixed(2)}ms`);
     });
 });

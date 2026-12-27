@@ -1795,4 +1795,113 @@ describe('Nomon File - Cancellable Release, PDF Yielding & Bounded DnD Streaming
         assertEqual(accepted, 'file:///tmp/ok.txt');
         tracker.dispose();
     });
+
+    test('filterExistingFiles, _validateInputSizes, multi-file sha256, and cleanupTempDirs preserve deterministic order with bounded concurrency', async () => {
+        const {filterExistingFiles} = await import('../extensions/file/services/clipboardService.js');
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+            computeSha256Async,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+        const {mapWithConcurrency} = await import('../shared/async.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-conc-test-XXXXXX');
+        try {
+            const subDir = GLib.build_filenamev([baseTmp, 'subdir']);
+            GLib.mkdir_with_parents(subDir, 0o700);
+
+            const filePaths = [];
+            for (let i = 0; i < 12; i++) {
+                const p = GLib.build_filenamev([baseTmp, `f-${String(i).padStart(2, '0')}.txt`]);
+                GLib.file_set_contents(p, `payload-${i}`);
+                filePaths.push(p);
+            }
+            const missingPath = GLib.build_filenamev([baseTmp, 'missing.txt']);
+
+            // 1. filterExistingFiles preserves exact input order and excludes dirs/missing files
+            const mixed = [missingPath, filePaths[5], subDir, filePaths[0], filePaths[11], missingPath];
+            const filtered = await filterExistingFiles(mixed);
+            assertDeepEqual(filtered, [filePaths[5], filePaths[0], filePaths[11]]);
+
+            const preCancelled = new Gio.Cancellable();
+            preCancelled.cancel();
+            assertDeepEqual(await filterExistingFiles(filePaths, preCancelled), []);
+
+            // 2. _validateInputSizes reports errors deterministically in input order
+            const tracker = new ResourceTracker();
+            const fakeSettings = {
+                get_int: key => (key === 'max-file-size-mb' ? 1 : 30),
+                get_string: () => '-nomon',
+                get_boolean: () => false,
+            };
+            const fakeDetector = {detectAsync: async () => ({})};
+            const processor = new FileProcessorService(tracker, fakeSettings, fakeDetector);
+
+            const missingA = GLib.build_filenamev([baseTmp, 'first-missing.txt']);
+            const missingB = GLib.build_filenamev([baseTmp, 'second-missing.txt']);
+            let caughtMsg = '';
+            try {
+                await processor._validateInputSizes([filePaths[0], missingA, missingB], new Gio.Cancellable());
+            } catch (err) {
+                caughtMsg = err.message;
+            }
+            assert(
+                caughtMsg.includes('first-missing.txt'),
+                `Expected deterministic first missing file error, got: ${caughtMsg}`
+            );
+
+            // 3. Multi-file sha256 produces output lines in exact inputPaths order
+            const shaResult = await processor.executeAction({action: 'sha256'}, filePaths);
+            assertEqual(shaResult.ok, true);
+            const expectedLines = [];
+            for (const fp of filePaths) {
+                const digest = await computeSha256Async(fp);
+                expectedLines.push(`${digest}  ${extractFileMetadata(fp).basename}`);
+            }
+            assertEqual(shaResult.checksum, expectedLines.join('\n'));
+
+            // 4. cleanupTempDirs removes multiple temp directories concurrently
+            const dirs = [];
+            for (let d = 0; d < 6; d++) {
+                const dir = GLib.build_filenamev([baseTmp, `stage-${d}`]);
+                GLib.mkdir_with_parents(dir, 0o700);
+                GLib.file_set_contents(GLib.build_filenamev([dir, 'a.tmp']), 'x');
+                GLib.file_set_contents(GLib.build_filenamev([dir, 'b.tmp']), 'y');
+                dirs.push(dir);
+            }
+            await cleanupTempDirs(dirs, baseTmp);
+            for (const dir of dirs)
+                assertEqual(Gio.File.new_for_path(dir).query_exists(null), false);
+
+            // 5. Concurrency speedup regression on synthetic async workload
+            const work = Array.from({length: 16}, (_, i) => i);
+            let active = 0;
+            let peak = 0;
+            const t0 = GLib.get_monotonic_time();
+            const out = await mapWithConcurrency(work, 8, async item => {
+                active++;
+                if (active > peak)
+                    peak = active;
+                try {
+                    await new Promise(resolve => {
+                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 15, () => {
+                            resolve();
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    });
+                    return item * 2;
+                } finally {
+                    active--;
+                }
+            });
+            const elapsedMs = (GLib.get_monotonic_time() - t0) / 1000;
+            assertEqual(peak, 8, `Expected concurrency ceiling of 8, got ${peak}`);
+            assertDeepEqual(out, work.map(i => i * 2));
+            assert(elapsedMs < 150, `Expected 16x15ms at concurrency 8 to finish well under 240ms serial time, took ${elapsedMs.toFixed(1)}ms`);
+
+            tracker.dispose();
+        } finally {
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
 });

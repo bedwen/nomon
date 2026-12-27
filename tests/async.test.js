@@ -25,6 +25,7 @@ import {
     ensureDirectoryAsync,
     execCommand,
     listDirectory,
+    mapWithConcurrency,
     readTextFile,
     setModeNoFollowAsync,
     writeBytesFile,
@@ -771,5 +772,130 @@ describe('shared/async.js - Async D-Bus Helpers', () => {
             'org.example.App',
             {busType: Gio.BusType.NONE, timeoutMs: 500}
         ));
+    });
+});
+
+describe('shared/async.js - mapWithConcurrency()', () => {
+    test('preserves deterministic input ordering under out-of-order completion and enforces concurrency ceiling', async () => {
+        const items = [40, 10, 30, 5, 25, 15, 20, 5];
+        let active = 0;
+        let maxActive = 0;
+
+        const results = await mapWithConcurrency(
+            items,
+            3,
+            async (delayMs, idx) => {
+                active++;
+                if (active > maxActive)
+                    maxActive = active;
+                try {
+                    await sleep(delayMs);
+                    return `${idx}:${delayMs}`;
+                } finally {
+                    active--;
+                }
+            }
+        );
+
+        assertEqual(maxActive, 3, `Expected peak concurrency 3, got ${maxActive}`);
+        assertDeepEqual(results, items.map((d, i) => `${i}:${d}`));
+        assertDeepEqual(await mapWithConcurrency([], 4, x => x), []);
+        assertDeepEqual(await mapWithConcurrency(new Set([1, 2, 3]), 2, x => x * 10), [10, 20, 30]);
+    });
+
+    test('validates arguments and rejects pre-cancelled or mid-flight cancelled operations', async () => {
+        const badWorkerErr = await assertRejects(() => mapWithConcurrency([1], 2, null));
+        assert(badWorkerErr instanceof TypeError);
+
+        const badConcErr = await assertRejects(() => mapWithConcurrency([1], 0, x => x));
+        assert(badConcErr instanceof RangeError);
+
+        const preCancelled = new Gio.Cancellable();
+        preCancelled.cancel();
+        let called = 0;
+        const preErr = await assertRejects(() => mapWithConcurrency(
+            [1, 2, 3],
+            2,
+            () => {
+                called++;
+            },
+            {cancellable: preCancelled}
+        ));
+        assertEqual(called, 0);
+        assert(preErr.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED));
+
+        // Mid-flight cancellation stops remaining items and cancels worker cancellable
+        const midCancellable = new Gio.Cancellable();
+        const started = [];
+        let workerSawCancel = false;
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 25, () => {
+            midCancellable.cancel();
+            return GLib.SOURCE_REMOVE;
+        });
+
+        const midErr = await assertRejects(() => mapWithConcurrency(
+            [0, 1, 2, 3, 4, 5],
+            2,
+            async (item, _idx, workerCancellable) => {
+                started.push(item);
+                await sleep(60);
+                if (workerCancellable.is_cancelled())
+                    workerSawCancel = true;
+                return item;
+            },
+            {cancellable: midCancellable}
+        ));
+        assert(midErr.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED));
+        assertEqual(workerSawCancel, true, 'Active workers must observe linked cancellable cancellation');
+        assert(started.length <= 2, `Expected remaining items not to start after cancel, started=${started.length}`);
+    });
+
+    test('failFast: true aborts sibling workers on first error while failFast: false completes remaining items', async () => {
+        // failFast: true
+        let siblingCancelled = false;
+        const startedFast = [];
+        const fastErr = await assertRejects(() => mapWithConcurrency(
+            [0, 1, 2, 3, 4],
+            2,
+            async (item, _idx, workerCancellable) => {
+                startedFast.push(item);
+                if (item === 0) {
+                    await sleep(10);
+                    throw new Error('boom-0');
+                }
+                await sleep(50);
+                if (workerCancellable.is_cancelled())
+                    siblingCancelled = true;
+                return item;
+            },
+            {failFast: true}
+        ), 'boom-0');
+        assertEqual(fastErr.message, 'boom-0');
+        assertEqual(siblingCancelled, true, 'failFast: true must cancel internalCancellable for sibling workers');
+        assert(startedFast.length <= 2, `Expected queued items not to start in failFast mode, started=${startedFast.length}`);
+
+        // failFast: false completes all items and reports lowest-index error deterministically
+        const completed = [];
+        const slowErr = await assertRejects(() => mapWithConcurrency(
+            [0, 1, 2, 3],
+            2,
+            async item => {
+                if (item === 1) {
+                    await sleep(30);
+                    throw new Error('err-1');
+                }
+                if (item === 2) {
+                    await sleep(5);
+                    throw new Error('err-2');
+                }
+                await sleep(10);
+                completed.push(item);
+                return item;
+            },
+            {failFast: false}
+        ), 'err-1');
+        assertEqual(slowErr.message, 'err-1');
+        completed.sort((a, b) => a - b);
+        assertDeepEqual(completed, [0, 3]);
     });
 });

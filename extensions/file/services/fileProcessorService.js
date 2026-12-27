@@ -46,6 +46,9 @@ Gio._promisify(Gio.OutputStream.prototype, 'close_async', 'close_finish');
 
 const HASH_CHUNK_BYTES = 65536;
 const BYTES_PER_MIB = 1024 * 1024;
+const SIZE_VALIDATE_CONCURRENCY = 8;
+const SHA256_CONCURRENCY = 4;
+const CLEANUP_CONCURRENCY = 8;
 
 /**
  * Validates that a temporary directory path is strictly a direct descendant
@@ -129,20 +132,26 @@ async function deleteFileRecursiveAsync(file, cancellable = null) {
                 if (!children || children.length === 0)
                     break;
 
-                for (const childInfo of children) {
-                    const name = childInfo.get_name();
-                    if (!name)
-                        continue;
-                    const childFile = file.get_child(name);
-                    if (childInfo.get_file_type() === Gio.FileType.DIRECTORY) {
-                        await deleteFileRecursiveAsync(childFile, cancellable);
-                    } else {
-                        await childFile.delete_async(GLib.PRIORITY_DEFAULT, cancellable).catch(err => {
-                            if (!err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                                throw err;
-                        });
-                    }
-                }
+                const {mapWithConcurrency} = await loadSharedAsync();
+                await mapWithConcurrency(
+                    children,
+                    CLEANUP_CONCURRENCY,
+                    async (childInfo, _idx, workerCancellable) => {
+                        const name = childInfo.get_name();
+                        if (!name)
+                            return;
+                        const childFile = file.get_child(name);
+                        if (childInfo.get_file_type() === Gio.FileType.DIRECTORY) {
+                            await deleteFileRecursiveAsync(childFile, workerCancellable);
+                        } else {
+                            await childFile.delete_async(GLib.PRIORITY_DEFAULT, workerCancellable).catch(err => {
+                                if (!err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                                    throw err;
+                            });
+                        }
+                    },
+                    {cancellable, failFast: false}
+                );
             }
         } finally {
             await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
@@ -177,11 +186,20 @@ export async function deletePathRecursiveAsync(targetPath, cancellable = null) {
  * @returns {Promise<void>}
  */
 export async function cleanupTempDirs(dirs, tmpRoot = GLib.get_tmp_dir()) {
-    for (const dir of dirs) {
-        if (!isSafeTempCleanupDir(dir, tmpRoot))
-            continue;
-        await deletePathRecursiveAsync(dir).catch(() => {});
-    }
+    if (!Array.isArray(dirs) || dirs.length === 0)
+        return;
+
+    const safeDirs = dirs.filter(dir => isSafeTempCleanupDir(dir, tmpRoot));
+    if (safeDirs.length === 0)
+        return;
+
+    const {mapWithConcurrency} = await loadSharedAsync();
+    await mapWithConcurrency(
+        safeDirs,
+        CLEANUP_CONCURRENCY,
+        dir => deletePathRecursiveAsync(dir).catch(() => {}),
+        {failFast: false}
+    );
 }
 
 /**
@@ -478,9 +496,18 @@ export class FileProcessorService {
     async _validateInputSizes(inputPaths, cancellable) {
         const maxMb = this._settings.get_int('max-file-size-mb');
         const maxBytes = maxMb * BYTES_PER_MIB;
+        const {mapWithConcurrency} = await loadSharedAsync();
 
-        for (const fp of inputPaths) {
-            const size = await getFileSizeAsync(fp, cancellable);
+        const sizes = await mapWithConcurrency(
+            inputPaths,
+            SIZE_VALIDATE_CONCURRENCY,
+            (fp, _idx, workerCancellable) => getFileSizeAsync(fp, workerCancellable),
+            {cancellable, failFast: true}
+        );
+
+        for (let i = 0; i < inputPaths.length; i++) {
+            const fp = inputPaths[i];
+            const size = sizes[i];
             if (size < 0)
                 throw new Error(`Cannot read file: ${extractFileMetadata(fp).basename}`);
             if (size > maxBytes) {
@@ -524,7 +551,7 @@ export class FileProcessorService {
         const cancellable = this._tracker.createCancellable();
         const tempDirs = [];
         try {
-            const {execCommand, listDirectory} = await loadSharedAsync();
+            const {execCommand, listDirectory, mapWithConcurrency} = await loadSharedAsync();
             const timeoutMs = Math.max(10, this._settings.get_int('command-timeout-seconds')) * 1000;
             const suffix = this._settings.get_string('output-suffix');
             const preferDirect = this._settings.get_boolean('prefer-direct-conversion-name');
@@ -532,11 +559,17 @@ export class FileProcessorService {
 
             if (action.action === 'sha256') {
                 await this._validateInputSizes(inputPaths, cancellable);
-                const lines = [];
-                for (const fp of inputPaths) {
-                    const digest = await computeSha256Async(fp, cancellable);
-                    lines.push(inputPaths.length === 1 ? digest : `${digest}  ${extractFileMetadata(fp).basename}`);
-                }
+                const lines = await mapWithConcurrency(
+                    inputPaths,
+                    SHA256_CONCURRENCY,
+                    async (fp, _idx, workerCancellable) => {
+                        const digest = await computeSha256Async(fp, workerCancellable);
+                        return inputPaths.length === 1
+                            ? digest
+                            : `${digest}  ${extractFileMetadata(fp).basename}`;
+                    },
+                    {cancellable, failFast: true}
+                );
                 const checksum = lines.join('\n');
                 return {
                     ok: true,
@@ -599,18 +632,27 @@ export class FileProcessorService {
             if (plan.strategy === 'gjs-cairo-pdf') {
                 await renderImagesToPdfAsync(plan.inputPaths, plan.expectedOutput, cancellable);
             } else if (plan.strategy === 'mixed-merge-pdf') {
-                for (const step of plan.imageConversions) {
-                    if (step.plan.strategy === 'gjs-cairo-pdf') {
-                        await renderImagesToPdfAsync(step.plan.inputPaths, step.outputPath, cancellable);
-                    } else {
-                        const convRes = await execCommand(step.plan.argv, {cancellable, timeoutMs});
-                        if (!convRes.ok || convRes.exitStatus !== 0)
-                            await renderImagesToPdfAsync([step.inputPath], step.outputPath, cancellable);
-                    }
-                    const partSize = await getFileSizeAsync(step.outputPath, cancellable);
-                    if (partSize <= 0)
-                        throw new Error(`Failed to convert image to PDF before merging (${extractFileMetadata(step.inputPath).basename}).`);
-                }
+                const conversionConcurrency = Math.min(4, Math.max(2, GLib.get_num_processors()));
+                await mapWithConcurrency(
+                    plan.imageConversions,
+                    conversionConcurrency,
+                    async (step, _idx, workerCancellable) => {
+                        if (step.plan.strategy === 'gjs-cairo-pdf') {
+                            await renderImagesToPdfAsync(step.plan.inputPaths, step.outputPath, workerCancellable);
+                        } else {
+                            const convRes = await execCommand(step.plan.argv, {
+                                cancellable: workerCancellable,
+                                timeoutMs,
+                            });
+                            if (!convRes.ok || convRes.exitStatus !== 0)
+                                await renderImagesToPdfAsync([step.inputPath], step.outputPath, workerCancellable);
+                        }
+                        const partSize = await getFileSizeAsync(step.outputPath, workerCancellable);
+                        if (partSize <= 0)
+                            throw new Error(`Failed to convert image to PDF before merging (${extractFileMetadata(step.inputPath).basename}).`);
+                    },
+                    {cancellable, failFast: true}
+                );
                 const res = await execCommand(plan.argv, {cancellable, timeoutMs});
                 if (!res.ok || res.exitStatus !== 0) {
                     const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
