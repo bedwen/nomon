@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Native zero-dependency pre-commit hook for Nomon.
+# Enable locally with: git config core.hooksPath .githooks
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+STAGED_FILES=()
+while IFS= read -r -d '' file; do
+    [[ -f "$file" ]] && STAGED_FILES+=("$file")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [[ "${#STAGED_FILES[@]}" -eq 0 ]]; then
+    exit 0
+fi
+
+ERRORS=0
+SH_FILES=()
+JS_FILES=()
+MJS_FILES=()
+
+for file in "${STAGED_FILES[@]}"; do
+    case "$file" in
+        *.sh|.githooks/*)
+            SH_FILES+=("$file")
+            ;;
+        *.js)
+            JS_FILES+=("$file")
+            ;;
+        *.mjs)
+            MJS_FILES+=("$file")
+            ;;
+    esac
+done
+
+# 1. Bash syntax and ShellCheck on staged shell scripts
+if [[ "${#SH_FILES[@]}" -gt 0 ]]; then
+    for sh_file in "${SH_FILES[@]}"; do
+        if ! bash -n "$sh_file"; then
+            echo "[pre-commit] Bash syntax error: $sh_file" >&2
+            ERRORS=$((ERRORS + 1))
+        fi
+    done
+
+    if command -v shellcheck >/dev/null 2>&1; then
+        if ! shellcheck -S warning "${SH_FILES[@]}"; then
+            echo "[pre-commit] ShellCheck failed on staged shell scripts." >&2
+            ERRORS=$((ERRORS + 1))
+        fi
+    else
+        echo "[pre-commit] Note: shellcheck not installed; skipping ShellCheck." >&2
+    fi
+fi
+
+# 2. JavaScript ESM syntax check on staged .js files
+if [[ "${#JS_FILES[@]}" -gt 0 ]]; then
+    if command -v gjs >/dev/null 2>&1 && gjs -c "if (typeof Reflect.parse !== 'function') imports.system.exit(1);" >/dev/null 2>&1; then
+        if ! gjs -c "
+            const GLib = imports.gi.GLib;
+            const decoder = new TextDecoder('utf-8');
+            let failed = 0;
+            for (let i = 0; i < ARGV.length; i++) {
+                const file = ARGV[i];
+                try {
+                    const [, bytes] = GLib.file_get_contents(file);
+                    Reflect.parse(decoder.decode(bytes), {target: 'module', source: file});
+                } catch (err) {
+                    print('[pre-commit] JavaScript syntax error (' + file + '): ' + (err?.message ?? err));
+                    failed += 1;
+                }
+            }
+            if (failed > 0)
+                imports.system.exit(1);
+        " "${JS_FILES[@]}"; then
+            ERRORS=$((ERRORS + 1))
+        fi
+    elif command -v node >/dev/null 2>&1; then
+        if ! node --no-warnings --experimental-vm-modules -e '
+            const fs = require("node:fs");
+            const vm = require("node:vm");
+            let failed = 0;
+            for (let i = 1; i < process.argv.length; i++) {
+                const file = process.argv[i];
+                try {
+                    const code = fs.readFileSync(file, "utf8");
+                    new vm.SourceTextModule(code, {identifier: file});
+                } catch (err) {
+                    console.error(`[pre-commit] JavaScript ESM syntax error (${file}): ${err?.message ?? err}`);
+                    failed += 1;
+                }
+            }
+            if (failed > 0)
+                process.exit(1);
+        ' "${JS_FILES[@]}"; then
+            ERRORS=$((ERRORS + 1))
+        fi
+    else
+        echo "[pre-commit] Note: neither gjs nor node installed; skipping JS syntax check." >&2
+    fi
+fi
+
+# 3. Node ESM syntax check on staged .mjs files
+if [[ "${#MJS_FILES[@]}" -gt 0 ]]; then
+    if command -v node >/dev/null 2>&1; then
+        for mjs_file in "${MJS_FILES[@]}"; do
+            if ! node --check "$mjs_file"; then
+                echo "[pre-commit] JavaScript ESM syntax error: $mjs_file" >&2
+                ERRORS=$((ERRORS + 1))
+            fi
+        done
+    else
+        echo "[pre-commit] Note: node not installed; skipping .mjs syntax check." >&2
+    fi
+fi
+
+# 4. Fast staged-file OPSEC and secret scan
+if command -v node >/dev/null 2>&1; then
+    if ! node -e '
+        const fs = require("node:fs");
+        const path = require("node:path");
+
+        const excludedOpsec = new Set([
+            "scripts/updates-logic.mjs",
+            "scripts/check.sh",
+            "scripts/check-docs.mjs",
+            "tests/updatesChangelog.test.js",
+        ]);
+        const binaryExts = new Set([
+            ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp",
+            ".woff", ".woff2", ".ttf", ".zip", ".mo", ".compiled",
+        ]);
+        const secretRules = [
+            {name: "GitHub token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/},
+            {name: "cloud or API secret", pattern: /\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/},
+            {name: "private key block", pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/},
+            {name: "bearer credential", pattern: /\bBearer\s+[A-Za-z0-9._-]{20,}\b/},
+        ];
+        const opsecRules = [
+            {name: "internal tool or session leak", pattern: /\b(?:st\x69tch|devb\x6fx|jul\x65s|subag\x65nt|jm\d+-[0-9a-f]{6,})\b/i},
+            {name: "prohibited word", pattern: /\b(?:g\x6fd|tanr[i\u0131])\b/i},
+        ];
+
+        const errors = [];
+        for (const rel of process.argv.slice(1)) {
+            if (binaryExts.has(path.extname(rel).toLowerCase()))
+                continue;
+            if (!fs.existsSync(rel) || !fs.statSync(rel).isFile())
+                continue;
+            const content = fs.readFileSync(rel, "utf8");
+            if (content.includes("\0"))
+                continue;
+            for (const rule of secretRules) {
+                const m = rule.pattern.exec(content);
+                if (m)
+                    errors.push(`[pre-commit] OPSEC violation (${rule.name}) in ${rel}: ${m[0].trim()}`);
+            }
+            if (excludedOpsec.has(rel))
+                continue;
+            for (const rule of opsecRules) {
+                const m = rule.pattern.exec(content);
+                if (m)
+                    errors.push(`[pre-commit] OPSEC violation (${rule.name}) in ${rel}: ${m[0].trim()}`);
+            }
+        }
+        if (errors.length > 0) {
+            for (const err of errors)
+                console.error(err);
+            process.exit(1);
+        }
+    ' "${STAGED_FILES[@]}"; then
+        ERRORS=$((ERRORS + 1))
+    fi
+else
+    for file in "${STAGED_FILES[@]}"; do
+        if grep -Iq . "$file" 2>/dev/null; then
+            if grep -En '(\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\bBearer[[:space:]]+[A-Za-z0-9._-]{20,}\b)' "$file" >&2; then
+                echo "[pre-commit] Secret pattern detected in $file" >&2
+                ERRORS=$((ERRORS + 1))
+            fi
+        fi
+    done
+fi
+
+if [[ "$ERRORS" -gt 0 ]]; then
+    echo "[pre-commit] Blocked commit with $ERRORS error(s). Run './scripts/check.sh --strict' for full verification." >&2
+    exit 1
+fi

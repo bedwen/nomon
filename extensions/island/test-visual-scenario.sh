@@ -18,7 +18,9 @@ FULLSCREEN_APP="$OUT_DIR/fullscreen-window.js"
 FS_PID=0
 
 island_cleanup() {
-    [[ "$FS_PID" != "0" ]] && kill "$FS_PID" 2>/dev/null || true
+    if [[ "$FS_PID" != "0" ]]; then
+        kill "$FS_PID" 2>/dev/null || true
+    fi
     rm -f "$FULLSCREEN_APP"
 }
 visual_register_cleanup island_cleanup

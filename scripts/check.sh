@@ -2,8 +2,42 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STRICT=0
 ERRORS=0
 WARNINGS=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --strict)
+            STRICT=1
+            shift
+            ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: ./scripts/check.sh [--strict]
+  --strict  Fail with non-zero exit code if any required tool
+            (node, python3, shellcheck, gjs, glib-compile-schemas) is missing.
+EOF
+            exit 0
+            ;;
+        *)
+            echo "[ERROR] Unknown option: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+missing_tool_issue() {
+    local msg="$1"
+    if [[ "$STRICT" -eq 1 ]]; then
+        echo "[ERROR] $msg"
+        ERRORS=$((ERRORS + 1))
+    else
+        echo "[WARN] $msg"
+        WARNINGS=$((WARNINGS + 1))
+    fi
+}
+
 TMP_STRIPPED="$(mktemp /tmp/nomon_stripped.XXXXXX)"
 TMP_MATCHES="$(mktemp /tmp/nomon_lint.XXXXXX)"
 trap 'rm -f "$TMP_STRIPPED" "$TMP_MATCHES"' EXIT
@@ -282,12 +316,20 @@ validate_metadata_json() {
             ERRORS=$((ERRORS + 1))
         fi
     else
-        echo "[WARN] Skipping metadata.json validation (neither gjs, jq, nor python3 is installed): $rel"
-        WARNINGS=$((WARNINGS + 1))
+        missing_tool_issue "Skipping metadata.json validation (neither gjs, jq, nor python3 is installed): $rel"
     fi
 }
 
 echo "==> Running static quality and compatibility checks..."
+
+if [[ "$STRICT" -eq 1 ]]; then
+    for req_tool in node python3 shellcheck gjs glib-compile-schemas; do
+        if ! command -v "$req_tool" >/dev/null 2>&1; then
+            echo "[ERROR] Required tool missing in --strict mode: $req_tool"
+            ERRORS=$((ERRORS + 1))
+        fi
+    done
+fi
 
 # 1. Scan JS files across extensions/, shared/, and tools/
 SCAN_DIRS=()
@@ -465,8 +507,7 @@ if [[ "${#SYNTAX_DIRS[@]}" -gt 0 ]]; then
                 ERRORS=$((ERRORS + 1))
             fi
         else
-            echo "[WARN] Skipping JavaScript syntax validation (neither gjs nor node is installed)."
-            WARNINGS=$((WARNINGS + 1))
+            missing_tool_issue "Skipping JavaScript syntax validation (neither gjs nor node is installed)."
         fi
     fi
 fi
@@ -496,8 +537,7 @@ if [[ -f "$ROOT_DIR/docs/app.js" ]]; then
             ERRORS=$((ERRORS + 1))
         fi
     else
-        echo "[WARN] Skipping docs/app.js syntax validation (neither node nor gjs is installed)."
-        WARNINGS=$((WARNINGS + 1))
+        missing_tool_issue "Skipping docs/app.js syntax validation (neither node nor gjs is installed)."
     fi
 fi
 
@@ -569,8 +609,7 @@ while IFS= read -r -d '' schema_dir; do
                 ERRORS=$((ERRORS + 1))
             fi
         else
-            echo "[WARN] Skipping GSettings schema validation (glib-compile-schemas not installed): ${schema_dir#"$ROOT_DIR"/}"
-            WARNINGS=$((WARNINGS + 1))
+            missing_tool_issue "Skipping GSettings schema validation (glib-compile-schemas not installed): ${schema_dir#"$ROOT_DIR"/}"
         fi
 
         for xml_file in "$schema_dir"/*.xml; do
@@ -778,20 +817,42 @@ if [[ -f "$ROOT_DIR/scripts/update-changelog.mjs" ]]; then
             fi
         fi
     else
-        echo "[WARN] Skipping docs/updates.json validation (node is not installed)."
-        WARNINGS=$((WARNINGS + 1))
+        missing_tool_issue "Skipping docs/updates.json validation (node is not installed)."
     fi
 fi
 
-# 7b. Validate Bash syntax across scripts/*.sh and extensions/*/test-visual-scenario.sh
-while IFS= read -r -d '' sh_file; do
+# 7b. Validate Bash syntax and run ShellCheck across scripts/, extensions/*/test-visual-scenario.sh, and .githooks/pre-commit
+SH_FILES=()
+for sh_search_dir in "$ROOT_DIR/scripts" "$ROOT_DIR/extensions"; do
+    [[ -d "$sh_search_dir" ]] || continue
+    while IFS= read -r -d '' sh_file; do
+        SH_FILES+=("$sh_file")
+    done < <(find "$sh_search_dir" -maxdepth 2 -type f -name '*.sh' -print0 2>/dev/null | sort -z)
+done
+if [[ -f "$ROOT_DIR/.githooks/pre-commit" ]]; then
+    SH_FILES+=("$ROOT_DIR/.githooks/pre-commit")
+fi
+
+for sh_file in "${SH_FILES[@]}"; do
     sh_rel="${sh_file#"$ROOT_DIR"/}"
     if ! bash -n "$sh_file" > "$TMP_MATCHES" 2>&1; then
         echo "[ERROR] Bash syntax error ($sh_rel):"
         cat "$TMP_MATCHES"
         ERRORS=$((ERRORS + 1))
     fi
-done < <(find "$ROOT_DIR/scripts" "$ROOT_DIR/extensions" -maxdepth 2 -type f -name '*.sh' -print0 2>/dev/null | sort -z)
+done
+
+if [[ "${#SH_FILES[@]}" -gt 0 ]]; then
+    if command -v shellcheck >/dev/null 2>&1; then
+        if ! shellcheck -S warning "${SH_FILES[@]}" > "$TMP_MATCHES" 2>&1; then
+            echo "[ERROR] ShellCheck reported warnings or errors:"
+            cat "$TMP_MATCHES"
+            ERRORS=$((ERRORS + 1))
+        fi
+    else
+        missing_tool_issue "Skipping ShellCheck static analysis (shellcheck is not installed)."
+    fi
+fi
 
 # 8. Validate docs/ website security (CSP, noopener, offline assets, XSS sinks), DOM/links, OPSEC, and metadata parity
 if [[ -f "$ROOT_DIR/scripts/check-docs.mjs" && -f "$ROOT_DIR/docs/index.html" ]]; then
@@ -803,8 +864,7 @@ if [[ -f "$ROOT_DIR/scripts/check-docs.mjs" && -f "$ROOT_DIR/docs/index.html" ]]
             grep -E '^\[WARN\]' "$TMP_MATCHES" || true
         fi
     else
-        echo "[WARN] Skipping docs/ security and parity checks (node is not installed)."
-        WARNINGS=$((WARNINGS + 1))
+        missing_tool_issue "Skipping docs/ security and parity checks (node is not installed)."
     fi
 fi
 
@@ -889,6 +949,8 @@ if command -v node >/dev/null 2>&1; then
         cat "$TMP_MATCHES"
         ERRORS=$((ERRORS + 1))
     fi
+else
+    missing_tool_issue "Skipping repo-wide OPSEC scan (node is not installed)."
 fi
 
 # 10. Gate 3: GitHub Actions workflow permissions, SHA pinning, run: expression safety, and checkout credential hygiene
@@ -943,8 +1005,8 @@ if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
                     if (raw ~ /^[[:space:]]*$/)
                         next
                     if (indent > run_indent) {
-                        if (raw ~ /\$\{\{[^}]*(github\.event\.|github\.head_ref([^A-Za-z0-9_]|$)|inputs\.)/) {
-                            printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/github.head_ref/inputs.* via env: instead\n", wf, NR
+                        if (raw ~ /\$\{\{[^}]*(github\.event(\.|\[)|github\.(head_ref|base_ref|ref_name)([^A-Za-z0-9_]|$)|inputs(\.|\[))/) {
+                            printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/github.head_ref/github.base_ref/github.ref_name/inputs.* via env: instead\n", wf, NR
                             bad = 1
                         }
                         next
@@ -1025,12 +1087,12 @@ if [[ -d "$ROOT_DIR/.github/workflows" ]]; then
                         checkout_has_persist_false = 0
                         checkout_needs_persist_false = !(top_contents_write || job_contents_write)
                     }
-                } else if (raw ~ /^[[:space:]]*(-[[:space:]]*)?run[[:space:]]*:[[:space:]]*[|>][+-]?[[:space:]]*(#.*)?$/) {
+                } else if (raw ~ /^[[:space:]]*(-[[:space:]]*)?run[[:space:]]*:[[:space:]]*[|>][+-]?[0-9]*[[:space:]]*(#.*)?$/) {
                     in_run = 1
                     run_indent = indent
                 } else if (raw ~ /^[[:space:]]*(-[[:space:]]*)?run[[:space:]]*:[[:space:]]*[^|>]/) {
-                    if (raw ~ /\$\{\{[^}]*(github\.event\.|github\.head_ref([^A-Za-z0-9_]|$)|inputs\.)/) {
-                        printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/github.head_ref/inputs.* via env: instead\n", wf, NR
+                    if (raw ~ /\$\{\{[^}]*(github\.event(\.|\[)|github\.(head_ref|base_ref|ref_name)([^A-Za-z0-9_]|$)|inputs(\.|\[))/) {
+                        printf "[ERROR] Unsafe expression interpolation in run: block in %s (line %d): pass github.event.*/github.head_ref/github.base_ref/github.ref_name/inputs.* via env: instead\n", wf, NR
                         bad = 1
                     }
                 }
