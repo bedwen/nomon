@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-27",
+    "title": "Security & Memory Hardening",
+    "description": "Hardened remote album art fetching against DNS rebinding, tightened local D-Bus sender and ownership checks across Shelf, Salah, and Focus, added symlink-safe storage checks, and bounded clipboard image memory usage.",
+    "pr": 110
+  },
+  {
+    "date": "2026-12-27",
     "title": "Island",
     "description": "Combined the expanded Workspace switcher and Inset/Auto-Tile controls into a single slim pill bar separated by a subtle divider, eliminating uneven heights and unused space."
   },
