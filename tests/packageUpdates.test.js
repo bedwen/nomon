@@ -82,6 +82,29 @@ describe('shared/packageUpdatesLogic - Versions & Cache Parsers', () => {
         assertEqual(pk.get('qpdf').availableVersion, '11.9.1-1');
         assertEqual(pk.get('qpdf').source, 'packagekit');
     });
+
+    test('parseAptUpgradable and parseDnfCheckUpdate tolerate localized headers and bracket labels', () => {
+        const localizedApt = [
+            'Listeleniyor... Bitti',
+            'imagemagick/noble-updates 8:6.9.12.98+dfsg1-5.2ubuntu0.1 amd64 [suradan yukseltilebilir: 8:6.9.12.98+dfsg1-5.2]',
+            'ghostscript/noble-security 10.02.1-0ubuntu7.4 amd64 [aktualisierbar von: 10.02.1-0ubuntu7.3]',
+        ].join('\n');
+        const aptMap = parseAptUpgradable(localizedApt);
+        assertEqual(aptMap.size, 2);
+        assertEqual(aptMap.get('imagemagick').installedVersion, '8:6.9.12.98+dfsg1-5.2');
+        assertEqual(aptMap.get('ghostscript').installedVersion, '10.02.1-0ubuntu7.3');
+
+        const localizedDnf = [
+            'Son ustveri suresi dolma denetimi: 0:12:34 once.',
+            'Eski paketler',
+            'ImageMagick.x86_64   1:7.1.1.39-1.fc41   updates',
+            'qpdf.x86_64   11.9.1-1.fc41   updates',
+        ].join('\n');
+        const dnfMap = parseDnfCheckUpdate(localizedDnf);
+        assertEqual(dnfMap.size, 2);
+        assertEqual(dnfMap.get('imagemagick').availableVersion, '1:7.1.1.39-1.fc41');
+        assertEqual(dnfMap.get('qpdf').availableVersion, '11.9.1-1.fc41');
+    });
 });
 
 describe('shared/packageUpdatesLogic - Evaluation & Notifications', () => {

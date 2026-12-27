@@ -207,7 +207,7 @@ export function parseAptUpgradable(stdout) {
         const trimmed = line.trim();
         if (!trimmed || trimmed.startsWith('Listing'))
             continue;
-        const match = trimmed.match(/^([^\s/]+)\/[^\s]+\s+([^\s]+)(?:.*\[upgradable from:\s*([^\]]+)\])?/);
+        const match = trimmed.match(/^([^\s/]+)\/[^\s]+\s+([^\s]+)(?:.*\[[^:\]]+:\s*([^\]]+)\])?/);
         if (!match)
             continue;
         const name = match[1].toLowerCase();
@@ -238,7 +238,11 @@ export function parseDnfCheckUpdate(stdout) {
         if (!trimmed || trimmed.startsWith('Obsoleting') || trimmed.startsWith('Last metadata'))
             continue;
         const parts = trimmed.split(/\s+/);
-        if (parts.length < 3 || !parts[0].includes('.'))
+        if (
+            parts.length !== 3 ||
+            !/^[a-zA-Z0-9._+-]+\.[a-zA-Z0-9_]+$/.test(parts[0]) ||
+            !/\d/.test(parts[1])
+        )
             continue;
         const pkgName = parts[0].replace(/\.[^.]+$/, '').toLowerCase();
         map.set(pkgName, {

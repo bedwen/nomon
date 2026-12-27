@@ -126,10 +126,13 @@ describe('shared/packageUpdateService.js - PackageKit D-Bus & Lifecycle', () => 
                     return {ok: true, exitStatus: 0, stdout: 'ImageMagick 7.1.1-38\n', stderr: ''};
                 return {ok: false, exitStatus: 1, stdout: '', stderr: ''};
             },
-            dbusCallFn: async (_busName, objectPath, _iface, method) => {
-                dbusCalls.push({objectPath, method});
+            dbusCallFn: async (_busName, objectPath, _iface, method, options) => {
+                dbusCalls.push({objectPath, method, parameters: options?.parameters ?? null});
                 if (method === 'CreateTransaction')
                     return new GLib.Variant('(o)', [txPath]);
+
+                if (method === 'SetHints')
+                    return null;
 
                 if (method === 'GetUpdates') {
                     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
@@ -158,10 +161,12 @@ describe('shared/packageUpdateService.js - PackageKit D-Bus & Lifecycle', () => 
 
         assertEqual(result.backend, 'packagekit');
         assertEqual(bus.subscriptions.size, 0, 'All PackageKit D-Bus signal subscriptions should be cleaned up');
-        assertEqual(bus.unsubscribedIds.length, 2);
-        assertEqual(dbusCalls.length, 2);
+        assertEqual(bus.unsubscribedIds.length, 3);
+        assertEqual(dbusCalls.length, 3);
         assertEqual(dbusCalls[0].method, 'CreateTransaction');
-        assertEqual(dbusCalls[1].method, 'GetUpdates');
+        assertEqual(dbusCalls[1].method, 'SetHints');
+        assertDeepEqual(dbusCalls[1].parameters.deepUnpack(), [['cache-age=4294967295']]);
+        assertEqual(dbusCalls[2].method, 'GetUpdates');
 
         assertEqual(result.reports.find(r => r.id === 'gs').status, 'update-available');
         assertEqual(result.reports.find(r => r.id === 'mat2').status, 'outdated-floor');
@@ -209,7 +214,7 @@ describe('shared/packageUpdateService.js - PackageKit D-Bus & Lifecycle', () => 
 
         assertEqual(result.backend, 'apt');
         assertEqual(bus.subscriptions.size, 0, 'Timed-out PackageKit subscriptions must be unsubscribed');
-        assertEqual(bus.unsubscribedIds.length, 2);
+        assertEqual(bus.unsubscribedIds.length, 3);
         assert(commandsRun.includes('apt'), 'Expected fallback to apt CLI after PackageKit timeout');
         assertEqual(result.reports[0].status, 'update-available');
         assertEqual(result.pendingCount, 1);
@@ -255,7 +260,7 @@ describe('shared/packageUpdateService.js - PackageKit D-Bus & Lifecycle', () => 
 
         assert(elapsedMs < 1000, `Expected immediate cancellation, took ${elapsedMs}ms`);
         assertEqual(bus.subscriptions.size, 0, 'Cancelled PackageKit subscriptions must be removed');
-        assertEqual(bus.unsubscribedIds.length, 2);
+        assertEqual(bus.unsubscribedIds.length, 3);
         assertEqual(fallbackCalled, false, 'Fallback CLI must not run after cancellation');
         assertEqual(result.backend, 'local-only');
         assertDeepEqual(result.reports, []);
@@ -337,12 +342,97 @@ describe('shared/packageUpdateService.js - PackageKit D-Bus & Lifecycle', () => 
             dbusCallFn: async (_b, _p, _i, method) => {
                 if (method === 'CreateTransaction')
                     return new GLib.Variant('(o)', ['/err_tx']);
+                if (method === 'SetHints')
+                    return null;
                 throw new Error('GetUpdates failed');
             },
         });
         assertEqual((await getUpdatesFailSvc.checkSpecs(spec)).backend, 'local-only');
         assertEqual(bus3.subscriptions.size, 0);
-        assertEqual(bus3.unsubscribedIds.length, 2);
+        assertEqual(bus3.unsubscribedIds.length, 3);
+    });
+
+    test('checkSpecs() aborts without calling GetUpdates when SetHints fails and falls back to distro CLI', async () => {
+        const bus = new StubSystemBus();
+        const dbusMethods = [];
+        const commandsRun = [];
+
+        const service = new PackageUpdateService({
+            systemBus: bus,
+            pkTimeoutMs: 500,
+            findProgramInPath: name => (name === 'gs' || name === 'apt' ? `/usr/bin/${name}` : null),
+            execCommandFn: async argv => {
+                commandsRun.push(argv[0]);
+                if (argv[0] === 'gs')
+                    return {ok: true, exitStatus: 0, stdout: '10.02.0\n', stderr: ''};
+                return {
+                    ok: true,
+                    exitStatus: 0,
+                    stdout: 'Listing... Done\nghostscript/noble-updates 10.03.1 amd64 [upgradable from: 10.02.0]\n',
+                    stderr: '',
+                };
+            },
+            dbusCallFn: async (_busName, _objectPath, _iface, method) => {
+                dbusMethods.push(method);
+                if (method === 'CreateTransaction')
+                    return new GLib.Variant('(o)', ['/set_hints_fail_tx']);
+                if (method === 'SetHints')
+                    throw new Error('SetHints rejected');
+                return null;
+            },
+        });
+
+        const result = await service.checkSpecs([SAMPLE_SPECS[0]]);
+        assertDeepEqual(dbusMethods, ['CreateTransaction', 'SetHints']);
+        assert(!dbusMethods.includes('GetUpdates'), 'GetUpdates must not be called when SetHints fails');
+        assertEqual(bus.subscriptions.size, 0);
+        assertEqual(result.backend, 'apt');
+        assert(commandsRun.includes('apt'), 'Expected distro CLI fallback when SetHints fails');
+        assertEqual(result.reports[0].status, 'update-available');
+    });
+
+    test('checkSpecs() treats PackageKit ErrorCode signal as failure, cleans up subscriptions, and falls back to distro CLI', async () => {
+        const bus = new StubSystemBus();
+        const txPath = '/error_code_tx';
+        const commandsRun = [];
+
+        const service = new PackageUpdateService({
+            systemBus: bus,
+            pkTimeoutMs: 500,
+            findProgramInPath: name => (name === 'gs' || name === 'apt' ? `/usr/bin/${name}` : null),
+            execCommandFn: async argv => {
+                commandsRun.push(argv[0]);
+                if (argv[0] === 'gs')
+                    return {ok: true, exitStatus: 0, stdout: '10.02.0\n', stderr: ''};
+                return {
+                    ok: true,
+                    exitStatus: 0,
+                    stdout: 'Listing... Done\nghostscript/noble-updates 10.03.1 amd64 [upgradable from: 10.02.0]\n',
+                    stderr: '',
+                };
+            },
+            dbusCallFn: async (_busName, _objectPath, _iface, method) => {
+                if (method === 'CreateTransaction')
+                    return new GLib.Variant('(o)', [txPath]);
+                if (method === 'SetHints')
+                    return null;
+                if (method === 'GetUpdates') {
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        bus.emitSignal('ErrorCode', txPath, new GLib.Variant('(us)', [5, 'cache locked']));
+                        bus.emitSignal('Finished', txPath, new GLib.Variant('(uu)', [1, 10]));
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+                return null;
+            },
+        });
+
+        const result = await service.checkSpecs([SAMPLE_SPECS[0]]);
+        assertEqual(result.backend, 'apt');
+        assert(commandsRun.includes('apt'), 'Expected distro CLI fallback after ErrorCode signal');
+        assertEqual(bus.subscriptions.size, 0);
+        assertEqual(bus.unsubscribedIds.length, 3);
+        assertEqual(result.reports[0].status, 'update-available');
     });
 });
 

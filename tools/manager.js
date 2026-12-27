@@ -516,54 +516,76 @@ export class NomonManagerApp {
         const cancellable = refreshScope.createCancellable();
 
         try {
-            let repoExts = [];
-            try {
-                repoExts = await this._scanner.scan(cancellable);
-            } catch (err) {
-                if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    return;
-                console.error('[Nomon Manager] Failed to scan repository extensions:', err);
-                if (seq === this._refreshSeq && !refreshScope.disposed && !this._tracker.disposed)
-                    this._window?.showToast(`Failed to scan repository extensions: ${err.message}`);
-            }
+            const isStale = () => seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed;
+            const isCancelled = err => Boolean(err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED));
 
-            if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
-                return;
-
-            let installedExts = [];
-            if (typeof this._scanner.scanInstalled === 'function') {
+            const repoPromise = (async () => {
                 try {
-                    installedExts = await this._scanner.scanInstalled(cancellable);
+                    return {ok: true, cancelled: false, data: await this._scanner.scan(cancellable)};
                 } catch (err) {
-                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                        return;
-                    console.error('[Nomon Manager] Failed to scan installed extensions:', err);
+                    if (isCancelled(err))
+                        return {ok: false, cancelled: true, data: []};
+                    return {ok: false, cancelled: false, error: err, data: []};
                 }
-            }
+            })();
 
-            if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
-                return;
-
-            let shellExts = {};
-            if (this._shell.isConnected) {
+            const installedPromise = (async () => {
+                if (typeof this._scanner.scanInstalled !== 'function')
+                    return {ok: true, cancelled: false, data: []};
                 try {
-                    shellExts = await this._shell.listExtensions(cancellable);
-                    if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
-                        return;
-                    this._window?.setConnectionBanner(true);
+                    return {ok: true, cancelled: false, data: await this._scanner.scanInstalled(cancellable)};
                 } catch (err) {
-                    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                        return;
-                    if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
-                        return;
-                    this._window?.setConnectionBanner(false, err.message);
+                    if (isCancelled(err))
+                        return {ok: false, cancelled: true, data: []};
+                    return {ok: false, cancelled: false, error: err, data: []};
                 }
-            } else {
-                this._window?.setConnectionBanner(false, this._shell.lastError);
+            })();
+
+            const shellConnectedAtStart = this._shell.isConnected;
+            const shellPromise = (async () => {
+                if (!shellConnectedAtStart) {
+                    return {
+                        connected: false,
+                        cancelled: false,
+                        data: {},
+                        errorMessage: this._shell.lastError,
+                    };
+                }
+                try {
+                    const data = await this._shell.listExtensions(cancellable);
+                    return {connected: true, cancelled: false, data, errorMessage: null};
+                } catch (err) {
+                    if (isCancelled(err))
+                        return {connected: false, cancelled: true, data: {}, errorMessage: null};
+                    return {connected: false, cancelled: false, data: {}, errorMessage: err.message};
+                }
+            })();
+
+            const [repoResult, installedResult, shellResult] = await Promise.all([
+                repoPromise,
+                installedPromise,
+                shellPromise,
+            ]);
+
+            if (isStale() || repoResult.cancelled || installedResult.cancelled || shellResult.cancelled)
+                return;
+
+            if (!repoResult.ok && repoResult.error) {
+                console.error('[Nomon Manager] Failed to scan repository extensions:', repoResult.error);
+                this._window?.showToast(`Failed to scan repository extensions: ${repoResult.error.message}`);
             }
 
-            if (seq !== this._refreshSeq || refreshScope.disposed || this._tracker.disposed)
-                return;
+            if (!installedResult.ok && installedResult.error)
+                console.error('[Nomon Manager] Failed to scan installed extensions:', installedResult.error);
+
+            if (shellResult.connected)
+                this._window?.setConnectionBanner(true);
+            else
+                this._window?.setConnectionBanner(false, shellResult.errorMessage);
+
+            const repoExts = repoResult.data;
+            const installedExts = installedResult.data;
+            const shellExts = shellResult.data;
 
             const userExtensionsDisabled = this._shellSettings.userExtensionsDisabled;
             this._window?.setUserExtensionsBanner(

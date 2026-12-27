@@ -3978,6 +3978,245 @@ describe('Nomon Manager - Bulk Update All (Offline Local Rebuild)', () => {
         assert(EXTENSION_PRESETS.some(p => p.id === 'productivity'), 'Expected productivity preset');
         assert(EXTENSION_PRESETS.some(p => p.id === 'full'), 'Expected full preset');
     });
+
+    test('NomonManagerApp._refresh() runs repo scan, installed scan, and GNOME Shell query concurrently and suppresses cancelled updates', async () => {
+        const app = new NomonManagerApp('/tmp/nomon-test');
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+
+        let activeCalls = 0;
+        let maxConcurrentCalls = 0;
+        const started = [];
+        const resolvers = {};
+
+        const trackCall = name => new Promise(resolve => {
+            started.push(name);
+            activeCalls += 1;
+            if (activeCalls > maxConcurrentCalls)
+                maxConcurrentCalls = activeCalls;
+            resolvers[name] = value => {
+                activeCalls -= 1;
+                resolve(value);
+            };
+        });
+
+        app._scanner = {
+            scan: () => trackCall('scan'),
+            scanInstalled: () => trackCall('scanInstalled'),
+        };
+        app._shell = {
+            isConnected: true,
+            lastError: null,
+            listExtensions: () => trackCall('listExtensions'),
+            dispose: () => {},
+        };
+        app._shellSettings = {
+            userExtensionsDisabled: false,
+            isWritable: true,
+            dispose: () => {},
+        };
+        app._ensureDependenciesChecked = () => {};
+
+        const refreshPromise = app._refresh();
+        await sleep(10);
+
+        assertEqual(maxConcurrentCalls, 3, 'Expected all 3 refresh data sources to overlap concurrently');
+        assertDeepEqual(started.slice().sort(), ['listExtensions', 'scan', 'scanInstalled']);
+
+        resolvers.scan([{
+            slug: 'island',
+            meta: {uuid: 'island@nomon.local', name: 'Nomon Island', description: 'Top pill', version: 1},
+            installedOnDisk: true,
+        }]);
+        resolvers.scanInstalled([{
+            uuid: 'island@nomon.local',
+            meta: {uuid: 'island@nomon.local', name: 'Nomon Island', version: 1},
+            installedOnDisk: true,
+        }]);
+        resolvers.listExtensions({
+            'island@nomon.local': {state: 1, hasPrefs: true},
+        });
+
+        await refreshPromise;
+        assertEqual(mockWindow.connectionBanners.at(-1).connected, true);
+        assertEqual(mockWindow.renderedStates.length, 1);
+        assertEqual(mockWindow.renderedStates[0].extensions.length, 1);
+
+        // Superseded/cancelled refresh must not emit stale error toasts or banner updates
+        const prevToastCount = mockWindow.toasts.length;
+        const prevBannerCount = mockWindow.connectionBanners.length;
+        const prevRenderCount = mockWindow.renderedStates.length;
+        let firstCancellable = null;
+
+        app._scanner = {
+            scan: cancellable => {
+                firstCancellable = cancellable;
+                return new Promise((_resolve, reject) => {
+                    cancellable.connect(() => reject(new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Cancelled',
+                    })));
+                });
+            },
+            scanInstalled: async () => [],
+        };
+        app._shell.listExtensions = async () => ({});
+
+        const cancelledRefresh = app._refresh();
+        await sleep(5);
+        assert(firstCancellable !== null, 'Expected cancellable to be passed to scanner');
+        firstCancellable.cancel();
+        await cancelledRefresh;
+
+        assertEqual(mockWindow.toasts.length, prevToastCount, 'Cancelled refresh must not show error toast');
+        assertEqual(mockWindow.connectionBanners.length, prevBannerCount, 'Cancelled refresh must not update connection banner');
+        assertEqual(mockWindow.renderedStates.length, prevRenderCount, 'Cancelled refresh must not render stale state');
+
+        app._onShutdown();
+    });
+
+    test('RepoExtensionScanner.scan() and scanInstalled() bound concurrency, stop on cancel, and outperform serial execution', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-scanner-conc-XXXXXX');
+        const extRoot = GLib.build_filenamev([tmpRoot, 'extensions']);
+        const installBase = GLib.build_filenamev([tmpRoot, 'installed']);
+        GLib.mkdir_with_parents(extRoot, 0o700);
+        GLib.mkdir_with_parents(installBase, 0o700);
+
+        const slugs = Array.from({length: 10}, (_, i) => `ext-${String(i).padStart(2, '0')}`);
+        try {
+            for (const slug of slugs) {
+                const uuid = `${slug}@nomon.local`;
+                const metaJson = JSON.stringify({uuid, name: `Nomon ${slug}`, version: 1});
+                const repoDir = GLib.build_filenamev([extRoot, slug]);
+                const instDir = GLib.build_filenamev([installBase, uuid]);
+                GLib.mkdir_with_parents(repoDir, 0o700);
+                GLib.mkdir_with_parents(instDir, 0o700);
+                GLib.file_set_contents(GLib.build_filenamev([repoDir, 'metadata.json']), metaJson);
+                GLib.file_set_contents(GLib.build_filenamev([instDir, 'metadata.json']), metaJson);
+            }
+
+            const makeDelayedIo = (delayMs, metrics) => ({
+                readTextFileFn: async (path, cancellable) => {
+                    if (cancellable?.is_cancelled()) {
+                        throw new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Cancelled',
+                        });
+                    }
+                    metrics.started += 1;
+                    metrics.inFlight += 1;
+                    if (metrics.inFlight > metrics.maxInFlight)
+                        metrics.maxInFlight = metrics.inFlight;
+                    try {
+                        await sleep(delayMs);
+                        if (cancellable?.is_cancelled()) {
+                            throw new Gio.IOErrorEnum({
+                                code: Gio.IOErrorEnum.CANCELLED,
+                                message: 'Cancelled',
+                            });
+                        }
+                        return await readTextFile(path, cancellable);
+                    } finally {
+                        metrics.inFlight -= 1;
+                    }
+                },
+                isDirectoryAsyncFn: async (_path, cancellable) => {
+                    if (cancellable?.is_cancelled()) {
+                        throw new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Cancelled',
+                        });
+                    }
+                    await sleep(delayMs);
+                    return true;
+                },
+            });
+
+            // 1. Bounded parallel scan (concurrency = 4) overlaps work without exceeding cap
+            const parallelMetrics = {started: 0, inFlight: 0, maxInFlight: 0};
+            const parallelScanner = new RepoExtensionScanner(tmpRoot, {
+                installBase,
+                scanConcurrency: 4,
+                ...makeDelayedIo(12, parallelMetrics),
+            });
+            const tParStart = GLib.get_monotonic_time();
+            const parallelRes = await parallelScanner.scan();
+            const parallelMs = (GLib.get_monotonic_time() - tParStart) / 1000;
+
+            assertEqual(parallelRes.length, slugs.length);
+            assertDeepEqual(parallelRes.map(r => r.slug), slugs);
+            assert(parallelMetrics.maxInFlight > 1, `Expected concurrent scan reads, got maxInFlight=${parallelMetrics.maxInFlight}`);
+            assert(parallelMetrics.maxInFlight <= 4, `Expected concurrency <= 4, got ${parallelMetrics.maxInFlight}`);
+
+            // 2. Compare against serial baseline (concurrency = 1)
+            const serialMetrics = {started: 0, inFlight: 0, maxInFlight: 0};
+            const serialScanner = new RepoExtensionScanner(tmpRoot, {
+                installBase,
+                scanConcurrency: 1,
+                ...makeDelayedIo(12, serialMetrics),
+            });
+            const tSerStart = GLib.get_monotonic_time();
+            const serialRes = await serialScanner.scan();
+            const serialMs = (GLib.get_monotonic_time() - tSerStart) / 1000;
+
+            assertDeepEqual(serialRes.map(r => r.slug), slugs);
+            assertEqual(serialMetrics.maxInFlight, 1);
+            assert(
+                parallelMs < serialMs,
+                `Expected parallel scan (${parallelMs.toFixed(1)}ms) to be faster than serial (${serialMs.toFixed(1)}ms)`
+            );
+
+            // 3. scanInstalled() also runs with bounded concurrency and deterministic UUID order
+            const instMetrics = {started: 0, inFlight: 0, maxInFlight: 0};
+            const instScanner = new RepoExtensionScanner(tmpRoot, {
+                installBase,
+                scanConcurrency: 4,
+                ...makeDelayedIo(12, instMetrics),
+            });
+            const installedRes = await instScanner.scanInstalled();
+            assertDeepEqual(installedRes.map(r => r.uuid), slugs.map(s => `${s}@nomon.local`));
+            assert(instMetrics.maxInFlight > 1 && instMetrics.maxInFlight <= 4);
+
+            // 4. Cancellation stops queued items from starting
+            const cancelMetrics = {started: 0, inFlight: 0, maxInFlight: 0};
+            const cancellable = new Gio.Cancellable();
+            const cancelScanner = new RepoExtensionScanner(tmpRoot, {
+                installBase,
+                scanConcurrency: 2,
+                readTextFileFn: async (path, cancel) => {
+                    cancelMetrics.started += 1;
+                    if (cancelMetrics.started === 2)
+                        cancellable.cancel();
+                    await sleep(15);
+                    if (cancel?.is_cancelled()) {
+                        throw new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Cancelled',
+                        });
+                    }
+                    return await readTextFile(path, cancel);
+                },
+                isDirectoryAsyncFn: async () => true,
+            });
+
+            let cancelCaught = null;
+            try {
+                await cancelScanner.scan(cancellable);
+            } catch (err) {
+                cancelCaught = err;
+            }
+            assert(
+                cancelCaught?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED),
+                'Expected CANCELLED error from aborted scan'
+            );
+            assert(
+                cancelMetrics.started < slugs.length,
+                `Expected cancellation to stop queued reads (started ${cancelMetrics.started} of ${slugs.length})`
+            );
+        } finally {
+            await execCommand(['rm', '-rf', '--', tmpRoot]);
+        }
+    });
 });
 
 // Allow running this file standalone via `gjs -m tests/manager.test.js`
