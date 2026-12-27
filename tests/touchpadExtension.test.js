@@ -566,4 +566,120 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
             'nomonEcosystemActions must roll back optimistic focusRunning and notify UI on D-Bus failure'
         );
     });
+
+    test('AutoModeProbeCache caches negative auto-mode probes, terminates helper, and resets on settings change', async () => {
+        const {
+            AutoModeProbeCache,
+            isNegativeAutoProbeReason,
+        } = await import('../extensions/touchpad/services/evdevSubprocessClient.js');
+
+        assertEqual(isNegativeAutoProbeReason('permission-denied'), true);
+        assertEqual(isNegativeAutoProbeReason('no-touchpad'), true);
+        assertEqual(isNegativeAutoProbeReason('helper-missing'), false);
+        assertEqual(isNegativeAutoProbeReason(''), false);
+
+        const cache = new AutoModeProbeCache();
+        assertEqual(cache.shouldSkipHelper('auto'), false);
+
+        // Recording permission-denied in auto mode caches and requests helper termination
+        const res = cache.recordStatus('auto', {layer: 2, reason: 'permission-denied'});
+        assertEqual(res.cachedNegative, true);
+        assertEqual(res.shouldTerminateHelper, true);
+        assertEqual(cache.negativeReason, 'permission-denied');
+        assertEqual(cache.shouldSkipHelper('auto'), true, 'Subsequent auto sessions must skip spawning helper');
+        assertEqual(cache.shouldSkipHelper('physical'), false, 'Explicit physical mode must not be skipped by auto cache');
+
+        // Settings change resets negative cache
+        cache.reset();
+        assertEqual(cache.negativeReason, null);
+        assertEqual(cache.shouldSkipHelper('auto'), false);
+
+        // no-touchpad is also cached; reaching layer 1 clears any cached negative state
+        const res2 = cache.recordStatus('auto', {layer: 2, reason: 'no-touchpad'});
+        assertEqual(res2.cachedNegative, true);
+        assertEqual(cache.shouldSkipHelper('auto'), true);
+        cache.recordStatus('auto', {layer: 1, reason: ''});
+        assertEqual(cache.shouldSkipHelper('auto'), false);
+
+        // Verify extension.js and modalSessionService.js hot-path caching & deadline idle timer wiring
+        const [extSrc, modalSrc] = await Promise.all([
+            readTextFile('extensions/touchpad/extension.js'),
+            readTextFile('extensions/touchpad/services/modalSessionService.js'),
+        ]);
+        assert(extSrc.includes('AutoModeProbeCache') && extSrc.includes('terminateHelper()'),
+            'extension.js must wire AutoModeProbeCache and terminateHelper() on negative auto probe');
+        assert(extSrc.includes('this._cachedSettings') && extSrc.includes('this._autoProbeCache?.reset()'),
+            'extension.js must cache hot-path GSettings and reset probe cache in watchSettings');
+        assert(modalSrc.includes('this._lastActivityMs') && modalSrc.includes('_scheduleIdleCheck('),
+            'modalSessionService.js must use monotonic timestamp deadline instead of tearing down timers per event');
+        assert(modalSrc.includes('changed::${IDLE_TIMEOUT_KEY}') && modalSrc.includes('changed::natural-scroll'),
+            'modalSessionService.js must cache idle-timeout-seconds and natural-scroll GSettings');
+    });
+
+    test('audioActions throttles stream.push_volume() with leading+trailing flush during 250 Hz drags', async () => {
+        const {
+            createAudioActions,
+            VOLUME_PUSH_INTERVAL_MS,
+        } = await import('../extensions/touchpad/services/actions/audioActions.js');
+
+        let now = 1000;
+        let nextTimerId = 1;
+        const timers = new Map();
+        const pushLog = [];
+        const mockControl = {
+            get_vol_max_norm: () => 65536,
+        };
+        const mockStream = {
+            volume: 32768,
+            is_muted: false,
+            push_volume() {
+                pushLog.push({time: now, volume: this.volume});
+            },
+            change_is_muted(v) {
+                this.is_muted = v;
+            },
+        };
+
+        const actions = createAudioActions({
+            getMixerStream: kind => (kind === 'sink' ? {control: mockControl, stream: mockStream} : {control: null, stream: null}),
+            nowMs: () => now,
+            scheduleTimeout: (ms, cb) => {
+                const id = nextTimerId++;
+                timers.set(id, {due: now + ms, cb});
+                return id;
+            },
+            removeSource: id => {
+                timers.delete(id);
+            },
+            pushIntervalMs: VOLUME_PUSH_INTERVAL_MS,
+        });
+
+        // Simulate 10 continuous volume drag updates at 4ms intervals (250 Hz, 36ms total < 40ms interval)
+        let lastFeedback = null;
+        for (let i = 0; i < 10; i++) {
+            now = 1000 + i * 4;
+            lastFeedback = actions.executeContinuous('volume', 0.01);
+        }
+
+        // Only the leading call pushed immediately; stream.volume and HUD feedback updated every tick
+        assertEqual(pushLog.length, 1, '250 Hz burst within 40ms must only push once immediately');
+        assertEqual(timers.size, 1, 'Trailing flush timer must be scheduled for final volume');
+        assert(lastFeedback && lastFeedback.label === 'Volume' && lastFeedback.level > 0.5);
+
+        const finalVolume = mockStream.volume;
+        // Advance to trailing flush deadline and fire callback
+        const [timerId, timerEntry] = [...timers.entries()][0];
+        now = timerEntry.due;
+        timers.delete(timerId);
+        timerEntry.cb();
+        assertEqual(pushLog.length, 2, 'Trailing flush must push the final volume exactly once');
+        assertEqual(pushLog[1].volume, finalVolume, 'Trailing flush must commit the exact final volume');
+
+        // Trigger another throttled drag and verify dispose() cancels pending timer cleanly
+        now += 4;
+        actions.executeContinuous('volume', 0.01);
+        assertEqual(timers.size, 1);
+        actions.dispose();
+        assertEqual(timers.size, 0, 'dispose() must cancel pending trailing volume flush timers');
+    });
 });

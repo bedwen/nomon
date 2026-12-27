@@ -275,9 +275,76 @@ async function savePixbufAsPngAsync(pixbuf, pngPath, cancellable = null) {
 }
 
 /**
+ * Yields control back to the GLib main loop for one idle turn so heavy
+ * multi-page rendering never starves GNOME Shell frames or input events.
+ *
+ * @param {Gio.Cancellable|null} [cancellable=null]
+ * @returns {Promise<void>}
+ */
+function yieldToMainLoop(cancellable = null) {
+    if (cancellable?.is_cancelled())
+        return Promise.reject(new Error('Cancelled'));
+
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let idleId = 0;
+        let cancelId = 0;
+
+        const finish = err => {
+            if (settled)
+                return;
+            settled = true;
+            if (idleId) {
+                GLib.Source.remove(idleId);
+                idleId = 0;
+            }
+            if (err)
+                reject(err);
+            else
+                resolve();
+        };
+
+        if (cancellable) {
+            cancelId = cancellable.connect(() => {
+                const id = cancelId;
+                cancelId = 0;
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    try {
+                        cancellable.disconnect(id);
+                    } catch {
+                        // Already disconnected
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
+                finish(new Error('Cancelled'));
+            });
+        }
+
+        idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            idleId = 0;
+            if (cancelId && cancellable) {
+                const id = cancelId;
+                cancelId = 0;
+                try {
+                    cancellable.disconnect(id);
+                } catch {
+                    // Already disconnected
+                }
+            }
+            if (cancellable?.is_cancelled())
+                finish(new Error('Cancelled'));
+            else
+                finish(null);
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+}
+
+/**
  * Renders one or more image files losslessly into a PDF using native GJS
  * Cairo.PDFSurface and GdkPixbuf (used when `img2pdf` is not installed).
- * Uses only GNOME Shell-safe APIs (zero Gdk/Gtk imports).
+ * Uses only GNOME Shell-safe APIs (zero Gdk/Gtk imports) and yields to the
+ * GLib main loop between per-page stages so compositor frames stay responsive.
  *
  * @param {string[]} inputPaths
  * @param {string} outputPath
@@ -296,6 +363,8 @@ export async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable
                 throw new Error('Cancelled');
 
             const raw = await loadPixbufAsync(inputPaths[i], cancellable);
+            await yieldToMainLoop(cancellable);
+
             const pixbuf = raw.apply_embedded_orientation?.() ?? raw;
             const width = Math.max(1, pixbuf.get_width());
             const height = Math.max(1, pixbuf.get_height());
@@ -306,7 +375,10 @@ export async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable
 
             try {
                 await savePixbufAsPngAsync(pixbuf, tmpPngPath, cancellable);
+                await yieldToMainLoop(cancellable);
+
                 imgSurface = Cairo.ImageSurface.createFromPNG(tmpPngPath);
+                await yieldToMainLoop(cancellable);
 
                 if (!surface) {
                     pageWidth = width;
@@ -337,9 +409,14 @@ export async function renderImagesToPdfAsync(inputPaths, outputPath, cancellable
                 imgSurface?.finish?.();
                 await tmpPngFile.delete_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
             }
+
+            await yieldToMainLoop(cancellable);
         }
     } finally {
-        surface?.finish?.();
+        if (surface) {
+            await yieldToMainLoop(null).catch(() => {});
+            surface.finish?.();
+        }
         await cleanupTempDirs([stageDir]);
     }
 }
@@ -445,33 +522,33 @@ export class FileProcessorService {
             throw new Error('No files selected.');
 
         const cancellable = this._tracker.createCancellable();
-        const {execCommand, listDirectory} = await loadSharedAsync();
-        const timeoutMs = Math.max(10, this._settings.get_int('command-timeout-seconds')) * 1000;
-        const suffix = this._settings.get_string('output-suffix');
-        const preferDirect = this._settings.get_boolean('prefer-direct-conversion-name');
-        const availableTools = await this._toolDetector.detectAsync();
-
-        if (action.action === 'sha256') {
-            await this._validateInputSizes(inputPaths, cancellable);
-            const lines = [];
-            for (const fp of inputPaths) {
-                const digest = await computeSha256Async(fp, cancellable);
-                lines.push(inputPaths.length === 1 ? digest : `${digest}  ${extractFileMetadata(fp).basename}`);
-            }
-            const checksum = lines.join('\n');
-            return {
-                ok: true,
-                checksum,
-                message: inputPaths.length === 1
-                    ? `SHA-256 copied (${checksum.slice(0, 12)}…)`
-                    : `Copied SHA-256 for ${inputPaths.length} files`,
-            };
-        }
-
-        await this._validateInputSizes(inputPaths, cancellable);
-
         const tempDirs = [];
         try {
+            const {execCommand, listDirectory} = await loadSharedAsync();
+            const timeoutMs = Math.max(10, this._settings.get_int('command-timeout-seconds')) * 1000;
+            const suffix = this._settings.get_string('output-suffix');
+            const preferDirect = this._settings.get_boolean('prefer-direct-conversion-name');
+            const availableTools = await this._toolDetector.detectAsync();
+
+            if (action.action === 'sha256') {
+                await this._validateInputSizes(inputPaths, cancellable);
+                const lines = [];
+                for (const fp of inputPaths) {
+                    const digest = await computeSha256Async(fp, cancellable);
+                    lines.push(inputPaths.length === 1 ? digest : `${digest}  ${extractFileMetadata(fp).basename}`);
+                }
+                const checksum = lines.join('\n');
+                return {
+                    ok: true,
+                    checksum,
+                    message: inputPaths.length === 1
+                        ? `SHA-256 copied (${checksum.slice(0, 12)}…)`
+                        : `Copied SHA-256 for ${inputPaths.length} files`,
+                };
+            }
+
+            await this._validateInputSizes(inputPaths, cancellable);
+
             const stagingDir = await this._createTempDir('nomon-file', cancellable);
             tempDirs.push(stagingDir);
 
@@ -587,7 +664,9 @@ export class FileProcessorService {
                 message: `Saved ${finalName}`,
             };
         } finally {
-            await this._cleanupTempDirs(tempDirs);
+            this._tracker?.releaseCancellable?.(cancellable);
+            if (tempDirs.length > 0)
+                await this._cleanupTempDirs(tempDirs);
         }
     }
 }

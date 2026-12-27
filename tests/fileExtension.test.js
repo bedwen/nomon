@@ -1655,3 +1655,144 @@ describe('shared/popupModal.js - Modal Lifecycle, Positioning & Animations', () 
         assertEqual(themeContext.listenerCount('notify::scale-factor'), 0);
     });
 });
+
+describe('Nomon File - Cancellable Release, PDF Yielding & Bounded DnD Streaming', () => {
+    test('FileProcessorService releases ResourceTracker cancellables on both sha256 success and error paths', async () => {
+        const {FileProcessorService} = await import('../extensions/file/services/fileProcessorService.js');
+        const tracker = new ResourceTracker();
+        const mockSettings = {
+            get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+            get_string: () => '-processed',
+            get_boolean: () => false,
+        };
+        const mockToolDetector = {
+            detectAsync: async () => ({}),
+        };
+        const processor = new FileProcessorService(tracker, mockSettings, mockToolDetector);
+
+        const tmpDir = GLib.dir_make_tmp('nomon-file-proc-cancel-XXXXXX');
+        const sampleFile = GLib.build_filenamev([tmpDir, 'sample.txt']);
+        try {
+            GLib.file_set_contents(sampleFile, 'hello nomon file');
+
+            // 1. Success path: sha256 returns early and must still release cancellable
+            const res = await processor.executeAction({action: 'sha256'}, [sampleFile]);
+            assertEqual(res.ok, true);
+            assertEqual(res.checksum.length, 64);
+            assertEqual(
+                tracker._cancellables.size,
+                0,
+                'executeAction must release cancellable after sha256 returns'
+            );
+
+            // 2. Error path: nonexistent file throws and must still release cancellable
+            let threw = false;
+            try {
+                await processor.executeAction(
+                    {action: 'sha256'},
+                    [GLib.build_filenamev([tmpDir, 'missing.txt'])]
+                );
+            } catch {
+                threw = true;
+            }
+            assertEqual(threw, true, 'Expected executeAction to throw for missing input');
+            assertEqual(
+                tracker._cancellables.size,
+                0,
+                'executeAction must release cancellable when an error is thrown'
+            );
+
+            // Verify PDF rendering yields to the GLib main loop between page steps
+            const src = await readTextFile('extensions/file/services/fileProcessorService.js');
+            assert(
+                src.includes('yieldToMainLoop') && src.includes('GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE'),
+                'fileProcessorService must yield to GLib main loop during PDF image rendering'
+            );
+        } finally {
+            for (const p of [sampleFile, tmpDir]) {
+                try {
+                    Gio.File.new_for_path(p).delete(null);
+                } catch {
+                    // Ignore cleanup error
+                }
+            }
+            tracker.dispose();
+        }
+    });
+
+    test('BoundedDndOutputStream and ClipboardService abort oversized DnD transfers mid-stream', async () => {
+        const {BoundedDndOutputStream, ClipboardService} = await import('../extensions/file/services/clipboardService.js');
+
+        // 1. Payload within limit succeeds
+        const okCancellable = new Gio.Cancellable();
+        const okStream = new BoundedDndOutputStream(16, okCancellable);
+        const chunk1 = new TextEncoder().encode('file:///a\n');
+        const written = okStream.write(chunk1, null);
+        assertEqual(written, chunk1.length);
+        assertEqual(okStream.exceeded, false);
+        assertEqual(okCancellable.is_cancelled(), false);
+        assertEqual(new TextDecoder().decode(okStream.toUint8Array()), 'file:///a\n');
+
+        // 2. Payload exceeding limit aborts immediately with NO_SPACE and cancels transferCancellable
+        const overCancellable = new Gio.Cancellable();
+        const overStream = new BoundedDndOutputStream(10, overCancellable);
+        overStream.write(new TextEncoder().encode('123456'), null);
+        assertEqual(overStream.exceeded, false);
+
+        let noSpaceCaught = false;
+        try {
+            overStream.write(new TextEncoder().encode('78901'), null);
+        } catch (err) {
+            noSpaceCaught = err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NO_SPACE) ?? false;
+        }
+        assertEqual(noSpaceCaught, true, 'Oversized write must fail with Gio.IOErrorEnum.NO_SPACE');
+        assertEqual(overStream.exceeded, true);
+        assertEqual(overCancellable.is_cancelled(), true, 'Oversized write must cancel transferCancellable');
+
+        // 3. ClipboardService._transferDndSelection returns null when stream exceeds byteLimit
+        const tracker = new ResourceTracker();
+        const clipboardService = new ClipboardService(tracker, {clipboard: null});
+        const mockSelection = {
+            transfer_async(_source, _mime, _size, stream, cancellable, cb) {
+                try {
+                    stream.write(new Uint8Array(24), cancellable);
+                } catch {
+                    // Expected NO_SPACE abort mid-stream
+                }
+                cb(mockSelection, {});
+            },
+            transfer_finish() {
+                if (overCancellable.is_cancelled())
+                    return false;
+                throw new Gio.IOErrorEnum({code: Gio.IOErrorEnum.NO_SPACE, message: 'exceeded'});
+            },
+        };
+
+        const rejected = await clipboardService._transferDndSelection(
+            mockSelection,
+            'text/uri-list',
+            new Gio.Cancellable(),
+            {maxBytes: 16}
+        );
+        assertEqual(rejected, null, '_transferDndSelection must return null when BoundedDndOutputStream aborts');
+
+        // 4. ClipboardService._transferDndSelection returns decoded string when within limit
+        const mockOkSelection = {
+            transfer_async(_source, _mime, _size, stream, cancellable, cb) {
+                stream.write(new TextEncoder().encode('file:///tmp/ok.txt'), cancellable);
+                cb(mockOkSelection, {});
+            },
+            transfer_finish() {
+                return true;
+            },
+        };
+        const accepted = await clipboardService._transferDndSelection(
+            mockOkSelection,
+            'text/uri-list',
+            new Gio.Cancellable(),
+            {maxBytes: 64}
+        );
+        assertEqual(accepted, 'file:///tmp/ok.txt');
+        tracker.dispose();
+    });
+});

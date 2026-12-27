@@ -1098,3 +1098,161 @@ describe('insetGeometry: GNOME 50/51 OSD, partial-maximize, connector resolution
         assertEqual(shouldRestoreOnMaximize({isPaddedMaximized: false, hasObservedUnmaximized: true, elapsedMs: 1000}), false);
     });
 });
+
+describe('insetGeometry: WindowMotionService actor map & destroy-listener cleanup', () => {
+    function createMockActor() {
+        let nextSigId = 1;
+        const listeners = new Map();
+        const easeCalls = [];
+        const removedTransitions = [];
+        return {
+            translation_x: 0,
+            translation_y: 0,
+            scale_x: 1,
+            scale_y: 1,
+            destroyed: false,
+            easeCalls,
+            removedTransitions,
+            listeners,
+            set_pivot_point() {},
+            set_translation(x, y) {
+                this.translation_x = x;
+                this.translation_y = y;
+            },
+            set_scale(sx, sy) {
+                this.scale_x = sx;
+                this.scale_y = sy;
+            },
+            remove_transition(name) {
+                removedTransitions.push(name);
+            },
+            ease(opts) {
+                easeCalls.push(opts);
+            },
+            connect(signal, cb) {
+                const id = nextSigId++;
+                listeners.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                listeners.delete(id);
+            },
+            emit(signal) {
+                for (const entry of [...listeners.values()]) {
+                    if (entry.signal === signal)
+                        entry.cb(this);
+                }
+            },
+        };
+    }
+
+    function createMockWindow(actor, frameRect) {
+        let nextSigId = 1;
+        const listeners = new Map();
+        const win = {
+            frameRect: {...frameRect},
+            listeners,
+            get_compositor_private: () => actor,
+            get_frame_rect: () => ({...win.frameRect}),
+            connect(signal, cb) {
+                const id = nextSigId++;
+                listeners.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                listeners.delete(id);
+            },
+            emit(signal) {
+                for (const entry of [...listeners.values()]) {
+                    if (entry.signal === signal)
+                        entry.cb(win);
+                }
+            },
+        };
+        return win;
+    }
+
+    test('cleans up all actor maps and destroy listeners on skipped, completed, cancelled, and destroyed transitions', async () => {
+        const [{ResourceTracker}, {WindowMotionService}] = await Promise.all([
+            import('../shared/lifecycle.js'),
+            import('../extensions/inset/services/windowMotionService.js'),
+        ]);
+
+        const tracker = new ResourceTracker();
+        const service = new WindowMotionService(tracker, {
+            animationsEnabled: () => true,
+            animationMode: 1,
+        });
+
+        const assertActorClean = (actor, label) => {
+            assertEqual(service._activeActors.has(actor), false, `${label}: _activeActors must not retain actor`);
+            assertEqual(service._actorBaseRects.has(actor), false, `${label}: _actorBaseRects must not retain actor`);
+            assertEqual(service._actorGenerations.has(actor), false, `${label}: _actorGenerations must not retain actor`);
+            assertEqual(service._pendingSyncScopes.has(actor), false, `${label}: _pendingSyncScopes must not retain actor`);
+            assertEqual(service._actorDestroyIds.has(actor), false, `${label}: _actorDestroyIds must not retain actor`);
+            assertEqual(actor.listeners.size, 0, `${label}: actor destroy listener must be disconnected`);
+        };
+
+        // 1. Skipped animation when fromRect === toRect (!initialTransform)
+        const actorSkip = createMockActor();
+        const winSkip = createMockWindow(actorSkip, {x: 100, y: 100, width: 800, height: 600});
+        service.animateWindow(winSkip, {x: 100, y: 100, width: 800, height: 600}, {x: 100, y: 100, width: 800, height: 600});
+        assertEqual(actorSkip.easeCalls.length, 0);
+        assertActorClean(actorSkip, 'skipped !initialTransform');
+
+        // 2. Normal completion via Wayland position-changed + onStopped
+        const actorDone = createMockActor();
+        const winDone = createMockWindow(actorDone, {x: 0, y: 0, width: 800, height: 600});
+        service.animateWindow(winDone, {x: 0, y: 0, width: 800, height: 600}, {x: 400, y: 0, width: 800, height: 600});
+        assertEqual(service._pendingSyncScopes.has(actorDone), true);
+        assertEqual(service._actorDestroyIds.has(actorDone), true);
+
+        winDone.frameRect = {x: 400, y: 0, width: 800, height: 600};
+        winDone.emit('position-changed');
+        assertEqual(actorDone.easeCalls.length, 1);
+        assertEqual(service._activeActors.has(actorDone), true);
+
+        actorDone.easeCalls[0].onStopped();
+        assertActorClean(actorDone, 'normal onStopped completion');
+
+        // 3. Skipped animation after Wayland sync timeout when committed rect still matches fromRect (!transform)
+        const actorNoopSync = createMockActor();
+        const winNoopSync = createMockWindow(actorNoopSync, {x: 50, y: 50, width: 600, height: 500});
+        service.animateWindow(winNoopSync, {x: 50, y: 50, width: 600, height: 500}, {x: 300, y: 50, width: 600, height: 500});
+        await new Promise(resolve => tracker.timeout(90, () => { resolve(); return false; }));
+        assertEqual(actorNoopSync.easeCalls.length, 0);
+        assertActorClean(actorNoopSync, 'skipped !transform after Wayland sync');
+
+        // 4. Actor destroyed mid-animation cleans up all maps immediately
+        const actorDestroyedMid = createMockActor();
+        const winDestroyedMid = createMockWindow(actorDestroyedMid, {x: 0, y: 0, width: 500, height: 500});
+        service.animateWindow(winDestroyedMid, {x: 0, y: 0, width: 500, height: 500}, {x: 200, y: 0, width: 500, height: 500});
+        winDestroyedMid.frameRect = {x: 200, y: 0, width: 500, height: 500};
+        winDestroyedMid.emit('position-changed');
+        assertEqual(service._activeActors.has(actorDestroyedMid), true);
+
+        actorDestroyedMid.emit('destroy');
+        assertActorClean(actorDestroyedMid, 'actor destroy during active animation');
+
+        // 5. Actor destroyed during pending Wayland sync cleans up sync scope and maps
+        const actorDestroyedSync = createMockActor();
+        const winDestroyedSync = createMockWindow(actorDestroyedSync, {x: 0, y: 0, width: 500, height: 500});
+        service.animateWindow(winDestroyedSync, {x: 0, y: 0, width: 500, height: 500}, {x: 250, y: 0, width: 500, height: 500});
+        assertEqual(service._pendingSyncScopes.has(actorDestroyedSync), true);
+        actorDestroyedSync.emit('destroy');
+        assertActorClean(actorDestroyedSync, 'actor destroy during pending sync');
+
+        // 6. Re-triggered transition supersedes previous sync scope and cleans up after final onStopped
+        const actorRetrigger = createMockActor();
+        const winRetrigger = createMockWindow(actorRetrigger, {x: 0, y: 0, width: 500, height: 500});
+        service.animateWindow(winRetrigger, {x: 0, y: 0, width: 500, height: 500}, {x: 200, y: 0, width: 500, height: 500});
+        service.animateWindow(winRetrigger, {x: 0, y: 0, width: 500, height: 500}, {x: 400, y: 0, width: 500, height: 500});
+        winRetrigger.frameRect = {x: 400, y: 0, width: 500, height: 500};
+        winRetrigger.emit('position-changed');
+        assertEqual(actorRetrigger.easeCalls.length, 1);
+        actorRetrigger.easeCalls[0].onStopped();
+        assertActorClean(actorRetrigger, 're-triggered transition completion');
+
+        tracker.dispose();
+    });
+});

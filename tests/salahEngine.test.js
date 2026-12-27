@@ -1232,3 +1232,179 @@ describe('Salah Extension: Coordinate Validation & Preferences Live Preview', ()
         assert(prefsSrc.includes('org.gnome.desktop.interface'), 'Expected clock-format observation in prefs.js');
     });
 });
+
+describe('Salah Extension: Adaptive Refresh Timer & Deduplicated Emissions', () => {
+    test('computeNextSalahRefreshSec aligns to countdown minute boundaries, prayer transitions, reminders, and midnight', async () => {
+        const {
+            computeNextSalahRefreshSec,
+            MIN_REFRESH_DELAY_SEC,
+            MAX_REFRESH_DELAY_SEC,
+        } = await import('../extensions/salah/services/salahStateService.js');
+
+        const baseMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+
+        // 1. Countdown minute boundary: 95s remaining -> 35s until displayed minute changes (2m -> 1m)
+        assertEqual(computeNextSalahRefreshSec({
+            nowMs: baseMs,
+            nextPrayer: {name: 'dhuhr', timeMs: baseMs + 95_000, remainingMs: 95_000},
+            prayerTimes: {dhuhr: baseMs + 95_000},
+            reminderEnabled: false,
+            reminderMinutes: 15,
+            notifyAtTime: false,
+            msUntilMidnight: 12 * 3600_000,
+        }), 35);
+
+        // 2. Exact minute multiple: 120s remaining -> 60s
+        assertEqual(computeNextSalahRefreshSec({
+            nowMs: baseMs,
+            nextPrayer: {name: 'dhuhr', timeMs: baseMs + 120_000, remainingMs: 120_000},
+            prayerTimes: {dhuhr: baseMs + 120_000},
+            reminderEnabled: false,
+            reminderMinutes: 15,
+            notifyAtTime: false,
+            msUntilMidnight: 12 * 3600_000,
+        }), 60);
+
+        // 3. Sub-minute remaining: 20s until prayer transition -> 20s
+        assertEqual(computeNextSalahRefreshSec({
+            nowMs: baseMs,
+            nextPrayer: {name: 'dhuhr', timeMs: baseMs + 20_000, remainingMs: 20_000},
+            prayerTimes: {dhuhr: baseMs + 20_000},
+            reminderEnabled: false,
+            reminderMinutes: 15,
+            notifyAtTime: false,
+            msUntilMidnight: 12 * 3600_000,
+        }), 20);
+
+        // 4. Pre-prayer reminder boundary sooner than minute tick
+        // Next prayer in 15m 25s; reminder lead = 15m -> reminder threshold in 25s
+        assertEqual(computeNextSalahRefreshSec({
+            nowMs: baseMs,
+            nextPrayer: {name: 'dhuhr', timeMs: baseMs + 15 * 60_000 + 25_000, remainingMs: 15 * 60_000 + 25_000},
+            prayerTimes: {dhuhr: baseMs + 15 * 60_000 + 25_000},
+            reminderEnabled: true,
+            reminderMinutes: 15,
+            notifyAtTime: true,
+            msUntilMidnight: 12 * 3600_000,
+        }), 25);
+
+        // 5. Midnight rollover sooner than next countdown minute tick
+        assertEqual(computeNextSalahRefreshSec({
+            nowMs: baseMs,
+            nextPrayer: {name: 'fajr', timeMs: baseMs + 5 * 3600_000, remainingMs: 5 * 3600_000},
+            prayerTimes: {fajr: baseMs + 5 * 3600_000},
+            reminderEnabled: false,
+            reminderMinutes: 15,
+            notifyAtTime: false,
+            msUntilMidnight: 18_000,
+        }), 18);
+
+        // 6. Clamps within [MIN_REFRESH_DELAY_SEC, MAX_REFRESH_DELAY_SEC]
+        assertEqual(computeNextSalahRefreshSec({
+            nowMs: baseMs,
+            nextPrayer: {name: 'dhuhr', timeMs: baseMs + 200, remainingMs: 200},
+            prayerTimes: {dhuhr: baseMs + 200},
+            reminderEnabled: false,
+            reminderMinutes: 15,
+            notifyAtTime: false,
+            msUntilMidnight: 12 * 3600_000,
+        }), MIN_REFRESH_DELAY_SEC);
+
+        assertEqual(computeNextSalahRefreshSec({
+            nowMs: baseMs,
+            nextPrayer: null,
+            prayerTimes: null,
+            reminderEnabled: false,
+            reminderMinutes: 15,
+            notifyAtTime: false,
+            msUntilMidnight: 10 * 3600_000,
+        }), MAX_REFRESH_DELAY_SEC);
+    });
+
+    test('SalahStateService schedules one-shot adaptive timers and suppresses duplicate unchanged emissions', async () => {
+        const {SalahStateService} = await import('../extensions/salah/services/salahStateService.js');
+
+        const values = {
+            'location-configured': true,
+            'latitude': 41.0082,
+            'longitude': 28.9784,
+            'elevation-meters': 0,
+            'calculation-method': 'DIYANET',
+            'madhab': 'STANDARD',
+            'high-latitude-rule': 'AUTO',
+            'rounding-mode': 'NEAREST',
+            'hijri-adjustment': 0,
+            'reminder-enabled': true,
+            'reminder-minutes': 15,
+            'notify-at-time': true,
+            'sound-enabled': false,
+            'location-name': 'Istanbul',
+            'offset-fajr': 0,
+            'offset-sunrise': 0,
+            'offset-dhuhr': 0,
+            'offset-asr': 0,
+            'offset-maghrib': 0,
+            'offset-isha': 0,
+        };
+        const mockSettings = {
+            get_boolean: k => Boolean(values[k]),
+            get_double: k => Number(values[k]),
+            get_int: k => Number(values[k]),
+            get_string: k => String(values[k] ?? ''),
+            connect: () => 1,
+            disconnect: () => {},
+        };
+
+        const scheduledTimers = [];
+        let nextTimerId = 1;
+        const mockTracker = {
+            disposed: false,
+            connect: () => 1,
+            disconnect: () => {},
+            removeSource: () => {},
+            addCleanup: () => {},
+            timeoutSeconds(sec, cb) {
+                const id = nextTimerId++;
+                scheduledTimers.push({id, sec, cb});
+                return id;
+            },
+        };
+
+        const GLib = (await import('gi://GLib')).default;
+        let currentNowSec = Math.floor(Date.UTC(2026, 11, 20, 14, 0, 5) / 1000);
+        const emittedStates = [];
+        const mockNotificationService = {
+            evaluateAndNotify() {},
+            resetDeduplication() {},
+        };
+        const service = new SalahStateService(
+            mockTracker,
+            mockSettings,
+            mockNotificationService,
+            state => emittedStates.push(state),
+            {
+                getNow: () => GLib.DateTime.new_from_unix_local(currentNowSec),
+                interfaceSettings: null,
+            }
+        );
+
+        // Constructor already performed initial compute, emitted once, and scheduled adaptive timer
+        const initial = service.getState();
+        assertEqual(initial.configured, true);
+        assertEqual(emittedStates.length, 1, 'Initial compute must emit state once');
+        assertEqual(scheduledTimers.length, 1, 'Configured service must schedule an adaptive timer');
+
+        // Refreshing again 5 seconds later within the same displayed minute must NOT re-emit
+        currentNowSec += 5;
+        service.refresh();
+        assertEqual(emittedStates.length, 1, 'Unchanged countdown minute must not emit redundant onChange');
+
+        // Invoking the scheduled timer callback returns false (one-shot) and reschedules
+        const latestTimer = scheduledTimers[scheduledTimers.length - 1];
+        currentNowSec += 65;
+        const repeat = latestTimer.cb();
+        assertEqual(repeat, false, 'Adaptive timer callback must return false (one-shot)');
+        assertEqual(emittedStates.length, 2, 'Advancing past the minute boundary must emit updated state');
+        assert(scheduledTimers.length > 2, 'One-shot callback must schedule the next adaptive timer');
+    });
+});

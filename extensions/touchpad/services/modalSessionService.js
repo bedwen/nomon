@@ -9,6 +9,7 @@
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -16,6 +17,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 const IDLE_TIMEOUT_KEY = 'idle-timeout-seconds';
 const TOUCHPAD_SETTINGS_SCHEMA = 'org.gnome.desktop.peripherals.touchpad';
 const POINTER_RECENTER_MARGIN_PX = 48;
+const IDLE_DEADLINE_EPSILON_MS = 250;
 
 function primaryModifier(mask) {
     if (!mask)
@@ -111,6 +113,7 @@ export class ModalSessionService {
         this._grab = null;
         this._sessionScope = null;
         this._idleTimerId = 0;
+        this._lastActivityMs = 0;
         this._reacquireTimerId = 0;
         this._cursorInhibited = false;
         this._hasSavedPointer = false;
@@ -123,6 +126,21 @@ export class ModalSessionService {
         this._primaryMod = 0;
         this._virtualKeyboard = null;
         this._disposed = false;
+        this._idleTimeoutSeconds = this._readIdleTimeoutSeconds();
+        this._naturalScroll = this._readNaturalScrollEnabled();
+
+        if (this._settings && typeof this._settings.connect === 'function') {
+            this._tracker.connect(this._settings, `changed::${IDLE_TIMEOUT_KEY}`, () => {
+                this._idleTimeoutSeconds = this._readIdleTimeoutSeconds();
+                this._rearmIdleTimerForUpdatedSetting();
+            });
+        }
+
+        if (this._touchpadSettings && typeof this._touchpadSettings.connect === 'function') {
+            this._tracker.connect(this._touchpadSettings, 'changed::natural-scroll', () => {
+                this._naturalScroll = this._readNaturalScrollEnabled();
+            });
+        }
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
@@ -384,25 +402,61 @@ export class ModalSessionService {
     }
 
     /**
-     * Reset the idle auto-exit timeout if a session is currently open and
-     * `idle-timeout-seconds` is greater than zero.
+     * Record recent input activity and arm the idle auto-exit timeout if a
+     * session is currently open and `idle-timeout-seconds` is greater than zero.
+     * Uses a monotonic deadline so high-frequency motion/scroll events never
+     * tear down and recreate GLib timeout sources on every frame.
      */
     resetIdleTimer() {
         if (!this._sessionScope || this._sessionScope.disposed)
             return;
 
+        this._lastActivityMs = GLib.get_monotonic_time() / 1000;
+
+        const timeoutSeconds = this._idleTimeoutSeconds;
+        if (timeoutSeconds <= 0) {
+            if (this._idleTimerId) {
+                this._sessionScope.removeSource(this._idleTimerId);
+                this._idleTimerId = 0;
+            }
+            return;
+        }
+
+        if (this._idleTimerId)
+            return;
+
+        this._scheduleIdleCheck(timeoutSeconds);
+    }
+
+    _rearmIdleTimerForUpdatedSetting() {
+        if (!this._sessionScope || this._sessionScope.disposed)
+            return;
         if (this._idleTimerId) {
             this._sessionScope.removeSource(this._idleTimerId);
             this._idleTimerId = 0;
         }
+        if (this._idleTimeoutSeconds > 0)
+            this.resetIdleTimer();
+    }
 
-        const timeoutSeconds = this._getIdleTimeoutSeconds();
-        if (timeoutSeconds <= 0)
+    _scheduleIdleCheck(delaySeconds) {
+        if (!this._sessionScope || this._sessionScope.disposed)
             return;
 
-        this._idleTimerId = this._sessionScope.timeoutSeconds(timeoutSeconds, () => {
+        const safeSeconds = Math.max(1, Math.ceil(delaySeconds));
+        this._idleTimerId = this._sessionScope.timeoutSeconds(safeSeconds, () => {
             this._idleTimerId = 0;
-            this._onIdleTimeout?.();
+            if (!this._sessionScope || this._sessionScope.disposed || this._idleTimeoutSeconds <= 0)
+                return false;
+
+            const nowMs = GLib.get_monotonic_time() / 1000;
+            const remainingMs = (this._idleTimeoutSeconds * 1000) - (nowMs - this._lastActivityMs);
+            if (remainingMs <= IDLE_DEADLINE_EPSILON_MS) {
+                this._onIdleTimeout?.();
+                return false;
+            }
+
+            this._scheduleIdleCheck(remainingMs / 1000);
             return false;
         });
     }
@@ -541,7 +595,7 @@ export class ModalSessionService {
         }
     }
 
-    _getIdleTimeoutSeconds() {
+    _readIdleTimeoutSeconds() {
         if (!this._settings)
             return 0;
         try {
@@ -563,7 +617,7 @@ export class ModalSessionService {
         }
     }
 
-    _isNaturalScrollEnabled() {
+    _readNaturalScrollEnabled() {
         if (!this._touchpadSettings)
             return true;
         try {
@@ -571,6 +625,10 @@ export class ModalSessionService {
         } catch {
             return true;
         }
+    }
+
+    _isNaturalScrollEnabled() {
+        return this._naturalScroll;
     }
 
     _mapSwipePhase(phase) {
