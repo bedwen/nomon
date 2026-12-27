@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.gnome.shell.extensions.nomon-file" path="/org/gnome/shell/extensions/nomon-file/">
+    <key name="toggle-file-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;f']</default>
+      <summary>Global keyboard shortcut</summary>
+      <description>Global keyboard shortcut to open or close the radial file action menu at the pointer location (works across all windows on Wayland and X11; leave empty to disable).</description>
+    </key>
     <key name="trigger-modifier" type="s">
       <choices>
         <choice value="super"/>

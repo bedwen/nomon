@@ -13,6 +13,7 @@ import {ResourceTracker} from './lib/shared/lifecycle.js';
 
 import {ClipboardService} from './services/clipboardService.js';
 import {DbusTriggerService} from './services/dbusTriggerService.js';
+import {FileKeybindingService} from './services/fileKeybindingService.js';
 import {FileProcessorService} from './services/fileProcessorService.js';
 import {ToolDetectorService} from './services/toolDetectorService.js';
 import {ToolUpdateNotifierService} from './services/toolUpdateNotifierService.js';
@@ -64,16 +65,22 @@ export default class NomonFileExtension extends Extension {
 
         this._controller = controller;
 
+        const toggleMenuAt = (x, y) => {
+            if (controller.isOpen) {
+                controller.close();
+                return;
+            }
+            controller.openFromClipboard(x, y).catch(err => {
+                Main.notifyError('Nomon File', err?.message ?? String(err));
+            });
+        };
+
+        new FileKeybindingService(this._tracker, this._settings, {
+            onToggle: toggleMenuAt,
+        });
+
         new TriggerService(this._tracker, this._settings, {
-            onTrigger: (x, y) => {
-                if (controller.isOpen) {
-                    controller.close();
-                    return;
-                }
-                controller.openFromClipboard(x, y).catch(err => {
-                    Main.notifyError('Nomon File', err?.message ?? String(err));
-                });
-            },
+            onTrigger: toggleMenuAt,
             onDragBegin: (x, y) => controller.onDragBegin(x, y),
             onDragMotion: (x, y) => controller.onDragMotion(x, y),
             onDragEnd: () => controller.onDragEnd(),

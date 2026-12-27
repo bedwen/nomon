@@ -17,6 +17,118 @@ export const MODIFIER_PRESETS = Object.freeze([
 
 export const VALID_MODIFIER_IDS = new Set(MODIFIER_PRESETS.map(p => p.id));
 
+export const DEFAULT_TOGGLE_SHORTCUT = '<Super><Shift>f';
+
+const ACCEL_MODIFIER_TOKENS = new Set([
+    '<super>',
+    '<primary>',
+    '<control>',
+    '<ctrl>',
+    '<alt>',
+    '<shift>',
+    '<meta>',
+    '<hyper>',
+    '<mod1>',
+    '<mod2>',
+    '<mod3>',
+    '<mod4>',
+    '<mod5>',
+]);
+const ACCEL_SYNTAX_RE = /^(?:<[^<>\s]+>)*([A-Za-z0-9_]+)$/;
+const ACCEL_MODIFIER_RE = /<[^<>\s]+>/g;
+
+/**
+ * Validates a GTK/Mutter global keyboard shortcut accelerator string.
+ * An empty string is allowed and disables the global shortcut.
+ *
+ * @param {unknown} raw
+ * @param {object} [options]
+ * @param {(input: string) => [boolean, number, number]} [options.parseAccelerator]
+ * @returns {{valid: boolean, normalized: string, reason: string|null}}
+ */
+export function validateToggleShortcut(raw, {parseAccelerator = null} = {}) {
+    if (typeof raw !== 'string') {
+        return {
+            valid: false,
+            normalized: '',
+            reason: `Invalid shortcut. Example: ${DEFAULT_TOGGLE_SHORTCUT}.`,
+        };
+    }
+
+    const trimmed = raw.trim();
+    if (!trimmed)
+        return {valid: true, normalized: '', reason: null};
+
+    if (/\s/.test(trimmed) || /[\0-\x1f\x7f]/.test(trimmed)) {
+        return {
+            valid: false,
+            normalized: '',
+            reason: `Shortcut must not contain spaces. Example: ${DEFAULT_TOGGLE_SHORTCUT}.`,
+        };
+    }
+
+    if (!ACCEL_SYNTAX_RE.test(trimmed)) {
+        return {
+            valid: false,
+            normalized: '',
+            reason: `Invalid shortcut format. Example: ${DEFAULT_TOGGLE_SHORTCUT}.`,
+        };
+    }
+
+    const tags = trimmed.match(ACCEL_MODIFIER_RE) ?? [];
+    if (tags.length === 0) {
+        return {
+            valid: false,
+            normalized: '',
+            reason: 'Include at least one modifier such as <Super>, <Ctrl>, or <Alt>.',
+        };
+    }
+
+    const seen = new Set();
+    for (const tag of tags) {
+        const lower = tag.toLowerCase();
+        if (!ACCEL_MODIFIER_TOKENS.has(lower)) {
+            return {
+                valid: false,
+                normalized: '',
+                reason: `Unknown modifier "${tag}".`,
+            };
+        }
+        if (seen.has(lower)) {
+            return {
+                valid: false,
+                normalized: '',
+                reason: `Duplicate modifier "${tag}" in shortcut.`,
+            };
+        }
+        seen.add(lower);
+    }
+
+    if (typeof parseAccelerator === 'function') {
+        try {
+            const parsed = parseAccelerator(trimmed);
+            const ok = Array.isArray(parsed) && (parsed.length >= 3 ? Boolean(parsed[0]) : true);
+            const keyval = Array.isArray(parsed) ? (parsed.length >= 3 ? parsed[1] : parsed[0]) : 0;
+            const mods = Array.isArray(parsed) ? (parsed.length >= 3 ? parsed[2] : parsed[1]) : 0;
+            if (!ok || !keyval || !mods) {
+                return {
+                    valid: false,
+                    normalized: '',
+                    reason: `Invalid GTK accelerator. Example: ${DEFAULT_TOGGLE_SHORTCUT}.`,
+                };
+            }
+        } catch {
+            return {
+                valid: false,
+                normalized: '',
+                reason: `Invalid GTK accelerator. Example: ${DEFAULT_TOGGLE_SHORTCUT}.`,
+            };
+        }
+    }
+
+    return {valid: true, normalized: trimmed, reason: null};
+}
+
 /**
  * Normalizes a modifier preset ID, falling back to `'super'`.
  *

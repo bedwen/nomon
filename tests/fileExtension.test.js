@@ -83,10 +83,12 @@ import {
     getToolStatuses,
 } from '../extensions/file/logic/toolCapabilities.js';
 import {
+    DEFAULT_TOGGLE_SHORTCUT,
     RIGHT_MOUSE_BUTTON,
     isTriggerButtonPress,
     matchesTriggerModifier,
     normalizeModifierPreset,
+    validateToggleShortcut,
 } from '../extensions/file/logic/triggerPolicy.js';
 import {
     extractFileMetadata,
@@ -818,6 +820,55 @@ describe('Nomon File - triggerPolicy & layering', () => {
             serviceSrc.includes('superMask: Clutter.ModifierType.SUPER_MASK') &&
             serviceSrc.includes('mod4Mask: Clutter.ModifierType.MOD4_MASK'),
             'triggerService.js must pass SUPER_MASK and MOD4_MASK in getModifierMasks()'
+        );
+    });
+
+    test('validateToggleShortcut accepts valid accelerators, empty disable value, and rejects malformed strings', async () => {
+        assertEqual(DEFAULT_TOGGLE_SHORTCUT, '<Super><Shift>f');
+        assertDeepEqual(validateToggleShortcut(''), {valid: true, normalized: '', reason: null});
+        assertDeepEqual(validateToggleShortcut('   '), {valid: true, normalized: '', reason: null});
+        assertDeepEqual(validateToggleShortcut('<Super><Shift>f'), {
+            valid: true,
+            normalized: '<Super><Shift>f',
+            reason: null,
+        });
+        assertDeepEqual(validateToggleShortcut(' <Ctrl><Alt>e '), {
+            valid: true,
+            normalized: '<Ctrl><Alt>e',
+            reason: null,
+        });
+
+        assertEqual(validateToggleShortcut('f').valid, false);
+        assertEqual(validateToggleShortcut('<Unknown>f').valid, false);
+        assertEqual(validateToggleShortcut('<Super><Super>f').valid, false);
+        assertEqual(validateToggleShortcut('<Super> f').valid, false);
+        assertEqual(validateToggleShortcut(null).valid, false);
+        assertEqual(validateToggleShortcut('<Super><Shift>f', {
+            parseAccelerator: () => [false, 0, 0],
+        }).valid, false);
+        assertEqual(validateToggleShortcut('<Super><Shift>f', {
+            parseAccelerator: () => [true, 102, 5],
+        }).valid, true);
+
+        const [schemaSrc, serviceSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/file/schemas/org.gnome.shell.extensions.nomon-file.gschema.xml'),
+            readTextFile('extensions/file/services/fileKeybindingService.js'),
+            readTextFile('extensions/file/extension.js'),
+        ]);
+        assert(
+            schemaSrc.includes('name="toggle-file-shortcut"') &&
+            schemaSrc.includes('&lt;Super&gt;&lt;Shift&gt;f'),
+            'gschema must declare toggle-file-shortcut with default <Super><Shift>f'
+        );
+        assert(
+            serviceSrc.includes('addKeybinding') &&
+            serviceSrc.includes('removeKeybinding') &&
+            serviceSrc.includes('addCleanup'),
+            'fileKeybindingService.js must register and clean up keybinding via ResourceTracker'
+        );
+        assert(
+            extSrc.includes('FileKeybindingService'),
+            'extension.js must wire FileKeybindingService'
         );
     });
 

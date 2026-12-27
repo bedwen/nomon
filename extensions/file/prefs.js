@@ -14,7 +14,11 @@ import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {PackageUpdateService} from './lib/shared/packageUpdateService.js';
-import {MODIFIER_PRESETS} from './logic/triggerPolicy.js';
+import {
+    DEFAULT_TOGGLE_SHORTCUT,
+    MODIFIER_PRESETS,
+    validateToggleShortcut,
+} from './logic/triggerPolicy.js';
 import {NautilusScriptService, getNautilusScriptPath} from './services/nautilusScriptService.js';
 
 const IMAGE_PRESETS = [
@@ -29,7 +33,10 @@ const PDF_PRESETS = [
     {id: 'printer', label: 'Printer (high quality 300 dpi)'},
 ];
 
+const TOGGLE_SHORTCUT_KEY = 'toggle-file-shortcut';
+
 const RESET_KEYS = [
+    TOGGLE_SHORTCUT_KEY,
     'trigger-modifier',
     'enable-drag-drop-capsule',
     'output-suffix',
@@ -75,13 +82,55 @@ export default class NomonFilePreferences extends ExtensionPreferences {
         });
         page.add(triggerGroup);
 
+        const shortcutRow = new Adw.EntryRow({
+            title: `Global keyboard shortcut (e.g. ${DEFAULT_TOGGLE_SHORTCUT})`,
+        });
+        shortcutRow.set_show_apply_button(true);
+
+        const syncShortcutRow = () => {
+            const list = settings.get_strv(TOGGLE_SHORTCUT_KEY);
+            const current = list[0] ?? '';
+            if (shortcutRow.get_text() !== current)
+                shortcutRow.set_text(current);
+            shortcutRow.remove_css_class('error');
+        };
+        syncShortcutRow();
+        signalIds.push(settings.connect(`changed::${TOGGLE_SHORTCUT_KEY}`, syncShortcutRow));
+
+        shortcutRow.connect('changed', () => {
+            shortcutRow.remove_css_class('error');
+        });
+        shortcutRow.connect('apply', () => {
+            const result = validateToggleShortcut(shortcutRow.get_text(), {
+                parseAccelerator: accel => Gtk.accelerator_parse(accel),
+            });
+            if (!result.valid) {
+                shortcutRow.add_css_class('error');
+                window.add_toast(new Adw.Toast({
+                    title: result.reason ?? `Invalid shortcut. Example: ${DEFAULT_TOGGLE_SHORTCUT}.`,
+                    use_markup: false,
+                }));
+                return;
+            }
+            shortcutRow.remove_css_class('error');
+            const next = result.normalized ? [result.normalized] : [];
+            settings.set_strv(TOGGLE_SHORTCUT_KEY, next);
+            window.add_toast(new Adw.Toast({
+                title: result.normalized
+                    ? `Global shortcut set to ${result.normalized}`
+                    : 'Global keyboard shortcut disabled',
+                use_markup: false,
+            }));
+        });
+        triggerGroup.add(shortcutRow);
+
         this._addComboRow(
             triggerGroup,
             settings,
             signalIds,
             'trigger-modifier',
-            'Trigger shortcut',
-            'Hold this modifier while right-clicking to open the radial wheel at the cursor.',
+            'Mouse trigger modifier',
+            'Hold this modifier while right-clicking (note: on Wayland, app windows may not forward clicks to the compositor stage; use the global keyboard shortcut above).',
             MODIFIER_PRESETS
         );
 
