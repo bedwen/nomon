@@ -1361,6 +1361,18 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         assert(!/dbusCall\s*\(\s*SHELF_DBUS_NAME\b/.test(islandShelfSvc),
             'ShelfExtensionService must pin outgoing dbusCall() invocations to localUniqueName');
 
+        // ShelfSectionView must hide when empty via shouldShowExpandedShelf()
+        assert(
+            shelfSectionSrc.includes('shouldShowExpandedShelf(') &&
+            !shelfSectionSrc.includes('const shouldShow = Boolean(this._state.available);'),
+            'ShelfSectionView must gate visibility on shouldShowExpandedShelf(this._state)'
+        );
+        // ShelfDropOverlay must fall back to the floating drawer when expanded Island has an empty (hidden) Shelf
+        assert(
+            islandDropOverlay.includes('if (isExpanded && expandedRect) {'),
+            'ShelfDropOverlay._handlePointerMove must fall back to the drop drawer when expandedRect is null'
+        );
+
         // ShelfSectionView must bind slot button tooltips to _slotsScope
         assert(shelfSectionSrc.includes('_tooltip?.attach(activateBtn, {scope: this._slotsScope})'),
             'activateBtn tooltip must bind to _slotsScope');
@@ -1417,5 +1429,15 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         readyCb({kind: 'text', text: 'second'});
         assertEqual(coord2.handleExternalDragFinish().committed, true);
         assertDeepEqual(drops, [['first', 0], ['second', 2]]);
+    });
+
+    test('extensions/shelf/prefs.js confirms destructive Reset with Adw.AlertDialog and cleans up signals on destroy', () => {
+        const prefsSrc = readRepoFile('extensions', 'shelf', 'prefs.js');
+        assert(prefsSrc.includes('new Adw.AlertDialog('),
+            'shelf/prefs.js must confirm destructive Reset via Adw.AlertDialog');
+        assert(prefsSrc.includes('Adw.ResponseAppearance.DESTRUCTIVE'),
+            'shelf/prefs.js must mark Reset response as DESTRUCTIVE');
+        assert(prefsSrc.includes("window.connect('destroy'"),
+            'shelf/prefs.js must disconnect GSettings signal IDs on window destroy');
     });
 });

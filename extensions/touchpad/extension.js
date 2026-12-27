@@ -2,13 +2,14 @@
  * extensions/touchpad/extension.js
  *
  * Thin composition root for Nomon Touchpad (touchpad@nomon.local).
- * Wires pure logic (ActivationController, computeSurfaceLayout, GestureStateMachine),
- * services (EvdevBridgeService, ActionExecutorService, ModalSessionService,
- * TouchpadKeybindingService), and the Obsidian TouchpadHud view with strict
- * ResourceTracker lifecycle cleanup.
+ * Wires pure logic (ActivationController, computeSurfaceLayout, GestureStateMachine,
+ * touchpadProfileLogic), services (EvdevBridgeService, ActionExecutorService,
+ * ModalSessionService, TouchpadKeybindingService), and the Obsidian TouchpadHud
+ * view with strict ResourceTracker lifecycle cleanup.
  */
 
 import GLib from 'gi://GLib';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -16,6 +17,12 @@ import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {watchSettings} from './lib/shared/settings.js';
 import {ActivationController} from './logic/activationLogic.js';
 import {GestureStateMachine} from './logic/gestureStateMachine.js';
+import {
+    isBrowserWmClass,
+    resolveEffectiveSurfaceConfig,
+    resolveStartupHudLayer,
+    shouldDeferLayer2Input,
+} from './logic/touchpadProfileLogic.js';
 import {computeSurfaceLayout} from './logic/zoneModel.js';
 import {ActionExecutorService} from './services/actionExecutorService.js';
 import {EvdevBridgeService} from './services/evdevBridgeService.js';
@@ -27,6 +34,7 @@ const LAYOUT_SETTINGS_KEYS = [
     'input-mode',
     'activation-mode',
     'one-shot-on-release',
+    'auto-close-on-tile',
     'edge-width-percent',
     'deadzone-percent',
     'slider-sensitivity',
@@ -34,13 +42,38 @@ const LAYOUT_SETTINGS_KEYS = [
     'right-edge-action',
     'top-edge-action',
     'bottom-edge-action',
+    'invert-left-edge',
+    'invert-right-edge',
+    'invert-top-edge',
+    'invert-bottom-edge',
+    'left-edge-click-action',
+    'right-edge-click-action',
+    'top-edge-click-action',
+    'bottom-edge-click-action',
     'grid-layout',
     'grid-trigger-mode',
     'grid-actions',
+    'secondary-grid-actions',
+    'two-finger-action',
+    'context-browser-top-edge',
+    'island-feedback',
+    'layer2-swipe-up-action',
 ];
+
+const PHYSICAL_HANDSHAKE_TIMEOUT_MS = 200;
+const ISLAND_UUID = 'island@nomon.local';
 
 function nowMs() {
     return Math.floor(GLib.get_monotonic_time() / 1000);
+}
+
+function getFocusedWindowWmClass() {
+    try {
+        const win = global.display?.focus_window ?? null;
+        return win?.get_wm_class?.() ?? '';
+    } catch {
+        return '';
+    }
 }
 
 export default class NomonTouchpadExtension extends Extension {
@@ -48,11 +81,16 @@ export default class NomonTouchpadExtension extends Extension {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
         this._layer = 2;
+        this._lastResolvedLayer = null;
+        this._awaitingPhysicalStatus = false;
+        this._handshakeTimerId = 0;
+        this._shiftActive = false;
+        this._browserContextActive = false;
         this._lastFeedback = null;
 
         const helperPath = GLib.build_filenamev([this.path, 'helpers', 'evdev_helper.py']);
 
-        const readLayoutConfig = () => ({
+        const readBaseLayoutConfig = () => ({
             edgeWidthPercent: this._settings.get_int('edge-width-percent'),
             deadzonePercent: this._settings.get_int('deadzone-percent'),
             leftEdgeAction: this._settings.get_string('left-edge-action'),
@@ -61,23 +99,78 @@ export default class NomonTouchpadExtension extends Extension {
             bottomEdgeAction: this._settings.get_string('bottom-edge-action'),
             gridLayout: this._settings.get_string('grid-layout'),
             gridActions: this._settings.get_strv('grid-actions'),
+            secondaryGridActions: this._settings.get_strv('secondary-grid-actions'),
         });
 
         const readGestureOptions = () => ({
             sliderSensitivity: this._settings.get_double('slider-sensitivity'),
             gridTriggerMode: this._settings.get_string('grid-trigger-mode'),
             oneShotOnRelease: this._settings.get_boolean('one-shot-on-release'),
+            autoCloseOnTile: this._settings.get_boolean('auto-close-on-tile'),
+            edgeInverts: {
+                left: this._settings.get_boolean('invert-left-edge'),
+                right: this._settings.get_boolean('invert-right-edge'),
+                top: this._settings.get_boolean('invert-top-edge'),
+                bottom: this._settings.get_boolean('invert-bottom-edge'),
+            },
+            edgeClickActions: {
+                left: this._settings.get_string('left-edge-click-action'),
+                right: this._settings.get_string('right-edge-click-action'),
+                top: this._settings.get_string('top-edge-click-action'),
+                bottom: this._settings.get_string('bottom-edge-click-action'),
+            },
+            twoFingerAction: this._settings.get_string('two-finger-action'),
+            layer2SwipeUpAction: this._settings.get_string('layer2-swipe-up-action'),
         });
 
-        let layout = computeSurfaceLayout(readLayoutConfig());
+        const clearHandshakeTimer = () => {
+            if (this._handshakeTimerId) {
+                this._tracker?.removeSource?.(this._handshakeTimerId);
+                this._handshakeTimerId = 0;
+            }
+        };
+
+        const resolveLayout = () => {
+            const resolved = resolveEffectiveSurfaceConfig(readBaseLayoutConfig(), {
+                shiftActive: this._shiftActive,
+                focusedWmClass: getFocusedWindowWmClass(),
+                contextBrowserTopEdge: this._settings.get_boolean('context-browser-top-edge'),
+            });
+            this._browserContextActive = resolved.browserContextActive;
+            return {
+                layout: computeSurfaceLayout(resolved.config),
+                contextTag: resolved.contextTag,
+            };
+        };
+
+        let {layout, contextTag} = resolveLayout();
         this._activation = new ActivationController({
             mode: this._settings.get_string('activation-mode'),
         });
         this._gesture = new GestureStateMachine(layout, readGestureOptions());
         this._hud = new TouchpadHud(this._tracker);
+        this._hud.setContextTag(contextTag);
         this._hud.rebuildLayout(layout);
 
+        const syncHudStates = () => {
+            if (!this._hud || !this._actions)
+                return;
+            this._hud.syncActionStates(actionId => this._actions.getActionState(actionId));
+        };
+
+        const applyActiveLayout = () => {
+            const next = resolveLayout();
+            layout = next.layout;
+            this._gesture?.updateConfig(layout, readGestureOptions());
+            this._hud?.setContextTag(next.contextTag);
+            this._hud?.rebuildLayout(layout);
+            syncHudStates();
+        };
+
         const closeSession = () => {
+            clearHandshakeTimer();
+            this._awaitingPhysicalStatus = false;
+            this._shiftActive = false;
             this._activation?.forceClose();
             this._evdev?.stopCapture();
             this._modal?.close();
@@ -86,13 +179,26 @@ export default class NomonTouchpadExtension extends Extension {
             this._lastFeedback = null;
         };
 
+        const forwardFeedbackToIsland = feedback => {
+            if (!feedback || this._settings.get_boolean('show-hud') || !this._settings.get_boolean('island-feedback'))
+                return;
+            try {
+                const islandExt = Main.extensionManager?.lookup?.(ISLAND_UUID);
+                islandExt?.stateObj?.showTouchpadFeedback?.(feedback);
+            } catch {
+                // Island companion unavailable
+            }
+        };
+
         this._actions = new ActionExecutorService(this._tracker, this._settings, {
             onRequestCloseModal: () => closeSession(),
+            onDispatchKeyChord: sequence => this._modal?.dispatchKeyChord?.(sequence),
         });
 
         const dispatchEvents = (events, snapshot, shouldAutoClose = false) => {
             let feedback = this._lastFeedback;
             let closedByAction = false;
+            let feedbackChanged = false;
 
             for (const event of events) {
                 if (event.type === 'interaction') {
@@ -104,24 +210,30 @@ export default class NomonTouchpadExtension extends Extension {
                     this._activation.onTouchInteraction();
                     this._modal.resetIdleTimer();
                     const res = this._actions.executeContinuous(event.action, event.delta);
-                    if (res)
+                    if (res) {
                         feedback = res;
+                        feedbackChanged = true;
+                    }
                     continue;
                 }
                 if (event.type === 'step') {
                     this._activation.onTouchInteraction();
                     this._modal.resetIdleTimer();
                     const res = this._actions.executeStep(event.action, event.step);
-                    if (res)
+                    if (res) {
                         feedback = res;
+                        feedbackChanged = true;
+                    }
                     continue;
                 }
                 if (event.type === 'grid-activate') {
                     this._activation.onTouchInteraction();
                     this._modal.resetIdleTimer();
                     const res = this._actions.executeTile(event.action);
-                    if (res)
+                    if (res) {
                         feedback = res;
+                        feedbackChanged = true;
+                    }
                     if (!this._modal.isOpen) {
                         closedByAction = true;
                         break;
@@ -129,14 +241,19 @@ export default class NomonTouchpadExtension extends Extension {
                 }
             }
 
+            if (feedbackChanged)
+                forwardFeedbackToIsland(feedback);
+
             if (closedByAction)
                 return;
 
-            if (snapshot.activeZoneKind === 'grid' && snapshot.activeAction && !events.some(e => e.type === 'continuous' || e.type === 'step' || e.type === 'grid-activate')) {
+            if (snapshot.activeZoneKind === 'grid' && snapshot.activeAction &&
+                !events.some(e => e.type === 'continuous' || e.type === 'step' || e.type === 'grid-activate')) {
                 const liveState = this._actions.getActionState(snapshot.activeAction);
                 if (liveState)
                     feedback = liveState;
-            } else if (snapshot.activeZoneKind === 'edge' && snapshot.activeAction && !events.some(e => e.type === 'continuous' || e.type === 'step')) {
+            } else if (snapshot.activeZoneKind === 'edge' && snapshot.activeAction &&
+                !events.some(e => e.type === 'continuous' || e.type === 'step')) {
                 const liveState = this._actions.getActionState(snapshot.activeAction);
                 if (liveState)
                     feedback = liveState;
@@ -144,9 +261,19 @@ export default class NomonTouchpadExtension extends Extension {
 
             this._lastFeedback = feedback;
             this._hud.updateSnapshot(snapshot, feedback);
+            syncHudStates();
 
             if (shouldAutoClose)
                 closeSession();
+        };
+
+        const canProcessLayer2 = () => {
+            if (this._layer === 1)
+                return false;
+            return !shouldDeferLayer2Input({
+                inputMode: this._settings.get_string('input-mode'),
+                awaitingPhysicalStatus: this._awaitingPhysicalStatus,
+            });
         };
 
         this._evdev = new EvdevBridgeService(this._tracker, {
@@ -154,21 +281,33 @@ export default class NomonTouchpadExtension extends Extension {
             onFrame: frame => {
                 if (!this._modal.isOpen || this._layer !== 1)
                     return;
-                const result = this._gesture.processFrame(frame);
+                const timedFrame = Number.isFinite(frame?.timeMs) ? frame : {...frame, timeMs: nowMs()};
+                const result = this._gesture.processFrame(timedFrame);
                 dispatchEvents(result.events, result.snapshot, result.shouldAutoClose);
             },
             onReset: () => {
                 this._gesture.reset();
                 this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
+                syncHudStates();
             },
             onStatus: status => {
+                clearHandshakeTimer();
+                this._awaitingPhysicalStatus = false;
                 const nextLayer = status?.layer === 1 ? 1 : 2;
                 this._layer = nextLayer;
-                if (this._modal.isOpen)
+                this._lastResolvedLayer = nextLayer;
+                if (Number.isFinite(status?.aspectRatio))
+                    this._hud.setSurfaceAspectRatio(status.aspectRatio);
+                if (this._modal.isOpen) {
                     this._hud.show(this._layer, {visualVisible: this._settings.get_boolean('show-hud')});
+                    syncHudStates();
+                }
             },
             onError: () => {
+                clearHandshakeTimer();
+                this._awaitingPhysicalStatus = false;
                 this._layer = 2;
+                this._lastResolvedLayer = 2;
                 if (this._modal.isOpen)
                     this._hud.show(2, {visualVisible: this._settings.get_boolean('show-hud')});
             },
@@ -182,6 +321,12 @@ export default class NomonTouchpadExtension extends Extension {
             },
             onEscape: () => closeSession(),
             onIdleTimeout: () => closeSession(),
+            onShiftChanged: held => {
+                if (this._shiftActive === held || !this._modal.isOpen)
+                    return;
+                this._shiftActive = held;
+                applyActiveLayout();
+            },
             onDigitShortcut: index => {
                 const tile = layout.tiles.find(t => t.tileIndex === index);
                 if (!tile || !tile.action || tile.action === 'none')
@@ -189,31 +334,37 @@ export default class NomonTouchpadExtension extends Extension {
                 this._activation.onTouchInteraction();
                 this._modal.resetIdleTimer();
                 const res = this._actions.executeTile(tile.action);
-                if (res && this._modal.isOpen) {
-                    this._lastFeedback = res;
-                    this._hud.updateSnapshot(this._gesture.getSnapshot(), res);
+                if (res) {
+                    forwardFeedbackToIsland(res);
+                    if (this._modal.isOpen) {
+                        this._lastFeedback = res;
+                        this._hud.updateSnapshot(this._gesture.getSnapshot(), res);
+                        syncHudStates();
+                        if (this._settings.get_boolean('auto-close-on-tile'))
+                            closeSession();
+                    }
                 }
             },
             onLayer2Motion: (dx, dy, timeMs) => {
-                if (this._layer === 1)
+                if (!canProcessLayer2())
                     return;
                 const result = this._gesture.processGestureMotion(dx, dy, timeMs);
                 dispatchEvents(result.events, result.snapshot, false);
             },
             onLayer2Click: (pressed, timeMs) => {
-                if (this._layer === 1)
+                if (!canProcessLayer2())
                     return;
                 const result = this._gesture.processGestureClick(pressed, timeMs);
                 dispatchEvents(result.events, result.snapshot, result.shouldAutoClose);
             },
             onLayer2Scroll: (dx, dy, timeMs) => {
-                if (this._layer === 1)
+                if (!canProcessLayer2())
                     return;
                 const result = this._gesture.processGestureScroll(dx, dy, timeMs);
                 dispatchEvents(result.events, result.snapshot, false);
             },
             onLayer2Swipe: (phase, fingers, dx, dy, timeMs) => {
-                if (this._layer === 1)
+                if (!canProcessLayer2())
                     return;
                 const result = this._gesture.processGestureSwipe(phase, fingers, dx, dy, timeMs);
                 dispatchEvents(result.events, result.snapshot, false);
@@ -221,12 +372,23 @@ export default class NomonTouchpadExtension extends Extension {
         });
 
         const openSession = triggerInfo => {
+            clearHandshakeTimer();
+            this._shiftActive = false;
             this._gesture.reset();
             this._lastFeedback = null;
-            this._layer = 2;
 
+            const inputMode = this._settings.get_string('input-mode');
+            const startupLayer = resolveStartupHudLayer({
+                inputMode,
+                lastResolvedLayer: this._lastResolvedLayer,
+            });
+            this._layer = startupLayer;
+            this._awaitingPhysicalStatus = inputMode !== 'gesture';
+
+            applyActiveLayout();
             this._hud.show(this._layer, {visualVisible: this._settings.get_boolean('show-hud')});
             this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
+            syncHudStates();
 
             const opened = this._modal.open(this._hud.actor, {
                 triggerKeyCode: triggerInfo?.keyCode ?? 0,
@@ -234,14 +396,36 @@ export default class NomonTouchpadExtension extends Extension {
                 bindingMask: triggerInfo?.mask ?? 0,
             });
             if (!opened) {
+                this._awaitingPhysicalStatus = false;
                 this._hud.hide();
                 this._activation.forceClose();
                 return;
             }
 
-            const inputMode = this._settings.get_string('input-mode');
-            if (inputMode !== 'gesture')
-                this._evdev.startCapture();
+            this._actions.refreshAsyncStates(() => {
+                if (this._modal?.isOpen)
+                    syncHudStates();
+            });
+
+            if (inputMode !== 'gesture') {
+                const started = this._evdev.startCapture();
+                if (!started) {
+                    this._awaitingPhysicalStatus = false;
+                    this._layer = 2;
+                    this._lastResolvedLayer = 2;
+                    this._hud.show(2, {visualVisible: this._settings.get_boolean('show-hud')});
+                    return;
+                }
+                this._handshakeTimerId = this._tracker.timeout(PHYSICAL_HANDSHAKE_TIMEOUT_MS, () => {
+                    this._handshakeTimerId = 0;
+                    if (this._awaitingPhysicalStatus && this._modal?.isOpen) {
+                        this._awaitingPhysicalStatus = false;
+                        this._layer = 2;
+                        this._hud.show(2, {visualVisible: this._settings.get_boolean('show-hud')});
+                    }
+                    return false;
+                });
+            }
         };
 
         this._keybinding = new TouchpadKeybindingService(this._tracker, this._settings, {
@@ -254,18 +438,29 @@ export default class NomonTouchpadExtension extends Extension {
             },
         });
 
+        if (global.display && typeof global.display.connect === 'function') {
+            this._tracker.connect(global.display, 'notify::focus-window', () => {
+                if (!this._modal?.isOpen || !this._settings.get_boolean('context-browser-top-edge'))
+                    return;
+                const nextBrowserActive = isBrowserWmClass(getFocusedWindowWmClass());
+                if (nextBrowserActive !== this._browserContextActive)
+                    applyActiveLayout();
+            });
+        }
+
         watchSettings(this._tracker, this._settings, LAYOUT_SETTINGS_KEYS, key => {
-            layout = computeSurfaceLayout(readLayoutConfig());
             this._activation.setMode(this._settings.get_string('activation-mode'));
-            this._gesture.updateConfig(layout, readGestureOptions());
-            this._hud.rebuildLayout(layout);
+            applyActiveLayout();
             if (key === 'input-mode' && this._settings.get_string('input-mode') === 'gesture') {
+                clearHandshakeTimer();
+                this._awaitingPhysicalStatus = false;
                 this._layer = 2;
                 this._evdev.terminateHelper();
             }
         });
 
         this._tracker.addCleanup(() => {
+            clearHandshakeTimer();
             this._activation?.forceClose();
             this._activation = null;
             this._gesture = null;
@@ -275,6 +470,9 @@ export default class NomonTouchpadExtension extends Extension {
             this._evdev = null;
             this._hud = null;
             this._lastFeedback = null;
+            this._awaitingPhysicalStatus = false;
+            this._shiftActive = false;
+            this._browserContextActive = false;
         });
     }
 

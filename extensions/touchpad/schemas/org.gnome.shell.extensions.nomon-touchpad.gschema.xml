@@ -126,5 +126,94 @@
       <summary>Suppress duplicate system OSD</summary>
       <description>Prevent default system OSD popups while the touchpad surface overlay is displaying live feedback.</description>
     </key>
+
+    <key name="auto-close-on-tile" type="b">
+      <default>false</default>
+      <summary>Auto-close after tile activation</summary>
+      <description>Close the overlay automatically after activating a grid tile or edge click shortcut while keeping it open during edge slider drags.</description>
+    </key>
+
+    <key name="invert-left-edge" type="b">
+      <default>false</default>
+      <summary>Invert left edge direction</summary>
+      <description>Reverse the direction applied when sliding along the left perimeter edge.</description>
+    </key>
+
+    <key name="invert-right-edge" type="b">
+      <default>false</default>
+      <summary>Invert right edge direction</summary>
+      <description>Reverse the direction applied when sliding along the right perimeter edge.</description>
+    </key>
+
+    <key name="invert-top-edge" type="b">
+      <default>false</default>
+      <summary>Invert top edge direction</summary>
+      <description>Reverse the direction applied when sliding along the top perimeter edge.</description>
+    </key>
+
+    <key name="invert-bottom-edge" type="b">
+      <default>false</default>
+      <summary>Invert bottom edge direction</summary>
+      <description>Reverse the direction applied when sliding along the bottom perimeter edge.</description>
+    </key>
+
+    <key name="left-edge-click-action" type="s">
+      <default>'none'</default>
+      <summary>Left edge click action</summary>
+      <description>Action triggered when clicking directly on the left perimeter edge without dragging.</description>
+    </key>
+
+    <key name="right-edge-click-action" type="s">
+      <default>'volume-mute'</default>
+      <summary>Right edge click action</summary>
+      <description>Action triggered when clicking directly on the right perimeter edge without dragging.</description>
+    </key>
+
+    <key name="top-edge-click-action" type="s">
+      <default>'media-play-pause'</default>
+      <summary>Top edge click action</summary>
+      <description>Action triggered when clicking directly on the top perimeter edge without dragging.</description>
+    </key>
+
+    <key name="bottom-edge-click-action" type="s">
+      <default>'none'</default>
+      <summary>Bottom edge click action</summary>
+      <description>Action triggered when clicking directly on the bottom perimeter edge without dragging.</description>
+    </key>
+
+    <key name="secondary-grid-actions" type="as">
+      <default>['inset-tile-left', 'inset-tile-fill', 'inset-tile-right', 'focus-toggle', 'clip-toggle', 'island-toggle', 'inset-toggle', 'inset-auto-tile', 'focus-skip']</default>
+      <summary>Shift layer grid actions</summary>
+      <description>Ordered list of action identifiers mapped to center grid tiles while holding Shift.</description>
+    </key>
+
+    <key name="two-finger-action" type="s">
+      <choices>
+        <choice value="none"/>
+        <choice value="media-seek"/>
+        <choice value="close"/>
+      </choices>
+      <default>'media-seek'</default>
+      <summary>Two-finger physical action</summary>
+      <description>Action mapped to two-finger gestures in physical surface mode.</description>
+    </key>
+
+    <key name="context-browser-top-edge" type="b">
+      <default>false</default>
+      <summary>Browser tab switching on top edge</summary>
+      <description>Temporarily map the top edge to switch browser tabs whenever a web browser window is focused.</description>
+    </key>
+
+    <key name="island-feedback" type="b">
+      <default>true</default>
+      <summary>Show blind-mode feedback on Nomon Island</summary>
+      <description>Forward concise value feedback to Nomon Island while the visual touchpad HUD is disabled.</description>
+    </key>
+
+    <key name="layer2-swipe-up-action" type="s">
+      <default>'media-play-pause'</default>
+      <summary>Gesture mode vertical swipe action</summary>
+      <description>Tile action triggered by a three-finger vertical swipe in zero-root Gesture mode.</description>
+    </key>
   </schema>
 </schemalist>

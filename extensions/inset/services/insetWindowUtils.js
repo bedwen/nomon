@@ -125,24 +125,39 @@ export function extractEligibilityInfo(metaWindow) {
 
 /**
  * Resolves the sanitized HiDPI geometry scale factor for a monitor index.
+ * When `stageScaleFactor` is provided, caps the returned factor to match
+ * GNOME Shell's active coordinate mode (returns 1 in logical
+ * `scale-monitor-framebuffer` mode where work areas, Island, and Dock are
+ * already in logical pixels; preserves per-monitor integer scaling in
+ * physical layout mode).
  */
-export function getMonitorScale(layoutManager, display, monitorIndex) {
+export function getMonitorScale(layoutManager, display, monitorIndex, {stageScaleFactor} = {}) {
+    let monitorScale = 1;
+    let resolved = false;
+
     try {
         const monitor = layoutManager?.monitors?.[monitorIndex];
-        if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
-            return sanitizeScaleFactor(monitor.geometry_scale);
+        if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0) {
+            monitorScale = sanitizeScaleFactor(monitor.geometry_scale);
+            resolved = true;
+        }
     } catch {
         // Fall through
     }
 
-    try {
-        if (typeof display?.get_monitor_scale === 'function')
-            return sanitizeScaleFactor(display.get_monitor_scale(monitorIndex));
-    } catch {
-        // Fall through
+    if (!resolved) {
+        try {
+            if (typeof display?.get_monitor_scale === 'function')
+                monitorScale = sanitizeScaleFactor(display.get_monitor_scale(monitorIndex));
+        } catch {
+            // Fall through
+        }
     }
 
-    return 1;
+    if (Number.isFinite(stageScaleFactor) && stageScaleFactor > 0)
+        return Math.min(sanitizeScaleFactor(stageScaleFactor), monitorScale);
+
+    return monitorScale;
 }
 
 /**

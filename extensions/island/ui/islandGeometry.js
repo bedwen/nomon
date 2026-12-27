@@ -224,7 +224,8 @@ export class IslandGeometryCalculator {
         const {innerMinHeight, verticalPadding, horizontalPadding} = computeMicroCapsuleStyle({
             topHuggingMode,
         });
-        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px ${horizontalPadding}px;`;
+        const contentMinHeight = Math.max(0, innerMinHeight - verticalPadding * 2);
+        const nextStyle = `min-height: ${contentMinHeight}px; padding: ${verticalPadding}px ${horizontalPadding}px;`;
         if (this._lastMicroCapsuleStyle === nextStyle)
             return;
 
@@ -246,8 +247,13 @@ export class IslandGeometryCalculator {
             this.getCompactHeight(),
             {topHuggingMode}
         );
-        const horizontalPadding = topHuggingMode ? 12 : 14;
-        const nextStyle = `min-height: ${innerMinHeight}px; padding: ${verticalPadding}px ${horizontalPadding}px;`;
+        const hasLeadingCapsule = this._compactView?.hasLeadingCapsule?.() ?? false;
+        const leftPadding = topHuggingMode
+            ? (hasLeadingCapsule ? 5 : 10)
+            : (hasLeadingCapsule ? 5 : 12);
+        const rightPadding = topHuggingMode ? 10 : 12;
+        const contentMinHeight = Math.max(0, innerMinHeight - verticalPadding * 2);
+        const nextStyle = `min-height: ${contentMinHeight}px; padding: ${verticalPadding}px ${rightPadding}px ${verticalPadding}px ${leftPadding}px;`;
         if (this._lastCompactViewStyle === nextStyle)
             return;
 

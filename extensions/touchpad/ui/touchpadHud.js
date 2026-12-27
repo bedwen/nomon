@@ -1,8 +1,10 @@
 /**
  * extensions/touchpad/ui/touchpadHud.js
  *
- * Floating Obsidian overlay HUD showing configured touchpad edge strips,
- * center action grid tiles, live finger position, and feedback pills.
+ * Floating Obsidian overlay HUD showing configured touchpad edge strips
+ * with GPU-scaled fill bars, center action grid tiles with symbolic icons
+ * and live toggle status dots, physical-aspect-ratio HiDPI sizing, live
+ * finger position, and header feedback.
  * Strictly GPU-composited motion (opacity, scale_x, scale_y, translation).
  */
 
@@ -12,10 +14,14 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {getEdgeActionSpec, getGridActionSpec} from '../logic/activationLogic.js';
+import {
+    DEFAULT_ASPECT_RATIO,
+    computeHudSurfaceDimensions,
+} from '../logic/touchpadProfileLogic.js';
 import {readLayoutRect} from '../logic/zoneModel.js';
 
-const SURFACE_W = 312;
-const SURFACE_H = 192;
+const DEFAULT_SURFACE_W = 312;
+const DEFAULT_SURFACE_H = 192;
 const FINGER_DOT_SIZE = 12;
 const FINGER_DOT_HALF = FINGER_DOT_SIZE / 2;
 const HUD_MONITOR_MARGIN = 24;
@@ -84,6 +90,11 @@ export class TouchpadHud {
         this._visible = false;
         this._visualVisible = true;
         this._layer = 1;
+        this._contextTag = '';
+        this._aspectRatio = DEFAULT_ASPECT_RATIO;
+        this._surfaceW = DEFAULT_SURFACE_W;
+        this._surfaceH = DEFAULT_SURFACE_H;
+        this._lastLayout = null;
         this._activeKey = null;
 
         this._edgeActors = new Map();
@@ -94,7 +105,7 @@ export class TouchpadHud {
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             style_class: 'nomon-touchpad-hud',
-            reactive: true,
+            reactive: false,
             can_focus: true,
             visible: false,
             opacity: 0,
@@ -142,10 +153,26 @@ export class TouchpadHud {
         header.add_child(this._valuePill);
         header.add_child(this._badgeLabel);
 
+        // Thin GPU-scaled header level progress bar
+        this._levelTrack = new St.Widget({
+            style_class: 'nomon-touchpad-level-track',
+            layout_manager: new Clutter.BinLayout(),
+            x_expand: true,
+            visible: false,
+        });
+        this._levelFill = new St.Widget({
+            style_class: 'nomon-touchpad-level-fill',
+            x_expand: true,
+            y_expand: true,
+        });
+        this._levelFill.set_pivot_point(0.0, 0.5);
+        this._levelFill.scale_x = 0;
+        this._levelTrack.add_child(this._levelFill);
+
         // Touchpad surface canvas
         this._surface = new St.Widget({
-            width: SURFACE_W,
-            height: SURFACE_H,
+            width: this._surfaceW,
+            height: this._surfaceH,
             style_class: 'nomon-touchpad-surface',
             layout_manager: new Clutter.FixedLayout(),
         });
@@ -161,11 +188,12 @@ export class TouchpadHud {
         this._surface.add_child(this._fingerDot);
 
         this.actor.add_child(header);
+        this.actor.add_child(this._levelTrack);
         this.actor.add_child(this._surface);
 
         Main.layoutManager.addChrome(this.actor, {
             affectsStruts: false,
-            trackFullscreen: true,
+            trackFullscreen: false,
         });
 
         if (tracker?.addCleanup)
@@ -173,7 +201,37 @@ export class TouchpadHud {
     }
 
     /**
-     * Rebuild edge strips and center grid tiles scaled to SURFACE_W × SURFACE_H.
+     * Update the physical touchpad aspect ratio and resize the HUD surface
+     * safely for the active monitor and HiDPI scale factor.
+     *
+     * @param {number} aspectRatio
+     */
+    setSurfaceAspectRatio(aspectRatio) {
+        if (this._disposed || !Number.isFinite(aspectRatio) || aspectRatio <= 0)
+            return;
+
+        this._aspectRatio = aspectRatio;
+        this._applySurfaceDimensions();
+        this._relayoutZones();
+        if (this._visible)
+            this._positionOnMonitor();
+    }
+
+    /**
+     * Update the optional transient context tag shown in the HUD badge
+     * (e.g. 'Shift', 'Browser', or 'Shift · Browser').
+     *
+     * @param {string} tag
+     */
+    setContextTag(tag) {
+        if (this._disposed)
+            return;
+        this._contextTag = typeof tag === 'string' ? tag.trim() : '';
+        this._syncBadgeText();
+    }
+
+    /**
+     * Rebuild edge strips and center grid tiles scaled to the active surface size.
      *
      * @param {{edges?: Array<object>, tiles?: Array<object>}|null|undefined} layout
      */
@@ -181,6 +239,8 @@ export class TouchpadHud {
         if (this._disposed)
             return;
 
+        this._lastLayout = layout ?? null;
+        this._applySurfaceDimensions();
         this._clearZoneActors();
 
         const edges = Array.isArray(layout?.edges) ? layout.edges : [];
@@ -191,12 +251,15 @@ export class TouchpadHud {
                 continue;
 
             const actionId = String(edge.action ?? edge.actionId ?? 'none');
+            const axis = edge.axis === 'horizontal' ? 'horizontal' : 'vertical';
             const spec = getEdgeActionSpec(actionId);
 
             const content = new St.BoxLayout({
                 orientation: Clutter.Orientation.VERTICAL,
                 x_align: Clutter.ActorAlign.CENTER,
                 y_align: Clutter.ActorAlign.CENTER,
+                x_expand: true,
+                y_expand: true,
             });
 
             if (spec?.iconName && actionId !== 'none') {
@@ -222,17 +285,41 @@ export class TouchpadHud {
             });
             content.add_child(cueLabel);
 
-            const bin = new St.Bin({
-                style_class: 'nomon-touchpad-edge',
-                x_align: Clutter.ActorAlign.CENTER,
-                y_align: Clutter.ActorAlign.CENTER,
-                child: content,
+            const fillActor = new St.Widget({
+                style_class: 'nomon-touchpad-edge-fill',
+                x_expand: true,
+                y_expand: true,
+                visible: false,
             });
+            if (axis === 'vertical') {
+                fillActor.set_pivot_point(0.5, 1.0);
+                fillActor.scale_y = 0;
+            } else {
+                fillActor.set_pivot_point(0.0, 0.5);
+                fillActor.scale_x = 0;
+            }
 
-            this._placeActor(bin, rect);
-            this._surface.add_child(bin);
-            this._edgeActors.set(edgeId, bin);
-            this._edgeMeta.set(edgeId, {id: edgeId, actionId, spec, cueLabel, cueText});
+            const overlay = new St.Widget({
+                style_class: 'nomon-touchpad-edge',
+                layout_manager: new Clutter.BinLayout(),
+                clip_to_allocation: true,
+            });
+            overlay.add_child(fillActor);
+            overlay.add_child(content);
+
+            this._placeActor(overlay, rect);
+            this._surface.add_child(overlay);
+            this._edgeActors.set(edgeId, overlay);
+            this._edgeMeta.set(edgeId, {
+                id: edgeId,
+                axis,
+                actionId,
+                spec,
+                cueLabel,
+                cueText,
+                fillActor,
+                rect,
+            });
         }
 
         const tiles = Array.isArray(layout?.tiles) ? layout.tiles : [];
@@ -250,11 +337,9 @@ export class TouchpadHud {
                 : (spec?.shortLabel ?? spec?.label ?? actionId);
             const keyText = tileIndex !== null ? String(tileIndex + 1) : '';
 
-            const box = new St.BoxLayout({
-                orientation: Clutter.Orientation.VERTICAL,
+            const box = new St.Widget({
                 style_class: 'nomon-touchpad-tile',
-                x_align: Clutter.ActorAlign.CENTER,
-                y_align: Clutter.ActorAlign.CENTER,
+                layout_manager: new Clutter.BinLayout(),
             });
 
             const inner = new St.BoxLayout({
@@ -264,6 +349,16 @@ export class TouchpadHud {
                 x_align: Clutter.ActorAlign.CENTER,
                 y_align: Clutter.ActorAlign.CENTER,
             });
+
+            let iconActor = null;
+            if (spec?.iconName && actionId !== 'none') {
+                iconActor = new St.Icon({
+                    icon_name: spec.iconName,
+                    style_class: 'nomon-touchpad-tile-icon',
+                    x_align: Clutter.ActorAlign.CENTER,
+                });
+                inner.add_child(iconActor);
+            }
 
             inner.add_child(new St.Label({
                 text: labelText,
@@ -279,19 +374,104 @@ export class TouchpadHud {
                 }));
             }
 
+            const statusDot = new St.Widget({
+                style_class: 'nomon-touchpad-tile-status-dot',
+                x_align: Clutter.ActorAlign.END,
+                y_align: Clutter.ActorAlign.START,
+                visible: false,
+            });
+
             box.add_child(inner);
+            box.add_child(statusDot);
+
             this._placeActor(box, rect);
             this._surface.add_child(box);
+
+            const meta = {id: tileKey, tileIndex, actionId, spec, box, iconActor, statusDot, rect};
             this._tileActors.set(tileKey, box);
-            this._tileMeta.set(tileKey, {id: tileKey, tileIndex, actionId, spec});
+            this._tileMeta.set(tileKey, meta);
             if (tile.id && String(tile.id) !== tileKey) {
                 this._tileActors.set(String(tile.id), box);
-                this._tileMeta.set(String(tile.id), {id: tileKey, tileIndex, actionId, spec});
+                this._tileMeta.set(String(tile.id), meta);
             }
         }
 
         // Keep live finger dot rendered on top of all edges and tiles
         this._surface.set_child_above_sibling(this._fingerDot, null);
+    }
+
+    /**
+     * Synchronize live fill bars on edge strips and active toggle indicators/icons
+     * on center grid tiles from the provided action state lookup callback.
+     *
+     * @param {(actionId: string) => {level?: number, active?: boolean, iconName?: string}|null} getActionState
+     */
+    syncActionStates(getActionState) {
+        if (this._disposed || typeof getActionState !== 'function')
+            return;
+
+        for (const meta of this._edgeMeta.values()) {
+            const fill = meta.fillActor;
+            if (!fill)
+                continue;
+            if (!meta.actionId || meta.actionId === 'none') {
+                fill.visible = false;
+                continue;
+            }
+            let state = null;
+            try {
+                state = getActionState(meta.actionId);
+            } catch {
+                state = null;
+            }
+            const level = Number.isFinite(state?.level) ? clamp(state.level, 0, 1) : 0;
+            if (level > 0.001) {
+                fill.visible = true;
+                if (meta.axis === 'vertical')
+                    fill.scale_y = level;
+                else
+                    fill.scale_x = level;
+            } else {
+                fill.visible = false;
+                if (meta.axis === 'vertical')
+                    fill.scale_y = 0;
+                else
+                    fill.scale_x = 0;
+            }
+        }
+
+        const seenBoxes = new Set();
+        for (const meta of this._tileMeta.values()) {
+            if (!meta.box || seenBoxes.has(meta.box))
+                continue;
+            seenBoxes.add(meta.box);
+
+            if (!meta.actionId || meta.actionId === 'none') {
+                meta.box.remove_style_class_name('nomon-touchpad-tile-toggled');
+                if (meta.statusDot)
+                    meta.statusDot.visible = false;
+                continue;
+            }
+
+            let state = null;
+            try {
+                state = getActionState(meta.actionId);
+            } catch {
+                state = null;
+            }
+
+            const isActive = Boolean(state?.active);
+            if (isActive)
+                meta.box.add_style_class_name('nomon-touchpad-tile-toggled');
+            else
+                meta.box.remove_style_class_name('nomon-touchpad-tile-toggled');
+
+            if (meta.statusDot)
+                meta.statusDot.visible = isActive;
+
+            if (meta.iconActor && state?.iconName)
+                meta.iconActor.set_icon_name(state.iconName);
+        }
     }
 
     /**
@@ -309,13 +489,14 @@ export class TouchpadHud {
 
         this._layer = layer;
         this._visualVisible = Boolean(visualVisible);
-        this._badgeLabel.set_text(layer === 1 ? 'Physical · Esc' : 'Gesture · Esc');
+        this._syncBadgeText();
         for (const meta of this._edgeMeta.values()) {
             if (meta.cueLabel)
                 meta.cueLabel.visible = layer !== 1 && Boolean(meta.cueText);
         }
         this.actor.remove_all_transitions();
         this._visible = true;
+        this.actor.reactive = true;
         this.actor.show();
         this._positionOnMonitor();
 
@@ -347,8 +528,10 @@ export class TouchpadHud {
             return;
 
         this._visible = false;
+        this.actor.reactive = false;
         this.actor.remove_all_transitions();
         this._fingerDot.hide();
+        this._levelTrack?.hide();
 
         if (this._animationsEnabled() && this.actor.visible) {
             this.actor.ease({
@@ -357,7 +540,7 @@ export class TouchpadHud {
                 scale_y: HIDDEN_SCALE,
                 duration: NOMON_MOTION.microMs,
                 mode: Clutter.AnimationMode.EASE_OUT_EXPO,
-                onComplete: () => {
+                onStopped: () => {
                     if (!this._disposed && !this._visible)
                         this.actor.hide();
                 },
@@ -370,10 +553,11 @@ export class TouchpadHud {
     }
 
     /**
-     * Update active zone highlighting, live finger dot position, and header feedback.
+     * Update active zone highlighting, live finger dot position, header level
+     * progress bar, and header feedback.
      *
      * @param {object|null|undefined} snapshot
-     * @param {{label?: string, valueText?: string, iconName?: string}|null} [feedback=null]
+     * @param {{label?: string, valueText?: string, iconName?: string, level?: number}|null} [feedback=null]
      */
     updateSnapshot(snapshot, feedback = null) {
         if (this._disposed)
@@ -391,8 +575,8 @@ export class TouchpadHud {
         const px = Number.isFinite(snapshot?.pointerX) ? snapshot.pointerX : null;
         const py = Number.isFinite(snapshot?.pointerY) ? snapshot.pointerY : null;
         if (this._visualVisible && snapshot?.pointerVisible && px !== null && py !== null) {
-            const xPx = clamp(px, 0, 1) * SURFACE_W;
-            const yPx = clamp(py, 0, 1) * SURFACE_H;
+            const xPx = clamp(px, 0, 1) * this._surfaceW;
+            const yPx = clamp(py, 0, 1) * this._surfaceH;
             this._fingerDot.set_translation(xPx - FINGER_DOT_HALF, yPx - FINGER_DOT_HALF, 0);
             this._fingerDot.show();
         } else {
@@ -409,8 +593,18 @@ export class TouchpadHud {
                 this._valuePill.set_text('');
                 this._valuePill.hide();
             }
+            if (this._levelTrack && this._levelFill) {
+                if (Number.isFinite(feedback.level)) {
+                    this._levelFill.scale_x = clamp(feedback.level, 0.02, 1);
+                    this._levelTrack.show();
+                } else {
+                    this._levelTrack.hide();
+                }
+            }
             return;
         }
+
+        this._levelTrack?.hide();
 
         if (active) {
             const meta = active.kind === 'edge'
@@ -445,6 +639,7 @@ export class TouchpadHud {
         this._tileActors.clear();
         this._edgeMeta.clear();
         this._tileMeta.clear();
+        this._lastLayout = null;
         this._activeKey = null;
 
         if (this.actor) {
@@ -465,6 +660,59 @@ export class TouchpadHud {
         this._titleLabel = null;
         this._valuePill = null;
         this._badgeLabel = null;
+        this._levelTrack = null;
+        this._levelFill = null;
+    }
+
+    /** @private */
+    _syncBadgeText() {
+        if (!this._badgeLabel)
+            return;
+        const base = this._layer === 1 ? 'Physical' : 'Gesture';
+        const parts = [base];
+        if (this._contextTag)
+            parts.push(this._contextTag);
+        parts.push('Esc');
+        this._badgeLabel.set_text(parts.join(' · '));
+    }
+
+    /** @private */
+    _applySurfaceDimensions() {
+        const monitor = Main.layoutManager?.currentMonitor ?? Main.layoutManager?.primaryMonitor;
+        let scaleFactor = 1;
+        try {
+            const ctx = St.ThemeContext?.get_for_stage?.(global.stage);
+            if (Number.isFinite(ctx?.scale_factor) && ctx.scale_factor > 0)
+                scaleFactor = ctx.scale_factor;
+        } catch {
+            scaleFactor = 1;
+        }
+
+        const dims = computeHudSurfaceDimensions({
+            aspectRatio: this._aspectRatio,
+            scaleFactor,
+            monitorWidth: monitor?.width ?? 1920,
+            monitorHeight: monitor?.height ?? 1080,
+        });
+        this._surfaceW = dims.width;
+        this._surfaceH = dims.height;
+        this._surface?.set_size(this._surfaceW, this._surfaceH);
+    }
+
+    /** @private */
+    _relayoutZones() {
+        for (const meta of this._edgeMeta.values()) {
+            const actor = this._edgeActors.get(meta.id);
+            if (actor && meta.rect)
+                this._placeActor(actor, meta.rect);
+        }
+        const seenBoxes = new Set();
+        for (const meta of this._tileMeta.values()) {
+            if (!meta.box || seenBoxes.has(meta.box) || !meta.rect)
+                continue;
+            seenBoxes.add(meta.box);
+            this._placeActor(meta.box, meta.rect);
+        }
     }
 
     /** @private */
@@ -512,10 +760,10 @@ export class TouchpadHud {
 
     /** @private */
     _placeActor(actor, rect) {
-        const px = Math.round(clamp(rect.x, 0, 1) * SURFACE_W);
-        const py = Math.round(clamp(rect.y, 0, 1) * SURFACE_H);
-        const pw = Math.max(1, Math.round(clamp(rect.w, 0, 1) * SURFACE_W));
-        const ph = Math.max(1, Math.round(clamp(rect.h, 0, 1) * SURFACE_H));
+        const px = Math.round(clamp(rect.x, 0, 1) * this._surfaceW);
+        const py = Math.round(clamp(rect.y, 0, 1) * this._surfaceH);
+        const pw = Math.max(1, Math.round(clamp(rect.w, 0, 1) * this._surfaceW));
+        const ph = Math.max(1, Math.round(clamp(rect.h, 0, 1) * this._surfaceH));
         actor.set_position(px, py);
         actor.set_size(pw, ph);
     }
@@ -528,8 +776,8 @@ export class TouchpadHud {
 
         const [, natW] = this.actor.get_preferred_width(-1);
         const [, natH] = this.actor.get_preferred_height(-1);
-        const w = natW > 0 ? natW : SURFACE_W + 28;
-        const h = natH > 0 ? natH : SURFACE_H + 64;
+        const w = natW > 0 ? natW : this._surfaceW + 28;
+        const h = natH > 0 ? natH : this._surfaceH + 68;
 
         const x = Math.round(monitor.x + (monitor.width - w) / 2);
         const preferredY = Math.round(monitor.y + monitor.height * 0.72 - h / 2);

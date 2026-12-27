@@ -132,28 +132,46 @@ export default class NomonShelfPreferences extends ExtensionPreferences {
         resetBtn.add_css_class('destructive-action');
         resetBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Reset Nomon Shelf settings to defaults']);
         resetBtn.connect('clicked', () => {
-            for (const key of RESET_KEYS)
-                settings.reset(key);
-            window.add_toast(new Adw.Toast({
-                title: 'Nomon Shelf settings reset to defaults',
-                timeout: 2,
-                use_markup: false,
-            }));
+            const dialog = new Adw.AlertDialog({
+                heading: 'Reset Nomon Shelf settings?',
+                body: 'All slot count, overflow policy, drag-out, and local storage settings will return to their defaults.',
+            });
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('reset', 'Reset');
+            dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.set_default_response('cancel');
+            dialog.set_close_response('cancel');
+            dialog.choose(window, null, (_dlg, res) => {
+                let response = 'cancel';
+                try {
+                    response = dialog.choose_finish(res);
+                } catch {
+                    return;
+                }
+                if (response !== 'reset')
+                    return;
+                for (const key of RESET_KEYS)
+                    settings.reset(key);
+                window.add_toast(new Adw.Toast({
+                    title: 'Nomon Shelf settings reset to defaults',
+                    timeout: 2,
+                    use_markup: false,
+                }));
+            });
         });
         resetRow.add_suffix(resetBtn);
         resetRow.set_activatable_widget(resetBtn);
         maintenanceGroup.add(resetRow);
 
-        window.connect('close-request', () => {
-            for (const id of signalIds) {
+        window.connect('destroy', () => {
+            while (signalIds.length > 0) {
+                const id = signalIds.pop();
                 try {
                     settings.disconnect(id);
                 } catch {
                     // Already disconnected
                 }
             }
-            signalIds.length = 0;
-            return false;
         });
     }
 }

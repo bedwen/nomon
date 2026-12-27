@@ -7,6 +7,8 @@ export const HOLD_THRESHOLD_MS = 220;
 
 export const ACTIVATION_MODES = Object.freeze(['hybrid', 'hold', 'toggle']);
 
+export const TWO_FINGER_ACTIONS = Object.freeze(['none', 'media-seek', 'close']);
+
 export const UDEV_RULE_PATH = '/etc/udev/rules.d/70-nomon-touchpad.rules';
 
 export const UDEV_GROUP_NAME = 'nomon-touchpad';
@@ -61,6 +63,20 @@ export const EDGE_ACTION_SPECS = Object.freeze([
         label: 'Media Track',
         shortLabel: 'Track',
         iconName: 'media-skip-forward-symbolic',
+        kind: 'stepped',
+    }),
+    Object.freeze({
+        id: 'media-seek',
+        label: 'Media Seek',
+        shortLabel: 'Seek',
+        iconName: 'media-seek-forward-symbolic',
+        kind: 'continuous',
+    }),
+    Object.freeze({
+        id: 'browser-tab',
+        label: 'Browser Tabs',
+        shortLabel: 'Tabs',
+        iconName: 'tab-new-symbolic',
         kind: 'stepped',
     }),
 ]);
@@ -167,6 +183,60 @@ export const GRID_ACTION_SPECS = Object.freeze([
         label: 'Close Window',
         shortLabel: 'Close',
         iconName: 'window-close-symbolic',
+    }),
+    Object.freeze({
+        id: 'inset-tile-left',
+        label: 'Inset: Tile Left',
+        shortLabel: 'Left',
+        iconName: 'view-dual-symbolic',
+    }),
+    Object.freeze({
+        id: 'inset-tile-right',
+        label: 'Inset: Tile Right',
+        shortLabel: 'Right',
+        iconName: 'view-dual-symbolic',
+    }),
+    Object.freeze({
+        id: 'inset-tile-fill',
+        label: 'Inset: Fill Window',
+        shortLabel: 'Fill',
+        iconName: 'view-fullscreen-symbolic',
+    }),
+    Object.freeze({
+        id: 'inset-toggle',
+        label: 'Inset: Toggle Framing',
+        shortLabel: 'Inset',
+        iconName: 'focus-windows-symbolic',
+    }),
+    Object.freeze({
+        id: 'inset-auto-tile',
+        label: 'Inset: Auto-Tile',
+        shortLabel: 'AutoTile',
+        iconName: 'view-grid-symbolic',
+    }),
+    Object.freeze({
+        id: 'focus-toggle',
+        label: 'Focus: Start / Pause',
+        shortLabel: 'Focus',
+        iconName: 'alarm-symbolic',
+    }),
+    Object.freeze({
+        id: 'focus-skip',
+        label: 'Focus: Skip Phase',
+        shortLabel: 'Skip',
+        iconName: 'media-skip-forward-symbolic',
+    }),
+    Object.freeze({
+        id: 'clip-toggle',
+        label: 'Clip: Clipboard History',
+        shortLabel: 'Clip',
+        iconName: 'edit-paste-symbolic',
+    }),
+    Object.freeze({
+        id: 'island-toggle',
+        label: 'Island: Toggle Panel',
+        shortLabel: 'Island',
+        iconName: 'view-more-horizontal-symbolic',
     }),
 ]);
 

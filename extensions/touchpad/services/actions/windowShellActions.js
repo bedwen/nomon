@@ -6,12 +6,35 @@
  * `app:<desktop-id>` launches.
  */
 
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {clamp} from '../../logic/actionRegistryLogic.js';
+
+// Linux evdev keycodes for layout-independent browser tab chords
+const EVDEV_KEY_TAB = 15;
+const EVDEV_KEY_LEFTCTRL = 29;
+const EVDEV_KEY_LEFTSHIFT = 42;
+const KEY_STEP_INTERVAL_US = 5000;
+
+function buildBrowserTabKeySequence(startTimeUs, backward) {
+    const t = Number.isFinite(startTimeUs) ? startTimeUs : 0;
+    const step = KEY_STEP_INTERVAL_US;
+    const seq = [{timeUs: t, keycode: EVDEV_KEY_LEFTCTRL, pressed: true}];
+    if (backward)
+        seq.push({timeUs: t + step, keycode: EVDEV_KEY_LEFTSHIFT, pressed: true});
+    seq.push(
+        {timeUs: t + step * 2, keycode: EVDEV_KEY_TAB, pressed: true},
+        {timeUs: t + step * 3, keycode: EVDEV_KEY_TAB, pressed: false}
+    );
+    if (backward)
+        seq.push({timeUs: t + step * 4, keycode: EVDEV_KEY_LEFTSHIFT, pressed: false});
+    seq.push({timeUs: t + step * 5, keycode: EVDEV_KEY_LEFTCTRL, pressed: false});
+    return seq;
+}
 
 function isWindowMaximized(win) {
     try {
@@ -136,8 +159,9 @@ function executeWindowAction(actionId) {
     return null;
 }
 
-export function createWindowShellActions({onRequestCloseModal = null} = {}) {
+export function createWindowShellActions({onRequestCloseModal = null, onDispatchKeyChord = null} = {}) {
     let requestCloseModal = onRequestCloseModal ?? null;
+    let dispatchKeyChord = onDispatchKeyChord ?? null;
 
     const launchApp = desktopId => {
         const app = lookupApp(desktopId);
@@ -161,6 +185,7 @@ export function createWindowShellActions({onRequestCloseModal = null} = {}) {
     return {
         actionIds: [
             'workspace',
+            'browser-tab',
             'screenshot',
             'overview',
             'lock-screen',
@@ -175,6 +200,17 @@ export function createWindowShellActions({onRequestCloseModal = null} = {}) {
         executeStep(actionId, dir) {
             if (actionId === 'workspace')
                 return stepWorkspace(dir);
+            if (actionId === 'browser-tab') {
+                const backward = dir < 0;
+                const sequence = buildBrowserTabKeySequence(GLib.get_monotonic_time(), backward);
+                dispatchKeyChord?.(sequence);
+                return {
+                    label: 'Browser Tabs',
+                    valueText: backward ? 'Previous Tab' : 'Next Tab',
+                    level: backward ? 0 : 1,
+                    iconName: 'tab-new-symbolic',
+                };
+            }
             return null;
         },
 
@@ -251,6 +287,16 @@ export function createWindowShellActions({onRequestCloseModal = null} = {}) {
                     level,
                     active: false,
                     iconName: 'preferences-desktop-workspaces-symbolic',
+                };
+            }
+
+            if (actionId === 'browser-tab') {
+                return {
+                    label: 'Browser Tabs',
+                    valueText: 'Cycle',
+                    level: 0.5,
+                    active: false,
+                    iconName: 'tab-new-symbolic',
                 };
             }
 
@@ -346,6 +392,7 @@ export function createWindowShellActions({onRequestCloseModal = null} = {}) {
 
         dispose() {
             requestCloseModal = null;
+            dispatchKeyChord = null;
         },
     };
 }

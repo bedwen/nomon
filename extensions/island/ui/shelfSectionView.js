@@ -2,10 +2,10 @@
  * extensions/island/ui/shelfSectionView.js
  *
  * Windowed Nomon Shelf slot drawer rendered inside the expanded Nomon Island
- * card whenever shelf@nomon.local is installed and active. Mirrors the
- * floating drop drawer slot grid (filled item cards + empty `Slot N` drop
- * targets) and supports both external Wayland DND drop coordination and
- * internal GNOME Shell DND drops/drag-outs.
+ * card whenever shelf@nomon.local is installed, active, and contains at least
+ * one item. Mirrors the floating drop drawer slot grid (filled item cards +
+ * empty `Slot N` drop targets) and supports both external Wayland DND drop
+ * coordination and internal GNOME Shell DND drops/drag-outs.
  */
 
 import Clutter from 'gi://Clutter';
@@ -21,6 +21,7 @@ import {
     dispatchInternalDndSource,
     resolveSlotIndexAtX,
     shouldRemoveItemOnDragOut,
+    shouldShowExpandedShelf,
 } from '../logic/shelfDropLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
@@ -261,7 +262,7 @@ export class ShelfSectionView {
             items: Array.isArray(state?.items) ? state.items : [],
         };
 
-        const shouldShow = Boolean(this._state.available);
+        const shouldShow = shouldShowExpandedShelf(this._state);
         const visibilityChanged = this.actor.visible !== shouldShow;
         this.actor.visible = shouldShow;
 

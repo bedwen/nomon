@@ -630,9 +630,9 @@ visual_harness_init() {
             echo "[scenario] ERROR: Headless GNOME Shell exited before extension registration." >&2
             return 1
         fi
-        if shell_eval "Boolean(Main.extensionManager && Main.extensionManager.lookup('${UUID}'))" \
+        if shell_eval "(() => { const ext = Main.extensionManager?.lookup?.('${UUID}'); return Boolean(ext && ext.state !== undefined); })()" \
             | grep -qE "^\(true,[[:space:]]*['\"]?true['\"]?\)" \
-            || grep -q 'GNOME Shell started' "$LOG_FILE" 2>/dev/null; then
+            && grep -q 'GNOME Shell started' "$LOG_FILE" 2>/dev/null; then
             ext_registered=true
             break
         fi

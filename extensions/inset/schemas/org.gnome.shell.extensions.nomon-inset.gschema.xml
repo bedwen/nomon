@@ -17,19 +17,19 @@
       <description>Automatically arrange eligible normal windows on each workspace and monitor using a Binary Space Partitioning tree inside the padded work area.</description>
     </key>
     <key name="top-gap" type="i">
-      <default>12</default>
+      <default>8</default>
       <range min="0" max="128"/>
       <summary>Top outer gap</summary>
       <description>Outer gap in pixels between the top edge of the work area and padded or tiled windows.</description>
     </key>
     <key name="bottom-gap" type="i">
-      <default>12</default>
+      <default>8</default>
       <range min="0" max="128"/>
       <summary>Bottom outer gap</summary>
       <description>Outer gap in pixels between the bottom edge of the work area and padded or tiled windows.</description>
     </key>
     <key name="side-gap" type="i">
-      <default>12</default>
+      <default>8</default>
       <range min="0" max="128"/>
       <summary>Side outer gap</summary>
       <description>Outer gap in pixels on the left and right edges of the work area for padded or tiled windows.</description>

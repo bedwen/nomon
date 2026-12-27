@@ -66,6 +66,7 @@ export default class NomonInsetExtension extends Extension {
             animateWindow,
             onManualTile: metaWindow => autoTileService?.markWindowFloating(metaWindow),
         });
+        this._windowInsetService = windowInsetService;
 
         autoTileService = new AutoTileService(this._tracker, this._settings, {
             getEnvironmentClearances,
@@ -119,7 +120,12 @@ export default class NomonInsetExtension extends Extension {
         );
     }
 
+    applyTileSlot(slot) {
+        return Boolean(this._windowInsetService?.applySlotToFocusedWindow?.(slot));
+    }
+
     disable() {
+        this._windowInsetService = null;
         this._tracker?.dispose();
         this._tracker = null;
         this._settings = null;

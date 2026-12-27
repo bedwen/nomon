@@ -102,9 +102,13 @@ verify_padded_window_geometry() {
             const settings = ext?.stateObj?.getSettings?.();
             if (!settings) return 'ERR:missing-settings';
             const mon = Main.layoutManager.monitors?.[monIdx];
-            const scale = (mon && Number.isFinite(mon.geometry_scale) && mon.geometry_scale > 0)
+            const monScale = (mon && Number.isFinite(mon.geometry_scale) && mon.geometry_scale > 0)
                 ? mon.geometry_scale
                 : 1;
+            const stageScale = globalThis.St?.ThemeContext?.get_for_stage?.(global.stage)?.scale_factor;
+            const scale = (Number.isFinite(stageScale) && stageScale > 0)
+                ? Math.min(stageScale, monScale)
+                : monScale;
             const expectedTop = Math.round(settings.get_int('top-gap') * scale);
             const expectedBottom = Math.round(settings.get_int('bottom-gap') * scale);
             const expectedSide = Math.round(settings.get_int('side-gap') * scale);
@@ -272,7 +276,7 @@ verify_tiled_non_overlapping 2 false "2win-after-close" || exit 1
 metrics_start "gap-rebalance" || exit 1
 set_pref "set_int('side-gap', 24)" || exit 1
 sleep 0.6
-set_pref "set_int('side-gap', 12)" || exit 1
+set_pref "reset('side-gap')" || exit 1
 sleep 0.6
 metrics_stop || exit 1
 

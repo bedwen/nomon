@@ -5,7 +5,10 @@
  * async D-Bus helpers (`dbusCall`, `dbusGetProperty`) with cancellable tracking.
  */
 
+import GLib from 'gi://GLib';
+
 import {dbusCall, dbusGetProperty} from '../../lib/shared/async.js';
+import {clamp} from '../../logic/actionRegistryLogic.js';
 
 const DBUS_BUS_NAME = 'org.freedesktop.DBus';
 const DBUS_OBJECT_PATH = '/org/freedesktop/DBus';
@@ -14,11 +17,14 @@ const MPRIS_PREFIX = 'org.mpris.MediaPlayer2.';
 const MPRIS_OBJECT_PATH = '/org/mpris/MediaPlayer2';
 const MPRIS_PLAYER_INTERFACE = 'org.mpris.MediaPlayer2.Player';
 const MPRIS_TIMEOUT_MS = 1500;
+const SEEK_SCALE_US = 30_000_000;
+const SEEK_THROTTLE_MS = 80;
 
 export function createMprisActions({tracker}) {
     let disposed = false;
+    let pendingSeekUs = 0;
 
-    const dispatchMprisAsync = async (method, cancellable) => {
+    const dispatchMprisAsync = async (method, cancellable, parameters = null) => {
         const reply = await dbusCall(
             DBUS_BUS_NAME,
             DBUS_OBJECT_PATH,
@@ -74,18 +80,19 @@ export function createMprisActions({tracker}) {
             MPRIS_PLAYER_INTERFACE,
             method,
             {
+                parameters,
                 timeoutMs: MPRIS_TIMEOUT_MS,
                 cancellable,
             }
         );
     };
 
-    const invokeMpris = method => {
+    const invokeMpris = (method, parameters = null) => {
         if (disposed)
             return;
 
         const cancellable = tracker.createCancellable();
-        dispatchMprisAsync(method, cancellable)
+        dispatchMprisAsync(method, cancellable, parameters)
             .catch(() => {
                 // No active MPRIS player or D-Bus call cancelled
             })
@@ -94,8 +101,34 @@ export function createMprisActions({tracker}) {
             });
     };
 
+    const flushSeekThrottled = tracker.throttle(SEEK_THROTTLE_MS, () => {
+        if (disposed || pendingSeekUs === 0)
+            return;
+        const offsetUs = pendingSeekUs;
+        pendingSeekUs = 0;
+        invokeMpris('Seek', new GLib.Variant('(x)', [offsetUs]));
+    });
+
     return {
-        actionIds: ['media-track', 'media-play-pause', 'media-next', 'media-prev'],
+        actionIds: ['media-track', 'media-seek', 'media-play-pause', 'media-next', 'media-prev'],
+
+        executeContinuous(actionId, delta) {
+            if (actionId !== 'media-seek' || !Number.isFinite(delta) || delta === 0)
+                return null;
+            const offsetUs = Math.round(delta * SEEK_SCALE_US);
+            if (offsetUs !== 0) {
+                pendingSeekUs += offsetUs;
+                flushSeekThrottled();
+            }
+            const sec = Math.round(offsetUs / 1_000_000);
+            const displaySec = sec === 0 ? (offsetUs > 0 ? '+1s' : '-1s') : `${sec >= 0 ? '+' : ''}${sec}s`;
+            return {
+                label: 'Media Seek',
+                valueText: displaySec,
+                level: clamp(0.5 + delta, 0, 1),
+                iconName: offsetUs >= 0 ? 'media-seek-forward-symbolic' : 'media-seek-backward-symbolic',
+            };
+        },
 
         executeStep(actionId, dir) {
             if (actionId !== 'media-track')
@@ -147,6 +180,15 @@ export function createMprisActions({tracker}) {
                     iconName: 'media-skip-forward-symbolic',
                 };
             }
+            if (actionId === 'media-seek') {
+                return {
+                    label: 'Media Seek',
+                    valueText: 'Scrub',
+                    level: 0.5,
+                    active: false,
+                    iconName: 'media-seek-forward-symbolic',
+                };
+            }
             if (actionId === 'media-play-pause') {
                 return {
                     label: 'Play / Pause',
@@ -179,6 +221,7 @@ export function createMprisActions({tracker}) {
 
         dispose() {
             disposed = true;
+            pendingSeekUs = 0;
         },
     };
 }

@@ -21,6 +21,11 @@ import {
     toggleExpandedSection,
 } from './logic/expandedSectionsLogic.js';
 import {
+    DEFAULT_MEDIA_ACCENT_COLOR,
+    normalizeHexColor,
+    rgbToHex,
+} from './logic/mediaAccentLogic.js';
+import {
     MAX_PILL_ITEMS,
     addPillItem,
     applyLegacyToggleToPillItems,
@@ -68,6 +73,7 @@ const SHOW_WORKSPACE_KEY = 'show-workspace-indicator';
 const SHOW_STATS_KEY = 'show-system-stats';
 const TOP_HUGGING_KEY = 'top-hugging-mode';
 const MICRO_PILL_KEY = 'micro-pill-mode';
+const MEDIA_AMBIENT_COLOR_KEY = 'media-ambient-color';
 const WORKSPACE_STYLE_LABELS = ['GNOME Dots', 'Numbers'];
 const WORKSPACE_STYLE_VALUES = ['dots', 'numbers'];
 const MIN_SPEED_FACTOR = 0.5;
@@ -231,6 +237,7 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
         page.add(styleGroup);
 
         this._addRestingModeRow(styleGroup, settings, signalIds);
+        this._addMediaColorRow(styleGroup, settings, signalIds);
         this._addSwitch(
             styleGroup,
             settings,
@@ -564,6 +571,76 @@ export default class DynamicIslandPreferences extends ExtensionPreferences {
 
         signalIds.push(settings.connect(`changed::${TOP_HUGGING_KEY}`, syncFromSettings));
         signalIds.push(settings.connect(`changed::${MICRO_PILL_KEY}`, syncFromSettings));
+        return row;
+    }
+
+    _addMediaColorRow(group, settings, signalIds) {
+        let syncing = false;
+        const row = new Adw.ActionRow({
+            title: 'Media glow color',
+            subtitle: 'Accent color for the compact media badge and ambient fade.',
+        });
+
+        const dialog = new Gtk.ColorDialog({
+            with_alpha: false,
+            title: 'Choose Media Glow Color',
+        });
+        const colorBtn = new Gtk.ColorDialogButton({
+            dialog,
+            valign: Gtk.Align.CENTER,
+        });
+        const resetBtn = new Gtk.Button({
+            icon_name: 'edit-undo-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: 'Reset color to default',
+        });
+
+        const syncFromSettings = () => {
+            if (syncing)
+                return;
+            syncing = true;
+            try {
+                const hex = normalizeHexColor(settings.get_string(MEDIA_AMBIENT_COLOR_KEY));
+                const rgba = new Gdk.RGBA();
+                rgba.parse(hex);
+                colorBtn.rgba = rgba;
+                resetBtn.sensitive = hex !== DEFAULT_MEDIA_ACCENT_COLOR;
+            } finally {
+                syncing = false;
+            }
+        };
+
+        colorBtn.connect('notify::rgba', () => {
+            if (syncing)
+                return;
+            syncing = true;
+            try {
+                const rgba = colorBtn.rgba;
+                const hex = rgbToHex(
+                    Math.round(rgba.red * 255),
+                    Math.round(rgba.green * 255),
+                    Math.round(rgba.blue * 255)
+                );
+                if (settings.get_string(MEDIA_AMBIENT_COLOR_KEY).toLowerCase() !== hex)
+                    settings.set_string(MEDIA_AMBIENT_COLOR_KEY, hex);
+                resetBtn.sensitive = hex !== DEFAULT_MEDIA_ACCENT_COLOR;
+            } finally {
+                syncing = false;
+            }
+        });
+
+        resetBtn.connect('clicked', () => {
+            settings.reset(MEDIA_AMBIENT_COLOR_KEY);
+        });
+
+        row.add_suffix(colorBtn);
+        row.add_suffix(resetBtn);
+        row.set_activatable_widget(colorBtn);
+        group.add(row);
+
+        signalIds.push(settings.connect(`changed::${MEDIA_AMBIENT_COLOR_KEY}`, syncFromSettings));
+        syncFromSettings();
         return row;
     }
 

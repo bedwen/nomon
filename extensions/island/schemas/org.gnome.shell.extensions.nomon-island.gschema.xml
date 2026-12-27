@@ -136,5 +136,10 @@
       <summary>Fetch remote album art</summary>
       <description>Nomon runs offline by default. Enable this to allow Nomon Island to fetch remote HTTPS MPRIS album art over the network; local file:// artwork always loads offline.</description>
     </key>
+    <key name="media-ambient-color" type="s">
+      <default>'#78aeed'</default>
+      <summary>Compact media glow color</summary>
+      <description>Hex accent color (#RRGGBB) used for the compact pill media badge and ambient fade glow.</description>
+    </key>
   </schema>
 </schemalist>

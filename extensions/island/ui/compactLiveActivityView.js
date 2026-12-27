@@ -25,7 +25,9 @@ export class CompactLiveActivityView {
         this._destroyed = false;
 
         this.actor = new St.BoxLayout({
+            style_class: 'nomon-island-live-activity',
             y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
         });
         tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
@@ -106,6 +108,16 @@ export class CompactLiveActivityView {
         return this._focusVisible ? FOCUS_INTEGRATED_EXTRA_WIDTH : 0;
     }
 
+    get hasVisibleContent() {
+        return this._recVisible || this._focusVisible;
+    }
+
+    _syncContainerVisibility() {
+        if (!this._isAlive())
+            return;
+        this.actor.visible = this.hasVisibleContent;
+    }
+
     updateFocus({
         available = false,
         displayMode = 'companion',
@@ -124,6 +136,7 @@ export class CompactLiveActivityView {
         const visChanged = this._focusVisible !== nextVisible;
         this._focusVisible = nextVisible;
         this._focusBtn.visible = nextVisible;
+        this._syncContainerVisibility();
 
         if (!nextVisible)
             return visChanged;
@@ -159,6 +172,7 @@ export class CompactLiveActivityView {
         this._recVisible = nextVisible;
         this._recTextLength = nextText.length;
         this._recBtn.visible = nextVisible;
+        this._syncContainerVisibility();
         if (nextVisible)
             this._recLabel.text = nextText;
         return changed;

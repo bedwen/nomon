@@ -9,6 +9,7 @@
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
@@ -25,8 +26,8 @@ import {
     computeDockClearance,
     computeIslandClearance,
     resolveDockPreferredMonitor,
-    sanitizeScaleFactor,
 } from '../logic/insetGeometry.js';
+import {getMonitorScale} from './insetWindowUtils.js';
 
 const ISLAND_SCHEMA_ID = 'org.gnome.shell.extensions.nomon-island';
 const ISLAND_EXTENSION_UUID = 'island@nomon.local';
@@ -158,6 +159,19 @@ export class EnvironmentSyncService {
             });
         }
 
+        try {
+            const themeContext = global.stage
+                ? St.ThemeContext?.get_for_stage?.(global.stage)
+                : null;
+            if (themeContext) {
+                this._tracker.connect(themeContext, 'notify::scale-factor', () => {
+                    this._invalidateCacheAndNotify();
+                });
+            }
+        } catch {
+            // ThemeContext unavailable in headless or mocked environments
+        }
+
         if (Main.extensionManager) {
             this._tracker.connect(Main.extensionManager, 'extension-state-changed', (_mgr, ext) => {
                 if (ext?.uuid === ISLAND_EXTENSION_UUID) {
@@ -232,14 +246,23 @@ export class EnvironmentSyncService {
         }
     }
 
+    _readStageScaleFactor() {
+        try {
+            if (!global.stage)
+                return null;
+            const factor = St.ThemeContext?.get_for_stage?.(global.stage)?.scale_factor;
+            return Number.isFinite(factor) && factor > 0 ? factor : null;
+        } catch {
+            return null;
+        }
+    }
+
     _getTopPanelLogicalHeight() {
         const primaryIndex = Main.layoutManager?.primaryIndex ?? 0;
         const monitor = Main.layoutManager?.monitors?.[primaryIndex] ?? Main.layoutManager?.primaryMonitor ?? null;
-        const scaleFactor = sanitizeScaleFactor(
-            Number.isFinite(monitor?.geometry_scale) && monitor.geometry_scale > 0
-                ? monitor.geometry_scale
-                : 1
-        );
+        const scaleFactor = getMonitorScale(Main.layoutManager, global.display, primaryIndex, {
+            stageScaleFactor: this._readStageScaleFactor(),
+        });
 
         try {
             const workArea = Main.layoutManager?.getWorkAreaForMonitor?.(primaryIndex);

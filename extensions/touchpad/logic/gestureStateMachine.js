@@ -18,6 +18,10 @@ const GESTURE_MOTION_DEADZONE = 8;
 const GESTURE_SWIPE_STEP_PX = 42;
 const GESTURE_SWIPE_VERTICAL_PX = 55;
 const GESTURE_SCROLL_AXIS_RESET_MS = 180;
+const LAYER2_BROWSE_SCALE_X = 240;
+const LAYER2_BROWSE_SCALE_Y = 170;
+const TWO_FINGER_CLOSE_SWIPE_Y = 0.08;
+const VALID_TWO_FINGER_ACTIONS = new Set(['none', 'media-seek', 'close']);
 
 /**
  * Translates raw touchpad contact frames or relative pointer/scroll events into semantic actions.
@@ -25,13 +29,27 @@ const GESTURE_SCROLL_AXIS_RESET_MS = 180;
 export class GestureStateMachine {
     /**
      * @param {object} layout
-     * @param {{sliderSensitivity?: number, gridTriggerMode?: string, oneShotOnRelease?: boolean}} [options]
+     * @param {{
+     *   sliderSensitivity?: number,
+     *   gridTriggerMode?: string,
+     *   oneShotOnRelease?: boolean,
+     *   autoCloseOnTile?: boolean,
+     *   edgeInverts?: {left?: boolean, right?: boolean, top?: boolean, bottom?: boolean},
+     *   edgeClickActions?: {left?: string, right?: string, top?: string, bottom?: string},
+     *   twoFingerAction?: 'none'|'media-seek'|'close',
+     *   layer2SwipeUpAction?: string,
+     * }} [options]
      */
     constructor(layout, options = {}) {
         this._layout = layout;
         this._sliderSensitivity = 1.2;
         this._gridTriggerMode = 'click';
         this._oneShotOnRelease = false;
+        this._autoCloseOnTile = false;
+        this._edgeInverts = {left: false, right: false, top: false, bottom: false};
+        this._edgeClickActions = {left: 'none', right: 'none', top: 'none', bottom: 'none'};
+        this._twoFingerAction = 'none';
+        this._layer2SwipeUpAction = 'media-play-pause';
         this._applyOptions(options);
         this.reset();
     }
@@ -47,6 +65,37 @@ export class GestureStateMachine {
             this._gridTriggerMode = options.gridTriggerMode;
         if (typeof options.oneShotOnRelease === 'boolean')
             this._oneShotOnRelease = options.oneShotOnRelease;
+        if (typeof options.autoCloseOnTile === 'boolean')
+            this._autoCloseOnTile = options.autoCloseOnTile;
+        if (options.edgeInverts && typeof options.edgeInverts === 'object') {
+            this._edgeInverts = {
+                left: Boolean(options.edgeInverts.left),
+                right: Boolean(options.edgeInverts.right),
+                top: Boolean(options.edgeInverts.top),
+                bottom: Boolean(options.edgeInverts.bottom),
+            };
+        }
+        if (options.edgeClickActions && typeof options.edgeClickActions === 'object') {
+            this._edgeClickActions = {
+                left: typeof options.edgeClickActions.left === 'string' ? options.edgeClickActions.left : 'none',
+                right: typeof options.edgeClickActions.right === 'string' ? options.edgeClickActions.right : 'none',
+                top: typeof options.edgeClickActions.top === 'string' ? options.edgeClickActions.top : 'none',
+                bottom: typeof options.edgeClickActions.bottom === 'string' ? options.edgeClickActions.bottom : 'none',
+            };
+        }
+        if (VALID_TWO_FINGER_ACTIONS.has(options.twoFingerAction))
+            this._twoFingerAction = options.twoFingerAction;
+        if (typeof options.layer2SwipeUpAction === 'string')
+            this._layer2SwipeUpAction = options.layer2SwipeUpAction;
+    }
+
+    /**
+     * Return direction multiplier (+1 or -1) for an edge slider.
+     * @param {string|null|undefined} edgeName
+     * @returns {1|-1}
+     */
+    _edgeSign(edgeName) {
+        return edgeName && this._edgeInverts?.[edgeName] ? -1 : 1;
     }
 
     /**
@@ -102,6 +151,7 @@ export class GestureStateMachine {
         this._gestureSwipeTriggered = false;
         this._gestureScrollAxis = null;
         this._gestureLastScrollMs = 0;
+        this._layer2TileBrowse = false;
     }
 
     /**
@@ -121,8 +171,102 @@ export class GestureStateMachine {
         this._scrollStepAccum = 0;
         this._clickedDuringContact = false;
         this._hadInteraction = false;
+        this._hadTileActivation = false;
         this._suppressedContact = false;
         this._lastZone = null;
+        this._twoFingerActive = false;
+        this._twoFingerLatched = false;
+        this._twoFingerStartX = 0;
+        this._twoFingerStartY = 0;
+        this._twoFingerPrevX = 0;
+        this._twoFingerPrevY = 0;
+        this._twoFingerStartMs = 0;
+        this._twoFingerMaxTravel = 0;
+    }
+
+    /**
+     * Process a physical two-finger gesture in Layer 1 mode.
+     * @param {number} x
+     * @param {number} y
+     * @param {number} timeMs
+     * @param {Array<object>} events
+     * @returns {boolean} True when the overlay should auto-close immediately.
+     */
+    _handleTwoFingerFrame(x, y, timeMs, events) {
+        if (!this._twoFingerActive) {
+            this._twoFingerActive = true;
+            this._twoFingerLatched = false;
+            this._twoFingerStartX = x;
+            this._twoFingerStartY = y;
+            this._twoFingerPrevX = x;
+            this._twoFingerPrevY = y;
+            this._twoFingerStartMs = timeMs;
+            this._twoFingerMaxTravel = 0;
+            return false;
+        }
+
+        const tfDx = x - this._twoFingerPrevX;
+        this._twoFingerPrevX = x;
+        this._twoFingerPrevY = y;
+
+        const travel = Math.hypot(x - this._twoFingerStartX, y - this._twoFingerStartY);
+        if (travel > this._twoFingerMaxTravel)
+            this._twoFingerMaxTravel = travel;
+
+        if (this._twoFingerAction === 'media-seek') {
+            if (this._twoFingerLatched || Math.abs(x - this._twoFingerStartX) >= EDGE_LATCH_TRAVEL) {
+                this._twoFingerLatched = true;
+                this._hadInteraction = true;
+                this._activeZoneId = 'two-finger';
+                this._activeZoneKind = 'two-finger';
+                this._activeEdge = null;
+                this._activeAction = 'media-seek';
+                if (tfDx !== 0) {
+                    events.push({
+                        type: 'continuous',
+                        zoneId: 'two-finger',
+                        action: 'media-seek',
+                        delta: tfDx * this._sliderSensitivity * 1.5,
+                    });
+                    events.push({type: 'interaction'});
+                }
+            }
+            return false;
+        }
+
+        if (this._twoFingerAction === 'close' && !this._twoFingerLatched &&
+            (y - this._twoFingerStartY) >= TWO_FINGER_CLOSE_SWIPE_Y) {
+            this._twoFingerLatched = true;
+            events.push({type: 'interaction'});
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Try triggering a stationary edge-click shortcut when clicking an edge zone.
+     * @param {object} zone
+     * @param {Array<object>} events
+     * @returns {boolean}
+     */
+    _tryTriggerEdgeClick(zone, events) {
+        if (!zone || zone.kind !== 'edge')
+            return false;
+        const clickAction = this._edgeClickActions?.[zone.edge] ?? 'none';
+        if (!clickAction || clickAction === 'none')
+            return false;
+        this._clickedDuringContact = true;
+        this._hadInteraction = true;
+        this._hadTileActivation = true;
+        events.push({
+            type: 'grid-activate',
+            tileIndex: -1,
+            edge: zone.edge,
+            action: clickAction,
+        });
+        events.push({type: 'interaction'});
+        return true;
     }
 
     /**
@@ -170,22 +314,33 @@ export class GestureStateMachine {
             this._lastZone = startZone;
             this._applyZoneToSnapshot(startZone);
 
-            if (startZone.kind === 'grid' && fingers < 2) {
+            if (fingers >= 2) {
+                this._handleTwoFingerFrame(x, y, timeMs, events);
+                this._prevClicked = clicked;
+                return {events, snapshot: this.getSnapshot(), shouldAutoClose: false};
+            }
+
+            if (startZone.kind === 'grid') {
                 this._hoveredTileIndex = startZone.tileIndex;
                 this._hadInteraction = true;
                 events.push({type: 'interaction'});
             }
 
-            if (clicked && !prevClicked && startZone.kind === 'grid' && fingers < 2) {
-                this._clickedDuringContact = true;
-                if (startZone.action && startZone.action !== 'none') {
-                    this._hadInteraction = true;
-                    events.push({
-                        type: 'grid-activate',
-                        tileIndex: startZone.tileIndex,
-                        action: startZone.action,
-                    });
-                    events.push({type: 'interaction'});
+            if (clicked && !prevClicked) {
+                if (startZone.kind === 'grid') {
+                    this._clickedDuringContact = true;
+                    if (startZone.action && startZone.action !== 'none') {
+                        this._hadInteraction = true;
+                        this._hadTileActivation = true;
+                        events.push({
+                            type: 'grid-activate',
+                            tileIndex: startZone.tileIndex,
+                            action: startZone.action,
+                        });
+                        events.push({type: 'interaction'});
+                    }
+                } else if (startZone.kind === 'edge') {
+                    this._tryTriggerEdgeClick(startZone, events);
                 }
             }
 
@@ -220,6 +375,10 @@ export class GestureStateMachine {
                 if (!this._latched) {
                     this._startZone = null;
                     this._hoveredTileIndex = null;
+                    if (this._handleTwoFingerFrame(x, y, timeMs, events)) {
+                        this._prevClicked = clicked;
+                        return {events, snapshot: this.getSnapshot(), shouldAutoClose: true};
+                    }
                 }
                 this._prevClicked = clicked;
                 return {events, snapshot: this.getSnapshot(), shouldAutoClose: false};
@@ -258,6 +417,7 @@ export class GestureStateMachine {
                     this._clickedDuringContact = true;
                     if (zone.action && zone.action !== 'none') {
                         this._hadInteraction = true;
+                        this._hadTileActivation = true;
                         events.push({
                             type: 'grid-activate',
                             tileIndex: zone.tileIndex,
@@ -268,6 +428,8 @@ export class GestureStateMachine {
                 }
             } else {
                 this._hoveredTileIndex = null;
+                if (!prevClicked && clicked && zone.kind === 'edge')
+                    this._tryTriggerEdgeClick(zone, events);
             }
 
             this._prevClicked = clicked;
@@ -291,6 +453,7 @@ export class GestureStateMachine {
                     this._startZone.action &&
                     this._startZone.action !== 'none') {
                     this._hadInteraction = true;
+                    this._hadTileActivation = true;
                     events.push({
                         type: 'grid-activate',
                         tileIndex: this._startZone.tileIndex,
@@ -300,7 +463,19 @@ export class GestureStateMachine {
                 }
             }
 
-            shouldAutoClose = this._oneShotOnRelease && this._hadInteraction;
+            const twoFingerTapClose =
+                !this._suppressedContact &&
+                this._twoFingerAction === 'close' &&
+                this._twoFingerActive &&
+                !this._twoFingerLatched &&
+                (timeMs - this._twoFingerStartMs) >= 0 &&
+                (timeMs - this._twoFingerStartMs) <= QUICK_TAP_MAX_MS &&
+                this._twoFingerMaxTravel <= QUICK_TAP_MAX_TRAVEL;
+
+            shouldAutoClose =
+                (this._oneShotOnRelease && this._hadInteraction) ||
+                (this._autoCloseOnTile && this._hadTileActivation) ||
+                twoFingerTapClose;
             this._resetContactState();
             this._activeZoneId = null;
             this._activeZoneKind = null;
@@ -367,7 +542,7 @@ export class GestureStateMachine {
                     action: tile.action,
                 });
                 events.push({type: 'interaction'});
-                shouldAutoClose = this._oneShotOnRelease;
+                shouldAutoClose = this._oneShotOnRelease || this._autoCloseOnTile;
             }
         }
 
@@ -398,12 +573,12 @@ export class GestureStateMachine {
             targetEdge = edges.find(edge => edge.edge === 'right') ??
                 edges.find(edge => edge.edge === 'left') ??
                 null;
-            rawDelta = -safeDy * RELATIVE_SCROLL_SCALE * this._sliderSensitivity;
+            rawDelta = -safeDy * RELATIVE_SCROLL_SCALE * this._sliderSensitivity * this._edgeSign(targetEdge?.edge);
         } else {
             targetEdge = edges.find(edge => edge.edge === 'bottom') ??
                 edges.find(edge => edge.edge === 'top') ??
                 null;
-            rawDelta = safeDx * RELATIVE_SCROLL_SCALE * this._sliderSensitivity;
+            rawDelta = safeDx * RELATIVE_SCROLL_SCALE * this._sliderSensitivity * this._edgeSign(targetEdge?.edge);
         }
 
         if (!targetEdge)
@@ -434,6 +609,68 @@ export class GestureStateMachine {
         const events = [];
         const safeDx = Number.isFinite(dx) ? dx : 0;
         const safeDy = Number.isFinite(dy) ? dy : 0;
+
+        if (!this._layer2TileBrowse &&
+            Math.abs(safeDx) > Math.abs(safeDy) * 1.15 &&
+            Math.abs(safeDx) >= 1.5 &&
+            (this._layout?.tiles?.length ?? 0) > 0) {
+            this._layer2TileBrowse = true;
+            this._gestureMotionAccumY = 0;
+        }
+
+        if (this._layer2TileBrowse) {
+            if (Math.abs(safeDy) >= 14 && Math.abs(safeDx) <= 2) {
+                this._layer2TileBrowse = false;
+            } else {
+                const gridRect = this._layout?.gridRect;
+                const tiles = this._layout?.tiles ?? [];
+                const hasGrid = gridRect && gridRect.w > 0 && gridRect.h > 0 && tiles.length > 0;
+                const inset = 0.002;
+                const minX = hasGrid ? gridRect.x + inset : 0;
+                const maxX = hasGrid ? gridRect.x + gridRect.w - inset : 1;
+                const minY = hasGrid ? gridRect.y + inset : 0;
+                const maxY = hasGrid ? gridRect.y + gridRect.h - inset : 1;
+                const nextX = clamp01(this._pointerX + safeDx / LAYER2_BROWSE_SCALE_X);
+                const nextY = clamp01(this._pointerY + safeDy / LAYER2_BROWSE_SCALE_Y);
+                this._pointerX = Math.max(minX, Math.min(maxX, nextX));
+                this._pointerY = Math.max(minY, Math.min(maxY, nextY));
+                this._pointerVisible = true;
+                let zone = hitTestSurface(this._pointerX, this._pointerY, this._layout, {
+                    activeZoneId: this._activeZoneId,
+                });
+                if (zone.kind !== 'grid' && hasGrid) {
+                    let nearest = tiles[0];
+                    let bestDist = Infinity;
+                    for (const tile of tiles) {
+                        const r = tile.rect;
+                        if (!r)
+                            continue;
+                        const cx = r.x + r.w / 2;
+                        const cy = r.y + r.h / 2;
+                        const dist = Math.hypot(this._pointerX - cx, this._pointerY - cy);
+                        if (dist < bestDist) {
+                            bestDist = dist;
+                            nearest = tile;
+                        }
+                    }
+                    if (nearest) {
+                        zone = {
+                            kind: 'grid',
+                            id: nearest.id,
+                            tileIndex: nearest.tileIndex,
+                            row: nearest.row,
+                            col: nearest.col,
+                            action: nearest.action,
+                        };
+                    }
+                }
+                this._applyZoneToSnapshot(zone);
+                if (zone.kind === 'grid')
+                    this._hoveredTileIndex = zone.tileIndex;
+                return {events, snapshot: this.getSnapshot()};
+            }
+        }
+
         if (Math.abs(safeDy) < 0.1 || Math.abs(safeDy) < Math.abs(safeDx) * 0.5)
             return {events, snapshot: this.getSnapshot()};
 
@@ -453,7 +690,7 @@ export class GestureStateMachine {
 
         const consumedDy = this._activeEdge === targetEdge.edge ? -safeDy : this._gestureMotionAccumY;
         this._gestureMotionAccumY = 0;
-        const rawDelta = consumedDy * GESTURE_MOTION_SCALE * this._sliderSensitivity;
+        const rawDelta = consumedDy * GESTURE_MOTION_SCALE * this._sliderSensitivity * this._edgeSign(targetEdge.edge);
 
         this._applyZoneToSnapshot({
             kind: 'edge',
@@ -501,12 +738,12 @@ export class GestureStateMachine {
             targetEdge = edges.find(edge => edge.edge === 'left') ??
                 edges.find(edge => edge.edge === 'right') ??
                 null;
-            rawDelta = -safeDy * RELATIVE_SCROLL_SCALE * this._sliderSensitivity;
+            rawDelta = -safeDy * RELATIVE_SCROLL_SCALE * this._sliderSensitivity * this._edgeSign(targetEdge?.edge);
         } else {
             targetEdge = edges.find(edge => edge.edge === 'bottom') ??
                 edges.find(edge => edge.edge === 'top') ??
                 null;
-            rawDelta = safeDx * RELATIVE_SCROLL_SCALE * this._sliderSensitivity;
+            rawDelta = safeDx * RELATIVE_SCROLL_SCALE * this._sliderSensitivity * this._edgeSign(targetEdge?.edge);
         }
 
         if (!targetEdge)
@@ -573,13 +810,14 @@ export class GestureStateMachine {
                         action: topEdge.action,
                     });
                     const spec = getEdgeActionSpec(topEdge.action);
+                    const signedStep = step * this._edgeSign(topEdge.edge);
                     if (spec.kind === 'stepped') {
                         events.push({
                             type: 'step',
                             zoneId: topEdge.id,
                             edge: topEdge.edge,
                             action: topEdge.action,
-                            step,
+                            step: signedStep,
                         });
                         events.push({type: 'interaction'});
                     } else if (spec.kind === 'continuous') {
@@ -588,7 +826,7 @@ export class GestureStateMachine {
                             zoneId: topEdge.id,
                             edge: topEdge.edge,
                             action: topEdge.action,
-                            delta: step * 0.1,
+                            delta: signedStep * 0.1,
                         });
                         events.push({type: 'interaction'});
                     }
@@ -601,12 +839,15 @@ export class GestureStateMachine {
             if (!this._gestureSwipeTriggered &&
                 Math.abs(this._gestureSwipeAccumY) >= GESTURE_SWIPE_VERTICAL_PX &&
                 Math.abs(this._gestureSwipeAccumY) > Math.abs(this._gestureSwipeAccumX)) {
-                events.push({
-                    type: 'grid-activate',
-                    tileIndex: 3,
-                    action: 'media-play-pause',
-                });
-                events.push({type: 'interaction'});
+                const swipeAction = this._layer2SwipeUpAction;
+                if (swipeAction && swipeAction !== 'none') {
+                    events.push({
+                        type: 'grid-activate',
+                        tileIndex: -1,
+                        action: swipeAction,
+                    });
+                    events.push({type: 'interaction'});
+                }
             }
             this._gestureSwipeAccumX = 0;
             this._gestureSwipeAccumY = 0;
@@ -643,7 +884,7 @@ export class GestureStateMachine {
                     action: tile.action,
                 });
                 events.push({type: 'interaction'});
-                shouldAutoClose = this._oneShotOnRelease;
+                shouldAutoClose = this._oneShotOnRelease || this._autoCloseOnTile;
             }
         }
 
@@ -711,9 +952,9 @@ export class GestureStateMachine {
      * @param {Array<object>} events
      */
     _emitEdgeDelta(edgeZone, dx, dy, events) {
-        const delta = edgeZone.axis === 'vertical'
-            ? -dy * this._sliderSensitivity
-            : dx * this._sliderSensitivity;
+        const delta = (edgeZone.axis === 'vertical' ? -dy : dx) *
+            this._sliderSensitivity *
+            this._edgeSign(edgeZone.edge);
 
         if (delta === 0)
             return;

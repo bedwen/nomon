@@ -571,6 +571,21 @@ describe('insetWindowUtils - Shared Window Helpers, Gap Settings Cache & Confirm
         assertEqual(getMonitorScale({monitors: [{geometry_scale: 2}]}, null, 0), 2);
         assertEqual(getMonitorScale({monitors: [{}]}, {get_monitor_scale: () => 1.5}, 0), 1.5);
         assertEqual(getMonitorScale(null, null, 0), 1);
+        // Logical framebuffer mode caps fractional monitor scale to stage scale (1)
+        assertEqual(
+            getMonitorScale({monitors: [{geometry_scale: 1.3333}]}, null, 0, {stageScaleFactor: 1}),
+            1
+        );
+        // Physical integer HiDPI mode preserves matching scale (2)
+        assertEqual(
+            getMonitorScale({monitors: [{geometry_scale: 2}]}, null, 0, {stageScaleFactor: 2}),
+            2
+        );
+        // Mixed-DPI physical mode keeps the lower per-monitor scale (1)
+        assertEqual(
+            getMonitorScale({monitors: [{geometry_scale: 1}]}, null, 0, {stageScaleFactor: 2}),
+            1
+        );
     });
 
     test('InsetGapSettingsReader caches values and invalidates on any watched key change', () => {

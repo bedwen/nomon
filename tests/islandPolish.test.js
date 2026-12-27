@@ -51,6 +51,15 @@ import {
     isPointerInTopEdgeSegment,
 } from '../extensions/island/logic/topEdgeGeometry.js';
 import {IslandGeometryCalculator} from '../extensions/island/ui/islandGeometry.js';
+import {BluetoothService} from '../extensions/island/services/bluetoothService.js';
+import {
+    DEFAULT_MEDIA_ACCENT_COLOR,
+    buildMediaAccentStyles,
+    computeContrastInkColor,
+    normalizeHexColor,
+    parseHexRgb,
+    rgbToHex,
+} from '../extensions/island/logic/mediaAccentLogic.js';
 import {IslandInteractionController} from '../extensions/island/ui/islandInteractionController.js';
 import {
     IslandRevealController,
@@ -1431,6 +1440,312 @@ describe('6. Battery Efficiency, Themes, Transitions, Volume Feedback & Notifica
             prefsSrc.includes('org.gnome.shell.extensions.nomon-focus') &&
             prefsSrc.includes('org.gnome.shell.extensions.nomon-file'),
             'Island prefs.js must scan GNOME system and sibling Nomon extension schemas');
+    });
+});
+
+describe('6. Bluetooth Connection State, Leading Capsule Padding & Rounded Media Ambient', () => {
+    function createMockBlueZBus() {
+        const subs = new Map();
+        let nextSubId = 1;
+        let pendingReply = null;
+        return {
+            signal_subscribe(_sender, iface, member, path, arg0, _flags, callback) {
+                const id = nextSubId++;
+                subs.set(id, {iface, member, path, arg0, callback});
+                return id;
+            },
+            signal_unsubscribe(id) {
+                subs.delete(id);
+            },
+            call(_bus, _path, _iface, method, _params, _replyType, _flags, _timeout, _cancellable, cb) {
+                if (method === 'GetManagedObjects' && pendingReply) {
+                    const reply = pendingReply;
+                    cb(this, reply);
+                }
+            },
+            call_finish(res) {
+                return res;
+            },
+            setManagedObjectsReply(variant) {
+                pendingReply = variant;
+            },
+            emitSignal(iface, member, objectPath, params) {
+                for (const sub of subs.values()) {
+                    if (sub.iface !== iface || sub.member !== member)
+                        continue;
+                    if (sub.path && sub.path !== objectPath)
+                        continue;
+                    if (sub.arg0 && params) {
+                        try {
+                            const firstArg = params.get_child_value(0).get_string()[0];
+                            if (firstArg !== sub.arg0)
+                                continue;
+                        } catch {
+                            continue;
+                        }
+                    }
+                    sub.callback(this, 'org.bluez', objectPath, iface, member, params);
+                }
+            },
+            get subscriptionCount() {
+                return subs.size;
+            },
+        };
+    }
+
+    test('BluetoothService accurately unpacks GLib.Variant dicts and respects adapter power state', () => {
+        const tracker = new ResourceTracker();
+        const bus = createMockBlueZBus();
+        const events = [];
+        let appearedCb = null;
+
+        const makeDeviceVariant = ({connected, alias, adapter = '/org/bluez/hci0'}) => ({
+            Connected: new GLib.Variant('b', connected),
+            Alias: new GLib.Variant('s', alias),
+            Adapter: new GLib.Variant('o', adapter),
+        });
+
+        const managedReply = new GLib.Variant('(a{oa{sa{sv}}})', [{
+            '/org/bluez/hci0': {
+                'org.bluez.Adapter1': {
+                    Powered: new GLib.Variant('b', true),
+                },
+            },
+            '/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF': {
+                'org.bluez.Device1': makeDeviceVariant({connected: false, alias: 'Paired Buds'}),
+            },
+        }]);
+        bus.setManagedObjectsReply(managedReply);
+
+        const service = new BluetoothService(tracker, state => events.push(state), {
+            bus,
+            watchName: (_busType, _name, _flags, onAppeared) => {
+                appearedCb = onAppeared;
+                return 1;
+            },
+            unwatchName: () => {},
+        });
+
+        // Initial GetManagedObjects with only a paired-but-disconnected device must emit connected: false
+        appearedCb();
+        assertDeepEqual(service.getState(), {connected: false, count: 0, deviceName: ''});
+
+        // InterfacesAdded with Connected: <false> stays disconnected
+        bus.emitSignal(
+            'org.freedesktop.DBus.ObjectManager',
+            'InterfacesAdded',
+            '/',
+            new GLib.Variant('(oa{sa{sv}})', [
+                '/org/bluez/hci0/dev_11_22_33_44_55_66',
+                {'org.bluez.Device1': makeDeviceVariant({connected: false, alias: 'Keyboard'})},
+            ])
+        );
+        assertEqual(service.getState().connected, false);
+
+        // PropertiesChanged Connected: <true> reports connected with device alias
+        bus.emitSignal(
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            '/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.bluez.Device1',
+                {Connected: new GLib.Variant('b', true)},
+                [],
+            ])
+        );
+        assertDeepEqual(service.getState(), {
+            connected: true,
+            count: 1,
+            deviceName: 'Paired Buds',
+        });
+
+        // Adapter Powered: <false> hides badge even if device Connected has not flipped yet
+        bus.emitSignal(
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            '/org/bluez/hci0',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.bluez.Adapter1',
+                {Powered: new GLib.Variant('b', false)},
+                [],
+            ])
+        );
+        assertDeepEqual(service.getState(), {connected: false, count: 0, deviceName: ''});
+
+        // Re-power adapter -> connected badge returns until device disconnects
+        bus.emitSignal(
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            '/org/bluez/hci0',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.bluez.Adapter1',
+                {Powered: new GLib.Variant('b', true)},
+                [],
+            ])
+        );
+        assertEqual(service.getState().connected, true);
+
+        // Disconnecting device hides badge
+        bus.emitSignal(
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            '/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.bluez.Device1',
+                {Connected: new GLib.Variant('b', false)},
+                [],
+            ])
+        );
+        assertDeepEqual(service.getState(), {connected: false, count: 0, deviceName: ''});
+
+        tracker.dispose();
+        assertEqual(bus.subscriptionCount, 0);
+        assert(events.length >= 4, 'BluetoothService should emit on meaningful state transitions');
+    });
+
+    test('IslandGeometryCalculator uses tight left padding only when leading capsule is visible', () => {
+        let leadingCapsule = true;
+        let lastStyle = '';
+        const compactActor = {
+            set_style(s) {
+                lastStyle = s;
+            },
+            add_style_class_name() {},
+            remove_style_class_name() {},
+            is_finalized: () => false,
+        };
+        const settings = {
+            get_boolean: () => false,
+            get_int: key => (key === 'compact-height' ? 32 : 8),
+        };
+        const geom = new IslandGeometryCalculator(settings, {
+            compactView: {
+                actor: compactActor,
+                hasLeadingCapsule: () => leadingCapsule,
+            },
+            expandedView: {actor: null},
+            isActorAlive: a => Boolean(a) && !isObjectDisposed(a),
+        });
+
+        geom.syncCompactViewStyle();
+        assertEqual(lastStyle, 'min-height: 24px; padding: 3px 12px 3px 5px;');
+
+        leadingCapsule = false;
+        geom.syncCompactViewStyle();
+        assertEqual(lastStyle, 'min-height: 24px; padding: 3px 12px 3px 12px;');
+    });
+
+    test('compactLiveActivityView hides when empty and compactView media ambient animates opacity only', async () => {
+        const [liveSrc, compactSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/compactLiveActivityView.js'),
+            readTextFile('extensions/island/ui/compactView.js'),
+        ]);
+
+        assert(
+            liveSrc.includes("style_class: 'nomon-island-live-activity'") &&
+            liveSrc.includes('visible: false') &&
+            liveSrc.includes('_syncContainerVisibility()'),
+            'CompactLiveActivityView must hide its container when no live activity is active'
+        );
+        assert(
+            !compactSrc.includes('clip_to_allocation: true'),
+            'CompactView._mediaBox must not use rectangular clip_to_allocation: true'
+        );
+        assert(
+            !compactSrc.includes('this._mediaAmbientA.scale_x') &&
+            !compactSrc.includes('this._mediaAmbientA.translation_x') &&
+            !compactSrc.includes('this._mediaAmbientB.scale_x') &&
+            !compactSrc.includes('this._mediaAmbientB.translation_x'),
+            'CompactView media ambient glow must animate opacity only to preserve pill-rounded corners'
+        );
+    });
+
+    test('mediaAccentLogic normalizes hex colors, picks accessible contrast ink, and builds rounded styles', () => {
+        assertEqual(DEFAULT_MEDIA_ACCENT_COLOR, '#78aeed');
+        assertEqual(normalizeHexColor('#ABCDEF'), '#abcdef');
+        assertEqual(normalizeHexColor('  #3AF  '), '#33aaff');
+        assertEqual(normalizeHexColor('red; background: url(x)'), DEFAULT_MEDIA_ACCENT_COLOR);
+        assertEqual(normalizeHexColor(null), DEFAULT_MEDIA_ACCENT_COLOR);
+        assertEqual(normalizeHexColor('#12345'), DEFAULT_MEDIA_ACCENT_COLOR);
+
+        assertDeepEqual(parseHexRgb('#78aeed'), {r: 120, g: 174, b: 237});
+        assertEqual(rgbToHex(120, 174, 237), '#78aeed');
+        assertEqual(rgbToHex(-10, 300, 12.6), '#00ff0d');
+
+        assertEqual(computeContrastInkColor('#78aeed'), '#0a0a0c');
+        assertEqual(computeContrastInkColor('#ffd60a'), '#0a0a0c');
+        assertEqual(computeContrastInkColor('#ffffff'), '#0a0a0c');
+        assertEqual(computeContrastInkColor('#1c71d8'), '#ffffff');
+        assertEqual(computeContrastInkColor('#4a148c'), '#ffffff');
+        assertEqual(computeContrastInkColor('#000000'), '#ffffff');
+
+        const activeDark = buildMediaAccentStyles('#ff55aa', {dark: true, paused: false});
+        assertEqual(activeDark.color, '#ff55aa');
+        assert(activeDark.ambientAStyle.includes('border-radius: 999px;'));
+        assert(activeDark.ambientAStyle.includes('rgba(255, 85, 170, 0.28)'));
+        assert(activeDark.ambientBStyle.includes('border-radius: 999px;'));
+        assert(activeDark.badgeStyle.includes('background-color: #ff55aa;'));
+        assert(activeDark.btBadgeStyle.includes('rgba(255, 85, 170, 0.20)'));
+        assert(activeDark.btIconStyle.includes('color: #ff55aa;'));
+
+        const pausedDark = buildMediaAccentStyles('#ff55aa', {dark: true, paused: true});
+        assert(pausedDark.badgeStyle.includes('#ffd60a'));
+        assert(pausedDark.iconStyle.includes('#0a0a0c'));
+
+        const activeLight = buildMediaAccentStyles('#1c71d8', {dark: false, paused: false});
+        assert(activeLight.ambientAStyle.includes('rgba(28, 113, 216, 0.22)'));
+        assert(activeLight.btBadgeStyle.includes('rgba(28, 113, 216, 0.15)'));
+        assert(activeLight.iconStyle.includes('#ffffff'));
+    });
+
+    test('media accent color preference, bare Bluetooth SVG, and unified media badge contracts', async () => {
+        const [schemaSrc, prefsSrc, svgSrc, compactSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
+            readTextFile('extensions/island/prefs.js'),
+            readTextFile('extensions/island/icons/nomon-bluetooth-symbolic.svg'),
+            readTextFile('extensions/island/ui/compactView.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        assert(
+            /<key name="media-ambient-color" type="s">\s*<default>'#78aeed'<\/default>/.test(schemaSrc),
+            'Island schema must define media-ambient-color defaulting to #78aeed'
+        );
+        assert(
+            prefsSrc.includes('Gtk.ColorDialogButton') &&
+            prefsSrc.includes("MEDIA_AMBIENT_COLOR_KEY = 'media-ambient-color'") &&
+            prefsSrc.includes('settings.reset(MEDIA_AMBIENT_COLOR_KEY)'),
+            'Island prefs.js must expose Gtk.ColorDialogButton with reset for media-ambient-color'
+        );
+        assert(
+            svgSrc.includes('<svg') && svgSrc.includes('viewBox="0 0 16 16"') && svgSrc.includes('<path'),
+            'nomon-bluetooth-symbolic.svg must be a valid 16x16 symbolic SVG'
+        );
+        assert(
+            compactSrc.includes('this._activityDot.add_child(this._activityIcon)') &&
+            compactSrc.includes("'audio-speakers-symbolic'") &&
+            compactSrc.includes('this._btConnected && !this._isMediaPillVisible()') &&
+            compactSrc.includes('setMediaAccentColor(') &&
+            compactSrc.includes('setThemeState(') &&
+            compactSrc.includes('themeState?.isLight !== true'),
+            'CompactView must embed BT/speaker icon inside enlarged media badge, hide duplicate standalone BT badge, and read ThemeService isLight flag'
+        );
+        assert(
+            extSrc.includes("'nomon-bluetooth-symbolic.svg'") &&
+            extSrc.includes("compactView.setMediaAccentColor(") &&
+            extSrc.includes('compactView.setThemeState(themeState)') &&
+            extSrc.includes("'media-ambient-color'"),
+            'extension.js must wire bundled BT icon, initial accent color, theme sync, and live setting watcher'
+        );
+        const dotRuleMatch = cssSrc.match(/\.nomon-island-dot\s*\{[^}]*\}/);
+        assert(
+            dotRuleMatch !== null &&
+            !dotRuleMatch[0].includes('#30d158') &&
+            cssSrc.includes('.nomon-island-dot-icon') &&
+            !cssSrc.includes('rgba(52, 199, 89,'),
+            'stylesheet.css must style .nomon-island-dot-icon and replace hardcoded green media glow'
+        );
     });
 });
 

@@ -7,6 +7,7 @@
  * teardown in disable().
  */
 
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
@@ -113,6 +114,11 @@ export default class DynamicIslandExtension extends Extension {
 
         const compactView = new CompactView(this._tracker, {
             tooltip,
+            bluetoothIconPath: GLib.build_filenamev([
+                this.path,
+                'icons',
+                'nomon-bluetooth-symbolic.svg',
+            ]),
             onStopRecording: () => {
                 shell?.cancelHoverTimers();
                 recordingService?.stop();
@@ -161,6 +167,7 @@ export default class DynamicIslandExtension extends Extension {
             pillSettings.isWorkspaceIndicatorVisible(initialPillItems)
         );
         compactView.setWorkspaceIndicatorStyle(initialWorkspaceStyle);
+        compactView.setMediaAccentColor(this._settings.get_string('media-ambient-color'));
 
         const workspaceSection = new WorkspaceSectionView(this._tracker, {
             onSelectWorkspace: index => workspaceService?.activateWorkspace(index),
@@ -416,6 +423,7 @@ export default class DynamicIslandExtension extends Extension {
 
         new ThemeService(this._tracker, themeState => {
             shell.setThemeState(themeState);
+            compactView.setThemeState(themeState);
             tooltip.setThemeState(themeState);
             shelfDropOverlay.setThemeState(themeState);
         }, {
@@ -601,8 +609,13 @@ export default class DynamicIslandExtension extends Extension {
                 'workspace-indicator-style',
                 'expanded-sections',
                 'fetch-remote-art',
+                'media-ambient-color',
             ],
             changedKey => {
+                if (changedKey === 'media-ambient-color') {
+                    compactView.setMediaAccentColor(this._settings.get_string('media-ambient-color'));
+                    return;
+                }
                 if (changedKey === 'fetch-remote-art') {
                     const allowRemoteArt = this._settings.get_boolean('fetch-remote-art');
                     artLoader.setAllowRemote(allowRemoteArt);
@@ -623,9 +636,31 @@ export default class DynamicIslandExtension extends Extension {
             },
             {immediate: false}
         );
+
+        this._shell = shell;
+    }
+
+    toggleFromShortcut() {
+        this._shell?.toggleFromShortcut?.();
+    }
+
+    showTouchpadFeedback(feedback) {
+        if (!feedback || typeof feedback !== 'object')
+            return;
+        this._shell?.showPushNotification?.(
+            {
+                id: 'nomon-touchpad-feedback',
+                source: 'Nomon Touchpad',
+                title: String(feedback.label || 'Touchpad'),
+                body: String(feedback.valueText || ''),
+                iconName: String(feedback.iconName || 'input-touchpad-symbolic'),
+            },
+            {replace: true, durationMs: 1600}
+        );
     }
 
     disable() {
+        this._shell = null;
         this._tracker?.dispose();
         this._tracker = null;
         this._settings = null;

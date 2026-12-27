@@ -586,7 +586,7 @@ export class IslandShell {
     setExpanded(expanded) { this._reveal.setExpanded(expanded); }
     setEditMode(enabled) { return this._reveal.setEditMode(enabled); }
     toggleEditMode() { return this._reveal.toggleEditMode(); }
-    showPushNotification(item) { this._reveal.showPushNotification(item); }
+    showPushNotification(item, options) { this._reveal.showPushNotification(item, options); }
     dismissPushNotification() { return this._reveal.dismissPushNotification(); }
     clearPushQueue() { this._reveal.clearPushQueue(); }
     get editMode() { return this._reveal.editMode; }

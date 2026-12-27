@@ -15,11 +15,15 @@ import {
 import {readTextFile} from '../shared/async.js';
 import {
     ActivationController,
+    EDGE_ACTION_SPECS,
+    GRID_ACTION_SPECS,
     HOLD_THRESHOLD_MS,
     UDEV_GROUP_NAME,
     UDEV_INSTALL_COMMAND,
     UDEV_REMOVE_COMMAND,
     UDEV_RULE_CONTENT,
+    getEdgeActionSpec,
+    getGridActionSpec,
     validateTouchpadAccelerator,
 } from '../extensions/touchpad/logic/activationLogic.js';
 import {
@@ -31,6 +35,13 @@ import {
     NdjsonChunkFramer,
     parseHelperMessage,
 } from '../extensions/touchpad/logic/ndjsonParser.js';
+import {
+    computeHudSurfaceDimensions,
+    isBrowserWmClass,
+    resolveEffectiveSurfaceConfig,
+    resolveStartupHudLayer,
+    shouldDeferLayer2Input,
+} from '../extensions/touchpad/logic/touchpadProfileLogic.js';
 import {
     computeSurfaceLayout,
     hitTestSurface,
@@ -295,5 +306,264 @@ describe('Nomon Touchpad - Pure Logic', () => {
         // 3. Error stop while already inactive still updates diagnostic subtitle
         stopLiveTest('Helper exited. Check hardware permissions below.');
         assertEqual(liveTestRow.get_subtitle(), 'Helper exited. Check hardware permissions below.');
+    });
+});
+
+describe('TouchpadHud chrome & click-through invariants', () => {
+    test('registers chrome with trackFullscreen: false and toggles reactivity with visibility', async () => {
+        const hudSrc = await readTextFile('extensions/touchpad/ui/touchpadHud.js');
+
+        assert(
+            /addChrome\s*\(\s*this\.actor\s*,\s*\{[\s\S]*?trackFullscreen:\s*false/.test(hudSrc),
+            'TouchpadHud must pass trackFullscreen: false to Main.layoutManager.addChrome()'
+        );
+        assert(
+            !hudSrc.includes('trackFullscreen: true'),
+            'TouchpadHud must never pass trackFullscreen: true to addChrome()'
+        );
+
+        assert(
+            /this\.actor\s*=\s*new\s+St\.BoxLayout\s*\(\{[\s\S]*?reactive:\s*false[\s\S]*?visible:\s*false/.test(hudSrc),
+            'TouchpadHud root actor must initialize with reactive: false and visible: false'
+        );
+
+        const showIdx = hudSrc.indexOf('show(layer = 1');
+        const hideIdx = hudSrc.indexOf('hide() {');
+        assert(showIdx >= 0 && hideIdx > showIdx, 'TouchpadHud must define show() and hide()');
+
+        const showBody = hudSrc.slice(showIdx, hideIdx);
+        assert(
+            showBody.includes('this.actor.reactive = true;'),
+            'TouchpadHud.show() must enable reactivity while HUD is active'
+        );
+
+        const updateIdx = hudSrc.indexOf('updateSnapshot(', hideIdx);
+        const hideBody = hudSrc.slice(hideIdx, updateIdx > hideIdx ? updateIdx : undefined);
+        assert(
+            hideBody.includes('this.actor.reactive = false;'),
+            'TouchpadHud.hide() must immediately disable reactivity before animating out'
+        );
+        assert(
+            /onStopped:\s*\(\)\s*=>\s*\{[\s\S]*?this\.actor\.hide\(\)/.test(hideBody),
+            'TouchpadHud.hide() must use onStopped to guarantee actor.hide() even if interrupted'
+        );
+    });
+});
+
+describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
+    test('ndjsonParser validates optional aspectRatio on probe and status messages', async () => {
+        const probeOk = parseHelperMessage(
+            '{"type":"probe","foundNodes":2,"accessible":true,"deviceName":"TP","reason":"ok","aspectRatio":1.65}'
+        );
+        assertEqual(probeOk.aspectRatio, 1.65);
+
+        const statusOk = parseHelperMessage(
+            '{"type":"status","layer":1,"deviceName":"TP","aspectRatio":1.72}'
+        );
+        assertEqual(statusOk.aspectRatio, 1.72);
+
+        const omitted = parseHelperMessage(
+            '{"type":"status","layer":1,"deviceName":"TP"}'
+        );
+        assertEqual(omitted.aspectRatio, undefined);
+
+        assertEqual(parseHelperMessage(
+            '{"type":"status","layer":1,"deviceName":"TP","aspectRatio":0.1}'
+        ), null);
+        assertEqual(parseHelperMessage(
+            '{"type":"probe","foundNodes":1,"accessible":true,"deviceName":"TP","reason":"ok","aspectRatio":9.5}'
+        ), null);
+
+        const helperSrc = await readTextFile('extensions/touchpad/helpers/evdev_helper.py');
+        assert(helperSrc.includes('"aspect_ratio": aspect_ratio'), 'evdev_helper.py must compute aspect_ratio');
+        assert(helperSrc.includes('"aspectRatio": session.caps["aspect_ratio"]'), 'evdev_helper.py must emit aspectRatio in status');
+    });
+
+    test('touchpadProfileLogic handles Shift layer, browser context, startup layer gating, and HiDPI sizing', () => {
+        assertEqual(isBrowserWmClass('org.mozilla.firefox'), true);
+        assertEqual(isBrowserWmClass('Chromium'), true);
+        assertEqual(isBrowserWmClass('gnome-terminal-server'), false);
+
+        const base = {
+            topEdgeAction: 'media-track',
+            gridActions: ['mic-mute', 'screenshot'],
+            secondaryGridActions: ['inset-tile-left', 'focus-toggle'],
+        };
+
+        const shiftOnly = resolveEffectiveSurfaceConfig(base, {shiftActive: true});
+        assertDeepEqual(shiftOnly.config.gridActions, ['inset-tile-left', 'focus-toggle']);
+        assertEqual(shiftOnly.config.topEdgeAction, 'media-track');
+        assertEqual(shiftOnly.contextTag, 'Shift');
+
+        const both = resolveEffectiveSurfaceConfig(base, {
+            shiftActive: true,
+            focusedWmClass: 'google-chrome',
+            contextBrowserTopEdge: true,
+        });
+        assertEqual(both.config.topEdgeAction, 'browser-tab');
+        assertEqual(both.contextTag, 'Shift · Browser');
+
+        assertEqual(resolveStartupHudLayer({inputMode: 'gesture', lastResolvedLayer: 1}), 2);
+        assertEqual(resolveStartupHudLayer({inputMode: 'physical', lastResolvedLayer: 2}), 1);
+        assertEqual(resolveStartupHudLayer({inputMode: 'auto', lastResolvedLayer: 1}), 1);
+        assertEqual(resolveStartupHudLayer({inputMode: 'auto', lastResolvedLayer: null}), 2);
+
+        assertEqual(shouldDeferLayer2Input({inputMode: 'auto', awaitingPhysicalStatus: true}), true);
+        assertEqual(shouldDeferLayer2Input({inputMode: 'physical', awaitingPhysicalStatus: true}), true);
+        assertEqual(shouldDeferLayer2Input({inputMode: 'gesture', awaitingPhysicalStatus: true}), false);
+        assertEqual(shouldDeferLayer2Input({inputMode: 'auto', awaitingPhysicalStatus: false}), false);
+
+        const dims1x = computeHudSurfaceDimensions({aspectRatio: 1.6, scaleFactor: 1, monitorWidth: 1920, monitorHeight: 1080});
+        assert(dims1x.width > dims1x.height && dims1x.width >= 280 && dims1x.height >= 180);
+
+        const dimsSmall = computeHudSurfaceDimensions({aspectRatio: 2.2, scaleFactor: 2, monitorWidth: 1024, monitorHeight: 640});
+        assert(dimsSmall.width <= Math.floor(1024 * 0.42), 'HUD width must fit within 42% of monitor width');
+        assert(dimsSmall.height <= Math.floor(640 * 0.36), 'HUD height must fit within 36% of monitor height');
+    });
+
+    test('gestureStateMachine supports autoCloseOnTile, edgeInverts, edgeClickActions, two-finger gestures, and Layer 2 tile browse', () => {
+        const layout = computeSurfaceLayout({
+            edgeWidthPercent: 14,
+            deadzonePercent: 3,
+            leftEdgeAction: 'brightness',
+            rightEdgeAction: 'volume',
+            topEdgeAction: 'media-track',
+            bottomEdgeAction: 'workspace',
+            gridLayout: '2x3',
+            gridActions: ['mic-mute', 'screenshot', 'night-light', 'media-play-pause', 'dnd-toggle', 'dark-style'],
+        });
+
+        const sm = new GestureStateMachine(layout, {
+            sliderSensitivity: 1.0,
+            gridTriggerMode: 'tap-or-click',
+            oneShotOnRelease: false,
+            autoCloseOnTile: true,
+            edgeInverts: {right: true},
+            edgeClickActions: {right: 'volume-mute'},
+            twoFingerAction: 'media-seek',
+            layer2SwipeUpAction: 'overview',
+        });
+
+        // Inverted right edge drag up -> negative volume delta; should NOT auto-close on release
+        sm.processFrame({touching: true, fingers: 1, clicked: false, palm: false, x: 0.95, y: 0.6, major: 0.1, timeMs: 10});
+        const drag = sm.processFrame({touching: true, fingers: 1, clicked: false, palm: false, x: 0.95, y: 0.4, major: 0.1, timeMs: 30});
+        const dragEvent = drag.events.find(e => e.type === 'continuous');
+        assert(Boolean(dragEvent) && dragEvent.action === 'volume' && dragEvent.delta < 0, 'Expected inverted right edge delta < 0');
+        const edgeLift = sm.processFrame({touching: false, fingers: 0, clicked: false, palm: false, x: 0.95, y: 0.4, major: 0, timeMs: 60});
+        assertEqual(edgeLift.shouldAutoClose, false);
+
+        // Stationary edge click triggers volume-mute and auto-closes on release
+        sm.processFrame({touching: true, fingers: 1, clicked: false, palm: false, x: 0.95, y: 0.5, major: 0.1, timeMs: 100});
+        const edgeClick = sm.processFrame({touching: true, fingers: 1, clicked: true, palm: false, x: 0.95, y: 0.5, major: 0.1, timeMs: 120});
+        assert(edgeClick.events.some(e => e.type === 'grid-activate' && e.action === 'volume-mute'));
+        const clickLift = sm.processFrame({touching: false, fingers: 0, clicked: false, palm: false, x: 0.95, y: 0.5, major: 0, timeMs: 140});
+        assertEqual(clickLift.shouldAutoClose, true);
+
+        // Physical 2-finger horizontal drag emits continuous media-seek
+        sm.processFrame({touching: true, fingers: 2, clicked: false, palm: false, x: 0.4, y: 0.5, major: 0.1, timeMs: 200});
+        const seek = sm.processFrame({touching: true, fingers: 2, clicked: false, palm: false, x: 0.5, y: 0.5, major: 0.1, timeMs: 240});
+        const seekEvent = seek.events.find(e => e.type === 'continuous' && e.action === 'media-seek');
+        assert(Boolean(seekEvent) && seekEvent.delta > 0, 'Expected positive media-seek on 2F right drag');
+        sm.processFrame({touching: false, fingers: 0, clicked: false, palm: false, x: 0.5, y: 0.5, major: 0, timeMs: 260});
+
+        // Physical 2-finger close swipe
+        sm.updateConfig(layout, {twoFingerAction: 'close'});
+        sm.processFrame({touching: true, fingers: 2, clicked: false, palm: false, x: 0.5, y: 0.4, major: 0.1, timeMs: 300});
+        const closeSwipe = sm.processFrame({touching: true, fingers: 2, clicked: false, palm: false, x: 0.5, y: 0.55, major: 0.1, timeMs: 340});
+        assertEqual(closeSwipe.shouldAutoClose, true);
+
+        // Layer 2 horizontal motion enters tile browsing and click activates hovered tile
+        sm.reset();
+        const b1 = sm.processGestureMotion(100, 0, 400);
+        assertEqual(b1.snapshot.pointerVisible, true);
+        assert(b1.snapshot.hoveredTileIndex !== null && b1.snapshot.hoveredTileIndex >= 0, 'Expected Layer 2 browse to hover a tile');
+        const hoveredIdx = b1.snapshot.hoveredTileIndex;
+        const bClick = sm.processGestureClick(true, 450);
+        assert(bClick.events.some(e => e.type === 'grid-activate' && e.tileIndex === hoveredIdx));
+        assertEqual(bClick.shouldAutoClose, true);
+
+        // Layer 2 configurable vertical 3F swipe action
+        sm.reset();
+        sm.processGestureSwipe('begin', 3, 0, 0, 500);
+        sm.processGestureSwipe('update', 3, 0, -70, 520);
+        const swipeEnd = sm.processGestureSwipe('end', 3, 0, 0, 540);
+        assert(swipeEnd.events.some(e => e.type === 'grid-activate' && e.action === 'overview'));
+    });
+
+    test('activationLogic registers new edge and Nomon ecosystem actions and handlers expose contracts', async () => {
+        assert(EDGE_ACTION_SPECS.some(s => s.id === 'media-seek'));
+        assert(EDGE_ACTION_SPECS.some(s => s.id === 'browser-tab'));
+        assertEqual(getEdgeActionSpec('browser-tab').kind, 'stepped');
+        assertEqual(getEdgeActionSpec('media-seek').kind, 'continuous');
+
+        for (const id of [
+            'inset-tile-left', 'inset-tile-right', 'inset-tile-fill',
+            'inset-toggle', 'inset-auto-tile',
+            'focus-toggle', 'focus-skip', 'clip-toggle', 'island-toggle',
+        ]) {
+            assert(GRID_ACTION_SPECS.some(s => s.id === id), `Missing grid action spec: ${id}`);
+            assertEqual(getGridActionSpec(id).id, id);
+        }
+
+        const [ecoSrc, mprisSrc, winSrc, hudSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/touchpad/services/actions/nomonEcosystemActions.js'),
+            readTextFile('extensions/touchpad/services/actions/mprisActions.js'),
+            readTextFile('extensions/touchpad/services/actions/windowShellActions.js'),
+            readTextFile('extensions/touchpad/ui/touchpadHud.js'),
+            readTextFile('extensions/touchpad/extension.js'),
+        ]);
+
+        assert(ecoSrc.includes('org.nomon.Focus') && ecoSrc.includes('org.nomon.Clip'));
+        assert(ecoSrc.includes('applyTileSlot') && ecoSrc.includes('toggleFromShortcut'));
+        assert(mprisSrc.includes("'media-seek'") && mprisSrc.includes("'Seek'"));
+        assert(winSrc.includes("'browser-tab'") && winSrc.includes('buildBrowserTabKeySequence'));
+        assert(hudSrc.includes('syncActionStates(') && hudSrc.includes('setSurfaceAspectRatio(') && hudSrc.includes('nomon-touchpad-edge-fill'));
+        assert(extSrc.includes('showTouchpadFeedback') && extSrc.includes('shouldDeferLayer2Input'));
+    });
+
+    test('QA regressions: ModalSessionService reacquire, Layer 1 timeMs stamping, focus-window sync, prefs Shift parity, and Focus rollback', async () => {
+        const [modalSrc, extSrc, prefsSrc, ecoSrc] = await Promise.all([
+            readTextFile('extensions/touchpad/services/modalSessionService.js'),
+            readTextFile('extensions/touchpad/extension.js'),
+            readTextFile('extensions/touchpad/prefs.js'),
+            readTextFile('extensions/touchpad/services/actions/nomonEcosystemActions.js'),
+        ]);
+
+        // 1. ModalSessionService keeps session open during transient chord yield & reschedules reacquire cleanly
+        assert(
+            modalSrc.includes('this._sessionScope !== null && !this._sessionScope.disposed') &&
+            modalSrc.includes('this._reacquireTimerId') &&
+            modalSrc.includes('!this.isOpen') &&
+            modalSrc.includes('if (!this._grab)'),
+            'ModalSessionService must track session liveness via _sessionScope, reschedule _reacquireTimerId, and close cleanly if reacquire fails'
+        );
+
+        // 2. Layer 1 evdev frames receive monotonic timeMs before processFrame()
+        assert(
+            extSrc.includes('Number.isFinite(frame?.timeMs) ? frame : {...frame, timeMs: nowMs()}'),
+            'Touchpad extension must stamp monotonic timeMs onto Layer 1 frames'
+        );
+
+        // 3. Browser top-edge context updates live on focus-window changes while HUD is open
+        assert(
+            extSrc.includes("notify::focus-window") &&
+            extSrc.includes('isBrowserWmClass(getFocusedWindowWmClass())'),
+            'Touchpad extension must re-evaluate browser context on focus-window changes'
+        );
+
+        // 4. prefs.js Shift preview shares resolveEffectiveSurfaceConfig with runtime
+        assert(
+            prefsSrc.includes('resolveEffectiveSurfaceConfig') &&
+            prefsSrc.includes('{shiftActive: previewShiftLayer}'),
+            'Touchpad prefs.js Shift preview must reuse resolveEffectiveSurfaceConfig()'
+        );
+
+        // 5. nomonEcosystemActions rolls back optimistic focusRunning on D-Bus Toggle error
+        assert(
+            ecoSrc.includes('const prevRunning = focusRunning;') &&
+            ecoSrc.includes('focusRunning = prevRunning;') &&
+            ecoSrc.includes('stateUpdatedCallback?.()'),
+            'nomonEcosystemActions must roll back optimistic focusRunning and notify UI on D-Bus failure'
+        );
     });
 });

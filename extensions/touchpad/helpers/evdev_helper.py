@@ -291,6 +291,16 @@ def _validate_touchpad_fd(fd, path):
         except OSError:
             has_mt_major = False
 
+    x_span = x_info[2] - x_info[1]
+    y_span = y_info[2] - y_info[1]
+    if x_info[5] > 0 and y_info[5] > 0 and y_span > 0:
+        raw_aspect = (x_span / float(x_info[5])) / (y_span / float(y_info[5]))
+    elif y_span > 0:
+        raw_aspect = x_span / float(y_span)
+    else:
+        raw_aspect = 1.625
+    aspect_ratio = round(max(1.1, min(2.2, raw_aspect)), 3)
+
     name = _read_device_name(fd, path)
     return {
         "path": path,
@@ -309,6 +319,7 @@ def _validate_touchpad_fd(fd, path):
         "y_max": y_info[2],
         "major_min": major_min,
         "major_max": major_max,
+        "aspect_ratio": aspect_ratio,
     }
 
 
@@ -631,6 +642,7 @@ def _handle_probe():
     had_permission_denied = False
     had_error = False
     device_name = None
+    aspect_ratio = None
 
     for path in nodes:
         fd = None
@@ -638,6 +650,7 @@ def _handle_probe():
             fd, caps, err_code = _open_validated_node(path)
             if fd is not None and caps is not None:
                 device_name = caps["name"]
+                aspect_ratio = caps.get("aspect_ratio")
                 break
             if err_code in (errno.EACCES, errno.EPERM):
                 had_permission_denied = True
@@ -651,13 +664,16 @@ def _handle_probe():
                     pass
 
     if device_name is not None:
-        return {
+        result = {
             "type": "probe",
             "foundNodes": found_nodes,
             "accessible": True,
             "deviceName": device_name,
             "reason": "ok",
         }
+        if aspect_ratio is not None:
+            result["aspectRatio"] = aspect_ratio
+        return result
     if found_nodes == 0:
         reason = "no-touchpad"
     elif had_permission_denied:
@@ -770,6 +786,7 @@ def main():
                         "type": "status",
                         "layer": 1,
                         "deviceName": session.name,
+                        "aspectRatio": session.caps["aspect_ratio"],
                     }
                 )
                 initial_frame = session.build_frame()

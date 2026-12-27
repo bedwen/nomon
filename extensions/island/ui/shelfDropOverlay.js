@@ -459,12 +459,7 @@ export class ShelfDropOverlay {
 
         const isExpanded = this._isExpandedMode();
         const expandedRect = isExpanded ? (this._expandedTarget?.getDropRect?.() ?? null) : null;
-        if (isExpanded) {
-            if (!expandedRect) {
-                if (this._machine.active)
-                    this._endDrag('leave');
-                return;
-            }
+        if (isExpanded && expandedRect) {
             const sf = getScaleFactor(this._drawer);
             const inExpanded = isPointerInShelfDropZone(x, y, null, expandedRect, {
                 monitorY: this._getMonitorRect?.()?.y ?? 0,

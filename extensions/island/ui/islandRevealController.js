@@ -657,7 +657,7 @@ export class IslandRevealController {
         return this.setEditMode(!this._state.editMode);
     }
 
-    _presentPushNotification(item) {
+    _presentPushNotification(item, durationMs = PUSH_AUTO_DISMISS_MS) {
         this._onPushNotificationSet?.(item);
 
         const revealingInFullscreen = this._fullscreen.revealForNotification();
@@ -670,25 +670,25 @@ export class IslandRevealController {
         if (revealingInFullscreen)
             this.applyVisibility();
 
-        this.schedulePushDismiss(PUSH_AUTO_DISMISS_MS);
+        this.schedulePushDismiss(durationMs);
     }
 
-    showPushNotification(item) {
+    showPushNotification(item, {replace = false, durationMs = PUSH_AUTO_DISMISS_MS} = {}) {
         if (!item || !this._hasPushBannerView || !this._hasLivePill())
             return;
-        if (!this._settings.get_boolean('show-notification-banners'))
+        if (!replace && !this._settings.get_boolean('show-notification-banners'))
             return;
         if (this._state.mode === 'expanded')
             return;
 
-        if (this._state.mode === 'push') {
+        if (this._state.mode === 'push' && !replace) {
             if (this._pushQueue.length >= MAX_PUSH_QUEUE_LENGTH)
                 this._pushQueue.shift();
             this._pushQueue.push(item);
             return;
         }
 
-        this._presentPushNotification(item);
+        this._presentPushNotification(item, durationMs);
     }
 
     setMode(nextMode, {source = 'manual', focus = false} = {}) {

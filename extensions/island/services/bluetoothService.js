@@ -15,27 +15,84 @@ const BLUEZ_BUS = 'org.bluez';
 const BLUEZ_ROOT_PATH = '/';
 const OBJECT_MANAGER_IFACE = 'org.freedesktop.DBus.ObjectManager';
 const PROPERTIES_IFACE = 'org.freedesktop.DBus.Properties';
+const ADAPTER_IFACE = 'org.bluez.Adapter1';
 const DEVICE_IFACE = 'org.bluez.Device1';
+const ADAPTER_PATH_RE = /^(\/org\/bluez\/hci\d+)\//;
+
+function unwrapVariant(value) {
+    let current = value;
+    for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+        if (typeof current.recursiveUnpack === 'function') {
+            try {
+                current = current.recursiveUnpack();
+                continue;
+            } catch {
+                // Fall through to deepUnpack / unpack
+            }
+        }
+        if (typeof current.deepUnpack === 'function') {
+            try {
+                const next = current.deepUnpack();
+                if (next === current)
+                    break;
+                current = next;
+                continue;
+            } catch {
+                // Fall through to unpack
+            }
+        }
+        if (typeof current.unpack === 'function') {
+            try {
+                const next = current.unpack();
+                if (next === current)
+                    break;
+                current = next;
+                continue;
+            } catch {
+                break;
+            }
+        }
+        break;
+    }
+    return current;
+}
+
+function readBoolProp(props, key) {
+    if (!props || !(key in props))
+        return false;
+    return unwrapVariant(props[key]) === true;
+}
+
+function readStringProp(props, key) {
+    if (!props || !(key in props))
+        return '';
+    const unwrapped = unwrapVariant(props[key]);
+    return typeof unwrapped === 'string' ? unwrapped.trim() : '';
+}
+
+function deriveAdapterPath(objectPath, props) {
+    const explicit = readStringProp(props, 'Adapter');
+    if (explicit)
+        return explicit;
+    if (typeof objectPath === 'string') {
+        const match = ADAPTER_PATH_RE.exec(objectPath);
+        if (match)
+            return match[1];
+    }
+    return '';
+}
 
 function unpackBoolean(variant) {
     if (!variant)
         return false;
-    try {
-        return Boolean(variant.deepUnpack?.());
-    } catch {
-        return false;
-    }
+    return unwrapVariant(variant) === true;
 }
 
 function unpackString(variant) {
     if (!variant)
         return '';
-    try {
-        const val = variant.deepUnpack?.();
-        return typeof val === 'string' ? val : '';
-    } catch {
-        return '';
-    }
+    const val = unwrapVariant(variant);
+    return typeof val === 'string' ? val.trim() : '';
 }
 
 export class BluetoothService {
@@ -50,6 +107,7 @@ export class BluetoothService {
         this._watchNameFn = typeof watchName === 'function' ? watchName : Gio.bus_watch_name;
         this._unwatchNameFn = typeof unwatchName === 'function' ? unwatchName : Gio.bus_unwatch_name;
         this._cancellable = tracker.createCancellable();
+        this._adapters = new Map();
         this._devices = new Map();
         this._subIds = [];
         this._watchId = 0;
@@ -60,6 +118,7 @@ export class BluetoothService {
             this._disposed = true;
             this._unwatch();
             this._unsubscribeAll();
+            this._adapters.clear();
             this._devices.clear();
             this._lastSnapshot = null;
             this._bus = null;
@@ -126,17 +185,31 @@ export class BluetoothService {
                 if (this._disposed)
                     return;
                 try {
-                    const [objectPath, interfaces] = params.deepUnpack();
-                    const devProps = interfaces?.[DEVICE_IFACE];
-                    if (objectPath && devProps) {
-                        this._devices.set(objectPath, {
-                            connected: Boolean(devProps.Connected),
-                            name: typeof devProps.Alias === 'string' && devProps.Alias.trim()
-                                ? devProps.Alias.trim()
-                                : (typeof devProps.Name === 'string' ? devProps.Name.trim() : ''),
-                        });
-                        this._emit();
+                    const unpacked = typeof params.recursiveUnpack === 'function'
+                        ? params.recursiveUnpack()
+                        : params.deepUnpack();
+                    const [objectPath, interfaces] = unpacked;
+                    if (!objectPath || !interfaces)
+                        return;
+                    let changed = false;
+                    const adapterProps = interfaces[ADAPTER_IFACE];
+                    if (adapterProps && 'Powered' in adapterProps) {
+                        this._adapters.set(objectPath, readBoolProp(adapterProps, 'Powered'));
+                        changed = true;
                     }
+                    const devProps = interfaces[DEVICE_IFACE];
+                    if (devProps) {
+                        const alias = readStringProp(devProps, 'Alias');
+                        const name = readStringProp(devProps, 'Name');
+                        this._devices.set(objectPath, {
+                            connected: readBoolProp(devProps, 'Connected'),
+                            name: alias || name,
+                            adapter: deriveAdapterPath(objectPath, devProps),
+                        });
+                        changed = true;
+                    }
+                    if (changed)
+                        this._emit();
                 } catch {
                     // Malformed signal payload
                 }
@@ -154,11 +227,44 @@ export class BluetoothService {
                 if (this._disposed)
                     return;
                 try {
-                    const [objectPath, interfaces] = params.deepUnpack();
-                    if (objectPath && Array.isArray(interfaces) && interfaces.includes(DEVICE_IFACE)) {
-                        if (this._devices.delete(objectPath))
-                            this._emit();
-                    }
+                    const unpacked = typeof params.recursiveUnpack === 'function'
+                        ? params.recursiveUnpack()
+                        : params.deepUnpack();
+                    const [objectPath, interfaces] = unpacked;
+                    if (!objectPath || !Array.isArray(interfaces))
+                        return;
+                    let changed = false;
+                    if (interfaces.includes(ADAPTER_IFACE) && this._adapters.delete(objectPath))
+                        changed = true;
+                    if (interfaces.includes(DEVICE_IFACE) && this._devices.delete(objectPath))
+                        changed = true;
+                    if (changed)
+                        this._emit();
+                } catch {
+                    // Malformed signal payload
+                }
+            }
+        ));
+
+        this._subIds.push(bus.signal_subscribe(
+            BLUEZ_BUS,
+            PROPERTIES_IFACE,
+            'PropertiesChanged',
+            null,
+            ADAPTER_IFACE,
+            Gio.DBusSignalFlags.NONE,
+            (_conn, _sender, objectPath, _iface, _signal, params) => {
+                if (this._disposed || !objectPath)
+                    return;
+                try {
+                    const unpacked = typeof params.recursiveUnpack === 'function'
+                        ? params.recursiveUnpack()
+                        : params.deepUnpack();
+                    const [, changed] = unpacked;
+                    if (!changed || !('Powered' in changed))
+                        return;
+                    this._adapters.set(objectPath, readBoolProp(changed, 'Powered'));
+                    this._emit();
                 } catch {
                     // Malformed signal payload
                 }
@@ -176,17 +282,30 @@ export class BluetoothService {
                 if (this._disposed || !objectPath)
                     return;
                 try {
-                    const [, changed] = params.deepUnpack();
-                    if (!changed || (!('Connected' in changed) && !('Alias' in changed) && !('Name' in changed)))
+                    const unpacked = typeof params.recursiveUnpack === 'function'
+                        ? params.recursiveUnpack()
+                        : params.deepUnpack();
+                    const [, changed] = unpacked;
+                    if (!changed || (
+                        !('Connected' in changed) &&
+                        !('Alias' in changed) &&
+                        !('Name' in changed) &&
+                        !('Adapter' in changed)
+                    ))
                         return;
-                    const prev = this._devices.get(objectPath) ?? {connected: false, name: ''};
+                    const prev = this._devices.get(objectPath) ?? {
+                        connected: false,
+                        name: '',
+                        adapter: deriveAdapterPath(objectPath, null),
+                    };
+                    const alias = 'Alias' in changed ? readStringProp(changed, 'Alias') : '';
+                    const name = 'Name' in changed ? readStringProp(changed, 'Name') : '';
                     const next = {
-                        connected: 'Connected' in changed ? Boolean(changed.Connected) : prev.connected,
-                        name: 'Alias' in changed && typeof changed.Alias === 'string' && changed.Alias.trim()
-                            ? changed.Alias.trim()
-                            : ('Name' in changed && typeof changed.Name === 'string' && changed.Name.trim()
-                                ? changed.Name.trim()
-                                : prev.name),
+                        connected: 'Connected' in changed ? readBoolProp(changed, 'Connected') : prev.connected,
+                        name: alias || name || prev.name,
+                        adapter: 'Adapter' in changed
+                            ? (readStringProp(changed, 'Adapter') || prev.adapter)
+                            : prev.adapter,
                     };
                     this._devices.set(objectPath, next);
                     this._emit();
@@ -208,7 +327,8 @@ export class BluetoothService {
                 () => {
                     if (this._disposed)
                         return;
-                    if (this._devices.size > 0) {
+                    if (this._devices.size > 0 || this._adapters.size > 0) {
+                        this._adapters.clear();
                         this._devices.clear();
                         this._emit();
                     }
@@ -246,41 +366,56 @@ export class BluetoothService {
                     return;
 
                 try {
-                    const [objects] = reply.unpack();
-                    const entries = objects?.deepUnpack?.() ?? {};
+                    const entries = typeof reply.recursiveUnpack === 'function'
+                        ? (reply.recursiveUnpack()?.[0] ?? {})
+                        : (reply.unpack()?.[0]?.deepUnpack?.() ?? {});
+                    this._adapters.clear();
                     this._devices.clear();
                     for (const [objectPath, interfaces] of Object.entries(entries)) {
+                        const adapterProps = interfaces?.[ADAPTER_IFACE];
+                        if (adapterProps && 'Powered' in adapterProps)
+                            this._adapters.set(objectPath, readBoolProp(adapterProps, 'Powered'));
                         const devProps = interfaces?.[DEVICE_IFACE];
                         if (!devProps)
                             continue;
-                        const connected = Boolean(devProps.Connected);
-                        const alias = typeof devProps.Alias === 'string' ? devProps.Alias.trim() : '';
-                        const name = typeof devProps.Name === 'string' ? devProps.Name.trim() : '';
+                        const alias = readStringProp(devProps, 'Alias');
+                        const name = readStringProp(devProps, 'Name');
                         this._devices.set(objectPath, {
-                            connected,
+                            connected: readBoolProp(devProps, 'Connected'),
                             name: alias || name,
+                            adapter: deriveAdapterPath(objectPath, devProps),
                         });
                     }
                     this._emit();
                 } catch {
-                    // Fallback: safe GLib.Variant traversal without deepUnpack issues
+                    // Fallback: safe GLib.Variant traversal without recursiveUnpack issues
                     try {
                         const dict = reply.get_child_value(0);
                         const count = dict.n_children();
+                        this._adapters.clear();
                         this._devices.clear();
                         for (let i = 0; i < count; i++) {
                             const entry = dict.get_child_value(i);
                             const objectPath = entry.get_child_value(0).get_string()[0];
                             const ifaces = entry.get_child_value(1);
+                            const adapterProps = ifaces.lookup_value(ADAPTER_IFACE, new GLib.VariantType('a{sv}'));
+                            if (adapterProps) {
+                                const poweredVar = adapterProps.lookup_value('Powered', new GLib.VariantType('b'));
+                                if (poweredVar)
+                                    this._adapters.set(objectPath, unpackBoolean(poweredVar));
+                            }
                             const devProps = ifaces.lookup_value(DEVICE_IFACE, new GLib.VariantType('a{sv}'));
                             if (!devProps)
                                 continue;
                             const connected = unpackBoolean(devProps.lookup_value('Connected', new GLib.VariantType('b')));
                             const alias = unpackString(devProps.lookup_value('Alias', new GLib.VariantType('s')));
                             const name = unpackString(devProps.lookup_value('Name', new GLib.VariantType('s')));
+                            const adapter = unpackString(devProps.lookup_value('Adapter', new GLib.VariantType('o')))
+                                || deriveAdapterPath(objectPath, null);
                             this._devices.set(objectPath, {
                                 connected,
-                                name: alias.trim() || name.trim(),
+                                name: alias || name,
+                                adapter,
                             });
                         }
                         this._emit();
@@ -296,11 +431,13 @@ export class BluetoothService {
         let count = 0;
         let deviceName = '';
         for (const info of this._devices.values()) {
-            if (info?.connected) {
-                count += 1;
-                if (!deviceName && info.name)
-                    deviceName = info.name;
-            }
+            if (info?.connected !== true)
+                continue;
+            if (info.adapter && this._adapters.get(info.adapter) === false)
+                continue;
+            count += 1;
+            if (!deviceName && info.name)
+                deviceName = info.name;
         }
         return {
             connected: count > 0,

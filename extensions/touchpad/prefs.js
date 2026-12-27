@@ -26,6 +26,7 @@ import {
     UDEV_RULE_PATH,
     validateTouchpadAccelerator,
 } from './logic/activationLogic.js';
+import {resolveEffectiveSurfaceConfig} from './logic/touchpadProfileLogic.js';
 import {
     computeSurfaceLayout,
     parseGridDimensions,
@@ -43,8 +44,13 @@ const RESET_KEYS = [
     'activation-mode',
     'show-hud',
     'one-shot-on-release',
+    'auto-close-on-tile',
     'idle-timeout-seconds',
     'suppress-system-osd',
+    'island-feedback',
+    'two-finger-action',
+    'context-browser-top-edge',
+    'layer2-swipe-up-action',
     'edge-width-percent',
     'deadzone-percent',
     'slider-sensitivity',
@@ -52,9 +58,18 @@ const RESET_KEYS = [
     'right-edge-action',
     'top-edge-action',
     'bottom-edge-action',
+    'invert-left-edge',
+    'invert-right-edge',
+    'invert-top-edge',
+    'invert-bottom-edge',
+    'left-edge-click-action',
+    'right-edge-click-action',
+    'top-edge-click-action',
+    'bottom-edge-click-action',
     'grid-layout',
     'grid-trigger-mode',
     'grid-actions',
+    'secondary-grid-actions',
 ];
 
 const INPUT_MODE_OPTIONS = [
@@ -82,10 +97,16 @@ const GRID_TRIGGER_OPTIONS = [
 ];
 
 const EDGE_ROWS = [
-    {key: 'left-edge-action', title: 'Left edge'},
-    {key: 'right-edge-action', title: 'Right edge'},
-    {key: 'top-edge-action', title: 'Top edge'},
-    {key: 'bottom-edge-action', title: 'Bottom edge'},
+    {key: 'left-edge-action', invertKey: 'invert-left-edge', clickKey: 'left-edge-click-action', title: 'Left edge'},
+    {key: 'right-edge-action', invertKey: 'invert-right-edge', clickKey: 'right-edge-click-action', title: 'Right edge'},
+    {key: 'top-edge-action', invertKey: 'invert-top-edge', clickKey: 'top-edge-click-action', title: 'Top edge'},
+    {key: 'bottom-edge-action', invertKey: 'invert-bottom-edge', clickKey: 'bottom-edge-click-action', title: 'Bottom edge'},
+];
+
+const TWO_FINGER_ACTION_OPTIONS = [
+    {id: 'media-seek', label: 'Media Seek (Horizontal Drag)'},
+    {id: 'close', label: 'Close Overlay (Tap or Swipe Down)'},
+    {id: 'none', label: 'Disabled'},
 ];
 
 /**
@@ -230,12 +251,14 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         const gridSpecMap = new Map(gridSpecs.map(s => [s.id, s]));
         const modeOptions = buildActivationModeOptions();
 
-        // Live finger state for Cairo preview
+        // Live finger state and hardware aspect ratio for Cairo preview
         const pointerState = {
             visible: false,
             x: 0.5,
             y: 0.5,
         };
+        let previewAspectRatio = 1.625;
+        let previewShiftLayer = false;
 
         let probeClient = null;
         let liveClient = null;
@@ -359,6 +382,13 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         settings.bind('one-shot-on-release', oneShotRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         activationGroup.add(oneShotRow);
 
+        const autoCloseTileRow = new Adw.SwitchRow({
+            title: 'Auto-close on tile activation',
+            subtitle: 'Close immediately after clicking or tapping a tile, while staying open for edge slider drags.',
+        });
+        settings.bind('auto-close-on-tile', autoCloseTileRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        activationGroup.add(autoCloseTileRow);
+
         const idleRow = new Adw.SpinRow({
             title: 'Idle auto-exit timeout (seconds)',
             subtitle: 'Automatically close the overlay after inactivity. Set to 0 to disable.',
@@ -374,6 +404,40 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         settings.bind('suppress-system-osd', suppressOsdRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         activationGroup.add(suppressOsdRow);
 
+        const islandFeedbackRow = new Adw.SwitchRow({
+            title: 'Show blind-mode feedback on Nomon Island',
+            subtitle: 'Display concise feedback banners on Nomon Island while the visual HUD is turned off.',
+        });
+        settings.bind('island-feedback', islandFeedbackRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        activationGroup.add(islandFeedbackRow);
+
+        const twoFingerRow = this._createComboRow(
+            settings,
+            signalIds,
+            'two-finger-action',
+            'Two-finger physical gesture',
+            'Choose what two-finger motion or tap does in physical surface mode.',
+            TWO_FINGER_ACTION_OPTIONS
+        );
+        activationGroup.add(twoFingerRow);
+
+        const browserContextRow = new Adw.SwitchRow({
+            title: 'Browser tab switching on top edge',
+            subtitle: 'Automatically map the top edge to switch tabs when a web browser window is focused.',
+        });
+        settings.bind('context-browser-top-edge', browserContextRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        activationGroup.add(browserContextRow);
+
+        const layer2SwipeRow = this._createComboRow(
+            settings,
+            signalIds,
+            'layer2-swipe-up-action',
+            'Gesture mode vertical swipe',
+            'Action triggered by a three-finger vertical swipe in zero-root Gesture mode.',
+            gridSpecs
+        );
+        activationGroup.add(layer2SwipeRow);
+
         // ------------------------------------------------------------------
         // 2. Touchpad Surface & Live Test
         // ------------------------------------------------------------------
@@ -388,23 +452,31 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             hexpand: true,
         });
 
-        const getSurfaceConfig = () => ({
+        const getSurfaceConfig = () => resolveEffectiveSurfaceConfig({
             edgeWidthPercent: settings.get_int('edge-width-percent'),
             deadzonePercent: settings.get_int('deadzone-percent'),
             gridLayout: settings.get_string('grid-layout'),
-            leftAction: settings.get_string('left-edge-action'),
-            rightAction: settings.get_string('right-edge-action'),
-            topAction: settings.get_string('top-edge-action'),
-            bottomAction: settings.get_string('bottom-edge-action'),
+            leftEdgeAction: settings.get_string('left-edge-action'),
+            rightEdgeAction: settings.get_string('right-edge-action'),
+            topEdgeAction: settings.get_string('top-edge-action'),
+            bottomEdgeAction: settings.get_string('bottom-edge-action'),
             gridActions: settings.get_strv('grid-actions'),
-        });
+            secondaryGridActions: settings.get_strv('secondary-grid-actions'),
+        }, {shiftActive: previewShiftLayer}).config;
 
         drawingArea.set_draw_func((_area, cr, width, height) => {
             const pad = 10;
-            const sx = pad;
-            const sy = pad;
-            const sw = Math.max(40, width - pad * 2);
-            const sh = Math.max(40, height - pad * 2);
+            const maxW = Math.max(40, width - pad * 2);
+            const maxH = Math.max(40, height - pad * 2);
+            const aspect = Math.max(1.15, Math.min(2.2, previewAspectRatio));
+            let sw = Math.round(maxH * aspect);
+            let sh = maxH;
+            if (sw > maxW) {
+                sw = maxW;
+                sh = Math.max(40, Math.round(sw / aspect));
+            }
+            const sx = Math.round((width - sw) / 2);
+            const sy = Math.round((height - sh) / 2);
 
             // Outer Obsidian card
             drawRoundedRect(cr, sx, sy, sw, sh, 16);
@@ -420,17 +492,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             const iw = Math.max(20, sw - innerPad * 2);
             const ih = Math.max(20, sh - innerPad * 2);
 
-            const cfg = getSurfaceConfig();
-            const layout = computeSurfaceLayout({
-                edgeWidthPercent: cfg.edgeWidthPercent,
-                deadzonePercent: cfg.deadzonePercent,
-                gridLayout: cfg.gridLayout,
-                leftEdgeAction: cfg.leftAction,
-                rightEdgeAction: cfg.rightAction,
-                topEdgeAction: cfg.topAction,
-                bottomEdgeAction: cfg.bottomAction,
-                gridActions: cfg.gridActions,
-            });
+            const layout = computeSurfaceLayout(getSurfaceConfig());
 
             // Draw edge strips
             const edges = Array.isArray(layout?.edges) ? layout.edges : [];
@@ -522,6 +584,17 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         previewBox.append(drawingArea);
         previewGroup.add(previewBox);
 
+        const shiftPreviewRow = new Adw.SwitchRow({
+            title: 'Preview Shift Layer',
+            subtitle: 'Temporarily display the secondary Shift-held tile grid in the preview above.',
+            active: false,
+        });
+        shiftPreviewRow.connect('notify::active', () => {
+            previewShiftLayer = shiftPreviewRow.get_active();
+            drawingArea.queue_draw();
+        });
+        previewGroup.add(shiftPreviewRow);
+
         const DEFAULT_LIVE_TEST_SUBTITLE = 'Disabled. Turn on to stream live pointer coordinates from the touchpad helper.';
         const liveTestRow = new Adw.SwitchRow({
             title: 'Live Finger Test',
@@ -588,6 +661,10 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                         }
                         drawingArea.queue_draw();
                     } else if (msg.type === 'status') {
+                        if (Number.isFinite(msg.aspectRatio) && msg.aspectRatio > 0) {
+                            previewAspectRatio = msg.aspectRatio;
+                            drawingArea.queue_draw();
+                        }
                         if (msg.layer === 1) {
                             const dev = msg.deviceName ? ` (${msg.deviceName})` : '';
                             liveTestRow.set_subtitle(`Connected to physical touchpad${dev} — touch to test.`);
@@ -681,13 +758,17 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         zoneGroup.add(gridTriggerRow);
 
         const tileRows = [];
+        const secondaryTileRows = [];
         let updatingGridActions = false;
+        let updatingSecondaryActions = false;
 
         const syncTileRows = () => {
             updatingGridActions = true;
+            updatingSecondaryActions = true;
             try {
                 const {count} = readGridCount(settings.get_string('grid-layout'));
                 const actions = settings.get_strv('grid-actions');
+                const secondary = settings.get_strv('secondary-grid-actions');
                 for (let i = 0; i < MAX_GRID_TILES; i++) {
                     const row = tileRows[i];
                     row.set_sensitive(i < count);
@@ -695,9 +776,17 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                     const idx = Math.max(0, gridSpecs.findIndex(spec => spec.id === actionId));
                     if (row.get_selected() !== idx)
                         row.set_selected(idx);
+
+                    const secRow = secondaryTileRows[i];
+                    secRow.set_sensitive(i < count);
+                    const secActionId = secondary[i] ?? 'none';
+                    const secIdx = Math.max(0, gridSpecs.findIndex(spec => spec.id === secActionId));
+                    if (secRow.get_selected() !== secIdx)
+                        secRow.set_selected(secIdx);
                 }
             } finally {
                 updatingGridActions = false;
+                updatingSecondaryActions = false;
             }
         };
 
@@ -721,12 +810,65 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             zoneGroup.add(row);
         }
 
+        const edgeTweaksExpander = new Adw.ExpanderRow({
+            title: 'Edge Direction &amp; Click Shortcuts',
+            subtitle: 'Invert individual slider directions or bind stationary click shortcuts to edges.',
+        });
+        for (const edge of EDGE_ROWS) {
+            const invertRow = new Adw.SwitchRow({
+                title: `Invert ${edge.title.toLowerCase()}`,
+                subtitle: 'Reverse the travel direction for this edge slider.',
+            });
+            settings.bind(edge.invertKey, invertRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+            edgeTweaksExpander.add_row(invertRow);
+
+            const clickRow = this._createComboRow(
+                settings,
+                signalIds,
+                edge.clickKey,
+                `${edge.title} click shortcut`,
+                null,
+                gridSpecs
+            );
+            edgeTweaksExpander.add_row(clickRow);
+        }
+        zoneGroup.add(edgeTweaksExpander);
+
+        const shiftLayerExpander = new Adw.ExpanderRow({
+            title: 'Shift Layer Tiles (Secondary Grid)',
+            subtitle: 'Alternate grid actions activated while holding Shift inside the overlay.',
+        });
+        for (let i = 0; i < MAX_GRID_TILES; i++) {
+            const model = new Gtk.StringList({strings: gridSpecs.map(spec => spec.label)});
+            const row = new Adw.ComboRow({
+                title: `Shift Tile ${i + 1}`,
+                model,
+            });
+            row.connect('notify::selected', () => {
+                if (updatingSecondaryActions)
+                    return;
+                const selectedIdx = row.get_selected();
+                const chosen = gridSpecs[selectedIdx]?.id ?? 'none';
+                const current = settings.get_strv('secondary-grid-actions');
+                const next = Array.from({length: MAX_GRID_TILES}, (_v, idx) => current[idx] ?? 'none');
+                next[i] = chosen;
+                settings.set_strv('secondary-grid-actions', next);
+            });
+            secondaryTileRows.push(row);
+            shiftLayerExpander.add_row(row);
+        }
+        zoneGroup.add(shiftLayerExpander);
+
         syncTileRows();
         signalIds.push(settings.connect('changed::grid-layout', () => {
             syncTileRows();
             drawingArea.queue_draw();
         }));
         signalIds.push(settings.connect('changed::grid-actions', () => {
+            syncTileRows();
+            drawingArea.queue_draw();
+        }));
+        signalIds.push(settings.connect('changed::secondary-grid-actions', () => {
             syncTileRows();
             drawingArea.queue_draw();
         }));
@@ -780,6 +922,10 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                         return;
                     if (msg.type === 'probe') {
                         receivedResult = true;
+                        if (Number.isFinite(msg.aspectRatio) && msg.aspectRatio > 0) {
+                            previewAspectRatio = msg.aspectRatio;
+                            drawingArea.queue_draw();
+                        }
                         const statusText = this._formatProbeStatus(msg);
                         probeRow.set_subtitle(statusText);
                         if (probeClient) {

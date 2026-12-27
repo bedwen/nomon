@@ -78,6 +78,7 @@ export class ModalSessionService {
      * @param {(pressed: boolean, time: number) => void} [callbacks.onLayer2Click]
      * @param {(dx: number, dy: number, time: number) => void} [callbacks.onLayer2Scroll]
      * @param {(phase: string, fingers: number, dx: number, dy: number, time: number) => void} [callbacks.onLayer2Swipe]
+     * @param {(held: boolean) => void} [callbacks.onShiftChanged]
      */
     constructor(
         tracker,
@@ -91,6 +92,7 @@ export class ModalSessionService {
             onLayer2Click = null,
             onLayer2Scroll = null,
             onLayer2Swipe = null,
+            onShiftChanged = null,
         } = {}
     ) {
         this._tracker = tracker;
@@ -103,17 +105,23 @@ export class ModalSessionService {
         this._onLayer2Click = onLayer2Click;
         this._onLayer2Scroll = onLayer2Scroll;
         this._onLayer2Swipe = onLayer2Swipe;
+        this._onShiftChanged = onShiftChanged;
         this._touchpadSettings = this._openTouchpadSettings();
 
         this._grab = null;
         this._sessionScope = null;
         this._idleTimerId = 0;
+        this._reacquireTimerId = 0;
         this._cursorInhibited = false;
         this._hasSavedPointer = false;
         this._savedX = 0;
         this._savedY = 0;
         this._lastPointerX = null;
         this._lastPointerY = null;
+        this._shiftHeld = false;
+        this._hudActor = null;
+        this._primaryMod = 0;
+        this._virtualKeyboard = null;
         this._disposed = false;
 
         this._tracker.addCleanup(() => {
@@ -127,6 +135,8 @@ export class ModalSessionService {
             this._onLayer2Click = null;
             this._onLayer2Scroll = null;
             this._onLayer2Swipe = null;
+            this._onShiftChanged = null;
+            this._virtualKeyboard = null;
             this._touchpadSettings = null;
             this._settings = null;
         });
@@ -136,7 +146,7 @@ export class ModalSessionService {
      * @returns {boolean}
      */
     get isOpen() {
-        return this._grab !== null;
+        return this._sessionScope !== null && !this._sessionScope.disposed;
     }
 
     /**
@@ -197,12 +207,23 @@ export class ModalSessionService {
         this._sessionScope = scope;
 
         const primaryMod = primaryModifier(bindingMask);
+        this._hudActor = hudActor;
+        this._primaryMod = primaryMod;
+        this._shiftHeld = false;
 
         const handleKeyPress = event => {
             this.resetIdleTimer();
             const keyval = event?.get_key_symbol?.() ?? 0;
             if (keyval === Clutter.KEY_Escape) {
                 this._onEscape?.();
+                return Clutter.EVENT_STOP;
+            }
+
+            if ((keyval === Clutter.KEY_Shift_L || keyval === Clutter.KEY_Shift_R) &&
+                !(primaryMod & Clutter.ModifierType.SHIFT_MASK) &&
+                !this._shiftHeld) {
+                this._shiftHeld = true;
+                this._onShiftChanged?.(true);
                 return Clutter.EVENT_STOP;
             }
 
@@ -219,6 +240,11 @@ export class ModalSessionService {
             const keyCode = event?.get_key_code?.() ?? 0;
             const keyval = event?.get_key_symbol?.() ?? 0;
             const mods = global.get_pointer()[2] ?? 0;
+
+            if ((keyval === Clutter.KEY_Shift_L || keyval === Clutter.KEY_Shift_R) && this._shiftHeld) {
+                this._shiftHeld = false;
+                this._onShiftChanged?.(false);
+            }
 
             const released = primaryMod !== 0
                 ? ((mods & primaryMod) === 0 || isModifierKeyvalForMask(keyval, primaryMod))
@@ -382,6 +408,86 @@ export class ModalSessionService {
     }
 
     /**
+     * Temporarily yield the modal grab, emit a layout-independent evdev key
+     * chord to the focused window via a virtual keyboard device, and re-acquire
+     * the modal grab cleanly.
+     *
+     * @param {Array<{timeUs: number, keycode: number, pressed: boolean}>} sequence
+     * @returns {boolean}
+     */
+    dispatchKeyChord(sequence) {
+        if (this._disposed || !this.isOpen || !this._hudActor || Main.sessionMode?.isLocked)
+            return false;
+        if (!Array.isArray(sequence) || sequence.length === 0)
+            return false;
+
+        if (!this._virtualKeyboard) {
+            try {
+                const seat = Clutter.get_default_backend?.()?.get_default_seat?.();
+                if (seat && typeof seat.create_virtual_device === 'function')
+                    this._virtualKeyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+            } catch {
+                this._virtualKeyboard = null;
+            }
+        }
+
+        const vk = this._virtualKeyboard;
+        if (!vk || typeof vk.notify_key !== 'function')
+            return false;
+
+        const oldGrab = this._grab;
+        if (oldGrab) {
+            this._grab = null;
+            try {
+                Main.popModal(oldGrab);
+            } catch {
+                // Grab already popped
+            }
+        }
+
+        try {
+            for (const step of sequence) {
+                vk.notify_key(
+                    step.timeUs,
+                    step.keycode,
+                    step.pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED
+                );
+            }
+        } catch {
+            // Virtual keyboard emit failed
+        }
+
+        const scope = this._sessionScope;
+        const hudActor = this._hudActor;
+        const primaryMod = this._primaryMod;
+        if (scope && !scope.disposed && hudActor) {
+            if (this._reacquireTimerId) {
+                scope.removeSource(this._reacquireTimerId);
+                this._reacquireTimerId = 0;
+            }
+            this._reacquireTimerId = scope.timeout(35, () => {
+                this._reacquireTimerId = 0;
+                if (this._disposed || !this._sessionScope || this._sessionScope !== scope || Main.sessionMode?.isLocked)
+                    return false;
+                try {
+                    this._grab = Main.pushModal(hudActor, {actionMode: Shell.ActionMode.POPUP});
+                } catch {
+                    this._grab = null;
+                }
+                if (!this._grab) {
+                    this.close();
+                    this._onEscape?.();
+                    return false;
+                }
+                if (primaryMod !== 0 && ((global.get_pointer()[2] ?? 0) & primaryMod) === 0)
+                    this._onTriggerRelease?.();
+                return false;
+            });
+        }
+        return true;
+    }
+
+    /**
      * Idempotently release the modal grab, restore the cursor and saved pointer
      * coordinates once, and dispose session-scoped signals and timers.
      */
@@ -396,10 +502,14 @@ export class ModalSessionService {
         this._grab = null;
         this._sessionScope = null;
         this._idleTimerId = 0;
+        this._reacquireTimerId = 0;
         this._cursorInhibited = false;
         this._hasSavedPointer = false;
         this._lastPointerX = null;
         this._lastPointerY = null;
+        this._shiftHeld = false;
+        this._hudActor = null;
+        this._primaryMod = 0;
 
         if (sessionScope)
             sessionScope.dispose();

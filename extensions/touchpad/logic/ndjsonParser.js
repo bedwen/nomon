@@ -111,13 +111,21 @@ export function parseHelperMessage(line) {
             return null;
         if (typeof msg.reason !== 'string')
             return null;
-        return {
+        if (msg.aspectRatio !== undefined && msg.aspectRatio !== null) {
+            if (typeof msg.aspectRatio !== 'number' || !Number.isFinite(msg.aspectRatio) ||
+                msg.aspectRatio < 0.5 || msg.aspectRatio > 4.0)
+                return null;
+        }
+        const result = {
             type: 'probe',
             foundNodes: Math.floor(msg.foundNodes),
             accessible: msg.accessible,
             deviceName: msg.deviceName,
             reason: msg.reason,
         };
+        if (msg.aspectRatio !== undefined && msg.aspectRatio !== null)
+            result.aspectRatio = msg.aspectRatio;
+        return result;
     }
 
     case 'status': {
@@ -127,6 +135,11 @@ export function parseHelperMessage(line) {
             return null;
         if (msg.reason !== undefined && typeof msg.reason !== 'string')
             return null;
+        if (msg.aspectRatio !== undefined && msg.aspectRatio !== null) {
+            if (typeof msg.aspectRatio !== 'number' || !Number.isFinite(msg.aspectRatio) ||
+                msg.aspectRatio < 0.5 || msg.aspectRatio > 4.0)
+                return null;
+        }
         const result = {
             type: 'status',
             layer: msg.layer,
@@ -135,6 +148,8 @@ export function parseHelperMessage(line) {
             result.deviceName = msg.deviceName;
         if (msg.reason !== undefined)
             result.reason = msg.reason;
+        if (msg.aspectRatio !== undefined && msg.aspectRatio !== null)
+            result.aspectRatio = msg.aspectRatio;
         return result;
     }
 

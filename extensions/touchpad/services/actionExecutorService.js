@@ -11,6 +11,7 @@ import {createAudioActions} from './actions/audioActions.js';
 import {createBrightnessActions} from './actions/brightnessActions.js';
 import {createDesktopToggleActions} from './actions/desktopToggleActions.js';
 import {createMprisActions} from './actions/mprisActions.js';
+import {createNomonEcosystemActions} from './actions/nomonEcosystemActions.js';
 import {createWindowShellActions} from './actions/windowShellActions.js';
 
 export class ActionExecutorService {
@@ -19,17 +20,23 @@ export class ActionExecutorService {
      * @param {import('gi://Gio').Settings|null} settings
      * @param {object} [options]
      * @param {(() => void)|null} [options.onRequestCloseModal=null]
+     * @param {((sequence: Array<{timeUs: number, keycode: number, pressed: boolean}>) => void)|null} [options.onDispatchKeyChord=null]
      */
-    constructor(tracker, settings, {onRequestCloseModal = null} = {}) {
+    constructor(tracker, settings, {onRequestCloseModal = null, onDispatchKeyChord = null} = {}) {
         this._tracker = tracker;
         this._registry = new ActionRegistry();
+        this._ecosystemHandler = createNomonEcosystemActions({
+            tracker,
+            onRequestCloseModal,
+        });
 
         const handlers = [
             createAudioActions(),
             createBrightnessActions({tracker, settings}),
             createDesktopToggleActions(),
-            createWindowShellActions({onRequestCloseModal}),
+            createWindowShellActions({onRequestCloseModal, onDispatchKeyChord}),
             createMprisActions({tracker}),
+            this._ecosystemHandler,
         ];
 
         for (const handler of handlers)
@@ -37,7 +44,16 @@ export class ActionExecutorService {
 
         this._tracker.addCleanup(() => {
             this._registry.dispose();
+            this._ecosystemHandler = null;
         });
+    }
+
+    /**
+     * Trigger async state refreshes for D-Bus companion actions (e.g. Focus).
+     * @param {(() => void)|null} [onUpdated=null]
+     */
+    refreshAsyncStates(onUpdated = null) {
+        this._ecosystemHandler?.refreshAsyncStates?.(onUpdated);
     }
 
     /**

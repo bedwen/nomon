@@ -15,6 +15,7 @@
 
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -78,6 +79,7 @@ export class WindowInsetService {
         windowManager = global.window_manager,
         layoutManager = Main.layoutManager,
         getEnvironmentClearances = null,
+        getStageScaleFactor = null,
         animateWindow = null,
         onManualTile = null,
     } = {}) {
@@ -87,6 +89,7 @@ export class WindowInsetService {
         this._windowManager = windowManager;
         this._layoutManager = layoutManager;
         this._getEnvironmentClearances = getEnvironmentClearances;
+        this._getStageScaleFactor = getStageScaleFactor;
         this._animateWindow = animateWindow;
         this._onManualTile = onManualTile;
 
@@ -383,8 +386,30 @@ export class WindowInsetService {
             this._preMaximizeBounds.set(metaWindow, rect);
     }
 
+    _readStageScaleFactor() {
+        if (typeof this._getStageScaleFactor === 'function') {
+            try {
+                const factor = this._getStageScaleFactor();
+                return Number.isFinite(factor) && factor > 0 ? factor : null;
+            } catch {
+                return null;
+            }
+        }
+        try {
+            const stage = globalThis.global?.stage ?? null;
+            if (!stage || isObjectDisposed(stage))
+                return null;
+            const factor = St.ThemeContext?.get_for_stage?.(stage)?.scale_factor;
+            return Number.isFinite(factor) && factor > 0 ? factor : null;
+        } catch {
+            return null;
+        }
+    }
+
     _getMonitorScale(monitorIndex) {
-        return getMonitorScale(this._layoutManager, this._display, monitorIndex);
+        return getMonitorScale(this._layoutManager, this._display, monitorIndex, {
+            stageScaleFactor: this._readStageScaleFactor(),
+        });
     }
 
     _getMonitorContext(metaWindow) {
