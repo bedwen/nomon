@@ -571,4 +571,149 @@ describe('shared/packageUpdateService.js - Distro CLI Fallbacks, Extensions & So
         assertEqual(cliFailRes.cacheQueryFailed, true);
         assert(cliFailRes.cacheHint.includes('query failed'), `Expected CLI failure hint, got: ${cliFailRes.cacheHint}`);
     });
+
+    test('checkSpecs() treats non-success PackageKit Finished exit codes and malformed payloads as failures and falls back to distro CLI', async () => {
+        const spec = [SAMPLE_SPECS[0]];
+
+        for (const badPayload of [
+            new GLib.Variant('(uu)', [2, 10]), // PK_EXIT_ENUM_FAILED
+            new GLib.Variant('(uu)', [3, 10]), // PK_EXIT_ENUM_CANCELLED
+            null,
+            {
+                deepUnpack() {
+                    throw new Error('corrupt Finished payload');
+                },
+            },
+        ]) {
+            const bus = new StubSystemBus();
+            const txPath = '/failed_tx';
+            const commandsRun = [];
+
+            const service = new PackageUpdateService({
+                systemBus: bus,
+                pkTimeoutMs: 500,
+                findProgramInPath: name => (name === 'gs' || name === 'apt' ? `/usr/bin/${name}` : null),
+                execCommandFn: async argv => {
+                    commandsRun.push(argv[0]);
+                    if (argv[0] === 'gs')
+                        return {ok: true, exitStatus: 0, stdout: '10.02.0\n', stderr: ''};
+                    return {
+                        ok: true,
+                        exitStatus: 0,
+                        stdout: 'Listing... Done\nghostscript/noble-updates 10.03.1 amd64 [upgradable from: 10.02.0]\n',
+                        stderr: '',
+                    };
+                },
+                dbusCallFn: async (_busName, _objectPath, _iface, method) => {
+                    if (method === 'CreateTransaction')
+                        return new GLib.Variant('(o)', [txPath]);
+                    if (method === 'GetUpdates') {
+                        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                            bus.emitSignal('Finished', txPath, badPayload);
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    }
+                    return null;
+                },
+            });
+
+            const res = await service.checkSpecs(spec);
+            assertEqual(res.backend, 'apt', 'Non-success PackageKit exit code must trigger distro CLI fallback');
+            assert(commandsRun.includes('apt'), 'Expected apt fallback to execute');
+            assertEqual(res.reports[0].status, 'update-available');
+            assertEqual(res.pendingCount, 1);
+            assertEqual(bus.subscriptions.size, 0);
+        }
+
+        // When no distro CLI fallback exists, non-success PackageKit Finished sets cacheQueryFailed = true
+        const busNoCli = new StubSystemBus();
+        const noCliSvc = new PackageUpdateService({
+            systemBus: busNoCli,
+            pkTimeoutMs: 500,
+            findProgramInPath: name => (name === 'gs' ? '/usr/bin/gs' : null),
+            execCommandFn: async () => ({ok: true, exitStatus: 0, stdout: '10.02.1\n', stderr: ''}),
+            dbusCallFn: async (_b, _p, _i, method) => {
+                if (method === 'CreateTransaction')
+                    return new GLib.Variant('(o)', ['/fail_no_cli']);
+                if (method === 'GetUpdates') {
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        busNoCli.emitSignal('Finished', '/fail_no_cli', new GLib.Variant('(uu)', [2, 5]));
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+                return null;
+            },
+        });
+        const noCliRes = await noCliSvc.checkSpecs(spec);
+        assertEqual(noCliRes.backend, 'local-only');
+        assertEqual(noCliRes.cacheQueryFailed, true);
+    });
+
+    test('distro CLI fallbacks set LC_ALL=C and LANG=C for locale-safe parsing', async () => {
+        const spec = [SAMPLE_SPECS[0]];
+        const cases = [
+            {
+                bin: 'apt',
+                res: {
+                    ok: true,
+                    exitStatus: 0,
+                    stdout: 'Listing... Done\nghostscript/noble-updates 10.03.1 amd64 [upgradable from: 10.02.0]\n',
+                    stderr: '',
+                },
+            },
+            {
+                bin: 'dnf',
+                res: {
+                    ok: false,
+                    exitStatus: 100,
+                    stdout: 'ghostscript.x86_64   10.03.1-1.fc41   updates\n',
+                    stderr: '',
+                },
+            },
+            {
+                bin: 'pacman',
+                res: {
+                    ok: true,
+                    exitStatus: 0,
+                    stdout: 'ghostscript 10.02.0-1 -> 10.03.1-1\n',
+                    stderr: '',
+                },
+            },
+            {
+                bin: 'zypper',
+                res: {
+                    ok: true,
+                    exitStatus: 0,
+                    stdout:
+                        'S | Repository | Name | Current Version | Available Version | Arch\n' +
+                        '--+------------+------+-----------------+-------------------+-----\n' +
+                        'v | repo-oss   | ghostscript | 10.02.0-1.1 | 10.03.1-1.1 | x86_64\n',
+                    stderr: '',
+                },
+            },
+        ];
+
+        for (const tc of cases) {
+            let capturedEnv = null;
+            const svc = new PackageUpdateService({
+                systemBus: null,
+                findProgramInPath: name => (name === tc.bin || name === 'gs' ? `/usr/bin/${name}` : null),
+                execCommandFn: async (argv, options) => {
+                    if (argv[0] === 'gs')
+                        return {ok: true, exitStatus: 0, stdout: '10.02.0\n', stderr: ''};
+                    capturedEnv = options?.env ?? null;
+                    return tc.res;
+                },
+            });
+
+            const result = await svc.checkSpecs(spec);
+            assertEqual(result.backend, tc.bin);
+            assertEqual(result.reports[0].status, 'update-available');
+            assertDeepEqual(
+                capturedEnv,
+                {LC_ALL: 'C', LANG: 'C'},
+                `${tc.bin} fallback must enforce C locale environment`
+            );
+        }
+    });
 });

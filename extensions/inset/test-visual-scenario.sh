@@ -25,7 +25,9 @@ DEMO_PID_4=0
 
 inset_cleanup() {
     for pid in "$DEMO_PID_1" "$DEMO_PID_2" "$DEMO_PID_3" "$DEMO_PID_4"; do
-        [[ "$pid" != "0" ]] && kill "$pid" 2>/dev/null || true
+        if [[ "$pid" != "0" ]]; then
+            kill "$pid" 2>/dev/null || true
+        fi
     done
     rm -f "$DEMO_APP_1" "$DEMO_APP_2" "$DEMO_APP_3" "$DEMO_APP_4"
 }

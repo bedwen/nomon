@@ -31,10 +31,27 @@ const PK_BUS_NAME = 'org.freedesktop.PackageKit';
 const PK_ROOT_PATH = '/org/freedesktop/PackageKit';
 const PK_ROOT_IFACE = 'org.freedesktop.PackageKit';
 const PK_TX_IFACE = 'org.freedesktop.PackageKit.Transaction';
+const PK_EXIT_ENUM_SUCCESS = 1;
+
+const CLI_LOCALE_ENV = Object.freeze({LC_ALL: 'C', LANG: 'C'});
 
 const DEFAULT_PK_CREATE_TIMEOUT_MS = 4000;
 const DEFAULT_PK_GET_UPDATES_TIMEOUT_MS = 5000;
 const DEFAULT_PK_TOTAL_TIMEOUT_MS = 6000;
+
+function execCommandWithEnv(argv, options = {}) {
+    const {env = null, ...rest} = options ?? {};
+    if (env && typeof env === 'object') {
+        const pairs = Object.entries(env)
+            .filter(([k, v]) => typeof k === 'string' && k.length > 0 && v !== undefined && v !== null)
+            .map(([k, v]) => `${k}=${String(v)}`);
+        if (pairs.length > 0) {
+            const envBin = GLib.find_program_in_path('env') ?? '/usr/bin/env';
+            return execCommand([envBin, ...pairs, ...argv], rest);
+        }
+    }
+    return execCommand(argv, rest);
+}
 
 const CACHE_STAMP_PATHS = Object.freeze({
     apt: [
@@ -279,9 +296,21 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
             txPath,
             null,
             Gio.DBusSignalFlags.NONE,
-            () => {
+            (_conn, _sender, _path, _iface, _signal, params) => {
                 if (settled || cancellable?.is_cancelled())
                     return;
+                let exitCode = null;
+                try {
+                    const unpacked = params?.deepUnpack?.();
+                    if (Array.isArray(unpacked) && unpacked.length > 0)
+                        exitCode = unpacked[0];
+                } catch {
+                    exitCode = null;
+                }
+                if (exitCode !== PK_EXIT_ENUM_SUCCESS) {
+                    done(null, false);
+                    return;
+                }
                 done(parsePackageKitUpdates(entries), false);
             }
         );
@@ -328,7 +357,7 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
  */
 async function queryDistroCliCacheOnly(cancellable = null, deps = {}) {
     const findProgram = deps.findProgramInPath ?? (name => GLib.find_program_in_path(name));
-    const runCommand = deps.execCommandFn ?? execCommand;
+    const runCommand = deps.execCommandFn ?? execCommandWithEnv;
     let attempted = false;
 
     if (cancellable?.is_cancelled())
@@ -337,7 +366,10 @@ async function queryDistroCliCacheOnly(cancellable = null, deps = {}) {
     if (findProgram('apt')) {
         attempted = true;
         try {
-            const res = await runCommand(['apt', 'list', '--upgradable'], {cancellable, timeoutMs: 8000});
+            const res = await runCommand(
+                ['apt', 'list', '--upgradable'],
+                {cancellable, timeoutMs: 8000, env: CLI_LOCALE_ENV}
+            );
             if (res.ok)
                 return {backend: 'apt', updates: parseAptUpgradable(res.stdout), failed: false};
         } catch {
@@ -352,7 +384,10 @@ async function queryDistroCliCacheOnly(cancellable = null, deps = {}) {
         attempted = true;
         try {
             // dnf check-update exits with 100 when updates are available, 0 when none
-            const res = await runCommand(['dnf', 'check-update', '--cacheonly', '-q'], {cancellable, timeoutMs: 8000});
+            const res = await runCommand(
+                ['dnf', 'check-update', '--cacheonly', '-q'],
+                {cancellable, timeoutMs: 8000, env: CLI_LOCALE_ENV}
+            );
             if (res.exitStatus === 0 || res.exitStatus === 100)
                 return {backend: 'dnf', updates: parseDnfCheckUpdate(res.stdout), failed: false};
         } catch {
@@ -366,7 +401,10 @@ async function queryDistroCliCacheOnly(cancellable = null, deps = {}) {
     if (findProgram('pacman')) {
         attempted = true;
         try {
-            const res = await runCommand(['pacman', '-Qu'], {cancellable, timeoutMs: 6000});
+            const res = await runCommand(
+                ['pacman', '-Qu'],
+                {cancellable, timeoutMs: 6000, env: CLI_LOCALE_ENV}
+            );
             // pacman -Qu exits 0 when updates exist, 1 when up to date
             if (res.exitStatus === 0 || res.exitStatus === 1)
                 return {backend: 'pacman', updates: parsePacmanQu(res.stdout), failed: false};
@@ -383,7 +421,7 @@ async function queryDistroCliCacheOnly(cancellable = null, deps = {}) {
         try {
             const res = await runCommand(
                 ['zypper', '--non-interactive', '--no-refresh', 'list-updates'],
-                {cancellable, timeoutMs: 8000}
+                {cancellable, timeoutMs: 8000, env: CLI_LOCALE_ENV}
             );
             if (res.ok)
                 return {backend: 'zypper', updates: parseZypperUpdates(res.stdout), failed: false};
@@ -527,7 +565,7 @@ export class PackageUpdateService {
         this._deps = {
             getSystemBus: hasSystemBus ? () => options.systemBus : () => Gio.DBus.system,
             dbusCallFn: options.dbusCallFn ?? dbusCall,
-            execCommandFn: options.execCommandFn ?? execCommand,
+            execCommandFn: options.execCommandFn ?? execCommandWithEnv,
             findProgramInPath: options.findProgramInPath ?? (name => GLib.find_program_in_path(name)),
             pkTimeoutMs: options.pkTimeoutMs ?? DEFAULT_PK_TOTAL_TIMEOUT_MS,
             pkCreateTimeoutMs: options.pkCreateTimeoutMs ?? DEFAULT_PK_CREATE_TIMEOUT_MS,

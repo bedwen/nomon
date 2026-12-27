@@ -14,8 +14,23 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
-import {execCommand} from '../shared/async.js';
-import {assert, assertEqual, describe, test} from './harness.js';
+import {
+    deleteFileNoFollowAsync,
+    execCommand,
+    isRealDirectoryAsync,
+    isSafeRegularFileAsync,
+    readBytesFile,
+    setModeNoFollowAsync,
+} from '../shared/async.js';
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    assertRejects,
+    assertThrows,
+    describe,
+    test,
+} from './harness.js';
 
 const ROOT_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_path();
 const DEV_SH = GLib.build_filenamev([ROOT_DIR, 'scripts', 'dev.sh']);
@@ -239,6 +254,18 @@ describe('GitHub Actions Workflow Hardening & Tag Regex', () => {
             /uses:\s*actions\/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+persist-credentials:\s*false/.test(ciWf),
             'ci.yml actions/checkout step must set persist-credentials: false'
         );
+        assert(
+            /concurrency:\n\s+group:\s*\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.ref\s*\}\}\n\s+cancel-in-progress:\s*\$\{\{\s*github\.ref != 'refs\/heads\/main'\s*\}\}/.test(ciWf),
+            'ci.yml must configure top-level concurrency with cancel-in-progress on non-main refs'
+        );
+        assert(
+            /timeout-minutes:\s*\d+/.test(ciWf),
+            'ci.yml jobs must specify explicit timeout-minutes'
+        );
+        assert(
+            ciWf.includes('./scripts/check.sh --strict'),
+            'ci.yml must run ./scripts/check.sh --strict'
+        );
 
         const releaseWf = readRepoFile('.github', 'workflows', 'release-zips.yml');
         const expectedPattern = '^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$';
@@ -455,6 +482,75 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
             ].join('\n'));
         });
         assertEqual(pinnedDockerRes.ok, true, `Gate 3 must accept sha256-pinned docker:// uses: ${pinnedDockerRes.stdout}`);
+
+        // 8. Tightened expression injection checks: github.base_ref, github.ref_name, bracket notation, and run: |2
+        for (const expr of [
+            '${{ github.base_ref }}',
+            '${{ github.ref_name }}',
+            "${{ github.event['pull_request'].title }}",
+            "${{ inputs['tag'] }}",
+        ]) {
+            const badExprRes = await runCheckInSandbox(root => {
+                writeFile(GLib.build_filenamev([root, '.github', 'workflows', 'bad-expr.yml']), [
+                    'name: Bad Expr',
+                    'on: [pull_request]',
+                    'permissions:',
+                    '  contents: read',
+                    'jobs:',
+                    '  test:',
+                    '    runs-on: ubuntu-latest',
+                    '    steps:',
+                    `      - uses: ${PINNED_CHECKOUT}`,
+                    '        with:',
+                    '          persist-credentials: false',
+                    '      - run: |2',
+                    `          echo "${expr}"`,
+                    '',
+                ].join('\n'));
+            });
+            assertEqual(badExprRes.ok, false, `Gate 3 must reject ${expr} in run: |2 block`);
+            assert(badExprRes.stdout.includes('Unsafe expression interpolation in run: block'));
+        }
+    });
+
+    test('check.sh --strict fails loudly when required tools (including node for OPSEC) are missing', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-check-strict-XXXXXX');
+        const emptyBin = GLib.build_filenamev([tmpRoot, 'empty-bin']);
+        try {
+            const checkContent = readRepoFile('scripts', 'check.sh');
+            const tmpCheck = GLib.build_filenamev([tmpRoot, 'scripts', 'check.sh']);
+            writeFile(tmpCheck, checkContent, true);
+            GLib.mkdir_with_parents(emptyBin, 0o700);
+
+            // Symlink only essential POSIX utilities (no node, no shellcheck, no gjs, no glib-compile-schemas)
+            for (const cmd of ['bash', 'dirname', 'find', 'sort', 'grep', 'sed', 'awk', 'cat', 'mktemp', 'rm', 'basename']) {
+                const found = GLib.find_program_in_path(cmd);
+                if (found)
+                    Gio.File.new_for_path(GLib.build_filenamev([emptyBin, cmd])).make_symbolic_link(found, null);
+            }
+
+            const strictRes = await execCommand([
+                '/usr/bin/env',
+                `PATH=${emptyBin}`,
+                tmpCheck,
+                '--strict',
+            ]);
+            assertEqual(strictRes.ok, false, 'check.sh --strict must fail when required tools are missing');
+            assert(
+                strictRes.stdout.includes('Required tool missing in --strict mode: node'),
+                `Expected missing node error in --strict mode, got:\n${strictRes.stdout}`
+            );
+            assert(
+                strictRes.stdout.includes('[ERROR] Skipping repo-wide OPSEC scan (node is not installed).'),
+                `Expected OPSEC scan error when node is missing in --strict mode, got:\n${strictRes.stdout}`
+            );
+            assert(
+                strictRes.stdout.includes('Required tool missing in --strict mode: shellcheck'),
+                `Expected missing shellcheck error in --strict mode, got:\n${strictRes.stdout}`
+            );
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
     });
 
     test('Gate 2 enforces secret scanning with zero file exclusions (including scanner scripts)', async () => {
@@ -472,34 +568,58 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
         );
     });
 
-    test('all scripts/*.sh python3 -c invocations include isolated mode flag -I', () => {
-        const scriptsDir = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'scripts']));
-        const enumerator = scriptsDir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-        let checked = 0;
-        let child;
-        try {
-            while ((child = enumerator.next_file(null)) !== null) {
-                const name = child.get_name();
-                if (!name.endsWith('.sh'))
-                    continue;
-                checked += 1;
-                const content = readRepoFile('scripts', name);
-                assert(
-                    !/\bpython3[ \t]+-c\b/.test(content),
-                    `scripts/${name} must not invoke unisolated 'python3 -c' (use 'python3 -I -c')`
-                );
-                const pyCalls = content.match(/\bpython3(?:[ \t]+-[A-Za-z0-9-]+)*[ \t]+-c\b/g) || [];
-                for (const call of pyCalls) {
-                    assert(
-                        /(?:^|[ \t])-[A-Za-z]*I\b/.test(call),
-                        `scripts/${name} python3 invocation missing -I flag: ${call}`
-                    );
+    test('all shell scripts and Makefile python3 invocations include isolated mode flag -I and local-only site bind', () => {
+        const collectShellFiles = (dirPath, out) => {
+            const dir = Gio.File.new_for_path(dirPath);
+            if (!dir.query_exists(null))
+                return;
+            const enumerator = dir.enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            let child;
+            try {
+                while ((child = enumerator.next_file(null)) !== null) {
+                    const name = child.get_name();
+                    const fullPath = GLib.build_filenamev([dirPath, name]);
+                    if (child.get_file_type() === Gio.FileType.DIRECTORY)
+                        collectShellFiles(fullPath, out);
+                    else if (name.endsWith('.sh'))
+                        out.push(fullPath);
                 }
+            } finally {
+                enumerator.close(null);
             }
-        } finally {
-            enumerator.close(null);
+        };
+
+        const targets = [];
+        collectShellFiles(GLib.build_filenamev([ROOT_DIR, 'scripts']), targets);
+        collectShellFiles(GLib.build_filenamev([ROOT_DIR, 'extensions']), targets);
+        const preCommitPath = GLib.build_filenamev([ROOT_DIR, '.githooks', 'pre-commit']);
+        if (Gio.File.new_for_path(preCommitPath).query_exists(null))
+            targets.push(preCommitPath);
+        targets.push(GLib.build_filenamev([ROOT_DIR, 'Makefile']));
+
+        assert(targets.length > 0, 'Expected shell scripts and Makefile to scan');
+        for (const filePath of targets) {
+            const rel = filePath.startsWith(`${ROOT_DIR}/`) ? filePath.slice(ROOT_DIR.length + 1) : filePath;
+            const [, bytes] = Gio.File.new_for_path(filePath).load_contents(null);
+            const content = new TextDecoder('utf-8').decode(bytes);
+            assert(
+                !/\bpython3?[ \t]+-[cm]\b/.test(content),
+                `${rel} must not invoke unisolated 'python3 -c/-m' (use 'python3 -I -c/-m')`
+            );
+            const pyCalls = content.match(/\bpython3?(?:[ \t]+-[A-Za-z0-9-]+)*[ \t]+-[cm]\b/g) || [];
+            for (const call of pyCalls) {
+                assert(
+                    /(?:^|[ \t])-[A-Za-z]*I\b/.test(call),
+                    `${rel} python invocation missing -I flag: ${call}`
+                );
+            }
         }
-        assert(checked > 0, 'Expected at least one scripts/*.sh file');
+
+        const makefileSrc = readRepoFile('Makefile');
+        assert(
+            /site:\n\t@python3 -I -m http\.server 8080 --bind 127\.0\.0\.1 --directory "\$\(ROOT_DIR\)\/docs"/.test(makefileSrc),
+            'Makefile site target must invoke python3 -I -m http.server 8080 --bind 127.0.0.1'
+        );
     });
 
     test('Gate 4 rejects /bin/sh, /bin/bash, dash, and zsh with -c in string and argv forms', async () => {
@@ -689,5 +809,104 @@ describe('Docs Static Security Scanner (scripts/check-docs.mjs)', () => {
         });
         assertEqual(fragmentRes.ok, false, 'check-docs must reject createContextualFragment');
         assert(fragmentRes.stderr.includes('createContextualFragment'));
+    });
+});
+
+describe('shared/async.js - Symlink-Safe File Helpers', () => {
+    test('isRealDirectoryAsync, isSafeRegularFileAsync, setModeNoFollowAsync, readBytesFile, and deleteFileNoFollowAsync refuse symlinks', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-async-symlink-XXXXXX');
+        try {
+            const realSubdir = GLib.build_filenamev([tmpDir, 'real-dir']);
+            const linkToDir = GLib.build_filenamev([tmpDir, 'link-dir']);
+            const realFile = GLib.build_filenamev([tmpDir, 'real.txt']);
+            const linkToFile = GLib.build_filenamev([tmpDir, 'link.txt']);
+
+            GLib.mkdir_with_parents(realSubdir, 0o755);
+            writeFile(realFile, 'hello-nomon');
+            GLib.chmod(realFile, 0o644);
+            Gio.File.new_for_path(linkToDir).make_symbolic_link(realSubdir, null);
+            Gio.File.new_for_path(linkToFile).make_symbolic_link(realFile, null);
+
+            // isRealDirectoryAsync
+            assertEqual(await isRealDirectoryAsync(realSubdir), true);
+            assertEqual(await isRealDirectoryAsync(linkToDir), false);
+            assertEqual(await isRealDirectoryAsync(realFile), false);
+            assertEqual(await isRealDirectoryAsync(GLib.build_filenamev([tmpDir, 'missing'])), false);
+
+            // isSafeRegularFileAsync
+            assertEqual(await isSafeRegularFileAsync(realFile, 64), true);
+            assertEqual(await isSafeRegularFileAsync(realFile, 4), false);
+            assertEqual(await isSafeRegularFileAsync(linkToFile, 64), false);
+            assertEqual(await isSafeRegularFileAsync(realSubdir, 64), false);
+
+            // setModeNoFollowAsync
+            assertEqual(await setModeNoFollowAsync(realFile, 0o600), true);
+            const modeInfo = Gio.File.new_for_path(realFile).query_info(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            assertEqual(modeInfo.get_attribute_uint32('unix::mode') & 0o777, 0o600);
+            await assertRejects(
+                () => setModeNoFollowAsync(linkToFile, 0o644),
+                /symbolic link/i,
+                'setModeNoFollowAsync must reject symbolic links'
+            );
+
+            // readBytesFile with noFollowSymlinks: true
+            const bytes = await readBytesFile(realFile, {noFollowSymlinks: true, maxBytes: 64});
+            assertEqual(new TextDecoder('utf-8').decode(bytes), 'hello-nomon');
+            await assertRejects(
+                () => readBytesFile(linkToFile, {noFollowSymlinks: true, maxBytes: 64}),
+                /symbolic link/i,
+                'readBytesFile(noFollowSymlinks: true) must reject symbolic links'
+            );
+
+            // deleteFileNoFollowAsync
+            assertEqual(await deleteFileNoFollowAsync(linkToFile), false);
+            assertEqual(await deleteFileNoFollowAsync(realSubdir), false);
+            assertEqual(Gio.File.new_for_path(realFile).query_exists(null), true, 'Target file must remain untouched when symlink deletion is refused');
+            assertEqual(await deleteFileNoFollowAsync(realFile), true);
+            assertEqual(Gio.File.new_for_path(realFile).query_exists(null), false);
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+});
+
+describe('tests/harness.js - assertDeepEqual Edge Cases', () => {
+    test('properly compares Date, RegExp, Error, TypedArrays, and DataView instances', () => {
+        // Date
+        assertDeepEqual(new Date(1700000000000), new Date(1700000000000));
+        assertDeepEqual(new Date(NaN), new Date(NaN));
+        assertThrows(() => assertDeepEqual(new Date(1000), new Date(2000)));
+        assertThrows(() => assertDeepEqual(new Date(1000), {}));
+
+        // RegExp
+        assertDeepEqual(/abc/gi, /abc/gi);
+        assertThrows(() => assertDeepEqual(/abc/g, /abc/i));
+        assertThrows(() => assertDeepEqual(/abc/g, /def/g));
+        assertThrows(() => assertDeepEqual(/abc/, {}));
+
+        // Error
+        assertDeepEqual(new Error('boom'), new Error('boom'));
+        assertDeepEqual(new TypeError('bad'), new TypeError('bad'));
+        assertThrows(() => assertDeepEqual(new Error('boom'), new Error('other')));
+        assertThrows(() => assertDeepEqual(new Error('bad'), new TypeError('bad')));
+        assertThrows(() => assertDeepEqual(new Error('boom'), {}));
+
+        // TypedArrays & DataView
+        assertDeepEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 3]));
+        assertDeepEqual(new Float64Array([NaN, 1.5]), new Float64Array([NaN, 1.5]));
+        assertThrows(() => assertDeepEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 4])));
+        assertThrows(() => assertDeepEqual(new Uint8Array([1, 2]), new Uint8Array([1, 2, 3])));
+        assertThrows(() => assertDeepEqual(new Uint8Array([1, 2]), new Int8Array([1, 2])));
+        assertThrows(() => assertDeepEqual(new Uint8Array([1, 2]), {}));
+
+        const dvA = new DataView(new Uint8Array([10, 20, 30]).buffer);
+        const dvB = new DataView(new Uint8Array([10, 20, 30]).buffer);
+        const dvC = new DataView(new Uint8Array([10, 20, 31]).buffer);
+        assertDeepEqual(dvA, dvB);
+        assertThrows(() => assertDeepEqual(dvA, dvC));
     });
 });

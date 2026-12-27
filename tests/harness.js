@@ -137,6 +137,45 @@ function deepEqual(a, b) {
     if (typeof a !== typeof b || a === null || b === null)
         return false;
 
+    if (a instanceof Date || b instanceof Date) {
+        if (!(a instanceof Date) || !(b instanceof Date))
+            return false;
+        return Object.is(a.getTime(), b.getTime());
+    }
+
+    if (a instanceof RegExp || b instanceof RegExp) {
+        if (!(a instanceof RegExp) || !(b instanceof RegExp))
+            return false;
+        return a.source === b.source && a.flags === b.flags;
+    }
+
+    if (a instanceof Error || b instanceof Error) {
+        if (!(a instanceof Error) || !(b instanceof Error))
+            return false;
+        return a.name === b.name && a.message === b.message;
+    }
+
+    if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+        if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b) || a.constructor !== b.constructor)
+            return false;
+        if (a instanceof DataView) {
+            if (a.byteLength !== b.byteLength)
+                return false;
+            for (let i = 0; i < a.byteLength; i++) {
+                if (a.getUint8(i) !== b.getUint8(i))
+                    return false;
+            }
+            return true;
+        }
+        if (a.length !== b.length)
+            return false;
+        for (let i = 0; i < a.length; i++) {
+            if (!Object.is(a[i], b[i]))
+                return false;
+        }
+        return true;
+    }
+
     if (Array.isArray(a) || Array.isArray(b)) {
         if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
             return false;
@@ -195,8 +234,21 @@ function deepEqual(a, b) {
 function formatValue(value) {
     if (typeof value === 'string')
         return JSON.stringify(value);
+    if (value instanceof Date)
+        return Number.isNaN(value.getTime()) ? 'Date(Invalid)' : `Date(${value.toISOString()})`;
     if (value instanceof RegExp)
         return value.toString();
+    if (value instanceof Error)
+        return `${value.name}(${JSON.stringify(value.message)})`;
+    if (ArrayBuffer.isView(value)) {
+        if (value instanceof DataView) {
+            const bytes = [];
+            for (let i = 0; i < value.byteLength; i++)
+                bytes.push(value.getUint8(i));
+            return `DataView([${bytes.join(', ')}])`;
+        }
+        return `${value.constructor.name}([${Array.from(value).join(', ')}])`;
+    }
     if (value instanceof Set)
         return `Set(${formatValue(Array.from(value))})`;
     if (value instanceof Map)
