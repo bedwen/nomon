@@ -1,5 +1,20 @@
 [
   {
+    "date": "2026-12-27",
+    "title": "File",
+    "description": "Added a configurable global keyboard shortcut (Super + Shift + F) to open or close the radial file action menu at the pointer location reliably across all Wayland and X11 windows, with inline validation in preferences."
+  },
+  {
+    "date": "2026-12-27",
+    "title": "Touchpad, Island & Inset",
+    "description": "Expanded Nomon Touchpad with activation modes, profile logic, and Nomon ecosystem actions; added album-art media accent coloring and refined Bluetooth, compact pill, and Shelf interactions in Island; and improved Inset window framing and preferences reliability."
+  },
+  {
+    "date": "2026-12-26",
+    "title": "Island, Clip, Inset & Manager",
+    "description": "Added a global Shelf shortcut (Super + Alt + S), event-driven Bluetooth badge, ambient media glow, and redesigned notification and Shelf slot cards in Island. Improved Clip dismissal and row actions, Wayland auto-tile tracking in Inset, Salah preferences, and Nomon Manager detail views."
+  },
+  {
     "date": "2026-12-26",
     "title": "Shelf",
     "description": "Fixed external Wayland drag-and-drop so files, text, and images dragged from other apps onto Nomon Island Shelf slots are reliably saved on release.",
