@@ -11,6 +11,7 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {groupNotificationsByApp} from '../logic/notificationGroupingLogic.js';
 import {measurePreferredHeight} from './viewUtils.js';
 
 const MAX_VISIBLE_ROWS = 3;
@@ -81,6 +82,7 @@ export class NotificationsSectionView {
         this._tracker.addCleanup(() => {
             for (const slot of this._rowPool) {
                 slot.item = null;
+                slot.groupItems = null;
                 for (const actionSlot of slot.actionSlots)
                     actionSlot.action = null;
             }
@@ -89,7 +91,7 @@ export class NotificationsSectionView {
 
     _initRowPool() {
         for (let i = 0; i < MAX_VISIBLE_ROWS; i++) {
-            const slot = {item: null, actionSlots: []};
+            const slot = {item: null, groupItems: null, actionSlots: []};
 
             const container = new St.BoxLayout({
                 style_class: 'nomon-island-notif-item',
@@ -122,12 +124,29 @@ export class NotificationsSectionView {
                 y_align: Clutter.ActorAlign.CENTER,
             });
 
+            const titleRow = new St.BoxLayout({
+                style_class: 'nomon-island-notif-title-row',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+
             const titleLabel = new St.Label({
                 style_class: 'nomon-island-notif-title',
                 text: '',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
             });
             titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            textCol.add_child(titleLabel);
+            titleRow.add_child(titleLabel);
+
+            const countBadge = new St.Label({
+                style_class: 'nomon-island-notif-count',
+                text: '',
+                y_align: Clutter.ActorAlign.CENTER,
+                visible: false,
+            });
+            titleRow.add_child(countBadge);
+            textCol.add_child(titleRow);
 
             const bodyLabel = new St.Label({
                 style_class: 'nomon-island-notif-body',
@@ -175,7 +194,7 @@ export class NotificationsSectionView {
             this._tracker.connect(dismissBtn, 'clicked', () => {
                 if (!slot.item)
                     return;
-                this._onDismissNotification?.(slot.item);
+                this._onDismissNotification?.(slot.item, slot.groupItems);
             });
             topRow.add_child(dismissBtn);
             container.add_child(topRow);
@@ -212,6 +231,7 @@ export class NotificationsSectionView {
             slot.container = container;
             slot.icon = icon;
             slot.titleLabel = titleLabel;
+            slot.countBadge = countBadge;
             slot.bodyLabel = bodyLabel;
             slot.rowBtn = rowBtn;
             slot.dismissBtn = dismissBtn;
@@ -246,12 +266,16 @@ export class NotificationsSectionView {
         return wasVisible;
     }
 
-    _bindRow(slot, item) {
+    _bindRow(slot, group) {
+        const item = group.latest ?? group;
+        const groupCount = Number.isFinite(group.count) ? group.count : 1;
+        const isGrouped = groupCount > 1;
         const itemTitle = item.title || item.appName || 'Notification';
         const hasBody = Boolean(item.body);
         const bodyVisibleChanged = slot.bodyLabel.visible !== hasBody;
 
         slot.item = item;
+        slot.groupItems = Array.isArray(group.items) ? group.items : [item];
         if (item.gicon) {
             slot.icon.gicon = item.gicon;
         } else {
@@ -261,12 +285,21 @@ export class NotificationsSectionView {
 
         if (slot.titleLabel.text !== itemTitle)
             slot.titleLabel.text = itemTitle;
+        slot.countBadge.visible = isGrouped;
+        const nextBadgeText = isGrouped ? String(groupCount) : '';
+        if (slot.countBadge.text !== nextBadgeText)
+            slot.countBadge.text = nextBadgeText;
         slot.bodyLabel.visible = hasBody;
         const nextBodyText = hasBody ? item.body : '';
         if (slot.bodyLabel.text !== nextBodyText)
             slot.bodyLabel.text = nextBodyText;
-        slot.rowBtn.accessible_name = hasBody ? `${itemTitle}: ${item.body}` : itemTitle;
-        slot.dismissBtn.accessible_name = `Dismiss notification: ${itemTitle}`;
+        const countSummary = isGrouped ? ` (${groupCount} notifications)` : '';
+        slot.rowBtn.accessible_name = hasBody
+            ? `${itemTitle}${countSummary}: ${item.body}`
+            : `${itemTitle}${countSummary}`;
+        slot.dismissBtn.accessible_name = isGrouped
+            ? `Dismiss ${groupCount} notifications from ${group.appName || itemTitle}`
+            : `Dismiss notification: ${itemTitle}`;
 
         const rawActions = Array.isArray(item.actions) ? item.actions : [];
         const validActions = [];
@@ -301,14 +334,21 @@ export class NotificationsSectionView {
         return bodyVisibleChanged || prevActionsVisible !== hasActions;
     }
 
-    updateNotifications({count, items}) {
-        const visibleItems = (items ?? []).slice(0, MAX_VISIBLE_ROWS);
-        const totalCount = Number.isFinite(count) ? Math.max(count, visibleItems.length) : visibleItems.length;
+    updateNotifications({count, items, groups = null}) {
+        const allGroups = Array.isArray(groups) ? groups : groupNotificationsByApp(items ?? []);
+        const visibleGroups = allGroups.slice(0, MAX_VISIBLE_ROWS);
+        const visibleNotificationTotal = visibleGroups.reduce(
+            (sum, g) => sum + (Number.isFinite(g.count) ? g.count : 1),
+            0
+        );
+        const totalCount = Number.isFinite(count)
+            ? Math.max(count, visibleNotificationTotal)
+            : visibleNotificationTotal;
         const prevVisibleCount = this._visibleCount;
         const prevOverflowVisible = this._overflowCount > 0;
 
-        this._visibleCount = visibleItems.length;
-        this._overflowCount = Math.max(0, totalCount - visibleItems.length);
+        this._visibleCount = visibleGroups.length;
+        this._overflowCount = Math.max(0, totalCount - visibleNotificationTotal);
         const nextOverflowVisible = this._overflowCount > 0;
         this.actor.visible = this._visibleCount > 0;
 
@@ -320,13 +360,15 @@ export class NotificationsSectionView {
         let rowsWithActions = 0;
         for (let i = 0; i < this._rowPool.length; i++) {
             const slot = this._rowPool[i];
-            if (i < visibleItems.length) {
-                if (this._bindRow(slot, visibleItems[i]))
+            if (i < visibleGroups.length) {
+                if (this._bindRow(slot, visibleGroups[i]))
                     rowLayoutChanged = true;
                 if (slot.actionsRow.visible)
                     rowsWithActions += 1;
             } else {
                 slot.item = null;
+                slot.groupItems = null;
+                slot.countBadge.visible = false;
                 if (this._clearRowActions(slot))
                     rowLayoutChanged = true;
                 slot.container.visible = false;

@@ -16,6 +16,7 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {shouldDeliverPushNotification} from '../logic/fullscreenPolicy.js';
 import {extractNotificationActions} from '../logic/notificationBannerLogic.js';
+import {groupNotificationsByApp} from '../logic/notificationGroupingLogic.js';
 
 const MAX_RECENT_ITEMS = 4;
 const DESKTOP_NOTIFICATIONS_SCHEMA = 'org.gnome.desktop.notifications';
@@ -275,10 +276,12 @@ export class NotificationService {
         // Most recent first by monotonic arrival order
         entries.sort((a, b) => b.arrivalSeq - a.arrivalSeq);
         const all = entries.map(entry => entry.item);
+        const groups = groupNotificationsByApp(all);
         this._items = all;
         this._onListChanged?.({
             count: all.length,
             items: all.slice(0, MAX_RECENT_ITEMS),
+            groups,
         });
     }
 
@@ -368,6 +371,38 @@ export class NotificationService {
             this._rebuildList();
         }
         return true;
+    }
+
+    dismissGroup(groupItems) {
+        const list = Array.isArray(groupItems) ? groupItems : [];
+        if (list.length === 0)
+            return false;
+        if (list.length === 1)
+            return this.dismiss(list[0]);
+
+        const dismissedReason = MessageTray.NotificationDestroyedReason?.DISMISSED ?? 2;
+        let dismissedAny = false;
+        this._suppressRebuild = true;
+        try {
+            for (const item of list) {
+                const notification = item?.notification;
+                if (!notification)
+                    continue;
+                dismissedAny = true;
+                try {
+                    if (typeof notification.destroy === 'function')
+                        notification.destroy(dismissedReason);
+                } catch {
+                    // Notification already destroyed
+                }
+                this._untrackNotification(notification);
+            }
+        } finally {
+            this._suppressRebuild = false;
+        }
+        if (dismissedAny)
+            this._rebuildList();
+        return dismissedAny;
     }
 
     clearAll() {

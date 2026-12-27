@@ -1,6 +1,11 @@
 [
   {
     "date": "2026-12-27",
+    "title": "Island",
+    "description": "Grouped notifications from the same application in the expanded notification panel with a compact unread count badge, accurate overflow counting across all unread items, and one-click group dismissal."
+  },
+  {
+    "date": "2026-12-27",
     "title": "File",
     "description": "Added a configurable global keyboard shortcut (Super + Shift + F) to open or close the radial file action menu at the pointer location reliably across all Wayland and X11 windows, with inline validation in preferences."
   },

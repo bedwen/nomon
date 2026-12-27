@@ -278,7 +278,12 @@ export default class DynamicIslandExtension extends Extension {
             },
             onOpenNotifications: openCalendarTray,
             onActivateNotification: activateNotification,
-            onDismissNotification: item => notificationService?.dismiss(item),
+            onDismissNotification: (item, groupItems) => {
+                if (Array.isArray(groupItems) && groupItems.length > 1)
+                    notificationService?.dismissGroup(groupItems);
+                else
+                    notificationService?.dismiss(item);
+            },
             onActionNotification: (item, action) => {
                 if (item && action)
                     notificationService?.invokeAction(item, action);

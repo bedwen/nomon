@@ -24,6 +24,10 @@ import {ResourceTracker, isObjectDisposed} from '../shared/lifecycle.js';
 import {FULLSCREEN_PHASES} from '../extensions/island/logic/fullscreenPolicy.js';
 import {computeShrinkTransitionStart} from '../extensions/island/logic/motionMath.js';
 import {
+    getNotificationGroupKey,
+    groupNotificationsByApp,
+} from '../extensions/island/logic/notificationGroupingLogic.js';
+import {
     extractNotificationActions,
     formatNotificationBannerText,
 } from '../extensions/island/logic/notificationBannerLogic.js';
@@ -1404,6 +1408,55 @@ describe('6. Battery Efficiency, Themes, Transitions, Volume Feedback & Notifica
             cssSrc.includes('.nomon-island-theme-high-contrast .nomon-island-notif-action-btn') &&
             cssSrc.includes('.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-notif-action-btn'),
             'stylesheet.css must style .nomon-island-notif-action-btn across dark, light, and high-contrast themes');
+    });
+
+    test('notificationGroupingLogic groups notifications by app preserving newest-first order and accurate counts', async () => {
+        const slackApp = {get_id: () => 'com.slack.Slack.desktop'};
+        const items = [
+            {title: 'Alice', appName: 'Slack', source: {app: slackApp, title: 'Slack'}},
+            {title: 'Build passed', appName: 'Terminal', source: {title: 'Terminal'}},
+            {title: 'Bob', appName: 'slack', source: {app: slackApp, title: 'Slack'}},
+            {title: 'Charlie', appName: 'Slack', source: {app: slackApp, title: 'Slack'}},
+            {title: 'Update ready', appName: 'Software', source: {title: 'Software'}},
+        ];
+
+        assertEqual(getNotificationGroupKey(items[0]), 'app:com.slack.slack.desktop');
+        assertEqual(getNotificationGroupKey(items[1]), 'name:terminal');
+        assertEqual(getNotificationGroupKey({title: 'Alert'}), 'title:alert');
+        assertEqual(getNotificationGroupKey(null), 'unknown');
+
+        const groups = groupNotificationsByApp(items);
+        assertEqual(groups.length, 3);
+        assertEqual(groups[0].key, 'app:com.slack.slack.desktop');
+        assertEqual(groups[0].count, 3);
+        assertEqual(groups[0].latest.title, 'Alice');
+        assertEqual(groups[0].items.length, 3);
+        assertEqual(groups[1].key, 'name:terminal');
+        assertEqual(groups[1].count, 1);
+        assertEqual(groups[2].key, 'name:software');
+        assertEqual(groups[2].count, 1);
+        assertDeepEqual(groupNotificationsByApp([]), []);
+
+        const [serviceSrc, viewSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/island/services/notificationService.js'),
+            readTextFile('extensions/island/ui/notificationsSectionView.js'),
+            readTextFile('extensions/island/extension.js'),
+        ]);
+        assert(
+            serviceSrc.includes('groupNotificationsByApp') &&
+            serviceSrc.includes('dismissGroup('),
+            'NotificationService must emit app groups and expose dismissGroup()'
+        );
+        assert(
+            viewSrc.includes('nomon-island-notif-count') &&
+            viewSrc.includes('groupNotificationsByApp') &&
+            viewSrc.includes('slot.groupItems'),
+            'NotificationsSectionView must render pooled count badges and track groupItems'
+        );
+        assert(
+            extSrc.includes('notificationService?.dismissGroup(groupItems)'),
+            'extension.js must wire grouped dismiss to NotificationService.dismissGroup()'
+        );
     });
 
     test('Island shortcutConflictLogic and prefs.js provide per-shortcut reset and GNOME + sibling Nomon conflict detection', async () => {
