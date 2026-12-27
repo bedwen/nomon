@@ -8,8 +8,10 @@
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import Meta from 'gi://Meta';
-import St from 'gi://St';
+import GObject from 'gi://GObject';
+
+const Meta = await import('gi://Meta').then(m => m.default).catch(() => null);
+const St = await import('gi://St').then(m => m.default).catch(() => null);
 
 import {parseUriArray, parseUriList} from '../logic/uriParser.js';
 
@@ -26,6 +28,95 @@ const URI_MIME_CANDIDATES = [
     'x-special/gnome-copied-files',
     'text/uri-list',
 ];
+
+/**
+ * Bounded Gio.OutputStream implementing Gio.PollableOutputStream so Wayland/X11
+ * DnD selection transfers enforce `maxBytes` during streaming writes and abort
+ * immediately on overflow without buffering unbounded memory.
+ */
+export const BoundedDndOutputStream = GObject.registerClass({
+    Implements: [Gio.PollableOutputStream],
+}, class BoundedDndOutputStream extends Gio.OutputStream {
+    _init(maxBytes, cancellable = null) {
+        super._init();
+        this._maxBytes = Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : 0;
+        this._cancellable = cancellable;
+        this._chunks = [];
+        this._totalBytes = 0;
+        this._exceeded = false;
+    }
+
+    get exceeded() {
+        return this._exceeded;
+    }
+
+    get totalBytes() {
+        return this._totalBytes;
+    }
+
+    _appendChunk(buffer, cancellable) {
+        if (cancellable?.is_cancelled() || this._cancellable?.is_cancelled()) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Operation was cancelled',
+            });
+        }
+
+        const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+        if (this._totalBytes + bytes.length > this._maxBytes) {
+            this._exceeded = true;
+            this._chunks = [];
+            this._totalBytes = 0;
+            try {
+                this._cancellable?.cancel();
+            } catch {
+                // Already cancelled
+            }
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.NO_SPACE,
+                message: `Payload exceeded maximum size of ${this._maxBytes} bytes`,
+            });
+        }
+
+        if (bytes.length > 0) {
+            this._chunks.push(bytes.slice());
+            this._totalBytes += bytes.length;
+        }
+        return bytes.length;
+    }
+
+    vfunc_can_poll() {
+        return true;
+    }
+
+    vfunc_is_writable() {
+        return !this._exceeded;
+    }
+
+    vfunc_write_nonblocking(buffer, cancellable) {
+        return this._appendChunk(buffer, cancellable);
+    }
+
+    vfunc_create_source(cancellable) {
+        return Gio.pollable_source_new_full(this, null, cancellable);
+    }
+
+    vfunc_write_fn(buffer, cancellable) {
+        return this._appendChunk(buffer, cancellable);
+    }
+
+    toUint8Array() {
+        if (this._exceeded || this._totalBytes === 0)
+            return new Uint8Array(0);
+        const out = new Uint8Array(this._totalBytes);
+        let offset = 0;
+        for (const chunk of this._chunks) {
+            out.set(chunk, offset);
+            offset += chunk.length;
+        }
+        return out;
+    }
+});
 
 /**
  * Checks whether a path refers to an existing regular file asynchronously.
@@ -74,9 +165,11 @@ export class ClipboardService {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
      */
-    constructor(tracker) {
+    constructor(tracker, {clipboard = undefined} = {}) {
         this._tracker = tracker;
-        this._clipboard = St.Clipboard.get_default();
+        this._clipboard = clipboard !== undefined
+            ? clipboard
+            : (St?.Clipboard?.get_default?.() ?? null);
     }
 
     /**
@@ -329,11 +422,11 @@ export class ClipboardService {
         if (cancellable?.is_cancelled() || this._tracker?.disposed)
             return null;
 
-        const stream = Gio.MemoryOutputStream.new_resizable();
         const transferCancellable = new Gio.Cancellable();
         const byteLimit = Number.isFinite(maxBytes) && maxBytes > 0
             ? Math.floor(maxBytes)
             : MAX_CLIPBOARD_BYTES;
+        const stream = new BoundedDndOutputStream(byteLimit, transferCancellable);
 
         let timeoutId = 0;
         let cancelHandlerId = 0;
@@ -404,7 +497,7 @@ export class ClipboardService {
                 }
 
                 selection.transfer_async(
-                    Meta.SelectionType.SELECTION_DND,
+                    Meta?.SelectionType?.SELECTION_DND ?? 2,
                     mimeType,
                     byteLimit + 1,
                     stream,
@@ -420,18 +513,21 @@ export class ClipboardService {
                 );
             });
 
-            if (cancellable?.is_cancelled() || transferCancellable.is_cancelled() || this._tracker?.disposed) {
+            if (
+                stream.exceeded ||
+                cancellable?.is_cancelled() ||
+                transferCancellable.is_cancelled() ||
+                this._tracker?.disposed
+            ) {
                 await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
                 return null;
             }
 
             await stream.close_async(GLib.PRIORITY_DEFAULT, null);
-            const bytes = stream.steal_as_bytes();
-            const size = bytes?.get_size?.() ?? 0;
-            if (size <= 0 || size > byteLimit)
+            const data = stream.toUint8Array();
+            if (data.length <= 0 || data.length > byteLimit)
                 return null;
-            const data = bytes.get_data();
-            return data ? textDecoder.decode(data) : null;
+            return textDecoder.decode(data);
         } catch {
             cleanup();
             await stream.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});

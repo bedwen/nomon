@@ -10,11 +10,13 @@
  * completion or disable().
  */
 
-import Clutter from 'gi://Clutter';
-import St from 'gi://St';
+const Clutter = await import('gi://Clutter').then(m => m.default).catch(() => null);
+const St = await import('gi://St').then(m => m.default).catch(() => null);
 
-import {NOMON_MOTION} from '../lib/shared/designTokens.js';
-import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+const {NOMON_MOTION} = await import('../lib/shared/designTokens.js')
+    .catch(() => import('../../../shared/designTokens.js'));
+const {isObjectDisposed} = await import('../lib/shared/lifecycle.js')
+    .catch(() => import('../../../shared/lifecycle.js'));
 import {
     DEFAULT_RECT_TOLERANCE_PX,
     computeFlipTransform,
@@ -77,17 +79,26 @@ function readWindowFrameRect(metaWindow) {
 }
 
 export class WindowMotionService {
-    constructor(tracker) {
+    constructor(tracker, {animationsEnabled = null, animationMode = null} = {}) {
         this._tracker = tracker;
+        this._animationsEnabledOverride = typeof animationsEnabled === 'function'
+            ? animationsEnabled
+            : null;
+        this._animationMode = animationMode ?? Clutter?.AnimationMode?.EASE_OUT_EXPO ?? 19;
         this._activeActors = new Set();
         this._actorBaseRects = new Map();
         this._actorGenerations = new Map();
         this._pendingSyncScopes = new Map();
+        this._actorDestroyIds = new Map();
 
         this._tracker.addCleanup(() => {
             for (const scope of this._pendingSyncScopes.values())
                 scope.dispose();
             this._pendingSyncScopes.clear();
+
+            for (const [actor, signalId] of this._actorDestroyIds)
+                this._tracker.disconnect(actor, signalId);
+            this._actorDestroyIds.clear();
 
             for (const actor of this._activeActors)
                 resetActorTransform(actor);
@@ -98,8 +109,10 @@ export class WindowMotionService {
     }
 
     _animationsEnabled() {
+        if (this._animationsEnabledOverride)
+            return Boolean(this._animationsEnabledOverride());
         try {
-            return Boolean(St.Settings.get().enable_animations);
+            return Boolean(St?.Settings?.get?.().enable_animations ?? true);
         } catch {
             return true;
         }
@@ -111,6 +124,38 @@ export class WindowMotionService {
             this._pendingSyncScopes.delete(actor);
             scope.dispose();
         }
+    }
+
+    _ensureActorDestroyListener(actor) {
+        if (this._actorDestroyIds.has(actor) || this._tracker.disposed || isObjectDisposed(actor))
+            return;
+        if (typeof actor.connect !== 'function')
+            return;
+
+        const signalId = this._tracker.connect(actor, 'destroy', () => {
+            this._cleanupActor(actor, {resetTransform: false});
+        });
+        if (signalId)
+            this._actorDestroyIds.set(actor, signalId);
+    }
+
+    _disconnectActorDestroyListener(actor) {
+        const signalId = this._actorDestroyIds.get(actor);
+        if (!signalId)
+            return;
+        this._actorDestroyIds.delete(actor);
+        this._tracker.disconnect(actor, signalId);
+    }
+
+    _cleanupActor(actor, {resetTransform = false, forceReset = false} = {}) {
+        this._cancelPendingSync(actor);
+        const wasActive = this._activeActors.delete(actor);
+        this._actorBaseRects.delete(actor);
+        this._actorGenerations.delete(actor);
+        this._disconnectActorDestroyListener(actor);
+
+        if (forceReset || (resetTransform && wasActive))
+            resetActorTransform(actor);
     }
 
     _readCurrentVisualRect(actor, fromRect) {
@@ -140,23 +185,22 @@ export class WindowMotionService {
     }
 
     _playFlip(actor, fromRect, toRect, generation) {
-        if (this._tracker.disposed || isObjectDisposed(actor))
+        if (this._tracker.disposed || isObjectDisposed(actor)) {
+            this._cleanupActor(actor, {resetTransform: false});
             return false;
+        }
 
         if (this._actorGenerations.get(actor) !== generation)
             return false;
 
         const transform = computeFlipTransform(fromRect, toRect);
         if (!transform) {
-            if (this._activeActors.has(actor)) {
-                this._activeActors.delete(actor);
-                this._actorBaseRects.delete(actor);
-                resetActorTransform(actor);
-            }
+            this._cleanupActor(actor, {resetTransform: true});
             return false;
         }
 
         try {
+            this._ensureActorDestroyListener(actor);
             removeFlipTransitions(actor);
             actor.set_pivot_point(0, 0);
             actor.translation_x = transform.translationX;
@@ -173,14 +217,12 @@ export class WindowMotionService {
                 scale_x: 1.0,
                 scale_y: 1.0,
                 duration: WINDOW_TRANSITION_DURATION_MS,
-                mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+                mode: this._animationMode,
                 onStopped: () => {
                     if (this._actorGenerations.get(actor) !== generation)
                         return;
 
-                    this._activeActors.delete(actor);
-                    this._actorBaseRects.delete(actor);
-                    this._actorGenerations.delete(actor);
+                    this._cleanupActor(actor, {resetTransform: false});
                     if (!isObjectDisposed(actor)) {
                         actor.translation_x = 0;
                         actor.translation_y = 0;
@@ -192,10 +234,7 @@ export class WindowMotionService {
 
             return true;
         } catch {
-            this._activeActors.delete(actor);
-            this._actorBaseRects.delete(actor);
-            this._actorGenerations.delete(actor);
-            resetActorTransform(actor);
+            this._cleanupActor(actor, {forceReset: true});
             return false;
         }
     }
@@ -228,12 +267,7 @@ export class WindowMotionService {
         const effectiveFromRect = this._readCurrentVisualRect(actor, fromRect);
         const initialTransform = computeFlipTransform(effectiveFromRect, toRect);
         if (!initialTransform) {
-            if (this._activeActors.has(actor)) {
-                this._activeActors.delete(actor);
-                this._actorBaseRects.delete(actor);
-                this._actorGenerations.delete(actor);
-                resetActorTransform(actor);
-            }
+            this._cleanupActor(actor, {resetTransform: true});
             return false;
         }
 
@@ -250,13 +284,17 @@ export class WindowMotionService {
         // transform aligns with the committed target frame without a 1-frame jump.
         // Rebase from the actor's live visual transform at flush time rather than
         // stale pre-move geometry captured before the async configure settled.
+        this._ensureActorDestroyListener(actor);
         const scope = this._tracker.createScope();
         this._pendingSyncScopes.set(actor, scope);
 
         const flush = useCurrentFrame => {
             this._cancelPendingSync(actor);
-            if (this._tracker.disposed || isObjectDisposed(actor) || isObjectDisposed(metaWindow))
+            if (this._tracker.disposed || isObjectDisposed(actor) || isObjectDisposed(metaWindow)) {
+                if (this._actorGenerations.get(actor) === generation)
+                    this._cleanupActor(actor, {resetTransform: !isObjectDisposed(actor)});
                 return;
+            }
             const liveFromRect = this._readCurrentVisualRect(actor, fromRect);
             const target = useCurrentFrame
                 ? (readWindowFrameRect(metaWindow) ?? toRect)
@@ -265,8 +303,11 @@ export class WindowMotionService {
         };
 
         const onGeometryChanged = () => {
-            if (isObjectDisposed(metaWindow)) {
-                this._cancelPendingSync(actor);
+            if (isObjectDisposed(metaWindow) || isObjectDisposed(actor)) {
+                if (this._actorGenerations.get(actor) === generation)
+                    this._cleanupActor(actor, {resetTransform: !isObjectDisposed(actor)});
+                else
+                    this._cancelPendingSync(actor);
                 return;
             }
             const frame = readWindowFrameRect(metaWindow);
@@ -276,12 +317,6 @@ export class WindowMotionService {
 
         scope.connect(metaWindow, 'size-changed', onGeometryChanged);
         scope.connect(metaWindow, 'position-changed', onGeometryChanged);
-        scope.connect(actor, 'destroy', () => {
-            this._cancelPendingSync(actor);
-            this._activeActors.delete(actor);
-            this._actorBaseRects.delete(actor);
-            this._actorGenerations.delete(actor);
-        });
         scope.timeout(WAYLAND_SYNC_TIMEOUT_MS, () => {
             flush(true);
             return false;

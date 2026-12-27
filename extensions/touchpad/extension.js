@@ -26,12 +26,14 @@ import {
 import {computeSurfaceLayout} from './logic/zoneModel.js';
 import {ActionExecutorService} from './services/actionExecutorService.js';
 import {EvdevBridgeService} from './services/evdevBridgeService.js';
+import {AutoModeProbeCache} from './services/evdevSubprocessClient.js';
 import {ModalSessionService} from './services/modalSessionService.js';
 import {TouchpadKeybindingService} from './services/touchpadKeybindingService.js';
 import {TouchpadHud} from './ui/touchpadHud.js';
 
 const LAYOUT_SETTINGS_KEYS = [
     'input-mode',
+    'show-hud',
     'activation-mode',
     'one-shot-on-release',
     'auto-close-on-tile',
@@ -87,6 +89,36 @@ export default class NomonTouchpadExtension extends Extension {
         this._shiftActive = false;
         this._browserContextActive = false;
         this._lastFeedback = null;
+        this._autoProbeCache = new AutoModeProbeCache();
+        this._cachedSettings = {
+            inputMode: this._settings.get_string('input-mode'),
+            showHud: this._settings.get_boolean('show-hud'),
+            islandFeedback: this._settings.get_boolean('island-feedback'),
+            autoCloseOnTile: this._settings.get_boolean('auto-close-on-tile'),
+            contextBrowserTopEdge: this._settings.get_boolean('context-browser-top-edge'),
+        };
+
+        const syncCachedSetting = key => {
+            switch (key) {
+            case 'input-mode':
+                this._cachedSettings.inputMode = this._settings.get_string('input-mode');
+                break;
+            case 'show-hud':
+                this._cachedSettings.showHud = this._settings.get_boolean('show-hud');
+                break;
+            case 'island-feedback':
+                this._cachedSettings.islandFeedback = this._settings.get_boolean('island-feedback');
+                break;
+            case 'auto-close-on-tile':
+                this._cachedSettings.autoCloseOnTile = this._settings.get_boolean('auto-close-on-tile');
+                break;
+            case 'context-browser-top-edge':
+                this._cachedSettings.contextBrowserTopEdge = this._settings.get_boolean('context-browser-top-edge');
+                break;
+            default:
+                break;
+            }
+        };
 
         const helperPath = GLib.build_filenamev([this.path, 'helpers', 'evdev_helper.py']);
 
@@ -134,7 +166,7 @@ export default class NomonTouchpadExtension extends Extension {
             const resolved = resolveEffectiveSurfaceConfig(readBaseLayoutConfig(), {
                 shiftActive: this._shiftActive,
                 focusedWmClass: getFocusedWindowWmClass(),
-                contextBrowserTopEdge: this._settings.get_boolean('context-browser-top-edge'),
+                contextBrowserTopEdge: this._cachedSettings.contextBrowserTopEdge,
             });
             this._browserContextActive = resolved.browserContextActive;
             return {
@@ -180,7 +212,7 @@ export default class NomonTouchpadExtension extends Extension {
         };
 
         const forwardFeedbackToIsland = feedback => {
-            if (!feedback || this._settings.get_boolean('show-hud') || !this._settings.get_boolean('island-feedback'))
+            if (!feedback || this._cachedSettings.showHud || !this._cachedSettings.islandFeedback)
                 return;
             try {
                 const islandExt = Main.extensionManager?.lookup?.(ISLAND_UUID);
@@ -199,16 +231,15 @@ export default class NomonTouchpadExtension extends Extension {
             let feedback = this._lastFeedback;
             let closedByAction = false;
             let feedbackChanged = false;
+            let hadInteraction = false;
 
             for (const event of events) {
                 if (event.type === 'interaction') {
-                    this._activation.onTouchInteraction();
-                    this._modal.resetIdleTimer();
+                    hadInteraction = true;
                     continue;
                 }
                 if (event.type === 'continuous') {
-                    this._activation.onTouchInteraction();
-                    this._modal.resetIdleTimer();
+                    hadInteraction = true;
                     const res = this._actions.executeContinuous(event.action, event.delta);
                     if (res) {
                         feedback = res;
@@ -217,8 +248,7 @@ export default class NomonTouchpadExtension extends Extension {
                     continue;
                 }
                 if (event.type === 'step') {
-                    this._activation.onTouchInteraction();
-                    this._modal.resetIdleTimer();
+                    hadInteraction = true;
                     const res = this._actions.executeStep(event.action, event.step);
                     if (res) {
                         feedback = res;
@@ -227,8 +257,7 @@ export default class NomonTouchpadExtension extends Extension {
                     continue;
                 }
                 if (event.type === 'grid-activate') {
-                    this._activation.onTouchInteraction();
-                    this._modal.resetIdleTimer();
+                    hadInteraction = true;
                     const res = this._actions.executeTile(event.action);
                     if (res) {
                         feedback = res;
@@ -239,6 +268,12 @@ export default class NomonTouchpadExtension extends Extension {
                         break;
                     }
                 }
+            }
+
+            if (hadInteraction) {
+                this._activation.onTouchInteraction();
+                if (!closedByAction)
+                    this._modal.resetIdleTimer();
             }
 
             if (feedbackChanged)
@@ -271,7 +306,7 @@ export default class NomonTouchpadExtension extends Extension {
             if (this._layer === 1)
                 return false;
             return !shouldDeferLayer2Input({
-                inputMode: this._settings.get_string('input-mode'),
+                inputMode: this._cachedSettings.inputMode,
                 awaitingPhysicalStatus: this._awaitingPhysicalStatus,
             });
         };
@@ -296,10 +331,13 @@ export default class NomonTouchpadExtension extends Extension {
                 const nextLayer = status?.layer === 1 ? 1 : 2;
                 this._layer = nextLayer;
                 this._lastResolvedLayer = nextLayer;
+                const probeDecision = this._autoProbeCache.recordStatus(this._cachedSettings.inputMode, status);
+                if (probeDecision.shouldTerminateHelper)
+                    this._evdev?.terminateHelper();
                 if (Number.isFinite(status?.aspectRatio))
                     this._hud.setSurfaceAspectRatio(status.aspectRatio);
                 if (this._modal.isOpen) {
-                    this._hud.show(this._layer, {visualVisible: this._settings.get_boolean('show-hud')});
+                    this._hud.show(this._layer, {visualVisible: this._cachedSettings.showHud});
                     syncHudStates();
                 }
             },
@@ -309,7 +347,7 @@ export default class NomonTouchpadExtension extends Extension {
                 this._layer = 2;
                 this._lastResolvedLayer = 2;
                 if (this._modal.isOpen)
-                    this._hud.show(2, {visualVisible: this._settings.get_boolean('show-hud')});
+                    this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
             },
         });
 
@@ -340,7 +378,7 @@ export default class NomonTouchpadExtension extends Extension {
                         this._lastFeedback = res;
                         this._hud.updateSnapshot(this._gesture.getSnapshot(), res);
                         syncHudStates();
-                        if (this._settings.get_boolean('auto-close-on-tile'))
+                        if (this._cachedSettings.autoCloseOnTile)
                             closeSession();
                     }
                 }
@@ -377,16 +415,20 @@ export default class NomonTouchpadExtension extends Extension {
             this._gesture.reset();
             this._lastFeedback = null;
 
-            const inputMode = this._settings.get_string('input-mode');
-            const startupLayer = resolveStartupHudLayer({
-                inputMode,
-                lastResolvedLayer: this._lastResolvedLayer,
-            });
+            const inputMode = this._cachedSettings.inputMode;
+            const skipAutoHelper = this._autoProbeCache.shouldSkipHelper(inputMode);
+            const shouldUseEvdev = inputMode !== 'gesture' && !skipAutoHelper;
+            const startupLayer = skipAutoHelper
+                ? 2
+                : resolveStartupHudLayer({
+                    inputMode,
+                    lastResolvedLayer: this._lastResolvedLayer,
+                });
             this._layer = startupLayer;
-            this._awaitingPhysicalStatus = inputMode !== 'gesture';
+            this._awaitingPhysicalStatus = shouldUseEvdev;
 
             applyActiveLayout();
-            this._hud.show(this._layer, {visualVisible: this._settings.get_boolean('show-hud')});
+            this._hud.show(this._layer, {visualVisible: this._cachedSettings.showHud});
             this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
             syncHudStates();
 
@@ -407,13 +449,13 @@ export default class NomonTouchpadExtension extends Extension {
                     syncHudStates();
             });
 
-            if (inputMode !== 'gesture') {
+            if (shouldUseEvdev) {
                 const started = this._evdev.startCapture();
                 if (!started) {
                     this._awaitingPhysicalStatus = false;
                     this._layer = 2;
                     this._lastResolvedLayer = 2;
-                    this._hud.show(2, {visualVisible: this._settings.get_boolean('show-hud')});
+                    this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
                     return;
                 }
                 this._handshakeTimerId = this._tracker.timeout(PHYSICAL_HANDSHAKE_TIMEOUT_MS, () => {
@@ -421,7 +463,7 @@ export default class NomonTouchpadExtension extends Extension {
                     if (this._awaitingPhysicalStatus && this._modal?.isOpen) {
                         this._awaitingPhysicalStatus = false;
                         this._layer = 2;
-                        this._hud.show(2, {visualVisible: this._settings.get_boolean('show-hud')});
+                        this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
                     }
                     return false;
                 });
@@ -440,7 +482,7 @@ export default class NomonTouchpadExtension extends Extension {
 
         if (global.display && typeof global.display.connect === 'function') {
             this._tracker.connect(global.display, 'notify::focus-window', () => {
-                if (!this._modal?.isOpen || !this._settings.get_boolean('context-browser-top-edge'))
+                if (!this._modal?.isOpen || !this._cachedSettings.contextBrowserTopEdge)
                     return;
                 const nextBrowserActive = isBrowserWmClass(getFocusedWindowWmClass());
                 if (nextBrowserActive !== this._browserContextActive)
@@ -449,9 +491,12 @@ export default class NomonTouchpadExtension extends Extension {
         }
 
         watchSettings(this._tracker, this._settings, LAYOUT_SETTINGS_KEYS, key => {
+            syncCachedSetting(key);
+            this._autoProbeCache?.reset();
             this._activation.setMode(this._settings.get_string('activation-mode'));
-            applyActiveLayout();
-            if (key === 'input-mode' && this._settings.get_string('input-mode') === 'gesture') {
+            if (key !== 'show-hud')
+                applyActiveLayout();
+            if (key === 'input-mode' && this._cachedSettings.inputMode === 'gesture') {
                 clearHandshakeTimer();
                 this._awaitingPhysicalStatus = false;
                 this._layer = 2;
@@ -469,6 +514,8 @@ export default class NomonTouchpadExtension extends Extension {
             this._modal = null;
             this._evdev = null;
             this._hud = null;
+            this._autoProbeCache = null;
+            this._cachedSettings = null;
             this._lastFeedback = null;
             this._awaitingPhysicalStatus = false;
             this._shiftActive = false;

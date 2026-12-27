@@ -9,15 +9,21 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {watchSettings} from '../lib/shared/settings.js';
-import {calculateSalahTimes} from '../lib/shared/salah/salahCalculator.js';
-import {formatGregorianDate, gregorianToHijri} from '../lib/shared/salah/hijriCalendar.js';
-import {FIVE_SALAH, SALAH_LABELS} from '../lib/shared/salah/salahReminderLogic.js';
-import {
+const {watchSettings} = await import('../lib/shared/settings.js')
+    .catch(() => import('../../../shared/settings.js'));
+const {calculateSalahTimes} = await import('../lib/shared/salah/salahCalculator.js')
+    .catch(() => import('../../../shared/salah/salahCalculator.js'));
+const {formatGregorianDate, gregorianToHijri} = await import('../lib/shared/salah/hijriCalendar.js')
+    .catch(() => import('../../../shared/salah/hijriCalendar.js'));
+const {FIVE_SALAH, SALAH_LABELS} = await import('../lib/shared/salah/salahReminderLogic.js')
+    .catch(() => import('../../../shared/salah/salahReminderLogic.js'));
+// Loaded from '../lib/shared/salah/salahSchedule.js' at runtime (with ../../../shared/ fallback for standalone GJS tests).
+const {
     addUtcDays,
     buildSlidingWindowCandidates,
     findNextPrayerFromCandidates,
-} from '../lib/shared/salah/salahSchedule.js';
+} = await import('../lib/shared/salah/salahSchedule.js')
+    .catch(() => import('../../../shared/salah/salahSchedule.js'));
 import {
     CLOCK_FORMAT_24H,
     UNCONFIGURED_TIME_LABEL,
@@ -30,9 +36,12 @@ import {
 import {
     buildScheduleCacheKey,
     hasConfiguredCoordinates,
+    serializeIfChanged,
 } from '../logic/salahStateLogic.js';
 
-const REFRESH_INTERVAL_SEC = 30;
+export const MIN_REFRESH_DELAY_SEC = 1;
+export const MAX_REFRESH_DELAY_SEC = 3600;
+const MS_PER_MINUTE = 60_000;
 const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
 const CLOCK_FORMAT_KEY = 'clock-format';
 
@@ -59,10 +68,116 @@ const WATCHED_KEYS = [
 ];
 
 function formatCountdownShort(remainingMs) {
-    const totalMinutes = Math.max(0, Math.ceil(remainingMs / 60_000));
+    const totalMinutes = Math.max(0, Math.ceil(remainingMs / MS_PER_MINUTE));
     const hours = Math.floor(totalMinutes / 60);
     const minutes = totalMinutes % 60;
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+/**
+ * Computes milliseconds until the next local midnight DST-safely using GLib.DateTime.
+ *
+ * @param {GLib.DateTime} nowLocal
+ * @param {number} nowMs
+ * @returns {number}
+ */
+function computeMsUntilLocalMidnight(nowLocal, nowMs) {
+    try {
+        const nextDay = nowLocal.add_days(1);
+        const nextMidnight = GLib.DateTime.new_local(
+            nextDay.get_year(),
+            nextDay.get_month(),
+            nextDay.get_day_of_month(),
+            0,
+            0,
+            0
+        );
+        if (nextMidnight) {
+            const deltaMs = Math.floor(nextMidnight.to_unix() * 1000) - nowMs;
+            if (Number.isFinite(deltaMs) && deltaMs > 0)
+                return deltaMs;
+        }
+    } catch {
+        // Fallback below
+    }
+
+    const hour = nowLocal.get_hour?.() ?? 0;
+    const minute = nowLocal.get_minute?.() ?? 0;
+    const second = nowLocal.get_second?.() ?? 0;
+    const secondsIntoDay = hour * 3600 + minute * 60 + second;
+    return Math.max(1000, (86_400 - secondsIntoDay) * 1000);
+}
+
+/**
+ * Computes the adaptive one-shot timer delay (in whole seconds) until the next
+ * meaningful Salah boundary:
+ * - next countdown minute decrement (`Math.ceil(remainingMs / 60_000)` boundary)
+ * - next prayer transition
+ * - pre-prayer reminder lead threshold (when reminders are enabled)
+ * - at-time notification threshold (when enabled)
+ * - local midnight rollover (Gregorian/Hijri date and schedule change)
+ *
+ * @param {object} params
+ * @param {number} params.nowMs
+ * @param {{remainingMs?: number, timeMs?: number}|null} [params.nextPrayer=null]
+ * @param {Record<string, number>|null} [params.prayerTimes=null]
+ * @param {boolean} [params.reminderEnabled=false]
+ * @param {number} [params.reminderMinutes=15]
+ * @param {boolean} [params.notifyAtTime=false]
+ * @param {number|null} [params.msUntilMidnight=null]
+ * @returns {number} Delay in seconds clamped to [MIN_REFRESH_DELAY_SEC, MAX_REFRESH_DELAY_SEC]
+ */
+export function computeNextSalahRefreshSec({
+    nowMs,
+    nextPrayer = null,
+    prayerTimes = null,
+    reminderEnabled = false,
+    reminderMinutes = 15,
+    notifyAtTime = false,
+    msUntilMidnight = null,
+} = {}) {
+    let minDelayMs = MAX_REFRESH_DELAY_SEC * 1000;
+    const consider = deltaMs => {
+        if (typeof deltaMs === 'number' && Number.isFinite(deltaMs) && deltaMs > 0 && deltaMs < minDelayMs)
+            minDelayMs = deltaMs;
+    };
+
+    if (typeof msUntilMidnight === 'number' && Number.isFinite(msUntilMidnight) && msUntilMidnight > 0)
+        consider(msUntilMidnight);
+
+    if (nextPrayer && typeof nextPrayer.remainingMs === 'number' && Number.isFinite(nextPrayer.remainingMs) && nextPrayer.remainingMs > 0) {
+        // Countdown is displayed in rounded-up whole minutes (`ceil(remainingMs / 60_000)`).
+        // It changes when `remainingMs` crosses down to the next 60s multiple (or 0 at prayer time).
+        const modMs = nextPrayer.remainingMs % MS_PER_MINUTE;
+        const msToCountdownBoundary = modMs === 0 ? MS_PER_MINUTE : modMs;
+        consider(msToCountdownBoundary);
+        consider(nextPrayer.remainingMs);
+    }
+
+    if (prayerTimes && typeof nowMs === 'number' && Number.isFinite(nowMs)) {
+        const safeLeadMs = reminderEnabled && Number.isFinite(reminderMinutes) && reminderMinutes > 0
+            ? Math.trunc(reminderMinutes) * MS_PER_MINUTE
+            : 0;
+
+        for (const prayer of FIVE_SALAH) {
+            const targetMs = prayerTimes[prayer];
+            if (typeof targetMs !== 'number' || !Number.isFinite(targetMs))
+                continue;
+
+            const deltaToPrayer = targetMs - nowMs;
+            if (notifyAtTime && deltaToPrayer > 0)
+                consider(deltaToPrayer);
+
+            if (safeLeadMs > 0) {
+                const deltaToReminder = deltaToPrayer - safeLeadMs;
+                if (deltaToReminder > 0)
+                    consider(deltaToReminder);
+            }
+        }
+    }
+
+    const delaySec = Math.ceil(minDelayMs / 1000);
+    return Math.min(MAX_REFRESH_DELAY_SEC, Math.max(MIN_REFRESH_DELAY_SEC, delaySec));
 }
 
 export class SalahStateService {
@@ -88,6 +203,7 @@ export class SalahStateService {
         this._scheduleCache = null;
         this._timerId = 0;
         this._state = null;
+        this._lastSerializedState = null;
         this._disposed = false;
 
         watchSettings(this._tracker, this._settings, WATCHED_KEYS, key => {
@@ -111,6 +227,7 @@ export class SalahStateService {
             this._disposed = true;
             this._timerId = 0;
             this._scheduleCache = null;
+            this._lastSerializedState = null;
             this._interfaceSettings = null;
             this._getNow = null;
             this._onChange = null;
@@ -234,23 +351,35 @@ export class SalahStateService {
         }
     }
 
-    _syncPeriodicTimer(active) {
-        if (active) {
-            if (!this._timerId && !this._disposed) {
-                this._timerId = this._tracker.timeoutSeconds(REFRESH_INTERVAL_SEC, () => {
-                    if (this._disposed)
-                        return false;
-                    this.refresh();
-                    return true;
-                });
-            }
-            return;
-        }
-
+    _syncPeriodicTimer(active, delaySec = MAX_REFRESH_DELAY_SEC) {
         if (this._timerId) {
             this._tracker.removeSource(this._timerId);
             this._timerId = 0;
         }
+
+        if (!active || this._disposed)
+            return;
+
+        const safeDelaySec = Number.isFinite(delaySec)
+            ? Math.min(MAX_REFRESH_DELAY_SEC, Math.max(MIN_REFRESH_DELAY_SEC, Math.ceil(delaySec)))
+            : MAX_REFRESH_DELAY_SEC;
+
+        this._timerId = this._tracker.timeoutSeconds(safeDelaySec, () => {
+            this._timerId = 0;
+            if (this._disposed)
+                return false;
+            this.refresh();
+            return false;
+        });
+    }
+
+    _emitStateIfChanged(state) {
+        const {changed, json} = serializeIfChanged(this._lastSerializedState, state);
+        if (!changed)
+            return false;
+        this._lastSerializedState = json;
+        this._onChange?.(state);
+        return true;
     }
 
     _getCalcConfig() {
@@ -313,13 +442,13 @@ export class SalahStateService {
             cfg.latitude,
             cfg.longitude
         );
-        this._syncPeriodicTimer(active);
 
         const gregorianDate = formatGregorianDate(year, month, day);
         const hijriDate = gregorianToHijri(year, month, day, cfg.hijriAdjustment).formatted;
         const methodId = cfg.method;
 
         if (!active) {
+            this._syncPeriodicTimer(false);
             this._scheduleCache = null;
             this._state = {
                 available: true,
@@ -338,7 +467,7 @@ export class SalahStateService {
                     active: false,
                 })),
             };
-            this._onChange?.(this._state);
+            this._emitStateIfChanged(this._state);
             return;
         }
 
@@ -360,9 +489,10 @@ export class SalahStateService {
 
         const clockFormat = this._clockFormat;
         const formatTime = ms => formatLocalPrayerTime(ms, clockFormat);
+        let notificationPrayerTimes = null;
 
         if (todayTimes) {
-            const notificationPrayerTimes = (
+            notificationPrayerTimes = (
                 tomorrowTimes &&
                 typeof todayTimes.fajr === 'number' &&
                 Number.isFinite(todayTimes.fajr) &&
@@ -385,6 +515,17 @@ export class SalahStateService {
             });
         }
 
+        const delaySec = computeNextSalahRefreshSec({
+            nowMs,
+            nextPrayer: next,
+            prayerTimes: notificationPrayerTimes,
+            reminderEnabled: cfg.reminderEnabled,
+            reminderMinutes: cfg.reminderMinutes,
+            notifyAtTime: cfg.notifyAtTime,
+            msUntilMidnight: computeMsUntilLocalMidnight(nowLocal, nowMs),
+        });
+        this._syncPeriodicTimer(true, delaySec);
+
         const activeId = next?.name ?? null;
         this._state = {
             available: true,
@@ -404,6 +545,6 @@ export class SalahStateService {
             })),
         };
 
-        this._onChange?.(this._state);
+        this._emitStateIfChanged(this._state);
     }
 }

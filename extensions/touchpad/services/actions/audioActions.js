@@ -2,16 +2,21 @@
  * extensions/touchpad/services/actions/audioActions.js
  *
  * Domain action handler for speaker and microphone volume/mute controls
- * via GNOME Shell's mixer control API.
+ * via GNOME Shell's mixer control API. Throttles `stream.push_volume()` IPC
+ * calls during continuous high-rate drags while keeping UI feedback immediate.
  */
 
-import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
+import GLib from 'gi://GLib';
+
+const Volume = await import('resource:///org/gnome/shell/ui/status/volume.js').catch(() => null);
 
 import {clamp, formatPercent} from '../../logic/actionRegistryLogic.js';
 
-function getMixerStream(kind) {
+export const VOLUME_PUSH_INTERVAL_MS = 40;
+
+function defaultGetMixerStream(kind) {
     try {
-        const control = Volume.getMixerControl?.() ?? null;
+        const control = Volume?.getMixerControl?.() ?? null;
         if (!control)
             return {control: null, stream: null};
         const stream = kind === 'source'
@@ -23,15 +28,25 @@ function getMixerStream(kind) {
     }
 }
 
-function readMixerState(kind) {
-    const {control, stream} = getMixerStream(kind);
-    if (!control || !stream)
-        return {available: false, level: 0, muted: false};
+function defaultNowMs() {
+    return GLib.get_monotonic_time() / 1000;
+}
 
-    const maxNorm = Math.max(1, control.get_vol_max_norm?.() ?? 65536);
-    const level = clamp((stream.volume ?? 0) / maxNorm, 0, 1);
-    const muted = Boolean(stream.is_muted);
-    return {available: true, level, muted};
+function defaultScheduleTimeout(ms, cb) {
+    return GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+        cb();
+        return GLib.SOURCE_REMOVE;
+    });
+}
+
+function defaultRemoveSource(id) {
+    if (!id)
+        return;
+    try {
+        GLib.Source.remove(id);
+    } catch {
+        // Source already removed
+    }
 }
 
 function volumeIcon(level, muted) {
@@ -54,60 +69,132 @@ function micIcon(level, muted) {
     return 'microphone-sensitivity-high-symbolic';
 }
 
-function adjustMixerStream(kind, delta) {
-    const {control, stream} = getMixerStream(kind);
-    if (!control || !stream)
-        return null;
-
-    const maxNorm = Math.max(1, control.get_vol_max_norm?.() ?? 65536);
-    const currentLevel = clamp((stream.volume ?? 0) / maxNorm, 0, 1);
-    const nextLevel = clamp(currentLevel + delta, 0, 1);
-    const nextVolume = Math.round(nextLevel * maxNorm);
-
-    try {
-        stream.volume = nextVolume;
-        if (delta > 0 && nextVolume > 0 && stream.is_muted)
-            stream.change_is_muted(false);
-        stream.push_volume();
-    } catch {
-        return null;
-    }
-
-    const muted = Boolean(stream.is_muted) && !(delta > 0 && nextVolume > 0);
-    const isMic = kind === 'source';
-    return {
-        label: isMic ? 'Microphone' : 'Volume',
-        valueText: formatPercent(nextLevel),
-        level: nextLevel,
-        iconName: isMic
-            ? micIcon(nextLevel, muted)
-            : volumeIcon(nextLevel, muted),
+export function createAudioActions({
+    getMixerStream = defaultGetMixerStream,
+    nowMs = defaultNowMs,
+    scheduleTimeout = defaultScheduleTimeout,
+    removeSource = defaultRemoveSource,
+    pushIntervalMs = VOLUME_PUSH_INTERVAL_MS,
+} = {}) {
+    const safePushIntervalMs = Number.isFinite(pushIntervalMs) && pushIntervalMs > 0
+        ? Math.floor(pushIntervalMs)
+        : VOLUME_PUSH_INTERVAL_MS;
+    const throttleByKind = {
+        sink: {lastPushMs: -Infinity, timerId: 0, pendingStream: null},
+        source: {lastPushMs: -Infinity, timerId: 0, pendingStream: null},
     };
-}
+    let disposed = false;
 
-function toggleMute(kind) {
-    const {stream} = getMixerStream(kind);
-    if (!stream)
-        return null;
-
-    const nextMuted = !Boolean(stream.is_muted);
-    try {
-        stream.change_is_muted(nextMuted);
-    } catch {
-        return null;
-    }
-
-    const isMic = kind === 'source';
-    return {
-        label: isMic ? 'Microphone' : 'Volume',
-        valueText: nextMuted ? 'Muted' : 'Unmuted',
-        iconName: isMic
-            ? (nextMuted ? 'microphone-sensitivity-muted-symbolic' : 'audio-input-microphone-symbolic')
-            : (nextMuted ? 'audio-volume-muted-symbolic' : 'audio-volume-high-symbolic'),
+    const clearPendingPush = kind => {
+        const slot = throttleByKind[kind];
+        if (!slot)
+            return;
+        if (slot.timerId) {
+            removeSource(slot.timerId);
+            slot.timerId = 0;
+        }
+        slot.pendingStream = null;
     };
-}
 
-export function createAudioActions() {
+    const scheduleOrPushVolume = (kind, stream) => {
+        const slot = throttleByKind[kind];
+        if (!slot || disposed)
+            return;
+
+        const now = nowMs();
+        const elapsed = now - slot.lastPushMs;
+
+        if (elapsed >= safePushIntervalMs) {
+            clearPendingPush(kind);
+            slot.lastPushMs = now;
+            stream.push_volume();
+            return;
+        }
+
+        slot.pendingStream = stream;
+        if (slot.timerId)
+            return;
+
+        const delayMs = Math.max(1, Math.ceil(safePushIntervalMs - elapsed));
+        slot.timerId = scheduleTimeout(delayMs, () => {
+            slot.timerId = 0;
+            const pending = slot.pendingStream;
+            slot.pendingStream = null;
+            if (disposed || !pending)
+                return;
+            slot.lastPushMs = nowMs();
+            try {
+                pending.push_volume();
+            } catch {
+                // Stream may have been closed before trailing flush
+            }
+        });
+    };
+
+    const readMixerState = kind => {
+        const {control, stream} = getMixerStream(kind);
+        if (!control || !stream)
+            return {available: false, level: 0, muted: false};
+
+        const maxNorm = Math.max(1, control.get_vol_max_norm?.() ?? 65536);
+        const level = clamp((stream.volume ?? 0) / maxNorm, 0, 1);
+        const muted = Boolean(stream.is_muted);
+        return {available: true, level, muted};
+    };
+
+    const adjustMixerStream = (kind, delta) => {
+        const {control, stream} = getMixerStream(kind);
+        if (!control || !stream)
+            return null;
+
+        const maxNorm = Math.max(1, control.get_vol_max_norm?.() ?? 65536);
+        const currentLevel = clamp((stream.volume ?? 0) / maxNorm, 0, 1);
+        const nextLevel = clamp(currentLevel + delta, 0, 1);
+        const nextVolume = Math.round(nextLevel * maxNorm);
+
+        try {
+            stream.volume = nextVolume;
+            if (delta > 0 && nextVolume > 0 && stream.is_muted)
+                stream.change_is_muted(false);
+            scheduleOrPushVolume(kind, stream);
+        } catch {
+            return null;
+        }
+
+        const muted = Boolean(stream.is_muted) && !(delta > 0 && nextVolume > 0);
+        const isMic = kind === 'source';
+        return {
+            label: isMic ? 'Microphone' : 'Volume',
+            valueText: formatPercent(nextLevel),
+            level: nextLevel,
+            iconName: isMic
+                ? micIcon(nextLevel, muted)
+                : volumeIcon(nextLevel, muted),
+        };
+    };
+
+    const toggleMute = kind => {
+        const {stream} = getMixerStream(kind);
+        if (!stream)
+            return null;
+
+        const nextMuted = !Boolean(stream.is_muted);
+        try {
+            stream.change_is_muted(nextMuted);
+        } catch {
+            return null;
+        }
+
+        const isMic = kind === 'source';
+        return {
+            label: isMic ? 'Microphone' : 'Volume',
+            valueText: nextMuted ? 'Muted' : 'Unmuted',
+            iconName: isMic
+                ? (nextMuted ? 'microphone-sensitivity-muted-symbolic' : 'audio-input-microphone-symbolic')
+                : (nextMuted ? 'audio-volume-muted-symbolic' : 'audio-volume-high-symbolic'),
+        };
+    };
+
     return {
         actionIds: ['volume', 'mic-volume', 'volume-mute', 'mic-mute'],
 
@@ -169,6 +256,12 @@ export function createAudioActions() {
                 };
             }
             return null;
+        },
+
+        dispose() {
+            disposed = true;
+            clearPendingPush('sink');
+            clearPendingPush('source');
         },
     };
 }

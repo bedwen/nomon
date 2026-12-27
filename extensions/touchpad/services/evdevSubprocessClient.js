@@ -17,7 +17,76 @@ import {
 } from '../logic/ndjsonParser.js';
 
 const DEFAULT_GRACEFUL_STOP_MS = 150;
+const NEGATIVE_AUTO_PROBE_REASONS = new Set(['permission-denied', 'no-touchpad']);
 const textEncoder = new TextEncoder();
+
+/**
+ * Returns true when an evdev helper fallback reason indicates that Layer 1
+ * physical capture is unavailable for the current session without user action.
+ *
+ * @param {unknown} reason
+ * @returns {boolean}
+ */
+export function isNegativeAutoProbeReason(reason) {
+    return typeof reason === 'string' && NEGATIVE_AUTO_PROBE_REASONS.has(reason);
+}
+
+/**
+ * Session-scoped cache for negative `auto`-mode evdev probe outcomes so
+ * opening the overlay does not respawn Python repeatedly when no touchpad
+ * exists or `/dev/input/event*` access is denied.
+ */
+export class AutoModeProbeCache {
+    constructor() {
+        this._negativeReason = null;
+    }
+
+    /**
+     * @returns {string|null}
+     */
+    get negativeReason() {
+        return this._negativeReason;
+    }
+
+    /**
+     * Whether `auto` mode should skip spawning the evdev helper for this session.
+     *
+     * @param {string} inputMode
+     * @returns {boolean}
+     */
+    shouldSkipHelper(inputMode) {
+        return inputMode === 'auto' && this._negativeReason !== null;
+    }
+
+    /**
+     * Records a helper `status` message and reports whether the helper should
+     * be terminated immediately rather than left idling for warm-idle reaping.
+     *
+     * @param {string} inputMode
+     * @param {{layer?: number, reason?: string}|null} status
+     * @returns {{shouldTerminateHelper: boolean, cachedNegative: boolean}}
+     */
+    recordStatus(inputMode, status) {
+        if (status?.layer === 1) {
+            this._negativeReason = null;
+            return {shouldTerminateHelper: false, cachedNegative: false};
+        }
+
+        if (inputMode === 'auto' && status?.layer === 2 && isNegativeAutoProbeReason(status?.reason)) {
+            this._negativeReason = status.reason;
+            return {shouldTerminateHelper: true, cachedNegative: true};
+        }
+
+        return {shouldTerminateHelper: false, cachedNegative: false};
+    }
+
+    /**
+     * Clears any cached negative result (e.g. on settings change or mode switch).
+     */
+    reset() {
+        this._negativeReason = null;
+    }
+}
 
 function defaultSpawnSubprocess(helperPath) {
     const launcher = new Gio.SubprocessLauncher({
