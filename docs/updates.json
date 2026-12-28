@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Manager",
+    "description": "Added a Keyboard Shortcuts overview (Ctrl+? or F1) with cross-extension conflict detection and direct links to extension preferences, plus offline JSON settings export and validated restore from the overflow menu.",
+    "pr": 123
+  },
+  {
+    "date": "2026-12-28",
     "title": "Island",
     "description": "Shelf slots in Island and the drop drawer now display local image thumbnails and two-line text preview cards, with a lightweight hover and keyboard-focus quick preview for verifying items before dragging.",
     "pr": 122
