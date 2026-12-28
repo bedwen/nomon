@@ -303,6 +303,36 @@ describe('Smart make update (scripts/update.sh)', () => {
             removeDirRecursive(tmpBase);
         }
     });
+
+    test('automatically registers Focus desktop launcher when focus@nomon.local is installed', async () => {
+        const tmpBase = GLib.dir_make_tmp('nomon-update-focus-app-XXXXXX');
+        const installDir = GLib.build_filenamev([tmpBase, 'extensions']);
+        const distDir = GLib.build_filenamev([tmpBase, 'dist']);
+        const xdgDataHome = GLib.build_filenamev([tmpBase, 'xdg-data']);
+        const binDir = GLib.build_filenamev([tmpBase, 'bin']);
+        try {
+            GLib.mkdir_with_parents(GLib.build_filenamev([installDir, 'focus@nomon.local']), 0o700);
+            const res = await runUpdateSh({
+                NOMON_INSTALL_DIR: installDir,
+                DIST_DIR: distDir,
+                XDG_DATA_HOME: xdgDataHome,
+                NOMON_BIN_DIR: binDir,
+            }, '--no-pull');
+            assertEqual(res.ok, true, `update.sh --no-pull failed: ${res.stderr}`);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([binDir, 'nomon-focus'])).query_exists(null),
+                true,
+                'update.sh must register nomon-focus wrapper when focus@nomon.local is installed'
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([xdgDataHome, 'applications', 'local.nomon.Focus.desktop'])).query_exists(null),
+                true,
+                'update.sh must register local.nomon.Focus.desktop when focus@nomon.local is installed'
+            );
+        } finally {
+            removeDirRecursive(tmpBase);
+        }
+    });
 });
 
 describe('Standalone Release Zip Installer / Updater (scripts/install.sh)', () => {

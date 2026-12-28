@@ -40,6 +40,14 @@ import {
     toLocalDateKey,
 } from '../shared/focusSessionsLogic.js';
 import {
+    DEFAULT_SETUP_VALUES,
+    SETUP_BREAK_ALERT_OPTIONS,
+    SETUP_DISPLAY_MODE_OPTIONS,
+    clampDuration,
+    normalizeSetupValues,
+    shouldShowFirstRunSetup,
+} from '../tools/focus/logic/focusSetupLogic.js';
+import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
     resolveCapsulePresentation,
@@ -1599,6 +1607,7 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
             assertEqual(schema.get_key('pause-on-lockscreen').get_default_value().deepUnpack(), false);
             assertEqual(schema.get_key('auto-resume-after-unlock').get_default_value().deepUnpack(), false);
             assertEqual(schema.get_key('break-alert-mode').get_default_value().deepUnpack(), 'overlay');
+            assertEqual(schema.get_key('setup-completed').get_default_value().deepUnpack(), false);
         } finally {
             try {
                 for (const name of ['org.gnome.shell.extensions.nomon-focus.gschema.xml', 'gschemas.compiled']) {
@@ -1623,7 +1632,7 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
         const meta = JSON.parse(metaRaw);
         assertDeepEqual(meta['session-modes'], ['user', 'unlock-dialog']);
 
-        for (const key of ['break-alert-mode', 'pause-on-lockscreen', 'auto-resume-after-unlock']) {
+        for (const key of ['break-alert-mode', 'pause-on-lockscreen', 'auto-resume-after-unlock', 'setup-completed']) {
             assert(prefsSrc.includes(`'${key}'`), `prefs.js must reference ${key}`);
         }
 
@@ -1658,5 +1667,63 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
             soundEnabled: true,
         }));
         assertEqual(validated?.soundEnabled, true);
+    });
+
+    test('focusSetupLogic normalizes durations, lockscreen sub-toggle, modes, and first-run trigger', async () => {
+        assertEqual(clampDuration(500, 1, 120, 25), 120);
+        assertEqual(clampDuration(0, 1, 60, 5), 1);
+        assertEqual(clampDuration(Number.NaN, 1, 60, 15), 15);
+
+        assertDeepEqual(normalizeSetupValues(), DEFAULT_SETUP_VALUES);
+
+        const normalized = normalizeSetupValues({
+            focusDurationMin: 45.4,
+            shortBreakMin: 10,
+            longBreakMin: 90,
+            soundEnabled: true,
+            pauseOnLockscreen: false,
+            autoResumeAfterUnlock: true,
+            breakAlertMode: 'banner',
+            displayMode: 'integrated',
+        });
+        assertDeepEqual(normalized, {
+            focusDurationMin: 45,
+            shortBreakMin: 10,
+            longBreakMin: 60,
+            soundEnabled: true,
+            pauseOnLockscreen: false,
+            autoResumeAfterUnlock: false,
+            breakAlertMode: 'banner',
+            displayMode: 'integrated',
+        });
+
+        const withLockAutoResume = normalizeSetupValues({
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: true,
+            breakAlertMode: 'invalid-mode',
+            displayMode: 'invalid-display',
+        });
+        assertEqual(withLockAutoResume.pauseOnLockscreen, true);
+        assertEqual(withLockAutoResume.autoResumeAfterUnlock, true);
+        assertEqual(withLockAutoResume.breakAlertMode, 'overlay');
+        assertEqual(withLockAutoResume.displayMode, 'companion');
+
+        assertEqual(SETUP_BREAK_ALERT_OPTIONS.length, 3);
+        assertEqual(SETUP_DISPLAY_MODE_OPTIONS.length, 2);
+
+        assertEqual(shouldShowFirstRunSetup({setupCompleted: false, hasSettings: true}), true);
+        assertEqual(shouldShowFirstRunSetup({setupCompleted: true, hasSettings: true}), false);
+        assertEqual(shouldShowFirstRunSetup({setupCompleted: false, hasSettings: false}), false);
+
+        const [focusAppSrc, focusWindowSrc, setupDialogSrc] = await Promise.all([
+            readTextFile('tools/focus.js'),
+            readTextFile('tools/focus/ui/focusWindow.js'),
+            readTextFile('tools/focus/ui/focusSetupDialog.js'),
+        ]);
+        assert(focusAppSrc.includes("name: 'open-setup'"), 'tools/focus.js must register app.open-setup action');
+        assert(focusAppSrc.includes('setup-completed'), 'tools/focus.js must persist setup-completed');
+        assert(focusWindowSrc.includes('Run Setup Wizard'), 'focusWindow.js must expose Run Setup Wizard menu item');
+        assert(setupDialogSrc.includes('Adw.Dialog'), 'focusSetupDialog.js must use Libadwaita Adw.Dialog');
+        assert(setupDialogSrc.includes('Skip') && setupDialogSrc.includes('Done'), 'focusSetupDialog.js must provide Skip and Done actions');
     });
 });

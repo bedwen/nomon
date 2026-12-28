@@ -7,6 +7,7 @@ if [[ -f "$SCRIPT_DIR/lib/common.sh" ]]; then
     source "$SCRIPT_DIR/lib/common.sh"
 else
     # Minimal inline fallback when build.sh is copied standalone into an isolated test fixture
+    nomon_log_warn() { printf 'Warning: %s\n' "$*" >&2; }
     nomon_log_error() { printf 'Error: %s\n' "$*" >&2; }
     nomon_repo_root() { cd -- "$(dirname -- "$1")/.." && pwd -P; }
     nomon_install_base() {
@@ -101,6 +102,17 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+sync_focus_app_launcher() {
+    local action="$1"
+    local helper="$SCRIPT_DIR/install-focus-app.sh"
+    if [[ ! -x "$helper" ]]; then
+        return 0
+    fi
+    if ! "$helper" "$action"; then
+        nomon_log_warn "Failed to update Nomon Focus desktop launcher ($action)."
+    fi
+}
+
 uninstall_uuid() {
     local uuid="$1"
     nomon_validate_nomon_uuid "$uuid" --compat || return 1
@@ -116,6 +128,10 @@ uninstall_uuid() {
         echo "Uninstalled: $uuid"
     else
         echo "Not installed: $uuid"
+    fi
+
+    if [[ "$uuid" == "focus@nomon.local" ]]; then
+        sync_focus_app_launcher --uninstall
     fi
 }
 
@@ -221,6 +237,9 @@ build_one() {
         else
             echo "Not installed: $uuid"
         fi
+        if [[ "$slug" == "focus" || "$uuid" == "focus@nomon.local" ]]; then
+            sync_focus_app_launcher --uninstall
+        fi
         return 0
     fi
 
@@ -248,6 +267,9 @@ build_one() {
         rm -rf -- "${INSTALL_BASE:?}/${uuid:?}"
         cp -a -- "$out_dir" "$INSTALL_BASE/$uuid"
         echo "Installed: $INSTALL_BASE/$uuid"
+        if [[ "$slug" == "focus" || "$uuid" == "focus@nomon.local" ]]; then
+            sync_focus_app_launcher --install
+        fi
     elif [[ "$MODE" == "pack" ]]; then
         local pack_out="$DIST_DIR/${uuid}.shell-extension.zip"
         rm -f -- "$pack_out"

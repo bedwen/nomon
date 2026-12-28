@@ -8,6 +8,7 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
@@ -19,6 +20,7 @@ import {
 } from '../../../shared/focusTimerLogic.js';
 import {AMBIENT_PRESETS} from '../logic/ambientPresetsLogic.js';
 import {formatDurationShort} from '../logic/focusChartLogic.js';
+import {FocusSetupDialog} from './focusSetupDialog.js';
 import {StatsChartWidget} from './statsChartWidget.js';
 import {buildFocusAppCss, installFocusAppStyles} from './styles.js';
 import {TimerRingWidget} from './timerRingWidget.js';
@@ -39,6 +41,7 @@ export class NomonFocusWindow {
         this._lastState = null;
         this._tagMenuScope = null;
         this._soundEnabled = false;
+        this._setupDialog = null;
 
         this._styleManager = Adw.StyleManager.get_default();
         this._themeState = resolveThemeState(this._styleManager);
@@ -85,6 +88,18 @@ export class NomonFocusWindow {
         }));
         navBox.append(this._statsNavBtn);
         headerBar.set_title_widget(navBox);
+
+        const appMenu = new Gio.Menu();
+        appMenu.append('Run Setup Wizard', 'app.open-setup');
+        const menuBtn = new Gtk.MenuButton({
+            icon_name: 'open-menu-symbolic',
+            tooltip_text: 'Main Menu',
+            primary: true,
+            menu_model: appMenu,
+        });
+        menuBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Main menu']);
+        headerBar.pack_end(menuBtn);
+
         toolbarView.add_top_bar(headerBar);
 
         const timerPage = this._buildTimerPage();
@@ -152,6 +167,27 @@ export class NomonFocusWindow {
 
     dismissTagPopover() {
         this._tagPopover?.popdown();
+    }
+
+    isSetupDialogOpen() {
+        return Boolean(this._setupDialog?.isOpen);
+    }
+
+    presentSetupDialog({initialValues = {}, onComplete = null, onSkip = null} = {}) {
+        if (this._setupDialog?.isOpen)
+            return;
+
+        this._tagPopover?.popdown();
+        this._setupDialog = new FocusSetupDialog({
+            tracker: this._tracker,
+            initialValues,
+            onComplete,
+            onSkip,
+            onClosed: () => {
+                this._setupDialog = null;
+            },
+        });
+        this._setupDialog.present(this._window);
     }
 
     isTextInputFocused() {

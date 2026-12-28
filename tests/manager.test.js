@@ -3664,6 +3664,15 @@ describe('Nomon Manager - Bulk Update All (Offline Local Rebuild)', () => {
             installRejected = true;
         }
         assertEqual(installRejected, true);
+
+        // Focus desktop launcher helper commands use explicit argv arrays
+        calls.length = 0;
+        await service.installFocusAppLauncher();
+        await service.uninstallFocusAppLauncher();
+        assertDeepEqual(calls, [
+            ['/tmp/nomon-repo/scripts/install-focus-app.sh', '--install'],
+            ['/tmp/nomon-repo/scripts/install-focus-app.sh', '--uninstall'],
+        ]);
     });
 
     test('ExtensionInstallService.updateInstalledExtensions() rebuilds only installed repo extensions in an isolated temp directory', async () => {

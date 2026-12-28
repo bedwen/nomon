@@ -17,6 +17,11 @@ import System from 'system';
 
 import {FOCUS_STATUS, getPhaseLabel} from '../shared/focusTimerLogic.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {
+    DEFAULT_SETUP_VALUES,
+    normalizeSetupValues,
+    shouldShowFirstRunSetup,
+} from './focus/logic/focusSetupLogic.js';
 import {AmbientAudioService} from './focus/services/ambientAudioService.js';
 import {FocusDbusClient} from './focus/services/focusDbusClient.js';
 import {FocusSessionFileService} from './focus/services/focusSessionFileService.js';
@@ -119,6 +124,12 @@ export class NomonFocusApp {
         });
         this._app.add_action(toggleAction);
         this._app.set_accels_for_action('app.toggle-timer', ['<Primary>space']);
+
+        const setupAction = new Gio.SimpleAction({name: 'open-setup'});
+        this._tracker.connect(setupAction, 'activate', () => {
+            this.openSetupWizard();
+        });
+        this._app.add_action(setupAction);
     }
 
     _attachWindowShortcuts(window) {
@@ -128,6 +139,9 @@ export class NomonFocusApp {
 
         const keyController = new Gtk.EventControllerKey();
         this._tracker.connect(keyController, 'key-pressed', (_ctrl, keyval, _keycode, state) => {
+            if (window.isSetupDialogOpen())
+                return false;
+
             const mods = state & Gtk.accelerator_get_default_mod_mask();
             if (mods !== 0)
                 return false;
@@ -208,6 +222,11 @@ export class NomonFocusApp {
                 this._soundEnabled = Boolean(this._settings.get_boolean('sound-enabled'));
                 this._window?.setSoundEnabled(this._soundEnabled);
             });
+            for (const key of ['focus-duration-min', 'short-break-min', 'long-break-min']) {
+                this._tracker.connect(this._settings, `changed::${key}`, () => {
+                    this._localTimer?.updateConfig(this._readLocalTimerConfig());
+                });
+            }
         }
 
         this._sessionStore = new FocusSessionFileService(this._tracker, {
@@ -215,6 +234,7 @@ export class NomonFocusApp {
         });
 
         this._localTimer = new LocalFocusTimerService(this._tracker, {
+            config: this._readLocalTimerConfig(),
             onStateChanged: state => {
                 if (!this._dbus?.isConnected)
                     this._window?.updateTimerState(state);
@@ -291,6 +311,93 @@ export class NomonFocusApp {
         this._window.updateTimerState(this._localTimer.getState());
         this._reloadSessions({immediate: true});
         this._window.present();
+
+        const setupCompleted = this._settings
+            ? Boolean(this._settings.get_boolean('setup-completed'))
+            : true;
+        if (shouldShowFirstRunSetup({setupCompleted, hasSettings: Boolean(this._settings)})) {
+            this._tracker.idle(() => {
+                this.openSetupWizard();
+                return false;
+            });
+        }
+    }
+
+    _readLocalTimerConfig() {
+        const values = this._readSetupValues();
+        return {
+            focusDurationMin: values.focusDurationMin,
+            shortBreakMin: values.shortBreakMin,
+            longBreakMin: values.longBreakMin,
+        };
+    }
+
+    _readSetupValues() {
+        if (!this._settings)
+            return {...DEFAULT_SETUP_VALUES, soundEnabled: this._soundEnabled};
+
+        return normalizeSetupValues({
+            focusDurationMin: this._settings.get_int('focus-duration-min'),
+            shortBreakMin: this._settings.get_int('short-break-min'),
+            longBreakMin: this._settings.get_int('long-break-min'),
+            soundEnabled: this._settings.get_boolean('sound-enabled'),
+            pauseOnLockscreen: this._settings.get_boolean('pause-on-lockscreen'),
+            autoResumeAfterUnlock: this._settings.get_boolean('auto-resume-after-unlock'),
+            breakAlertMode: this._settings.get_string('break-alert-mode'),
+            displayMode: this._settings.get_string('display-mode'),
+        });
+    }
+
+    _markSetupCompleted() {
+        if (this._settings && !this._settings.get_boolean('setup-completed'))
+            this._settings.set_boolean('setup-completed', true);
+    }
+
+    _applySetupValues(rawValues) {
+        const values = normalizeSetupValues(rawValues);
+        this._soundEnabled = values.soundEnabled;
+        this._window?.setSoundEnabled(values.soundEnabled);
+
+        if (this._settings) {
+            if (this._settings.get_int('focus-duration-min') !== values.focusDurationMin)
+                this._settings.set_int('focus-duration-min', values.focusDurationMin);
+            if (this._settings.get_int('short-break-min') !== values.shortBreakMin)
+                this._settings.set_int('short-break-min', values.shortBreakMin);
+            if (this._settings.get_int('long-break-min') !== values.longBreakMin)
+                this._settings.set_int('long-break-min', values.longBreakMin);
+            if (this._settings.get_boolean('sound-enabled') !== values.soundEnabled)
+                this._settings.set_boolean('sound-enabled', values.soundEnabled);
+            if (this._settings.get_boolean('pause-on-lockscreen') !== values.pauseOnLockscreen)
+                this._settings.set_boolean('pause-on-lockscreen', values.pauseOnLockscreen);
+            if (this._settings.get_boolean('auto-resume-after-unlock') !== values.autoResumeAfterUnlock)
+                this._settings.set_boolean('auto-resume-after-unlock', values.autoResumeAfterUnlock);
+            if (this._settings.get_string('break-alert-mode') !== values.breakAlertMode)
+                this._settings.set_string('break-alert-mode', values.breakAlertMode);
+            if (this._settings.get_string('display-mode') !== values.displayMode)
+                this._settings.set_string('display-mode', values.displayMode);
+            this._markSetupCompleted();
+        }
+
+        if (this._dbus?.isConnected)
+            this._dbus.setSoundEnabled(values.soundEnabled);
+
+        this._localTimer?.updateConfig({
+            focusDurationMin: values.focusDurationMin,
+            shortBreakMin: values.shortBreakMin,
+            longBreakMin: values.longBreakMin,
+        });
+        this._window?.showToast('Focus setup saved');
+    }
+
+    openSetupWizard() {
+        if (!this._window || this._tracker.disposed)
+            return;
+
+        this._window.presentSetupDialog({
+            initialValues: this._readSetupValues(),
+            onComplete: values => this._applySetupValues(values),
+            onSkip: () => this._markSetupCompleted(),
+        });
     }
 
     _cancelActiveReload() {

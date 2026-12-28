@@ -108,6 +108,12 @@
       <description>Vertical gap below the top panel in standalone fallback mode (pixels).</description>
     </key>
 
+    <key name="setup-completed" type="b">
+      <default>false</default>
+      <summary>First-Run Setup Completed</summary>
+      <description>Whether the Nomon Focus first-run setup wizard has been completed or skipped.</description>
+    </key>
+
     <key name="toggle-focus-shortcut" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;f']</default>
       <summary>Toggle Focus Timer Shortcut</summary>

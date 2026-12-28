@@ -785,6 +785,12 @@ export class NomonManagerApp {
                         const res = await this._removeOrphanedExtension(ext);
                         if (this._tracker.disposed)
                             return;
+                        if (res.ok && ext.uuid === 'focus@nomon.local' &&
+                            typeof this._installService?.uninstallFocusAppLauncher === 'function') {
+                            await this._installService.uninstallFocusAppLauncher().catch(() => {});
+                            if (this._tracker.disposed)
+                                return;
+                        }
                         this._window?.showToast(
                             res.ok
                                 ? `Uninstalled ${displayName}`

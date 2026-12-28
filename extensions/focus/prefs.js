@@ -43,6 +43,7 @@ const RESET_KEYS = [
     'auto-resume-after-unlock',
     'default-tag',
     'top-margin',
+    'setup-completed',
     'toggle-focus-shortcut',
 ];
 

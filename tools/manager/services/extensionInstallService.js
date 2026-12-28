@@ -34,6 +34,34 @@ export class ExtensionInstallService {
         return GLib.build_filenamev([this._rootDir, 'scripts', 'build.sh']);
     }
 
+    get focusAppScriptPath() {
+        return GLib.build_filenamev([this._rootDir, 'scripts', 'install-focus-app.sh']);
+    }
+
+    /**
+     * Registers `~/.local/bin/nomon-focus` and `local.nomon.Focus.desktop`.
+     *
+     * @returns {Promise<{ok: boolean, exitStatus: number, stdout: string, stderr: string}>}
+     */
+    async installFocusAppLauncher() {
+        return this._runCommand([
+            this.focusAppScriptPath,
+            '--install',
+        ]);
+    }
+
+    /**
+     * Removes `~/.local/bin/nomon-focus` and `local.nomon.Focus.desktop`.
+     *
+     * @returns {Promise<{ok: boolean, exitStatus: number, stdout: string, stderr: string}>}
+     */
+    async uninstallFocusAppLauncher() {
+        return this._runCommand([
+            this.focusAppScriptPath,
+            '--uninstall',
+        ]);
+    }
+
     /**
      * Builds and installs (or updates) a single repository extension by slug.
      *
