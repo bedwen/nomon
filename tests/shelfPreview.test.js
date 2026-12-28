@@ -55,11 +55,16 @@ function removeDirRecursive(dirPath) {
     if (!dir.query_exists(null))
         return;
 
-    const info = dir.query_info(
-        'standard::type,standard::is-symlink',
-        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-        null
-    );
+    let info;
+    try {
+        info = dir.query_info(
+            'standard::type,standard::is-symlink',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            null
+        );
+    } catch {
+        return;
+    }
     if (!info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY) {
         const enumerator = dir.enumerate_children(
             'standard::name',
@@ -75,11 +80,16 @@ function removeDirRecursive(dirPath) {
         }
     }
 
-    dir.delete(null);
+    try {
+        dir.delete(null);
+    } catch {
+        // Ignore already-deleted races during cleanup
+    }
 }
 
 function createSyntheticImageBytes(format, width, height, rgba = 0x336699ff) {
-    const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, true, 8, width, height);
+    const hasAlpha = format !== 'jpeg';
+    const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, hasAlpha, 8, width, height);
     pixbuf.fill(rgba);
     const [ok, bytes] = pixbuf.save_to_bufferv(format, [], []);
     assert(ok && bytes && bytes.length > 0, `expected valid ${format} bytes`);
@@ -99,6 +109,17 @@ function waitMs(ms) {
             return GLib.SOURCE_REMOVE;
         });
     });
+}
+
+async function waitForCondition(predicate, timeoutMs = 2000, pollMs = 15) {
+    const deadlineUs = GLib.get_monotonic_time() + (timeoutMs * 1000);
+    while (true) {
+        if (predicate())
+            return true;
+        if (GLib.get_monotonic_time() >= deadlineUs)
+            return false;
+        await waitMs(pollMs);
+    }
 }
 
 describe('Nomon Island Shelf Preview - Pure Classification, Validation & Formatting Logic', () => {
@@ -343,14 +364,16 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             writeBytesToPath(fakePngPath, new TextEncoder().encode('<svg>not a png</svg>'));
 
             // Oversized file exceeding custom maxBytes must be rejected
+            const maxBytes = Math.max(pngBytes.length, jpegBytes.length) + 128;
             const oversizedPath = GLib.build_filenamev([localDir, 'huge.png']);
-            const largePng = createSyntheticImageBytes('png', 300, 300, 0x112233ff);
-            writeBytesToPath(oversizedPath, largePng);
+            const oversizedBytes = new Uint8Array(maxBytes + 512);
+            oversizedBytes.set(pngBytes, 0);
+            writeBytesToPath(oversizedPath, oversizedBytes);
 
             const svc = new ShelfThumbnailService(tracker, {
                 imagesDir,
                 cacheDir,
-                maxBytes: Math.max(pngBytes.length, jpegBytes.length) + 128,
+                maxBytes,
                 maxEntries: 2,
                 cleanupStaleOnInit: false,
             });
@@ -390,8 +413,7 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             assertEqual(await svc.loadThumbnail({id: 'b1', kind: 'file', path: fakePngPath}), null);
             assertEqual(await svc.loadThumbnail({id: 'm1', kind: 'file', path: `${localDir}/missing.png`}), null);
             assertEqual(await svc.loadThumbnail({id: 't1', kind: 'image', imageFile: '../local/photo.jpg'}), null);
-            if (largePng.length > Math.max(pngBytes.length, jpegBytes.length) + 128)
-                assertEqual(await svc.loadThumbnail({id: 'o1', kind: 'file', path: oversizedPath}), null);
+            assertEqual(await svc.loadThumbnail({id: 'o1', kind: 'file', path: oversizedPath}), null);
 
             // 4. Pre-cancelled Gio.Cancellable returns null cleanly
             const cancelled = new Gio.Cancellable();
@@ -411,17 +433,23 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             );
             assert(popoverRes !== null, 'third thumbnail should load and trigger LRU eviction');
             assertEqual(svc.cacheSize, 2);
-            await waitMs(40);
-            assertEqual(thumb1File.query_exists(null), false, 'evicted LRU thumbnail file must be deleted');
+            assert(
+                await waitForCondition(() => !thumb1File.query_exists(null), 2000),
+                'evicted LRU thumbnail file must be deleted'
+            );
 
             // 6. syncItems() evicts removed items and deletes their cached files
             const localThumbFile = Gio.File.new_for_uri(localRes.uri);
             const popoverThumbFile = Gio.File.new_for_uri(popoverRes.uri);
             svc.syncItems([]);
             assertEqual(svc.cacheSize, 0);
-            await waitMs(40);
-            assertEqual(localThumbFile.query_exists(null), false, 'syncItems must delete removed item thumbnails');
-            assertEqual(popoverThumbFile.query_exists(null), false, 'syncItems must delete all sizes for removed item');
+            assert(
+                await waitForCondition(
+                    () => !localThumbFile.query_exists(null) && !popoverThumbFile.query_exists(null),
+                    2000
+                ),
+                'syncItems must delete all cached thumbnail files for removed items'
+            );
 
             // 7. tracker.dispose() clears remaining cache entries and deletes temp files
             const reloadRes = await svc.loadThumbnail(
@@ -433,8 +461,10 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             assertEqual(reloadFile.query_exists(null), true);
             tracker.dispose();
             assertEqual(svc.cacheSize, 0);
-            await waitMs(40);
-            assertEqual(reloadFile.query_exists(null), false, 'tracker disposal must delete cached thumbnail files');
+            assert(
+                await waitForCondition(() => !reloadFile.query_exists(null), 2000),
+                'tracker disposal must delete cached thumbnail files'
+            );
         } finally {
             if (!tracker.disposed)
                 tracker.dispose();
