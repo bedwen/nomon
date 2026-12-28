@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Inset",
+    "description": "Added persistent per-application floating rules by WM_CLASS, a keyboard shortcut to toggle the focused app's floating rule with OSD feedback, and a live-updating Floating Applications section in preferences.",
+    "pr": 119
+  },
+  {
+    "date": "2026-12-28",
     "title": "Clip",
     "description": "Added an expandable inline preview and multi-line text editor inside the clipboard palette, along with numbered row badges and Ctrl+1–9 quick-select shortcuts for the first nine entries.",
     "pr": 118
