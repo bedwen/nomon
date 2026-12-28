@@ -38,6 +38,13 @@ import {
     indexToRestingMode,
 } from '../extensions/island/logic/restingModeLogic.js';
 
+import {
+    classifyOsdIcon,
+    normalizeOsdPayload,
+    resolveOsdAction,
+    computeDropletGeometry,
+} from '../extensions/island/logic/osdDropletLogic.js';
+
 import {CompanionRegistry} from '../extensions/island/services/companionRegistry.js';
 import {FullscreenRevealCoordinator} from '../extensions/island/ui/fullscreenRevealCoordinator.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
@@ -427,5 +434,34 @@ describe('Island Simplification: Schema, Contextual UI, 3-Tab Prefs & Shared CSS
             'IslandRevealController must delegate fullscreen coordination to FullscreenRevealCoordinator');
         assert(cssSrc.includes('.nomon-island-card'), 'stylesheet.css must define shared .nomon-island-card class');
         assert(cssSrc.includes('.nomon-island-chip'), 'stylesheet.css must define shared .nomon-island-chip class');
+    });
+
+    test('osdDropletLogic classifies volume/brightness OSDs, normalizes payloads, and computes fused geometry', () => {
+        assertDeepEqual(classifyOsdIcon('audio-volume-high-symbolic'), {kind: 'volume', iconName: 'audio-volume-high-symbolic'});
+        assertDeepEqual(classifyOsdIcon('display-brightness-symbolic'), {kind: 'brightness', iconName: 'display-brightness-symbolic'});
+        assertEqual(classifyOsdIcon('input-keyboard-symbolic'), null);
+        assertEqual(classifyOsdIcon(null), null);
+
+        assertDeepEqual(
+            normalizeOsdPayload({kind: 'volume', iconName: 'audio-volume-muted-symbolic', level: 0.4, maxLevel: 1}),
+            {kind: 'volume', iconName: 'audio-volume-muted-symbolic', level: 0, percentage: 0, muted: true}
+        );
+        assertDeepEqual(
+            normalizeOsdPayload({kind: 'brightness', iconName: 'display-brightness-symbolic', level: 0.75, maxLevel: 1}),
+            {kind: 'brightness', iconName: 'display-brightness-symbolic', level: 0.75, percentage: 75, muted: false}
+        );
+
+        assertDeepEqual(resolveOsdAction({visible: true, mode: 'compact', hiddenForFullscreen: false}), {intercept: true, showDroplet: true});
+        assertDeepEqual(resolveOsdAction({visible: true, mode: 'expanded', hiddenForFullscreen: false}), {intercept: true, showDroplet: false});
+        assertDeepEqual(resolveOsdAction({visible: true, mode: 'compact', hiddenForFullscreen: true}), {intercept: false, showDroplet: false});
+
+        const fused = computeDropletGeometry({anchorRect: {x: 500, y: 8, width: 220, height: 32}, scaleFactor: 1});
+        assertEqual(fused.fused, true);
+        assert(fused.filletWidth > 0, 'Fused droplet should include concave fillet shoulders');
+        assertEqual(fused.y, 39, 'Fused droplet should overlap bottom border by 1px for seamless fusion');
+
+        const standalone = computeDropletGeometry({anchorRect: {x: 600, y: 8, width: 70, height: 22}, scaleFactor: 1});
+        assertEqual(standalone.fused, false);
+        assertEqual(standalone.filletWidth, 0);
     });
 });

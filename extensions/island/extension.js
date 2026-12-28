@@ -35,6 +35,7 @@ import {KeybindingService} from './services/keybindingService.js';
 import {MprisService} from './services/mprisService.js';
 import {NightLightService} from './services/nightLightService.js';
 import {NotificationService} from './services/notificationService.js';
+import {OsdInterceptorService} from './services/osdInterceptorService.js';
 import {PanelController} from './services/panelController.js';
 import {PillSettingsCoordinator} from './services/pillSettingsCoordinator.js';
 import {SalahExtensionService} from './services/salahExtensionService.js';
@@ -59,6 +60,7 @@ import {MicroCapsuleView} from './ui/microCapsuleView.js';
 import {MiniQuickActionsView} from './ui/miniQuickActionsView.js';
 import {NotificationBannerView} from './ui/notificationBannerView.js';
 import {NotificationsSectionView} from './ui/notificationsSectionView.js';
+import {OsdDropletView} from './ui/osdDropletView.js';
 import {PillEditorView} from './ui/pillEditorView.js';
 import {QuickControlsSectionView} from './ui/quickControlsSectionView.js';
 import {SalahCardView} from './ui/salahCardView.js';
@@ -90,6 +92,7 @@ export default class DynamicIslandExtension extends Extension {
         let workspaceService = null;
         let companions = null;
         let shelfDropOverlay = null;
+        let osdDropletView = null;
 
         const openCalendarTray = () => {
             shell?.setExpanded(false);
@@ -392,6 +395,9 @@ export default class DynamicIslandExtension extends Extension {
             onGeometryChanged: rect => {
                 companions?.getService('focus')?.reportHostAnchor(rect);
                 shelfDropOverlay?.syncAnchor();
+                osdDropletView?.syncAnchor(rect, {
+                    hideIfExpanded: shell?.mode === 'expanded' || Boolean(shell?.hiddenForFullscreen),
+                });
             },
         });
 
@@ -434,11 +440,25 @@ export default class DynamicIslandExtension extends Extension {
             cancelActiveTransfer: () => dndTransferService.cancelActiveTransfer(),
         });
 
+        osdDropletView = new OsdDropletView(this._tracker, {
+            getAnchorRect: () => shell?.getHostAnchor(),
+        });
+
+        new OsdInterceptorService(this._tracker, {
+            getIslandState: () => ({
+                visible: Boolean(shell?.anchorActor?.visible),
+                mode: shell?.mode ?? 'compact',
+                hiddenForFullscreen: Boolean(shell?.hiddenForFullscreen),
+            }),
+            onOsd: payload => osdDropletView?.show(payload),
+        });
+
         new ThemeService(this._tracker, themeState => {
             shell.setThemeState(themeState);
             compactView.setThemeState(themeState);
             tooltip.setThemeState(themeState);
             shelfDropOverlay.setThemeState(themeState);
+            osdDropletView.setThemeState(themeState);
         }, {
             stSettings: St.Settings?.get?.() ?? null,
             preferLightEnum: St.SystemColorScheme?.PREFER_LIGHT ?? null,

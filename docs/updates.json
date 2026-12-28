@@ -1,6 +1,11 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Island",
+    "description": "Replaced GNOME's default volume and brightness OSD popups with a slim liquid-droplet chin fused smoothly beneath Nomon Island with GPU-composited animations, while preserving native OSDs for other indicators and fullscreen-hidden mode."
+  },
+  {
+    "date": "2026-12-28",
     "title": "File",
     "description": "Fixed LibreOffice document conversions (such as ODT and DOCX to PDF) failing with an unknown option error, fixed external Wayland drag-and-drop onto the Drop for Nomon File capsule by prefetching SELECTION_DND on hover, and updated website shortcut docs to Super+Shift+F."
   },
