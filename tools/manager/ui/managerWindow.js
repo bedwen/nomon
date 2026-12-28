@@ -41,12 +41,16 @@ import {
     syncSecurityNoticeSection,
 } from './detailSections.js';
 import {
+    confirmSettingsImportDialog,
     confirmUninstallDialog,
+    pickExportSettingsFile,
+    pickImportSettingsFile,
     showCheckFailureDialog,
     showLogsDialog,
     showToast,
 } from './dialogs.js';
 import {PreviewCard} from './previewCard.js';
+import {showShortcutsDialog} from './shortcutsDialog.js';
 import {
     buildSidebarPage,
     createSidebarRow,
@@ -499,6 +503,30 @@ export class NomonManagerWindow {
         showLogsDialog(this._window, title, output);
     }
 
+    showShortcutsDialog(overview) {
+        return showShortcutsDialog(this._window, overview, {
+            tracker: this._tracker,
+            onOpenPrefs: ext => this._callbacks?.onOpenPrefs?.(ext),
+            extensions: this._extensions,
+            shellConnected: this._shellConnected,
+        });
+    }
+
+    pickExportSettingsFile(options = {}) {
+        return pickExportSettingsFile(this._window, options);
+    }
+
+    pickImportSettingsFile(options = {}) {
+        return pickImportSettingsFile(this._window, options);
+    }
+
+    confirmSettingsImport(plan, {fileName = ''} = {}) {
+        return confirmSettingsImportDialog(this._window, plan, {
+            fileName,
+            tracker: this._tracker,
+        });
+    }
+
     showWaylandRestartBanner(message = 'Changes installed — log out and back in to reload on Wayland.') {
         if (!this._waylandBanner)
             return;
@@ -612,6 +640,9 @@ export class NomonManagerWindow {
         this._wordmarkLabel = sidebar.wordmarkLabel;
         this._refreshBtn = sidebar.refreshBtn;
         this._checkBtn = sidebar.checkBtn;
+        this._shortcutsBtn = sidebar.shortcutsBtn;
+        this._exportSettingsBtn = sidebar.exportSettingsBtn;
+        this._importSettingsBtn = sidebar.importSettingsBtn;
         this._installAllBtn = sidebar.installAllBtn;
         this._updateAllBtn = sidebar.updateAllBtn;
         this._sidebarStack = sidebar.sidebarStack;
@@ -659,6 +690,7 @@ export class NomonManagerWindow {
         };
 
         addShortcut('<Control>r|F5', 'refresh');
+        addShortcut('<Control>question|F1', 'shortcuts');
         addShortcut('<Control>q|<Control>w', 'close');
         addShortcut('Escape|<Alt>Left', 'back');
 
@@ -672,6 +704,9 @@ export class NomonManagerWindow {
         switch (action) {
         case 'refresh':
             this._callbacks?.onRefresh?.();
+            return true;
+        case 'shortcuts':
+            this._callbacks?.onShowShortcuts?.();
             return true;
         case 'close':
             this._window?.close?.();
@@ -1224,6 +1259,10 @@ export class NomonManagerWindow {
             return this._updateAllBtn;
         case 'check':
             return this._checkBtn;
+        case 'exportSettings':
+            return this._exportSettingsBtn;
+        case 'importSettings':
+            return this._importSettingsBtn;
         case 'prefs':
             return this._openPrefsBtn;
         case 'install':

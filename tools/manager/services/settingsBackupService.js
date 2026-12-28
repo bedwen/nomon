@@ -1,0 +1,532 @@
+/**
+ * tools/manager/services/settingsBackupService.js
+ *
+ * Asynchronous GSettings introspection, shortcut collection, and offline JSON
+ * backup/restore service for Nomon Manager.
+ *
+ * Strictly scoped to installed @nomon.local extensions and their local
+ * GSettings schemas (never reads or modifies system-wide keybinding schemas).
+ */
+
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {readTextFile, writeTextFile} from '../../../shared/async.js';
+import {
+    formatManagerDisplayName,
+    isValidNomonUuid,
+} from '../logic/extensionModel.js';
+import {
+    SUPPORTED_GSETTINGS_TYPES,
+    buildBackupPayload,
+    parseBackupJson,
+    planSettingsRestore,
+    serializeBackupPayload,
+} from '../logic/settingsBackupModel.js';
+import {
+    buildShortcutOverview,
+    isShortcutSchemaKey,
+} from '../logic/shortcutsModel.js';
+import {INSTALL_BASE} from './shellDbusService.js';
+
+export const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
+const NOMON_SCHEMA_PREFIX = 'org.gnome.shell.extensions.nomon-';
+
+/**
+ * Extracts a normalized range/enum constraint descriptor from a GSettings schema key.
+ *
+ * @param {Gio.SettingsSchemaKey} schemaKey
+ * @returns {{kind: 'range', min: number, max: number}|{kind: 'enum', values: any[]}|null}
+ */
+function extractSchemaKeyRange(schemaKey) {
+    if (!schemaKey || typeof schemaKey.get_range !== 'function')
+        return null;
+
+    try {
+        const rangeVariant = schemaKey.get_range();
+        if (!rangeVariant || typeof rangeVariant.get_child_value !== 'function')
+            return null;
+
+        const kindVariant = rangeVariant.get_child_value(0);
+        const kind = typeof kindVariant.get_string === 'function'
+            ? kindVariant.get_string()[0]
+            : kindVariant.deepUnpack();
+
+        const boxed = rangeVariant.get_child_value(1);
+        const inner = typeof boxed.get_variant === 'function' ? boxed.get_variant() : boxed;
+        const unpacked = typeof inner.deepUnpack === 'function' ? inner.deepUnpack() : inner;
+
+        if (kind === 'range' && Array.isArray(unpacked) && unpacked.length === 2) {
+            return {
+                kind: 'range',
+                min: unpacked[0],
+                max: unpacked[1],
+            };
+        }
+
+        if (kind === 'enum' && Array.isArray(unpacked)) {
+            return {
+                kind: 'enum',
+                values: [...unpacked],
+            };
+        }
+
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Safely unpacks a GLib.Variant into a plain JS value.
+ *
+ * @param {GLib.Variant|any} variant
+ * @returns {any}
+ */
+function unpackVariantValue(variant) {
+    if (variant === null || variant === undefined)
+        return variant;
+    if (typeof variant.recursiveUnpack === 'function')
+        return variant.recursiveUnpack();
+    if (typeof variant.deepUnpack === 'function')
+        return variant.deepUnpack();
+    if (typeof variant.unpack === 'function')
+        return variant.unpack();
+    return variant;
+}
+
+/**
+ * Default local GSettings schema loader generalizing `Gio.SettingsSchemaSource.new_from_directory`.
+ *
+ * @param {string} schemaId
+ * @param {string} schemaDir
+ * @returns {{schema: Gio.SettingsSchema, settings: Gio.Settings}|null}
+ */
+export function loadLocalExtensionSchema(schemaId, schemaDir) {
+    if (typeof schemaId !== 'string' || !schemaId.trim() || typeof schemaDir !== 'string' || !schemaDir.trim())
+        return null;
+
+    try {
+        const source = Gio.SettingsSchemaSource.new_from_directory(
+            schemaDir,
+            Gio.SettingsSchemaSource.get_default(),
+            false
+        );
+        const schema = source.lookup(schemaId.trim(), false);
+        if (!schema)
+            return null;
+        const settings = new Gio.Settings({settings_schema: schema});
+        return {schema, settings};
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Service managing local @nomon.local GSettings inspection, shortcut discovery,
+ * and asynchronous offline JSON backup/restore.
+ */
+export class SettingsBackupService {
+    /**
+     * @param {object} [options]
+     * @param {string} [options.installBase=INSTALL_BASE]
+     * @param {typeof readTextFile} [options.readTextFileFn=readTextFile]
+     * @param {typeof writeTextFile} [options.writeTextFileFn=writeTextFile]
+     * @param {typeof loadLocalExtensionSchema} [options.loadSchemaFn=loadLocalExtensionSchema]
+     * @param {number} [options.maxImportBytes=MAX_BACKUP_FILE_BYTES]
+     */
+    constructor({
+        installBase = INSTALL_BASE,
+        readTextFileFn = readTextFile,
+        writeTextFileFn = writeTextFile,
+        loadSchemaFn = loadLocalExtensionSchema,
+        maxImportBytes = MAX_BACKUP_FILE_BYTES,
+    } = {}) {
+        this._installBase = installBase;
+        this._readTextFile = readTextFileFn;
+        this._writeTextFile = writeTextFileFn;
+        this._loadSchema = loadSchemaFn;
+        this._maxImportBytes = maxImportBytes;
+    }
+
+    /**
+     * Returns the schemas directory path for an installed @nomon.local extension.
+     *
+     * @param {string} uuid
+     * @returns {string|null}
+     */
+    getSchemaDir(uuid) {
+        if (!isValidNomonUuid(uuid) || typeof this._installBase !== 'string' || !this._installBase.trim())
+            return null;
+        return GLib.build_filenamev([this._installBase, uuid, 'schemas']);
+    }
+
+    /**
+     * Opens a local GSettings instance for a @nomon.local extension.
+     *
+     * @param {string} uuid
+     * @param {string} schemaId
+     * @returns {Gio.Settings|null}
+     */
+    openExtensionSettings(uuid, schemaId) {
+        if (!isValidNomonUuid(uuid))
+            return null;
+        const schemaDir = this.getSchemaDir(uuid);
+        if (!schemaDir)
+            return null;
+        const loaded = this._loadSchema(schemaId, schemaDir);
+        return loaded?.settings ?? null;
+    }
+
+    /**
+     * Resolves the declared GSettings schema ID for an installed @nomon.local extension.
+     *
+     * @param {object} ext
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<string|null>}
+     */
+    async _resolveSchemaId(ext, cancellable = null) {
+        if (!ext || !isValidNomonUuid(ext.uuid))
+            return null;
+
+        if (typeof ext.settingsSchema === 'string' && ext.settingsSchema.trim())
+            return ext.settingsSchema.trim();
+
+        const metaPath = GLib.build_filenamev([this._installBase, ext.uuid, 'metadata.json']);
+        try {
+            const raw = await this._readTextFile(metaPath, cancellable);
+            const parsed = JSON.parse(raw);
+            if (typeof parsed?.['settings-schema'] === 'string' && parsed['settings-schema'].trim())
+                return parsed['settings-schema'].trim();
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
+            // Fall back to canonical naming convention below
+        }
+
+        const slug = ext.uuid.replace(/@nomon\.local$/i, '').toLowerCase();
+        return `${NOMON_SCHEMA_PREFIX}${slug}`;
+    }
+
+    /**
+     * Reads all keys, metadata, and current values from an installed extension's compiled schema.
+     *
+     * @param {object} ext
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<{
+     *   uuid: string,
+     *   displayName: string,
+     *   schemaId: string,
+     *   hasPrefs: boolean,
+     *   keys: Record<string, {type: string, range: object|null, currentValue: any, defaultValue: any, summary: string, description: string}>,
+     *   settingsValues: Record<string, any>,
+     * }|null>}
+     */
+    async _inspectExtension(ext, cancellable = null) {
+        if (!ext?.installedOnDisk || !isValidNomonUuid(ext.uuid))
+            return null;
+
+        const schemaId = await this._resolveSchemaId(ext, cancellable);
+        if (!schemaId || !schemaId.startsWith('org.gnome.shell.extensions.'))
+            return null;
+
+        const schemaDir = this.getSchemaDir(ext.uuid);
+        if (!schemaDir)
+            return null;
+
+        const loaded = this._loadSchema(schemaId, schemaDir);
+        if (!loaded?.schema || !loaded?.settings)
+            return null;
+
+        const {schema, settings} = loaded;
+        const keyNames = typeof schema.list_keys === 'function' ? schema.list_keys() : [];
+        const keys = {};
+        const settingsValues = {};
+
+        for (const keyName of keyNames) {
+            try {
+                const schemaKey = schema.get_key(keyName);
+                const valueType = schemaKey.get_value_type().dup_string();
+                if (!SUPPORTED_GSETTINGS_TYPES.has(valueType))
+                    continue;
+
+                const defaultValue = unpackVariantValue(schemaKey.get_default_value());
+                const currentValue = unpackVariantValue(settings.get_value(keyName));
+                const range = extractSchemaKeyRange(schemaKey);
+                const summary = typeof schemaKey.get_summary === 'function'
+                    ? (schemaKey.get_summary() ?? '')
+                    : '';
+                const description = typeof schemaKey.get_description === 'function'
+                    ? (schemaKey.get_description() ?? '')
+                    : '';
+
+                keys[keyName] = {
+                    type: valueType,
+                    range,
+                    currentValue,
+                    defaultValue,
+                    summary,
+                    description,
+                };
+                settingsValues[keyName] = currentValue;
+            } catch {
+                // Skip keys that cannot be read cleanly
+            }
+        }
+
+        const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name || ext.uuid;
+        return {
+            uuid: ext.uuid,
+            displayName,
+            schemaId,
+            hasPrefs: Boolean(ext.hasPrefs),
+            keys,
+            settingsValues,
+        };
+    }
+
+    /**
+     * Inspects all installed @nomon.local extensions and returns a Map keyed by UUID.
+     *
+     * @param {Array<object>} extensions
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<Map<string, object>>}
+     */
+    async inspectInstalledSchemas(extensions = [], cancellable = null) {
+        const map = new Map();
+        if (!Array.isArray(extensions))
+            return map;
+
+        for (const ext of extensions) {
+            if (cancellable?.is_cancelled()) {
+                throw new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.CANCELLED,
+                    message: 'Schema inspection cancelled',
+                });
+            }
+            const inspected = await this._inspectExtension(ext, cancellable);
+            if (inspected)
+                map.set(inspected.uuid, inspected);
+        }
+
+        return map;
+    }
+
+    /**
+     * Collects keyboard shortcuts across Nomon Manager and all installed @nomon.local
+     * extensions and returns the normalized, conflict-checked overview model.
+     *
+     * @param {Array<object>} extensions
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<ReturnType<typeof buildShortcutOverview>>}
+     */
+    async collectShortcutOverview(extensions = [], cancellable = null) {
+        const inspectedMap = await this.inspectInstalledSchemas(extensions, cancellable);
+        const extensionEntries = [];
+
+        for (const info of inspectedMap.values()) {
+            const shortcuts = [];
+            const keyNames = Object.keys(info.keys).sort((a, b) => a.localeCompare(b, 'en'));
+            for (const key of keyNames) {
+                const spec = info.keys[key];
+                if (!isShortcutSchemaKey(key, {
+                    valueType: spec.type,
+                    defaultValue: spec.defaultValue,
+                    currentValue: spec.currentValue,
+                }))
+                    continue;
+
+                shortcuts.push({
+                    key,
+                    summary: spec.summary,
+                    description: spec.description,
+                    bindings: Array.isArray(spec.currentValue) ? spec.currentValue : [],
+                });
+            }
+
+            if (shortcuts.length > 0) {
+                extensionEntries.push({
+                    uuid: info.uuid,
+                    displayName: info.displayName,
+                    schemaId: info.schemaId,
+                    hasPrefs: info.hasPrefs,
+                    shortcuts,
+                });
+            }
+        }
+
+        return buildShortcutOverview({extensionEntries});
+    }
+
+    /**
+     * Exports all installed @nomon.local extension GSettings values asynchronously
+     * to a versioned JSON file.
+     *
+     * @param {string} filePath
+     * @param {Array<object>} extensions
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<{filePath: string, extensionCount: number, keyCount: number, payload: object}>}
+     */
+    async exportToFile(filePath, extensions = [], cancellable = null) {
+        if (typeof filePath !== 'string' || !filePath.trim())
+            throw new TypeError('Export file path must be a non-empty string.');
+
+        const inspectedMap = await this.inspectInstalledSchemas(extensions, cancellable);
+        const snapshots = [];
+        let keyCount = 0;
+
+        for (const info of inspectedMap.values()) {
+            const keys = Object.keys(info.settingsValues);
+            keyCount += keys.length;
+            snapshots.push({
+                uuid: info.uuid,
+                schemaId: info.schemaId,
+                settings: info.settingsValues,
+            });
+        }
+
+        const payload = buildBackupPayload(snapshots);
+        const serialized = serializeBackupPayload(payload);
+        await this._writeTextFile(filePath, serialized, {cancellable, privateOnly: true});
+
+        return {
+            filePath,
+            extensionCount: snapshots.length,
+            keyCount,
+            payload,
+        };
+    }
+
+    /**
+     * Reads and validates an imported JSON backup file asynchronously and computes
+     * a non-throwing restore plan against currently installed @nomon.local schemas.
+     *
+     * @param {string} filePath
+     * @param {Array<object>} extensions
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<{ok: true, filePath: string, payload: object, plan: object}|{ok: false, filePath: string, error: string}>}
+     */
+    async previewImportFromFile(filePath, extensions = [], cancellable = null) {
+        if (typeof filePath !== 'string' || !filePath.trim())
+            return {ok: false, filePath: '', error: 'Import file path is missing.'};
+
+        let rawText;
+        try {
+            rawText = await this._readTextFile(filePath, {
+                cancellable,
+                maxBytes: this._maxImportBytes,
+            });
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
+            return {
+                ok: false,
+                filePath,
+                error: err?.message ? String(err.message) : 'Failed to read backup file.',
+            };
+        }
+
+        const parsed = parseBackupJson(rawText);
+        if (!parsed.ok)
+            return {ok: false, filePath, error: parsed.error};
+
+        const installedSchemas = await this.inspectInstalledSchemas(extensions, cancellable);
+        const plan = planSettingsRestore(parsed.payload, installedSchemas);
+
+        return {
+            ok: true,
+            filePath,
+            payload: parsed.payload,
+            plan,
+        };
+    }
+
+    /**
+     * Applies a validated restore plan to installed @nomon.local GSettings schemas.
+     *
+     * @param {ReturnType<typeof planSettingsRestore>} plan
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<{
+     *   updatedExtensions: number,
+     *   updatedKeys: number,
+     *   failedKeys: number,
+     *   skippedExtensionsCount: number,
+     *   skippedKeysCount: number,
+     * }>}
+     */
+    async applyRestorePlan(plan, cancellable = null) {
+        let updatedExtensions = 0;
+        let updatedKeys = 0;
+        let failedKeys = 0;
+
+        const applicable = Array.isArray(plan?.applicableExtensions)
+            ? plan.applicableExtensions
+            : [];
+
+        for (const extPlan of applicable) {
+            if (cancellable?.is_cancelled()) {
+                throw new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.CANCELLED,
+                    message: 'Settings import cancelled',
+                });
+            }
+
+            if (!isValidNomonUuid(extPlan.uuid))
+                continue;
+
+            const changedUpdates = Array.isArray(extPlan.updates)
+                ? extPlan.updates.filter(u => u.changed)
+                : [];
+            if (changedUpdates.length === 0)
+                continue;
+
+            const schemaDir = this.getSchemaDir(extPlan.uuid);
+            const loaded = schemaDir ? this._loadSchema(extPlan.schemaId, schemaDir) : null;
+            if (!loaded?.settings) {
+                failedKeys += changedUpdates.length;
+                continue;
+            }
+
+            const {settings} = loaded;
+            let appliedForExt = 0;
+
+            for (const update of changedUpdates) {
+                try {
+                    if (typeof settings.is_writable === 'function' && !settings.is_writable(update.key)) {
+                        failedKeys += 1;
+                        continue;
+                    }
+                    const variant = new GLib.Variant(update.type, update.value);
+                    const ok = settings.set_value(update.key, variant);
+                    if (ok === false)
+                        failedKeys += 1;
+                    else
+                        appliedForExt += 1;
+                } catch {
+                    failedKeys += 1;
+                }
+            }
+
+            if (appliedForExt > 0) {
+                updatedExtensions += 1;
+                updatedKeys += appliedForExt;
+            }
+        }
+
+        if (updatedKeys > 0 && typeof Gio.Settings.sync === 'function') {
+            try {
+                Gio.Settings.sync();
+            } catch {
+                // Best-effort flush
+            }
+        }
+
+        return {
+            updatedExtensions,
+            updatedKeys,
+            failedKeys,
+            skippedExtensionsCount: plan?.summary?.skippedExtensionsCount ?? 0,
+            skippedKeysCount: plan?.summary?.skippedKeysCount ?? 0,
+        };
+    }
+}
