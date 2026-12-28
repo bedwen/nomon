@@ -1,10 +1,11 @@
 /**
  * extensions/island/services/osdInterceptorService.js
  *
- * Single responsibility: cleanly intercept GNOME Shell's native volume and
- * brightness OSD popups via InjectionManager so Nomon Island can display its
- * fused liquid-droplet OSD instead, while letting unrelated OSDs and
- * fullscreen-hidden OSDs pass straight through untouched.
+ * Single responsibility: cleanly intercept supported GNOME Shell OSD popups
+ * (volume, display/keyboard brightness, mic mute, touchpad, airplane mode,
+ * keyboard layout, and screen rotation lock) via InjectionManager so Nomon
+ * Island can display its fused liquid-droplet OSD instead, while letting
+ * unrelated OSDs and fullscreen-hidden OSDs pass straight through untouched.
  */
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -33,7 +34,7 @@ function extractIconName(icon) {
 
 function extractLevelFromMap(levels) {
     if (!levels || typeof levels !== 'object')
-        return {level: 0, maxLevel: 1};
+        return {level: 0, maxLevel: 1, hasLevel: false};
 
     const entries = Object.values(levels);
     for (const entry of entries) {
@@ -41,10 +42,11 @@ function extractLevelFromMap(levels) {
             return {
                 level: entry.level,
                 maxLevel: Number.isFinite(entry.maxLevel) && entry.maxLevel > 0 ? entry.maxLevel : 1,
+                hasLevel: true,
             };
         }
     }
-    return {level: 0, maxLevel: 1};
+    return {level: 0, maxLevel: 1, hasLevel: false};
 }
 
 export class OsdInterceptorService {
@@ -75,12 +77,12 @@ export class OsdInterceptorService {
         this._install();
     }
 
-    _handleCandidate(icon, level, maxLevel) {
+    _handleCandidate(icon, label, level, maxLevel, hasLevel = false) {
         if (this._disposed)
             return false;
 
         const iconName = extractIconName(icon);
-        const classified = classifyOsdIcon(iconName);
+        const classified = classifyOsdIcon(iconName, label, {hasLevel});
         if (!classified)
             return false;
 
@@ -92,7 +94,9 @@ export class OsdInterceptorService {
         if (showDroplet) {
             const payload = normalizeOsdPayload({
                 kind: classified.kind,
+                displayMode: classified.displayMode,
                 iconName: classified.iconName,
+                label,
                 level,
                 maxLevel,
             });
@@ -113,8 +117,8 @@ export class OsdInterceptorService {
         if (typeof target.show === 'function') {
             this._injectionManager.overrideMethod(target, 'show', originalMethod => {
                 return function (icon, label, levels, ...rest) {
-                    const {level, maxLevel} = extractLevelFromMap(levels);
-                    if (self._handleCandidate(icon, level, maxLevel))
+                    const {level, maxLevel, hasLevel} = extractLevelFromMap(levels);
+                    if (self._handleCandidate(icon, label, level, maxLevel, hasLevel))
                         return;
                     return originalMethod.call(this, icon, label, levels, ...rest);
                 };
@@ -124,7 +128,8 @@ export class OsdInterceptorService {
         if (typeof target.showAll === 'function') {
             this._injectionManager.overrideMethod(target, 'showAll', originalMethod => {
                 return function (icon, label, level, maxLevel, ...rest) {
-                    if (self._handleCandidate(icon, level, maxLevel))
+                    const hasLevel = Number.isFinite(level);
+                    if (self._handleCandidate(icon, label, level, maxLevel, hasLevel))
                         return;
                     return originalMethod.call(this, icon, label, level, maxLevel, ...rest);
                 };

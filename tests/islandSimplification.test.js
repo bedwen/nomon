@@ -437,18 +437,24 @@ describe('Island Simplification: Schema, Contextual UI, 3-Tab Prefs & Shared CSS
     });
 
     test('osdDropletLogic classifies volume/brightness OSDs, normalizes payloads, and computes fused geometry', () => {
-        assertDeepEqual(classifyOsdIcon('audio-volume-high-symbolic'), {kind: 'volume', iconName: 'audio-volume-high-symbolic'});
-        assertDeepEqual(classifyOsdIcon('display-brightness-symbolic'), {kind: 'brightness', iconName: 'display-brightness-symbolic'});
+        assertDeepEqual(
+            classifyOsdIcon('audio-volume-high-symbolic'),
+            {kind: 'volume', displayMode: 'bar', iconName: 'audio-volume-high-symbolic'}
+        );
+        assertDeepEqual(
+            classifyOsdIcon('display-brightness-symbolic'),
+            {kind: 'brightness', displayMode: 'bar', iconName: 'display-brightness-symbolic'}
+        );
         assertEqual(classifyOsdIcon('input-keyboard-symbolic'), null);
         assertEqual(classifyOsdIcon(null), null);
 
         assertDeepEqual(
             normalizeOsdPayload({kind: 'volume', iconName: 'audio-volume-muted-symbolic', level: 0.4, maxLevel: 1}),
-            {kind: 'volume', iconName: 'audio-volume-muted-symbolic', level: 0, percentage: 0, muted: true}
+            {kind: 'volume', displayMode: 'bar', iconName: 'audio-volume-muted-symbolic', label: '', level: 0, percentage: 0, muted: true}
         );
         assertDeepEqual(
             normalizeOsdPayload({kind: 'brightness', iconName: 'display-brightness-symbolic', level: 0.75, maxLevel: 1}),
-            {kind: 'brightness', iconName: 'display-brightness-symbolic', level: 0.75, percentage: 75, muted: false}
+            {kind: 'brightness', displayMode: 'bar', iconName: 'display-brightness-symbolic', label: '', level: 0.75, percentage: 75, muted: false}
         );
 
         assertDeepEqual(resolveOsdAction({visible: true, mode: 'compact', hiddenForFullscreen: false}), {intercept: true, showDroplet: true});

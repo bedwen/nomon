@@ -7,10 +7,36 @@
 
 const VOLUME_ICON_PREFIX = 'audio-volume-';
 const BRIGHTNESS_ICON_PREFIX = 'display-brightness';
+const KEYBOARD_BRIGHTNESS_ICON_PREFIX = 'keyboard-brightness';
+const MIC_ICON_PREFIX = 'microphone-sensitivity-';
+const TOUCHPAD_ICON_PREFIXES = ['touchpad-disabled', 'touchpad-enabled', 'input-touchpad'];
+const AIRPLANE_ICON_PREFIX = 'airplane-mode';
+const ROTATION_ICON_PREFIXES = ['rotation-locked', 'rotation-allowed'];
+const KEYBOARD_LAYOUT_ICON_PREFIX = 'input-keyboard';
 
 const BASE_BODY_WIDTH = 128;
 const BASE_FILLET_WIDTH = 14;
 const BASE_HEIGHT = 24;
+
+export const OSD_DISPLAY_MODES = Object.freeze({
+    BAR: 'bar',
+    STATUS: 'status',
+});
+
+export const MAX_OSD_LABEL_LENGTH = 16;
+
+const BAR_KINDS = new Set(['volume', 'brightness', 'keyboard-brightness']);
+
+const DEFAULT_ICONS = Object.freeze({
+    'volume': 'audio-volume-medium-symbolic',
+    'brightness': 'display-brightness-symbolic',
+    'keyboard-brightness': 'keyboard-brightness-symbolic',
+    'mic-mute': 'microphone-sensitivity-high-symbolic',
+    'touchpad': 'input-touchpad-symbolic',
+    'airplane-mode': 'airplane-mode-symbolic',
+    'rotation-lock': 'rotation-allowed-symbolic',
+    'keyboard-layout': 'input-keyboard-symbolic',
+});
 
 function clamp(value, min, max) {
     if (!Number.isFinite(value))
@@ -18,59 +44,233 @@ function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
 }
 
+function startsWithAny(value, prefixes) {
+    return prefixes.some(prefix => value.startsWith(prefix));
+}
+
 /**
- * Classifies a GNOME OSD icon name into a droplet OSD kind.
- * Returns null for unrelated OSDs (keyboard layout, caps lock, airplane mode, etc.)
- * so they pass straight through to GNOME Shell's native OsdWindowManager.
+ * Normalizes and truncates an OSD text label for concise display inside the
+ * slim liquid-droplet chin without overflowing.
+ *
+ * @param {string|null|undefined} label
+ * @param {number} [maxLength=MAX_OSD_LABEL_LENGTH]
+ * @returns {string}
+ */
+export function normalizeOsdLabel(label, maxLength = MAX_OSD_LABEL_LENGTH) {
+    if (typeof label !== 'string')
+        return '';
+
+    const collapsed = label.replace(/\s+/g, ' ').trim();
+    if (!collapsed)
+        return '';
+
+    const safeMax = Number.isFinite(maxLength) && maxLength > 1
+        ? Math.floor(maxLength)
+        : MAX_OSD_LABEL_LENGTH;
+
+    if (collapsed.length <= safeMax)
+        return collapsed;
+
+    const sliced = collapsed.slice(0, safeMax - 1).trimEnd();
+    return `${sliced}…`;
+}
+
+/**
+ * Classifies a GNOME Shell OSD icon/label pair into a supported droplet OSD
+ * descriptor with its display mode (`bar` or `status`).
+ * Returns null for unrecognized or unsupported OSDs so they pass straight
+ * through to GNOME Shell's native OsdWindowManager.
  *
  * @param {string|null|undefined} iconName
- * @returns {{kind: 'volume'|'brightness', iconName: string}|null}
+ * @param {string|null|undefined} [label=null]
+ * @param {object} [options]
+ * @param {boolean} [options.hasLevel=false]
+ * @returns {{kind: string, displayMode: 'bar'|'status', iconName: string}|null}
  */
-export function classifyOsdIcon(iconName) {
-    if (typeof iconName !== 'string')
+export function classifyOsdIcon(iconName, label = null, {hasLevel = false} = {}) {
+    const normalized = typeof iconName === 'string' ? iconName.trim() : '';
+    const normalizedLabel = normalizeOsdLabel(label);
+
+    if (normalized) {
+        if (normalized.startsWith(VOLUME_ICON_PREFIX))
+            return {kind: 'volume', displayMode: OSD_DISPLAY_MODES.BAR, iconName: normalized};
+
+        if (normalized.startsWith(BRIGHTNESS_ICON_PREFIX))
+            return {kind: 'brightness', displayMode: OSD_DISPLAY_MODES.BAR, iconName: normalized};
+
+        if (normalized.startsWith(KEYBOARD_BRIGHTNESS_ICON_PREFIX))
+            return {kind: 'keyboard-brightness', displayMode: OSD_DISPLAY_MODES.BAR, iconName: normalized};
+
+        if (normalized.startsWith(MIC_ICON_PREFIX))
+            return {kind: 'mic-mute', displayMode: OSD_DISPLAY_MODES.STATUS, iconName: normalized};
+
+        if (startsWithAny(normalized, TOUCHPAD_ICON_PREFIXES))
+            return {kind: 'touchpad', displayMode: OSD_DISPLAY_MODES.STATUS, iconName: normalized};
+
+        if (normalized.startsWith(AIRPLANE_ICON_PREFIX))
+            return {kind: 'airplane-mode', displayMode: OSD_DISPLAY_MODES.STATUS, iconName: normalized};
+
+        if (startsWithAny(normalized, ROTATION_ICON_PREFIXES))
+            return {kind: 'rotation-lock', displayMode: OSD_DISPLAY_MODES.STATUS, iconName: normalized};
+
+        if (normalized.startsWith(KEYBOARD_LAYOUT_ICON_PREFIX) && normalizedLabel)
+            return {kind: 'keyboard-layout', displayMode: OSD_DISPLAY_MODES.STATUS, iconName: normalized};
+
         return null;
+    }
 
-    const normalized = iconName.trim();
-    if (!normalized)
-        return null;
-
-    if (normalized.startsWith(VOLUME_ICON_PREFIX))
-        return {kind: 'volume', iconName: normalized};
-
-    if (normalized.startsWith(BRIGHTNESS_ICON_PREFIX))
-        return {kind: 'brightness', iconName: normalized};
+    if (normalizedLabel && !hasLevel) {
+        return {
+            kind: 'keyboard-layout',
+            displayMode: OSD_DISPLAY_MODES.STATUS,
+            iconName: DEFAULT_ICONS['keyboard-layout'],
+        };
+    }
 
     return null;
 }
 
+function resolveStatusDetails(kind, iconName, normalizedLabel) {
+    const lowerIcon = String(iconName || '').toLowerCase();
+    const labelIndicatesOff = /\b(off|disabled|muted)\b/i.test(normalizedLabel);
+
+    switch (kind) {
+    case 'mic-mute': {
+        const muted = lowerIcon.includes('muted');
+        return {
+            label: normalizedLabel || (muted ? 'Mic Muted' : 'Mic On'),
+            muted,
+        };
+    }
+    case 'touchpad': {
+        const disabled = lowerIcon.includes('disabled') || labelIndicatesOff;
+        return {
+            label: normalizedLabel || (disabled ? 'Touchpad Off' : 'Touchpad On'),
+            muted: disabled,
+        };
+    }
+    case 'airplane-mode': {
+        const disabled = lowerIcon.includes('disabled') || labelIndicatesOff;
+        return {
+            label: normalizedLabel || (disabled ? 'Airplane Off' : 'Airplane On'),
+            muted: disabled,
+        };
+    }
+    case 'rotation-lock': {
+        const locked = lowerIcon.includes('locked');
+        return {
+            label: normalizedLabel || (locked ? 'Rotation Lock' : 'Auto Rotate'),
+            muted: false,
+        };
+    }
+    case 'keyboard-layout':
+    default:
+        return {
+            label: normalizedLabel || 'Layout',
+            muted: false,
+        };
+    }
+}
+
 /**
- * Normalizes raw GNOME OsdWindowManager level/maxLevel values into a clean
- * percentage + clamped [0, 1] ratio for the droplet progress bar.
+ * Normalizes raw GNOME OsdWindowManager parameters into a clean droplet payload
+ * supporting both level-bar indicators and concise status-label indicators.
  *
  * @param {object} params
- * @param {'volume'|'brightness'} params.kind
- * @param {string} params.iconName
- * @param {number|null|undefined} params.level
- * @param {number|null|undefined} [params.maxLevel]
- * @returns {{kind: 'volume'|'brightness', iconName: string, level: number, percentage: number, muted: boolean}}
+ * @param {string} [params.kind='volume']
+ * @param {'bar'|'status'} [params.displayMode]
+ * @param {string} [params.iconName]
+ * @param {string|null|undefined} [params.label]
+ * @param {number|null|undefined} [params.level]
+ * @param {number|null|undefined} [params.maxLevel=1]
+ * @returns {{kind: string, displayMode: 'bar'|'status', iconName: string, label: string, level: number, percentage: number, muted: boolean}}
  */
-export function normalizeOsdPayload({kind, iconName, level, maxLevel = 1} = {}) {
+export function normalizeOsdPayload({
+    kind = 'volume',
+    displayMode = null,
+    iconName,
+    label = null,
+    level = 0,
+    maxLevel = 1,
+} = {}) {
+    const safeKind = Object.prototype.hasOwnProperty.call(DEFAULT_ICONS, kind) ? kind : 'volume';
+    const resolvedMode = displayMode === OSD_DISPLAY_MODES.BAR || displayMode === OSD_DISPLAY_MODES.STATUS
+        ? displayMode
+        : (BAR_KINDS.has(safeKind) ? OSD_DISPLAY_MODES.BAR : OSD_DISPLAY_MODES.STATUS);
+    const safeIconName = typeof iconName === 'string' && iconName.trim()
+        ? iconName.trim()
+        : DEFAULT_ICONS[safeKind];
+
+    if (resolvedMode === OSD_DISPLAY_MODES.STATUS) {
+        const normalizedLabel = normalizeOsdLabel(label);
+        const status = resolveStatusDetails(safeKind, safeIconName, normalizedLabel);
+        return {
+            kind: safeKind,
+            displayMode: OSD_DISPLAY_MODES.STATUS,
+            iconName: safeIconName,
+            label: status.label,
+            level: 0,
+            percentage: 0,
+            muted: status.muted,
+        };
+    }
+
     const safeMax = Number.isFinite(maxLevel) && maxLevel > 0 ? maxLevel : 1;
     const rawLevel = Number.isFinite(level) ? level : 0;
     const ratio = clamp(rawLevel / safeMax, 0, 1);
     const percentage = Math.round(ratio * 100);
-    const muted = kind === 'volume' && (
-        String(iconName || '').includes('muted') || percentage === 0
-    );
+    const lowerIcon = safeIconName.toLowerCase();
+    const muted = (safeKind === 'volume' && (lowerIcon.includes('muted') || percentage === 0)) ||
+        (safeKind === 'keyboard-brightness' && (lowerIcon.includes('off') || percentage === 0));
 
     return {
-        kind: kind === 'brightness' ? 'brightness' : 'volume',
-        iconName: typeof iconName === 'string' && iconName.trim()
-            ? iconName.trim()
-            : (kind === 'brightness' ? 'display-brightness-symbolic' : 'audio-volume-medium-symbolic'),
+        kind: safeKind,
+        displayMode: OSD_DISPLAY_MODES.BAR,
+        iconName: safeIconName,
+        label: '',
         level: muted ? 0 : ratio,
         percentage: muted ? 0 : percentage,
         muted,
+    };
+}
+
+/**
+ * Computes pure UI widget visibility and bar animation intent for a droplet
+ * update, ensuring clean bar <-> status transitions with zero stale widgets.
+ *
+ * @param {object} payload
+ * @param {object} [previous]
+ * @param {boolean} [previous.wasVisible=false]
+ * @param {'bar'|'status'|null} [previous.previousMode=null]
+ * @param {boolean} [previous.animationsEnabled=true]
+ * @returns {{displayMode: 'bar'|'status', showBar: boolean, showStatus: boolean, animateBar: boolean, targetScaleX: number, pctText: string, statusText: string, iconName: string, muted: boolean}}
+ */
+export function resolveDropletDisplayState(payload = {}, {
+    wasVisible = false,
+    previousMode = null,
+    animationsEnabled = true,
+} = {}) {
+    const isStatus = payload.displayMode === OSD_DISPLAY_MODES.STATUS;
+    const displayMode = isStatus ? OSD_DISPLAY_MODES.STATUS : OSD_DISPLAY_MODES.BAR;
+    const targetScaleX = isStatus
+        ? 0
+        : clamp(Number.isFinite(payload.level) ? payload.level : 0, 0, 1);
+    const percentage = isStatus
+        ? 0
+        : Math.round(clamp(Number.isFinite(payload.percentage) ? payload.percentage : 0, 0, 100));
+
+    return {
+        displayMode,
+        showBar: !isStatus,
+        showStatus: isStatus,
+        animateBar: !isStatus && wasVisible && previousMode === OSD_DISPLAY_MODES.BAR && Boolean(animationsEnabled),
+        targetScaleX,
+        pctText: `${percentage}%`,
+        statusText: isStatus ? normalizeOsdLabel(payload.label) : '',
+        iconName: typeof payload.iconName === 'string' && payload.iconName.trim()
+            ? payload.iconName.trim()
+            : DEFAULT_ICONS.volume,
+        muted: Boolean(payload.muted),
     };
 }
 
