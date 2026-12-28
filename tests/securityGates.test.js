@@ -686,6 +686,89 @@ describe('Static Security Gates (check.sh Gate 3 & Gate 4)', () => {
         assertEqual(otherFileRes.ok, false, 'Gate 1 must reject gi://Soup?version=3.0 outside artLoader.js');
         assert(otherFileRes.stdout.includes('Unintended network API'));
     });
+
+    test('check.sh traverses nested subdirectories for .sh/.mjs and validates nested .py syntax via python3 -I -m py_compile without polluting __pycache__', async () => {
+        const badNestedSh = await runCheckInSandbox(root => {
+            writeFile(
+                GLib.build_filenamev([root, 'scripts', 'nested', 'deep', 'broken.sh']),
+                '#!/usr/bin/env bash\nif [[ 1 -eq 1 ]]; then\n  echo "unclosed"\n'
+            );
+        });
+        assertEqual(badNestedSh.ok, false, 'check.sh must catch bash syntax errors in nested subdirectories');
+        assert(
+            badNestedSh.stdout.includes('Bash syntax error (scripts/nested/deep/broken.sh)'),
+            `Expected nested bash syntax error, got:\n${badNestedSh.stdout}`
+        );
+
+        const badNestedMjs = await runCheckInSandbox(root => {
+            writeFile(
+                GLib.build_filenamev([root, 'scripts', 'nested', 'deep', 'broken.mjs']),
+                'export const x = (\n'
+            );
+        });
+        assertEqual(badNestedMjs.ok, false, 'check.sh must catch ESM syntax errors in nested scripts/**/*.mjs');
+        assert(
+            badNestedMjs.stdout.includes('JavaScript ESM syntax error (scripts/nested/deep/broken.mjs)'),
+            `Expected nested .mjs syntax error, got:\n${badNestedMjs.stdout}`
+        );
+
+        const badPyRes = await runCheckInSandbox(root => {
+            writeFile(
+                GLib.build_filenamev([root, 'extensions', 'demo', 'helpers', 'deep', 'broken.py']),
+                'def broken(:\n    pass\n'
+            );
+        });
+        assertEqual(badPyRes.ok, false, 'check.sh must catch Python syntax errors in nested helper scripts');
+        assert(
+            badPyRes.stdout.includes('Python syntax error (extensions/demo/helpers/deep/broken.py)'),
+            `Expected Python syntax error, got:\n${badPyRes.stdout}`
+        );
+
+        // Valid Python helper passes and does not leave __pycache__ in the sandbox
+        const tmpRoot = GLib.dir_make_tmp('nomon-check-py-clean-XXXXXX');
+        try {
+            writeFile(GLib.build_filenamev([tmpRoot, 'scripts', 'check.sh']), readRepoFile('scripts', 'check.sh'), true);
+            writeFile(
+                GLib.build_filenamev([tmpRoot, 'extensions', 'demo', 'helpers', 'ok.py']),
+                'def ok(value):\n    return value + 1\n'
+            );
+            const okPyRes = await execCommand([GLib.build_filenamev([tmpRoot, 'scripts', 'check.sh'])]);
+            assertEqual(okPyRes.ok, true, `Expected valid Python helper to pass check.sh: ${okPyRes.stdout}`);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpRoot, 'extensions', 'demo', 'helpers', '__pycache__'])).query_exists(null),
+                false,
+                'check.sh py_compile check must not leave __pycache__ inside the repository'
+            );
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+
+    test('scripts/dev.sh avoids enabling uninstalled/experimental extensions and visual-scenario.sh waits for coexistence discovery with Touchpad wiring', () => {
+        const devSrc = readRepoFile('scripts', 'dev.sh');
+        assert(
+            devSrc.includes('NOMON_INSTALL_DIR="" XDG_DATA_HOME="$DEV_XDG_DATA_HOME"'),
+            'scripts/dev.sh must isolate NOMON_INSTALL_DIR when invoking build.sh --install'
+        );
+        assert(
+            devSrc.includes('nomon_discover_extension_slugs "$ROOT_DIR/extensions" --core-only'),
+            'scripts/dev.sh must discover core-only extensions by default to match build.sh --install'
+        );
+        assert(
+            devSrc.includes('[[ -n "$uuid" && -d "$DEV_INSTALL_BASE/$uuid" ]]'),
+            'scripts/dev.sh must only enable UUIDs that were actually installed in the isolated XDG_DATA_HOME'
+        );
+
+        const scenarioSrc = readRepoFile('scripts', 'visual-scenario.sh');
+        assert(
+            scenarioSrc.includes('wait_for_extensions_registered "${uuids[@]}"'),
+            'run_coexistence_scenario must wait for all target extensions to be registered before enabling'
+        );
+        assert(
+            scenarioSrc.includes('touchpad@nomon.local') && scenarioSrc.includes('coexistence_touchpad_ready'),
+            'run_coexistence_scenario must include Touchpad coexistence verification'
+        );
+    });
 });
 
 describe('Docs Static Security Scanner (scripts/check-docs.mjs)', () => {

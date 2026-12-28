@@ -21,42 +21,47 @@ DEV_XDG_DATA_HOME="$TMP_XDG_ROOT/data"
 DEV_XDG_CONFIG_HOME="$TMP_XDG_ROOT/config"
 DEV_XDG_CACHE_HOME="$TMP_XDG_ROOT/cache"
 DEV_XDG_STATE_HOME="$TMP_XDG_ROOT/state"
-mkdir -p "$DEV_XDG_DATA_HOME" "$DEV_XDG_CONFIG_HOME" "$DEV_XDG_CACHE_HOME" "$DEV_XDG_STATE_HOME"
+DEV_INSTALL_BASE="$DEV_XDG_DATA_HOME/gnome-shell/extensions"
+mkdir -p -- "$DEV_XDG_DATA_HOME" "$DEV_XDG_CONFIG_HOME" "$DEV_XDG_CACHE_HOME" "$DEV_XDG_STATE_HOME"
 
 cleanup_dev_xdg() {
-    [[ -n "${TMP_XDG_ROOT:-}" && -d "$TMP_XDG_ROOT" ]] && rm -rf -- "$TMP_XDG_ROOT"
+    if [[ -n "${TMP_XDG_ROOT:-}" && -d "$TMP_XDG_ROOT" ]]; then
+        rm -rf -- "$TMP_XDG_ROOT"
+    fi
 }
 trap cleanup_dev_xdg EXIT INT TERM
 
 # Ensure latest build is installed into the isolated XDG_DATA_HOME before launching
 if [[ -n "$TARGET" ]]; then
-    XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install -- "$TARGET"
+    NOMON_INSTALL_DIR="" XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install -- "$TARGET"
 else
-    XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install
+    NOMON_INSTALL_DIR="" XDG_DATA_HOME="$DEV_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install
 fi
 
-# Collect UUIDs to auto-enable inside the nested GNOME Shell session
+# Collect only UUIDs that were actually installed into the isolated XDG_DATA_HOME
 UUIDS=()
-collect_uuid() {
+collect_installed_uuid() {
     local ext_dir="$1"
     if [[ -f "$ext_dir/metadata.json" ]]; then
         local uuid
         uuid="$(nomon_get_uuid "$ext_dir")"
-        [[ -n "$uuid" ]] && UUIDS+=("$uuid")
+        if [[ -n "$uuid" && -d "$DEV_INSTALL_BASE/$uuid" ]]; then
+            UUIDS+=("$uuid")
+        fi
     fi
 }
 
 if [[ -n "$TARGET" ]]; then
-    collect_uuid "$ROOT_DIR/extensions/$TARGET"
+    collect_installed_uuid "$ROOT_DIR/extensions/$TARGET"
 else
     while IFS= read -r slug; do
-        [[ -n "$slug" ]] && collect_uuid "$ROOT_DIR/extensions/$slug"
-    done < <(nomon_discover_extension_slugs "$ROOT_DIR/extensions")
+        [[ -n "$slug" ]] && collect_installed_uuid "$ROOT_DIR/extensions/$slug"
+    done < <(nomon_discover_extension_slugs "$ROOT_DIR/extensions" --core-only)
 fi
 
 find_mutter_devkit() {
-    if command -v mutter-devkit >/dev/null 2>&1; then
-        command -v mutter-devkit
+    if command -v -- mutter-devkit >/dev/null 2>&1; then
+        command -v -- mutter-devkit
         return 0
     fi
 

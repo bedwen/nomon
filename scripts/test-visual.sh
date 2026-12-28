@@ -7,12 +7,17 @@ source "$SCRIPT_DIR/lib/common.sh"
 
 ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 TMP_XDG_DIRS=()
+ISOLATED_XDG_ROOT=""
 
 cleanup_tmp_xdg() {
     local dir
-    for dir in "${TMP_XDG_DIRS[@]}"; do
-        [[ -n "$dir" && -d "$dir" ]] && rm -rf -- "$dir"
-    done
+    if [[ "${#TMP_XDG_DIRS[@]}" -gt 0 ]]; then
+        for dir in "${TMP_XDG_DIRS[@]}"; do
+            if [[ -n "$dir" && -d "$dir" ]]; then
+                rm -rf -- "$dir"
+            fi
+        done
+    fi
 }
 trap cleanup_tmp_xdg EXIT INT TERM
 
@@ -21,7 +26,7 @@ create_isolated_xdg_root() {
     root="$(mktemp -d /tmp/nomon-visual-xdg.XXXXXX)"
     mkdir -p -- "$root/data" "$root/config" "$root/cache" "$root/state"
     TMP_XDG_DIRS+=("$root")
-    printf '%s\n' "$root"
+    ISOLATED_XDG_ROOT="$root"
 }
 
 discover_all_slugs() {
@@ -186,14 +191,14 @@ run_visual_test() {
         SCENARIO_MODE="generic"
     fi
 
-    mkdir -p "$OUT_DIR"
-    rm -f "$OUT_DIR"/*.png "$LOG_FILE" "$STATUS_FILE" "$METRICS_FILE"
+    mkdir -p -- "$OUT_DIR"
+    rm -f -- "$OUT_DIR"/*.png "$LOG_FILE" "$STATUS_FILE" "$METRICS_FILE"
 
-    local TMP_XDG_ROOT
-    TMP_XDG_ROOT="$(create_isolated_xdg_root)"
+    create_isolated_xdg_root
+    local TMP_XDG_ROOT="$ISOLATED_XDG_ROOT"
     local TMP_XDG_DATA_HOME="$TMP_XDG_ROOT/data"
 
-    XDG_DATA_HOME="$TMP_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install "$SLUG"
+    NOMON_INSTALL_DIR="" XDG_DATA_HOME="$TMP_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install -- "$SLUG"
 
     echo "==> Running isolated headless GNOME Shell visual test for $UUID (mode: $SCENARIO_MODE)..."
 
@@ -342,15 +347,15 @@ run_coexistence_test() {
     local STATUS_FILE="$OUT_DIR/scenario-status.env"
     local METRICS_FILE="$OUT_DIR/frame-metrics.json"
 
-    mkdir -p "$OUT_DIR"
-    rm -f "$OUT_DIR"/*.png "$LOG_FILE" "$STATUS_FILE" "$METRICS_FILE"
+    mkdir -p -- "$OUT_DIR"
+    rm -f -- "$OUT_DIR"/*.png "$LOG_FILE" "$STATUS_FILE" "$METRICS_FILE"
 
-    local TMP_XDG_ROOT
-    TMP_XDG_ROOT="$(create_isolated_xdg_root)"
+    create_isolated_xdg_root
+    local TMP_XDG_ROOT="$ISOLATED_XDG_ROOT"
     local TMP_XDG_DATA_HOME="$TMP_XDG_ROOT/data"
 
     for slug in "${SLUGS[@]}"; do
-        XDG_DATA_HOME="$TMP_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install "$slug"
+        NOMON_INSTALL_DIR="" XDG_DATA_HOME="$TMP_XDG_DATA_HOME" "$ROOT_DIR/scripts/build.sh" --install -- "$slug"
     done
 
     local UUID_CSV
@@ -452,7 +457,7 @@ run_coexistence_test() {
 }
 
 COEXISTENCE_MODE=false
-POSITIONAL_SLUGS=()
+RAW_POSITIONAL_SLUGS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --coexistence|--together)
@@ -466,7 +471,7 @@ while [[ $# -gt 0 ]]; do
         --)
             shift
             while [[ $# -gt 0 ]]; do
-                POSITIONAL_SLUGS+=("$1")
+                RAW_POSITIONAL_SLUGS+=("$1")
                 shift
             done
             ;;
@@ -476,11 +481,27 @@ while [[ $# -gt 0 ]]; do
             exit 2
             ;;
         *)
-            POSITIONAL_SLUGS+=("$1")
+            RAW_POSITIONAL_SLUGS+=("$1")
             shift
             ;;
     esac
 done
+
+POSITIONAL_SLUGS=()
+declare -A SEEN_VISUAL_SLUGS=()
+if [[ "${#RAW_POSITIONAL_SLUGS[@]}" -gt 0 ]]; then
+    for raw_target in "${RAW_POSITIONAL_SLUGS[@]}"; do
+        parsed_parts="$(nomon_split_csv_targets "$raw_target")" || exit 1
+        while IFS= read -r part; do
+            [[ -n "$part" ]] || continue
+            nomon_validate_slug "$part" || exit 1
+            if [[ -z "${SEEN_VISUAL_SLUGS[$part]+x}" ]]; then
+                SEEN_VISUAL_SLUGS["$part"]=1
+                POSITIONAL_SLUGS+=("$part")
+            fi
+        done <<< "$parsed_parts"
+    done
+fi
 
 if [[ "$COEXISTENCE_MODE" == "true" ]]; then
     run_coexistence_test "${POSITIONAL_SLUGS[@]}"
