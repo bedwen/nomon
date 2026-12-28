@@ -17,9 +17,12 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
+    BSP_DROP_ACTIONS,
     SWAP_DIRECTIONS,
+    applyBspDrop,
     computeBspRects,
     containsLeaf,
+    createLeaf,
     findNeighborLeaf,
     reconcileTree,
     removeLeaf,
@@ -27,6 +30,7 @@ import {
     shouldScheduleAutoTileRelayout,
     swapLeaves,
 } from '../logic/bspLayout.js';
+import {findMonitorIndexAtPoint} from '../logic/dragSnapLogic.js';
 import {
     DEFAULT_RECT_TOLERANCE_PX,
     computePaddedRect,
@@ -41,12 +45,14 @@ import {
     extractEligibilityInfo,
     getMonitorScale,
     isWindowAnyMaximized,
+    isWindowMoveGrab,
     isWindowMoveOrResizeGrab,
     scheduleUnmaximizeConfirm,
     unmaximizeWindow,
 } from './insetWindowUtils.js';
 
 const RELAYOUT_DEBOUNCE_MS = 50;
+const BSP_DRAG_POLL_INTERVAL_MS = 33;
 
 function getWindowId(metaWindow) {
     try {
@@ -68,6 +74,8 @@ export class AutoTileService {
         getStageScaleFactor = null,
         animateWindow = null,
         onUnfloatWindow = null,
+        onBspDropPreviewChange = null,
+        getPointer = null,
     } = {}) {
         this._tracker = tracker;
         this._settings = settings;
@@ -79,24 +87,42 @@ export class AutoTileService {
         this._getStageScaleFactor = getStageScaleFactor;
         this._animateWindow = animateWindow;
         this._onUnfloatWindow = onUnfloatWindow;
+        this._onBspDropPreviewChange = onBspDropPreviewChange;
+        this._getPointerOverride = typeof getPointer === 'function' ? getPointer : null;
 
         this._trees = new Map(); // key: `${wsIndex}:${monitorIndex}` -> BSP tree
         this._floatingWindowIds = new Set();
         this._windowScopes = new Map();
         this._enabledScope = null;
+        this._dragScope = null;
+        this._draggedWindow = null;
+        this._draggedWindowId = null;
+        this._activeBspDrop = null;
         this._layoutTimerId = 0;
         this._confirmTimerId = 0;
         this._applyingLayout = false;
         this._relayoutPendingWhileApplying = false;
 
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+        this._dragSnapEnabled = this._readDragSnapEnabled();
         this._gapSettings = new InsetGapSettingsReader(this._tracker, this._settings);
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
             this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+            if (!this._autoTileEnabled)
+                this._cancelBspDrag();
         });
 
+        if (!this._settings.settings_schema || this._settings.settings_schema.has_key('drag-snap-enabled')) {
+            this._tracker.connect(this._settings, 'changed::drag-snap-enabled', () => {
+                this._dragSnapEnabled = this._readDragSnapEnabled();
+                if (!this._dragSnapEnabled)
+                    this._cancelBspDrag();
+            });
+        }
+
         this._tracker.addCleanup(() => {
+            this._cancelBspDrag();
             this._cancelScheduledRelayout();
             this._cancelConfirmTimer();
             this._applyingLayout = false;
@@ -141,7 +167,19 @@ export class AutoTileService {
                 return;
 
             const id = getWindowId(metaWindow);
-            if (id === null || this._floatingWindowIds.has(id))
+            if (id === null)
+                return;
+
+            if (
+                this._dragSnapEnabled &&
+                isWindowMoveGrab(grabOp, Meta.GrabOp) &&
+                this._isWindowTrackable(metaWindow)
+            ) {
+                this._startBspDrag(metaWindow, id);
+                return;
+            }
+
+            if (this._floatingWindowIds.has(id))
                 return;
 
             if (this._isWindowInAnyTree(id)) {
@@ -149,6 +187,24 @@ export class AutoTileService {
                 this._showOsdFeedback('window-restore-symbolic', 'Window: Floating', metaWindow);
                 if (this._isWindowInActiveWorkspaceTree(id))
                     this.scheduleRelayout();
+            }
+        });
+
+        scope.connect(this._display, 'grab-op-end', (_display, metaWindow) => {
+            if (!metaWindow || metaWindow !== this._draggedWindow)
+                return;
+
+            const drop = this._activeBspDrop;
+            const draggedId = this._draggedWindowId;
+            this._cancelBspDrag();
+
+            if (!this.isEnabled() || isObjectDisposed(metaWindow) || draggedId === null)
+                return;
+
+            if (drop) {
+                this._applyBspDragDrop(metaWindow, draggedId, drop);
+            } else if (this._isWindowInAnyTree(draggedId)) {
+                this.scheduleRelayout({immediate: true});
             }
         });
 
@@ -233,6 +289,7 @@ export class AutoTileService {
     }
 
     _detachEnabledListeners() {
+        this._cancelBspDrag();
         this._cancelConfirmTimer();
         this._clearWindowScopes();
         if (this._enabledScope) {
@@ -389,6 +446,191 @@ export class AutoTileService {
         return this._gapSettings.read();
     }
 
+    _readDragSnapEnabled() {
+        try {
+            if (!this._settings.settings_schema || this._settings.settings_schema.has_key('drag-snap-enabled'))
+                return Boolean(this._settings.get_boolean('drag-snap-enabled'));
+        } catch {
+            // Default to false when unavailable on mock settings
+        }
+        return false;
+    }
+
+    _readPointer() {
+        if (this._getPointerOverride)
+            return this._getPointerOverride();
+        try {
+            return global.get_pointer?.() ?? [0, 0, 0];
+        } catch {
+            return [0, 0, 0];
+        }
+    }
+
+    _startBspDrag(metaWindow, windowId) {
+        this._cancelBspDrag();
+        if (this._tracker.disposed || isObjectDisposed(metaWindow))
+            return;
+
+        this._draggedWindow = metaWindow;
+        this._draggedWindowId = windowId;
+        this._dragScope = this._tracker.createScope();
+        this._pollBspDrag();
+        this._dragScope.timeout(BSP_DRAG_POLL_INTERVAL_MS, () => {
+            if (!this._draggedWindow)
+                return false;
+            this._pollBspDrag();
+            return Boolean(this._draggedWindow);
+        });
+    }
+
+    _cancelBspDrag() {
+        this._draggedWindow = null;
+        this._draggedWindowId = null;
+        this._activeBspDrop = null;
+        if (this._dragScope) {
+            const scope = this._dragScope;
+            this._dragScope = null;
+            scope.dispose();
+        }
+        this._onBspDropPreviewChange?.(null);
+    }
+
+    _pollBspDrag() {
+        if (
+            this._tracker.disposed ||
+            !this.isEnabled() ||
+            !this._dragSnapEnabled ||
+            !this._draggedWindow ||
+            isObjectDisposed(this._draggedWindow) ||
+            this._draggedWindowId === null
+        ) {
+            this._cancelBspDrag();
+            return;
+        }
+
+        const workspace = this._getActiveWorkspace();
+        if (!workspace) {
+            this._activeBspDrop = null;
+            this._onBspDropPreviewChange?.(null);
+            return;
+        }
+
+        const [pointerX, pointerY] = this._readPointer();
+        const monitors = this._layoutManager?.monitors ?? [];
+        let monitorIndex = findMonitorIndexAtPoint(pointerX, pointerY, monitors);
+        if (monitorIndex < 0) {
+            try {
+                monitorIndex = this._draggedWindow.get_monitor?.() ?? -1;
+            } catch {
+                monitorIndex = -1;
+            }
+        }
+
+        if (monitorIndex < 0) {
+            this._activeBspDrop = null;
+            this._onBspDropPreviewChange?.(null);
+            return;
+        }
+
+        const wsIndex = workspace.index?.() ?? 0;
+        const key = `${wsIndex}:${monitorIndex}`;
+        const gaps = this._readGapSettings();
+        const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, gaps);
+        if (!layoutInfo) {
+            this._activeBspDrop = null;
+            this._onBspDropPreviewChange?.(null);
+            return;
+        }
+
+        const tree = this._trees.get(key) ?? null;
+        if (!tree) {
+            this._activeBspDrop = {
+                key,
+                monitorIndex,
+                layoutInfo,
+                dropTarget: null,
+                emptyMonitor: true,
+            };
+            this._onBspDropPreviewChange?.(layoutInfo.innerRect, {
+                label: 'Tile Here',
+                variant: 'default',
+            });
+            return;
+        }
+
+        const rects = computeBspRects(tree, layoutInfo.innerRect, layoutInfo.innerGap);
+        const dropTarget = resolveBspDropTarget(
+            pointerX,
+            pointerY,
+            rects,
+            this._draggedWindowId,
+            {innerGap: layoutInfo.innerGap}
+        );
+
+        if (!dropTarget) {
+            this._activeBspDrop = null;
+            this._onBspDropPreviewChange?.(null);
+            return;
+        }
+
+        this._activeBspDrop = {
+            key,
+            monitorIndex,
+            layoutInfo,
+            dropTarget,
+            emptyMonitor: false,
+        };
+        this._onBspDropPreviewChange?.(dropTarget.previewRect, {
+            label: dropTarget.label,
+            variant: dropTarget.action === BSP_DROP_ACTIONS.SWAP ? 'swap' : 'default',
+        });
+    }
+
+    _applyBspDragDrop(metaWindow, draggedId, drop) {
+        if (this._tracker.disposed || !this.isEnabled() || isObjectDisposed(metaWindow))
+            return;
+
+        this._floatingWindowIds.delete(draggedId);
+        this._onUnfloatWindow?.(metaWindow);
+
+        // Remove draggedId from any other monitor's tree if moved across monitors.
+        for (const [treeKey, existingTree] of Array.from(this._trees.entries())) {
+            if (treeKey === drop.key || !containsLeaf(existingTree, draggedId))
+                continue;
+            const pruned = removeLeaf(existingTree, draggedId);
+            if (pruned)
+                this._trees.set(treeKey, pruned);
+            else
+                this._trees.delete(treeKey);
+        }
+
+        const targetTree = this._trees.get(drop.key) ?? null;
+        const nextTree = drop.dropTarget
+            ? applyBspDrop(targetTree, draggedId, drop.dropTarget, {
+                innerRect: drop.layoutInfo.innerRect,
+                innerGap: drop.layoutInfo.innerGap,
+            })
+            : (targetTree ?? createLeaf(draggedId));
+
+        if (nextTree)
+            this._trees.set(drop.key, nextTree);
+
+        try {
+            const currentMonitor = metaWindow.get_monitor?.();
+            if (
+                Number.isInteger(drop.monitorIndex) &&
+                drop.monitorIndex >= 0 &&
+                currentMonitor !== drop.monitorIndex &&
+                typeof metaWindow.move_to_monitor === 'function'
+            )
+                metaWindow.move_to_monitor(drop.monitorIndex);
+        } catch {
+            // Window monitor transfer unavailable
+        }
+
+        this.scheduleRelayout({immediate: true});
+    }
+
     _readStageScaleFactor() {
         if (typeof this._getStageScaleFactor === 'function') {
             try {
@@ -499,6 +741,8 @@ export class AutoTileService {
     }
 
     _untrackWindow(metaWindow) {
+        if (metaWindow === this._draggedWindow)
+            this._cancelBspDrag();
         const id = getWindowId(metaWindow);
         if (id !== null) {
             this._floatingWindowIds.delete(id);

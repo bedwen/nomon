@@ -45,6 +45,29 @@ export function isWindowMoveOrResizeGrab(grabOp, grabOpEnum = null) {
 }
 
 /**
+ * Returns true when `grabOp` represents an interactive window move grab
+ * (excluding resize grabs, NONE, COMPOSITOR, and WAYLAND_POPUP).
+ */
+export function isWindowMoveGrab(grabOp, grabOpEnum = null) {
+    if (!isWindowMoveOrResizeGrab(grabOp, grabOpEnum))
+        return false;
+
+    if (!grabOpEnum)
+        return true;
+
+    const moveOps = [
+        grabOpEnum.MOVING,
+        grabOpEnum.MOVING_UNCONSTRAINED,
+        grabOpEnum.KEYBOARD_MOVING,
+    ].filter(op => op !== undefined);
+
+    if (moveOps.length === 0)
+        return true;
+
+    return moveOps.includes(grabOp);
+}
+
+/**
  * Returns true if `metaWindow` is maximized horizontally, vertically, or both.
  */
 export function isWindowAnyMaximized(metaWindow) {

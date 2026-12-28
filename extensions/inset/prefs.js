@@ -21,6 +21,12 @@ import {
     isValidAcceleratorString,
     normalizeAccelerator,
 } from './logic/insetGeometry.js';
+import {
+    SNAP_LAYOUT_PRESET_OPTIONS,
+    SNAP_OVERLAY_MODIFIER_OPTIONS,
+    normalizeOverlayModifier,
+    normalizePresetId,
+} from './logic/snapLayoutPresets.js';
 
 const SYSTEM_KEYBINDING_SCHEMAS = [
     {schemaId: 'org.gnome.desktop.wm.keybindings', source: 'GNOME WM'},
@@ -249,6 +255,53 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             8
         );
 
+        // Drag & Snap group
+        const dragSnapGroup = new Adw.PreferencesGroup({
+            title: 'Drag &amp; Snap',
+            description: 'Configure live edge/corner snap previews, modifier-triggered multi-zone overlays, and smart BSP drag-to-tile.',
+        });
+        page.add(dragSnapGroup);
+
+        this._addSwitch(
+            dragSnapGroup,
+            settings,
+            'drag-snap-enabled',
+            'Enable smart drag-to-snap',
+            'Show live snap previews near monitor edges and corners, enable the multi-zone overlay, and split or swap BSP tiles on drop.'
+        );
+
+        const presetRow = this._addChoiceCombo(
+            dragSnapGroup,
+            settings,
+            signalIds,
+            'snap-layout-preset',
+            'Multi-zone layout preset',
+            'Zone template shown when holding the overlay modifier.',
+            SNAP_LAYOUT_PRESET_OPTIONS,
+            normalizePresetId
+        );
+
+        const modifierRow = this._addChoiceCombo(
+            dragSnapGroup,
+            settings,
+            signalIds,
+            'snap-overlay-modifier',
+            'Multi-zone overlay modifier',
+            'Key held while dragging to show the multi-zone overlay.',
+            SNAP_OVERLAY_MODIFIER_OPTIONS,
+            normalizeOverlayModifier
+        );
+
+        const syncDragSnapRows = () => {
+            const enabled = settings.get_boolean('drag-snap-enabled');
+            const autoTileActive = settings.get_boolean('auto-tile');
+            presetRow.sensitive = enabled && !autoTileActive;
+            modifierRow.sensitive = enabled && !autoTileActive;
+        };
+        signalIds.push(settings.connect('changed::drag-snap-enabled', syncDragSnapRows));
+        signalIds.push(settings.connect('changed::auto-tile', syncDragSnapRows));
+        syncDragSnapRows();
+
         // Gaps group
         const gapsGroup = new Adw.PreferencesGroup({
             title: 'Gaps',
@@ -395,7 +448,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         // Shortcuts group
         const shortcutsGroup = new Adw.PreferencesGroup({
             title: 'Manual Tiling Shortcuts',
-            description: 'Configure global shortcuts for gap-aware fill, half, and quarter tiling.',
+            description: 'Configure global shortcuts for gap-aware fill, half, quarter, third, and two-thirds tiling.',
         });
         page.add(shortcutsGroup);
 
@@ -427,6 +480,45 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         const row = new Adw.SwitchRow({title, subtitle});
         group.add(row);
         settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
+        return row;
+    }
+
+    _addChoiceCombo(group, settings, signalIds, key, title, subtitle, options, normalizeFn) {
+        const labels = options.map(opt => opt.label);
+        const model = Gtk.StringList.new(labels);
+        const row = new Adw.ComboRow({
+            title,
+            subtitle,
+            model,
+        });
+
+        const indexForValue = value => {
+            const normalized = normalizeFn(value);
+            const idx = options.findIndex(opt => opt.id === normalized);
+            return idx >= 0 ? idx : 0;
+        };
+
+        let updating = false;
+        const syncFromSettings = () => {
+            const idx = indexForValue(settings.get_string(key));
+            if (row.selected !== idx) {
+                updating = true;
+                row.selected = idx;
+                updating = false;
+            }
+        };
+
+        row.connect('notify::selected', () => {
+            if (updating)
+                return;
+            const opt = options[row.selected];
+            if (opt && settings.get_string(key) !== opt.id)
+                settings.set_string(key, opt.id);
+        });
+
+        signalIds.push(settings.connect(`changed::${key}`, syncFromSettings));
+        syncFromSettings();
+        group.add(row);
         return row;
     }
 

@@ -13,6 +13,7 @@
  * - Frame tolerance matching skips redundant move_resize_frame() calls.
  */
 
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -20,6 +21,10 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {
+    findMonitorIndexAtPoint,
+    resolveManualDragTarget,
+} from '../logic/dragSnapLogic.js';
 import {
     DEFAULT_RECT_TOLERANCE_PX,
     DEFAULT_WORKAREA_COVER_TOLERANCE_PX,
@@ -38,14 +43,22 @@ import {
     shouldWindowInsetTrackWindows,
 } from '../logic/insetGeometry.js';
 import {
+    isOverlayModifierActive,
+    normalizeOverlayModifier,
+    normalizePresetId,
+} from '../logic/snapLayoutPresets.js';
+import {
     InsetGapSettingsReader,
     extractEligibilityInfo,
     getMonitorScale,
     isWindowAnyMaximized,
+    isWindowMoveGrab,
     isWindowMoveOrResizeGrab,
     scheduleUnmaximizeConfirm,
     unmaximizeWindow,
 } from './insetWindowUtils.js';
+
+const DRAG_POLL_INTERVAL_MS = 33;
 
 function readFrameRect(metaWindow) {
     try {
@@ -82,6 +95,9 @@ export class WindowInsetService {
         getStageScaleFactor = null,
         animateWindow = null,
         onManualTile = null,
+        onSnapPreviewChange = null,
+        onZoneOverlayChange = null,
+        getPointer = null,
     } = {}) {
         this._tracker = tracker;
         this._settings = settings;
@@ -92,9 +108,15 @@ export class WindowInsetService {
         this._getStageScaleFactor = getStageScaleFactor;
         this._animateWindow = animateWindow;
         this._onManualTile = onManualTile;
+        this._onSnapPreviewChange = onSnapPreviewChange;
+        this._onZoneOverlayChange = onZoneOverlayChange;
+        this._getPointerOverride = typeof getPointer === 'function' ? getPointer : null;
 
         this._windowScopes = new Map();
         this._autoPadScope = null;
+        this._dragScope = null;
+        this._draggedWindow = null;
+        this._activeDragTarget = null;
         this._managedSlots = new Map();
         this._preMaximizeBounds = new Map();
         this._paddedMaximized = new Set();
@@ -107,13 +129,32 @@ export class WindowInsetService {
         this._gapSettings = new InsetGapSettingsReader(this._tracker, this._settings);
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
+        this._dragSnapEnabled = this._readDragSnapEnabled();
+        this._snapLayoutPreset = this._readSnapLayoutPreset();
+        this._snapOverlayModifier = this._readSnapOverlayModifier();
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
             this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+            if (this._autoTileEnabled)
+                this._cancelDragSnap();
         });
 
         this._tracker.connect(this._settings, 'changed::auto-pad-maximize', () => {
             this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
+        });
+
+        this._connectOptionalSetting('drag-snap-enabled', () => {
+            this._dragSnapEnabled = this._readDragSnapEnabled();
+            if (!this._dragSnapEnabled)
+                this._cancelDragSnap();
+        });
+
+        this._connectOptionalSetting('snap-layout-preset', () => {
+            this._snapLayoutPreset = this._readSnapLayoutPreset();
+        });
+
+        this._connectOptionalSetting('snap-overlay-modifier', () => {
+            this._snapOverlayModifier = this._readSnapOverlayModifier();
         });
 
         this._tracker.connect(this._display, 'grab-op-begin', (_display, metaWindow, grabOp) => {
@@ -129,17 +170,41 @@ export class WindowInsetService {
             this._managedSlots.delete(metaWindow);
             this._paddedMaximized.delete(metaWindow);
             this._paddedMaximizedMeta.delete(metaWindow);
+
+            if (
+                !this._isAutoTileEnabled() &&
+                this._dragSnapEnabled &&
+                isWindowMoveGrab(grabOp, Meta.GrabOp) &&
+                this._isWindowEligible(metaWindow)
+            )
+                this._startDragSnap(metaWindow);
         });
 
         this._tracker.connect(this._display, 'grab-op-end', (_display, metaWindow) => {
             if (!metaWindow)
                 return;
 
+            const wasDragged = metaWindow === this._draggedWindow;
+            const pendingTarget = wasDragged ? this._activeDragTarget : null;
+            if (wasDragged)
+                this._cancelDragSnap();
+
             this._grabbedWindows.delete(metaWindow);
             if (isObjectDisposed(metaWindow)) {
                 this._untrackWindow(metaWindow);
                 return;
             }
+
+            if (
+                pendingTarget?.targetRect &&
+                !this._isAutoTileEnabled() &&
+                this._dragSnapEnabled
+            ) {
+                this._trackWindow(metaWindow);
+                this._applyDragSnapResult(metaWindow, pendingTarget);
+                return;
+            }
+
             if (
                 this._windowScopes.has(metaWindow) &&
                 !this._adjustingWindows.has(metaWindow) &&
@@ -187,6 +252,7 @@ export class WindowInsetService {
         });
 
         this._tracker.addCleanup(() => {
+            this._cancelDragSnap();
             this._cancelPendingFlush();
             this._detachAutoPadTracking();
             this._clearWindowScopes();
@@ -204,6 +270,259 @@ export class WindowInsetService {
 
     _readGapSettings() {
         return this._gapSettings.read();
+    }
+
+    _connectOptionalSetting(key, callback) {
+        if (this._settings.settings_schema && !this._settings.settings_schema.has_key(key))
+            return;
+        try {
+            this._tracker.connect(this._settings, `changed::${key}`, callback);
+        } catch {
+            // Optional key unavailable on mock settings
+        }
+    }
+
+    _readDragSnapEnabled() {
+        try {
+            if (!this._settings.settings_schema || this._settings.settings_schema.has_key('drag-snap-enabled'))
+                return Boolean(this._settings.get_boolean('drag-snap-enabled'));
+        } catch {
+            // Default to false when unavailable on mock settings
+        }
+        return false;
+    }
+
+    _readSnapLayoutPreset() {
+        try {
+            if (!this._settings.settings_schema || this._settings.settings_schema.has_key('snap-layout-preset'))
+                return normalizePresetId(this._settings.get_string('snap-layout-preset'));
+        } catch {
+            // Fall through to default preset
+        }
+        return normalizePresetId(null);
+    }
+
+    _readSnapOverlayModifier() {
+        try {
+            if (!this._settings.settings_schema || this._settings.settings_schema.has_key('snap-overlay-modifier'))
+                return normalizeOverlayModifier(this._settings.get_string('snap-overlay-modifier'));
+        } catch {
+            // Fall through to default modifier
+        }
+        return normalizeOverlayModifier(null);
+    }
+
+    _readPointer() {
+        if (this._getPointerOverride)
+            return this._getPointerOverride();
+        try {
+            return global.get_pointer?.() ?? [0, 0, 0];
+        } catch {
+            return [0, 0, 0];
+        }
+    }
+
+    _getMonitorContextByIndex(monitorIndex) {
+        if (!Number.isInteger(monitorIndex) || monitorIndex < 0)
+            return null;
+
+        let workArea = null;
+        try {
+            workArea = this._layoutManager.getWorkAreaForMonitor(monitorIndex);
+        } catch {
+            return null;
+        }
+        if (!workArea)
+            return null;
+
+        const monitor = this._layoutManager?.monitors?.[monitorIndex] ?? null;
+        const primaryIndex = this._layoutManager.primaryIndex;
+        const isPrimaryMonitor = monitorIndex === primaryIndex;
+        const scaleFactor = this._getMonitorScale(monitorIndex);
+
+        return {
+            monitorIndex,
+            primaryIndex,
+            scaleFactor,
+            workArea: {
+                x: workArea.x,
+                y: workArea.y,
+                width: workArea.width,
+                height: workArea.height,
+            },
+            monitorBounds: monitor
+                ? {x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height}
+                : null,
+            isPrimaryMonitor,
+        };
+    }
+
+    _startDragSnap(metaWindow) {
+        this._cancelDragSnap();
+        if (this._tracker.disposed || isObjectDisposed(metaWindow))
+            return;
+
+        this._draggedWindow = metaWindow;
+        this._dragScope = this._tracker.createScope();
+        this._pollDragSnap();
+        this._dragScope.timeout(DRAG_POLL_INTERVAL_MS, () => {
+            if (!this._draggedWindow)
+                return false;
+            this._pollDragSnap();
+            return Boolean(this._draggedWindow);
+        });
+    }
+
+    _cancelDragSnap() {
+        this._draggedWindow = null;
+        this._activeDragTarget = null;
+        if (this._dragScope) {
+            const scope = this._dragScope;
+            this._dragScope = null;
+            scope.dispose();
+        }
+        this._onSnapPreviewChange?.(null);
+        this._onZoneOverlayChange?.(null);
+    }
+
+    _pollDragSnap() {
+        if (
+            this._tracker.disposed ||
+            !this._draggedWindow ||
+            isObjectDisposed(this._draggedWindow) ||
+            this._isAutoTileEnabled() ||
+            !this._dragSnapEnabled
+        ) {
+            this._cancelDragSnap();
+            return;
+        }
+
+        const [pointerX, pointerY, modifierState] = this._readPointer();
+        const monitors = this._layoutManager?.monitors ?? [];
+        let monitorIndex = findMonitorIndexAtPoint(pointerX, pointerY, monitors);
+        if (monitorIndex < 0) {
+            try {
+                monitorIndex = this._draggedWindow.get_monitor?.() ?? -1;
+            } catch {
+                monitorIndex = -1;
+            }
+        }
+
+        const ctx = this._getMonitorContextByIndex(monitorIndex);
+        if (!ctx) {
+            this._activeDragTarget = null;
+            this._onSnapPreviewChange?.(null);
+            this._onZoneOverlayChange?.(null);
+            return;
+        }
+
+        const gaps = this._readGapSettings();
+        const resolvedClearances = this._getEnvironmentClearances?.() ?? {};
+        const dockApplies = shouldApplyDockClearance({
+            isPrimaryMonitor: ctx.isPrimaryMonitor,
+            monitorIndex: ctx.monitorIndex,
+            primaryIndex: ctx.primaryIndex,
+            dockMultiMonitor: resolvedClearances.dockMultiMonitor,
+            dockPreferredMonitor: resolvedClearances.dockPreferredMonitor,
+        });
+        const geometryOptions = {
+            isPrimaryMonitor: ctx.isPrimaryMonitor,
+            detectedIslandClearance: resolvedClearances.detectedIslandClearance,
+            dockEdge: dockApplies ? resolvedClearances.dockEdge : undefined,
+            detectedDockClearance: dockApplies ? resolvedClearances.detectedDockClearance : 0,
+            scaleFactor: ctx.scaleFactor,
+        };
+
+        const overlayActive = isOverlayModifierActive(
+            modifierState,
+            this._snapOverlayModifier,
+            Clutter?.ModifierType
+        );
+        const target = resolveManualDragTarget({
+            pointerX,
+            pointerY,
+            workArea: ctx.workArea,
+            monitorBounds: ctx.monitorBounds,
+            presetId: this._snapLayoutPreset,
+            overlayActive,
+            gaps,
+            geometryOptions,
+        });
+
+        this._activeDragTarget = target;
+
+        if (target.mode === 'overlay') {
+            this._onSnapPreviewChange?.(null);
+            this._onZoneOverlayChange?.(target.zones, target.activeZone?.id ?? null);
+        } else if (target.mode === 'edge' && target.targetRect) {
+            this._onZoneOverlayChange?.(null);
+            this._onSnapPreviewChange?.(target.targetRect, {
+                label: target.label,
+                variant: 'default',
+            });
+        } else {
+            this._onSnapPreviewChange?.(null);
+            this._onZoneOverlayChange?.(null);
+        }
+    }
+
+    _applyDragSnapResult(metaWindow, target) {
+        if (this._tracker.disposed || isObjectDisposed(metaWindow) || !target?.targetRect)
+            return false;
+
+        if (!this._isWindowEligible(metaWindow))
+            return false;
+
+        const targetRect = target.targetRect;
+        const slot = target.slot && isValidTileSlot(target.slot) ? target.slot : null;
+
+        this._adjustingWindows.add(metaWindow);
+        const wasMaximized = isWindowAnyMaximized(metaWindow);
+
+        const moveToTarget = (animate = false) => {
+            if (this._tracker.disposed || isObjectDisposed(metaWindow))
+                return;
+
+            const currentRect = readFrameRect(metaWindow);
+            if (isWindowAnyMaximized(metaWindow))
+                unmaximizeWindow(metaWindow, Meta.MaximizeFlags);
+
+            if (!currentRect || !rectsMatch(currentRect, targetRect, DEFAULT_RECT_TOLERANCE_PX)) {
+                metaWindow.move_resize_frame(
+                    false,
+                    targetRect.x,
+                    targetRect.y,
+                    targetRect.width,
+                    targetRect.height
+                );
+                if (animate && currentRect)
+                    this._animateWindow?.(metaWindow, currentRect, targetRect);
+            }
+        };
+
+        try {
+            moveToTarget(true);
+            if (slot)
+                this._managedSlots.set(metaWindow, slot);
+            else
+                this._managedSlots.delete(metaWindow);
+            this._paddedMaximized.delete(metaWindow);
+            this._paddedMaximizedMeta.delete(metaWindow);
+
+            scheduleUnmaximizeConfirm(this._tracker, {
+                wasMaximized,
+                onConfirm: () => moveToTarget(false),
+                onError: err => console.error('[Nomon Inset] Failed to confirm drag-snapped bounds:', err),
+                onFinish: () => {
+                    this._adjustingWindows.delete(metaWindow);
+                },
+            });
+            return true;
+        } catch (err) {
+            console.error('[Nomon Inset] Failed to apply drag-snap bounds:', err);
+            this._adjustingWindows.delete(metaWindow);
+            return false;
+        }
     }
 
     _isAutoTileEnabled() {
@@ -336,6 +655,7 @@ export class WindowInsetService {
         this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
 
         if (this._isAutoTileEnabled()) {
+            this._cancelDragSnap();
             this._cancelPendingFlush();
             this._pendingWindows.clear();
             this._managedSlots.clear();
@@ -586,6 +906,8 @@ export class WindowInsetService {
     }
 
     _untrackWindow(metaWindow) {
+        if (metaWindow === this._draggedWindow)
+            this._cancelDragSnap();
         this._pendingWindows.delete(metaWindow);
         this._adjustingWindows.delete(metaWindow);
         this._managedSlots.delete(metaWindow);

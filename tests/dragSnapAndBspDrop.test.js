@@ -1,0 +1,518 @@
+/**
+ * tests/dragSnapAndBspDrop.test.js
+ *
+ * Unit and contract tests for Nomon Inset:
+ * - Three-column and two-thirds tiling geometry (standard, ultrawide, odd widths,
+ *   fractional scaling, multi-monitor, zero-inset, and oversized gap clamping)
+ * - Snap layout presets (`2x2`, `thirds`, `priority-center`), modifier matching,
+ *   and preset zone hit-testing
+ * - Edge/corner drag-snap hit-testing and manual drag target resolution
+ * - Smart BSP drag-to-tile split/swap target resolution and tree transforms
+ * - Move-grab filtering and architectural/schema/CSS contracts
+ */
+
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    describe,
+    test,
+} from './harness.js';
+import {readTextFile} from '../shared/async.js';
+import {
+    BSP_DROP_ACTIONS,
+    SPLIT_ORIENTATIONS,
+    applyBspDrop,
+    computeBspRects,
+    containsLeaf,
+    createLeaf,
+    insertLeaf,
+    listLeafIds,
+    resolveBspDropTarget,
+} from '../extensions/inset/logic/bspLayout.js';
+import {
+    DEFAULT_CORNER_SIZE_PX,
+    DEFAULT_EDGE_THRESHOLD_PX,
+    detectEdgeSnapSlot,
+    findMonitorIndexAtPoint,
+    getTileSlotLabel,
+    resolveManualDragTarget,
+} from '../extensions/inset/logic/dragSnapLogic.js';
+import {
+    DOCK_EDGES,
+    TILE_KEYBINDING_KEYS,
+    TILE_SLOTS,
+    VALID_TILE_SLOTS,
+    computePaddedRect,
+    computeTiledRect,
+    isValidTileSlot,
+    splitSpanThirds,
+} from '../extensions/inset/logic/insetGeometry.js';
+import {
+    DEFAULT_MODIFIER_MASKS,
+    SNAP_LAYOUT_PRESETS,
+    SNAP_OVERLAY_MODIFIERS,
+    computePresetZones,
+    hitTestPresetZone,
+    isOverlayModifierActive,
+    normalizeOverlayModifier,
+    normalizePresetId,
+} from '../extensions/inset/logic/snapLayoutPresets.js';
+import {isWindowMoveGrab} from '../extensions/inset/services/insetWindowUtils.js';
+
+function assertNoOverlapAndWithinBounds(rects, bounds, labelPrefix) {
+    for (let i = 0; i < rects.length; i++) {
+        const a = rects[i];
+        assert(a.width > 0 && a.height > 0, `${labelPrefix}[${i}] must have positive size`);
+        assert(a.x >= bounds.x, `${labelPrefix}[${i}] x=${a.x} must stay >= ${bounds.x}`);
+        assert(a.y >= bounds.y, `${labelPrefix}[${i}] y=${a.y} must stay >= ${bounds.y}`);
+        assert(
+            a.x + a.width <= bounds.x + bounds.width,
+            `${labelPrefix}[${i}] right edge overflows bounds`
+        );
+        assert(
+            a.y + a.height <= bounds.y + bounds.height,
+            `${labelPrefix}[${i}] bottom edge overflows bounds`
+        );
+
+        for (let j = i + 1; j < rects.length; j++) {
+            const b = rects[j];
+            const overlaps =
+                a.x < b.x + b.width &&
+                a.x + a.width > b.x &&
+                a.y < b.y + b.height &&
+                a.y + a.height > b.y;
+            assert(!overlaps, `${labelPrefix}[${i}] and [${j}] must not overlap`);
+        }
+    }
+}
+
+describe('insetGeometry: three-column and two-thirds tiling slots', () => {
+    const gaps = {
+        topGap: 8,
+        bottomGap: 8,
+        sideGap: 8,
+        innerGap: 10,
+        respectIslandTopGap: true,
+        islandTopClearance: 40,
+        respectDockGap: false,
+    };
+
+    test('all five third and two-thirds slots are registered in TILE_SLOTS and TILE_KEYBINDING_KEYS', () => {
+        const expectedSlots = [
+            TILE_SLOTS.LEFT_THIRD,
+            TILE_SLOTS.CENTER_THIRD,
+            TILE_SLOTS.RIGHT_THIRD,
+            TILE_SLOTS.LEFT_TWO_THIRDS,
+            TILE_SLOTS.RIGHT_TWO_THIRDS,
+        ];
+        for (const slot of expectedSlots) {
+            assert(isValidTileSlot(slot), `Expected ${slot} to be a valid tile slot`);
+            assert(VALID_TILE_SLOTS.includes(slot), `Expected ${slot} in VALID_TILE_SLOTS`);
+            assert(
+                TILE_KEYBINDING_KEYS.some(entry => entry.slot === slot),
+                `Expected keybinding entry for ${slot}`
+            );
+            assert(getTileSlotLabel(slot).length > 0, `Expected label for ${slot}`);
+        }
+    });
+
+    test('splitSpanThirds distributes remainder pixels with zero overflow across all mod-3 widths', () => {
+        for (const totalSpan of [100, 101, 102, 1904, 1905, 1906, 3424]) {
+            const split = splitSpanThirds(12, totalSpan, 10);
+            assertEqual(split.first.start, 12);
+            assertEqual(split.second.start, split.first.start + split.first.size + split.gap);
+            assertEqual(split.third.start, split.second.start + split.second.size + split.gap);
+            assertEqual(
+                split.first.size + split.gap + split.second.size + split.gap + split.third.size,
+                totalSpan,
+                `Total width must match exactly for span=${totalSpan}`
+            );
+            assertEqual(split.third.start + split.third.size, 12 + totalSpan);
+        }
+    });
+
+    test('three-column and two-thirds slots align cleanly on ultrawide, odd-width, fractional-scaled, and multi-monitor work areas', () => {
+        const cases = [
+            {
+                name: 'ultrawide-primary',
+                workArea: {x: 0, y: 0, width: 3440, height: 1440},
+                opts: {isPrimaryMonitor: true, detectedIslandClearance: 40, scaleFactor: 1},
+            },
+            {
+                name: 'odd-width-fractional-1.25',
+                workArea: {x: 0, y: 0, width: 1919, height: 1080},
+                opts: {isPrimaryMonitor: true, detectedIslandClearance: 40, scaleFactor: 1.25},
+            },
+            {
+                name: 'fractional-1.5-with-bottom-dock',
+                workArea: {x: 0, y: 0, width: 2560, height: 1440},
+                opts: {
+                    isPrimaryMonitor: true,
+                    detectedIslandClearance: 40,
+                    dockEdge: DOCK_EDGES.BOTTOM,
+                    detectedDockClearance: 64,
+                    scaleFactor: 1.5,
+                },
+            },
+            {
+                name: 'secondary-negative-offset-monitor',
+                workArea: {x: -1920, y: 120, width: 1920, height: 1080},
+                opts: {isPrimaryMonitor: false, scaleFactor: 1},
+            },
+            {
+                name: 'secondary-right-monitor-2x',
+                workArea: {x: 1920, y: 0, width: 3840, height: 2160},
+                opts: {isPrimaryMonitor: false, scaleFactor: 2},
+            },
+        ];
+
+        for (const testCase of cases) {
+            const inner = computePaddedRect(testCase.workArea, gaps, testCase.opts);
+            const leftThird = computeTiledRect(testCase.workArea, TILE_SLOTS.LEFT_THIRD, gaps, testCase.opts);
+            const centerThird = computeTiledRect(testCase.workArea, TILE_SLOTS.CENTER_THIRD, gaps, testCase.opts);
+            const rightThird = computeTiledRect(testCase.workArea, TILE_SLOTS.RIGHT_THIRD, gaps, testCase.opts);
+            const leftTwoThirds = computeTiledRect(testCase.workArea, TILE_SLOTS.LEFT_TWO_THIRDS, gaps, testCase.opts);
+            const rightTwoThirds = computeTiledRect(testCase.workArea, TILE_SLOTS.RIGHT_TWO_THIRDS, gaps, testCase.opts);
+
+            assertNoOverlapAndWithinBounds([leftThird, centerThird, rightThird], inner, `${testCase.name}-thirds`);
+            assertNoOverlapAndWithinBounds([leftTwoThirds, rightThird], inner, `${testCase.name}-left23`);
+            assertNoOverlapAndWithinBounds([leftThird, rightTwoThirds], inner, `${testCase.name}-right23`);
+
+            const expectedGap = Math.round(gaps.innerGap * testCase.opts.scaleFactor);
+            assertEqual(centerThird.x - (leftThird.x + leftThird.width), expectedGap, `${testCase.name} gap1`);
+            assertEqual(rightThird.x - (centerThird.x + centerThird.width), expectedGap, `${testCase.name} gap2`);
+            assertEqual(rightThird.x + rightThird.width, inner.x + inner.width, `${testCase.name} flush right`);
+
+            assertEqual(leftTwoThirds.x, leftThird.x);
+            assertEqual(rightThird.x - (leftTwoThirds.x + leftTwoThirds.width), expectedGap);
+            assertEqual(rightTwoThirds.x, centerThird.x);
+            assertEqual(rightTwoThirds.x - (leftThird.x + leftThird.width), expectedGap);
+            assertEqual(rightTwoThirds.x + rightTwoThirds.width, inner.x + inner.width);
+        }
+    });
+
+    test('three-column slots clamp gracefully on tiny work areas with oversized gaps', () => {
+        const tiny = {x: 0, y: 0, width: 240, height: 200};
+        const hugeGaps = {topGap: 80, bottomGap: 80, sideGap: 80, innerGap: 80};
+        const left = computeTiledRect(tiny, TILE_SLOTS.LEFT_THIRD, hugeGaps);
+        const center = computeTiledRect(tiny, TILE_SLOTS.CENTER_THIRD, hugeGaps);
+        const right = computeTiledRect(tiny, TILE_SLOTS.RIGHT_THIRD, hugeGaps);
+
+        assertNoOverlapAndWithinBounds([left, center, right], tiny, 'tiny-thirds');
+    });
+});
+
+describe('snapLayoutPresets: presets, modifier matching, and zone hit-testing', () => {
+    const workArea = {x: 0, y: 0, width: 1920, height: 1080};
+    const gaps = {topGap: 8, bottomGap: 8, sideGap: 8, innerGap: 10, respectIslandTopGap: false};
+
+    test('normalizePresetId and normalizeOverlayModifier sanitize invalid values', () => {
+        assertEqual(normalizePresetId('2x2'), SNAP_LAYOUT_PRESETS.GRID_2X2);
+        assertEqual(normalizePresetId('thirds'), SNAP_LAYOUT_PRESETS.THIRDS);
+        assertEqual(normalizePresetId('priority-center'), SNAP_LAYOUT_PRESETS.PRIORITY_CENTER);
+        assertEqual(normalizePresetId('unknown'), SNAP_LAYOUT_PRESETS.THIRDS);
+        assertEqual(normalizePresetId(null), SNAP_LAYOUT_PRESETS.THIRDS);
+
+        assertEqual(normalizeOverlayModifier('shift'), SNAP_OVERLAY_MODIFIERS.SHIFT);
+        assertEqual(normalizeOverlayModifier('ctrl'), SNAP_OVERLAY_MODIFIERS.CTRL);
+        assertEqual(normalizeOverlayModifier('alt'), SNAP_OVERLAY_MODIFIERS.ALT);
+        assertEqual(normalizeOverlayModifier('super'), SNAP_OVERLAY_MODIFIERS.SUPER);
+        assertEqual(normalizeOverlayModifier('invalid'), SNAP_OVERLAY_MODIFIERS.SHIFT);
+    });
+
+    test('isOverlayModifierActive matches configured modifier bitmasks accurately', () => {
+        assertEqual(isOverlayModifierActive(0, 'shift', DEFAULT_MODIFIER_MASKS), false);
+        assertEqual(isOverlayModifierActive(DEFAULT_MODIFIER_MASKS.SHIFT_MASK, 'shift', DEFAULT_MODIFIER_MASKS), true);
+        assertEqual(isOverlayModifierActive(DEFAULT_MODIFIER_MASKS.CONTROL_MASK, 'shift', DEFAULT_MODIFIER_MASKS), false);
+        assertEqual(isOverlayModifierActive(DEFAULT_MODIFIER_MASKS.CONTROL_MASK, 'ctrl', DEFAULT_MODIFIER_MASKS), true);
+        assertEqual(isOverlayModifierActive(DEFAULT_MODIFIER_MASKS.MOD1_MASK, 'alt', DEFAULT_MODIFIER_MASKS), true);
+        assertEqual(isOverlayModifierActive(DEFAULT_MODIFIER_MASKS.SUPER_MASK, 'super', DEFAULT_MODIFIER_MASKS), true);
+        assertEqual(isOverlayModifierActive(DEFAULT_MODIFIER_MASKS.MOD4_MASK, 'super', DEFAULT_MODIFIER_MASKS), true);
+    });
+
+    test('computePresetZones produces exact non-overlapping zones for 2x2, thirds, and priority-center', () => {
+        const inner = computePaddedRect(workArea, gaps);
+
+        const zones2x2 = computePresetZones(workArea, SNAP_LAYOUT_PRESETS.GRID_2X2, gaps);
+        assertEqual(zones2x2.length, 4);
+        assertNoOverlapAndWithinBounds(zones2x2.map(z => z.rect), inner, 'preset-2x2');
+
+        const zonesThirds = computePresetZones(workArea, SNAP_LAYOUT_PRESETS.THIRDS, gaps);
+        assertEqual(zonesThirds.length, 3);
+        assertNoOverlapAndWithinBounds(zonesThirds.map(z => z.rect), inner, 'preset-thirds');
+
+        const zonesPriority = computePresetZones(workArea, SNAP_LAYOUT_PRESETS.PRIORITY_CENTER, gaps);
+        assertEqual(zonesPriority.length, 3);
+        assertNoOverlapAndWithinBounds(zonesPriority.map(z => z.rect), inner, 'preset-priority-center');
+
+        const [left, center, right] = zonesPriority.map(z => z.rect);
+        assertEqual(left.width, right.width, 'Priority-center side columns must be symmetric');
+        assert(center.width >= left.width * 2 - 2, 'Priority-center middle column must be ~50% width');
+        assertEqual(center.x - (left.x + left.width), 10);
+        assertEqual(right.x - (center.x + center.width), 10);
+        assertEqual(right.x + right.width, inner.x + inner.width);
+    });
+
+    test('hitTestPresetZone resolves direct hits, inner-gap fallback, and out-of-bounds null', () => {
+        const zones = computePresetZones(workArea, SNAP_LAYOUT_PRESETS.THIRDS, gaps);
+        const [left, center, right] = zones;
+
+        assertEqual(hitTestPresetZone(left.rect.x + 20, left.rect.y + 20, zones)?.id, left.id);
+        assertEqual(hitTestPresetZone(center.rect.x + 50, center.rect.y + 50, zones)?.id, center.id);
+        assertEqual(hitTestPresetZone(right.rect.x + 50, right.rect.y + 50, zones)?.id, right.id);
+
+        // Pointer in the 10px inner gap between left and center smoothly resolves to a neighbor
+        const gapX = left.rect.x + left.rect.width + 2;
+        const gapHit = hitTestPresetZone(gapX, left.rect.y + 100, zones);
+        assert(gapHit && (gapHit.id === left.id || gapHit.id === center.id), 'Inner gap hit should resolve cleanly');
+
+        // Pointer outside the preset outer margins returns null
+        assertEqual(hitTestPresetZone(0, 0, zones), null);
+        assertEqual(hitTestPresetZone(5000, 5000, zones), null);
+    });
+});
+
+describe('dragSnapLogic: edge/corner hit-testing and manual drag resolution', () => {
+    const workArea = {x: 0, y: 0, width: 1920, height: 1080};
+    const gaps = {topGap: 8, bottomGap: 8, sideGap: 8, innerGap: 10, respectIslandTopGap: false};
+
+    test('detectEdgeSnapSlot maps all 4 corners, 4 edges, interior, and outside bounds', () => {
+        assertEqual(detectEdgeSnapSlot(5, 5, workArea), TILE_SLOTS.TOP_LEFT);
+        assertEqual(detectEdgeSnapSlot(1915, 5, workArea), TILE_SLOTS.TOP_RIGHT);
+        assertEqual(detectEdgeSnapSlot(5, 1075, workArea), TILE_SLOTS.BOTTOM_LEFT);
+        assertEqual(detectEdgeSnapSlot(1915, 1075, workArea), TILE_SLOTS.BOTTOM_RIGHT);
+
+        assertEqual(detectEdgeSnapSlot(5, 540, workArea), TILE_SLOTS.LEFT);
+        assertEqual(detectEdgeSnapSlot(1915, 540, workArea), TILE_SLOTS.RIGHT);
+        assertEqual(detectEdgeSnapSlot(960, 5, workArea), TILE_SLOTS.FILL);
+        assertEqual(detectEdgeSnapSlot(960, 1075, workArea), TILE_SLOTS.BOTTOM);
+
+        // Interior returns null
+        assertEqual(detectEdgeSnapSlot(960, 540, workArea), null);
+        // Outside bounds returns null
+        assertEqual(detectEdgeSnapSlot(-1, 540, workArea), null);
+        assertEqual(detectEdgeSnapSlot(1920, 540, workArea), null);
+    });
+
+    test('detectEdgeSnapSlot scales thresholds with fractional scaleFactor and handles multi-monitor offsets', () => {
+        const secondMonitor = {x: 1920, y: 0, width: 2560, height: 1440};
+        // At 1.5x scale, edge threshold is round(24 * 1.5) = 36px
+        assertEqual(
+            detectEdgeSnapSlot(1920 + 30, 720, secondMonitor, {scaleFactor: 1.5}),
+            TILE_SLOTS.LEFT
+        );
+        assertEqual(
+            detectEdgeSnapSlot(1920 + 30, 720, secondMonitor, {scaleFactor: 1}),
+            null
+        );
+        assertEqual(
+            detectEdgeSnapSlot(1920 + 2555, 40, secondMonitor, {scaleFactor: 1.5}),
+            TILE_SLOTS.TOP_RIGHT
+        );
+        assertEqual(DEFAULT_EDGE_THRESHOLD_PX, 24);
+        assertEqual(DEFAULT_CORNER_SIZE_PX, 120);
+    });
+
+    test('findMonitorIndexAtPoint resolves multi-monitor indices', () => {
+        const monitors = [
+            {x: 0, y: 0, width: 1920, height: 1080},
+            {x: 1920, y: 0, width: 2560, height: 1440},
+        ];
+        assertEqual(findMonitorIndexAtPoint(500, 500, monitors), 0);
+        assertEqual(findMonitorIndexAtPoint(2500, 700, monitors), 1);
+        assertEqual(findMonitorIndexAtPoint(-10, 500, monitors), -1);
+    });
+
+    test('resolveManualDragTarget switches cleanly between edge-snap and modifier multi-zone overlay', () => {
+        const edgeRes = resolveManualDragTarget({
+            pointerX: 10,
+            pointerY: 540,
+            workArea,
+            presetId: SNAP_LAYOUT_PRESETS.THIRDS,
+            overlayActive: false,
+            gaps,
+        });
+        assertEqual(edgeRes.mode, 'edge');
+        assertEqual(edgeRes.slot, TILE_SLOTS.LEFT);
+        assertDeepEqual(edgeRes.targetRect, computeTiledRect(workArea, TILE_SLOTS.LEFT, gaps));
+
+        // Holding modifier in center of screen shows multi-zone overlay and highlights center third
+        const overlayRes = resolveManualDragTarget({
+            pointerX: 960,
+            pointerY: 540,
+            workArea,
+            presetId: SNAP_LAYOUT_PRESETS.THIRDS,
+            overlayActive: true,
+            gaps,
+        });
+        assertEqual(overlayRes.mode, 'overlay');
+        assertEqual(overlayRes.zones.length, 3);
+        assertEqual(overlayRes.activeZone?.id, TILE_SLOTS.CENTER_THIRD);
+        assertEqual(overlayRes.slot, TILE_SLOTS.CENTER_THIRD);
+        assertDeepEqual(overlayRes.targetRect, computeTiledRect(workArea, TILE_SLOTS.CENTER_THIRD, gaps));
+
+        // Releasing modifier in center of screen hides overlay and produces no target
+        const releasedRes = resolveManualDragTarget({
+            pointerX: 960,
+            pointerY: 540,
+            workArea,
+            presetId: SNAP_LAYOUT_PRESETS.THIRDS,
+            overlayActive: false,
+            gaps,
+        });
+        assertEqual(releasedRes.mode, 'none');
+        assertEqual(releasedRes.targetRect, null);
+    });
+});
+
+describe('bspLayout: smart BSP drag-to-tile split and swap logic', () => {
+    const AREA = {x: 12, y: 52, width: 1896, height: 952};
+
+    test('resolveBspDropTarget distinguishes center swap vs 4 directional splits and ignores draggedId', () => {
+        let tree = insertLeaf(null, 1, {innerRect: AREA, innerGap: 10});
+        tree = insertLeaf(tree, 2, {targetId: 1, innerRect: AREA, innerGap: 10});
+        const rects = computeBspRects(tree, AREA, 10);
+        const r1 = rects.get(1);
+        const r2 = rects.get(2);
+
+        // Hovering own tile (window 1) returns null
+        assertEqual(resolveBspDropTarget(r1.x + r1.width / 2, r1.y + r1.height / 2, rects, 1, {innerGap: 10}), null);
+
+        // Hovering center of tile 2 -> swap with full tile 2 preview
+        const swap = resolveBspDropTarget(r2.x + r2.width / 2, r2.y + r2.height / 2, rects, 1, {innerGap: 10});
+        assertEqual(swap.targetId, 2);
+        assertEqual(swap.action, BSP_DROP_ACTIONS.SWAP);
+        assertDeepEqual(swap.previewRect, r2);
+
+        // Hovering left edge of tile 2 -> split-left
+        const splitLeft = resolveBspDropTarget(r2.x + 20, r2.y + r2.height / 2, rects, 1, {innerGap: 10});
+        assertEqual(splitLeft.action, BSP_DROP_ACTIONS.SPLIT_LEFT);
+        assertEqual(splitLeft.previewRect.x, r2.x);
+        assert(splitLeft.previewRect.width < r2.width);
+
+        // Hovering right edge of tile 2 -> split-right
+        const splitRight = resolveBspDropTarget(r2.x + r2.width - 20, r2.y + r2.height / 2, rects, 1, {innerGap: 10});
+        assertEqual(splitRight.action, BSP_DROP_ACTIONS.SPLIT_RIGHT);
+        assertEqual(splitRight.previewRect.x + splitRight.previewRect.width, r2.x + r2.width);
+        assertEqual(splitRight.previewRect.x - (splitLeft.previewRect.x + splitLeft.previewRect.width), 10);
+
+        // Hovering top edge of tile 2 -> split-top
+        const splitTop = resolveBspDropTarget(r2.x + r2.width / 2, r2.y + 20, rects, 1, {innerGap: 10});
+        assertEqual(splitTop.action, BSP_DROP_ACTIONS.SPLIT_TOP);
+        assertEqual(splitTop.previewRect.y, r2.y);
+
+        // Hovering bottom edge of tile 2 -> split-bottom
+        const splitBottom = resolveBspDropTarget(r2.x + r2.width / 2, r2.y + r2.height - 20, rects, 1, {innerGap: 10});
+        assertEqual(splitBottom.action, BSP_DROP_ACTIONS.SPLIT_BOTTOM);
+        assertEqual(splitBottom.previewRect.y + splitBottom.previewRect.height, r2.y + r2.height);
+        assertEqual(splitBottom.previewRect.y - (splitTop.previewRect.y + splitTop.previewRect.height), 10);
+    });
+
+    test('applyBspDrop swaps leaves and splits directionally while preserving all BSP invariants', () => {
+        let tree = insertLeaf(null, 1, {innerRect: AREA, innerGap: 10});
+        tree = insertLeaf(tree, 2, {targetId: 1, innerRect: AREA, innerGap: 10});
+        tree = insertLeaf(tree, 3, {targetId: 2, innerRect: AREA, innerGap: 10});
+
+        // Swap 1 and 3 in place
+        const swapped = applyBspDrop(tree, 1, {targetId: 3, action: BSP_DROP_ACTIONS.SWAP}, {innerRect: AREA, innerGap: 10});
+        assertDeepEqual(listLeafIds(swapped), [3, 2, 1]);
+
+        // Split-top: move leaf 1 above leaf 2
+        const splitTop = applyBspDrop(tree, 1, {targetId: 2, action: BSP_DROP_ACTIONS.SPLIT_TOP}, {innerRect: AREA, innerGap: 10});
+        const splitTopRects = computeBspRects(splitTop, AREA, 10);
+        assertEqual(splitTopRects.size, 3);
+        assert(splitTopRects.get(1).y < splitTopRects.get(2).y, 'Leaf 1 must be above leaf 2 after split-top');
+        assertNoOverlapAndWithinBounds(Array.from(splitTopRects.values()), AREA, 'bsp-split-top');
+
+        // Split-left: insert an external/floating window 4 to the left of leaf 1
+        const splitLeft = applyBspDrop(tree, 4, {targetId: 1, action: BSP_DROP_ACTIONS.SPLIT_LEFT}, {innerRect: AREA, innerGap: 10});
+        const splitLeftRects = computeBspRects(splitLeft, AREA, 10);
+        assertEqual(splitLeftRects.size, 4);
+        assert(splitLeftRects.get(4).x < splitLeftRects.get(1).x, 'External leaf 4 must be left of leaf 1');
+        assertNoOverlapAndWithinBounds(Array.from(splitLeftRects.values()), AREA, 'bsp-split-left-external');
+
+        // External swap safely inserts without losing target leaf
+        const externalSwap = applyBspDrop(tree, 5, {targetId: 2, action: BSP_DROP_ACTIONS.SWAP}, {innerRect: AREA, innerGap: 10});
+        assert(containsLeaf(externalSwap, 2) && containsLeaf(externalSwap, 5), 'External swap must retain both leaves');
+
+        // Drop onto empty tree creates a single leaf
+        const emptyDrop = applyBspDrop(null, 9, null, {innerRect: AREA, innerGap: 10});
+        assertDeepEqual(emptyDrop, createLeaf(9));
+        assertEqual(SPLIT_ORIENTATIONS.HORIZONTAL, 'horizontal');
+    });
+});
+
+describe('Inset Drag-Snap & BSP Drop: move-grab filtering and architectural contracts', () => {
+    test('isWindowMoveGrab accepts move grabs and rejects resize/non-window grabs', () => {
+        const MockGrabOp = {
+            NONE: 0,
+            MOVING: 1,
+            MOVING_UNCONSTRAINED: 2,
+            KEYBOARD_MOVING: 3,
+            RESIZING_E: 10,
+            RESIZING_SE: 11,
+            COMPOSITOR: 20,
+            WAYLAND_POPUP: 21,
+        };
+        assertEqual(isWindowMoveGrab(MockGrabOp.MOVING, MockGrabOp), true);
+        assertEqual(isWindowMoveGrab(MockGrabOp.MOVING_UNCONSTRAINED, MockGrabOp), true);
+        assertEqual(isWindowMoveGrab(MockGrabOp.KEYBOARD_MOVING, MockGrabOp), true);
+        assertEqual(isWindowMoveGrab(MockGrabOp.RESIZING_E, MockGrabOp), false);
+        assertEqual(isWindowMoveGrab(MockGrabOp.RESIZING_SE, MockGrabOp), false);
+        assertEqual(isWindowMoveGrab(MockGrabOp.NONE, MockGrabOp), false);
+        assertEqual(isWindowMoveGrab(MockGrabOp.COMPOSITOR, MockGrabOp), false);
+        assertEqual(isWindowMoveGrab(MockGrabOp.WAYLAND_POPUP, MockGrabOp), false);
+    });
+
+    test('schema, stylesheet, UI overlays, services, and prefs uphold Nomon architecture contracts', async () => {
+        const [
+            schemaSrc,
+            cssSrc,
+            previewSrc,
+            zoneSrc,
+            windowServiceSrc,
+            autoTileSrc,
+            prefsSrc,
+            extSrc,
+        ] = await Promise.all([
+            readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
+            readTextFile('extensions/inset/stylesheet.css'),
+            readTextFile('extensions/inset/ui/snapPreviewOverlay.js'),
+            readTextFile('extensions/inset/ui/snapZoneOverlay.js'),
+            readTextFile('extensions/inset/services/windowInsetService.js'),
+            readTextFile('extensions/inset/services/autoTileService.js'),
+            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('extensions/inset/extension.js'),
+        ]);
+
+        for (const key of [
+            'drag-snap-enabled',
+            'snap-layout-preset',
+            'snap-overlay-modifier',
+            'tile-left-third',
+            'tile-center-third',
+            'tile-right-third',
+            'tile-left-two-thirds',
+            'tile-right-two-thirds',
+        ]) {
+            assert(schemaSrc.includes(`name="${key}"`), `Schema must define ${key}`);
+        }
+
+        assert(cssSrc.includes('.nomon-inset-snap-preview'), 'Stylesheet must scope snap preview class');
+        assert(cssSrc.includes('.nomon-inset-zone-tile-active'), 'Stylesheet must scope active zone class');
+
+        for (const [name, src] of [['snapPreviewOverlay.js', previewSrc], ['snapZoneOverlay.js', zoneSrc]]) {
+            assert(!/from\s+['"]\.\.\/services\//.test(src), `${name} must not import from services/`);
+            assert(src.includes('affectsStruts: false'), `${name} must document/preserve affectsStruts: false`);
+            assert(src.includes('addCleanup'), `${name} must register ResourceTracker cleanup`);
+            assert(src.includes('reactive: false'), `${name} must remain non-reactive during window grabs`);
+        }
+
+        assert(!/from\s+['"]\.\.\/ui\//.test(windowServiceSrc), 'windowInsetService.js must not import from ui/');
+        assert(!/from\s+['"]\.\.\/ui\//.test(autoTileSrc), 'autoTileService.js must not import from ui/');
+        assert(extSrc.includes('SnapPreviewOverlay') && extSrc.includes('SnapZoneOverlay'), 'extension.js must wire overlays');
+        assert(prefsSrc.includes('drag-snap-enabled') && prefsSrc.includes('snap-layout-preset') && prefsSrc.includes('snap-overlay-modifier'),
+            'prefs.js must expose all drag-snap settings');
+    });
+});
