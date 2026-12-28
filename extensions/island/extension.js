@@ -23,6 +23,7 @@ import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
 import {ArtLoader} from './services/artLoader.js';
 import {BatteryService} from './services/batteryService.js';
 import {BluetoothService} from './services/bluetoothService.js';
+import {BrightnessService} from './services/brightnessService.js';
 import {ClockService} from './services/clockService.js';
 import {CompanionRegistry, createCompanionDescriptors} from './services/companionRegistry.js';
 import {DndService} from './services/dndService.js';
@@ -82,6 +83,7 @@ export default class DynamicIslandExtension extends Extension {
         let notificationService = null;
         let recordingService = null;
         let volumeService = null;
+        let brightnessService = null;
         let dndService = null;
         let nightLightService = null;
         let statsService = null;
@@ -248,6 +250,7 @@ export default class DynamicIslandExtension extends Extension {
         const quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
+            onBrightnessChange: level => brightnessService?.setLevel(level),
         });
         const initialFetchRemoteArt = this._settings.get_boolean('fetch-remote-art');
         const artLoader = new ArtLoader(this._tracker, {
@@ -321,7 +324,10 @@ export default class DynamicIslandExtension extends Extension {
             );
             const wsChanged = workspaceSection.setSectionEnabled(enabledSet.has('workspaces'));
             const quickChanged = miniQuickActionsView.setSectionEnabled(enabledSet.has('quick-actions'));
-            const volChanged = quickControlsSection.setSectionEnabled(enabledSet.has('volume'));
+            const volChanged = quickControlsSection.setControlsEnabled({
+                volume: enabledSet.has('volume'),
+                brightness: enabledSet.has('brightness'),
+            });
             const compChanged = companions.applyExpandedSections(enabledSet);
             const rowChanged = topActionsRow.syncVisibility?.() ?? false;
             return wsChanged || quickChanged || rowChanged || volChanged || compChanged;
@@ -456,6 +462,11 @@ export default class DynamicIslandExtension extends Extension {
         volumeService = new VolumeService(this._tracker, volumeState => {
             quickControlsSection.updateVolume(volumeState);
             if (compactView.updateVolume(volumeState))
+                shell.relayout(true, 'resize');
+        });
+
+        brightnessService = new BrightnessService(this._tracker, brightnessState => {
+            if (quickControlsSection.updateBrightness(brightnessState))
                 shell.relayout(true, 'resize');
         });
 

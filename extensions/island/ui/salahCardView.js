@@ -2,8 +2,8 @@
  * extensions/island/ui/salahCardView.js
  *
  * Single responsibility: fixed Obsidian Minimalism card inside ExpandedView
- * displaying today's Gregorian date, Hijri date, and the 5 daily prayer times
- * with the next upcoming prayer highlighted.
+ * displaying today's Hijri date and the 5 daily prayer times with the next
+ * upcoming prayer highlighted.
  *
  * Hidden completely (0px height) when salah@nomon.local / org.nomon.Salah is
  * unavailable, mirroring FocusControlsView and InsetControlsView.
@@ -24,7 +24,7 @@ const DEFAULT_SALAH_SLOTS = Object.freeze([
     {id: 'maghrib', label: 'Maghrib', time: '--:--', active: false},
     {id: 'isha', label: 'Isha', time: '--:--', active: false},
 ]);
-const FALLBACK_CARD_HEIGHT = 82;
+const FALLBACK_CARD_HEIGHT = 72;
 
 export class SalahCardView {
     constructor(tracker, {onOpenPreferences} = {}) {
@@ -46,32 +46,20 @@ export class SalahCardView {
             this._destroyed = true;
         });
 
-        // Header row: Gregorian date (left) + Hijri date & countdown (right)
+        // Header row: Hijri date (left) + countdown (right)
         this._header = new St.BoxLayout({
             style_class: 'nomon-island-salah-header',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        this._dateColumn = new St.BoxLayout({
-            style_class: 'nomon-island-salah-dates',
-            orientation: Clutter.Orientation.VERTICAL,
-            x_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._gregorianLabel = new St.Label({
-            style_class: 'nomon-island-salah-date',
-            text: '',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
         this._hijriLabel = new St.Label({
             style_class: 'nomon-island-salah-hijri',
             text: '',
+            x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._dateColumn.add_child(this._gregorianLabel);
-        this._dateColumn.add_child(this._hijriLabel);
-        this._header.add_child(this._dateColumn);
+        this._header.add_child(this._hijriLabel);
 
         this._countdownLabel = new St.Label({
             style_class: 'nomon-island-salah-countdown',
@@ -187,8 +175,6 @@ export class SalahCardView {
         if (!isAvailable)
             return layoutChanged;
 
-        if (!isObjectDisposed(this._gregorianLabel))
-            this._gregorianLabel.text = state.gregorianDate ?? '';
         if (!isObjectDisposed(this._hijriLabel))
             this._hijriLabel.text = state.hijriDate ?? '';
 

@@ -376,9 +376,8 @@ export class NotificationsSectionView {
         const nextOverflowVisible = this._overflowCount > 0;
         this.actor.visible = this._visibleCount > 0;
 
-        const nextHeading = totalCount > 0 ? `Notifications (${totalCount})` : 'Notifications';
-        if (this._titleLabel.text !== nextHeading)
-            this._titleLabel.text = nextHeading;
+        if (this._titleLabel.text !== 'Notifications')
+            this._titleLabel.text = 'Notifications';
 
         let rowLayoutChanged = false;
         let rowsWithActions = 0;

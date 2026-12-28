@@ -26,6 +26,7 @@ import {
     toggleExpandedSection,
     shouldShowFocusCard,
     shouldShowCompanionCard,
+    computeQuickControlsLayout,
 } from '../extensions/island/logic/expandedSectionsLogic.js';
 
 import {
@@ -42,16 +43,16 @@ import {FullscreenRevealCoordinator} from '../extensions/island/ui/fullscreenRev
 import {ResourceTracker} from '../shared/lifecycle.js';
 
 describe('Island Simplification: Expanded Sections Logic', () => {
-    test('defaults to minimalist workspaces, volume, and inset cards', () => {
-        assertDeepEqual(DEFAULT_EXPANDED_SECTIONS, ['workspaces', 'volume', 'inset']);
-        assert(EXPANDED_SECTION_DEFINITIONS.length === 6, 'Catalog should contain 6 configurable expanded sections');
+    test('defaults to minimalist workspaces, volume, brightness, and inset cards', () => {
+        assertDeepEqual(DEFAULT_EXPANDED_SECTIONS, ['workspaces', 'volume', 'brightness', 'inset']);
+        assert(EXPANDED_SECTION_DEFINITIONS.length === 7, 'Catalog should contain 7 configurable expanded sections');
     });
 
     test('sanitizeExpandedSections filters unknown IDs, deduplicates, and accepts empty arrays', () => {
         assertDeepEqual(sanitizeExpandedSections(['workspaces', 'invalid', 'volume', 'workspaces']), ['workspaces', 'volume']);
         assertDeepEqual(sanitizeExpandedSections([]), []);
-        assertDeepEqual(sanitizeExpandedSections(null), ['workspaces', 'volume', 'inset']);
-        assertDeepEqual(sanitizeExpandedSections('not-an-array'), ['workspaces', 'volume', 'inset']);
+        assertDeepEqual(sanitizeExpandedSections(null), ['workspaces', 'volume', 'brightness', 'inset']);
+        assertDeepEqual(sanitizeExpandedSections('not-an-array'), ['workspaces', 'volume', 'brightness', 'inset']);
     });
 
     test('isExpandedSectionEnabled and toggleExpandedSection maintain canonical order', () => {
@@ -86,6 +87,33 @@ describe('Island Simplification: Expanded Sections Logic', () => {
         assertEqual(shouldShowCompanionCard({available: false, enabled: true}), false);
         assertEqual(shouldShowCompanionCard({available: true, enabled: false}), false);
         assertEqual(shouldShowCompanionCard({available: true, enabled: true}), true);
+    });
+
+    test('computeQuickControlsLayout handles both, volume-only, brightness-only, unsupported brightness, and hidden states', () => {
+        assertDeepEqual(
+            computeQuickControlsLayout({volumeEnabled: true, brightnessEnabled: true, brightnessAvailable: true}),
+            {visible: true, showVolume: true, showBrightness: true, split: true}
+        );
+        assertDeepEqual(
+            computeQuickControlsLayout({volumeEnabled: true, brightnessEnabled: true, brightnessAvailable: false}),
+            {visible: true, showVolume: true, showBrightness: false, split: false}
+        );
+        assertDeepEqual(
+            computeQuickControlsLayout({volumeEnabled: true, brightnessEnabled: false, brightnessAvailable: true}),
+            {visible: true, showVolume: true, showBrightness: false, split: false}
+        );
+        assertDeepEqual(
+            computeQuickControlsLayout({volumeEnabled: false, brightnessEnabled: true, brightnessAvailable: true}),
+            {visible: true, showVolume: false, showBrightness: true, split: false}
+        );
+        assertDeepEqual(
+            computeQuickControlsLayout({volumeEnabled: false, brightnessEnabled: true, brightnessAvailable: false}),
+            {visible: false, showVolume: false, showBrightness: false, split: false}
+        );
+        assertDeepEqual(
+            computeQuickControlsLayout({volumeEnabled: false, brightnessEnabled: false, brightnessAvailable: true}),
+            {visible: false, showVolume: false, showBrightness: false, split: false}
+        );
     });
 });
 
@@ -338,8 +366,8 @@ describe('Island Simplification: Schema, Contextual UI, 3-Tab Prefs & Shared CSS
     test('schema defines expanded-sections with minimalist default', async () => {
         const schemaSrc = await readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml');
         assert(schemaSrc.includes('name="expanded-sections" type="as"'), 'Schema must define expanded-sections string array key');
-        assert(schemaSrc.includes("<default>['workspaces', 'volume', 'inset']</default>"),
-            'expanded-sections default must be minimalist [workspaces, volume, inset]');
+        assert(schemaSrc.includes("<default>['workspaces', 'volume', 'brightness', 'inset']</default>"),
+            'expanded-sections default must be minimalist [workspaces, volume, brightness, inset]');
     });
 
     test('contextual cards collapse cleanly when idle or disabled', async () => {

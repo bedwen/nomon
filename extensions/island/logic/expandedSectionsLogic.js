@@ -23,6 +23,11 @@ export const EXPANDED_SECTION_DEFINITIONS = Object.freeze([
         description: 'Inline audio volume slider and mute button.',
     }),
     Object.freeze({
+        id: 'brightness',
+        label: 'Brightness Control',
+        description: 'Inline screen brightness slider (auto-hidden when unsupported).',
+    }),
+    Object.freeze({
         id: 'inset',
         label: 'Nomon Inset',
         description: 'Show Inset and Auto-Tile controls when Nomon Inset is installed.',
@@ -46,6 +51,7 @@ const EXPANDED_SECTION_MAP = new Map(
 export const DEFAULT_EXPANDED_SECTIONS = Object.freeze([
     'workspaces',
     'volume',
+    'brightness',
     'inset',
 ]);
 
@@ -142,4 +148,24 @@ export function shouldShowFocusCard({available = false, status = 'idle', pinned 
  */
 export function shouldShowCompanionCard({available = false, enabled = false} = {}) {
     return Boolean(available && enabled);
+}
+
+/**
+ * Resolves the visibility and single/split layout of the inline quick controls
+ * row (Volume and Brightness sliders). Brightness auto-hides when unsupported
+ * by the active display hardware so desktops never render a dead slider.
+ */
+export function computeQuickControlsLayout({
+    volumeEnabled = false,
+    brightnessEnabled = false,
+    brightnessAvailable = false,
+} = {}) {
+    const showVolume = Boolean(volumeEnabled);
+    const showBrightness = Boolean(brightnessEnabled && brightnessAvailable);
+    return {
+        visible: showVolume || showBrightness,
+        showVolume,
+        showBrightness,
+        split: showVolume && showBrightness,
+    };
 }

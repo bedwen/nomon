@@ -1,5 +1,10 @@
 [
   {
+    "date": "2026-12-28",
+    "title": "Island",
+    "description": "Added an inline screen brightness slider alongside volume in a compact side-by-side bar with independent Volume and Brightness toggles in preferences, and decluttered the expanded panel with borderless inner cards, a softer active prayer highlight, compact media controls, and cleaner Salah and Notifications headers."
+  },
+  {
     "date": "2026-12-27",
     "title": "Clip, File, and Touchpad",
     "description": "Significantly improves responsiveness across Clip, File, and Touchpad with faster clipboard history search and saving, parallel multi-file processing, and smoother, lower-latency media gesture controls.",
