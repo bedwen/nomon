@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Focus",
+    "description": "Nomon Focus now keeps timers running across screen lock with optional lockscreen pause/auto-resume, defaults completion sound to off with a quick mute toggle, adds configurable overlay or banner break alerts, includes a first-run setup wizard, and automatically registers its desktop launcher on install.",
+    "pr": 117
+  },
+  {
+    "date": "2026-12-28",
     "title": "Inset",
     "description": "Added three-column and two-thirds tiling shortcuts, live edge and corner drag-snap previews, a modifier-triggered multi-zone layout overlay with 2x2, thirds, and priority-center presets, and smart BSP drag-to-tile split and swap.",
     "pr": 116
