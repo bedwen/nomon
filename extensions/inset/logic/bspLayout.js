@@ -28,6 +28,16 @@ export const SWAP_DIRECTIONS = Object.freeze({
     DOWN: 'down',
 });
 
+export const BSP_DROP_ACTIONS = Object.freeze({
+    SWAP: 'swap',
+    SPLIT_LEFT: 'split-left',
+    SPLIT_RIGHT: 'split-right',
+    SPLIT_TOP: 'split-top',
+    SPLIT_BOTTOM: 'split-bottom',
+});
+
+export const DEFAULT_BSP_EDGE_ZONE_RATIO = 0.28;
+
 export const AUTO_TILE_KEYBINDING_KEYS = Object.freeze([
     Object.freeze({action: 'toggle-auto-tile', key: 'toggle-auto-tile', label: 'Toggle Auto-Tiling'}),
     Object.freeze({action: 'toggle-floating', key: 'toggle-floating', label: 'Toggle Window Floating'}),
@@ -560,4 +570,216 @@ export function shouldScheduleAutoTileRelayout({
         return true;
 
     return Boolean(isTileable && isOnActiveWorkspace);
+}
+
+function replaceLeafWithDirectionalSplit(node, targetId, newId, orientation, newFirst) {
+    if (!node)
+        return null;
+
+    if (node.type === 'leaf') {
+        if (node.id !== targetId)
+            return node;
+        const newLeaf = createLeaf(newId);
+        return newFirst
+            ? createSplit(orientation, newLeaf, node, DEFAULT_SPLIT_RATIO)
+            : createSplit(orientation, node, newLeaf, DEFAULT_SPLIT_RATIO);
+    }
+
+    const nextFirst = replaceLeafWithDirectionalSplit(node.first, targetId, newId, orientation, newFirst);
+    if (nextFirst !== node.first)
+        return createSplit(node.orientation, nextFirst, node.second, node.ratio);
+
+    const nextSecond = replaceLeafWithDirectionalSplit(node.second, targetId, newId, orientation, newFirst);
+    if (nextSecond !== node.second)
+        return createSplit(node.orientation, node.first, nextSecond, node.ratio);
+
+    return node;
+}
+
+const BSP_DROP_ACTION_LABELS = Object.freeze({
+    [BSP_DROP_ACTIONS.SWAP]: 'Swap',
+    [BSP_DROP_ACTIONS.SPLIT_LEFT]: 'Split Left',
+    [BSP_DROP_ACTIONS.SPLIT_RIGHT]: 'Split Right',
+    [BSP_DROP_ACTIONS.SPLIT_TOP]: 'Split Top',
+    [BSP_DROP_ACTIONS.SPLIT_BOTTOM]: 'Split Bottom',
+});
+
+/**
+ * Resolves a pointer position over an existing BSP layout (`tileRects`) into
+ * a smart drop target:
+ * - Center of a hovered tile -> `swap` (full tile preview).
+ * - Near any of the 4 edges of a hovered tile -> `split-left`, `split-right`,
+ *   `split-top`, or `split-bottom` (half-tile preview respecting `innerGap`).
+ *
+ * Ignores `draggedId` so dragging a window over its own current tile does not
+ * produce a self-drop preview.
+ */
+export function resolveBspDropTarget(
+    pointerX,
+    pointerY,
+    tileRects,
+    draggedId,
+    {
+        innerGap = 0,
+        edgeZoneRatio = DEFAULT_BSP_EDGE_ZONE_RATIO,
+        minWidth = MIN_WINDOW_WIDTH,
+        minHeight = MIN_WINDOW_HEIGHT,
+    } = {}
+) {
+    if (!Number.isFinite(pointerX) || !Number.isFinite(pointerY) || !tileRects)
+        return null;
+
+    const entries = tileRects instanceof Map
+        ? Array.from(tileRects.entries())
+        : Object.entries(tileRects);
+
+    let targetId = null;
+    let targetRect = null;
+
+    for (const [id, rect] of entries) {
+        if (id === draggedId || !rect || rect.width <= 0 || rect.height <= 0)
+            continue;
+        if (
+            pointerX >= rect.x &&
+            pointerX < rect.x + rect.width &&
+            pointerY >= rect.y &&
+            pointerY < rect.y + rect.height
+        ) {
+            targetId = id;
+            targetRect = rect;
+            break;
+        }
+    }
+
+    if (targetId === null || !targetRect)
+        return null;
+
+    const safeRatio = clamp(
+        Number.isFinite(edgeZoneRatio) ? edgeZoneRatio : DEFAULT_BSP_EDGE_ZONE_RATIO,
+        0.1,
+        0.45
+    );
+    const relX = (pointerX - targetRect.x) / targetRect.width;
+    const relY = (pointerY - targetRect.y) / targetRect.height;
+
+    const inCenter =
+        relX >= safeRatio &&
+        relX <= 1 - safeRatio &&
+        relY >= safeRatio &&
+        relY <= 1 - safeRatio;
+
+    if (inCenter) {
+        return {
+            targetId,
+            action: BSP_DROP_ACTIONS.SWAP,
+            label: BSP_DROP_ACTION_LABELS[BSP_DROP_ACTIONS.SWAP],
+            previewRect: {
+                x: Math.round(targetRect.x),
+                y: Math.round(targetRect.y),
+                width: Math.round(targetRect.width),
+                height: Math.round(targetRect.height),
+            },
+        };
+    }
+
+    const distLeft = relX;
+    const distRight = 1 - relX;
+    const distTop = relY;
+    const distBottom = 1 - relY;
+    const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+
+    let action = BSP_DROP_ACTIONS.SPLIT_LEFT;
+    if (minDist === distRight)
+        action = BSP_DROP_ACTIONS.SPLIT_RIGHT;
+    else if (minDist === distTop)
+        action = BSP_DROP_ACTIONS.SPLIT_TOP;
+    else if (minDist === distBottom)
+        action = BSP_DROP_ACTIONS.SPLIT_BOTTOM;
+
+    let previewRect;
+    if (action === BSP_DROP_ACTIONS.SPLIT_LEFT || action === BSP_DROP_ACTIONS.SPLIT_RIGHT) {
+        const split = splitDimension(targetRect.x, targetRect.width, innerGap, DEFAULT_SPLIT_RATIO, minWidth);
+        const seg = action === BSP_DROP_ACTIONS.SPLIT_LEFT ? split.first : split.second;
+        previewRect = {
+            x: seg.start,
+            y: Math.round(targetRect.y),
+            width: seg.size,
+            height: Math.round(targetRect.height),
+        };
+    } else {
+        const split = splitDimension(targetRect.y, targetRect.height, innerGap, DEFAULT_SPLIT_RATIO, minHeight);
+        const seg = action === BSP_DROP_ACTIONS.SPLIT_TOP ? split.first : split.second;
+        previewRect = {
+            x: Math.round(targetRect.x),
+            y: seg.start,
+            width: Math.round(targetRect.width),
+            height: seg.size,
+        };
+    }
+
+    return {
+        targetId,
+        action,
+        label: BSP_DROP_ACTION_LABELS[action],
+        previewRect,
+    };
+}
+
+/**
+ * Immutably applies a resolved BSP drop target (`swap` or directional split)
+ * for `draggedId` onto `root`, preserving all BSP tree invariants.
+ */
+export function applyBspDrop(
+    root,
+    draggedId,
+    dropTarget,
+    {
+        innerRect = null,
+        innerGap = 0,
+    } = {}
+) {
+    if (draggedId === null || draggedId === undefined)
+        return root;
+
+    if (!root)
+        return createLeaf(draggedId);
+
+    if (!dropTarget || dropTarget.targetId === null || dropTarget.targetId === undefined)
+        return root;
+
+    const {targetId, action} = dropTarget;
+    if (targetId === draggedId || !containsLeaf(root, targetId))
+        return root;
+
+    if (action === BSP_DROP_ACTIONS.SWAP) {
+        if (containsLeaf(root, draggedId))
+            return swapLeaves(root, draggedId, targetId);
+        return insertLeaf(root, draggedId, {targetId, innerRect, innerGap});
+    }
+
+    // Remove draggedId first if it already exists in this tree so no duplicate leaf is created.
+    const baseTree = containsLeaf(root, draggedId) ? removeLeaf(root, draggedId) : root;
+    if (!baseTree)
+        return createLeaf(draggedId);
+
+    switch (action) {
+    case BSP_DROP_ACTIONS.SPLIT_LEFT:
+        return replaceLeafWithDirectionalSplit(
+            baseTree, targetId, draggedId, SPLIT_ORIENTATIONS.HORIZONTAL, true
+        );
+    case BSP_DROP_ACTIONS.SPLIT_RIGHT:
+        return replaceLeafWithDirectionalSplit(
+            baseTree, targetId, draggedId, SPLIT_ORIENTATIONS.HORIZONTAL, false
+        );
+    case BSP_DROP_ACTIONS.SPLIT_TOP:
+        return replaceLeafWithDirectionalSplit(
+            baseTree, targetId, draggedId, SPLIT_ORIENTATIONS.VERTICAL, true
+        );
+    case BSP_DROP_ACTIONS.SPLIT_BOTTOM:
+        return replaceLeafWithDirectionalSplit(
+            baseTree, targetId, draggedId, SPLIT_ORIENTATIONS.VERTICAL, false
+        );
+    default:
+        return root;
+    }
 }

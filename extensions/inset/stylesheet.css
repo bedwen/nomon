@@ -1,0 +1,49 @@
+/* Nomon Inset (inset@nomon.local) — strictly scoped .nomon-inset-* styles */
+
+.nomon-inset-snap-preview {
+    background-color: rgba(53, 132, 228, 0.22);
+    border: 2px solid rgba(120, 174, 237, 0.85);
+    border-radius: 14px;
+}
+
+.nomon-inset-snap-preview-swap {
+    background-color: rgba(98, 160, 234, 0.26);
+    border: 2px solid rgba(153, 193, 241, 0.92);
+    border-radius: 14px;
+}
+
+.nomon-inset-snap-label {
+    background-color: rgba(18, 18, 22, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    color: #f5f5f7;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+}
+
+.nomon-inset-zone-overlay {
+    background-color: transparent;
+}
+
+.nomon-inset-zone-tile {
+    background-color: rgba(20, 22, 28, 0.42);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 14px;
+}
+
+.nomon-inset-zone-tile-active {
+    background-color: rgba(53, 132, 228, 0.28);
+    border: 2px solid rgba(120, 174, 237, 0.92);
+    border-radius: 14px;
+}
+
+.nomon-inset-zone-label {
+    background-color: rgba(18, 18, 22, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    color: #f5f5f7;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+}

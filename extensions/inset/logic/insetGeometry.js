@@ -20,6 +20,11 @@ export const TILE_SLOTS = Object.freeze({
     TOP_RIGHT: 'top-right',
     BOTTOM_LEFT: 'bottom-left',
     BOTTOM_RIGHT: 'bottom-right',
+    LEFT_THIRD: 'left-third',
+    CENTER_THIRD: 'center-third',
+    RIGHT_THIRD: 'right-third',
+    LEFT_TWO_THIRDS: 'left-two-thirds',
+    RIGHT_TWO_THIRDS: 'right-two-thirds',
 });
 
 export const VALID_TILE_SLOTS = Object.freeze(Object.values(TILE_SLOTS));
@@ -34,6 +39,11 @@ export const TILE_KEYBINDING_KEYS = Object.freeze([
     Object.freeze({slot: TILE_SLOTS.TOP_RIGHT, key: 'tile-top-right', label: 'Top-Right Quarter'}),
     Object.freeze({slot: TILE_SLOTS.BOTTOM_LEFT, key: 'tile-bottom-left', label: 'Bottom-Left Quarter'}),
     Object.freeze({slot: TILE_SLOTS.BOTTOM_RIGHT, key: 'tile-bottom-right', label: 'Bottom-Right Quarter'}),
+    Object.freeze({slot: TILE_SLOTS.LEFT_THIRD, key: 'tile-left-third', label: 'Left Third'}),
+    Object.freeze({slot: TILE_SLOTS.CENTER_THIRD, key: 'tile-center-third', label: 'Center Third'}),
+    Object.freeze({slot: TILE_SLOTS.RIGHT_THIRD, key: 'tile-right-third', label: 'Right Third'}),
+    Object.freeze({slot: TILE_SLOTS.LEFT_TWO_THIRDS, key: 'tile-left-two-thirds', label: 'Left Two-Thirds'}),
+    Object.freeze({slot: TILE_SLOTS.RIGHT_TWO_THIRDS, key: 'tile-right-two-thirds', label: 'Right Two-Thirds'}),
 ]);
 
 export const DOCK_EDGES = Object.freeze({
@@ -588,6 +598,29 @@ function splitSpan(start, totalSpan, gap) {
 }
 
 /**
+ * Splits a 1D span into three balanced columns separated by `gap`.
+ * Guarantees: first + gap + second + gap + third === totalSpan with zero
+ * pixel overflow or overlap.
+ */
+export function splitSpanThirds(start, totalSpan, gap) {
+    const safeGap = Math.max(0, Math.min(gap, Math.floor(Math.max(0, totalSpan - 3) / 2)));
+    const usable = Math.max(0, totalSpan - 2 * safeGap);
+    const base = Math.floor(usable / 3);
+    const remainder = usable - base * 3;
+    const firstSize = base + (remainder === 2 ? 1 : 0);
+    const secondSize = base + (remainder === 1 ? 1 : 0);
+    const thirdSize = usable - firstSize - secondSize;
+    const secondStart = start + firstSize + safeGap;
+    const thirdStart = secondStart + secondSize + safeGap;
+    return {
+        first: {start, size: firstSize},
+        second: {start: secondStart, size: secondSize},
+        third: {start: thirdStart, size: thirdSize},
+        gap: safeGap,
+    };
+}
+
+/**
  * Returns whether `slot` is one of the supported tiling slot names.
  */
 export function isValidTileSlot(slot) {
@@ -633,15 +666,25 @@ export function computeTiledRect(
         });
     }
 
-    const columns =
-        slot === TILE_SLOTS.LEFT ||
-        slot === TILE_SLOTS.RIGHT ||
-        slot === TILE_SLOTS.TOP_LEFT ||
-        slot === TILE_SLOTS.TOP_RIGHT ||
-        slot === TILE_SLOTS.BOTTOM_LEFT ||
-        slot === TILE_SLOTS.BOTTOM_RIGHT
-            ? 2
-            : 1;
+    const isThirdsSlot =
+        slot === TILE_SLOTS.LEFT_THIRD ||
+        slot === TILE_SLOTS.CENTER_THIRD ||
+        slot === TILE_SLOTS.RIGHT_THIRD ||
+        slot === TILE_SLOTS.LEFT_TWO_THIRDS ||
+        slot === TILE_SLOTS.RIGHT_TWO_THIRDS;
+
+    const columns = isThirdsSlot
+        ? 3
+        : (
+            slot === TILE_SLOTS.LEFT ||
+            slot === TILE_SLOTS.RIGHT ||
+            slot === TILE_SLOTS.TOP_LEFT ||
+            slot === TILE_SLOTS.TOP_RIGHT ||
+            slot === TILE_SLOTS.BOTTOM_LEFT ||
+            slot === TILE_SLOTS.BOTTOM_RIGHT
+                ? 2
+                : 1
+        );
 
     const rows =
         slot === TILE_SLOTS.TOP ||
@@ -671,6 +714,50 @@ export function computeTiledRect(
         return null;
 
     const {innerRect, innerX, innerY} = clamped;
+
+    if (isThirdsSlot) {
+        const thirds = splitSpanThirds(innerRect.x, innerRect.width, innerX);
+        switch (slot) {
+        case TILE_SLOTS.LEFT_THIRD:
+            return {
+                x: thirds.first.start,
+                y: innerRect.y,
+                width: thirds.first.size,
+                height: innerRect.height,
+            };
+        case TILE_SLOTS.CENTER_THIRD:
+            return {
+                x: thirds.second.start,
+                y: innerRect.y,
+                width: thirds.second.size,
+                height: innerRect.height,
+            };
+        case TILE_SLOTS.RIGHT_THIRD:
+            return {
+                x: thirds.third.start,
+                y: innerRect.y,
+                width: thirds.third.size,
+                height: innerRect.height,
+            };
+        case TILE_SLOTS.LEFT_TWO_THIRDS:
+            return {
+                x: thirds.first.start,
+                y: innerRect.y,
+                width: thirds.first.size + thirds.gap + thirds.second.size,
+                height: innerRect.height,
+            };
+        case TILE_SLOTS.RIGHT_TWO_THIRDS:
+            return {
+                x: thirds.second.start,
+                y: innerRect.y,
+                width: thirds.second.size + thirds.gap + thirds.third.size,
+                height: innerRect.height,
+            };
+        default:
+            return null;
+        }
+    }
+
     const xSplit = columns === 2
         ? splitSpan(innerRect.x, innerRect.width, innerX)
         : {first: {start: innerRect.x, size: innerRect.width}, second: null};

@@ -18,6 +18,8 @@ import {EnvironmentSyncService} from './services/environmentSyncService.js';
 import {InsetKeybindingService} from './services/insetKeybindingService.js';
 import {WindowInsetService} from './services/windowInsetService.js';
 import {WindowMotionService} from './services/windowMotionService.js';
+import {SnapPreviewOverlay} from './ui/snapPreviewOverlay.js';
+import {SnapZoneOverlay} from './ui/snapZoneOverlay.js';
 
 const GAP_SETTING_KEYS = [
     'top-gap',
@@ -61,10 +63,28 @@ export default class NomonInsetExtension extends Extension {
         const animateWindow = (metaWindow, fromRect, toRect) =>
             motionService.animateWindow(metaWindow, fromRect, toRect);
 
+        const snapPreviewOverlay = new SnapPreviewOverlay(this._tracker);
+        const snapZoneOverlay = new SnapZoneOverlay(this._tracker);
+
+        const onSnapPreviewChange = (rect, opts) => {
+            if (rect)
+                snapPreviewOverlay.show(rect, opts);
+            else
+                snapPreviewOverlay.hide();
+        };
+        const onZoneOverlayChange = (zones, activeZoneId) => {
+            if (Array.isArray(zones) && zones.length > 0)
+                snapZoneOverlay.show(zones, activeZoneId);
+            else
+                snapZoneOverlay.hide();
+        };
+
         windowInsetService = new WindowInsetService(this._tracker, this._settings, {
             getEnvironmentClearances,
             animateWindow,
             onManualTile: metaWindow => autoTileService?.markWindowFloating(metaWindow),
+            onSnapPreviewChange,
+            onZoneOverlayChange,
         });
         this._windowInsetService = windowInsetService;
 
@@ -72,6 +92,7 @@ export default class NomonInsetExtension extends Extension {
             getEnvironmentClearances,
             animateWindow,
             onUnfloatWindow: metaWindow => windowInsetService?.clearManagedWindow(metaWindow),
+            onBspDropPreviewChange: onSnapPreviewChange,
         });
 
         new InsetKeybindingService(this._tracker, this._settings, {
@@ -92,8 +113,23 @@ export default class NomonInsetExtension extends Extension {
             this._settings,
             ['auto-tile'],
             () => {
+                snapPreviewOverlay.hide();
+                snapZoneOverlay.hide();
                 windowInsetService?.syncTrackingState();
                 autoTileService?.syncEnabledState();
+            },
+            {immediate: false}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['drag-snap-enabled'],
+            () => {
+                if (!this._settings?.get_boolean('drag-snap-enabled')) {
+                    snapPreviewOverlay.hide();
+                    snapZoneOverlay.hide();
+                }
             },
             {immediate: false}
         );

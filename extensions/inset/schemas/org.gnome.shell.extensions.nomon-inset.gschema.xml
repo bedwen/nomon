@@ -16,6 +16,32 @@
       <summary>Auto-tile windows</summary>
       <description>Automatically arrange eligible normal windows on each workspace and monitor using a Binary Space Partitioning tree inside the padded work area.</description>
     </key>
+    <key name="drag-snap-enabled" type="b">
+      <default>true</default>
+      <summary>Enable smart drag-to-snap and BSP drag-to-tile</summary>
+      <description>Show live snap previews when dragging windows near monitor edges or corners, support the modifier-triggered multi-zone overlay, and enable smart BSP split or swap drops while auto-tiling is active.</description>
+    </key>
+    <key name="snap-layout-preset" type="s">
+      <choices>
+        <choice value="2x2"/>
+        <choice value="thirds"/>
+        <choice value="priority-center"/>
+      </choices>
+      <default>'thirds'</default>
+      <summary>Multi-zone overlay layout preset</summary>
+      <description>Zone template displayed when holding the overlay modifier key while dragging a window.</description>
+    </key>
+    <key name="snap-overlay-modifier" type="s">
+      <choices>
+        <choice value="shift"/>
+        <choice value="ctrl"/>
+        <choice value="alt"/>
+        <choice value="super"/>
+      </choices>
+      <default>'shift'</default>
+      <summary>Multi-zone overlay modifier key</summary>
+      <description>Modifier key held during a window drag to show the multi-zone snap overlay.</description>
+    </key>
     <key name="top-gap" type="i">
       <default>8</default>
       <range min="0" max="128"/>
@@ -106,6 +132,31 @@
       <default>['&lt;Super&gt;&lt;Alt&gt;k']</default>
       <summary>Tile window bottom-right quarter</summary>
       <description>Keyboard shortcut to tile the focused window to the bottom-right quarter with gaps.</description>
+    </key>
+    <key name="tile-left-third" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;1']</default>
+      <summary>Tile window left third</summary>
+      <description>Keyboard shortcut to tile the focused window to the left third column with gaps.</description>
+    </key>
+    <key name="tile-center-third" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;2']</default>
+      <summary>Tile window center third</summary>
+      <description>Keyboard shortcut to tile the focused window to the center third column with gaps.</description>
+    </key>
+    <key name="tile-right-third" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;3']</default>
+      <summary>Tile window right third</summary>
+      <description>Keyboard shortcut to tile the focused window to the right third column with gaps.</description>
+    </key>
+    <key name="tile-left-two-thirds" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;4']</default>
+      <summary>Tile window left two-thirds</summary>
+      <description>Keyboard shortcut to tile the focused window across the left two-thirds with gaps.</description>
+    </key>
+    <key name="tile-right-two-thirds" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;5']</default>
+      <summary>Tile window right two-thirds</summary>
+      <description>Keyboard shortcut to tile the focused window across the right two-thirds with gaps.</description>
     </key>
     <key name="toggle-auto-tile" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;t']</default>
