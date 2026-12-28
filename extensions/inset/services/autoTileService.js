@@ -16,6 +16,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {watchSettings} from '../lib/shared/settings.js';
 import {
     BSP_DROP_ACTIONS,
     SWAP_DIRECTIONS,
@@ -33,16 +34,22 @@ import {
 import {findMonitorIndexAtPoint} from '../logic/dragSnapLogic.js';
 import {
     DEFAULT_RECT_TOLERANCE_PX,
+    computeNextWindowFloatState,
     computePaddedRect,
     dispatchOsdFeedback,
     isEligibleWindow,
     isTrackableWindow,
+    isWindowExcludedByClass,
+    isWindowFloating,
+    normalizeFloatingAppClasses,
     rectsMatch,
     shouldApplyDockClearance,
+    toggleFloatingAppClass,
 } from '../logic/insetGeometry.js';
 import {
     InsetGapSettingsReader,
     extractEligibilityInfo,
+    extractWindowClassInfo,
     getMonitorScale,
     isWindowAnyMaximized,
     isWindowMoveGrab,
@@ -92,6 +99,7 @@ export class AutoTileService {
 
         this._trees = new Map(); // key: `${wsIndex}:${monitorIndex}` -> BSP tree
         this._floatingWindowIds = new Set();
+        this._forcedTiledWindowIds = new Set();
         this._windowScopes = new Map();
         this._enabledScope = null;
         this._dragScope = null;
@@ -105,6 +113,7 @@ export class AutoTileService {
 
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._dragSnapEnabled = this._readDragSnapEnabled();
+        this._floatingAppClasses = this._readFloatingAppClasses();
         this._gapSettings = new InsetGapSettingsReader(this._tracker, this._settings);
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
@@ -121,6 +130,20 @@ export class AutoTileService {
             });
         }
 
+        if (!this._settings.settings_schema || this._settings.settings_schema.has_key('floating-app-classes')) {
+            watchSettings(
+                this._tracker,
+                this._settings,
+                ['floating-app-classes'],
+                () => {
+                    this._floatingAppClasses = this._readFloatingAppClasses();
+                    if (this.isEnabled())
+                        this.scheduleRelayout({immediate: true});
+                },
+                {immediate: false}
+            );
+        }
+
         this._tracker.addCleanup(() => {
             this._cancelBspDrag();
             this._cancelScheduledRelayout();
@@ -129,6 +152,8 @@ export class AutoTileService {
             this._relayoutPendingWhileApplying = false;
             this._trees.clear();
             this._floatingWindowIds.clear();
+            this._forcedTiledWindowIds.clear();
+            this._floatingAppClasses = [];
             this._detachEnabledListeners();
         });
 
@@ -179,11 +204,13 @@ export class AutoTileService {
                 return;
             }
 
-            if (this._floatingWindowIds.has(id))
+            if (this._isWindowFloating(metaWindow, id))
                 return;
 
             if (this._isWindowInAnyTree(id)) {
-                this._floatingWindowIds.add(id);
+                this._forcedTiledWindowIds.delete(id);
+                if (!this._isWindowClassExcluded(metaWindow))
+                    this._floatingWindowIds.add(id);
                 this._showOsdFeedback('window-restore-symbolic', 'Window: Floating', metaWindow);
                 if (this._isWindowInActiveWorkspaceTree(id))
                     this.scheduleRelayout();
@@ -309,6 +336,8 @@ export class AutoTileService {
 
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._floatingWindowIds.clear();
+        this._forcedTiledWindowIds.clear();
+        this._floatingAppClasses = this._readFloatingAppClasses();
 
         if (this.isEnabled()) {
             this._attachEnabledListeners();
@@ -336,8 +365,10 @@ export class AutoTileService {
         if (id === null)
             return false;
 
-        const wasFloating = this._floatingWindowIds.has(id);
-        this._floatingWindowIds.add(id);
+        const wasFloating = this._isWindowFloating(metaWindow, id);
+        this._forcedTiledWindowIds.delete(id);
+        if (!this._isWindowClassExcluded(metaWindow))
+            this._floatingWindowIds.add(id);
 
         if (!wasFloating && this._isWindowInAnyTree(id))
             this.scheduleRelayout();
@@ -454,6 +485,30 @@ export class AutoTileService {
             // Default to false when unavailable on mock settings
         }
         return false;
+    }
+
+    _readFloatingAppClasses() {
+        try {
+            if (!this._settings.settings_schema || this._settings.settings_schema.has_key('floating-app-classes'))
+                return normalizeFloatingAppClasses(this._settings.get_strv('floating-app-classes'));
+        } catch {
+            // Default to empty list when unavailable on mock settings
+        }
+        return [];
+    }
+
+    _isWindowClassExcluded(metaWindow) {
+        if (!metaWindow || isObjectDisposed(metaWindow) || this._floatingAppClasses.length === 0)
+            return false;
+        return isWindowExcludedByClass(extractWindowClassInfo(metaWindow), this._floatingAppClasses);
+    }
+
+    _isWindowFloating(metaWindow, id = getWindowId(metaWindow)) {
+        return isWindowFloating({
+            isManuallyFloating: id !== null && this._floatingWindowIds.has(id),
+            isClassExcluded: this._isWindowClassExcluded(metaWindow),
+            isForcedTiled: id !== null && this._forcedTiledWindowIds.has(id),
+        });
     }
 
     _readPointer() {
@@ -591,6 +646,10 @@ export class AutoTileService {
             return;
 
         this._floatingWindowIds.delete(draggedId);
+        if (this._isWindowClassExcluded(metaWindow))
+            this._forcedTiledWindowIds.add(draggedId);
+        else
+            this._forcedTiledWindowIds.delete(draggedId);
         this._onUnfloatWindow?.(metaWindow);
 
         // Remove draggedId from any other monitor's tree if moved across monitors.
@@ -671,7 +730,7 @@ export class AutoTileService {
             return false;
 
         const id = getWindowId(metaWindow);
-        if (id === null || this._floatingWindowIds.has(id))
+        if (id === null || this._isWindowFloating(metaWindow, id))
             return false;
 
         if (typeof metaWindow.is_on_all_workspaces === 'function' && metaWindow.is_on_all_workspaces())
@@ -746,6 +805,7 @@ export class AutoTileService {
         const id = getWindowId(metaWindow);
         if (id !== null) {
             this._floatingWindowIds.delete(id);
+            this._forcedTiledWindowIds.delete(id);
             for (const [key, tree] of Array.from(this._trees.entries())) {
                 if (!containsLeaf(tree, id))
                     continue;
@@ -979,7 +1039,7 @@ export class AutoTileService {
                         if (isObjectDisposed(metaWindow))
                             continue;
                         const id = getWindowId(metaWindow);
-                        if (id !== null && this._floatingWindowIds.has(id))
+                        if (id !== null && this._isWindowFloating(metaWindow, id))
                             continue;
                         this._applyFrameRect(metaWindow, targetRect, {animate: false});
                     }
@@ -1034,6 +1094,8 @@ export class AutoTileService {
             return this.toggleAutoTile();
         case 'toggle-floating':
             return this.toggleFloatingFocused();
+        case 'toggle-floating-app':
+            return this.toggleFloatingAppFocused();
         case 'rotate-split':
             return this.rotateSplitFocused();
         case 'swap-left':
@@ -1075,19 +1137,65 @@ export class AutoTileService {
         if (id === null)
             return false;
 
-        let nowFloating = false;
-        if (this._floatingWindowIds.has(id)) {
-            this._floatingWindowIds.delete(id);
-            this._onUnfloatWindow?.(focused);
-            nowFloating = false;
-        } else {
+        const nextState = computeNextWindowFloatState({
+            isManuallyFloating: this._floatingWindowIds.has(id),
+            isClassExcluded: this._isWindowClassExcluded(focused),
+            isForcedTiled: this._forcedTiledWindowIds.has(id),
+        });
+
+        if (nextState.isManuallyFloating)
             this._floatingWindowIds.add(id);
-            nowFloating = true;
-        }
+        else
+            this._floatingWindowIds.delete(id);
+
+        if (nextState.isForcedTiled)
+            this._forcedTiledWindowIds.add(id);
+        else
+            this._forcedTiledWindowIds.delete(id);
+
+        if (!nextState.nowFloating)
+            this._onUnfloatWindow?.(focused);
 
         this._showOsdFeedback(
-            nowFloating ? 'window-restore-symbolic' : 'view-grid-symbolic',
-            nowFloating ? 'Window: Floating' : 'Window: Tiled',
+            nextState.nowFloating ? 'window-restore-symbolic' : 'view-grid-symbolic',
+            nextState.nowFloating ? 'Window: Floating' : 'Window: Tiled',
+            focused
+        );
+
+        this.scheduleRelayout({immediate: true});
+        return true;
+    }
+
+    toggleFloatingAppFocused() {
+        if (this._tracker.disposed || !this.isEnabled())
+            return false;
+
+        const focused = this._getFocusedWindow();
+        if (!focused || isObjectDisposed(focused))
+            return false;
+
+        const classInfo = extractWindowClassInfo(focused);
+        const result = toggleFloatingAppClass(this._readFloatingAppClasses(), classInfo);
+        if (!result.changed || !result.className)
+            return false;
+
+        const id = getWindowId(focused);
+        if (id !== null) {
+            this._floatingWindowIds.delete(id);
+            this._forcedTiledWindowIds.delete(id);
+        }
+
+        if (!result.excluded)
+            this._onUnfloatWindow?.(focused);
+
+        this._floatingAppClasses = result.classes;
+        this._settings.set_strv('floating-app-classes', result.classes);
+
+        this._showOsdFeedback(
+            result.excluded ? 'window-restore-symbolic' : 'view-grid-symbolic',
+            result.excluded
+                ? `Always Float: ${result.className}`
+                : `Allow Tiling: ${result.className}`,
             focused
         );
 
@@ -1145,7 +1253,7 @@ export class AutoTileService {
             return null;
 
         const focusedId = getWindowId(focused);
-        if (focusedId === null || this._floatingWindowIds.has(focusedId))
+        if (focusedId === null || this._isWindowFloating(focused, focusedId))
             return null;
 
         const workspace = this._getActiveWorkspace();

@@ -41,6 +41,7 @@ export const DEFAULT_BSP_EDGE_ZONE_RATIO = 0.28;
 export const AUTO_TILE_KEYBINDING_KEYS = Object.freeze([
     Object.freeze({action: 'toggle-auto-tile', key: 'toggle-auto-tile', label: 'Toggle Auto-Tiling'}),
     Object.freeze({action: 'toggle-floating', key: 'toggle-floating', label: 'Toggle Window Floating'}),
+    Object.freeze({action: 'toggle-floating-app', key: 'toggle-floating-app', label: 'Toggle App Floating Rule'}),
     Object.freeze({action: 'rotate-split', key: 'rotate-split', label: 'Rotate Split Orientation'}),
     Object.freeze({action: 'swap-left', key: 'swap-left', label: 'Swap Window Left'}),
     Object.freeze({action: 'swap-right', key: 'swap-right', label: 'Swap Window Right'}),

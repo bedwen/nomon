@@ -108,6 +108,34 @@ export function unmaximizeWindow(metaWindow, maximizeFlagsEnum = null) {
 }
 
 /**
+ * Safely extracts `wmClass` and `wmClassInstance` strings from a Meta.Window
+ * without throwing on mock or incomplete window objects.
+ */
+export function extractWindowClassInfo(metaWindow) {
+    let wmClass = '';
+    try {
+        if (typeof metaWindow?.get_wm_class === 'function') {
+            const raw = metaWindow.get_wm_class();
+            wmClass = typeof raw === 'string' ? raw : '';
+        }
+    } catch {
+        wmClass = '';
+    }
+
+    let wmClassInstance = '';
+    try {
+        if (typeof metaWindow?.get_wm_class_instance === 'function') {
+            const raw = metaWindow.get_wm_class_instance();
+            wmClassInstance = typeof raw === 'string' ? raw : '';
+        }
+    } catch {
+        wmClassInstance = '';
+    }
+
+    return {wmClass, wmClassInstance};
+}
+
+/**
  * Extracts a plain eligibility descriptor from a Meta.Window for pure
  * `isTrackableWindow` / `isEligibleWindow` checks.
  */
@@ -120,6 +148,8 @@ export function extractEligibilityInfo(metaWindow) {
     } catch {
         transientFor = null;
     }
+
+    const {wmClass, wmClassInstance} = extractWindowClassInfo(metaWindow);
 
     return {
         windowType: typeof metaWindow.get_window_type === 'function'
@@ -143,6 +173,8 @@ export function extractEligibilityInfo(metaWindow) {
             ? Boolean(metaWindow.is_skip_taskbar())
             : false,
         isMinimized: Boolean(metaWindow.minimized),
+        wmClass,
+        wmClassInstance,
     };
 }
 

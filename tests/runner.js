@@ -31,6 +31,7 @@ import './waveCPillSettings.test.js';
 import './islandSimplification.test.js';
 import './osdDroplet.test.js';
 import './insetGeometry.test.js';
+import './insetFloatingApps.test.js';
 import './insetDecoupling.test.js';
 import './dockAutoHide.test.js';
 import './bspLayout.test.js';

@@ -279,10 +279,11 @@ describe('bspLayout: reconciliation & edge cases', () => {
     });
 
     test('AUTO_TILE_KEYBINDING_KEYS exports all expected auto-tiling actions', () => {
-        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 7);
+        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 8);
         const keys = AUTO_TILE_KEYBINDING_KEYS.map(entry => entry.key);
         assert(keys.includes('toggle-auto-tile'));
         assert(keys.includes('toggle-floating'));
+        assert(keys.includes('toggle-floating-app'));
         assert(keys.includes('rotate-split'));
         assert(keys.includes('swap-left'));
         assert(keys.includes('swap-right'));
