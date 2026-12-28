@@ -28,6 +28,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {sanitizeCssUrl} from '../logic/artUrlLogic.js';
 import {
+    canAcceptShelfDrop,
     clampShelfSlotCount,
     computeDropShelfRect,
     computeShelfSlotSignature,
@@ -127,8 +128,10 @@ export class ShelfDropOverlay {
         this._state = {
             available: false,
             slotCount: DEFAULT_SHELF_SLOTS,
+            overflowPolicy: 'fifo',
             items: [],
         };
+        this._isInternalDragOver = false;
         this._themeClasses = [];
         this._xdndScope = null;
         this._keyScope = null;
@@ -244,6 +247,7 @@ export class ShelfDropOverlay {
         this._state = {
             available: nextAvailable,
             slotCount: nextSlots,
+            overflowPolicy: state?.overflowPolicy === 'reject' ? 'reject' : 'fifo',
             items: Array.isArray(state?.items) ? state.items : [],
         };
         this._machine.setSlotCount(nextSlots);
@@ -449,13 +453,22 @@ export class ShelfDropOverlay {
         return [localX, localY];
     }
 
+    _canAcceptDrop(source = null) {
+        return canAcceptShelfDrop(this._state, {
+            isInternalMove: Boolean(source?._shelfItem),
+        });
+    }
+
     _createDropDelegate(targetActor) {
         return {
-            handleDragOver: (_source, _actor, x, y) => {
+            handleDragOver: (source, _actor, x, y) => {
                 if (!this._canActivate())
                     return DND.DragMotionResult.CONTINUE;
+                this._isInternalDragOver = Boolean(source?._shelfItem);
                 const [stageX, stageY] = this._toStageCoords(targetActor, x, y);
                 this._handlePointerMove(stageX, stageY);
+                if (!this._canAcceptDrop(source))
+                    return DND.DragMotionResult.NO_DROP;
                 return DND.DragMotionResult.COPY_DROP;
             },
             acceptDrop: (source, _actor, x, y) => {
@@ -589,6 +602,7 @@ export class ShelfDropOverlay {
 
         const wasExpandedTarget = this._usingExpandedTarget;
         this._usingExpandedTarget = false;
+        this._isInternalDragOver = false;
         this._pinnedOpen = false;
 
         if (wasExpandedTarget)
@@ -944,14 +958,23 @@ export class ShelfDropOverlay {
 
     _syncSlotHighlights() {
         const hovered = this._machine.hoveredSlotIndex;
+        const canAccept = canAcceptShelfDrop(this._state, {
+            isInternalMove: this._isInternalDragOver,
+        });
         for (let i = 0; i < this._slotActors.length; i++) {
             const actor = this._slotActors[i];
             if (!isActorAlive(actor))
                 continue;
-            if (i === hovered)
+            if (i === hovered && canAccept) {
                 actor.add_style_class_name('nomon-island-shelf-drop-slot-hover');
-            else
+                actor.remove_style_class_name('nomon-island-shelf-drop-slot-rejected');
+            } else if (i === hovered && !canAccept) {
                 actor.remove_style_class_name('nomon-island-shelf-drop-slot-hover');
+                actor.add_style_class_name('nomon-island-shelf-drop-slot-rejected');
+            } else {
+                actor.remove_style_class_name('nomon-island-shelf-drop-slot-hover');
+                actor.remove_style_class_name('nomon-island-shelf-drop-slot-rejected');
+            }
         }
     }
 

@@ -9,12 +9,14 @@
  */
 
 import {
+    DEFAULT_MAX_IMAGE_BYTES,
     DEFAULT_SLOTS,
     ITEM_KINDS,
     MAX_SLOTS,
     MIN_SLOTS,
     OVERFLOW_POLICIES,
     createShelfItem,
+    formatByteSize,
 } from './shelfItemLogic.js';
 
 const PERSISTENCE_VERSION = 1;
@@ -461,4 +463,47 @@ export function serializeStateIfChanged(prevJson, state) {
         changed: json !== prevJson,
         json,
     };
+}
+
+/**
+ * Formats a concise, user-visible rejection message for actionable Shelf drop
+ * errors (full shelf, size limits, cache cap, unsupported formats). Returns
+ * `null` for non-user-facing internal states such as disposal or empty input.
+ *
+ * @param {string} reason
+ * @param {object} [options]
+ * @param {number} [options.slotCount=DEFAULT_SLOTS]
+ * @param {number} [options.maxImageBytes=DEFAULT_MAX_IMAGE_BYTES]
+ * @returns {string|null}
+ */
+export function formatDropRejectionMessage(reason, {
+    slotCount = DEFAULT_SLOTS,
+    maxImageBytes = DEFAULT_MAX_IMAGE_BYTES,
+} = {}) {
+    const cap = clampSlotCount(slotCount);
+    const limitBytes = Number.isFinite(maxImageBytes) && maxImageBytes > 0
+        ? maxImageBytes
+        : DEFAULT_MAX_IMAGE_BYTES;
+
+    switch (reason) {
+    case 'full':
+        return `Shelf is full (${cap}/${cap} slots). Remove an item or switch overflow policy to replace oldest.`;
+    case 'image-too-large':
+        return `Image exceeds the ${formatByteSize(limitBytes)} shelf size limit.`;
+    case 'text-too-large':
+        return 'Text snippet exceeds the 256 KB shelf size limit.';
+    case 'cache-limit-exceeded':
+        return 'Shelf image cache limit reached. Remove cached images to add more.';
+    case 'unsupported-mime':
+        return 'Unsupported image format. Only PNG and JPEG images can be added to the shelf.';
+    case 'invalid-image-signature':
+        return 'Dropped image data is invalid or corrupted.';
+    case 'uri-too-long':
+        return 'Dropped file path is too long for the shelf.';
+    case 'unsupported-scheme':
+    case 'non-local-host':
+        return 'Only local files can be added to the shelf.';
+    default:
+        return null;
+    }
 }

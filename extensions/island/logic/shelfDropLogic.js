@@ -35,6 +35,28 @@ export function shouldShowExpandedShelf(shelfState) {
 }
 
 /**
+ * Pure predicate deciding whether the Shelf can currently accept a drop.
+ * Returns false when Shelf is unavailable or when it is full under the
+ * 'reject' overflow policy (except for internal slot reordering).
+ *
+ * @param {object|null} shelfState
+ * @param {object} [options]
+ * @param {boolean} [options.isInternalMove=false]
+ * @returns {boolean}
+ */
+export function canAcceptShelfDrop(shelfState, {isInternalMove = false} = {}) {
+    if (!shelfState || shelfState.available !== true)
+        return false;
+    if (isInternalMove)
+        return true;
+    const slotCount = clampShelfSlotCount(shelfState.slotCount);
+    const itemCount = Array.isArray(shelfState.items) ? shelfState.items.length : 0;
+    if (shelfState.overflowPolicy === 'reject' && itemCount >= slotCount)
+        return false;
+    return true;
+}
+
+/**
  * Pure policy deciding whether dragging an item out of a Shelf slot should
  * remove it after a successful drop.
  * Default removes unpinned items; pinned items or Shift-copy drags keep them.
@@ -354,8 +376,10 @@ export function dispatchDndPayload(payload, slotIndex, {
 
     if (payload.kind === 'file' && Array.isArray(payload.uris)) {
         let any = false;
-        for (const uri of payload.uris)
-            any = Boolean(onDropFileUri?.(uri, slotIndex)) || any;
+        for (let i = 0; i < payload.uris.length; i++) {
+            const targetSlot = i === 0 ? slotIndex : -1;
+            any = Boolean(onDropFileUri?.(payload.uris[i], targetSlot)) || any;
+        }
         return any;
     }
 
@@ -408,8 +432,10 @@ export function dispatchInternalDndSource(source, slotIndex, {
         const parsed = parseDroppedPayloadText(source.text, MAX_SHELF_SLOTS);
         if (parsed.kind === 'file') {
             let any = false;
-            for (const uri of parsed.values)
-                any = Boolean(onDropFileUri?.(uri, slotIndex)) || any;
+            for (let i = 0; i < parsed.values.length; i++) {
+                const targetSlot = i === 0 ? slotIndex : -1;
+                any = Boolean(onDropFileUri?.(parsed.values[i], targetSlot)) || any;
+            }
             return {handled: true, accepted: any};
         }
         if (parsed.kind === 'text')

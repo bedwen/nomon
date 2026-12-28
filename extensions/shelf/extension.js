@@ -10,6 +10,7 @@ import Gio from 'gi://Gio';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {ShelfDbusService} from './services/shelfDbusService.js';
@@ -64,8 +65,19 @@ export default class NomonShelfExtension extends Extension {
             }
         };
 
+        const onDropRejected = ({title, message} = {}) => {
+            if (!message)
+                return;
+            try {
+                Main.notify(title || 'Nomon Shelf', String(message));
+            } catch {
+                // Ignore notification errors during session teardown
+            }
+        };
+
         this._manager = new ShelfManagerService(this._tracker, this._settings, this._storage, {
             onStateChanged: state => dbusService?.emitStateChanged(state),
+            onDropRejected,
             setClipboardText,
             setClipboardImage,
             openLocalUri,

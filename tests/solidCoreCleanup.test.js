@@ -310,7 +310,7 @@ describe('DndTransferService - Signature, Bounds, Single-Flight & Timeout', () =
             assertEqual(calls[0].size, MAX_DND_TEXT_BYTES + 1);
             assertDeepEqual(droppedFiles, [
                 {uri: 'file:///tmp/a.txt', slot: 1},
-                {uri: 'file:///tmp/b.txt', slot: 1},
+                {uri: 'file:///tmp/b.txt', slot: -1},
             ]);
             assertEqual(service.transferInFlight, false);
 
