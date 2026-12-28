@@ -2,6 +2,12 @@
   {
     "date": "2026-12-28",
     "title": "Island",
+    "description": "Extended Nomon Island's fused liquid-droplet OSD to display keyboard backlight levels alongside concise status indicators for microphone mute, touchpad toggle, airplane mode, keyboard layout switching, and screen rotation lock.",
+    "pr": 115
+  },
+  {
+    "date": "2026-12-28",
+    "title": "Island",
     "description": "Replaced GNOME's default volume and brightness OSD popups with a slim liquid-droplet chin fused smoothly beneath Nomon Island with GPU-composited animations, while preserving native OSDs for other indicators and fullscreen-hidden mode."
   },
   {
