@@ -31,7 +31,7 @@ import {
 import {PillDragController} from './pillDragController.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
-const EDITOR_FALLBACK_HEIGHT = 276;
+const EDITOR_FALLBACK_HEIGHT = 248;
 
 export class PillEditorView {
     constructor(tracker, {onChangeItems, onResetItems, tooltip = null} = {}) {
@@ -155,13 +155,6 @@ export class PillEditorView {
         });
         headerRow.add_child(this._resetBtn);
         this.actor.add_child(headerRow);
-
-        this._hintLabel = new St.Label({
-            style_class: 'nomon-island-editor-hint',
-            text: 'Drag to reorder · Click to select',
-        });
-        this._hintLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        this.actor.add_child(this._hintLabel);
 
         // Active pill preview strip (centered inside ScrollView; ScrollView acts as narrow-width fallback)
         this._stripTrack = new St.BoxLayout({
@@ -530,19 +523,26 @@ export class PillEditorView {
         } else if (atMax) {
             this._pickerHeading.text = `Pill full (${this._items.length} / ${MAX_PILL_ITEMS}) — remove an item to add more`;
         } else {
-            this._pickerHeading.text = 'Add to Pill (click or drag onto strip)';
+            this._pickerHeading.text = 'Add to Pill';
         }
 
         for (let i = 0; i < available.length; i += 2) {
-            const row = new St.BoxLayout({
+            const rowLayout = new Clutter.GridLayout({
+                column_homogeneous: true,
+                column_spacing: 6,
+            });
+            const row = new St.Widget({
                 style_class: 'nomon-island-editor-picker-row',
+                layout_manager: rowLayout,
                 x_expand: true,
             });
 
             for (let col = 0; col < 2; col++) {
                 const def = available[i + col];
-                if (!def)
+                if (!def) {
+                    rowLayout.attach(new St.Widget({x_expand: true}), col, 0, 1, 1);
                     continue;
+                }
 
                 const btn = new St.Button({
                     style_class: atMax
@@ -592,7 +592,7 @@ export class PillEditorView {
                     });
                 }
 
-                row.add_child(btn);
+                rowLayout.attach(btn, col, 0, 1, 1);
                 this._pickerButtonRecords.push({id: def.id, actor: btn});
             }
 
