@@ -160,6 +160,36 @@ export function buildOutputPath({
 }
 
 /**
+ * Builds a collision-free subdirectory path beside the input PDF for
+ * multi-output page splitting: `<stem>_pages`, `<stem>_pages_2`, etc.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath Primary input PDF path.
+ * @param {string} [params.outputDir] Parent directory (defaults to input file's directory).
+ * @param {Iterable<string>} [params.existingNames=[]] Existing entries in outputDir.
+ * @param {string} [params.suffix='_pages'] Subdirectory suffix.
+ * @returns {string} Absolute collision-free subdirectory path.
+ */
+export function buildSplitOutputDir({
+    inputPath,
+    outputDir,
+    existingNames = [],
+    suffix = '_pages',
+}) {
+    const meta = extractFileMetadata(inputPath);
+    const dir = outputDir || meta.dir || '.';
+    const safeSuffix = sanitizeSuffix(suffix);
+    const taken = new Set(existingNames ?? []);
+
+    if (meta.basename && dir === meta.dir)
+        taken.add(meta.basename);
+
+    const stem = meta.stem || 'document';
+    const chosenName = pickNumberedName(stem, safeSuffix, '', taken);
+    return joinPath(dir, chosenName);
+}
+
+/**
  * Verifies a candidate output path is safe: contains no traversal segments,
  * no NUL bytes, and does not match any input path.
  *
