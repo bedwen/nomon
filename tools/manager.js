@@ -26,8 +26,10 @@ import {
     mergeAndSortExtensions,
     resolveSelection,
 } from './manager/logic/extensionModel.js';
+import {formatRestoreResultToast} from './manager/logic/settingsBackupModel.js';
 import {createNomonPreviewRegistry} from './manager/previews/desktopPreviews.js';
 import {ExtensionInstallService} from './manager/services/extensionInstallService.js';
+import {SettingsBackupService} from './manager/services/settingsBackupService.js';
 import {
     RepoExtensionScanner,
     ShellDbusService,
@@ -104,6 +106,7 @@ export class NomonManagerApp {
         installService = null,
         removeExtensionDir = removeInstalledExtensionDir,
         packageUpdates = null,
+        settingsBackup = null,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
@@ -123,6 +126,9 @@ export class NomonManagerApp {
             runCommand: (argv, opts) => this._runCommand(argv, opts),
         });
         this._packageUpdates = packageUpdates ?? new PackageUpdateService();
+        this._settingsBackup = settingsBackup ?? new SettingsBackupService();
+        this._settingsTransferBusy = false;
+        this._shortcutsLoading = false;
         this._depCache = new Map();
         this._depCheckInFlight = new Map();
         this._depCheckSeq = new Map();
@@ -341,6 +347,18 @@ export class NomonManagerApp {
                     this._runCommand(['gnome-session-quit', '--logout']).catch(() => {});
                 },
                 onGetQuickSettings: ext => this._readQuickSettingsSummary(ext),
+                onShowShortcuts: () => {
+                    this._handleShowShortcuts().catch(err =>
+                        this._handleActionError('load keyboard shortcuts', err));
+                },
+                onExportSettings: () => {
+                    this._handleExportSettings().catch(err =>
+                        this._handleActionError('export settings', err));
+                },
+                onImportSettings: () => {
+                    this._handleImportSettings().catch(err =>
+                        this._handleActionError('import settings', err));
+                },
                 onRunCheck: () => {
                     this._runCheck().catch(err =>
                         this._handleActionError('run quality checks', err));
@@ -983,6 +1001,111 @@ export class NomonManagerApp {
         }
 
         return null;
+    }
+
+    async _handleShowShortcuts() {
+        if (this._tracker.disposed || !this._window || this._shortcutsLoading)
+            return;
+
+        this._shortcutsLoading = true;
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            const overview = await this._settingsBackup.collectShortcutOverview(
+                this._extensions,
+                cancellable
+            );
+            if (this._tracker.disposed || scope.disposed)
+                return;
+            this._window?.showShortcutsDialog?.(overview);
+        } finally {
+            this._shortcutsLoading = false;
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
+    }
+
+    async _handleExportSettings() {
+        if (this._tracker.disposed || !this._window || this._settingsTransferBusy)
+            return;
+
+        this._settingsTransferBusy = true;
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            const filePath = await this._window.pickExportSettingsFile({cancellable});
+            if (!filePath || this._tracker.disposed || scope.disposed)
+                return;
+
+            await this._window.withActionLoading('exportSettings', async () => {
+                const res = await this._settingsBackup.exportToFile(
+                    filePath,
+                    this._extensions,
+                    cancellable
+                );
+                if (this._tracker.disposed || scope.disposed)
+                    return;
+                const fileName = GLib.path_get_basename(filePath);
+                const extNoun = res.extensionCount === 1 ? 'extension' : 'extensions';
+                this._window?.showToast(
+                    res.extensionCount > 0
+                        ? `Exported ${res.keyCount} settings (${res.extensionCount} ${extNoun}) to ${fileName}`
+                        : `Exported empty backup to ${fileName} (no installed extension schemas found)`,
+                    4
+                );
+            }, 'Exporting…');
+        } finally {
+            this._settingsTransferBusy = false;
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
+    }
+
+    async _handleImportSettings() {
+        if (this._tracker.disposed || !this._window || this._settingsTransferBusy)
+            return;
+
+        this._settingsTransferBusy = true;
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            const filePath = await this._window.pickImportSettingsFile({cancellable});
+            if (!filePath || this._tracker.disposed || scope.disposed)
+                return;
+
+            const preview = await this._settingsBackup.previewImportFromFile(
+                filePath,
+                this._extensions,
+                cancellable
+            );
+            if (this._tracker.disposed || scope.disposed)
+                return;
+
+            if (!preview.ok) {
+                this._window?.showToast(`Cannot import settings: ${preview.error}`, 5);
+                return;
+            }
+
+            const fileName = GLib.path_get_basename(filePath);
+            const confirmed = await this._window.confirmSettingsImport(preview.plan, {fileName});
+            if (!confirmed || this._tracker.disposed || scope.disposed)
+                return;
+
+            await this._window.withActionLoading('importSettings', async () => {
+                const result = await this._settingsBackup.applyRestorePlan(preview.plan, cancellable);
+                if (this._tracker.disposed || scope.disposed)
+                    return;
+                this._window?.showToast(formatRestoreResultToast(result), 5);
+                await this._refresh();
+            }, 'Importing…');
+        } finally {
+            this._settingsTransferBusy = false;
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
     }
 
     async _runCheck() {

@@ -330,6 +330,23 @@ window.nomon-manager-window .nomon-manager-error-body {
     background-color: ${selectedRowBg};
     color: ${colors.inkHighlight};
 }
+
+.nomon-manager-keycap {
+    border-radius: ${radii.chip}px;
+    padding: 3px 8px;
+    font-family: monospace;
+    font-size: 8.5pt;
+    font-weight: 600;
+    background-color: ${colors.surfaceCard};
+    color: ${colors.inkPrimary};
+    border: ${borderWidth} solid ${colors.borderCard};
+}
+
+.nomon-manager-keycap-conflict {
+    background-color: ${warningPillBg};
+    color: ${colors.semanticWarning};
+    border: ${borderWidth} solid ${warningPillBorder};
+}
 `;
 }
 

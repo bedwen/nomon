@@ -121,6 +121,57 @@ export function buildSidebarPage({
     });
     moreBox.append(checkBtn);
 
+    const shortcutsBtn = new Gtk.Button({
+        label: 'Keyboard Shortcuts',
+        tooltip_text: 'View keyboard shortcuts and check for conflicts (Ctrl+?)',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(shortcutsBtn, 'Keyboard Shortcuts', 'View keyboard shortcuts (Ctrl+?)');
+    tracker.connect(shortcutsBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onShowShortcuts?.();
+    });
+    moreBox.append(shortcutsBtn);
+
+    moreBox.append(new Gtk.Separator({
+        margin_top: 4,
+        margin_bottom: 4,
+    }));
+    moreBox.append(new Gtk.Label({
+        label: 'Settings Backup',
+        xalign: 0,
+        margin_start: 8,
+        margin_bottom: 2,
+        css_classes: ['dimmed', 'caption'],
+    }));
+
+    const exportSettingsBtn = new Gtk.Button({
+        label: 'Export Settings…',
+        tooltip_text: 'Save installed Nomon extension settings to a JSON file',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(exportSettingsBtn, 'Export Settings', 'Export extension settings to JSON');
+    tracker.connect(exportSettingsBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onExportSettings?.();
+    });
+    moreBox.append(exportSettingsBtn);
+
+    const importSettingsBtn = new Gtk.Button({
+        label: 'Import Settings…',
+        tooltip_text: 'Restore Nomon extension settings from a JSON backup file',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(importSettingsBtn, 'Import Settings', 'Import extension settings from JSON');
+    tracker.connect(importSettingsBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onImportSettings?.();
+    });
+    moreBox.append(importSettingsBtn);
+
     moreBox.append(new Gtk.Separator({
         margin_top: 4,
         margin_bottom: 4,
@@ -275,6 +326,9 @@ export function buildSidebarPage({
         wordmarkLabel,
         refreshBtn,
         checkBtn,
+        shortcutsBtn,
+        exportSettingsBtn,
+        importSettingsBtn,
         installAllBtn,
         updateAllBtn,
         searchEntry,
