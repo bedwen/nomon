@@ -1795,7 +1795,7 @@
     color: #f5f5f7;
 }
 
-/* Slim liquid-droplet OSD chin for keyboard volume & brightness feedback */
+/* Slim liquid-droplet OSD chin for level-bar & status-label feedback */
 .nomon-island-osd-droplet-content {
     spacing: 5px;
     padding: 0 10px 2px 10px;
@@ -1827,13 +1827,23 @@
     font-feature-settings: "tnum";
 }
 
+.nomon-island-osd-droplet-status {
+    font-size: 7.5pt;
+    font-weight: 700;
+    color: rgba(245, 245, 247, 0.92);
+    max-width: 88px;
+    text-align: left;
+}
+
 .nomon-island-osd-droplet-muted .nomon-island-osd-droplet-icon,
-.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-pct {
+.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-pct,
+.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-status {
     color: rgba(245, 245, 247, 0.56);
 }
 
 .nomon-island-theme-light .nomon-island-osd-droplet-icon,
-.nomon-island-theme-light .nomon-island-osd-droplet-pct {
+.nomon-island-theme-light .nomon-island-osd-droplet-pct,
+.nomon-island-theme-light .nomon-island-osd-droplet-status {
     color: #1d1d1f;
 }
 
@@ -1846,7 +1856,8 @@
 }
 
 .nomon-island-theme-light.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-icon,
-.nomon-island-theme-light.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-pct {
+.nomon-island-theme-light.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-pct,
+.nomon-island-theme-light.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-status {
     color: rgba(29, 29, 31, 0.52);
 }
 

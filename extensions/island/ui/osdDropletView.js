@@ -2,8 +2,9 @@
  * extensions/island/ui/osdDropletView.js
  *
  * Single responsibility: render a slim, liquid-droplet OSD chin seamlessly
- * fused beneath Nomon Island's compact pill whenever keyboard volume or
- * brightness keys are pressed.
+ * fused beneath Nomon Island's compact pill for level-bar OSDs (volume,
+ * display brightness, keyboard backlight) and concise status-label OSDs
+ * (microphone mute, touchpad, airplane mode, keyboard layout, rotation lock).
  *
  * - Draws organic concave liquid fillet shoulders via St.DrawingArea (Cairo).
  * - Animates exclusively with GPU-composited properties (opacity, scale_y,
@@ -12,12 +13,17 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-import {computeDropletGeometry} from '../logic/osdDropletLogic.js';
+import {
+    OSD_DISPLAY_MODES,
+    computeDropletGeometry,
+    resolveDropletDisplayState,
+} from '../logic/osdDropletLogic.js';
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
 const HIDE_DELAY_MS = 1600;
@@ -31,6 +37,7 @@ export class OsdDropletView {
         this._getAnchorRect = getAnchorRect;
         this._themeState = {isLight: false, isHighContrast: false};
         this._geometry = null;
+        this._displayMode = OSD_DISPLAY_MODES.BAR;
         this._visible = false;
         this._hideTimerId = 0;
         this._destroyed = false;
@@ -85,6 +92,15 @@ export class OsdDropletView {
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._contentBox.add_child(this._pctLabel);
+
+        this._statusLabel = new St.Label({
+            style_class: 'nomon-island-osd-droplet-status',
+            text: '',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._statusLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._contentBox.add_child(this._statusLabel);
 
         this._container.add_child(this._contentBox);
 
@@ -263,40 +279,63 @@ export class OsdDropletView {
             this._applyGeometry(anchorRect);
     }
 
-    show({iconName, level = 0, percentage = 0, muted = false} = {}) {
+    show(payload = {}) {
         if (!this._isAlive())
             return;
 
         if (!this._applyGeometry(null))
             return;
 
-        if (!isObjectDisposed(this._icon))
-            this._icon.icon_name = iconName || 'audio-volume-medium-symbolic';
-        if (!isObjectDisposed(this._pctLabel))
-            this._pctLabel.text = `${percentage}%`;
+        const wasVisible = this._visible;
+        const animate = this._animationsEnabled();
+        const state = resolveDropletDisplayState(payload, {
+            wasVisible,
+            previousMode: this._displayMode,
+            animationsEnabled: animate,
+        });
+        this._displayMode = state.displayMode;
 
-        if (muted)
+        if (!isObjectDisposed(this._icon))
+            this._icon.icon_name = state.iconName;
+
+        if (state.muted)
             this._container.add_style_class_name('nomon-island-osd-droplet-muted');
         else
             this._container.remove_style_class_name('nomon-island-osd-droplet-muted');
 
-        const targetScaleX = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
-        const animate = this._animationsEnabled();
+        if (state.showStatus)
+            this._container.add_style_class_name('nomon-island-osd-droplet-status-mode');
+        else
+            this._container.remove_style_class_name('nomon-island-osd-droplet-status-mode');
+
+        if (!isObjectDisposed(this._track))
+            this._track.visible = state.showBar;
+        if (!isObjectDisposed(this._pctLabel)) {
+            this._pctLabel.visible = state.showBar;
+            if (state.showBar)
+                this._pctLabel.text = state.pctText;
+        }
+        if (!isObjectDisposed(this._statusLabel)) {
+            this._statusLabel.visible = state.showStatus;
+            if (state.showStatus)
+                this._statusLabel.text = state.statusText;
+        }
 
         if (!isObjectDisposed(this._fill)) {
             this._fill.remove_all_transitions?.();
-            if (this._visible && animate) {
-                this._fill.ease({
-                    scale_x: targetScaleX,
-                    duration: BAR_DURATION_MS,
-                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-                });
-            } else {
-                this._fill.scale_x = targetScaleX;
+            if (state.showBar) {
+                if (state.animateBar) {
+                    this._fill.ease({
+                        scale_x: state.targetScaleX,
+                        duration: BAR_DURATION_MS,
+                        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                    });
+                } else {
+                    this._fill.scale_x = state.targetScaleX;
+                }
             }
         }
 
-        const wasVisible = this._visible;
         this._visible = true;
         this._container.remove_all_transitions?.();
         this._container.visible = true;
@@ -377,6 +416,7 @@ export class OsdDropletView {
         this._track = null;
         this._fill = null;
         this._pctLabel = null;
+        this._statusLabel = null;
         this._destroyed = true;
 
         if (!isObjectDisposed(actor)) {

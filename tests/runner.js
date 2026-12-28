@@ -29,6 +29,7 @@ import './waveAArchitecture.test.js';
 import './waveBIslandShell.test.js';
 import './waveCPillSettings.test.js';
 import './islandSimplification.test.js';
+import './osdDroplet.test.js';
 import './insetGeometry.test.js';
 import './insetDecoupling.test.js';
 import './dockAutoHide.test.js';
