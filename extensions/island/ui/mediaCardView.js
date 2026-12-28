@@ -7,18 +7,29 @@
  */
 
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
+
+import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {
     classifyArtUrl,
     computeFallbackArtPalette,
     sanitizeCssUrl,
 } from '../logic/artUrlLogic.js';
-import {measurePreferredHeight} from './viewUtils.js';
+import {
+    canSeekMedia,
+    estimatePlaybackPosition,
+    formatDuration,
+    positionToRatio,
+    ratioToPosition,
+} from '../logic/mediaSeekLogic.js';
+import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ACTIVE_HEIGHT = 70;
 const FALLBACK_MULTI_PLAYER_HEIGHT = 96;
+const FALLBACK_SEEK_ROW_HEIGHT = 24;
 
 export class MediaCardView {
     constructor(tracker, {
@@ -28,6 +39,7 @@ export class MediaCardView {
         onSelectPlayer,
         onCyclePlayer,
         onRaisePlayer,
+        onSeek,
         artLoader = null,
         allowRemoteArt = false,
     } = {}) {
@@ -48,9 +60,21 @@ export class MediaCardView {
         this._artLoader = artLoader;
         this._allowRemoteArt = Boolean(allowRemoteArt);
 
+        this._playing = false;
+        this._canSeek = false;
+        this._seekable = false;
+        this._rate = 1.0;
+        this._position = 0;
+        this._length = null;
+        this._positionUpdatedAt = null;
+        this._draggingSeek = false;
+        this._syncingSeek = false;
+        this._seekTimerId = 0;
+
         this._onSelectPlayer = onSelectPlayer;
         this._onCyclePlayer = onCyclePlayer;
         this._onRaisePlayer = onRaisePlayer;
+        this._onSeek = onSeek;
 
         this.actor = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
@@ -195,6 +219,68 @@ export class MediaCardView {
 
         this._card.add_child(mainRow);
 
+        // Seek bar row (shown only when active player supports seeking with valid length)
+        this._seekRow = new St.BoxLayout({
+            style_class: 'nomon-island-media-seek-row',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+
+        this._elapsedLabel = new St.Label({
+            style_class: 'nomon-island-media-time nomon-island-media-time-elapsed',
+            text: '00:00',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._seekRow.add_child(this._elapsedLabel);
+
+        this._seekSlider = new Slider(0);
+        this._seekSlider.x_expand = true;
+        this._seekSlider.y_align = Clutter.ActorAlign.CENTER;
+        this._seekSlider.reactive = false;
+        this._seekSlider.can_focus = false;
+        this._seekSlider.accessible_name = 'Seek playback position';
+        this._seekSlider.add_style_class_name('nomon-island-slider');
+        this._seekSlider.add_style_class_name('nomon-island-media-seek-slider');
+
+        this._tracker.connect(this._seekSlider, 'drag-begin', () => {
+            if (!this._seekable)
+                return;
+            this._draggingSeek = true;
+        });
+        this._tracker.connect(this._seekSlider, 'notify::value', () => {
+            if (this._syncingSeek || !this._seekable)
+                return;
+            const targetUs = ratioToPosition(this._seekSlider.value, this._length);
+            this._elapsedLabel.text = formatDuration(targetUs);
+            if (!this._draggingSeek) {
+                this._position = targetUs;
+                this._positionUpdatedAt = GLib.get_monotonic_time();
+                this._onSeek?.(targetUs);
+            }
+        });
+        this._tracker.connect(this._seekSlider, 'drag-end', () => {
+            if (!this._draggingSeek)
+                return;
+            this._draggingSeek = false;
+            if (!this._seekable)
+                return;
+            const targetUs = ratioToPosition(this._seekSlider.value, this._length);
+            this._position = targetUs;
+            this._positionUpdatedAt = GLib.get_monotonic_time();
+            this._elapsedLabel.text = formatDuration(targetUs);
+            this._onSeek?.(targetUs);
+        });
+        this._seekRow.add_child(this._seekSlider);
+
+        this._durationLabel = new St.Label({
+            style_class: 'nomon-island-media-time nomon-island-media-time-total',
+            text: '00:00',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._seekRow.add_child(this._durationLabel);
+        this._card.add_child(this._seekRow);
+
         this._idleNote = new St.Label({
             style_class: 'nomon-island-idle-note',
             text: 'No media playing',
@@ -302,12 +388,83 @@ export class MediaCardView {
         this._updateArtwork(this._currentArtUrl);
     }
 
+    isSeeking() {
+        return this._draggingSeek;
+    }
+
+    _stopSeekTimer() {
+        if (this._seekTimerId) {
+            this._tracker.removeSource(this._seekTimerId);
+            this._seekTimerId = 0;
+        }
+    }
+
+    _syncSeekTimer() {
+        const shouldRun = Boolean(
+            !this._tracker.disposed &&
+            this._isVisible &&
+            this._hasPlayer &&
+            this._playing &&
+            this._seekable
+        );
+
+        if (shouldRun && !this._seekTimerId) {
+            this._seekTimerId = this._tracker.timeoutSeconds(1, () => {
+                if (this._tracker.disposed ||
+                    !this._isVisible ||
+                    !this._hasPlayer ||
+                    !this._playing ||
+                    !this._seekable) {
+                    this._seekTimerId = 0;
+                    return false;
+                }
+                if (!this._draggingSeek)
+                    this._refreshSeekDisplay();
+                return true;
+            });
+        } else if (!shouldRun && this._seekTimerId) {
+            this._stopSeekTimer();
+        }
+    }
+
+    _refreshSeekDisplay() {
+        if (this._tracker.disposed || !isActorAlive(this.actor) || !this._seekable)
+            return;
+
+        const posUs = estimatePlaybackPosition({
+            positionUs: this._position,
+            lengthUs: this._length,
+            rate: this._rate,
+            playing: this._playing,
+            anchorTimeUs: this._positionUpdatedAt,
+            nowUs: GLib.get_monotonic_time(),
+        });
+
+        const elapsedText = formatDuration(posUs);
+        const totalText = formatDuration(this._length);
+        if (this._elapsedLabel.text !== elapsedText)
+            this._elapsedLabel.text = elapsedText;
+        if (this._durationLabel.text !== totalText)
+            this._durationLabel.text = totalText;
+
+        this._syncingSeek = true;
+        this._seekSlider.value = positionToRatio(posUs, this._length);
+        this._syncingSeek = false;
+    }
+
     setVisible(visible) {
         const nextVisible = Boolean(visible);
         if (this._isVisible === nextVisible)
             return;
 
         this._isVisible = nextVisible;
+        if (!nextVisible)
+            this._draggingSeek = false;
+
+        this._syncSeekTimer();
+        if (nextVisible && this._seekable)
+            this._refreshSeekDisplay();
+
         if (nextVisible && this._pendingArtUrl !== null) {
             const pendingUrl = this._pendingArtUrl;
             this._pendingArtUrl = null;
@@ -395,9 +552,10 @@ export class MediaCardView {
         if (!this._hasPlayer || !this.actor.visible)
             return 0;
 
-        const base = this._hasMultiplePlayers
+        const base = (this._hasMultiplePlayers
             ? FALLBACK_MULTI_PLAYER_HEIGHT
-            : FALLBACK_ACTIVE_HEIGHT;
+            : FALLBACK_ACTIVE_HEIGHT) +
+            (this._seekable ? FALLBACK_SEEK_ROW_HEIGHT : 0);
         return measurePreferredHeight(this.actor, base, {forWidth});
     }
 
@@ -414,12 +572,18 @@ export class MediaCardView {
         canGoPrevious = true,
         canPlay = true,
         canPause = true,
+        canSeek = false,
         canRaise = false,
+        rate = 1.0,
+        position = null,
+        length = null,
+        positionUpdatedAt = null,
         players = [],
     }) {
         const nextHasPlayer = Boolean(hasPlayer);
         const visibilityChanged = this._hasPlayer !== nextHasPlayer;
         const prevMultiplePlayers = this._hasMultiplePlayers;
+        const prevSeekable = this._seekable;
         this._hasPlayer = nextHasPlayer;
         this._players = Array.isArray(players) ? players : [];
         this._activeBusName = activeBusName;
@@ -432,6 +596,17 @@ export class MediaCardView {
 
         if (!this._hasPlayer) {
             this._playerRow.visible = false;
+            this._seekRow.visible = false;
+            this._seekSlider.reactive = false;
+            this._seekSlider.can_focus = false;
+            this._playing = false;
+            this._canSeek = false;
+            this._seekable = false;
+            this._position = 0;
+            this._length = null;
+            this._positionUpdatedAt = null;
+            this._draggingSeek = false;
+            this._stopSeekTimer();
             this._cancelPendingArt();
             this._pendingArtUrl = null;
             this._currentArtUrl = '';
@@ -441,7 +616,7 @@ export class MediaCardView {
                 this._lastArtUrl = null;
                 this._clearArtDisplay();
             }
-            return visibilityChanged;
+            return visibilityChanged || prevSeekable;
         }
 
         // Player switcher row
@@ -488,7 +663,36 @@ export class MediaCardView {
         this._setControlEnabled(this._playPauseBtn, canTogglePlayback);
         this._setControlEnabled(this._nextBtn, canGoNext !== false);
 
+        // Seek bar state & local position anchor
+        this._playing = Boolean(playing);
+        this._canSeek = Boolean(canSeek);
+        this._rate = typeof rate === 'number' && Number.isFinite(rate) ? rate : 1.0;
+        this._length = typeof length === 'number' && Number.isFinite(length) && length > 0 ? length : null;
+        this._position = typeof position === 'number' && Number.isFinite(position) && position >= 0 ? position : 0;
+        this._positionUpdatedAt = typeof positionUpdatedAt === 'number' && Number.isFinite(positionUpdatedAt)
+            ? positionUpdatedAt
+            : GLib.get_monotonic_time();
+
+        const nextSeekable = canSeekMedia({canSeek: this._canSeek, length: this._length});
+        const seekableChanged = prevSeekable !== nextSeekable;
+        this._seekable = nextSeekable;
+        this._seekRow.visible = nextSeekable;
+        this._seekSlider.reactive = nextSeekable;
+        this._seekSlider.can_focus = nextSeekable;
+        this._seekSlider.accessible_name = nextSeekable
+            ? `Seek ${nextTitle}`
+            : 'Seek playback position';
+
+        if (!nextSeekable)
+            this._draggingSeek = false;
+        else if (!this._draggingSeek)
+            this._refreshSeekDisplay();
+
+        this._syncSeekTimer();
+
         this._updateArtwork(artUrl);
+        if (seekableChanged)
+            return true;
         return visibilityChanged || multiPlayerChanged || artistVisibleChanged;
     }
 }
