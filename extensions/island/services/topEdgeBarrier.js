@@ -28,6 +28,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {resolveMonitorScaleFactor} from '../logic/pillStyleLogic.js';
 import {
     computeTopEdgeSegment,
     isPointerInTopEdgeSegment,
@@ -192,7 +193,10 @@ export class TopEdgeBarrier {
         if (!monitor || monitor.width <= 0)
             return null;
 
-        const scale = this._scaleFactor;
+        const scale = resolveMonitorScaleFactor({
+            monitor,
+            stageScaleFactor: this._scaleFactor,
+        });
         const sensorPaddingX = Math.round(SENSOR_PADDING_X * scale);
         const edgeMarginX = Math.round(EDGE_MARGIN_X * scale);
         const adjacentMarginX = Math.round(ADJACENT_MONITOR_MARGIN_X * scale);

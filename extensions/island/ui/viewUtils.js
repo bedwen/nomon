@@ -8,7 +8,10 @@
 
 import St from 'gi://St';
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {resolveMonitorScaleFactor} from '../logic/pillStyleLogic.js';
 
 /**
  * Single-source-of-truth null/disposed/destroyed actor check consistent
@@ -19,18 +22,33 @@ export function isActorAlive(actor) {
 }
 
 /**
- * Safely returns the active display scale factor from the actor's stage
- * theme context (or global.stage), defaulting to 1 when unavailable or
- * disposed.
+ * Safely returns the active display scale factor for the target monitor
+ * (preferring an explicit monitor, the actor's current monitor when staged,
+ * or Main.layoutManager.primaryMonitor's geometry_scale) and falling back to
+ * St.ThemeContext.get_for_stage(stage)?.scale_factor ?? 1 when unavailable.
  */
-export function getScaleFactor(actor = null) {
+export function getScaleFactor(actor = null, {monitor = null} = {}) {
     try {
-        const stage = (isActorAlive(actor) && actor.get_stage?.()) || globalThis.global?.stage || null;
-        if (!isActorAlive(stage))
-            return 1;
+        let targetMonitor = monitor;
+        if (!targetMonitor && isActorAlive(actor) && actor.get_stage?.()) {
+            try {
+                targetMonitor = Main.layoutManager?.findMonitorForActor?.(actor) ?? null;
+            } catch {
+                targetMonitor = null;
+            }
+        }
+        if (!targetMonitor)
+            targetMonitor = Main.layoutManager?.primaryMonitor ?? null;
 
-        const factor = St.ThemeContext.get_for_stage(stage)?.scale_factor;
-        return Number.isFinite(factor) && factor > 0 ? factor : 1;
+        let stageScaleFactor = null;
+        const stage = (isActorAlive(actor) && actor.get_stage?.()) || globalThis.global?.stage || null;
+        if (isActorAlive(stage))
+            stageScaleFactor = St.ThemeContext.get_for_stage(stage)?.scale_factor ?? null;
+
+        return resolveMonitorScaleFactor({
+            monitor: targetMonitor,
+            stageScaleFactor,
+        });
     } catch {
         return 1;
     }

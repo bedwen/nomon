@@ -45,6 +45,7 @@ import {ThemeService} from '../extensions/island/services/themeService.js';
 import {
     computeCompactWidth,
     computeSurfaceBorderRadius,
+    resolveMonitorScaleFactor,
 } from '../extensions/island/logic/pillStyleLogic.js';
 import {
     TOOLTIP_DELAY_MS,
@@ -1894,6 +1895,231 @@ describe('6. Bluetooth Connection State, Leading Capsule Padding & Rounded Media
             prefHeightBlock.includes('if (this._pendingState !== null)') &&
             prefHeightBlock.includes('this._applyNotifications(pending)'),
             'getPreferredHeight must flush deferred state so first-frame expand height is accurate'
+        );
+    });
+});
+
+describe('GPU Wakeup, Mixed-DPI Scaling & Panel/Menu Restore Fixes', () => {
+    test('CompactView._startMediaAmbient() eliminates infinite recursive ease loop in favor of static/finite ambient tint', async () => {
+        const src = await readTextFile('extensions/island/ui/compactView.js');
+        const startIdx = src.indexOf('\n    _startMediaAmbient()');
+        const stopIdx = src.indexOf('\n    _stopMediaAmbient()');
+        assert(startIdx > 0 && stopIdx > startIdx, 'CompactView must define _startMediaAmbient and _stopMediaAmbient');
+
+        const startBlock = src.slice(startIdx, stopIdx);
+        assert(
+            !startBlock.includes('pulse(') && !startBlock.includes('const pulse'),
+            '_startMediaAmbient must not run a recursive pulse animation loop'
+        );
+        assert(
+            startBlock.includes('actor.remove_all_transitions()') &&
+            startBlock.includes('MEDIA_AMBIENT_FADE_IN_MS'),
+            '_startMediaAmbient must use a single finite fade-in and stop transitions on completion'
+        );
+        assert(
+            startBlock.includes('if (!animationsEnabled)') &&
+            startBlock.includes('MEDIA_AMBIENT_A_OPACITY') &&
+            startBlock.includes('MEDIA_AMBIENT_B_OPACITY'),
+            '_startMediaAmbient must apply static opacities when animations are disabled'
+        );
+    });
+
+    test('resolveMonitorScaleFactor() prefers monitor geometry_scale over global max stage scale_factor in mixed-DPI setups', () => {
+        // 1x primary monitor next to 2x secondary monitor (global ThemeContext scale_factor = 2)
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: 1},
+                stageScaleFactor: 2,
+            }),
+            1
+        );
+
+        // 2x primary monitor with 2x stage scale
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: 2},
+                stageScaleFactor: 2,
+            }),
+            2
+        );
+
+        // Fractional monitor geometry_scale is preserved
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: 1.5},
+                stageScaleFactor: 2,
+            }),
+            1.5
+        );
+
+        // Missing or invalid geometry_scale falls back to stageScaleFactor
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {},
+                stageScaleFactor: 2,
+            }),
+            2
+        );
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: 0},
+                stageScaleFactor: 2,
+            }),
+            2
+        );
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: -1},
+                stageScaleFactor: 1.5,
+            }),
+            1.5
+        );
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: Number.NaN},
+                stageScaleFactor: 2,
+            }),
+            2
+        );
+
+        // Missing or invalid both falls back to 1
+        assertEqual(resolveMonitorScaleFactor({monitor: null, stageScaleFactor: null}), 1);
+        assertEqual(resolveMonitorScaleFactor({monitor: {}, stageScaleFactor: 0}), 1);
+        assertEqual(resolveMonitorScaleFactor(), 1);
+    });
+
+    test('IslandGeometryCalculator renders 1x primary monitor at 1x size when secondary monitor raises global stage scale to 2', () => {
+        const primaryMonitor = {x: 0, y: 0, width: 1920, height: 1080, geometry_scale: 1};
+        const globalStageScale = 2;
+        const settings = {
+            get_boolean: () => false,
+            get_int: key => ({
+                'top-margin': 10,
+                'compact-width': 150,
+                'compact-height': 32,
+                'expanded-width': 384,
+            }[key] ?? 0),
+        };
+        const compactView = {
+            actor: {
+                get_stage: () => null,
+                set_style: () => {},
+            },
+            getExtraWidth: () => 0,
+            hasLeadingCapsule: () => false,
+        };
+        const expandedView = {
+            actor: {get_stage: () => null},
+            getPreferredHeight: () => 300,
+        };
+
+        const geometry = new IslandGeometryCalculator(settings, {
+            compactView,
+            expandedView,
+            getPrimaryMonitor: () => primaryMonitor,
+            getScaleFactor: () => resolveMonitorScaleFactor({
+                monitor: primaryMonitor,
+                stageScaleFactor: globalStageScale,
+            }),
+        });
+
+        assertEqual(geometry.getScaleFactor(), 1);
+        const compact = geometry.computeTargetGeometry('compact');
+        assertEqual(compact.width, 150);
+        assertEqual(compact.height, 32);
+        assertEqual(compact.y, 10);
+        assertEqual(compact.x, Math.round((1920 - 150) / 2));
+    });
+
+    test('viewUtils.js, islandShell.js, expandedView.js, salahCardView.js, and topEdgeBarrier.js prefer monitor geometry_scale', async () => {
+        const [viewUtilsSrc, shellSrc, expandedSrc, salahSrc, barrierSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/viewUtils.js'),
+            readTextFile('extensions/island/ui/islandShell.js'),
+            readTextFile('extensions/island/ui/expandedView.js'),
+            readTextFile('extensions/island/ui/salahCardView.js'),
+            readTextFile('extensions/island/services/topEdgeBarrier.js'),
+        ]);
+
+        assert(
+            viewUtilsSrc.includes('resolveMonitorScaleFactor') &&
+            viewUtilsSrc.includes('Main.layoutManager?.findMonitorForActor?.(actor)') &&
+            viewUtilsSrc.includes('Main.layoutManager?.primaryMonitor') &&
+            viewUtilsSrc.includes('St.ThemeContext.get_for_stage(stage)?.scale_factor'),
+            'viewUtils.js getScaleFactor must prefer monitor geometry_scale with ThemeContext fallback'
+        );
+        assert(
+            shellSrc.includes('getScaleFactor(this._pill, {monitor: Main.layoutManager?.primaryMonitor})'),
+            'islandShell.js must pass primaryMonitor to getScaleFactor'
+        );
+        assert(
+            expandedSrc.includes("Main.layoutManager, 'monitors-changed'") &&
+            expandedSrc.includes('getScaleFactor(this.actor)'),
+            'expandedView.js must use getScaleFactor(this.actor) and listen to monitors-changed'
+        );
+        assert(
+            salahSrc.includes("Main.layoutManager, 'monitors-changed'") &&
+            salahSrc.includes('getScaleFactor(this.actor)'),
+            'salahCardView.js must use getScaleFactor(this.actor) and listen to monitors-changed'
+        );
+        assert(
+            barrierSrc.includes('resolveMonitorScaleFactor({') &&
+            barrierSrc.includes('stageScaleFactor: this._scaleFactor'),
+            'topEdgeBarrier.js must prefer primary monitor geometry_scale when computing edge segment'
+        );
+    });
+
+    test('PanelController._restore() safely restores top panel visibility and struts without leaving panel hidden', async () => {
+        const src = await readTextFile('extensions/island/services/panelController.js');
+        const restoreIdx = src.indexOf('\n    _restore()');
+        assert(restoreIdx > 0, 'PanelController must define _restore()');
+        const restoreBlock = src.slice(restoreIdx);
+
+        assert(
+            !src.includes('_wasVisibleOnEnable'),
+            'PanelController must not capture transient _wasVisibleOnEnable state that can leave panel hidden'
+        );
+        assert(
+            !restoreBlock.includes('this._panelBox.hide()'),
+            'PanelController._restore() must never hide the top panel'
+        );
+        assert(
+            restoreBlock.includes('if (!isObjectDisposed(this._panelBox) && !this._panelBox.visible)') &&
+            restoreBlock.includes('this._panelBox.show();'),
+            'PanelController._restore() must safely show a hidden panelBox'
+        );
+        assert(
+            src.includes('this._didHidePanel = true;') &&
+            restoreBlock.includes('this._setAffectsStruts(this._originalAffectsStruts || this._didHidePanel);'),
+            'PanelController._restore() must restore affectsStruts when panel was hidden'
+        );
+    });
+
+    test('ShellMenuService saves and restores exact original source alignment instead of hardcoding 0.5', async () => {
+        const src = await readTextFile('extensions/island/services/shellMenuService.js');
+        const anchorIdx = src.indexOf('\n    _anchorMenuTo(');
+        const restoreIdx = src.indexOf('\n    _restoreAnchor(');
+        assert(anchorIdx > 0 && restoreIdx > anchorIdx, 'ShellMenuService must define _anchorMenuTo and _restoreAnchor');
+
+        const anchorBlock = src.slice(anchorIdx, restoreIdx);
+        const restoreBlock = src.slice(restoreIdx);
+
+        assert(
+            src.includes('_readSourceAlignment(menu, boxPointer)'),
+            'ShellMenuService must read original source alignment before mutating the menu'
+        );
+        assert(
+            anchorBlock.includes('originalSourceAlignment'),
+            '_anchorMenuTo must save originalSourceAlignment'
+        );
+        assert(
+            !restoreBlock.includes('menu.setSourceAlignment?.(0.5)') &&
+            !restoreBlock.includes('boxPointer.setSourceAlignment?.(0.5)'),
+            '_restoreAnchor must not hardcode 0.5 when restoring source alignment'
+        );
+        assert(
+            restoreBlock.includes('menu.setSourceAlignment?.(sourceAlignment)') &&
+            restoreBlock.includes('boxPointer.setSourceAlignment?.(sourceAlignment)'),
+            '_restoreAnchor must restore saved sourceAlignment'
         );
     });
 });

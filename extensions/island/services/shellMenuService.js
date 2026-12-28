@@ -406,10 +406,24 @@ export class ShellMenuService {
         return Boolean(menu?.actor?.visible);
     }
 
+    _readSourceAlignment(menu, boxPointer) {
+        for (const candidate of [
+            boxPointer?.sourceAlignment,
+            boxPointer?._sourceAlignment,
+            menu?.sourceAlignment,
+            menu?._sourceAlignment,
+        ]) {
+            if (Number.isFinite(candidate))
+                return candidate;
+        }
+        return 0.5;
+    }
+
     _anchorMenuTo(menu, anchorActor) {
         if (!this._reanchoredMenus.has(menu)) {
             const originalSourceActor = menu.sourceActor;
             const anchoredBoxPointer = this._getBoxPointer(menu);
+            const originalSourceAlignment = this._readSourceAlignment(menu, anchoredBoxPointer);
             anchoredBoxPointer?.add_style_class_name?.(ANCHORED_MENU_CLASS);
             const scope = this._tracker.createScope();
 
@@ -446,6 +460,7 @@ export class ShellMenuService {
 
             this._reanchoredMenus.set(menu, {
                 originalSourceActor,
+                originalSourceAlignment,
                 anchoredBoxPointer,
                 scope,
             });
@@ -475,12 +490,15 @@ export class ShellMenuService {
             if (!isObjectDisposed(saved.anchoredBoxPointer))
                 saved.anchoredBoxPointer?.remove_style_class_name?.(ANCHORED_MENU_CLASS);
             if (!isObjectDisposed(menu.actor)) {
+                const sourceAlignment = Number.isFinite(saved.originalSourceAlignment)
+                    ? saved.originalSourceAlignment
+                    : 0.5;
                 menu.sourceActor = saved.originalSourceActor;
-                menu.setSourceAlignment?.(0.5);
+                menu.setSourceAlignment?.(sourceAlignment);
                 const boxPointer = this._getBoxPointer(menu);
                 if (boxPointer && !isObjectDisposed(boxPointer)) {
                     boxPointer.remove_style_class_name?.(ANCHORED_MENU_CLASS);
-                    boxPointer.setSourceAlignment?.(0.5);
+                    boxPointer.setSourceAlignment?.(sourceAlignment);
                     if (saved.originalSourceActor && !isObjectDisposed(saved.originalSourceActor))
                         boxPointer.setPosition(saved.originalSourceActor, 0.5);
                 }

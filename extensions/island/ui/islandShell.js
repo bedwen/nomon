@@ -76,7 +76,7 @@ export class IslandShell {
             expandedView,
             pushBannerView,
             getPrimaryMonitor: () => Main.layoutManager.primaryMonitor,
-            getScaleFactor: () => getScaleFactor(this._pill),
+            getScaleFactor: () => getScaleFactor(this._pill, {monitor: Main.layoutManager?.primaryMonitor}),
             getSurfaceHorizontalChrome: () => getHorizontalChrome(this._surface),
             isActorAlive,
             measurePreferredHeight,

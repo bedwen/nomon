@@ -19,6 +19,22 @@ export const MICRO_CAPSULE_TOP_MARGIN = 4;
 export const MICRO_CAPSULE_COLLAPSE_DELAY_MS = 400;
 
 /**
+ * Resolves the effective display scale factor for a target monitor in
+ * mixed-DPI setups. Prefers the monitor's own geometry_scale when valid,
+ * falling back to the stage ThemeContext scale_factor, and finally 1.
+ */
+export function resolveMonitorScaleFactor({monitor = null, stageScaleFactor = null} = {}) {
+    const monitorScale = monitor?.geometry_scale;
+    if (Number.isFinite(monitorScale) && monitorScale > 0)
+        return monitorScale;
+
+    if (Number.isFinite(stageScaleFactor) && stageScaleFactor > 0)
+        return stageScaleFactor;
+
+    return 1;
+}
+
+/**
  * Resolves and clamps the compact-height preference to the safe [26, 44] px
  * range, falling back to DEFAULT_COMPACT_HEIGHT (32) for invalid values.
  */
