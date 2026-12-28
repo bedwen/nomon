@@ -40,16 +40,20 @@ import {
     buildArchive,
     buildImageCompress,
     buildImageConvert,
+    buildImageRotate,
     buildImageToPdf,
     buildLibreOfficeConvert,
     buildMagickLimitArgs,
     buildMediaConvert,
     buildMergePdf,
     buildPdfCompress,
+    buildPdfRotate,
+    buildPdfSplit,
     buildStripMetadata,
 } from '../extensions/file/logic/commandBuilder.js';
 import {
     buildOutputPath,
+    buildSplitOutputDir,
     isSafeOutputPath,
     joinPath,
     sanitizeExtension,
@@ -94,8 +98,12 @@ import {
     extractFileMetadata,
     extractUrisFromDropSource,
     fileUriToPath,
+    formatGnomeCopiedFiles,
+    formatUriList,
     parseUriArray,
     parseUriList,
+    pathToFileUri,
+    pathsToFileUris,
 } from '../extensions/file/logic/uriParser.js';
 
 describe('Nomon File - radialGeometry', () => {
@@ -1905,5 +1913,526 @@ describe('Nomon File - Cancellable Release, PDF Yielding & Bounded DnD Streaming
         } finally {
             await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
         }
+    });
+});
+
+describe('Nomon File - PDF Split/Rotate, Image Rotate & Post-Action Reveal/Copy', () => {
+    const ALL_TOOLS = {
+        magick: true,
+        convert: true,
+        qpdf: true,
+        gs: true,
+        nice: true,
+    };
+
+    test('buildMenuSlices enables single-PDF split/rotate with qpdf and disables with qpdf hint when absent', () => {
+        const withQpdf = buildMenuSlices(['/docs/report.pdf'], {qpdf: true});
+        const firstEnabled = withQpdf[0];
+        assertEqual(firstEnabled.id, 'convert');
+        assertEqual(firstEnabled.enabled, true);
+        assertEqual(firstEnabled.missingPackage, null);
+        assertDeepEqual(
+            firstEnabled.subActions.map(s => s.label),
+            ['Split Pages', 'Rotate 90° CW', 'Rotate 90° CCW', 'Rotate 180°']
+        );
+        assertDeepEqual(
+            firstEnabled.subActions.map(s => s.action),
+            ['split-pdf', 'rotate-pdf', 'rotate-pdf', 'rotate-pdf']
+        );
+        assertDeepEqual(
+            firstEnabled.subActions.slice(1).map(s => s.degrees),
+            [90, -90, 180]
+        );
+        assert(firstEnabled.subActions.every(s => s.enabled === true && s.tool === 'qpdf'));
+
+        const withoutQpdf = buildMenuSlices(['/docs/report.pdf'], {});
+        const firstDisabled = withoutQpdf[0];
+        assertEqual(firstDisabled.enabled, false);
+        assertEqual(firstDisabled.missingPackage, 'qpdf');
+        assertEqual(firstDisabled.subActions.length, 4);
+        assert(firstDisabled.subActions.every(s => s.enabled === false && s.missingPackage === 'qpdf'));
+
+        // Multi-PDF still shows Merge PDF slice and does not offer single-PDF split
+        const multiPdf = buildMenuSlices(['/docs/a.pdf', '/docs/b.pdf'], {qpdf: true});
+        assert(multiPdf.some(s => s.id === 'merge' && s.enabled));
+        assertEqual(multiPdf[0].subActions.length, 0);
+    });
+
+    test('buildMenuSlices adds ImageMagick rotation sub-actions for single and multiple images', () => {
+        for (const selection of [['/img/photo.jpg'], ['/img/a.png', '/img/b.webp']]) {
+            const withMagick = buildMenuSlices(selection, {magick: true});
+            const subs = withMagick[0].subActions;
+            const rotSubs = subs.filter(s => s.action === 'rotate-image');
+            assertDeepEqual(
+                rotSubs.map(s => ({label: s.label, degrees: s.degrees, enabled: s.enabled, tool: s.tool})),
+                [
+                    {label: 'Rotate 90° CW', degrees: 90, enabled: true, tool: 'magick'},
+                    {label: 'Rotate 90° CCW', degrees: -90, enabled: true, tool: 'magick'},
+                    {label: 'Rotate 180°', degrees: 180, enabled: true, tool: 'magick'},
+                ]
+            );
+
+            const withConvertOnly = buildMenuSlices(selection, {convert: true});
+            const rotConvert = withConvertOnly[0].subActions.filter(s => s.action === 'rotate-image');
+            assert(rotConvert.every(s => s.enabled === true && s.missingPackage === null));
+
+            const noMagick = buildMenuSlices(selection, {});
+            const rotDisabled = noMagick[0].subActions.filter(s => s.action === 'rotate-image');
+            assertEqual(rotDisabled.length, 3);
+            assert(rotDisabled.every(s => s.enabled === false && s.missingPackage === 'imagemagick'));
+        }
+    });
+
+    test('commandBuilder builds safe argv plans for PDF split, PDF rotate, and image rotate', () => {
+        // 1. PDF split
+        const splitPlan = buildPdfSplit({
+            inputPath: '/docs/My Report.pdf',
+            stagingDir: '/tmp/stage',
+            availableTools: ALL_TOOLS,
+        });
+        assertEqual(splitPlan.strategy, 'pdf-split');
+        assertEqual(splitPlan.tool, 'qpdf');
+        assertDeepEqual(splitPlan.argv, [
+            'nice', '-n', '10',
+            'qpdf', '--split-pages', '--',
+            '/docs/My Report.pdf',
+            '/tmp/stage/My_Report_page.pdf',
+        ]);
+
+        const splitViaDispatch = buildActionPlan({
+            action: {action: 'split-pdf'},
+            inputPaths: ['-leading.pdf'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/out.pdf',
+            availableTools: {qpdf: true},
+        });
+        assertEqual(splitViaDispatch.strategy, 'pdf-split');
+        assertDeepEqual(splitViaDispatch.argv, [
+            'qpdf', '--split-pages', '--',
+            './-leading.pdf',
+            '/tmp/stage/leading_page.pdf',
+        ]);
+
+        assertThrows(() => buildPdfSplit({
+            inputPath: '/docs/a.pdf',
+            stagingDir: '/tmp/stage',
+            availableTools: {},
+        }), 'qpdf is required');
+
+        // 2. PDF rotate (90 CW, 90 CCW, 180)
+        const expectedRotateSpecs = [
+            [90, '--rotate=+90:1-z'],
+            [-90, '--rotate=-90:1-z'],
+            [180, '--rotate=180:1-z'],
+        ];
+        for (const [degrees, flag] of expectedRotateSpecs) {
+            const plan = buildPdfRotate({
+                inputPath: '/docs/scan.pdf',
+                stagingOut: '/tmp/stage/output.pdf',
+                degrees,
+                availableTools: {qpdf: true},
+            });
+            assertEqual(plan.strategy, 'argv');
+            assertEqual(plan.tool, 'qpdf');
+            assertDeepEqual(plan.argv, [
+                'qpdf', flag, '--', '/docs/scan.pdf', '/tmp/stage/output.pdf',
+            ]);
+        }
+
+        const pdfRotDispatch = buildActionPlan({
+            action: {action: 'rotate-pdf', degrees: -90},
+            inputPaths: ['/docs/scan.pdf'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.pdf',
+            availableTools: ALL_TOOLS,
+        });
+        assert(pdfRotDispatch.argv.includes('--rotate=-90:1-z'));
+
+        assertThrows(() => buildPdfRotate({
+            inputPath: '/docs/scan.pdf',
+            stagingOut: '/tmp/stage/output.pdf',
+            degrees: 45,
+            availableTools: {qpdf: true},
+        }), 'Unsupported rotation angle');
+
+        assertThrows(() => buildPdfRotate({
+            inputPath: '/docs/scan.pdf',
+            stagingOut: '/tmp/stage/output.pdf',
+            degrees: 90,
+            availableTools: {},
+        }), 'qpdf is required');
+
+        // 3. Image rotate (normal + dangerous filenames)
+        for (const degrees of [90, -90, 180]) {
+            const imgRot = buildImageRotate({
+                inputPath: '/pics/photo.png',
+                stagingOut: '/tmp/stage/output.png',
+                degrees,
+                timeoutSec: 45,
+                availableTools: {magick: true},
+            });
+            assertEqual(imgRot.strategy, 'argv');
+            assertEqual(imgRot.tool, 'magick');
+            assertEqual(imgRot.stagedInputCopy, undefined);
+            assertDeepEqual(imgRot.argv, [
+                'magick',
+                '-limit', 'memory', '512MiB',
+                '-limit', 'map', '1GiB',
+                '-limit', 'time', '45',
+                '/pics/photo.png',
+                '-auto-orient',
+                '-rotate', String(degrees),
+                '/tmp/stage/output.png',
+            ]);
+        }
+
+        for (const dangerous of ['/tmp/-evil.png', '/tmp/@list.jpg', '/tmp/frame[0].png', '/tmp/a:b.webp', '/tmp/pic?.png']) {
+            const staged = buildImageRotate({
+                inputPath: dangerous,
+                stagingOut: '/tmp/stage/output.png',
+                degrees: 90,
+                availableTools: {convert: true},
+            });
+            assertEqual(staged.tool, 'convert');
+            assert(Boolean(staged.stagedInputCopy), `buildImageRotate must stage dangerous path: ${dangerous}`);
+            assert(!staged.argv.includes(dangerous), `buildImageRotate argv must not contain raw dangerous path: ${dangerous}`);
+            assert(staged.argv.includes(staged.stagedInputCopy), 'buildImageRotate argv must reference stagedInputCopy');
+        }
+
+        const imgRotDispatch = buildActionPlan({
+            action: {action: 'rotate-image', degrees: 180},
+            inputPaths: ['/pics/photo.jpg'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.jpg',
+            timeoutSec: 60,
+            availableTools: ALL_TOOLS,
+        });
+        assert(imgRotDispatch.argv.includes('-auto-orient') && imgRotDispatch.argv.includes('-rotate') && imgRotDispatch.argv.includes('180'));
+
+        assertThrows(() => buildImageRotate({
+            inputPath: '/pics/photo.jpg',
+            stagingOut: '/tmp/stage/output.jpg',
+            degrees: 270,
+            availableTools: {magick: true},
+        }), 'Unsupported rotation angle');
+
+        assertThrows(() => buildImageRotate({
+            inputPath: '/pics/photo.jpg',
+            stagingOut: '/tmp/stage/output.jpg',
+            degrees: 90,
+            availableTools: {},
+        }), 'ImageMagick is not installed');
+    });
+
+    test('buildSplitOutputDir produces collision-free <stem>_pages directories', () => {
+        assertEqual(
+            buildSplitOutputDir({
+                inputPath: '/docs/report.pdf',
+                existingNames: ['report.pdf'],
+            }),
+            '/docs/report_pages'
+        );
+        assertEqual(
+            buildSplitOutputDir({
+                inputPath: '/docs/report.pdf',
+                existingNames: ['report.pdf', 'report_pages', 'report_pages_2'],
+            }),
+            '/docs/report_pages_3'
+        );
+        assertEqual(
+            isSafeOutputPath('/docs/report_pages/report_page-1.pdf', ['/docs/report.pdf']),
+            true
+        );
+    });
+
+    test('uriParser percent-encodes file:// URIs, formats clipboard payloads, and filters invalid paths', () => {
+        assertEqual(pathToFileUri('/home/user/My Photo #1?a=1%20.png'), 'file:///home/user/My%20Photo%20%231%3Fa%3D1%2520.png');
+        assertEqual(pathToFileUri('/home/user/café résumé.pdf'), 'file:///home/user/caf%C3%A9%20r%C3%A9sum%C3%A9.pdf');
+        assertEqual(pathToFileUri('/'), 'file:///');
+        assertEqual(pathToFileUri('/tmp/trailing/'), 'file:///tmp/trailing');
+
+        // Rejects empty, non-string, relative, NUL, newline, and traversal paths
+        for (const bad of ['', '   ', null, undefined, 42, 'relative/path.pdf', './a.pdf', '/tmp/../etc/passwd', '/tmp/..', '/tmp/a\0b.pdf', '/tmp/a\nb.pdf'])
+            assertEqual(pathToFileUri(bad), null, `Expected null for invalid path: ${String(bad)}`);
+
+        const mixed = [
+            '/tmp/My Photo #1.png',
+            '',
+            'relative.txt',
+            '/tmp/../secret.txt',
+            '/tmp/My Photo #1.png',
+            '/tmp/report?v=2%20.pdf',
+        ];
+        assertDeepEqual(pathsToFileUris(mixed), [
+            'file:///tmp/My%20Photo%20%231.png',
+            'file:///tmp/report%3Fv%3D2%2520.pdf',
+        ]);
+
+        const gnomePayload = formatGnomeCopiedFiles(mixed);
+        assertEqual(
+            gnomePayload,
+            'copy\nfile:///tmp/My%20Photo%20%231.png\nfile:///tmp/report%3Fv%3D2%2520.pdf'
+        );
+        // Round-trips cleanly through parseUriList
+        assertDeepEqual(parseUriList(gnomePayload), [
+            '/tmp/My Photo #1.png',
+            '/tmp/report?v=2%20.pdf',
+        ]);
+
+        const uriListPayload = formatUriList(mixed);
+        assertEqual(
+            uriListPayload,
+            'file:///tmp/My%20Photo%20%231.png\r\nfile:///tmp/report%3Fv%3D2%2520.pdf\r\n'
+        );
+        assertDeepEqual(parseUriList(uriListPayload), [
+            '/tmp/My Photo #1.png',
+            '/tmp/report?v=2%20.pdf',
+        ]);
+
+        assertEqual(formatGnomeCopiedFiles(['', 'rel.txt', '/a/../b']), '');
+        assertEqual(formatUriList([]), '');
+    });
+
+    test('ClipboardService.copyFilePaths writes x-special/gnome-copied-files via set_content and falls back to set_text', async () => {
+        const {ClipboardService} = await import('../extensions/file/services/clipboardService.js');
+        const tracker = new ResourceTracker();
+        const decoder = new TextDecoder('utf-8');
+
+        // 1. Primary path: set_content with GLib.Bytes
+        const contentCalls = [];
+        const textCalls = [];
+        const mockClipboard = {
+            set_content(type, mime, bytes) {
+                contentCalls.push({type, mime, text: decoder.decode(bytes.get_data())});
+            },
+            set_text(type, text) {
+                textCalls.push({type, text});
+            },
+        };
+        const service = new ClipboardService(tracker, {clipboard: mockClipboard});
+        assertEqual(service.copyFilePaths(['/tmp/My File #1.pdf', '/tmp/page 2.pdf']), true);
+        assertEqual(contentCalls.length, 1);
+        assertEqual(contentCalls[0].mime, 'x-special/gnome-copied-files');
+        assertEqual(
+            contentCalls[0].text,
+            'copy\nfile:///tmp/My%20File%20%231.pdf\nfile:///tmp/page%202.pdf'
+        );
+        assertEqual(textCalls.length, 0);
+
+        // Invalid/empty paths return false without touching clipboard
+        assertEqual(service.copyFilePaths(['', '../bad.pdf']), false);
+        assertEqual(contentCalls.length, 1);
+
+        // 2. Fallback path: set_content unavailable -> set_text with URI list
+        const fallbackCalls = [];
+        const fallbackService = new ClipboardService(tracker, {
+            clipboard: {
+                set_text(type, text) {
+                    fallbackCalls.push({type, text});
+                },
+            },
+        });
+        assertEqual(fallbackService.copyFilePaths(['/tmp/a b.png']), true);
+        assertEqual(fallbackCalls.length, 1);
+        assertEqual(fallbackCalls[0].text, 'file:///tmp/a%20b.png');
+
+        tracker.dispose();
+    });
+
+    test('FileRevealService calls FileManager1.ShowItems, falls back to parent dir, handles missing files, and respects dispose', async () => {
+        const {FileRevealService} = await import('../extensions/file/services/fileRevealService.js');
+        const tracker = new ResourceTracker();
+
+        const tmpDir = GLib.dir_make_tmp('nomon-file-reveal-test-XXXXXX');
+        const sampleFile = GLib.build_filenamev([tmpDir, 'out file #1.pdf']);
+        try {
+            GLib.file_set_contents(sampleFile, 'pdf-bytes');
+
+            // 1. Primary D-Bus ShowItems succeeds and releases cancellable
+            const dbusCalls = [];
+            const mockBusOk = {
+                call(busName, objectPath, iface, method, params, _replyType, _flags, _timeout, _cancellable, cb) {
+                    dbusCalls.push({busName, objectPath, iface, method, unpacked: params.deepUnpack()});
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        cb(mockBusOk, {});
+                        return GLib.SOURCE_REMOVE;
+                    });
+                },
+                call_finish() {
+                    return null;
+                },
+            };
+
+            const revealOk = new FileRevealService(tracker, {bus: mockBusOk});
+            const resOk = await revealOk.revealFiles([sampleFile]);
+            assertEqual(resOk.ok, true);
+            assertEqual(resOk.method, 'dbus');
+            assertEqual(dbusCalls.length, 1);
+            assertEqual(dbusCalls[0].busName, 'org.freedesktop.FileManager1');
+            assertEqual(dbusCalls[0].method, 'ShowItems');
+            assertDeepEqual(dbusCalls[0].unpacked[0], [pathToFileUri(sampleFile)]);
+            assertEqual(tracker._cancellables.size, 0, 'revealFiles must release cancellable after completion');
+
+            // 2. D-Bus failure falls back to parent directory launch
+            const launchedUris = [];
+            const mockBusFail = {
+                call(_b, _p, _i, _m, _params, _rt, _f, _t, _c, cb) {
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        cb(mockBusFail, {});
+                        return GLib.SOURCE_REMOVE;
+                    });
+                },
+                call_finish() {
+                    throw new Error('org.freedesktop.DBus.Error.ServiceUnknown');
+                },
+            };
+            const revealFallback = new FileRevealService(tracker, {
+                bus: mockBusFail,
+                launchDefaultForUri: async uri => {
+                    launchedUris.push(uri);
+                    return true;
+                },
+            });
+            const resFallback = await revealFallback.revealFiles([sampleFile]);
+            assertEqual(resFallback.ok, true);
+            assertEqual(resFallback.method, 'fallback');
+            assertDeepEqual(launchedUris, [pathToFileUri(tmpDir)]);
+            assertEqual(tracker._cancellables.size, 0);
+
+            // 3. Missing file returns clear not-found error without invoking D-Bus
+            const missingPath = GLib.build_filenamev([tmpDir, 'deleted.pdf']);
+            const resMissing = await revealOk.revealFiles([missingPath]);
+            assertEqual(resMissing.ok, false);
+            assertEqual(resMissing.reason, 'not-found');
+            assert(resMissing.message.includes('no longer exists'));
+            assertEqual(dbusCalls.length, 1, 'D-Bus must not be called when output files do not exist');
+
+            // 4. Disposed tracker is a safe no-op
+            tracker.dispose();
+            const resDisposed = await revealOk.revealFiles([sampleFile]);
+            assertEqual(resDisposed.ok, false);
+            assertEqual(resDisposed.reason, 'disposed');
+        } finally {
+            for (const p of [sampleFile, tmpDir]) {
+                try {
+                    Gio.File.new_for_path(p).delete(null);
+                } catch {
+                    // Ignore cleanup error
+                }
+            }
+            if (!tracker.disposed)
+                tracker.dispose();
+        }
+    });
+
+    test('FileProcessorService executes live PDF split, PDF rotate, and multi-image rotate without overwriting originals', async () => {
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+            renderImagesToPdfAsync,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+
+        const qpdfCheck = await execCommand(['which', 'qpdf']);
+        const convertCheck = await execCommand(['which', 'convert']);
+        const magickCheck = await execCommand(['which', 'magick']);
+        const hasQpdf = qpdfCheck.ok;
+        const hasMagick = magickCheck.ok;
+        const hasConvert = convertCheck.ok;
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-ops-test-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {
+                detectAsync: async () => ({
+                    qpdf: hasQpdf,
+                    magick: hasMagick,
+                    convert: hasConvert,
+                }),
+            };
+            const processor = new FileProcessorService(tracker, fakeSettings, fakeDetector);
+
+            if (hasMagick || hasConvert) {
+                const bin = hasMagick ? 'magick' : 'convert';
+                const img1 = GLib.build_filenamev([baseTmp, 'photo.png']);
+                const img2 = GLib.build_filenamev([baseTmp, '-leading.png']);
+
+                const mk1 = await execCommand([bin, '-size', '12x24', 'xc:red', img1]);
+                const mk2 = await execCommand([bin, '-size', '12x24', 'xc:blue', img2]);
+                assertEqual(mk1.ok, true, `Failed to create test image 1: ${mk1.stderr}`);
+                assertEqual(mk2.ok, true, `Failed to create test image 2: ${mk2.stderr}`);
+
+                // Multi-image rotate (including leading-dash filename)
+                const rotRes = await processor.executeAction(
+                    {action: 'rotate-image', degrees: 90, tool: 'magick'},
+                    [img1, img2]
+                );
+                assertEqual(rotRes.ok, true);
+                assertEqual(rotRes.outputPaths.length, 2);
+                assertEqual(rotRes.outputPaths[0], GLib.build_filenamev([baseTmp, 'photo_edited.png']));
+                assertEqual(rotRes.outputPaths[1], GLib.build_filenamev([baseTmp, '-leading_edited.png']));
+                assertEqual(Gio.File.new_for_path(img1).query_exists(null), true);
+                assertEqual(Gio.File.new_for_path(img2).query_exists(null), true);
+
+                // If qpdf is also available, build a clean 2-page PDF via Cairo and test split + rotate
+                if (hasQpdf) {
+                    const pdfPath = GLib.build_filenamev([baseTmp, 'two-page.pdf']);
+                    await renderImagesToPdfAsync([img1, img2], pdfPath);
+                    assertEqual(Gio.File.new_for_path(pdfPath).query_exists(null), true);
+
+                    const splitRes = await processor.executeAction(
+                        {action: 'split-pdf', tool: 'qpdf'},
+                        [pdfPath]
+                    );
+                    assertEqual(splitRes.ok, true);
+                    assertEqual(splitRes.outputPaths.length, 2);
+                    const pagesDir = GLib.build_filenamev([baseTmp, 'two-page_pages']);
+                    assertEqual(Gio.File.new_for_path(pagesDir).query_exists(null), true);
+                    assert(splitRes.outputPaths.every(p => p.startsWith(`${pagesDir}/`) && p.endsWith('.pdf')));
+                    assert(splitRes.outputPaths.every(p => Gio.File.new_for_path(p).query_exists(null)));
+                    assertEqual(Gio.File.new_for_path(pdfPath).query_exists(null), true);
+
+                    // Second split creates collision-free two-page_pages_2
+                    const splitRes2 = await processor.executeAction(
+                        {action: 'split-pdf', tool: 'qpdf'},
+                        [pdfPath]
+                    );
+                    assertEqual(splitRes2.ok, true);
+                    const pagesDir2 = GLib.build_filenamev([baseTmp, 'two-page_pages_2']);
+                    assertEqual(Gio.File.new_for_path(pagesDir2).query_exists(null), true);
+
+                    // Rotate PDF 90 CW
+                    const pdfRotRes = await processor.executeAction(
+                        {action: 'rotate-pdf', degrees: 90, tool: 'qpdf'},
+                        [pdfPath]
+                    );
+                    assertEqual(pdfRotRes.ok, true);
+                    assertDeepEqual(pdfRotRes.outputPaths, [GLib.build_filenamev([baseTmp, 'two-page_edited.pdf'])]);
+                    assertEqual(Gio.File.new_for_path(pdfRotRes.outputPaths[0]).query_exists(null), true);
+                }
+            }
+
+            assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('extension.js wires interactive MessageTray notifications with lifecycle guards and preserves checksum flow', async () => {
+        const extSrc = await readTextFile('extensions/file/extension.js');
+        assert(extSrc.includes("import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js'"));
+        assert(extSrc.includes("import {FileRevealService} from './services/fileRevealService.js'"));
+        assert(extSrc.includes("addAction('Show in Files'"));
+        assert(extSrc.includes("'Copy Files'") && extSrc.includes("'Copy File'"));
+        assert(extSrc.includes('tracker.disposed'), 'extension.js must guard notification callbacks against disposed tracker');
+        assert(extSrc.includes('result?.checksum') && extSrc.includes('clipboard.copyText(result.checksum)'), 'extension.js must preserve checksum copy flow');
     });
 });

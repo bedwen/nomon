@@ -13,8 +13,10 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {sanitizeCssUrl} from '../logic/artUrlLogic.js';
 import {
     clampShelfSlotCount,
     computeShelfSlotSignature,
@@ -25,29 +27,33 @@ import {
     shouldRemoveItemOnDragOut,
     shouldShowExpandedShelf,
 } from '../logic/shelfDropLogic.js';
-import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
+import {
+    classifyShelfItemPreview,
+    computeQuickPreviewPosition,
+    DEFAULT_POPOVER_PREVIEW_SIZE,
+    DEFAULT_SLOT_THUMB_SIZE,
+    formatPopoverTextPreview,
+    formatSlotTextPreview,
+    QUICK_PREVIEW_DELAY_MS,
+    QUICK_PREVIEW_GAP_PX,
+    QUICK_PREVIEW_MARGIN_PX,
+    resolveShelfFallbackIcon,
+    SHELF_PREVIEW_KINDS,
+} from '../logic/shelfPreviewLogic.js';
+import {ISLAND_THEME_CLASSES} from '../logic/themeLogic.js';
+import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const SHELF_SECTION_FALLBACK_HEIGHT = 104;
+const PREVIEW_FADE_MS = 110;
 
 function iconNameForItem(item) {
-    if (!item)
-        return 'list-add-symbolic';
-    if (item.missing)
-        return 'dialog-warning-symbolic';
-    if (typeof item.iconName === 'string' && item.iconName.trim())
-        return item.iconName.trim();
-    if (item.type === 'file' || item.kind === 'file')
-        return 'text-x-generic-symbolic';
-    if (item.type === 'image' || item.kind === 'image')
-        return 'image-x-generic-symbolic';
-    if (item.isLink)
-        return 'web-browser-symbolic';
-    return 'edit-paste-symbolic';
+    return resolveShelfFallbackIcon(item);
 }
 
 export class ShelfSectionView {
     constructor(tracker, {
         tooltip = null,
+        thumbnailService = null,
         onActivateItem = null,
         onRemoveItem = null,
         onTogglePin = null,
@@ -62,6 +68,7 @@ export class ShelfSectionView {
     } = {}) {
         this._tracker = tracker;
         this._tooltip = tooltip;
+        this._thumbnailService = thumbnailService;
         this._onActivateItem = onActivateItem;
         this._onRemoveItem = onRemoveItem;
         this._onTogglePin = onTogglePin;
@@ -87,6 +94,17 @@ export class ShelfSectionView {
         this._slotPool = [];
         this._slotActors = [];
         this._slotsScope = null;
+        this._themeState = {isLight: false, isHighContrast: false};
+        this._previewPopover = null;
+        this._previewImage = null;
+        this._previewTitle = null;
+        this._previewBody = null;
+        this._previewFooter = null;
+        this._previewTimerId = 0;
+        this._previewLoadScope = null;
+        this._previewPendingSlot = null;
+        this._previewActiveSlot = null;
+        this._previewRequestToken = 0;
         this._destroyed = false;
 
         this.actor = new St.BoxLayout({
@@ -98,6 +116,7 @@ export class ShelfSectionView {
         });
         this._tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
+            this._disposePreviewPopover();
             this._disposeSlotPool();
         });
 
@@ -158,8 +177,17 @@ export class ShelfSectionView {
                 this.actor._delegate = null;
             if (this._slotsRow)
                 this._slotsRow._delegate = null;
+            this._disposePreviewPopover();
             this._disposeSlotPool();
         });
+    }
+
+    setThemeState({isLight = false, isHighContrast = false} = {}) {
+        this._themeState = {
+            isLight: Boolean(isLight),
+            isHighContrast: Boolean(isHighContrast),
+        };
+        this._applyThemeToPreviewPopover();
     }
 
     _isAlive() {
@@ -229,6 +257,8 @@ export class ShelfSectionView {
         if (this._hoveredDropSlot === next)
             return;
         this._hoveredDropSlot = next;
+        if (next >= 0)
+            this.hideQuickPreview();
         this._syncDropHighlights();
     }
 
@@ -249,8 +279,10 @@ export class ShelfSectionView {
         if (this._expandedVisible === next)
             return;
         this._expandedVisible = next;
-        if (!next)
+        if (!next) {
             this.setHoveredDropSlot(-1);
+            this.hideQuickPreview();
+        }
         if (next && this._state.available && this._state.items.length > 0)
             this._onRefreshStatus?.();
     }
@@ -272,6 +304,7 @@ export class ShelfSectionView {
         this.actor.visible = shouldShow;
 
         if (!shouldShow) {
+            this.hideQuickPreview();
             this._hideAllSlots();
             return visibilityChanged;
         }
@@ -289,8 +322,19 @@ export class ShelfSectionView {
         return visibilityChanged || slotCountChanged;
     }
 
+    _cancelSlotThumbnail(slot) {
+        if (!slot)
+            return;
+        slot.thumbRequestToken += 1;
+        if (slot.thumbScope) {
+            slot.thumbScope.dispose();
+            slot.thumbScope = null;
+        }
+    }
+
     _disposeSlotPool() {
         for (const slot of this._slotPool) {
+            this._cancelSlotThumbnail(slot);
             slot.item = null;
             slot.signature = null;
             if (slot.delegate)
@@ -304,7 +348,9 @@ export class ShelfSectionView {
     }
 
     _hideAllSlots() {
+        this.hideQuickPreview();
         for (const slot of this._slotPool) {
+            this._cancelSlotThumbnail(slot);
             if (isActorAlive(slot.slotBox))
                 slot.slotBox.visible = false;
             slot.item = null;
@@ -336,9 +382,13 @@ export class ShelfSectionView {
             pinBtn: null,
             removeBtn: null,
             activateBtn: null,
+            thumbBox: null,
+            textPreview: null,
             icon: null,
             label: null,
             delegate: null,
+            thumbScope: null,
+            thumbRequestToken: 0,
         };
 
         const slotBox = new St.BoxLayout({
@@ -413,6 +463,27 @@ export class ShelfSectionView {
             style_class: 'nomon-island-shelf-window-content',
         });
 
+        const thumbBox = new St.Bin({
+            style_class: 'nomon-island-shelf-slot-thumb',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        mainInner.add_child(thumbBox);
+
+        const textPreview = new St.Label({
+            style_class: 'nomon-island-shelf-slot-text-preview',
+            text: '',
+            x_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        textPreview.clutter_text.line_wrap = true;
+        textPreview.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        textPreview.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        mainInner.add_child(textPreview);
+
         const icon = new St.Icon({
             style_class: 'nomon-island-shelf-drop-slot-icon',
             icon_name: 'list-add-symbolic',
@@ -430,11 +501,43 @@ export class ShelfSectionView {
         activateBtn.set_child(mainInner);
 
         this._slotsScope.connect(activateBtn, 'clicked', () => {
+            this.hideQuickPreview();
             if (slot.isDragging || !slot.item)
                 return;
             this._onActivateItem?.(slot.item.id, slot.item);
         });
         this._tooltip?.attach(activateBtn, {scope: this._slotsScope});
+        this._slotsScope.connect(activateBtn, 'button-press-event', () => {
+            this.hideQuickPreview();
+            return Clutter.EVENT_PROPAGATE;
+        });
+        this._slotsScope.connect(activateBtn, 'notify::hover', () => {
+            if (this._destroyed || !isActorAlive(activateBtn))
+                return;
+            if (activateBtn.hover && slot.item && !slot.isDragging &&
+                activateBtn.visible && activateBtn.mapped && activateBtn.reactive) {
+                this._scheduleQuickPreview(slot);
+            } else if (!activateBtn.has_key_focus?.() &&
+                (this._previewPendingSlot === slot || this._previewActiveSlot === slot)) {
+                this.hideQuickPreview();
+            }
+        });
+        this._slotsScope.connect(activateBtn, 'key-focus-in', () => {
+            if (this._destroyed || !isActorAlive(activateBtn))
+                return;
+            if (slot.item && !slot.isDragging &&
+                activateBtn.visible && activateBtn.mapped && activateBtn.reactive) {
+                this._scheduleQuickPreview(slot);
+            }
+        });
+        this._slotsScope.connect(activateBtn, 'key-focus-out', () => {
+            if (this._destroyed || !isActorAlive(activateBtn))
+                return;
+            if (!activateBtn.hover &&
+                (this._previewPendingSlot === slot || this._previewActiveSlot === slot)) {
+                this.hideQuickPreview();
+            }
+        });
         slotBox.add_child(activateBtn);
 
         const dropDelegate = this._createDropDelegate(slotIndex);
@@ -475,6 +578,7 @@ export class ShelfSectionView {
                 manualMode: false,
             });
             this._slotsScope.connect(draggable, 'drag-begin', () => {
+                this.hideQuickPreview();
                 if (!slot.item)
                     return;
                 slot.isDragging = true;
@@ -513,6 +617,8 @@ export class ShelfSectionView {
         slot.pinBtn = pinBtn;
         slot.removeBtn = removeBtn;
         slot.activateBtn = activateBtn;
+        slot.thumbBox = thumbBox;
+        slot.textPreview = textPreview;
         slot.icon = icon;
         slot.label = label;
         slot.delegate = slotDelegate;
@@ -538,6 +644,9 @@ export class ShelfSectionView {
         for (let i = 0; i < this._slotPool.length; i++) {
             const slot = this._slotPool[i];
             if (i >= count) {
+                if (this._previewPendingSlot === slot || this._previewActiveSlot === slot)
+                    this.hideQuickPreview();
+                this._cancelSlotThumbnail(slot);
                 if (isActorAlive(slot.slotBox))
                     slot.slotBox.visible = false;
                 if (slot.item !== null || slot.signature !== null) {
@@ -565,6 +674,10 @@ export class ShelfSectionView {
     }
 
     _patchSlot(slot, item, signature) {
+        if (this._previewPendingSlot === slot || this._previewActiveSlot === slot)
+            this.hideQuickPreview();
+
+        this._cancelSlotThumbnail(slot);
         slot.item = item;
         slot.signature = signature;
         if (slot.delegate)
@@ -574,6 +687,17 @@ export class ShelfSectionView {
         if (!isActorAlive(slotBox))
             return;
 
+        slotBox.remove_style_class_name('nomon-island-shelf-slot-has-thumb');
+        slotBox.remove_style_class_name('nomon-island-shelf-slot-has-text');
+        if (isActorAlive(slot.thumbBox)) {
+            slot.thumbBox.set_style(null);
+            slot.thumbBox.visible = false;
+        }
+        if (isActorAlive(slot.textPreview)) {
+            slot.textPreview.text = '';
+            slot.textPreview.visible = false;
+        }
+
         if (!item) {
             slotBox.remove_style_class_name('nomon-island-shelf-drop-slot-filled');
             slotBox.remove_style_class_name('nomon-island-shelf-slot-missing');
@@ -582,8 +706,10 @@ export class ShelfSectionView {
             slot.activateBtn.reactive = false;
             slot.activateBtn.can_focus = false;
             slot.activateBtn.accessible_name = `Slot ${slot.index + 1}`;
+            slot.icon.visible = true;
             if (slot.icon.icon_name !== 'list-add-symbolic')
                 slot.icon.icon_name = 'list-add-symbolic';
+            slot.label.visible = true;
             const emptyText = `Slot ${slot.index + 1}`;
             if (slot.label.text !== emptyText)
                 slot.label.text = emptyText;
@@ -615,11 +741,356 @@ export class ShelfSectionView {
             ? `Missing file: ${itemLabel}`
             : `Use shelf item: ${itemLabel}`;
 
+        const classification = classifyShelfItemPreview(item);
         const nextIcon = iconNameForItem(item);
         if (slot.icon.icon_name !== nextIcon)
             slot.icon.icon_name = nextIcon;
+
+        if (classification.kind === SHELF_PREVIEW_KINDS.TEXT) {
+            const formatted = formatSlotTextPreview(item, {
+                maxLines: 2,
+                maxCharsPerLine: 16,
+                maxTotalChars: 34,
+            });
+            slotBox.add_style_class_name('nomon-island-shelf-slot-has-text');
+            slot.icon.visible = false;
+            slot.textPreview.text = formatted.text || itemLabel;
+            slot.textPreview.visible = true;
+            if (item.isLink) {
+                slot.label.text = 'Link';
+                slot.label.visible = true;
+            } else {
+                slot.label.visible = false;
+            }
+            return;
+        }
+
+        slot.icon.visible = true;
+        slot.label.visible = true;
         if (slot.label.text !== itemLabel)
             slot.label.text = itemLabel;
+
+        if ((classification.kind === SHELF_PREVIEW_KINDS.IMAGE_CACHE ||
+            classification.kind === SHELF_PREVIEW_KINDS.IMAGE_FILE) &&
+            this._thumbnailService &&
+            this._slotsScope) {
+            this._loadSlotThumbnail(slot, item);
+        }
+    }
+
+    _loadSlotThumbnail(slot, item) {
+        const token = ++slot.thumbRequestToken;
+        const thumbScope = this._slotsScope.createScope();
+        slot.thumbScope = thumbScope;
+        const cancellable = thumbScope.createCancellable();
+        const scale = getScaleFactor(slot.slotBox);
+        const targetSize = Math.round(DEFAULT_SLOT_THUMB_SIZE * scale);
+
+        this._thumbnailService.loadThumbnail(item, {targetSize, cancellable})
+            .then(result => {
+                if (this._destroyed || thumbScope.disposed || slot.thumbRequestToken !== token)
+                    return;
+                if (!result?.uri || !isActorAlive(slot.thumbBox) || !isActorAlive(slot.slotBox))
+                    return;
+                const safeUrl = sanitizeCssUrl(result.uri);
+                if (!safeUrl)
+                    return;
+                slot.thumbBox.set_style(`background-image: url('${safeUrl}');`);
+                slot.thumbBox.visible = true;
+                if (isActorAlive(slot.icon))
+                    slot.icon.visible = false;
+                slot.slotBox.add_style_class_name('nomon-island-shelf-slot-has-thumb');
+            })
+            .catch(() => {
+                // Keep symbolic icon fallback on thumbnail failure
+            })
+            .finally(() => {
+                if (slot.thumbScope === thumbScope)
+                    slot.thumbScope = null;
+                thumbScope.dispose();
+            });
+    }
+
+    _cancelQuickPreviewTimer() {
+        if (this._previewTimerId) {
+            this._tracker.removeSource(this._previewTimerId);
+            this._previewTimerId = 0;
+        }
+    }
+
+    _cancelQuickPreviewLoad() {
+        this._previewRequestToken += 1;
+        if (this._previewLoadScope) {
+            this._previewLoadScope.dispose();
+            this._previewLoadScope = null;
+        }
+    }
+
+    _scheduleQuickPreview(slot) {
+        if (this._destroyed || !slot?.item || !this._expandedVisible)
+            return;
+        this._tooltip?.hide();
+        this._cancelQuickPreviewTimer();
+        this._previewPendingSlot = slot;
+
+        this._previewTimerId = this._tracker.timeout(QUICK_PREVIEW_DELAY_MS, () => {
+            this._previewTimerId = 0;
+            if (this._destroyed || this._previewPendingSlot !== slot)
+                return false;
+            this._showQuickPreviewForSlot(slot);
+            return false;
+        });
+    }
+
+    _ensurePreviewPopover() {
+        if (isActorAlive(this._previewPopover))
+            return this._previewPopover;
+
+        const uiGroup = Main.layoutManager?.uiGroup;
+        if (!isActorAlive(uiGroup))
+            return null;
+
+        this._previewPopover = new St.BoxLayout({
+            style_class: 'nomon-island-shelf-preview-popover',
+            orientation: Clutter.Orientation.VERTICAL,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            opacity: 0,
+        });
+
+        this._previewImage = new St.Bin({
+            style_class: 'nomon-island-shelf-preview-image',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._previewPopover.add_child(this._previewImage);
+
+        this._previewTitle = new St.Label({
+            style_class: 'nomon-island-shelf-preview-title',
+            text: '',
+            visible: false,
+        });
+        this._previewTitle.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._previewPopover.add_child(this._previewTitle);
+
+        this._previewBody = new St.Label({
+            style_class: 'nomon-island-shelf-preview-body',
+            text: '',
+            visible: false,
+        });
+        this._previewBody.clutter_text.line_wrap = true;
+        this._previewBody.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        this._previewBody.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._previewPopover.add_child(this._previewBody);
+
+        this._previewFooter = new St.Label({
+            style_class: 'nomon-island-shelf-preview-footer',
+            text: '',
+            visible: false,
+        });
+        this._previewFooter.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._previewPopover.add_child(this._previewFooter);
+
+        this._tracker.connect(this._previewPopover, 'destroy', () => {
+            this._previewPopover = null;
+            this._previewImage = null;
+            this._previewTitle = null;
+            this._previewBody = null;
+            this._previewFooter = null;
+        });
+
+        uiGroup.add_child(this._previewPopover);
+        this._applyThemeToPreviewPopover();
+        return this._previewPopover;
+    }
+
+    _applyThemeToPreviewPopover() {
+        if (!isActorAlive(this._previewPopover))
+            return;
+
+        if (this._themeState.isLight)
+            this._previewPopover.add_style_class_name(ISLAND_THEME_CLASSES.LIGHT);
+        else
+            this._previewPopover.remove_style_class_name(ISLAND_THEME_CLASSES.LIGHT);
+
+        if (this._themeState.isHighContrast)
+            this._previewPopover.add_style_class_name(ISLAND_THEME_CLASSES.HIGH_CONTRAST);
+        else
+            this._previewPopover.remove_style_class_name(ISLAND_THEME_CLASSES.HIGH_CONTRAST);
+    }
+
+    _findMonitorForPoint(x, y) {
+        const monitors = Main.layoutManager?.monitors;
+        if (Array.isArray(monitors)) {
+            for (const m of monitors) {
+                if (m && x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height)
+                    return m;
+            }
+        }
+        return Main.layoutManager?.primaryMonitor ?? null;
+    }
+
+    _positionPreviewPopover(anchorActor) {
+        if (!isActorAlive(this._previewPopover) || !isActorAlive(anchorActor))
+            return;
+
+        const [anchorX, anchorY] = anchorActor.get_transformed_position();
+        const [anchorWidth, anchorHeight] = anchorActor.get_transformed_size();
+        const [, natW] = this._previewPopover.get_preferred_width(-1);
+        const [, natH] = this._previewPopover.get_preferred_height(natW);
+        const scale = getScaleFactor(anchorActor);
+        const monitor = this._findMonitorForPoint(
+            anchorX + anchorWidth / 2,
+            anchorY + anchorHeight / 2
+        );
+
+        const {x, y} = computeQuickPreviewPosition({
+            anchorX,
+            anchorY,
+            anchorWidth,
+            anchorHeight,
+            popoverWidth: natW,
+            popoverHeight: natH,
+            monitor,
+            gap: Math.round(QUICK_PREVIEW_GAP_PX * scale),
+            margin: Math.round(QUICK_PREVIEW_MARGIN_PX * scale),
+        });
+        this._previewPopover.set_position(x, y);
+    }
+
+    _showQuickPreviewForSlot(slot) {
+        if (this._destroyed || !this._expandedVisible || !slot?.item || slot.isDragging)
+            return;
+
+        const anchor = slot.activateBtn;
+        if (!isActorAlive(anchor) || !anchor.visible || !anchor.mapped || !anchor.reactive)
+            return;
+        if (!(anchor.hover || anchor.has_key_focus?.()))
+            return;
+
+        const popover = this._ensurePreviewPopover();
+        if (!isActorAlive(popover))
+            return;
+
+        this._tooltip?.hide();
+        this._cancelQuickPreviewLoad();
+        const item = slot.item;
+        const classification = classifyShelfItemPreview(item);
+        const formatted = formatPopoverTextPreview(item);
+
+        const uiGroup = Main.layoutManager?.uiGroup;
+        if (isActorAlive(uiGroup) && typeof uiGroup.set_child_above_sibling === 'function')
+            uiGroup.set_child_above_sibling(popover, null);
+
+        popover.remove_all_transitions();
+
+        this._previewImage.set_style(null);
+        this._previewImage.visible = false;
+
+        this._previewTitle.text = formatted.title;
+        this._previewTitle.visible = Boolean(formatted.title);
+
+        this._previewBody.text = formatted.body;
+        this._previewBody.visible = Boolean(formatted.body);
+
+        this._previewFooter.text = formatted.footer;
+        this._previewFooter.visible = Boolean(formatted.footer);
+
+        this._positionPreviewPopover(slot.slotBox);
+        popover.opacity = 0;
+        popover.visible = true;
+        this._previewActiveSlot = slot;
+
+        popover.ease({
+            opacity: 255,
+            duration: PREVIEW_FADE_MS,
+            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+        });
+
+        if ((classification.kind === SHELF_PREVIEW_KINDS.IMAGE_CACHE ||
+            classification.kind === SHELF_PREVIEW_KINDS.IMAGE_FILE) &&
+            this._thumbnailService) {
+            const token = ++this._previewRequestToken;
+            const loadScope = this._tracker.createScope();
+            this._previewLoadScope = loadScope;
+            const cancellable = loadScope.createCancellable();
+            const scale = getScaleFactor(anchor);
+            const targetSize = Math.round(DEFAULT_POPOVER_PREVIEW_SIZE * scale);
+
+            this._thumbnailService.loadThumbnail(item, {targetSize, cancellable})
+                .then(result => {
+                    if (this._destroyed || loadScope.disposed ||
+                        this._previewRequestToken !== token ||
+                        this._previewActiveSlot !== slot) {
+                        return;
+                    }
+                    if (!result?.uri || !isActorAlive(this._previewImage) || !isActorAlive(this._previewPopover))
+                        return;
+                    const safeUrl = sanitizeCssUrl(result.uri);
+                    if (!safeUrl)
+                        return;
+
+                    const displayW = Math.max(
+                        Math.round(72 * scale),
+                        Math.min(Math.round(DEFAULT_POPOVER_PREVIEW_SIZE * scale), result.width)
+                    );
+                    const displayH = Math.max(
+                        Math.round(48 * scale),
+                        Math.min(Math.round(DEFAULT_POPOVER_PREVIEW_SIZE * scale), result.height)
+                    );
+                    this._previewImage.set_size(displayW, displayH);
+                    this._previewImage.set_style(`background-image: url('${safeUrl}');`);
+                    this._previewImage.visible = true;
+
+                    const enriched = formatPopoverTextPreview(item, {imageMeta: result});
+                    if (isActorAlive(this._previewFooter) && enriched.footer) {
+                        this._previewFooter.text = enriched.footer;
+                        this._previewFooter.visible = true;
+                    }
+                    this._positionPreviewPopover(slot.slotBox);
+                })
+                .catch(() => {
+                    // Keep title/footer fallback when image preview cannot load
+                })
+                .finally(() => {
+                    if (this._previewLoadScope === loadScope)
+                        this._previewLoadScope = null;
+                    loadScope.dispose();
+                });
+        }
+    }
+
+    hideQuickPreview() {
+        this._cancelQuickPreviewTimer();
+        this._cancelQuickPreviewLoad();
+        this._previewPendingSlot = null;
+        this._previewActiveSlot = null;
+
+        if (isActorAlive(this._previewPopover)) {
+            this._previewPopover.remove_all_transitions();
+            this._previewPopover.visible = false;
+            this._previewPopover.opacity = 0;
+        }
+    }
+
+    _disposePreviewPopover() {
+        this.hideQuickPreview();
+        const popover = this._previewPopover;
+        this._previewPopover = null;
+        this._previewImage = null;
+        this._previewTitle = null;
+        this._previewBody = null;
+        this._previewFooter = null;
+        if (popover && !isObjectDisposed(popover)) {
+            try {
+                popover.remove_all_transitions();
+                popover.destroy();
+            } catch {
+                // Popover already destroyed
+            }
+        }
     }
 
     getPreferredHeight(forWidth = -1) {

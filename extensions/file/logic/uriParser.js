@@ -293,3 +293,87 @@ export function extractFileMetadata(filePath) {
         ext: basename.slice(dotIdx + 1).toLowerCase(),
     };
 }
+
+/**
+ * Percent-encodes a local absolute POSIX path into a `file://` URI, preserving
+ * `/` path separators while encoding spaces, `#`, `?`, `%`, and non-ASCII bytes.
+ * Returns `null` for invalid, empty, relative, NUL/newline, or `..`-containing paths.
+ *
+ * @param {string} filePath
+ * @returns {string|null}
+ */
+export function pathToFileUri(filePath) {
+    if (typeof filePath !== 'string')
+        return null;
+
+    if (!filePath || /[\0\r\n]/.test(filePath))
+        return null;
+
+    if (!filePath.startsWith('/'))
+        return null;
+
+    const normalized = normalizeTrailingSlash(filePath);
+    if (hasParentTraversalSegment(normalized))
+        return null;
+
+    const encoded = normalized
+        .split('/')
+        .map(segment => encodeURIComponent(segment))
+        .join('/');
+
+    return `file://${encoded}`;
+}
+
+/**
+ * Converts an array of local absolute paths into deduplicated `file://` URIs,
+ * filtering out invalid, empty, relative, or `..`-containing entries.
+ *
+ * @param {string[]} paths
+ * @returns {string[]}
+ */
+export function pathsToFileUris(paths) {
+    if (!Array.isArray(paths) || paths.length === 0)
+        return [];
+
+    const seen = new Set();
+    const uris = [];
+    for (const filePath of paths) {
+        const uri = pathToFileUri(filePath);
+        if (!uri || seen.has(uri))
+            continue;
+        seen.add(uri);
+        uris.push(uri);
+    }
+    return uris;
+}
+
+/**
+ * Formats local absolute paths into a `text/uri-list` payload (`\r\n`-delimited).
+ * Returns an empty string if no valid paths are supplied.
+ *
+ * @param {string[]} paths
+ * @returns {string}
+ */
+export function formatUriList(paths) {
+    const uris = pathsToFileUris(paths);
+    if (uris.length === 0)
+        return '';
+    return `${uris.join('\r\n')}\r\n`;
+}
+
+/**
+ * Formats local absolute paths into an `x-special/gnome-copied-files` payload
+ * (`copy\nfile://...` or `cut\nfile://...`).
+ * Returns an empty string if no valid paths are supplied.
+ *
+ * @param {string[]} paths
+ * @param {'copy'|'cut'} [operation='copy']
+ * @returns {string}
+ */
+export function formatGnomeCopiedFiles(paths, operation = 'copy') {
+    const uris = pathsToFileUris(paths);
+    if (uris.length === 0)
+        return '';
+    const op = operation === 'cut' ? 'cut' : 'copy';
+    return `${op}\n${uris.join('\n')}`;
+}

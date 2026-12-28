@@ -20,6 +20,20 @@ import {extractFileMetadata} from './uriParser.js';
 const ALLOWED_PDF_PRESETS = new Set(['ebook', 'screen', 'printer']);
 const ALLOWED_IMAGE_PRESETS = new Set(['web', 'half', '1920']);
 const ALLOWED_CONVERT_FORMATS = new Set(['pdf', 'docx', 'odt', 'png', 'jpg', 'webp', 'mp4', 'webm', 'mp3', 'gif']);
+const ALLOWED_ROTATE_DEGREES = new Set([90, -90, 180]);
+
+/**
+ * Validates and normalizes rotation degrees to one of `90`, `-90`, or `180`.
+ *
+ * @param {number} degrees
+ * @returns {90|-90|180}
+ */
+function normalizeRotateDegrees(degrees) {
+    const num = Number(degrees);
+    if (!Number.isInteger(num) || !ALLOWED_ROTATE_DEGREES.has(num))
+        throw new Error(`Unsupported rotation angle: ${degrees}. Allowed values are 90, -90, or 180.`);
+    return /** @type {90|-90|180} */ (num);
+}
 
 /**
  * Joins a directory and single filename safely.
@@ -257,6 +271,44 @@ export function buildImageConvert({inputPath, stagingOut, targetExt, timeoutSec 
         magickInput,
         '-auto-orient',
         ...qualityArgs,
+        stagingOut,
+    ], availableTools);
+
+    const plan = {strategy: 'argv', argv, expectedOutput: stagingOut, tool: bin};
+    if (stagedInputCopy)
+        plan.stagedInputCopy = stagedInputCopy;
+    return plan;
+}
+
+/**
+ * Builds a hardened ImageMagick image rotation command (90° CW, 90° CCW, or 180°).
+ * Applies `-auto-orient`, resource limits, and staged input protection for
+ * `-`-prefixed and special-character filenames.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {90|-90|180} params.degrees
+ * @param {number} [params.timeoutSec=120]
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, stagedInputCopy?: string, tool: string}}
+ */
+export function buildImageRotate({inputPath, stagingOut, degrees, timeoutSec = 120, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
+    const bin = resolveMagickBinary(availableTools);
+    if (!bin)
+        throw new Error('ImageMagick is not installed.');
+
+    const angle = normalizeRotateDegrees(degrees);
+    const {magickInput, stagedInputCopy} = prepareMagickInput(inputPath, stagingOut);
+    const argv = wrapWithNice([
+        bin,
+        ...buildMagickLimitArgs(timeoutSec),
+        magickInput,
+        '-auto-orient',
+        '-rotate', String(angle),
         stagingOut,
     ], availableTools);
 
@@ -526,6 +578,80 @@ export function buildPdfCompress({inputPath, stagingOut, preset = 'ebook', avail
 }
 
 /**
+ * Builds a hardened `qpdf --split-pages` command that writes individual page
+ * PDFs inside an isolated staging directory.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingDir
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'pdf-split', argv: string[], stagingDir: string, outputTemplate: string, tool: string}}
+ */
+export function buildPdfSplit({inputPath, stagingDir, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingDir, 'stagingDir');
+
+    if (!availableTools?.qpdf)
+        throw new Error('qpdf is required to split PDF documents.');
+
+    const {stem} = extractFileMetadata(inputPath);
+    const safeStem = (stem || 'page')
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .replace(/^-+/, '') || 'page';
+    const outputTemplate = joinStaging(stagingDir, `${safeStem}_page.pdf`);
+
+    const argv = wrapWithNice([
+        'qpdf',
+        '--split-pages',
+        '--',
+        guardQpdfInputPath(inputPath),
+        outputTemplate,
+    ], availableTools);
+
+    return {
+        strategy: 'pdf-split',
+        argv,
+        stagingDir,
+        outputTemplate,
+        tool: 'qpdf',
+    };
+}
+
+/**
+ * Builds a hardened `qpdf --rotate` command rotating all pages (`1-z`) by
+ * `+90`, `-90`, or `180` degrees.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {90|-90|180} params.degrees
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildPdfRotate({inputPath, stagingOut, degrees, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
+    if (!availableTools?.qpdf)
+        throw new Error('qpdf is required to rotate PDF documents.');
+
+    const angle = normalizeRotateDegrees(degrees);
+    const rotateSpec = angle === 90
+        ? '+90:1-z'
+        : (angle === -90 ? '-90:1-z' : '180:1-z');
+
+    const argv = wrapWithNice([
+        'qpdf',
+        `--rotate=${rotateSpec}`,
+        '--',
+        guardQpdfInputPath(inputPath),
+        stagingOut,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'qpdf'};
+}
+
+/**
  * Builds a multi-file PDF merge plan using `qpdf` for PDFs, image-to-PDF when
  * all inputs are images, or a staged mixed pipeline (image -> intermediate PDF
  * -> `qpdf` merge) preserving exact input order for mixed PDF + image inputs.
@@ -708,6 +834,12 @@ export function buildActionPlan({
         return buildImageCompress({inputPath: first, stagingOut, preset: action.preset, timeoutSec, availableTools});
     case 'compress-pdf':
         return buildPdfCompress({inputPath: first, stagingOut, preset: action.preset, availableTools});
+    case 'split-pdf':
+        return buildPdfSplit({inputPath: first, stagingDir, availableTools});
+    case 'rotate-pdf':
+        return buildPdfRotate({inputPath: first, stagingOut, degrees: action.degrees, availableTools});
+    case 'rotate-image':
+        return buildImageRotate({inputPath: first, stagingOut, degrees: action.degrees, timeoutSec, availableTools});
     case 'merge-pdf':
         return buildMergePdf({inputPaths, stagingDir, stagingOut, availableTools});
     case 'archive':
