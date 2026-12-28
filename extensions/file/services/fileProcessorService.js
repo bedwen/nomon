@@ -17,7 +17,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {buildActionPlan} from '../logic/commandBuilder.js';
-import {buildOutputPath, isSafeOutputPath, joinPath} from '../logic/outputNaming.js';
+import {buildOutputPath, buildSplitOutputDir, isSafeOutputPath, joinPath} from '../logic/outputNaming.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
 
 // Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
@@ -551,7 +551,12 @@ export class FileProcessorService {
         const cancellable = this._tracker.createCancellable();
         const tempDirs = [];
         try {
-            const {execCommand, listDirectory, mapWithConcurrency} = await loadSharedAsync();
+            const {
+                ensureDirectoryAsync,
+                execCommand,
+                listDirectory,
+                mapWithConcurrency,
+            } = await loadSharedAsync();
             const timeoutMs = Math.max(10, this._settings.get_int('command-timeout-seconds')) * 1000;
             const suffix = this._settings.get_string('output-suffix');
             const preferDirect = this._settings.get_boolean('prefer-direct-conversion-name');
@@ -592,6 +597,97 @@ export class FileProcessorService {
                 tempDirs.push(profileDir);
             }
 
+            if (action.action === 'rotate-image' && inputPaths.length > 1) {
+                const outputPaths = [];
+                const dirTakenCache = new Map();
+
+                for (let i = 0; i < inputPaths.length; i++) {
+                    if (cancellable.is_cancelled())
+                        throw new Error('Cancelled');
+
+                    const itemPath = inputPaths[i];
+                    const itemMeta = extractFileMetadata(itemPath);
+                    const itemStageDir = joinPath(stagingDir, `item-${i}`);
+                    await ensureDirectoryAsync(itemStageDir, cancellable, 0o700);
+
+                    const itemTargetExt = itemMeta.ext;
+                    const itemStagingOut = joinPath(
+                        itemStageDir,
+                        itemTargetExt ? `output.${itemTargetExt}` : 'output'
+                    );
+
+                    const itemPlan = buildActionPlan({
+                        action,
+                        inputPaths: [itemPath],
+                        stagingDir: itemStageDir,
+                        profileDir: '',
+                        stagingOut: itemStagingOut,
+                        timeoutSec: Math.floor(timeoutMs / 1000),
+                        availableTools,
+                    });
+
+                    if (itemPlan.stagedInputCopy) {
+                        const src = Gio.File.new_for_path(itemPath);
+                        const dst = Gio.File.new_for_path(itemPlan.stagedInputCopy);
+                        await src.copy_async(
+                            dst,
+                            Gio.FileCopyFlags.OVERWRITE,
+                            GLib.PRIORITY_DEFAULT,
+                            cancellable,
+                            null
+                        );
+                    }
+
+                    const res = await execCommand(itemPlan.argv, {cancellable, timeoutMs});
+                    if (!res.ok || res.exitStatus !== 0) {
+                        const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
+                        throw new Error(detail || `${itemPlan.tool} exited with status ${res.exitStatus}.`);
+                    }
+
+                    const producedSize = await getFileSizeAsync(itemPlan.expectedOutput, cancellable);
+                    if (producedSize <= 0)
+                        throw new Error(`Expected output was not produced or is empty (${itemPlan.tool}).`);
+
+                    const itemOutDir = itemMeta.dir || GLib.get_home_dir();
+                    if (!dirTakenCache.has(itemOutDir)) {
+                        const existing = await listDirectory(itemOutDir, cancellable).catch(() => []);
+                        dirTakenCache.set(itemOutDir, new Set(existing));
+                    }
+                    const takenSet = dirTakenCache.get(itemOutDir);
+                    const finalPath = buildOutputPath({
+                        inputPath: itemPath,
+                        outputDir: itemOutDir,
+                        operationType: 'same-format',
+                        targetExt: itemTargetExt,
+                        existingNames: takenSet,
+                        suffix,
+                        preferDirectConversionName: preferDirect,
+                    });
+
+                    if (!isSafeOutputPath(finalPath, inputPaths))
+                        throw new Error('Refused unsafe output path to protect original files.');
+
+                    const stagedFile = Gio.File.new_for_path(itemPlan.expectedOutput);
+                    const finalFile = Gio.File.new_for_path(finalPath);
+                    await stagedFile.copy_async(
+                        finalFile,
+                        Gio.FileCopyFlags.NONE,
+                        GLib.PRIORITY_DEFAULT,
+                        cancellable,
+                        null
+                    );
+
+                    takenSet.add(extractFileMetadata(finalPath).basename);
+                    outputPaths.push(finalPath);
+                }
+
+                return {
+                    ok: true,
+                    outputPaths,
+                    message: `Saved ${outputPaths.length} rotated images`,
+                };
+            }
+
             const firstMeta = extractFileMetadata(inputPaths[0]);
             const isMultiOp = action.action === 'archive' || action.action === 'merge-pdf';
             const operationType = action.action === 'archive'
@@ -616,6 +712,69 @@ export class FileProcessorService {
                 timeoutSec: Math.floor(timeoutMs / 1000),
                 availableTools,
             });
+
+            if (plan.strategy === 'pdf-split') {
+                const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+                if (!res.ok || res.exitStatus !== 0) {
+                    const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
+                    throw new Error(detail || `${plan.tool} exited with status ${res.exitStatus}.`);
+                }
+
+                const stagedEntries = await listDirectory(plan.stagingDir, cancellable);
+                const pageFiles = stagedEntries
+                    .filter(name => name.toLowerCase().endsWith('.pdf'))
+                    .sort((a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: 'base'}));
+
+                if (pageFiles.length === 0)
+                    throw new Error(`No split page files were produced (${plan.tool}).`);
+
+                const outputDir = firstMeta.dir || GLib.get_home_dir();
+                const existingNames = await listDirectory(outputDir, cancellable).catch(() => []);
+                const targetDir = buildSplitOutputDir({
+                    inputPath: inputPaths[0],
+                    outputDir,
+                    existingNames,
+                });
+
+                if (!isSafeOutputPath(targetDir, inputPaths))
+                    throw new Error('Refused unsafe output directory to protect original files.');
+
+                await ensureDirectoryAsync(targetDir, cancellable);
+
+                const outputPaths = [];
+                for (const pageName of pageFiles) {
+                    if (cancellable.is_cancelled())
+                        throw new Error('Cancelled');
+
+                    const stagedPagePath = joinPath(plan.stagingDir, pageName);
+                    const pageSize = await getFileSizeAsync(stagedPagePath, cancellable);
+                    if (pageSize <= 0)
+                        throw new Error(`Generated page file is empty (${pageName}).`);
+
+                    const finalPagePath = joinPath(targetDir, pageName);
+                    if (!isSafeOutputPath(finalPagePath, inputPaths))
+                        throw new Error('Refused unsafe output path to protect original files.');
+
+                    const srcFile = Gio.File.new_for_path(stagedPagePath);
+                    const dstFile = Gio.File.new_for_path(finalPagePath);
+                    await srcFile.copy_async(
+                        dstFile,
+                        Gio.FileCopyFlags.NONE,
+                        GLib.PRIORITY_DEFAULT,
+                        cancellable,
+                        null
+                    );
+                    outputPaths.push(finalPagePath);
+                }
+
+                const dirName = extractFileMetadata(targetDir).basename;
+                const pageWord = outputPaths.length === 1 ? 'page' : 'pages';
+                return {
+                    ok: true,
+                    outputPaths,
+                    message: `Split into ${outputPaths.length} ${pageWord} in ${dirName}`,
+                };
+            }
 
             if (plan.stagedInputCopy) {
                 const src = Gio.File.new_for_path(workPaths[0]);

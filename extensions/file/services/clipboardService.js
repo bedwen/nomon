@@ -13,7 +13,12 @@ import GObject from 'gi://GObject';
 const Meta = await import('gi://Meta').then(m => m.default).catch(() => null);
 const St = await import('gi://St').then(m => m.default).catch(() => null);
 
-import {parseUriArray, parseUriList} from '../logic/uriParser.js';
+import {
+    formatGnomeCopiedFiles,
+    formatUriList,
+    parseUriArray,
+    parseUriList,
+} from '../logic/uriParser.js';
 
 // Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
 // repository-tree fallback for direct GJS unit tests (tests/fileExtension.test.js).
@@ -629,6 +634,50 @@ export class ClipboardService {
     copyText(text) {
         if (!this._clipboard || typeof text !== 'string')
             return;
-        this._clipboard.set_text(St.ClipboardType.CLIPBOARD, text);
+        const clipboardType = St?.ClipboardType?.CLIPBOARD ?? 1;
+        this._clipboard.set_text(clipboardType, text);
+    }
+
+    /**
+     * Copies local file paths to the clipboard as `x-special/gnome-copied-files`
+     * via `St.Clipboard.set_content` (`GLib.Bytes`), falling back to a plain-text
+     * `text/uri-list` payload via `set_text` if `set_content` is unsupported.
+     *
+     * @param {string[]} paths
+     * @returns {boolean} True if at least one valid path was written to the clipboard.
+     */
+    copyFilePaths(paths) {
+        if (!this._clipboard)
+            return false;
+
+        const gnomePayload = formatGnomeCopiedFiles(paths, 'copy');
+        if (!gnomePayload)
+            return false;
+
+        const clipboardType = St?.ClipboardType?.CLIPBOARD ?? 1;
+
+        if (typeof this._clipboard.set_content === 'function') {
+            try {
+                const bytes = new GLib.Bytes(textEncoder.encode(gnomePayload));
+                this._clipboard.set_content(
+                    clipboardType,
+                    'x-special/gnome-copied-files',
+                    bytes
+                );
+                return true;
+            } catch {
+                // Fall back to plain-text URI list below
+            }
+        }
+
+        if (typeof this._clipboard.set_text === 'function') {
+            const uriList = formatUriList(paths).trimEnd();
+            if (!uriList)
+                return false;
+            this._clipboard.set_text(clipboardType, uriList);
+            return true;
+        }
+
+        return false;
     }
 }

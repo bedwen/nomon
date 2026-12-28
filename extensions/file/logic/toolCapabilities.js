@@ -41,7 +41,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
         fallbackBinary: 'convert',
         label: 'ImageMagick',
         packageHint: 'imagemagick',
-        purpose: 'Image conversion, resize, and optimization',
+        purpose: 'Image conversion, rotation, resize, and optimization',
     }),
     Object.freeze({
         id: 'img2pdf',
@@ -81,7 +81,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
         fallbackBinary: null,
         label: 'qpdf',
         packageHint: 'qpdf',
-        purpose: 'PDF merge, linearization, and lossless optimization',
+        purpose: 'PDF merge, split, rotate, linearization, and lossless optimization',
     }),
     Object.freeze({
         id: 'gs',
@@ -341,6 +341,71 @@ export function buildMenuSlices(
                 tool: availableTools?.img2pdf ? 'img2pdf' : 'cairo-pdf',
                 enabled: true,
                 missingPackage: null,
+            },
+            {
+                id: 'rotate-image-90-cw',
+                label: 'Rotate 90° CW',
+                action: 'rotate-image',
+                degrees: 90,
+                tool: 'magick',
+                enabled: hasMagick,
+                missingPackage: hasMagick ? null : 'imagemagick',
+            },
+            {
+                id: 'rotate-image-90-ccw',
+                label: 'Rotate 90° CCW',
+                action: 'rotate-image',
+                degrees: -90,
+                tool: 'magick',
+                enabled: hasMagick,
+                missingPackage: hasMagick ? null : 'imagemagick',
+            },
+            {
+                id: 'rotate-image-180',
+                label: 'Rotate 180°',
+                action: 'rotate-image',
+                degrees: 180,
+                tool: 'magick',
+                enabled: hasMagick,
+                missingPackage: hasMagick ? null : 'imagemagick',
+            }
+        );
+    } else if (info.allPdfs && info.count === 1) {
+        convertSubs.push(
+            {
+                id: 'pdf-split-pages',
+                label: 'Split Pages',
+                action: 'split-pdf',
+                tool: 'qpdf',
+                enabled: hasQpdf,
+                missingPackage: hasQpdf ? null : 'qpdf',
+            },
+            {
+                id: 'pdf-rotate-90-cw',
+                label: 'Rotate 90° CW',
+                action: 'rotate-pdf',
+                degrees: 90,
+                tool: 'qpdf',
+                enabled: hasQpdf,
+                missingPackage: hasQpdf ? null : 'qpdf',
+            },
+            {
+                id: 'pdf-rotate-90-ccw',
+                label: 'Rotate 90° CCW',
+                action: 'rotate-pdf',
+                degrees: -90,
+                tool: 'qpdf',
+                enabled: hasQpdf,
+                missingPackage: hasQpdf ? null : 'qpdf',
+            },
+            {
+                id: 'pdf-rotate-180',
+                label: 'Rotate 180°',
+                action: 'rotate-pdf',
+                degrees: 180,
+                tool: 'qpdf',
+                enabled: hasQpdf,
+                missingPackage: hasQpdf ? null : 'qpdf',
             }
         );
     } else if (info.allMedia) {
@@ -513,11 +578,12 @@ export function buildMenuSlices(
     ];
     const archiveEnabled = hasFiles && archiveSubs.some(s => s.enabled);
 
+    const isSinglePdf = info.allPdfs && info.count === 1;
     const slices = [
         {
             id: 'convert',
-            label: 'Convert',
-            iconName: 'document-export-symbolic',
+            label: isSinglePdf ? 'PDF' : 'Convert',
+            iconName: isSinglePdf ? 'document-edit-symbolic' : 'document-export-symbolic',
             enabled: convertEnabled,
             missingPackage: convertMissing,
             directAction: null,

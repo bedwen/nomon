@@ -7,26 +7,129 @@
  */
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 
 import {ClipboardService} from './services/clipboardService.js';
 import {DbusTriggerService} from './services/dbusTriggerService.js';
 import {FileKeybindingService} from './services/fileKeybindingService.js';
 import {FileProcessorService} from './services/fileProcessorService.js';
+import {FileRevealService} from './services/fileRevealService.js';
 import {ToolDetectorService} from './services/toolDetectorService.js';
 import {ToolUpdateNotifierService} from './services/toolUpdateNotifierService.js';
 import {TriggerService} from './services/triggerService.js';
 import {FileMenuController} from './ui/fileMenuController.js';
 
 export default class NomonFileExtension extends Extension {
+    _ensureNotificationSource() {
+        if (this._notificationSource && !isObjectDisposed(this._notificationSource))
+            return this._notificationSource;
+
+        const source = new MessageTray.Source({
+            title: 'Nomon File',
+            iconName: 'system-file-manager-symbolic',
+        });
+        this._notificationSource = source;
+        this._tracker.connect(source, 'destroy', () => {
+            if (this._notificationSource === source)
+                this._notificationSource = null;
+        });
+        Main.messageTray.add(source);
+        return source;
+    }
+
+    _notifyActionResult(result, {clipboard, fileReveal}) {
+        const outputPaths = Array.isArray(result?.outputPaths)
+            ? result.outputPaths.filter(p => typeof p === 'string' && p.length > 0)
+            : [];
+
+        if (outputPaths.length === 0) {
+            if (result?.checksum)
+                clipboard.copyText(result.checksum);
+            Main.notify('Nomon File', result?.message ?? 'Done');
+            return;
+        }
+
+        const tracker = this._tracker;
+        if (!tracker || tracker.disposed)
+            return;
+
+        try {
+            const source = this._ensureNotificationSource();
+            const notification = new MessageTray.Notification({
+                source,
+                title: 'Nomon File',
+                body: result.message,
+            });
+
+            notification.addAction('Show in Files', () => {
+                if (!tracker || tracker.disposed)
+                    return;
+                fileReveal.revealFiles(outputPaths).then(res => {
+                    if (tracker.disposed)
+                        return;
+                    if (!res.ok && res.reason !== 'disposed' && res.reason !== 'cancelled')
+                        Main.notifyError('Nomon File', res.message ?? 'Could not open file manager.');
+                }).catch(err => {
+                    if (!tracker.disposed)
+                        Main.notifyError('Nomon File', err?.message ?? String(err));
+                });
+            });
+
+            const copyLabel = outputPaths.length > 1 ? 'Copy Files' : 'Copy File';
+            notification.addAction(copyLabel, () => {
+                if (!tracker || tracker.disposed)
+                    return;
+                const cancellable = tracker.createCancellable();
+                fileReveal.filterExistingPaths(outputPaths, cancellable).then(existing => {
+                    if (tracker.disposed || cancellable.is_cancelled())
+                        return;
+                    if (existing.length === 0) {
+                        Main.notifyError(
+                            'Nomon File',
+                            outputPaths.length > 1
+                                ? 'The output files no longer exist.'
+                                : 'The output file no longer exists.'
+                        );
+                        return;
+                    }
+                    if (!clipboard.copyFilePaths(existing))
+                        Main.notifyError('Nomon File', 'Could not copy output file paths to clipboard.');
+                }).catch(err => {
+                    if (!tracker.disposed)
+                        Main.notifyError('Nomon File', err?.message ?? String(err));
+                }).finally(() => {
+                    tracker.releaseCancellable?.(cancellable);
+                });
+            });
+
+            source.addNotification(notification);
+        } catch {
+            Main.notify('Nomon File', result.message);
+        }
+    }
+
     enable() {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
+        this._notificationSource = null;
+        this._tracker.addCleanup(() => {
+            const source = this._notificationSource;
+            this._notificationSource = null;
+            if (source && !isObjectDisposed(source)) {
+                try {
+                    source.destroy();
+                } catch {
+                    // Already destroyed
+                }
+            }
+        });
 
         const toolDetector = new ToolDetectorService(this._tracker);
         const clipboard = new ClipboardService(this._tracker);
+        const fileReveal = new FileRevealService(this._tracker);
         const processor = new FileProcessorService(this._tracker, this._settings, toolDetector);
 
         // Warm tool cache asynchronously on idle after enable()
@@ -53,9 +156,7 @@ export default class NomonFileExtension extends Extension {
             executeAction: async (action, filePaths) => {
                 try {
                     const result = await processor.executeAction(action, filePaths);
-                    if (result.checksum)
-                        clipboard.copyText(result.checksum);
-                    Main.notify('Nomon File', result.message);
+                    this._notifyActionResult(result, {clipboard, fileReveal});
                 } catch (err) {
                     const message = err?.message ?? String(err);
                     Main.notifyError('Nomon File', message);
