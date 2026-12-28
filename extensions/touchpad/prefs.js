@@ -452,7 +452,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             hexpand: true,
         });
 
-        const getSurfaceConfig = () => resolveEffectiveSurfaceConfig({
+        const cachedSurfaceSettings = {
             edgeWidthPercent: settings.get_int('edge-width-percent'),
             deadzonePercent: settings.get_int('deadzone-percent'),
             gridLayout: settings.get_string('grid-layout'),
@@ -462,7 +462,46 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             bottomEdgeAction: settings.get_string('bottom-edge-action'),
             gridActions: settings.get_strv('grid-actions'),
             secondaryGridActions: settings.get_strv('secondary-grid-actions'),
-        }, {shiftActive: previewShiftLayer}).config;
+        };
+
+        const syncCachedSurfaceSetting = key => {
+            switch (key) {
+            case 'edge-width-percent':
+                cachedSurfaceSettings.edgeWidthPercent = settings.get_int('edge-width-percent');
+                break;
+            case 'deadzone-percent':
+                cachedSurfaceSettings.deadzonePercent = settings.get_int('deadzone-percent');
+                break;
+            case 'grid-layout':
+                cachedSurfaceSettings.gridLayout = settings.get_string('grid-layout');
+                break;
+            case 'left-edge-action':
+                cachedSurfaceSettings.leftEdgeAction = settings.get_string('left-edge-action');
+                break;
+            case 'right-edge-action':
+                cachedSurfaceSettings.rightEdgeAction = settings.get_string('right-edge-action');
+                break;
+            case 'top-edge-action':
+                cachedSurfaceSettings.topEdgeAction = settings.get_string('top-edge-action');
+                break;
+            case 'bottom-edge-action':
+                cachedSurfaceSettings.bottomEdgeAction = settings.get_string('bottom-edge-action');
+                break;
+            case 'grid-actions':
+                cachedSurfaceSettings.gridActions = settings.get_strv('grid-actions');
+                break;
+            case 'secondary-grid-actions':
+                cachedSurfaceSettings.secondaryGridActions = settings.get_strv('secondary-grid-actions');
+                break;
+            default:
+                break;
+            }
+        };
+
+        const getSurfaceConfig = () => resolveEffectiveSurfaceConfig(
+            cachedSurfaceSettings,
+            {shiftActive: previewShiftLayer}
+        ).config;
 
         drawingArea.set_draw_func((_area, cr, width, height) => {
             const pad = 10;
@@ -524,7 +563,8 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                     cr.selectFontFace('Sans', 0, 1);
                     cr.setFontSize(9.5);
                     const ext = cr.textExtents(text);
-                    cr.moveTo(ex + (ew - ext.width) / 2 - ext.x_bearing, ey + (eh + ext.height) / 2);
+                    const xBearing = ext.xBearing ?? ext.x_bearing ?? 0;
+                    cr.moveTo(ex + (ew - ext.width) / 2 - xBearing, ey + (eh + ext.height) / 2);
                     cr.showText(text);
                 }
             }
@@ -558,7 +598,8 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                 cr.selectFontFace('Sans', 0, 1);
                 cr.setFontSize(10);
                 const ext = cr.textExtents(label);
-                cr.moveTo(tx + (tw - ext.width) / 2 - ext.x_bearing, ty + (th + ext.height) / 2);
+                const xBearing = ext.xBearing ?? ext.x_bearing ?? 0;
+                cr.moveTo(tx + (tw - ext.width) / 2 - xBearing, ty + (th + ext.height) / 2);
                 cr.showText(label);
             }
 
@@ -861,14 +902,17 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
 
         syncTileRows();
         signalIds.push(settings.connect('changed::grid-layout', () => {
+            syncCachedSurfaceSetting('grid-layout');
             syncTileRows();
             drawingArea.queue_draw();
         }));
         signalIds.push(settings.connect('changed::grid-actions', () => {
+            syncCachedSurfaceSetting('grid-actions');
             syncTileRows();
             drawingArea.queue_draw();
         }));
         signalIds.push(settings.connect('changed::secondary-grid-actions', () => {
+            syncCachedSurfaceSetting('secondary-grid-actions');
             syncTileRows();
             drawingArea.queue_draw();
         }));
@@ -882,6 +926,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             'bottom-edge-action',
         ]) {
             signalIds.push(settings.connect(`changed::${key}`, () => {
+                syncCachedSurfaceSetting(key);
                 drawingArea.queue_draw();
             }));
         }

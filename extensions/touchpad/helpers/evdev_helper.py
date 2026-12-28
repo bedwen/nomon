@@ -16,11 +16,13 @@ import select
 import stat
 import struct
 import sys
+import time
 
 PROTOCOL_VERSION = 1
 MAX_CMD_LINE_BYTES = 4096
 INPUT_MAJOR = 13
 MAX_MT_SLOTS = 32
+MOVE_THROTTLE_INTERVAL_S = 0.016
 
 EVENT_NODE_RE = re.compile(r"^/dev/input/event[0-9]+$")
 
@@ -367,9 +369,11 @@ def _open_validated_node(path):
 class TouchpadSession:
     """Maintains multi-touch slot state and normalizes evdev frames."""
 
-    def __init__(self, fd, caps):
+    def __init__(self, fd, caps, clock=time.monotonic, move_throttle_s=MOVE_THROTTLE_INTERVAL_S):
         self.fd = fd
         self.caps = caps
+        self._clock = clock
+        self.move_throttle_s = max(0.0, float(move_throttle_s))
         self.name = caps["name"]
         self.num_slots = caps["num_slots"]
         self.slot_min = caps["slot_min"]
@@ -384,8 +388,11 @@ class TouchpadSession:
         self.btn_tool_quadtap = False
         self.dropping = False
         self.last_emitted_frame = None
+        self.last_emit_time = 0.0
+        self.pending_frame = None
         self._reset_state()
-        self.seed_state()
+        if self.fd is not None:
+            self.seed_state()
 
     def _reset_state(self):
         x_mid = (self.caps["x_min"] + self.caps["x_max"]) // 2
@@ -409,6 +416,8 @@ class TouchpadSession:
         self.btn_tool_tripletap = False
         self.btn_tool_quadtap = False
         self.last_emitted_frame = None
+        self.last_emit_time = 0.0
+        self.pending_frame = None
 
     def seed_state(self):
         """Seed key bits, active slot, and per-slot coordinates directly from the kernel."""
@@ -553,21 +562,72 @@ class TouchpadSession:
             "major": round(norm_major, 4),
         }
 
+    def record_emitted(self, frame):
+        self.last_emitted_frame = frame
+        self.last_emit_time = self._clock()
+        self.pending_frame = None
+
+    def pending_timeout(self):
+        if self.pending_frame is None:
+            return None
+        remaining = self.move_throttle_s - (self._clock() - self.last_emit_time)
+        return remaining if remaining > 0.0 else 0.0
+
+    def flush_pending(self, emit):
+        if self.pending_frame is None:
+            return
+        now = self._clock()
+        if (now - self.last_emit_time) < self.move_throttle_s:
+            return
+        frame = self.pending_frame
+        self.pending_frame = None
+        if frame != self.last_emitted_frame:
+            self.last_emitted_frame = frame
+            self.last_emit_time = now
+            emit(frame)
+
+    def _is_immediate_transition(self, frame):
+        prev = self.last_emitted_frame
+        if prev is None:
+            return True
+        return (
+            frame["touching"] != prev["touching"]
+            or frame["clicked"] != prev["clicked"]
+            or frame["fingers"] != prev["fingers"]
+            or frame["palm"] != prev["palm"]
+        )
+
     def process_event(self, ev_type, code, value, emit):
         if ev_type == EV_SYN:
             if code == SYN_DROPPED:
                 self.dropping = True
                 emit({"type": "reset"})
-                self.seed_state()
+                if self.fd is not None:
+                    self.seed_state()
+                else:
+                    self._reset_state()
                 return
             if code == SYN_REPORT:
                 if self.dropping:
                     self.dropping = False
-                    self.seed_state()
+                    if self.fd is not None:
+                        self.seed_state()
+                    else:
+                        self._reset_state()
                 frame = self.build_frame()
-                if frame != self.last_emitted_frame:
+                if frame == self.last_emitted_frame:
+                    self.pending_frame = None
+                    return
+                now = self._clock()
+                if self._is_immediate_transition(frame) or (
+                    now - self.last_emit_time
+                ) >= self.move_throttle_s:
                     self.last_emitted_frame = frame
+                    self.last_emit_time = now
+                    self.pending_frame = None
                     emit(frame)
+                else:
+                    self.pending_frame = frame
             return
 
         if self.dropping:
@@ -791,7 +851,7 @@ def main():
                 )
                 initial_frame = session.build_frame()
                 if initial_frame["touching"] or initial_frame["clicked"]:
-                    session.last_emitted_frame = initial_frame
+                    session.record_emitted(initial_frame)
                     emit(initial_frame)
             else:
                 emit(
@@ -814,8 +874,9 @@ def main():
             if session is not None and session.fd is not None:
                 read_fds.append(session.fd)
 
+            timeout = session.pending_timeout() if session is not None else None
             try:
-                readable, _, _ = select.select(read_fds, [], [])
+                readable, _, _ = select.select(read_fds, [], [], timeout)
             except InterruptedError:
                 continue
             except OSError as exc:
@@ -886,6 +947,9 @@ def main():
                             "reason": "device-disconnected",
                         }
                     )
+
+            if session is not None:
+                session.flush_pending(emit)
     except KeyboardInterrupt:
         pass
     finally:
