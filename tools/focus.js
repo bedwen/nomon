@@ -11,6 +11,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
@@ -22,6 +23,58 @@ import {FocusSessionFileService} from './focus/services/focusSessionFileService.
 import {LocalFocusTimerService} from './focus/services/localFocusTimerService.js';
 import {NomonFocusWindow} from './focus/ui/focusWindow.js';
 
+const FOCUS_SETTINGS_SCHEMA = 'org.gnome.shell.extensions.nomon-focus';
+
+function loadFocusSettings() {
+    try {
+        const defaultSource = Gio.SettingsSchemaSource.get_default();
+        const schema = defaultSource?.lookup(FOCUS_SETTINGS_SCHEMA, true);
+        if (schema)
+            return new Gio.Settings({settings_schema: schema});
+    } catch {
+        // Fall through to local schema lookup
+    }
+
+    const candidateDirs = [
+        GLib.build_filenamev([
+            GLib.get_user_data_dir(),
+            'gnome-shell',
+            'extensions',
+            'focus@nomon.local',
+            'schemas',
+        ]),
+    ];
+    try {
+        const [selfFile] = GLib.filename_from_uri(import.meta.url);
+        const selfDir = selfFile ? GLib.path_get_dirname(GLib.path_get_dirname(selfFile)) : null;
+        if (selfDir) {
+            candidateDirs.push(
+                GLib.build_filenamev([selfDir, 'dist', 'focus@nomon.local', 'schemas']),
+                GLib.build_filenamev([selfDir, 'extensions', 'focus', 'schemas'])
+            );
+        }
+    } catch {
+        // Ignore path resolution errors
+    }
+
+    for (const dir of candidateDirs) {
+        try {
+            const source = Gio.SettingsSchemaSource.new_from_directory(
+                dir,
+                Gio.SettingsSchemaSource.get_default(),
+                false
+            );
+            const schema = source?.lookup(FOCUS_SETTINGS_SCHEMA, false);
+            if (schema)
+                return new Gio.Settings({settings_schema: schema});
+        } catch {
+            // Schema directory missing or uncompiled
+        }
+    }
+
+    return null;
+}
+
 export class NomonFocusApp {
     constructor() {
         this._tracker = new ResourceTracker();
@@ -30,6 +83,8 @@ export class NomonFocusApp {
         this._localTimer = null;
         this._sessionStore = null;
         this._audio = null;
+        this._settings = null;
+        this._soundEnabled = false;
         this._reloadCancellable = null;
         this._reloadCoalesceId = 0;
 
@@ -143,6 +198,17 @@ export class NomonFocusApp {
             styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
 
         this._audio = new AmbientAudioService(this._tracker);
+        this._settings = loadFocusSettings();
+        this._soundEnabled = this._settings
+            ? Boolean(this._settings.get_boolean('sound-enabled'))
+            : false;
+
+        if (this._settings) {
+            this._tracker.connect(this._settings, 'changed::sound-enabled', () => {
+                this._soundEnabled = Boolean(this._settings.get_boolean('sound-enabled'));
+                this._window?.setSoundEnabled(this._soundEnabled);
+            });
+        }
 
         this._sessionStore = new FocusSessionFileService(this._tracker, {
             onChanged: () => this._reloadSessions(),
@@ -163,7 +229,8 @@ export class NomonFocusApp {
             },
             onPhaseFinished: ({finishedPhase}) => {
                 if (!this._dbus?.isConnected) {
-                    this._audio?.playCompletionChime();
+                    if (this._soundEnabled)
+                        this._audio?.playCompletionChime();
                     this._window?.showToast(`${getPhaseLabel(finishedPhase)} complete`);
                 }
             },
@@ -180,6 +247,8 @@ export class NomonFocusApp {
                 }
             },
             onStateChanged: state => {
+                if (typeof state?.soundEnabled === 'boolean')
+                    this._soundEnabled = state.soundEnabled;
                 this._window?.updateTimerState(state);
             },
             onSessionCompleted: () => {
@@ -196,6 +265,15 @@ export class NomonFocusApp {
                 onSkip: () => this._activeTimer?.skip(),
                 onSetPhase: phase => this._activeTimer?.setPhase(phase),
                 onSetTag: tag => this._activeTimer?.setTag(tag),
+                onToggleSound: enabled => {
+                    const next = Boolean(enabled);
+                    this._soundEnabled = next;
+                    this._window?.setSoundEnabled(next);
+                    if (this._settings && this._settings.get_boolean('sound-enabled') !== next)
+                        this._settings.set_boolean('sound-enabled', next);
+                    if (this._dbus?.isConnected)
+                        this._dbus.setSoundEnabled(next);
+                },
                 onSelectPreset: async presetId => {
                     const ok = await this._audio.setPreset(presetId);
                     if (!ok && presetId !== 'off' && !this._tracker.disposed)
@@ -209,6 +287,7 @@ export class NomonFocusApp {
         });
 
         this._attachWindowShortcuts(this._window);
+        this._window.setSoundEnabled(this._soundEnabled);
         this._window.updateTimerState(this._localTimer.getState());
         this._reloadSessions({immediate: true});
         this._window.present();

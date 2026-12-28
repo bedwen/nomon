@@ -124,6 +124,8 @@ export function validateFocusDbusStatePayload(rawJson) {
         sanitized.autoStartBreaks = parsed.autoStartBreaks;
     if (typeof parsed.autoStartFocus === 'boolean')
         sanitized.autoStartFocus = parsed.autoStartFocus;
+    if (typeof parsed.soundEnabled === 'boolean')
+        sanitized.soundEnabled = parsed.soundEnabled;
 
     return sanitized;
 }
@@ -371,5 +373,9 @@ export class FocusDbusClient {
 
     setPhase(phase) {
         return this._callBool('SetPhase', new GLib.Variant('(s)', [String(phase ?? 'focus')]));
+    }
+
+    setSoundEnabled(enabled) {
+        return this._callBool('SetSoundEnabled', new GLib.Variant('(b)', [Boolean(enabled)]));
     }
 }

@@ -235,6 +235,10 @@ button.nomon-focus-secondary-btn:hover {
     background-color: ${colors.surfaceControlHover};
 }
 
+button.nomon-focus-sound-muted {
+    color: ${colors.inkMuted};
+}
+
 button.nomon-focus-tag-chip {
     background-color: ${colors.surfaceControl};
     color: ${colors.inkSecondary};

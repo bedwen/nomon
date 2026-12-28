@@ -51,6 +51,10 @@ const DBUS_INTERFACE_XML = `
       <arg name="phase" type="s" direction="in"/>
       <arg name="ok" type="b" direction="out"/>
     </method>
+    <method name="SetSoundEnabled">
+      <arg name="enabled" type="b" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+    </method>
     <method name="OpenApp">
       <arg name="ok" type="b" direction="out"/>
     </method>
@@ -82,6 +86,7 @@ export class FocusDbusService {
         onSkip,
         onSetTag,
         onSetPhase,
+        onSetSoundEnabled,
         onOpenApp,
         onHostAnchor,
         autoExport = true,
@@ -97,6 +102,7 @@ export class FocusDbusService {
         this._onSkip = onSkip;
         this._onSetTag = onSetTag;
         this._onSetPhase = onSetPhase;
+        this._onSetSoundEnabled = onSetSoundEnabled;
         this._onOpenApp = onOpenApp;
         this._onHostAnchor = onHostAnchor;
         this._openAppCooldownMs = Number.isFinite(openAppCooldownMs) && openAppCooldownMs >= 0
@@ -150,6 +156,10 @@ export class FocusDbusService {
         if (!validPhase)
             return false;
         return Boolean(this._onSetPhase?.(validPhase));
+    }
+
+    SetSoundEnabled(enabled) {
+        return Boolean(this._onSetSoundEnabled?.(Boolean(enabled)));
     }
 
     OpenApp() {

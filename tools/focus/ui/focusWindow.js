@@ -38,6 +38,7 @@ export class NomonFocusWindow {
         this._presetSelectionSeq = 0;
         this._lastState = null;
         this._tagMenuScope = null;
+        this._soundEnabled = false;
 
         this._styleManager = Adw.StyleManager.get_default();
         this._themeState = resolveThemeState(this._styleManager);
@@ -235,6 +236,17 @@ export class NomonFocusWindow {
         });
         this._tracker.connect(this._skipBtn, 'clicked', () => this._callbacks.onSkip?.());
         controlsRow.append(this._skipBtn);
+
+        this._soundBtn = new Gtk.Button({
+            icon_name: 'audio-volume-muted-symbolic',
+            tooltip_text: 'Enable Completion Sound',
+            css_classes: ['nomon-focus-secondary-btn', 'nomon-focus-sound-muted'],
+        });
+        this._soundBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Enable completion sound']);
+        this._tracker.connect(this._soundBtn, 'clicked', () => {
+            this._callbacks.onToggleSound?.(!this._soundEnabled);
+        });
+        controlsRow.append(this._soundBtn);
 
         root.append(controlsRow);
 
@@ -658,6 +670,27 @@ export class NomonFocusWindow {
         const activeTag = (state.tag || 'Deep Work').trim() || 'Deep Work';
         if (activeTag !== this._selectedTag || !this._findExistingTag(activeTag))
             this._selectTag(activeTag, false);
+
+        if (typeof state.soundEnabled === 'boolean')
+            this.setSoundEnabled(state.soundEnabled);
+    }
+
+    setSoundEnabled(enabled) {
+        const next = Boolean(enabled);
+        this._soundEnabled = next;
+        if (!this._soundBtn)
+            return;
+
+        this._soundBtn.set_icon_name(
+            next ? 'audio-volume-high-symbolic' : 'audio-volume-muted-symbolic'
+        );
+        const label = next ? 'Mute completion sound' : 'Enable completion sound';
+        this._soundBtn.set_tooltip_text(next ? 'Mute Completion Sound' : 'Enable Completion Sound');
+        this._soundBtn.update_property([Gtk.AccessibleProperty.LABEL], [label]);
+        if (next)
+            this._soundBtn.remove_css_class('nomon-focus-sound-muted');
+        else
+            this._soundBtn.add_css_class('nomon-focus-sound-muted');
     }
 
     _clearBox(box) {

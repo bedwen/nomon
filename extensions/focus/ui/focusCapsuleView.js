@@ -38,12 +38,14 @@ export class FocusCapsuleView {
         onToggle,
         onSkip,
         onOpenApp,
+        onToggleSound,
     } = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._onToggle = onToggle;
         this._onSkip = onSkip;
         this._onOpenApp = onOpenApp;
+        this._onToggleSound = onToggleSound;
         this._destroyed = false;
         this._visible = false;
         this._transitionSeq = 0;
@@ -61,8 +63,10 @@ export class FocusCapsuleView {
             anchor: null,
         };
         this._inFullscreen = false;
+        this._locked = false;
 
         this._buildUi();
+        this._syncSoundButton();
 
         Main.layoutManager.addChrome(this._container, {
             affectsStruts: false,
@@ -71,6 +75,7 @@ export class FocusCapsuleView {
 
         this._tracker.connect(this._settings, 'changed::display-mode', () => this._syncPresentation());
         this._tracker.connect(this._settings, 'changed::top-margin', () => this._syncPosition(true));
+        this._tracker.connect(this._settings, 'changed::sound-enabled', () => this._syncSoundButton());
         if (Main.layoutManager)
             this._tracker.connect(Main.layoutManager, 'monitors-changed', () => this._syncPosition(true));
         try {
@@ -100,6 +105,7 @@ export class FocusCapsuleView {
             this._onToggle = null;
             this._onSkip = null;
             this._onOpenApp = null;
+            this._onToggleSound = null;
         });
     }
 
@@ -190,7 +196,50 @@ export class FocusCapsuleView {
         });
         actionsBox.add_child(this._skipBtn);
 
+        this._soundIcon = new St.Icon({
+            style_class: 'nomon-focus-icon',
+            icon_name: 'audio-volume-muted-symbolic',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._soundBtn = new St.Button({
+            style_class: 'nomon-focus-icon-btn nomon-focus-icon-btn-muted',
+            accessible_name: 'Enable completion sound',
+            child: this._soundIcon,
+            reactive: true,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._soundBtn, 'clicked', () => {
+            if (this._destroyed)
+                return;
+            if (this._onToggleSound) {
+                this._onToggleSound();
+            } else {
+                const current = Boolean(this._settings?.get_boolean('sound-enabled'));
+                this._settings?.set_boolean('sound-enabled', !current);
+            }
+        });
+        actionsBox.add_child(this._soundBtn);
+
         this._container.add_child(actionsBox);
+    }
+
+    _syncSoundButton() {
+        if (this._destroyed || isObjectDisposed(this._soundBtn) || isObjectDisposed(this._soundIcon))
+            return;
+
+        const enabled = Boolean(this._settings?.get_boolean('sound-enabled'));
+        this._soundIcon.icon_name = enabled
+            ? 'audio-volume-high-symbolic'
+            : 'audio-volume-muted-symbolic';
+        this._soundBtn.accessible_name = enabled
+            ? 'Mute completion sound'
+            : 'Enable completion sound';
+        if (enabled)
+            this._soundBtn.remove_style_class_name('nomon-focus-icon-btn-muted');
+        else
+            this._soundBtn.add_style_class_name('nomon-focus-icon-btn-muted');
     }
 
     _animationsEnabled() {
@@ -294,6 +343,34 @@ export class FocusCapsuleView {
         this._syncPresentation();
     }
 
+    updateLocked(locked) {
+        if (this._destroyed || isObjectDisposed(this._container))
+            return;
+
+        const next = Boolean(locked);
+        if (this._locked === next)
+            return;
+
+        this._locked = next;
+        if (next)
+            this._hideImmediate();
+        else
+            this._syncPresentation();
+    }
+
+    _hideImmediate() {
+        this._transitionSeq += 1;
+        this._visible = false;
+        if (isObjectDisposed(this._container))
+            return;
+        this._container.remove_all_transitions();
+        this._container.opacity = 0;
+        this._container.visible = false;
+        this._container.translation_x = 0;
+        this._container.scale_x = 1.0;
+        this._container.scale_y = 1.0;
+    }
+
     _syncPresentation() {
         if (this._destroyed || isObjectDisposed(this._container))
             return;
@@ -305,6 +382,7 @@ export class FocusCapsuleView {
             anchor: this._hostState.anchor,
             timerStatus: this._timerState.status,
             inFullscreen: this._inFullscreen,
+            locked: this._locked,
         });
 
         const modeChanged = mode !== this._lastMode;
