@@ -30,6 +30,7 @@ export class ClipController {
      * @param {() => boolean} deps.isAutoPasteEnabled
      * @param {(item: object) => Promise<void>} deps.onSelectItem
      * @param {(item: object) => void} deps.onTogglePin
+     * @param {(item: object, nextText: string) => object} [deps.onUpdateItemText]
      * @param {(item: object) => void} deps.onDeleteItem
      * @param {(item: object) => Promise<void>} deps.onSendToNomonFile
      * @param {(imageFile: string) => (string|null)} [deps.resolveImagePath]
@@ -75,6 +76,19 @@ export class ClipController {
                 this._deps.onTogglePin?.(item);
                 this.refresh();
             },
+            onUpdateItemText: (item, nextText) => {
+                const result = this._deps.onUpdateItemText?.(item, nextText) ?? {
+                    updated: false,
+                    merged: false,
+                    item: null,
+                    reason: 'not-found',
+                };
+                if (result.updated) {
+                    this._searchCache.reset();
+                    this.refresh();
+                }
+                return result;
+            },
             onDeleteItem: item => {
                 this._deps.onDeleteItem?.(item);
                 this.refresh();
@@ -106,7 +120,7 @@ export class ClipController {
             Clutter,
             actionMode: Shell.ActionMode.POPUP,
             dismissOnOutsidePress: true,
-            dismissOnEscape: true,
+            dismissOnEscape: false,
             dismissOnFocusLoss: true,
         });
 

@@ -10,6 +10,7 @@
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -24,11 +25,13 @@ import {
     mountTopChromeActor,
     observeStageScaleFactor,
 } from '../lib/shared/popupModal.js';
-import {parseColorLiteral} from '../logic/clipClassifier.js';
+import {formatFullPreviewText, parseColorLiteral} from '../logic/clipClassifier.js';
 import {
+    isEditableClipKind,
     resolveEmptyStateDetails,
     resolveEmptyStateMessage,
     resolveNextTabIndex,
+    resolveQuickSelectIndex,
 } from '../logic/clipStore.js';
 import {KIND_ICONS, resolveItemPreviewModel} from '../logic/imagePreview.js';
 import {computePaletteRect} from '../logic/paletteGeometry.js';
@@ -39,6 +42,27 @@ const INITIAL_RENDER_BATCH = 20;
 const RENDER_CHUNK_SIZE = 20;
 const THUMBNAIL_BATCH_SIZE = 4;
 const URI_CACHE_MAX_SIZE = 256;
+
+const QUICK_SELECT_KEY_DIGITS = new Map([
+    [Clutter.KEY_1, 1],
+    [Clutter.KEY_2, 2],
+    [Clutter.KEY_3, 3],
+    [Clutter.KEY_4, 4],
+    [Clutter.KEY_5, 5],
+    [Clutter.KEY_6, 6],
+    [Clutter.KEY_7, 7],
+    [Clutter.KEY_8, 8],
+    [Clutter.KEY_9, 9],
+    [Clutter.KEY_KP_1, 1],
+    [Clutter.KEY_KP_2, 2],
+    [Clutter.KEY_KP_3, 3],
+    [Clutter.KEY_KP_4, 4],
+    [Clutter.KEY_KP_5, 5],
+    [Clutter.KEY_KP_6, 6],
+    [Clutter.KEY_KP_7, 7],
+    [Clutter.KEY_KP_8, 8],
+    [Clutter.KEY_KP_9, 9],
+]);
 
 const FILTER_TABS = [
     {id: 'all', label: 'All'},
@@ -79,6 +103,36 @@ function formatMeta(item) {
     return parts.join(' · ');
 }
 
+function formatImageDimensionsMeta(item) {
+    const parts = [];
+    if (Number.isFinite(item?.imageWidth) && item.imageWidth > 0 &&
+        Number.isFinite(item?.imageHeight) && item.imageHeight > 0) {
+        parts.push(`${item.imageWidth} × ${item.imageHeight} px`);
+    } else {
+        parts.push('PNG image');
+    }
+    if (Number.isFinite(item?.byteSize) && item.byteSize > 0) {
+        parts.push(item.byteSize >= 1024
+            ? `${Math.max(1, Math.round(item.byteSize / 1024))} KB`
+            : `${item.byteSize} B`);
+    }
+    return parts.join(' · ');
+}
+
+function formatDetailKindLabel(kind) {
+    if (kind === 'url')
+        return 'Link';
+    if (kind === 'color')
+        return 'Color';
+    if (kind === 'code')
+        return 'Code';
+    if (kind === 'files')
+        return 'Files';
+    if (kind === 'image')
+        return 'Image';
+    return 'Text';
+}
+
 export class ClipPaletteView {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
@@ -87,6 +141,7 @@ export class ClipPaletteView {
      * @param {(tab: string) => void} callbacks.onTabChanged
      * @param {(item: object) => void} callbacks.onSelectItem
      * @param {(item: object) => void} callbacks.onTogglePin
+     * @param {(item: object, nextText: string) => object} [callbacks.onUpdateItemText]
      * @param {(item: object) => void} callbacks.onDeleteItem
      * @param {(item: object) => void} callbacks.onSendToNomonFile
      * @param {(imageFile: string) => (string|null)} [callbacks.resolveImagePath]
@@ -109,6 +164,8 @@ export class ClipPaletteView {
         this._clearArmTimerId = 0;
         this._searchDebounceId = 0;
         this._suppressSearchSignal = false;
+        this._panelMode = null; // null | 'preview' | 'edit'
+        this._panelItemId = null;
         this._renderGen = 0;
         this._pendingThumbs = [];
         this._thumbHydrationScheduled = false;
@@ -252,6 +309,184 @@ export class ClipPaletteView {
         this._scrollView.set_child(this._listBox);
         this._root.add_child(this._scrollView);
 
+        // Expandable inline preview & edit panel
+        this._detailPanel = new St.BoxLayout({
+            style_class: 'nomon-clip-detail',
+            orientation: Clutter.Orientation.VERTICAL,
+            visible: false,
+            x_expand: true,
+        });
+
+        const detailHeader = new St.BoxLayout({
+            style_class: 'nomon-clip-detail-header',
+            orientation: Clutter.Orientation.HORIZONTAL,
+            x_expand: true,
+        });
+        this._detailTitle = new St.Label({
+            style_class: 'nomon-clip-detail-title',
+            text: '',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        detailHeader.add_child(this._detailTitle);
+
+        const detailActions = new St.BoxLayout({
+            style_class: 'nomon-clip-detail-actions',
+            orientation: Clutter.Orientation.HORIZONTAL,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._detailEditBtn = new St.Button({
+            style_class: 'nomon-clip-detail-btn',
+            accessible_name: 'Edit clipboard entry',
+            label: 'Edit',
+            can_focus: true,
+            reactive: true,
+            visible: false,
+        });
+        this._tracker.connect(this._detailEditBtn, 'clicked', () => {
+            const item = this._getPanelItem();
+            if (item && isEditableClipKind(item.kind))
+                this._openEditPanel(item);
+        });
+        detailActions.add_child(this._detailEditBtn);
+
+        this._detailCancelBtn = new St.Button({
+            style_class: 'nomon-clip-detail-btn',
+            accessible_name: 'Cancel editing',
+            label: 'Cancel',
+            can_focus: true,
+            reactive: true,
+            visible: false,
+        });
+        this._tracker.connect(this._detailCancelBtn, 'clicked', () => {
+            this._closeDetailPanel(true);
+        });
+        detailActions.add_child(this._detailCancelBtn);
+
+        this._detailSaveBtn = new St.Button({
+            style_class: 'nomon-clip-detail-btn nomon-clip-detail-btn-primary',
+            accessible_name: 'Save edited entry',
+            label: 'Save',
+            can_focus: true,
+            reactive: true,
+            visible: false,
+        });
+        this._tracker.connect(this._detailSaveBtn, 'clicked', () => {
+            this._saveInlineEdit();
+        });
+        detailActions.add_child(this._detailSaveBtn);
+
+        this._detailCloseBtn = new St.Button({
+            style_class: 'nomon-clip-row-btn',
+            accessible_name: 'Close preview panel',
+            can_focus: true,
+            reactive: true,
+            child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 14}),
+        });
+        this._tracker.connect(this._detailCloseBtn, 'clicked', () => {
+            this._closeDetailPanel(true);
+        });
+        detailActions.add_child(this._detailCloseBtn);
+
+        detailHeader.add_child(detailActions);
+        this._detailPanel.add_child(detailHeader);
+
+        this._detailFeedback = new St.Label({
+            style_class: 'nomon-clip-detail-feedback',
+            text: '',
+            visible: false,
+            x_expand: true,
+        });
+        this._detailFeedback.clutter_text.line_wrap = true;
+        this._detailFeedback.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        this._detailPanel.add_child(this._detailFeedback);
+
+        // Preview body: scrollable plain-text label (never Pango markup)
+        this._detailPreviewScroll = new St.ScrollView({
+            style_class: 'nomon-clip-detail-scroll',
+            overlay_scrollbars: true,
+            x_expand: true,
+            visible: false,
+        });
+        const previewTextContainer = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+        this._detailPreviewText = new St.Label({
+            style_class: 'nomon-clip-detail-text',
+            text: '',
+            x_expand: true,
+        });
+        this._detailPreviewText.clutter_text.line_wrap = true;
+        this._detailPreviewText.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        this._detailPreviewText.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        previewTextContainer.add_child(this._detailPreviewText);
+        this._detailPreviewScroll.set_child(previewTextContainer);
+        this._detailPanel.add_child(this._detailPreviewScroll);
+
+        // Preview body: scaled image preview with pixel dimensions
+        this._detailImageBox = new St.BoxLayout({
+            style_class: 'nomon-clip-detail-image-box',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_align: Clutter.ActorAlign.CENTER,
+            x_expand: true,
+            visible: false,
+        });
+        this._detailImage = new St.Widget({
+            style_class: 'nomon-clip-detail-image',
+            x_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._detailImageFallback = new St.Icon({
+            icon_name: KIND_ICONS.image,
+            style_class: 'nomon-clip-detail-image-fallback',
+            x_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._detailImageMeta = new St.Label({
+            style_class: 'nomon-clip-detail-image-meta',
+            text: '',
+            x_align: Clutter.ActorAlign.CENTER,
+        });
+        this._detailImageBox.add_child(this._detailImage);
+        this._detailImageBox.add_child(this._detailImageFallback);
+        this._detailImageBox.add_child(this._detailImageMeta);
+        this._detailPanel.add_child(this._detailImageBox);
+
+        // Edit body: scrollable multi-line text editor
+        this._detailEditScroll = new St.ScrollView({
+            style_class: 'nomon-clip-detail-edit-scroll',
+            overlay_scrollbars: true,
+            x_expand: true,
+            visible: false,
+        });
+        const editContainer = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+        this._editEntry = new St.Entry({
+            style_class: 'nomon-clip-detail-editor',
+            can_focus: true,
+            track_hover: true,
+            x_expand: true,
+        });
+        this._editEntry.clutter_text.single_line_mode = false;
+        this._editEntry.clutter_text.activatable = false;
+        this._editEntry.clutter_text.line_wrap = true;
+        this._editEntry.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        editContainer.add_child(this._editEntry);
+        this._detailEditScroll.set_child(editContainer);
+        this._detailPanel.add_child(this._detailEditScroll);
+
+        this._tracker.connect(this._editEntry.clutter_text, 'text-changed', () => {
+            this._setDetailFeedback('');
+        });
+        this._tracker.connect(this._editEntry.clutter_text, 'key-press-event', (_actor, event) =>
+            this._onEditKeyPress(event));
+
+        this._root.add_child(this._detailPanel);
+
         // Footer hint bar
         const footer = new St.BoxLayout({
             style_class: 'nomon-clip-footer',
@@ -264,11 +499,23 @@ export class ClipPaletteView {
         footer.add_child(this._primaryHint);
         footer.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
+            text: 'Ctrl+1-9 Quick',
+        }));
+        footer.add_child(new St.Label({
+            style_class: 'nomon-clip-hint',
+            text: 'Ctrl+Space Preview',
+        }));
+        footer.add_child(new St.Label({
+            style_class: 'nomon-clip-hint',
+            text: 'F2 Edit',
+        }));
+        footer.add_child(new St.Label({
+            style_class: 'nomon-clip-hint',
             text: 'Ctrl+P Pin',
         }));
         footer.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
-            text: 'Ctrl+Del Remove',
+            text: 'Ctrl+Del Del',
         }));
         footer.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
@@ -423,11 +670,164 @@ export class ClipPaletteView {
         return uri;
     }
 
+    _getPanelItem() {
+        if (!this._panelItemId)
+            return null;
+        return this._items.find(entry => entry && entry.id === this._panelItemId) ?? null;
+    }
+
+    _setDetailFeedback(message) {
+        if (!this._detailFeedback)
+            return;
+        const text = typeof message === 'string' ? message.trim() : '';
+        this._detailFeedback.set_text(text);
+        this._detailFeedback.visible = text.length > 0;
+    }
+
+    _openPreviewPanel(item) {
+        if (!item || !this._detailPanel)
+            return;
+
+        this._setClearArmed(false);
+        this._panelMode = 'preview';
+        this._panelItemId = item.id;
+        this._setDetailFeedback('');
+
+        this._detailTitle.set_text(`Preview · ${formatDetailKindLabel(item.kind)}`);
+        this._detailEditBtn.visible = isEditableClipKind(item.kind);
+        this._detailCancelBtn.visible = false;
+        this._detailSaveBtn.visible = false;
+        this._detailEditScroll.visible = false;
+
+        if (item.kind === 'image') {
+            this._detailPreviewScroll.visible = false;
+            this._detailImageBox.visible = true;
+            const preview = resolveItemPreviewModel(item, {
+                resolveImagePath: this._callbacks.resolveImagePath,
+                pathToFileUri: imagePath => this._cachedPathToFileUri(imagePath),
+            });
+            if (preview.type === 'image') {
+                this._detailImage.set_style(preview.style);
+                this._detailImage.visible = true;
+                this._detailImageFallback.visible = false;
+            } else {
+                this._detailImage.set_style(null);
+                this._detailImage.visible = false;
+                this._detailImageFallback.visible = true;
+            }
+            this._detailImageMeta.set_text(formatImageDimensionsMeta(item));
+        } else {
+            this._detailImageBox.visible = false;
+            this._detailImage.set_style(null);
+            this._detailPreviewScroll.visible = true;
+            const rawContent = item.kind === 'files'
+                ? ((Array.isArray(item.uris) && item.uris.length > 0)
+                    ? item.uris.join('\n')
+                    : (item.preview || item.text || ''))
+                : (item.text || item.preview || '');
+            const formatted = formatFullPreviewText(rawContent);
+            this._detailPreviewText.set_text(formatted.text);
+        }
+
+        this._detailPanel.visible = true;
+    }
+
+    _togglePreviewPanel(item) {
+        if (!item)
+            return;
+        if (this._panelMode === 'preview' && this._panelItemId === item.id) {
+            this._closeDetailPanel(true);
+            return;
+        }
+        this._openPreviewPanel(item);
+    }
+
+    _openEditPanel(item) {
+        if (!item || !isEditableClipKind(item.kind) || !this._detailPanel)
+            return;
+
+        this._setClearArmed(false);
+        this._panelMode = 'edit';
+        this._panelItemId = item.id;
+        this._setDetailFeedback('');
+
+        this._detailTitle.set_text(`Edit · ${formatDetailKindLabel(item.kind)} (Ctrl+Enter Save)`);
+        this._detailEditBtn.visible = false;
+        this._detailCancelBtn.visible = true;
+        this._detailSaveBtn.visible = true;
+        this._detailPreviewScroll.visible = false;
+        this._detailImageBox.visible = false;
+        this._detailImage.set_style(null);
+        this._detailEditScroll.visible = true;
+        this._editEntry.set_text(item.text || '');
+        this._detailPanel.visible = true;
+
+        try {
+            this._editEntry.grab_key_focus();
+        } catch {
+            // Headless safety
+        }
+    }
+
+    _closeDetailPanel(refocusSearch = false) {
+        this._panelMode = null;
+        this._panelItemId = null;
+        this._setDetailFeedback('');
+        if (this._detailPanel)
+            this._detailPanel.visible = false;
+        if (this._detailPreviewScroll)
+            this._detailPreviewScroll.visible = false;
+        if (this._detailImageBox)
+            this._detailImageBox.visible = false;
+        if (this._detailImage) {
+            this._detailImage.set_style(null);
+            this._detailImage.visible = false;
+        }
+        if (this._detailEditScroll)
+            this._detailEditScroll.visible = false;
+        if (refocusSearch)
+            this._focusSearchEntry();
+    }
+
+    _saveInlineEdit() {
+        if (this._panelMode !== 'edit')
+            return;
+        const item = this._getPanelItem();
+        if (!item) {
+            this._closeDetailPanel(true);
+            return;
+        }
+
+        const nextText = this._editEntry?.get_text?.() ?? '';
+        const result = this._callbacks.onUpdateItemText?.(item, nextText);
+        if (!result?.updated) {
+            if (result?.reason === 'empty')
+                this._setDetailFeedback('Cannot save empty or whitespace-only text. Enter text or press Esc to cancel.');
+            else
+                this._setDetailFeedback('Could not update this clipboard entry.');
+            try {
+                this._editEntry?.grab_key_focus();
+            } catch {
+                // Headless safety
+            }
+            return;
+        }
+
+        const updatedId = result.item?.id ?? item.id;
+        this._closeDetailPanel(true);
+        const nextIdx = this._items.findIndex(entry => entry && entry.id === updatedId);
+        if (nextIdx !== -1) {
+            this._selectedIndex = nextIdx;
+            this._syncSelectionClasses();
+        }
+    }
+
     open(workArea, {incognito = false, autoPaste = false} = {}) {
         this._lastWorkArea = workArea;
         this._selectedIndex = 0;
         this._cancelSearchDebounce();
         this._setClearArmed(false);
+        this._closeDetailPanel(false);
         this._applyLayout(workArea);
         this._suppressSearchSignal = true;
         try {
@@ -450,6 +850,7 @@ export class ClipPaletteView {
     close() {
         this._cancelSearchDebounce();
         this._setClearArmed(false);
+        this._closeDetailPanel(false);
         if (!this._visible)
             return;
 
@@ -521,6 +922,8 @@ export class ClipPaletteView {
         this._selectedIndex = Math.min(this._selectedIndex, Math.max(0, this._items.length - 1));
 
         if (this._items.length === 0) {
+            if (this._panelMode !== null)
+                this._closeDetailPanel(false);
             const activeQuery = query !== null ? query : (this._searchEntry?.get_text?.() ?? '');
             const activeTab = tab !== null ? tab : this._activeTab;
             const emptyState = resolveEmptyStateDetails({
@@ -561,6 +964,14 @@ export class ClipPaletteView {
 
         if (initialCount < this._items.length)
             this._scheduleRemainingRows(gen);
+
+        if (this._panelMode !== null) {
+            const panelItem = this._getPanelItem();
+            if (!panelItem)
+                this._closeDetailPanel(false);
+            else if (this._panelMode === 'preview')
+                this._openPreviewPanel(panelItem);
+        }
     }
 
     _appendRowRange(startIndex, endIndex) {
@@ -647,6 +1058,15 @@ export class ClipPaletteView {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
+        // Compact quick-select index badge (1-9) for the first nine rows
+        if (index < 9) {
+            itemMain.add_child(new St.Label({
+                style_class: 'nomon-clip-item-index',
+                text: String(index + 1),
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+        }
+
         // Leading swatch (colors), thumbnail (images), or symbolic icon
         const preview = resolveItemPreviewModel(item, {
             resolveImagePath: this._callbacks.resolveImagePath,
@@ -716,6 +1136,36 @@ export class ClipPaletteView {
             orientation: Clutter.Orientation.HORIZONTAL,
             y_align: Clutter.ActorAlign.CENTER,
         });
+
+        const previewBtn = new St.Button({
+            style_class: 'nomon-clip-row-btn',
+            accessible_name: 'Toggle full preview',
+            can_focus: false,
+            reactive: true,
+            child: new St.Icon({icon_name: 'view-reveal-symbolic', icon_size: 14}),
+        });
+        this._rowScope.connect(previewBtn, 'clicked', () => {
+            this._selectedIndex = index;
+            this._syncSelectionClasses();
+            this._togglePreviewPanel(item);
+        });
+        actions.add_child(previewBtn);
+
+        if (isEditableClipKind(item.kind)) {
+            const editBtn = new St.Button({
+                style_class: 'nomon-clip-row-btn',
+                accessible_name: 'Edit item',
+                can_focus: false,
+                reactive: true,
+                child: new St.Icon({icon_name: 'document-edit-symbolic', icon_size: 14}),
+            });
+            this._rowScope.connect(editBtn, 'clicked', () => {
+                this._selectedIndex = index;
+                this._syncSelectionClasses();
+                this._openEditPanel(item);
+            });
+            actions.add_child(editBtn);
+        }
 
         const pinBtn = new St.Button({
             style_class: item.pinned
@@ -850,8 +1300,8 @@ export class ClipPaletteView {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _onKeyPress(event) {
-        if (!this._visible)
+    _onEditKeyPress(event) {
+        if (!this._visible || this._panelMode !== 'edit')
             return Clutter.EVENT_PROPAGATE;
 
         const sym = event.get_key_symbol();
@@ -859,6 +1309,33 @@ export class ClipPaletteView {
         const ctrl = Boolean(state & Clutter.ModifierType.CONTROL_MASK);
 
         if (sym === Clutter.KEY_Escape) {
+            this._closeDetailPanel(true);
+            return Clutter.EVENT_STOP;
+        }
+
+        if (ctrl && (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter)) {
+            this._saveInlineEdit();
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _onKeyPress(event) {
+        if (!this._visible)
+            return Clutter.EVENT_PROPAGATE;
+
+        const sym = event.get_key_symbol();
+        const state = event.get_state();
+        const ctrl = Boolean(state & Clutter.ModifierType.CONTROL_MASK);
+        const alt = Boolean(state & Clutter.ModifierType.MOD1_MASK);
+        const superMod = Boolean(state & Clutter.ModifierType.SUPER_MASK);
+
+        if (sym === Clutter.KEY_Escape) {
+            if (this._panelMode !== null) {
+                this._closeDetailPanel(true);
+                return Clutter.EVENT_STOP;
+            }
             if (this._clearArmed) {
                 this._setClearArmed(false);
                 return Clutter.EVENT_STOP;
@@ -867,15 +1344,60 @@ export class ClipPaletteView {
             return Clutter.EVENT_STOP;
         }
 
+        // While editing inline, prevent palette navigation and quick-select
+        // shortcuts from hijacking text input.
+        if (this._panelMode === 'edit') {
+            if (ctrl && (sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter)) {
+                this._saveInlineEdit();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        // Numeric quick-select: Ctrl+1..9 (top row and numpad)
+        if (ctrl && !alt && !superMod) {
+            const quickDigit = QUICK_SELECT_KEY_DIGITS.get(sym);
+            if (quickDigit !== undefined) {
+                const targetIndex = resolveQuickSelectIndex(quickDigit, this._items.length);
+                if (targetIndex !== -1) {
+                    this._setClearArmed(false);
+                    this._selectedIndex = targetIndex;
+                    this._syncSelectionClasses();
+                    const targetItem = this._items[targetIndex];
+                    if (targetItem)
+                        this._callbacks.onSelectItem?.(targetItem);
+                }
+                return Clutter.EVENT_STOP;
+            }
+
+            if (sym === Clutter.KEY_space && this._items.length > 0) {
+                const item = this._items[this._selectedIndex];
+                if (item)
+                    this._togglePreviewPanel(item);
+                return Clutter.EVENT_STOP;
+            }
+        }
+
+        if (sym === Clutter.KEY_F2 && this._items.length > 0) {
+            const item = this._items[this._selectedIndex];
+            if (item && isEditableClipKind(item.kind))
+                this._openEditPanel(item);
+            return Clutter.EVENT_STOP;
+        }
+
         if (sym === Clutter.KEY_Down && this._items.length > 0) {
             this._selectedIndex = Math.min(this._items.length - 1, this._selectedIndex + 1);
             this._syncSelectionClasses();
+            if (this._panelMode === 'preview')
+                this._openPreviewPanel(this._items[this._selectedIndex]);
             return Clutter.EVENT_STOP;
         }
 
         if (sym === Clutter.KEY_Up && this._items.length > 0) {
             this._selectedIndex = Math.max(0, this._selectedIndex - 1);
             this._syncSelectionClasses();
+            if (this._panelMode === 'preview')
+                this._openPreviewPanel(this._items[this._selectedIndex]);
             return Clutter.EVENT_STOP;
         }
 
@@ -907,6 +1429,7 @@ export class ClipPaletteView {
         this._visible = false;
         this._cancelSearchDebounce();
         this._setClearArmed(false);
+        this._closeDetailPanel(false);
         this._renderGen++;
         this._pendingThumbs = [];
         this._thumbHydrationScheduled = false;
@@ -925,6 +1448,21 @@ export class ClipPaletteView {
         this._incognitoBanner = null;
         this._scrollView = null;
         this._listBox = null;
+        this._detailPanel = null;
+        this._detailTitle = null;
+        this._detailEditBtn = null;
+        this._detailCancelBtn = null;
+        this._detailSaveBtn = null;
+        this._detailCloseBtn = null;
+        this._detailFeedback = null;
+        this._detailPreviewScroll = null;
+        this._detailPreviewText = null;
+        this._detailImageBox = null;
+        this._detailImage = null;
+        this._detailImageFallback = null;
+        this._detailImageMeta = null;
+        this._detailEditScroll = null;
+        this._editEntry = null;
         this._primaryHint = null;
         this._lastWorkArea = null;
         this._rowActors = [];
