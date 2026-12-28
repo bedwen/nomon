@@ -5,6 +5,12 @@
     <value nick="integrated" value="1"/>
   </enum>
 
+  <enum id="org.gnome.shell.extensions.nomon-focus.BreakAlertMode">
+    <value nick="overlay" value="0"/>
+    <value nick="banner" value="1"/>
+    <value nick="none" value="2"/>
+  </enum>
+
   <schema id="org.gnome.shell.extensions.nomon-focus"
           path="/org/gnome/shell/extensions/nomon-focus/">
     <key name="display-mode" enum="org.gnome.shell.extensions.nomon-focus.DisplayMode">
@@ -60,7 +66,7 @@
     </key>
 
     <key name="sound-enabled" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Completion Sound</summary>
       <description>Play a sound effect when a focus or break phase completes.</description>
     </key>
@@ -69,6 +75,24 @@
       <default>true</default>
       <summary>Phase Notifications</summary>
       <description>Show a desktop notification when a focus or break phase completes.</description>
+    </key>
+
+    <key name="break-alert-mode" enum="org.gnome.shell.extensions.nomon-focus.BreakAlertMode">
+      <default>'overlay'</default>
+      <summary>Break Alert Style</summary>
+      <description>Choose how break alerts appear when a focus session finishes: full-screen overlay, compact banner, or off.</description>
+    </key>
+
+    <key name="pause-on-lockscreen" type="b">
+      <default>false</default>
+      <summary>Pause Timer on Lockscreen</summary>
+      <description>Automatically pause a running timer when the screen locks instead of keeping it ticking.</description>
+    </key>
+
+    <key name="auto-resume-after-unlock" type="b">
+      <default>false</default>
+      <summary>Auto-resume After Unlock</summary>
+      <description>Automatically resume a timer after unlocking only when it was paused by the lockscreen.</description>
     </key>
 
     <key name="default-tag" type="s">
@@ -82,6 +106,12 @@
       <default>6</default>
       <summary>Standalone Top Margin</summary>
       <description>Vertical gap below the top panel in standalone fallback mode (pixels).</description>
+    </key>
+
+    <key name="setup-completed" type="b">
+      <default>false</default>
+      <summary>First-Run Setup Completed</summary>
+      <description>Whether the Nomon Focus first-run setup wizard has been completed or skipped.</description>
     </key>
 
     <key name="toggle-focus-shortcut" type="as">

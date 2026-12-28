@@ -113,6 +113,7 @@ function runMake(xdgDataHome, distDir, ...args) {
     return execCommand([
         '/usr/bin/env',
         `XDG_DATA_HOME=${xdgDataHome}`,
+        `NOMON_BIN_DIR=${GLib.build_filenamev([xdgDataHome, 'bin'])}`,
         `DIST_DIR=${distDir}`,
         'make',
         '-C',
@@ -126,6 +127,7 @@ function runBuildSh(xdgDataHome, distDir, ...args) {
     return execCommand([
         '/usr/bin/env',
         `XDG_DATA_HOME=${xdgDataHome}`,
+        `NOMON_BIN_DIR=${GLib.build_filenamev([xdgDataHome, 'bin'])}`,
         `DIST_DIR=${distDir}`,
         BUILD_SH,
         ...args,
@@ -140,6 +142,16 @@ describe('Build & Selective Install CLI', () => {
             const res = await runMake(tmpDir, tmpDist, 'install');
             assertEqual(res.ok, true, `make install failed: ${res.stderr}`);
             assertDeepEqual(listInstalledUuids(tmpDir), CORE_UUIDS);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpDir, 'bin', 'nomon-focus'])).query_exists(null),
+                true,
+                'Default core make install must register nomon-focus wrapper'
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpDir, 'applications', 'local.nomon.Focus.desktop'])).query_exists(null),
+                true,
+                'Default core make install must register local.nomon.Focus.desktop'
+            );
             assert(
                 res.stdout.includes('Skipping experimental extension by default: salah'),
                 `Expected skip message for salah, got:\n${res.stdout}`
@@ -170,6 +182,11 @@ describe('Build & Selective Install CLI', () => {
             const res = await runMake(tmpDir, tmpDist, 'install', 'EXT=salah');
             assertEqual(res.ok, true, `make install EXT=salah failed: ${res.stderr}`);
             assertDeepEqual(listInstalledUuids(tmpDir), ['salah@nomon.local']);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpDir, 'applications', 'local.nomon.Focus.desktop'])).query_exists(null),
+                false,
+                'Installing only salah must not register local.nomon.Focus.desktop'
+            );
         } finally {
             removeDirRecursive(tmpDir);
             removeDirRecursive(tmpDist);
@@ -256,6 +273,20 @@ describe('Build & Selective Install CLI', () => {
                 linkExists = false;
             }
             assertEqual(linkExists, false, 'Expected broken symlink to be removed by --uninstall');
+
+            // Uninstalling focus also cleans up the Focus desktop launcher and wrapper
+            const focusUninstall = await runBuildSh(tmpDir, tmpDist, '--uninstall', '--', 'focus');
+            assertEqual(focusUninstall.ok, true, `uninstall focus failed: ${focusUninstall.stderr}`);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpDir, 'bin', 'nomon-focus'])).query_exists(null),
+                false,
+                'Uninstalling focus must remove nomon-focus wrapper'
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([tmpDir, 'applications', 'local.nomon.Focus.desktop'])).query_exists(null),
+                false,
+                'Uninstalling focus must remove local.nomon.Focus.desktop'
+            );
         } finally {
             removeDirRecursive(tmpDir);
             removeDirRecursive(tmpDist);

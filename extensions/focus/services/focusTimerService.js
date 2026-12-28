@@ -31,6 +31,7 @@ const WATCHED_KEYS = [
     'default-tag',
     'display-mode',
     'auto-dnd',
+    'sound-enabled',
 ];
 
 export class FocusTimerService {
@@ -52,6 +53,7 @@ export class FocusTimerService {
         this._cachedConfig = null;
         this._cachedDisplayMode = 'companion';
         this._cachedAutoDnd = true;
+        this._cachedSoundEnabled = false;
         this._refreshSettingsCache();
 
         this._state = createInitialTimerState(this._cachedConfig);
@@ -87,6 +89,7 @@ export class FocusTimerService {
         };
         this._cachedDisplayMode = this._settings.get_string('display-mode');
         this._cachedAutoDnd = this._settings.get_boolean('auto-dnd');
+        this._cachedSoundEnabled = this._settings.get_boolean('sound-enabled');
     }
 
     getState() {
@@ -96,6 +99,7 @@ export class FocusTimerService {
             running: this._state.status === FOCUS_STATUS.RUNNING,
             displayMode: this._cachedDisplayMode,
             autoDnd: this._cachedAutoDnd,
+            soundEnabled: this._cachedSoundEnabled,
         };
     }
 
@@ -226,6 +230,15 @@ export class FocusTimerService {
         this._stopTicker();
         this._state = setPhaseState(this._state, phase, this._cachedConfig);
         this._emitState();
+        return true;
+    }
+
+    setSoundEnabled(enabled) {
+        if (this._disposed)
+            return false;
+        const next = Boolean(enabled);
+        if (this._settings.get_boolean('sound-enabled') !== next)
+            this._settings.set_boolean('sound-enabled', next);
         return true;
     }
 }

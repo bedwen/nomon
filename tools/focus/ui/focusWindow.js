@@ -8,6 +8,7 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
@@ -19,6 +20,7 @@ import {
 } from '../../../shared/focusTimerLogic.js';
 import {AMBIENT_PRESETS} from '../logic/ambientPresetsLogic.js';
 import {formatDurationShort} from '../logic/focusChartLogic.js';
+import {FocusSetupDialog} from './focusSetupDialog.js';
 import {StatsChartWidget} from './statsChartWidget.js';
 import {buildFocusAppCss, installFocusAppStyles} from './styles.js';
 import {TimerRingWidget} from './timerRingWidget.js';
@@ -38,6 +40,8 @@ export class NomonFocusWindow {
         this._presetSelectionSeq = 0;
         this._lastState = null;
         this._tagMenuScope = null;
+        this._soundEnabled = false;
+        this._setupDialog = null;
 
         this._styleManager = Adw.StyleManager.get_default();
         this._themeState = resolveThemeState(this._styleManager);
@@ -84,6 +88,18 @@ export class NomonFocusWindow {
         }));
         navBox.append(this._statsNavBtn);
         headerBar.set_title_widget(navBox);
+
+        const appMenu = new Gio.Menu();
+        appMenu.append('Run Setup Wizard', 'app.open-setup');
+        const menuBtn = new Gtk.MenuButton({
+            icon_name: 'open-menu-symbolic',
+            tooltip_text: 'Main Menu',
+            primary: true,
+            menu_model: appMenu,
+        });
+        menuBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Main menu']);
+        headerBar.pack_end(menuBtn);
+
         toolbarView.add_top_bar(headerBar);
 
         const timerPage = this._buildTimerPage();
@@ -151,6 +167,27 @@ export class NomonFocusWindow {
 
     dismissTagPopover() {
         this._tagPopover?.popdown();
+    }
+
+    isSetupDialogOpen() {
+        return Boolean(this._setupDialog?.isOpen);
+    }
+
+    presentSetupDialog({initialValues = {}, onComplete = null, onSkip = null} = {}) {
+        if (this._setupDialog?.isOpen)
+            return;
+
+        this._tagPopover?.popdown();
+        this._setupDialog = new FocusSetupDialog({
+            tracker: this._tracker,
+            initialValues,
+            onComplete,
+            onSkip,
+            onClosed: () => {
+                this._setupDialog = null;
+            },
+        });
+        this._setupDialog.present(this._window);
     }
 
     isTextInputFocused() {
@@ -235,6 +272,17 @@ export class NomonFocusWindow {
         });
         this._tracker.connect(this._skipBtn, 'clicked', () => this._callbacks.onSkip?.());
         controlsRow.append(this._skipBtn);
+
+        this._soundBtn = new Gtk.Button({
+            icon_name: 'audio-volume-muted-symbolic',
+            tooltip_text: 'Enable Completion Sound',
+            css_classes: ['nomon-focus-secondary-btn', 'nomon-focus-sound-muted'],
+        });
+        this._soundBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Enable completion sound']);
+        this._tracker.connect(this._soundBtn, 'clicked', () => {
+            this._callbacks.onToggleSound?.(!this._soundEnabled);
+        });
+        controlsRow.append(this._soundBtn);
 
         root.append(controlsRow);
 
@@ -658,6 +706,27 @@ export class NomonFocusWindow {
         const activeTag = (state.tag || 'Deep Work').trim() || 'Deep Work';
         if (activeTag !== this._selectedTag || !this._findExistingTag(activeTag))
             this._selectTag(activeTag, false);
+
+        if (typeof state.soundEnabled === 'boolean')
+            this.setSoundEnabled(state.soundEnabled);
+    }
+
+    setSoundEnabled(enabled) {
+        const next = Boolean(enabled);
+        this._soundEnabled = next;
+        if (!this._soundBtn)
+            return;
+
+        this._soundBtn.set_icon_name(
+            next ? 'audio-volume-high-symbolic' : 'audio-volume-muted-symbolic'
+        );
+        const label = next ? 'Mute completion sound' : 'Enable completion sound';
+        this._soundBtn.set_tooltip_text(next ? 'Mute Completion Sound' : 'Enable Completion Sound');
+        this._soundBtn.update_property([Gtk.AccessibleProperty.LABEL], [label]);
+        if (next)
+            this._soundBtn.remove_css_class('nomon-focus-sound-muted');
+        else
+            this._soundBtn.add_css_class('nomon-focus-sound-muted');
     }
 
     _clearBox(box) {

@@ -7,7 +7,7 @@ source "$SCRIPT_DIR/lib/common.sh"
 
 ROOT_DIR="$(nomon_repo_root "${BASH_SOURCE[0]}")"
 MODE="${1:---install}"
-BIN_DIR="${HOME}/.local/bin"
+BIN_DIR="${NOMON_BIN_DIR:-${HOME}/.local/bin}"
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 WRAPPER_PATH="$BIN_DIR/nomon-focus"
 DESKTOP_PATH="$APP_DIR/local.nomon.Focus.desktop"

@@ -40,10 +40,38 @@ import {
     toLocalDateKey,
 } from '../shared/focusSessionsLogic.js';
 import {
+    DEFAULT_SETUP_VALUES,
+    SETUP_BREAK_ALERT_OPTIONS,
+    SETUP_DISPLAY_MODE_OPTIONS,
+    clampDuration,
+    normalizeSetupValues,
+    shouldShowFirstRunSetup,
+} from '../tools/focus/logic/focusSetupLogic.js';
+import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
     resolveCapsulePresentation,
 } from '../extensions/focus/logic/focusGeometryLogic.js';
+import {
+    BREAK_ALERT_MODES,
+    SNOOZE_DURATION_SEC,
+    activateBreakAlert,
+    createBreakAlertState,
+    dismissBreakAlert,
+    formatBreakPrompt,
+    isSnoozeExpired,
+    normalizeBreakAlertMode,
+    resolveBreakAlertPresentation,
+    shouldTriggerBreakAlert,
+    snoozeBreakAlert,
+} from '../extensions/focus/logic/focusBreakAlertLogic.js';
+import {
+    LOCKSCREEN_ACTIONS,
+    clearLockscreenPauseFlag,
+    createLockscreenState,
+    evaluateLockscreenTransition,
+    isLockscreenActive,
+} from '../extensions/focus/logic/focusLockscreenLogic.js';
 import {
     MAX_TAG_LENGTH,
     sanitizeDbusTag,
@@ -1332,5 +1360,370 @@ describe('Nomon Focus hardening, efficiency, and UX', () => {
         } finally {
             tracker.dispose();
         }
+    });
+});
+
+describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
+    test('detects GNOME Shell lockscreen and unlock-dialog session mode safely', () => {
+        assertEqual(isLockscreenActive({currentMode: 'user'}), false);
+        assertEqual(isLockscreenActive({currentMode: 'unlock-dialog'}), true);
+        assertEqual(isLockscreenActive({currentMode: 'user', isLocked: true}), true);
+        assertEqual(isLockscreenActive({currentMode: 'user', screenShieldLocked: true}), true);
+        assertEqual(isLockscreenActive({currentMode: 'user', screenShieldActive: true}), true);
+        assertEqual(isLockscreenActive(), false);
+    });
+
+    test('keeps timer running on lockscreen by default and distinguishes lock-paused vs manual-paused timers', () => {
+        // 1. Default OFF (pauseOnLockscreen: false) keeps running timer ticking
+        let lockState = createLockscreenState();
+        let res = evaluateLockscreenTransition(lockState, {
+            locked: true,
+            timerStatus: FOCUS_STATUS.RUNNING,
+            pauseOnLockscreen: false,
+            autoResumeAfterUnlock: false,
+        });
+        assertEqual(res.action, LOCKSCREEN_ACTIONS.NONE);
+        assertEqual(res.state.locked, true);
+        assertEqual(res.state.pausedByLockscreen, false);
+
+        res = evaluateLockscreenTransition(res.state, {
+            locked: false,
+            timerStatus: FOCUS_STATUS.RUNNING,
+            pauseOnLockscreen: false,
+            autoResumeAfterUnlock: true,
+        });
+        assertEqual(res.action, LOCKSCREEN_ACTIONS.NONE);
+        assertEqual(res.state.locked, false);
+
+        // 2. Opt-in pauseOnLockscreen: true pauses running timer; autoResumeAfterUnlock: false stays paused
+        res = evaluateLockscreenTransition(createLockscreenState(), {
+            locked: true,
+            timerStatus: FOCUS_STATUS.RUNNING,
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: false,
+        });
+        assertEqual(res.action, LOCKSCREEN_ACTIONS.PAUSE);
+        assertEqual(res.state.pausedByLockscreen, true);
+
+        const unlockNoResume = evaluateLockscreenTransition(res.state, {
+            locked: false,
+            timerStatus: FOCUS_STATUS.PAUSED,
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: false,
+        });
+        assertEqual(unlockNoResume.action, LOCKSCREEN_ACTIONS.NONE);
+        assertEqual(unlockNoResume.state.pausedByLockscreen, false);
+
+        // 3. Opt-in pauseOnLockscreen + autoResumeAfterUnlock resumes lock-paused timer
+        res = evaluateLockscreenTransition(createLockscreenState(), {
+            locked: true,
+            timerStatus: FOCUS_STATUS.RUNNING,
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: true,
+        });
+        assertEqual(res.action, LOCKSCREEN_ACTIONS.PAUSE);
+        assertEqual(res.state.pausedByLockscreen, true);
+
+        const unlockResume = evaluateLockscreenTransition(res.state, {
+            locked: false,
+            timerStatus: FOCUS_STATUS.PAUSED,
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: true,
+        });
+        assertEqual(unlockResume.action, LOCKSCREEN_ACTIONS.RESUME);
+        assertEqual(unlockResume.state.locked, false);
+        assertEqual(unlockResume.state.pausedByLockscreen, false);
+
+        // 4. Manually paused timer is NEVER auto-resumed after unlock
+        const manualLock = evaluateLockscreenTransition(createLockscreenState(), {
+            locked: true,
+            timerStatus: FOCUS_STATUS.PAUSED,
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: true,
+        });
+        assertEqual(manualLock.action, LOCKSCREEN_ACTIONS.NONE);
+        assertEqual(manualLock.state.pausedByLockscreen, false);
+
+        const manualUnlock = evaluateLockscreenTransition(manualLock.state, {
+            locked: false,
+            timerStatus: FOCUS_STATUS.PAUSED,
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: true,
+        });
+        assertEqual(manualUnlock.action, LOCKSCREEN_ACTIONS.NONE);
+
+        // 5. Clearing lockscreen pause flag prevents resume if state changed externally
+        const cleared = clearLockscreenPauseFlag(res.state);
+        assertEqual(cleared.locked, true);
+        assertEqual(cleared.pausedByLockscreen, false);
+        const afterClearUnlock = evaluateLockscreenTransition(cleared, {
+            locked: false,
+            timerStatus: FOCUS_STATUS.PAUSED,
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: true,
+        });
+        assertEqual(afterClearUnlock.action, LOCKSCREEN_ACTIONS.NONE);
+    });
+
+    test('hides Focus capsule whenever lockscreen is active', () => {
+        const companionLocked = resolveCapsulePresentation({
+            displayMode: 'companion',
+            islandActive: true,
+            anchor: {visible: true},
+            timerStatus: 'running',
+            inFullscreen: false,
+            locked: true,
+        });
+        assertEqual(companionLocked.visible, false);
+
+        const standaloneLocked = resolveCapsulePresentation({
+            displayMode: 'companion',
+            islandActive: false,
+            anchor: null,
+            timerStatus: 'running',
+            inFullscreen: false,
+            locked: true,
+        });
+        assertEqual(standaloneLocked.visible, false);
+    });
+
+    test('resolves break alert modes, suppression, snooze, and prompt copy', () => {
+        assertEqual(normalizeBreakAlertMode('overlay'), BREAK_ALERT_MODES.OVERLAY);
+        assertEqual(normalizeBreakAlertMode('banner'), BREAK_ALERT_MODES.BANNER);
+        assertEqual(normalizeBreakAlertMode('none'), BREAK_ALERT_MODES.NONE);
+        assertEqual(normalizeBreakAlertMode('invalid'), BREAK_ALERT_MODES.OVERLAY);
+        assertEqual(SNOOZE_DURATION_SEC, 300);
+
+        // Triggers only when focus finishes into a break and mode !== none
+        assertEqual(shouldTriggerBreakAlert({
+            finishedPhase: FOCUS_PHASES.FOCUS,
+            nextPhase: FOCUS_PHASES.SHORT_BREAK,
+            breakAlertMode: 'overlay',
+        }), true);
+        assertEqual(shouldTriggerBreakAlert({
+            finishedPhase: FOCUS_PHASES.FOCUS,
+            nextPhase: FOCUS_PHASES.LONG_BREAK,
+            breakAlertMode: 'banner',
+        }), true);
+        assertEqual(shouldTriggerBreakAlert({
+            finishedPhase: FOCUS_PHASES.SHORT_BREAK,
+            nextPhase: FOCUS_PHASES.FOCUS,
+            breakAlertMode: 'overlay',
+        }), false);
+        assertEqual(shouldTriggerBreakAlert({
+            finishedPhase: FOCUS_PHASES.FOCUS,
+            nextPhase: FOCUS_PHASES.SHORT_BREAK,
+            breakAlertMode: 'none',
+        }), false);
+
+        // Presentation respects mode, fullscreen, and lockscreen suppression
+        const active = activateBreakAlert(createBreakAlertState(), {breakPhase: FOCUS_PHASES.SHORT_BREAK});
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'overlay',
+            inFullscreen: false,
+            locked: false,
+        }), {visible: true, mode: 'overlay', suppressedReason: null});
+
+        assertDeepEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'banner',
+            inFullscreen: false,
+            locked: false,
+        }), {visible: true, mode: 'banner', suppressedReason: null});
+
+        assertEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'overlay',
+            inFullscreen: true,
+            locked: false,
+        }).suppressedReason, 'fullscreen');
+
+        assertEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'banner',
+            inFullscreen: false,
+            locked: true,
+        }).suppressedReason, 'lockscreen');
+
+        assertEqual(resolveBreakAlertPresentation({
+            alertState: active,
+            breakAlertMode: 'none',
+            inFullscreen: false,
+            locked: false,
+        }).suppressedReason, 'none');
+
+        // Snooze & expiry
+        const snoozed = snoozeBreakAlert(active, {nowMs: 1000});
+        assertEqual(snoozed.active, false);
+        assertEqual(snoozed.breakPhase, FOCUS_PHASES.SHORT_BREAK);
+        assertEqual(snoozed.snoozedUntilMs, 1000 + 300_000);
+        assertEqual(isSnoozeExpired(snoozed, 200_000), false);
+        assertEqual(isSnoozeExpired(snoozed, 301_000), true);
+
+        const dismissed = dismissBreakAlert();
+        assertEqual(dismissed.active, false);
+        assertEqual(dismissed.dismissed, true);
+
+        const shortPrompt = formatBreakPrompt({
+            breakPhase: FOCUS_PHASES.SHORT_BREAK,
+            remainingSec: 300,
+            timerStatus: FOCUS_STATUS.IDLE,
+        });
+        assertEqual(shortPrompt.title, 'Short Break');
+        assertEqual(shortPrompt.countdownText, '05:00');
+        assertEqual(shortPrompt.startLabel, 'Start Break');
+
+        const longRunningPrompt = formatBreakPrompt({
+            breakPhase: FOCUS_PHASES.LONG_BREAK,
+            remainingSec: 845,
+            timerStatus: FOCUS_STATUS.RUNNING,
+        });
+        assertEqual(longRunningPrompt.title, 'Long Break');
+        assertEqual(longRunningPrompt.countdownText, '14:05');
+        assertEqual(longRunningPrompt.startLabel, 'Continue Break');
+    });
+
+    test('verifies GSettings schema defaults, metadata session-modes, prefs reset keys, and UI contracts', async () => {
+        // 1. Compile schema into a temp dir and inspect live GSettings defaults
+        const tmpDir = GLib.dir_make_tmp('nomon-focus-schema-XXXXXX');
+        try {
+            const schemaSrc = await readTextFile('extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml');
+            const xmlPath = GLib.build_filenamev([tmpDir, 'org.gnome.shell.extensions.nomon-focus.gschema.xml']);
+            GLib.file_set_contents(xmlPath, schemaSrc);
+
+            const proc = Gio.Subprocess.new(
+                ['glib-compile-schemas', tmpDir],
+                Gio.SubprocessFlags.STDERR_PIPE
+            );
+            const ok = proc.wait_check(null);
+            assertEqual(ok, true, 'glib-compile-schemas must succeed on Focus schema');
+
+            const source = Gio.SettingsSchemaSource.new_from_directory(tmpDir, null, false);
+            const schema = source.lookup('org.gnome.shell.extensions.nomon-focus', false);
+            assert(schema !== null, 'Expected compiled org.gnome.shell.extensions.nomon-focus schema');
+
+            assertEqual(schema.get_key('sound-enabled').get_default_value().deepUnpack(), false);
+            assertEqual(schema.get_key('pause-on-lockscreen').get_default_value().deepUnpack(), false);
+            assertEqual(schema.get_key('auto-resume-after-unlock').get_default_value().deepUnpack(), false);
+            assertEqual(schema.get_key('break-alert-mode').get_default_value().deepUnpack(), 'overlay');
+            assertEqual(schema.get_key('setup-completed').get_default_value().deepUnpack(), false);
+        } finally {
+            try {
+                for (const name of ['org.gnome.shell.extensions.nomon-focus.gschema.xml', 'gschemas.compiled']) {
+                    const f = Gio.File.new_for_path(GLib.build_filenamev([tmpDir, name]));
+                    if (f.query_exists(null))
+                        f.delete(null);
+                }
+                Gio.File.new_for_path(tmpDir).delete(null);
+            } catch {
+                // Best-effort temp cleanup
+            }
+        }
+
+        // 2. Metadata, prefs, D-Bus sound toggle, and overlay/banner contracts
+        const [metaRaw, prefsSrc, overlaySrc, bannerSrc] = await Promise.all([
+            readTextFile('extensions/focus/metadata.json'),
+            readTextFile('extensions/focus/prefs.js'),
+            readTextFile('extensions/focus/ui/focusBreakOverlayView.js'),
+            readTextFile('extensions/focus/ui/focusBreakBannerView.js'),
+        ]);
+
+        const meta = JSON.parse(metaRaw);
+        assertDeepEqual(meta['session-modes'], ['user', 'unlock-dialog']);
+
+        for (const key of ['break-alert-mode', 'pause-on-lockscreen', 'auto-resume-after-unlock', 'setup-completed']) {
+            assert(prefsSrc.includes(`'${key}'`), `prefs.js must reference ${key}`);
+        }
+
+        assert(overlaySrc.includes('affectsStruts: false'), 'Break overlay must set affectsStruts: false');
+        assert(overlaySrc.includes('Clutter.KEY_Escape'), 'Break overlay must dismiss on Escape');
+        assert(overlaySrc.includes('Main.popModal'), 'Break overlay must release modal grab');
+
+        assert(bannerSrc.includes('affectsStruts: false'), 'Break banner must set affectsStruts: false');
+        assert(!bannerSrc.includes('pushModal'), 'Break banner must never acquire a modal grab');
+        assert(!bannerSrc.includes('grab_key_focus'), 'Break banner must never steal keyboard focus');
+
+        // 3. D-Bus SetSoundEnabled & state payload soundEnabled propagation
+        const tracker = new ResourceTracker();
+        let soundToggleVal = null;
+        const dbus = new FocusDbusService(tracker, {
+            autoExport: false,
+            getState: () => ({status: 'idle', phase: 'focus', remainingSec: 1500, soundEnabled: false}),
+            onSetSoundEnabled: enabled => {
+                soundToggleVal = enabled;
+                return true;
+            },
+        });
+        assertEqual(dbus.SetSoundEnabled(true), true);
+        assertEqual(soundToggleVal, true);
+        tracker.dispose();
+
+        const validated = validateFocusDbusStatePayload(JSON.stringify({
+            phase: 'focus',
+            status: 'running',
+            remainingSec: 1200,
+            totalSec: 1500,
+            soundEnabled: true,
+        }));
+        assertEqual(validated?.soundEnabled, true);
+    });
+
+    test('focusSetupLogic normalizes durations, lockscreen sub-toggle, modes, and first-run trigger', async () => {
+        assertEqual(clampDuration(500, 1, 120, 25), 120);
+        assertEqual(clampDuration(0, 1, 60, 5), 1);
+        assertEqual(clampDuration(Number.NaN, 1, 60, 15), 15);
+
+        assertDeepEqual(normalizeSetupValues(), DEFAULT_SETUP_VALUES);
+
+        const normalized = normalizeSetupValues({
+            focusDurationMin: 45.4,
+            shortBreakMin: 10,
+            longBreakMin: 90,
+            soundEnabled: true,
+            pauseOnLockscreen: false,
+            autoResumeAfterUnlock: true,
+            breakAlertMode: 'banner',
+            displayMode: 'integrated',
+        });
+        assertDeepEqual(normalized, {
+            focusDurationMin: 45,
+            shortBreakMin: 10,
+            longBreakMin: 60,
+            soundEnabled: true,
+            pauseOnLockscreen: false,
+            autoResumeAfterUnlock: false,
+            breakAlertMode: 'banner',
+            displayMode: 'integrated',
+        });
+
+        const withLockAutoResume = normalizeSetupValues({
+            pauseOnLockscreen: true,
+            autoResumeAfterUnlock: true,
+            breakAlertMode: 'invalid-mode',
+            displayMode: 'invalid-display',
+        });
+        assertEqual(withLockAutoResume.pauseOnLockscreen, true);
+        assertEqual(withLockAutoResume.autoResumeAfterUnlock, true);
+        assertEqual(withLockAutoResume.breakAlertMode, 'overlay');
+        assertEqual(withLockAutoResume.displayMode, 'companion');
+
+        assertEqual(SETUP_BREAK_ALERT_OPTIONS.length, 3);
+        assertEqual(SETUP_DISPLAY_MODE_OPTIONS.length, 2);
+
+        assertEqual(shouldShowFirstRunSetup({setupCompleted: false, hasSettings: true}), true);
+        assertEqual(shouldShowFirstRunSetup({setupCompleted: true, hasSettings: true}), false);
+        assertEqual(shouldShowFirstRunSetup({setupCompleted: false, hasSettings: false}), false);
+
+        const [focusAppSrc, focusWindowSrc, setupDialogSrc] = await Promise.all([
+            readTextFile('tools/focus.js'),
+            readTextFile('tools/focus/ui/focusWindow.js'),
+            readTextFile('tools/focus/ui/focusSetupDialog.js'),
+        ]);
+        assert(focusAppSrc.includes("name: 'open-setup'"), 'tools/focus.js must register app.open-setup action');
+        assert(focusAppSrc.includes('setup-completed'), 'tools/focus.js must persist setup-completed');
+        assert(focusWindowSrc.includes('Run Setup Wizard'), 'focusWindow.js must expose Run Setup Wizard menu item');
+        assert(setupDialogSrc.includes('Adw.Dialog'), 'focusSetupDialog.js must use Libadwaita Adw.Dialog');
+        assert(setupDialogSrc.includes('Skip') && setupDialogSrc.includes('Done'), 'focusSetupDialog.js must provide Skip and Done actions');
     });
 });

@@ -14,11 +14,11 @@ export class FocusFeedbackService {
         this._settings = settings;
     }
 
-    notifyPhaseFinished({finishedPhase, nextPhase}) {
+    notifyPhaseFinished({finishedPhase, nextPhase}, {locked = false} = {}) {
         if (this._settings.get_boolean('sound-enabled'))
             this._playCompletionSound();
 
-        if (this._settings.get_boolean('notifications-enabled'))
+        if (!locked && this._settings.get_boolean('notifications-enabled'))
             this._showNotification(finishedPhase, nextPhase);
     }
 

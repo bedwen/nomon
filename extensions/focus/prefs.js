@@ -21,6 +21,12 @@ const DISPLAY_MODES = [
     {id: 'integrated', label: 'Integrated in Island'},
 ];
 
+const BREAK_ALERT_MODES = [
+    {id: 'overlay', label: 'Full-Screen Overlay'},
+    {id: 'banner', label: 'Compact Banner'},
+    {id: 'none', label: 'Off'},
+];
+
 const RESET_KEYS = [
     'display-mode',
     'focus-duration-min',
@@ -32,8 +38,12 @@ const RESET_KEYS = [
     'auto-start-focus',
     'sound-enabled',
     'notifications-enabled',
+    'break-alert-mode',
+    'pause-on-lockscreen',
+    'auto-resume-after-unlock',
     'default-tag',
     'top-margin',
+    'setup-completed',
     'toggle-focus-shortcut',
 ];
 
@@ -170,9 +180,56 @@ export default class NomonFocusPreferences extends ExtensionPreferences {
             'Show a notification banner when a focus or break phase finishes.'
         );
 
+        const breakAlertRow = new Adw.ComboRow({
+            title: 'Break Alert Style',
+            subtitle: 'Choose a full-screen break overlay, a compact non-focus-stealing banner, or turn break alerts off.',
+            model: Gtk.StringList.new(BREAK_ALERT_MODES.map(m => m.label)),
+        });
+        const syncBreakAlertRow = () => {
+            const current = settings.get_string('break-alert-mode');
+            const idx = Math.max(0, BREAK_ALERT_MODES.findIndex(m => m.id === current));
+            if (breakAlertRow.selected !== idx)
+                breakAlertRow.selected = idx;
+        };
+        syncBreakAlertRow();
+        breakAlertRow.connect('notify::selected', () => {
+            const choice = BREAK_ALERT_MODES[breakAlertRow.selected];
+            if (choice && settings.get_string('break-alert-mode') !== choice.id)
+                settings.set_string('break-alert-mode', choice.id);
+        });
+        signalIds.push(settings.connect('changed::break-alert-mode', syncBreakAlertRow));
+        behaviorGroup.add(breakAlertRow);
+
         page.add(behaviorGroup);
 
-        // 4. Keyboard Shortcut
+        // 4. Lockscreen Behavior
+        const lockscreenGroup = new Adw.PreferencesGroup({
+            title: 'Lockscreen Behavior',
+            description: 'By default, the timer keeps ticking when the screen locks while hiding visual overlays.',
+        });
+
+        const pauseLockRow = new Adw.SwitchRow({
+            title: 'Pause Timer on Lockscreen',
+            subtitle: 'Pause a running timer automatically when locking the screen.',
+        });
+        settings.bind('pause-on-lockscreen', pauseLockRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        lockscreenGroup.add(pauseLockRow);
+
+        const autoResumeRow = new Adw.SwitchRow({
+            title: 'Auto-resume After Unlock',
+            subtitle: 'Resume a timer after unlocking only if it was paused by the lockscreen.',
+        });
+        settings.bind('auto-resume-after-unlock', autoResumeRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        const syncAutoResumeSensitivity = () => {
+            autoResumeRow.sensitive = settings.get_boolean('pause-on-lockscreen');
+        };
+        syncAutoResumeSensitivity();
+        signalIds.push(settings.connect('changed::pause-on-lockscreen', syncAutoResumeSensitivity));
+        lockscreenGroup.add(autoResumeRow);
+
+        page.add(lockscreenGroup);
+
+        // 5. Keyboard Shortcut
         const shortcutGroup = new Adw.PreferencesGroup({
             title: 'Keyboard Shortcut',
             description: 'Configure the global shortcut to start or pause the focus timer (leave blank to disable).',

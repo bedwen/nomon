@@ -55,6 +55,16 @@ export class LocalFocusTimerService {
         };
     }
 
+    updateConfig(config = {}) {
+        if (this._disposed)
+            return false;
+        this._config = {...this._config, ...config};
+        if (this._state.status === FOCUS_STATUS.IDLE)
+            this._state = setPhaseState(this._state, this._state.phase, this._config);
+        this._emitState();
+        return true;
+    }
+
     _startTicker() {
         if (this._tickSourceId || this._disposed)
             return;

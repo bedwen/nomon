@@ -89,6 +89,178 @@
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
+.nomon-focus-icon-btn-muted {
+    color: rgba(245, 245, 247, 0.45);
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.nomon-focus-icon-btn-muted:hover {
+    color: rgba(245, 245, 247, 0.85);
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
 .nomon-focus-icon {
     icon-size: 13px;
+}
+
+/* Full-screen Break Overlay */
+
+.nomon-focus-break-backdrop {
+    background-color: rgba(6, 7, 10, 0.72);
+}
+
+.nomon-focus-break-backdrop-secondary {
+    background-color: rgba(6, 7, 10, 0.54);
+}
+
+.nomon-focus-break-card {
+    background-color: #0e0f13;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 20px;
+    padding: 32px 36px 26px 36px;
+    spacing: 14px;
+    min-width: 380px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+.nomon-focus-break-title {
+    color: #f5f5f7;
+    font-size: 18pt;
+    font-weight: 700;
+}
+
+.nomon-focus-break-subtitle {
+    color: rgba(245, 245, 247, 0.72);
+    font-size: 10.5pt;
+    font-weight: 400;
+}
+
+.nomon-focus-break-countdown {
+    color: #78aeed;
+    font-size: 38pt;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+    padding: 6px 0;
+}
+
+.nomon-focus-break-actions {
+    spacing: 10px;
+    padding-top: 4px;
+}
+
+.nomon-focus-break-primary-btn {
+    background-color: #78aeed;
+    color: #0a0a0c;
+    border-radius: 999px;
+    padding: 9px 20px;
+    font-size: 10pt;
+    font-weight: 700;
+    transition-duration: 120ms;
+}
+
+.nomon-focus-break-primary-btn:hover {
+    background-color: #93bff2;
+}
+
+.nomon-focus-break-primary-btn:active {
+    background-color: #629de5;
+}
+
+.nomon-focus-break-primary-btn:focus {
+    box-shadow: inset 0 0 0 2px #ffffff;
+}
+
+.nomon-focus-break-secondary-btn {
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #f5f5f7;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 999px;
+    padding: 9px 16px;
+    font-size: 10pt;
+    font-weight: 600;
+    transition-duration: 120ms;
+}
+
+.nomon-focus-break-secondary-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.nomon-focus-break-secondary-btn:active {
+    background-color: rgba(255, 255, 255, 0.26);
+}
+
+.nomon-focus-break-secondary-btn:focus {
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-focus-break-hint {
+    color: rgba(245, 245, 247, 0.45);
+    font-size: 8.5pt;
+    padding-top: 2px;
+}
+
+/* Compact Non-Focus-Stealing Break Banner */
+
+.nomon-focus-break-banner {
+    background-color: #0a0a0c;
+    border: 1px solid rgba(120, 174, 237, 0.35);
+    border-radius: 999px;
+    padding: 6px 10px 6px 14px;
+    spacing: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.nomon-focus-break-banner-info {
+    spacing: 8px;
+}
+
+.nomon-focus-break-banner-title {
+    color: #f5f5f7;
+    font-size: 9.5pt;
+    font-weight: 600;
+}
+
+.nomon-focus-break-banner-time {
+    color: #78aeed;
+    font-size: 9.5pt;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+.nomon-focus-break-banner-primary-btn {
+    background-color: #78aeed;
+    color: #0a0a0c;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 8.5pt;
+    font-weight: 700;
+    transition-duration: 120ms;
+}
+
+.nomon-focus-break-banner-primary-btn:hover {
+    background-color: #93bff2;
+}
+
+.nomon-focus-break-banner-primary-btn:active {
+    background-color: #629de5;
+}
+
+.nomon-focus-break-banner-btn {
+    background-color: rgba(255, 255, 255, 0.09);
+    color: #f5f5f7;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 8.5pt;
+    font-weight: 600;
+    transition-duration: 120ms;
+}
+
+.nomon-focus-break-banner-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.nomon-focus-break-banner-btn:active {
+    background-color: rgba(255, 255, 255, 0.26);
 }
