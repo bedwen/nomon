@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Island",
+    "description": "Shelf slots in Island and the drop drawer now display local image thumbnails and two-line text preview cards, with a lightweight hover and keyboard-focus quick preview for verifying items before dragging.",
+    "pr": 122
+  },
+  {
+    "date": "2026-12-28",
     "title": "File",
     "description": "Added one-click PDF page splitting and 90°/180° rotation for PDFs and images in the radial menu, plus interactive completion notifications with Show in Files and Copy File actions.",
     "pr": 121
