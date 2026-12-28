@@ -811,10 +811,9 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
 
             if (!result.added) {
                 if (typeof window.add_toast === 'function') {
-                    window.add_toast(new Adw.Toast({
-                        title: `${result.value} is already in the floating list`,
-                        use_markup: false,
-                    }));
+                    const toast = new Adw.Toast({use_markup: false});
+                    toast.set_title(`${result.value} is already in the floating list`);
+                    window.add_toast(toast);
                 }
                 return;
             }
@@ -853,10 +852,8 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             }
 
             for (const className of classes) {
-                const row = new Adw.ActionRow({
-                    title: className,
-                    use_markup: false,
-                });
+                const row = new Adw.ActionRow({use_markup: false});
+                row.set_title(className);
 
                 const removeBtn = new Gtk.Button({
                     icon_name: 'user-trash-symbolic',

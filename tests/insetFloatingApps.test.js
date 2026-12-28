@@ -284,5 +284,13 @@ describe('Inset Floating Apps: Schema, Service & Preferences wiring contracts', 
             'prefs.js must reuse pure floating app list helpers from logic/insetGeometry.js');
         assert(prefsSrc.includes('Gtk.AccessibleProperty.LABEL'),
             'prefs.js must set accessible labels on floating app icon buttons');
+        assert(
+            /new Adw\.ActionRow\(\{\s*use_markup:\s*false\s*\}\);\s*row\.set_title\(className\);/.test(prefsSrc),
+            'prefs.js must construct dynamic Adw.ActionRow with {use_markup: false} before calling row.set_title(className)'
+        );
+        assert(
+            /new Adw\.Toast\(\{\s*use_markup:\s*false\s*\}\);\s*toast\.set_title\(/.test(prefsSrc),
+            'prefs.js must construct Adw.Toast with {use_markup: false} before calling toast.set_title(...)'
+        );
     });
 });
