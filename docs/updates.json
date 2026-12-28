@@ -2,7 +2,7 @@
   {
     "date": "2026-12-28",
     "title": "File",
-    "description": "Fixed LibreOffice document conversions (such as ODT and DOCX to PDF) failing with an unknown option error by removing the unsupported -- separator while safely guarding dash-prefixed filenames, and updated the website shortcut documentation to Super+Shift+F."
+    "description": "Fixed LibreOffice document conversions (such as ODT and DOCX to PDF) failing with an unknown option error, fixed external Wayland drag-and-drop onto the Drop for Nomon File capsule by prefetching SELECTION_DND on hover, and updated website shortcut docs to Super+Shift+F."
   },
   {
     "date": "2026-12-28",

@@ -33,6 +33,7 @@ export class FileMenuController {
         this._deps = deps;
         this._currentFiles = [];
         this._running = false;
+        this._dragSession = null;
 
         this._radialView = new RadialMenuView(tracker, {
             onSelectAction: action => this._handleSelectAction(action),
@@ -41,6 +42,8 @@ export class FileMenuController {
 
         this._dropCapsule = new DropCapsuleView(tracker, {
             onDrop: (source, x, y, actor) => {
+                if (this._dragSession)
+                    this._dragSession.handled = true;
                 this.openFromDrop(source, x, y, actor).catch(() => {});
             },
         });
@@ -145,18 +148,94 @@ export class FileMenuController {
         }
     }
 
+    _startDragPrefetch(session) {
+        if (!session || session.prefetchStarted || typeof this._deps.readDndFiles !== 'function')
+            return;
+        session.prefetchStarted = true;
+        session.prefetchPromise = Promise.resolve(this._deps.readDndFiles())
+            .then(paths => {
+                const valid = Array.isArray(paths) ? paths : [];
+                if (this._dragSession === session || session.pendingDrop)
+                    session.prefetchedFiles = valid;
+                return valid;
+            })
+            .catch(() => []);
+    }
+
     onDragBegin(x, y) {
-        if (!this._radialView.isVisible)
-            this._dropCapsule.showAt(x, y);
+        if (this._radialView.isVisible)
+            return;
+        this._dragSession = {
+            hovering: false,
+            handled: false,
+            pendingDrop: false,
+            prefetchStarted: false,
+            prefetchedFiles: null,
+            prefetchPromise: null,
+            lastX: x,
+            lastY: y,
+        };
+        this._dropCapsule.showAt(x, y);
     }
 
     onDragMotion(x, y) {
-        if (!this._radialView.isVisible)
-            this._dropCapsule.moveTo(x, y);
+        if (this._radialView.isVisible)
+            return;
+        if (!this._dragSession)
+            this.onDragBegin(x, y);
+
+        this._dropCapsule.moveTo(x, y);
+        const hovering = this._dropCapsule.containsPoint(x, y);
+        this._dropCapsule.setHovered(hovering);
+
+        if (this._dragSession) {
+            this._dragSession.lastX = x;
+            this._dragSession.lastY = y;
+            this._dragSession.hovering = hovering;
+            if (hovering)
+                this._startDragPrefetch(this._dragSession);
+        }
     }
 
     onDragEnd() {
+        const session = this._dragSession;
+        this._dragSession = null;
+
+        const pointer = typeof global.get_pointer === 'function' ? global.get_pointer() : null;
+        const px = Array.isArray(pointer) && Number.isFinite(pointer[0]) ? pointer[0] : (session?.lastX ?? 0);
+        const py = Array.isArray(pointer) && Number.isFinite(pointer[1]) ? pointer[1] : (session?.lastY ?? 0);
+        const mods = Array.isArray(pointer) && Number.isFinite(pointer[2]) ? pointer[2] : 0;
+        const primaryReleased = (mods & Clutter.ModifierType.BUTTON1_MASK) === 0;
+        const droppedOnCapsule = Boolean(
+            session &&
+            !session.handled &&
+            !this._radialView.isVisible &&
+            primaryReleased &&
+            (session.hovering || this._dropCapsule.containsPoint(px, py))
+        );
+
         this._dropCapsule.hide();
+
+        if (!droppedOnCapsule)
+            return;
+
+        session.pendingDrop = true;
+        this._completeExternalDrop(session, px, py).catch(() => {});
+    }
+
+    async _completeExternalDrop(session, px, py) {
+        let filePaths = Array.isArray(session.prefetchedFiles) ? session.prefetchedFiles : [];
+        if (filePaths.length === 0 && session.prefetchPromise) {
+            const resolved = await session.prefetchPromise;
+            if (Array.isArray(resolved) && resolved.length > 0)
+                filePaths = resolved;
+        }
+        if (filePaths.length === 0 && typeof this._deps.readDndFiles === 'function')
+            filePaths = await this._deps.readDndFiles();
+        if (filePaths.length === 0 || this._tracker.disposed)
+            return;
+
+        await this.openForFiles(filePaths, px, py);
     }
 
     close() {

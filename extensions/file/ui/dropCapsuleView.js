@@ -65,11 +65,11 @@ export class DropCapsuleView {
 
         this._actor._delegate = {
             handleDragOver: () => {
-                this._actor?.add_style_class_name('nomon-file-drop-capsule-hover');
+                this.setHovered(true);
                 return DND.DragMotionResult.COPY_DROP;
             },
             acceptDrop: (source, actor, x, y) => {
-                this._actor?.remove_style_class_name('nomon-file-drop-capsule-hover');
+                this.setHovered(false);
                 this.hide();
                 this._onDrop?.(source, x, y, actor);
                 return true;
@@ -77,7 +77,7 @@ export class DropCapsuleView {
         };
 
         this._tracker.connect(this._actor, 'leave-event', () => {
-            this._actor?.remove_style_class_name('nomon-file-drop-capsule-hover');
+            this.setHovered(false);
             return Clutter.EVENT_PROPAGATE;
         });
 
@@ -136,6 +136,34 @@ export class DropCapsuleView {
 
         const [px, py] = this._clampToWorkArea(x, y);
         this._actor.set_position(px, py);
+    }
+
+    setHovered(hovered) {
+        if (!this._actor)
+            return;
+        if (hovered)
+            this._actor.add_style_class_name('nomon-file-drop-capsule-hover');
+        else
+            this._actor.remove_style_class_name('nomon-file-drop-capsule-hover');
+    }
+
+    containsPoint(x, y, margin = 12) {
+        if (!this._visible || !this._actor)
+            return false;
+        const [ax, ay] = this._actor.get_position();
+        let [aw, ah] = this._actor.get_size();
+        if (aw <= 0 || ah <= 0) {
+            [, aw] = this._actor.get_preferred_width(-1);
+            [, ah] = this._actor.get_preferred_height(-1);
+        }
+        if (aw <= 0 || ah <= 0)
+            return false;
+        return (
+            x >= ax - margin &&
+            x <= ax + aw + margin &&
+            y >= ay - margin &&
+            y <= ay + ah + margin
+        );
     }
 
     hide() {
