@@ -349,9 +349,11 @@ export function syncRepoPackageSection(widgets, ext, {
     busyActions,
     syncButtonState,
     bulkPackageBusy = false,
+    pendingToggle = false,
 }) {
     const isInstalling = Boolean(busyActions?.has('install'));
     const isUninstalling = Boolean(busyActions?.has('uninstall'));
+    const isPackageBlocked = Boolean(bulkPackageBusy || pendingToggle);
     const displayName = getExtensionDisplayName(ext);
     const showInstallRow = Boolean(ext.inRepo);
     const showUninstallRow = ext.status?.isInstalled !== undefined
@@ -375,7 +377,7 @@ export function syncRepoPackageSection(widgets, ext, {
             busy: isInstalling,
             loadingLabel: isInstalling ? busyActions.get('install') : null,
             label: installLabel,
-            sensitive: !isUninstalling && !bulkPackageBusy,
+            sensitive: !isUninstalling && !isPackageBlocked,
         });
     }
 
@@ -390,7 +392,7 @@ export function syncRepoPackageSection(widgets, ext, {
                 busy: isUninstalling,
                 loadingLabel: isUninstalling ? busyActions.get('uninstall') : null,
                 label: 'Uninstall',
-                sensitive: !isInstalling && !bulkPackageBusy,
+                sensitive: !isInstalling && !isPackageBlocked,
             });
         }
     }
@@ -411,20 +413,26 @@ export function buildSecurityNoticeSection() {
 
 /**
  * Synchronizes the optional Architecture & Permissions disclosure rows.
+ * Skips teardown/rebuild when the selected extension UUID has not changed.
  *
  * @param {Adw.PreferencesGroup|null|undefined} group
  * @param {Array<Adw.ActionRow>} existingRows
  * @param {object|null|undefined} ext
+ * @param {string|null|undefined} [previousUuid=undefined]
  * @returns {Array<Adw.ActionRow>}
  */
-export function syncSecurityNoticeSection(group, existingRows, ext) {
+export function syncSecurityNoticeSection(group, existingRows, ext, previousUuid = undefined) {
     if (!group)
+        return existingRows;
+
+    const nextUuid = ext?.uuid ?? null;
+    if (previousUuid !== undefined && previousUuid === nextUuid)
         return existingRows;
 
     for (const row of existingRows)
         group.remove(row);
 
-    const notice = resolveExtensionSecurityNotice(ext?.uuid);
+    const notice = resolveExtensionSecurityNotice(nextUuid);
     if (!notice) {
         group.visible = false;
         return [];

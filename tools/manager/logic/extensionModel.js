@@ -50,6 +50,98 @@ export const EXTENSION_PRESETS = Object.freeze([
     }),
 ]);
 
+function compareVersionStrings(repoStr, installedStr) {
+    const a = String(repoStr ?? '').trim().replace(/^v/i, '');
+    const b = String(installedStr ?? '').trim().replace(/^v/i, '');
+    if (!a || !b || a === b)
+        return 0;
+
+    const aParts = a.split('.');
+    const bParts = b.split('.');
+    const allNumeric =
+        aParts.every(p => /^\d+$/.test(p)) &&
+        bParts.every(p => /^\d+$/.test(p));
+
+    if (allNumeric) {
+        const len = Math.max(aParts.length, bParts.length);
+        for (let i = 0; i < len; i++) {
+            const av = i < aParts.length ? Number(aParts[i]) : 0;
+            const bv = i < bParts.length ? Number(bParts[i]) : 0;
+            if (av !== bv)
+                return av > bv ? 1 : -1;
+        }
+        return 0;
+    }
+
+    return 1;
+}
+
+/**
+ * Returns true when local repository metadata declares a newer version than
+ * the installed metadata (or GNOME Shell runtime metadata).
+ *
+ * @param {object|null|undefined} repoMeta
+ * @param {object|null|undefined} installedMeta
+ * @param {object|null|undefined} [shellInfo=null]
+ * @returns {boolean}
+ */
+export function hasRepoUpdate(repoMeta, installedMeta, shellInfo = null) {
+    if (!repoMeta || typeof repoMeta !== 'object')
+        return false;
+
+    const shellVersion = shellInfo ? unpackVariant(shellInfo.version) : null;
+    const shellVersionName = shellInfo ? unpackVariant(shellInfo['version-name']) : null;
+
+    const repoVersionName = typeof repoMeta['version-name'] === 'string'
+        ? repoMeta['version-name'].trim()
+        : '';
+    const installedVersionName =
+        (typeof installedMeta?.['version-name'] === 'string' && installedMeta['version-name'].trim()) ||
+        (typeof shellVersionName === 'string' && shellVersionName.trim()) ||
+        '';
+
+    if (repoVersionName && installedVersionName) {
+        const cmp = compareVersionStrings(repoVersionName, installedVersionName);
+        if (cmp !== 0)
+            return cmp > 0;
+    }
+
+    const repoVersion = Number(repoMeta.version);
+    const rawInstalledVersion = installedMeta?.version ?? shellVersion;
+    const installedVersion = rawInstalledVersion !== null && rawInstalledVersion !== undefined && rawInstalledVersion !== ''
+        ? Number(rawInstalledVersion)
+        : Number.NaN;
+
+    if (Number.isFinite(repoVersion) && Number.isFinite(installedVersion))
+        return repoVersion > installedVersion;
+
+    return false;
+}
+
+/**
+ * Returns true when an extension model represents an installed repository
+ * extension with an update available.
+ *
+ * @param {object|null|undefined} ext
+ * @returns {boolean}
+ */
+export function hasExtensionUpdate(ext) {
+    if (!ext || typeof ext !== 'object')
+        return false;
+    if (!ext.inRepo || !ext.installedOnDisk)
+        return false;
+
+    if (typeof ext.hasUpdate === 'boolean')
+        return ext.hasUpdate;
+    if (typeof ext.updateAvailable === 'boolean')
+        return ext.updateAvailable;
+
+    if (ext.repoMeta && (ext.installedMeta || ext.shellInfo))
+        return hasRepoUpdate(ext.repoMeta, ext.installedMeta, ext.shellInfo);
+
+    return false;
+}
+
 /**
  * Pure filter for the Nomon Manager sidebar list by search query and status chip.
  *
@@ -70,9 +162,14 @@ export function filterExtensionsForSidebar(extensions, {query = '', filter = 'al
 
         if (mode === 'installed' && !ext.installedOnDisk)
             return false;
-        if (mode === 'active' && !ext.enabled && ext.state !== EXT_STATE.ACTIVE)
-            return false;
-        if (mode === 'updates' && !(ext.inRepo && ext.installedOnDisk))
+        if (mode === 'active') {
+            const isActive = ext.status
+                ? Boolean(ext.status.isActive || ext.status.state === EXT_STATE.ACTIVE)
+                : Boolean(ext.enabled || ext.state === EXT_STATE.ACTIVE);
+            if (!isActive)
+                return false;
+        }
+        if (mode === 'updates' && !hasExtensionUpdate(ext))
             return false;
 
         if (!needle)
@@ -600,6 +697,11 @@ export function mergeAndSortExtensions(
             shellConnected,
             userExtensionsDisabled,
         });
+        const hasUpdate = Boolean(
+            repoMeta &&
+            entry.installedOnDisk &&
+            hasRepoUpdate(repoMeta, installedMeta, shellInfo)
+        );
 
         normalized.push({
             uuid: entry.uuid,
@@ -612,6 +714,7 @@ export function mergeAndSortExtensions(
             inRepo: Boolean(repoMeta),
             inShell: Boolean(shellInfo),
             installedOnDisk: entry.installedOnDisk,
+            hasUpdate,
             hasPrefs,
             status,
         });

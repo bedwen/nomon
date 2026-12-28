@@ -133,7 +133,13 @@ export class NomonManagerApp {
         this._depCheckInFlight = new Map();
         this._depCheckSeq = new Map();
         this._activePackageActions = new Set();
+        this._activeToggleActions = new Set();
         this._bulkPackageAction = null;
+        this._presetInProgress = false;
+        this._refreshInProgress = false;
+        this._logsLoading = false;
+        this._schemaSourceCache = new Map();
+        this._extensionSettingsCache = new Map();
         this._extensions = [];
         this._window = null;
         this._selectedUuid = null;
@@ -243,13 +249,23 @@ export class NomonManagerApp {
         return 'command failed';
     }
 
+    _clearExtensionSettingsCache() {
+        this._extensionSettingsCache?.clear();
+        this._schemaSourceCache?.clear();
+    }
+
     _onShutdown() {
         this._clearStateChangeTimer();
         this._disposeRefreshScope();
         this._disposeDepCheckScopes();
         this._disposeCommandScopes();
         this._activePackageActions.clear();
+        this._activeToggleActions.clear();
         this._bulkPackageAction = null;
+        this._presetInProgress = false;
+        this._refreshInProgress = false;
+        this._logsLoading = false;
+        this._clearExtensionSettingsCache();
         this._shellSettings.dispose();
         this._shell.dispose();
         this._tracker.dispose();
@@ -402,34 +418,48 @@ export class NomonManagerApp {
     }
 
     async _reconnectAndRefresh() {
-        await this._window.withActionLoading('refresh', async () => {
-            this._isConnecting = true;
-            let connected = false;
-            try {
-                connected = await this._shell.connect();
-            } finally {
-                this._isConnecting = false;
-            }
-            if (connected)
-                this._window?.showToast('Connected to GNOME Shell');
-            else
-                this._window?.showToast('GNOME Shell is still unavailable');
-            await this._refresh();
-        });
-    }
-
-    async _refreshWithLoading() {
-        await this._window.withActionLoading('refresh', async () => {
-            if (!this._shell.isConnected) {
+        if (this._refreshInProgress)
+            return;
+        this._refreshInProgress = true;
+        try {
+            await this._window.withActionLoading('refresh', async () => {
                 this._isConnecting = true;
+                let connected = false;
                 try {
-                    await this._shell.connect();
+                    connected = await this._shell.connect();
                 } finally {
                     this._isConnecting = false;
                 }
-            }
-            await this._refresh();
-        });
+                if (connected)
+                    this._window?.showToast('Connected to GNOME Shell');
+                else
+                    this._window?.showToast('GNOME Shell is still unavailable');
+                await this._refresh();
+            });
+        } finally {
+            this._refreshInProgress = false;
+        }
+    }
+
+    async _refreshWithLoading() {
+        if (this._refreshInProgress)
+            return;
+        this._refreshInProgress = true;
+        try {
+            await this._window.withActionLoading('refresh', async () => {
+                if (!this._shell.isConnected) {
+                    this._isConnecting = true;
+                    try {
+                        await this._shell.connect();
+                    } finally {
+                        this._isConnecting = false;
+                    }
+                }
+                await this._refresh();
+            });
+        } finally {
+            this._refreshInProgress = false;
+        }
     }
 
     _ensureDependenciesChecked(uuid, {force = false} = {}) {
@@ -481,12 +511,23 @@ export class NomonManagerApp {
                 if (this._tracker.disposed || depScope.disposed || this._depCheckSeq.get(uuid) !== seq)
                     return null;
                 console.warn('[Nomon Manager] Offline dependency check failed:', err);
+                const errorMessage = this._formatErrorMessage(err);
+                const errorReport = {
+                    error: true,
+                    errorMessage,
+                    backend: 'local-only',
+                    reports: [],
+                    pendingCount: 0,
+                    securityPendingCount: 0,
+                };
+                this._depCache.set(uuid, errorReport);
+                this._window?.setDependencyReport?.(uuid, errorReport);
                 if (force) {
                     this._window?.showToast(
-                        `Failed to check CLI dependencies: ${this._formatErrorMessage(err)}`
+                        `Failed to check CLI dependencies: ${errorMessage}`
                     );
                 }
-                return null;
+                return errorReport;
             })
             .finally(() => {
                 depScope.dispose();
@@ -632,6 +673,16 @@ export class NomonManagerApp {
     }
 
     async _handleToggleExtension(ext, desired) {
+        if (
+            !ext?.uuid ||
+            this._bulkPackageAction ||
+            this._presetInProgress ||
+            this._activePackageActions.has(ext.uuid) ||
+            this._activeToggleActions.has(ext.uuid)
+        )
+            return;
+
+        this._activeToggleActions.add(ext.uuid);
         this._window?.setTogglePending(ext.uuid, true, desired);
         try {
             const ok = desired
@@ -644,6 +695,7 @@ export class NomonManagerApp {
             try {
                 await this._refresh();
             } finally {
+                this._activeToggleActions.delete(ext.uuid);
                 this._window?.setTogglePending(ext.uuid, false);
             }
         }
@@ -674,11 +726,23 @@ export class NomonManagerApp {
     }
 
     _hasActivePackageMutation() {
-        return Boolean(this._bulkPackageAction || this._activePackageActions.size > 0);
+        return Boolean(
+            this._bulkPackageAction ||
+            this._presetInProgress ||
+            this._activePackageActions.size > 0 ||
+            this._activeToggleActions.size > 0
+        );
     }
 
     async _handleInstallExtension(ext) {
-        if (!ext?.slug || !ext?.uuid || this._bulkPackageAction || this._activePackageActions.has(ext.uuid))
+        if (
+            !ext?.slug ||
+            !ext?.uuid ||
+            this._bulkPackageAction ||
+            this._presetInProgress ||
+            this._activePackageActions.has(ext.uuid) ||
+            this._activeToggleActions.has(ext.uuid)
+        )
             return;
 
         const isUpdate = Boolean(ext.installedOnDisk);
@@ -700,8 +764,10 @@ export class NomonManagerApp {
                             ? `${isUpdate ? 'Updated' : 'Installed'} ${displayName}`
                             : `${isUpdate ? 'Update' : 'Install'} failed for ${displayName}: ${this._formatCommandFailure(res)}`
                     );
-                    if (res.ok)
+                    if (res.ok) {
+                        this._clearExtensionSettingsCache();
                         this._notifyWaylandRestartIfNeeded();
+                    }
                     await this._refresh();
                 },
                 isUpdate ? 'Updating…' : 'Installing…',
@@ -755,7 +821,13 @@ export class NomonManagerApp {
     }
 
     async _handleUninstallExtension(ext) {
-        if (!ext?.uuid || this._bulkPackageAction || this._activePackageActions.has(ext.uuid))
+        if (
+            !ext?.uuid ||
+            this._bulkPackageAction ||
+            this._presetInProgress ||
+            this._activePackageActions.has(ext.uuid) ||
+            this._activeToggleActions.has(ext.uuid)
+        )
             return;
 
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name || ext.uuid;
@@ -774,7 +846,14 @@ export class NomonManagerApp {
         const confirmed = await this._window.confirmUninstall(displayName, ext.uuid, {
             inRepo: useRepoScript,
         });
-        if (!confirmed || this._tracker.disposed || this._bulkPackageAction || this._activePackageActions.has(ext.uuid))
+        if (
+            !confirmed ||
+            this._tracker.disposed ||
+            this._bulkPackageAction ||
+            this._presetInProgress ||
+            this._activePackageActions.has(ext.uuid) ||
+            this._activeToggleActions.has(ext.uuid)
+        )
             return;
 
         this._activePackageActions.add(ext.uuid);
@@ -816,6 +895,7 @@ export class NomonManagerApp {
                         );
                     }
 
+                    this._clearExtensionSettingsCache();
                     await this._refresh();
                 },
                 'Uninstalling…',
@@ -839,8 +919,10 @@ export class NomonManagerApp {
                 this._window?.showToast(
                     res.ok ? 'All extensions installed' : `Install all failed: ${this._formatCommandFailure(res)}`
                 );
-                if (res.ok)
+                if (res.ok) {
+                    this._clearExtensionSettingsCache();
                     this._notifyWaylandRestartIfNeeded();
+                }
                 await this._refresh();
             });
         } finally {
@@ -869,6 +951,7 @@ export class NomonManagerApp {
                     return;
                 }
                 if (outcome.ok) {
+                    this._clearExtensionSettingsCache();
                     this._window?.showToast(formatBulkUpdateSummary(outcome.updatedCount), 6);
                     this._notifyWaylandRestartIfNeeded();
                 } else {
@@ -889,75 +972,135 @@ export class NomonManagerApp {
     }
 
     async _handleShowLogs(ext) {
-        if (!ext?.uuid)
+        if (!ext?.uuid || this._logsLoading)
             return;
+
+        this._logsLoading = true;
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.uuid;
         const slug = ext.uuid.replace(/@nomon\.local$/i, '');
-        const res = await this._runCommand([
-            'journalctl',
-            '--user',
-            '-n',
-            '200',
-            '--no-pager',
-            '-o',
-            'cat',
-            '/usr/bin/gnome-shell',
-        ]);
-        if (this._tracker.disposed)
-            return;
-        const lines = String(res?.stdout ?? '')
-            .split('\n')
-            .filter(line => {
-                const lower = line.toLowerCase();
-                return lower.includes(ext.uuid.toLowerCase()) ||
-                    lower.includes(`nomon-${slug.toLowerCase()}`) ||
-                    lower.includes(`/${slug.toLowerCase()}@`);
-            });
-        this._window?.showLogsDialog(`${displayName} Logs`, lines.slice(-100).join('\n'));
+
+        const loadLogs = async () => {
+            let res;
+            try {
+                res = await this._runCommand([
+                    'journalctl',
+                    '--user',
+                    '-n',
+                    '200',
+                    '--no-pager',
+                    '-o',
+                    'cat',
+                    '/usr/bin/gnome-shell',
+                ]);
+            } catch (err) {
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) || this._tracker.disposed)
+                    return;
+                console.error(`[Nomon Manager] Failed to load logs (${ext.uuid}):`, err);
+                this._window?.showToast(
+                    `Failed to load logs for ${displayName}: ${this._formatErrorMessage(err)}`
+                );
+                return;
+            }
+            if (this._tracker.disposed)
+                return;
+            if (!res?.ok) {
+                this._window?.showToast(
+                    `Failed to load logs for ${displayName}: ${this._formatCommandFailure(res)}`
+                );
+                return;
+            }
+            const lines = String(res.stdout ?? '')
+                .split('\n')
+                .filter(line => {
+                    const lower = line.toLowerCase();
+                    return lower.includes(ext.uuid.toLowerCase()) ||
+                        lower.includes(`nomon-${slug.toLowerCase()}`) ||
+                        lower.includes(`/${slug.toLowerCase()}@`);
+                });
+            this._window?.showLogsDialog(`${displayName} Logs`, lines.slice(-100).join('\n'));
+        };
+
+        try {
+            if (typeof this._window?.withActionLoading === 'function')
+                await this._window.withActionLoading('logs', loadLogs, 'Loading…');
+            else
+                await loadLogs();
+        } finally {
+            this._logsLoading = false;
+        }
     }
 
     async _handleApplyPreset(presetId) {
         const preset = EXTENSION_PRESETS.find(p => p.id === presetId);
-        if (!preset)
+        if (!preset || this._hasActivePackageMutation())
             return;
-        const targetSet = new Set(preset.uuids);
-        let changed = 0;
-        for (const ext of this._extensions) {
-            if (!ext?.installedOnDisk || !ext.uuid)
-                continue;
-            const shouldEnable = targetSet.has(ext.uuid);
-            if (Boolean(ext.enabled) === shouldEnable)
-                continue;
-            try {
-                if (shouldEnable)
-                    await this._shell.enableExtension(ext.uuid);
-                else
-                    await this._shell.disableExtension(ext.uuid);
-                changed += 1;
-            } catch {
-                // Best-effort per extension
+
+        this._presetInProgress = true;
+        try {
+            const targetSet = new Set(preset.uuids);
+            let changed = 0;
+            for (const ext of this._extensions) {
+                if (this._tracker.disposed)
+                    return;
+                if (!ext?.installedOnDisk || !ext.uuid)
+                    continue;
+                const shouldEnable = targetSet.has(ext.uuid);
+                const isActive = ext.status ? Boolean(ext.status.isActive) : Boolean(ext.enabled);
+                if (isActive === shouldEnable)
+                    continue;
+                try {
+                    const ok = shouldEnable
+                        ? await this._shell.enableExtension(ext.uuid)
+                        : await this._shell.disableExtension(ext.uuid);
+                    if (ok !== false)
+                        changed += 1;
+                } catch {
+                    // Best-effort per extension
+                }
             }
+            if (this._tracker.disposed)
+                return;
+            await this._refresh();
+            if (this._tracker.disposed)
+                return;
+            this._window?.showToast(
+                changed > 0
+                    ? `Applied "${preset.label}" profile (${changed} updated)`
+                    : `"${preset.label}" profile is already active`
+            );
+        } finally {
+            this._presetInProgress = false;
         }
-        await this._refresh();
-        this._window?.showToast(
-            changed > 0
-                ? `Applied "${preset.label}" profile (${changed} updated)`
-                : `"${preset.label}" profile is already active`
-        );
     }
 
     _readExtensionSettings(schemaId, schemaDir) {
+        if (!schemaId || !schemaDir)
+            return null;
+
+        const cacheKey = `${schemaDir}\0${schemaId}`;
+        if (this._extensionSettingsCache.has(cacheKey))
+            return this._extensionSettingsCache.get(cacheKey);
+
         try {
-            const source = Gio.SettingsSchemaSource.new_from_directory(
-                schemaDir,
-                Gio.SettingsSchemaSource.get_default(),
-                false
-            );
+            let source = this._schemaSourceCache.get(schemaDir);
+            if (!source) {
+                source = Gio.SettingsSchemaSource.new_from_directory(
+                    schemaDir,
+                    Gio.SettingsSchemaSource.get_default(),
+                    false
+                );
+                this._schemaSourceCache.set(schemaDir, source);
+            }
             const schema = source.lookup(schemaId, false);
-            if (!schema)
+            if (!schema) {
+                this._extensionSettingsCache.set(cacheKey, null);
                 return null;
-            return new Gio.Settings({settings_schema: schema});
+            }
+            const settings = new Gio.Settings({settings_schema: schema});
+            this._extensionSettingsCache.set(cacheKey, settings);
+            return settings;
         } catch {
+            this._extensionSettingsCache.set(cacheKey, null);
             return null;
         }
     }

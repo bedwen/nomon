@@ -806,4 +806,60 @@ describe('shared/packageUpdateService.js - Distro CLI Fallbacks, Extensions & So
             );
         }
     });
+
+    test('queryPackageKitCacheOnly sends best-effort Transaction.Cancel on timeout and cancellable abort', async () => {
+        const spec = [SAMPLE_SPECS[0]];
+
+        // 1. Timeout sends Cancel to active txPath and ignores Cancel errors
+        const timeoutBus = new StubSystemBus();
+        const timeoutCalls = [];
+        const timeoutSvc = new PackageUpdateService({
+            systemBus: timeoutBus,
+            pkTimeoutMs: 30,
+            findProgramInPath: () => null,
+            dbusCallFn: async (_busName, objectPath, iface, method) => {
+                timeoutCalls.push({objectPath, iface, method});
+                if (method === 'CreateTransaction')
+                    return new GLib.Variant('(o)', ['/timeout_cancel_tx']);
+                if (method === 'Cancel')
+                    throw new Error('Transaction already finished');
+                return null;
+            },
+        });
+        await timeoutSvc.checkSpecs(spec);
+        const timeoutCancel = timeoutCalls.find(c => c.method === 'Cancel');
+        assert(timeoutCancel, 'Expected Transaction.Cancel to be called on PackageKit timeout');
+        assertEqual(timeoutCancel.objectPath, '/timeout_cancel_tx');
+        assertEqual(timeoutCancel.iface, 'org.freedesktop.PackageKit.Transaction');
+        assertEqual(timeoutBus.subscriptions.size, 0);
+
+        // 2. Gio.Cancellable abort sends Cancel to active txPath
+        const abortBus = new StubSystemBus();
+        const abortCalls = [];
+        const cancellable = new Gio.Cancellable();
+        const abortSvc = new PackageUpdateService({
+            systemBus: abortBus,
+            pkTimeoutMs: 5000,
+            findProgramInPath: () => null,
+            dbusCallFn: async (_busName, objectPath, iface, method) => {
+                abortCalls.push({objectPath, iface, method});
+                if (method === 'CreateTransaction')
+                    return new GLib.Variant('(o)', ['/abort_cancel_tx']);
+                if (method === 'GetUpdates') {
+                    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20, () => {
+                        cancellable.cancel();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+                return null;
+            },
+        });
+        await abortSvc.checkSpecs(spec, cancellable);
+        const abortCancel = abortCalls.find(c => c.method === 'Cancel');
+        assert(abortCancel, 'Expected Transaction.Cancel to be called on cancellable abort');
+        assertEqual(abortCancel.objectPath, '/abort_cancel_tx');
+        assertEqual(abortCancel.iface, 'org.freedesktop.PackageKit.Transaction');
+        assertEqual(abortBus.subscriptions.size, 0);
+        await sleep(30);
+    });
 });

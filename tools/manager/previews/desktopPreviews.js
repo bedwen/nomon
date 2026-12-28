@@ -1128,8 +1128,12 @@ export function drawTouchpadPreview(cr, width, height, context = {}) {
     roundedRectPath(cr, deckX, deckY, deckW, deckH, 10);
     setTokenColor(cr, palette.overlaySurface, isActive ? palette.overlaySurfaceAlpha : palette.inactiveAlpha);
     cr.fillPreserve();
-    setTokenColor(cr, palette.borderExpanded, isActive ? 1.0 : palette.inactiveAlpha);
-    cr.setLineWidth(1.1);
+    setTokenColor(
+        cr,
+        palette.overlayBorder,
+        isActive ? palette.overlayBorderAlpha : palette.inactiveAlpha
+    );
+    cr.setLineWidth(palette.overlayBorderWidth);
     cr.stroke();
 
     // Inner touchpad surface
@@ -1141,17 +1145,40 @@ export function drawTouchpadPreview(cr, width, height, context = {}) {
 
     // Header pill dot + label bar
     roundedRectPath(cr, sx, deckY + 6, sw * 0.38, 5, 2.5);
-    setTokenColor(cr, palette.inkPrimary, isActive ? 0.85 : palette.inactiveAlpha);
+    setTokenColor(cr, palette.inkHighlight, isActive ? 0.85 : palette.inactiveAlpha);
     cr.fill();
     roundedRectPath(cr, sx + sw - 26, deckY + 5, 26, 7, 3.5);
-    setTokenColor(cr, palette.surfaceControl, isActive ? 1.0 : palette.inactiveAlpha);
-    cr.fill();
+    setTokenColor(
+        cr,
+        palette.controlSurface,
+        isActive ? palette.controlAlpha : palette.inactiveAlpha * 0.5
+    );
+    cr.fillPreserve();
+    setTokenColor(
+        cr,
+        palette.cardBorder,
+        isActive ? palette.cardBorderAlpha : palette.inactiveAlpha * 0.6
+    );
+    cr.setLineWidth(palette.thinStrokeWidth);
+    cr.stroke();
 
     // Left & right edge sliders
     const edgeW = sw * 0.14;
     roundedRectPath(cr, sx, sy, edgeW, sh, 4);
-    setTokenColor(cr, palette.surfaceCard, isActive ? 1.0 : palette.inactiveAlpha);
-    cr.fill();
+    setTokenColor(
+        cr,
+        palette.dark ? palette.cardSurface : palette.controlSurface,
+        isActive ? (palette.dark ? palette.cardSurfaceAlpha : palette.controlAlpha) : palette.inactiveAlpha * 0.5
+    );
+    cr.fillPreserve();
+    setTokenColor(
+        cr,
+        palette.cardBorder,
+        isActive ? palette.cardBorderAlpha : palette.inactiveAlpha * 0.6
+    );
+    cr.setLineWidth(palette.thinStrokeWidth);
+    cr.stroke();
+
     roundedRectPath(cr, sx + sw - edgeW, sy, edgeW, sh, 4);
     setTokenColor(cr, palette.activeBg, isActive ? 0.94 : palette.inactiveAlpha);
     cr.fill();
@@ -1172,15 +1199,42 @@ export function drawTouchpadPreview(cr, width, height, context = {}) {
             const ty = gy + r * (th + gap);
             const activeTile = r === 0 && c === 1;
             roundedRectPath(cr, tx, ty, tw, th, 3.5);
-            setTokenColor(cr, activeTile ? palette.activeBg : palette.surfaceControl, isActive ? 0.95 : palette.inactiveAlpha);
-            cr.fill();
+            if (activeTile) {
+                setTokenColor(cr, palette.activeBg, isActive ? 0.96 : palette.inactiveAlpha);
+                cr.fillPreserve();
+                setTokenColor(
+                    cr,
+                    palette.focusAccent,
+                    isActive ? (palette.highContrast ? 1.0 : 0.85) : palette.inactiveAlpha
+                );
+                cr.setLineWidth(palette.thinStrokeWidth);
+                cr.stroke();
+            } else {
+                setTokenColor(
+                    cr,
+                    palette.controlSurface,
+                    isActive ? palette.controlAlpha : palette.inactiveAlpha * 0.5
+                );
+                cr.fillPreserve();
+                setTokenColor(
+                    cr,
+                    palette.cardBorder,
+                    isActive ? palette.cardBorderAlpha : palette.inactiveAlpha * 0.6
+                );
+                cr.setLineWidth(palette.thinStrokeWidth);
+                cr.stroke();
+            }
         }
     }
 
     // Live finger dot on right edge slider
+    cr.newPath();
     cr.arc(sx + sw - edgeW / 2, sy + sh * 0.36, 3.5, 0, Math.PI * 2);
     setTokenColor(cr, palette.focusAccent, isActive ? 1.0 : palette.inactiveAlpha);
-    cr.fill();
+    cr.fillPreserve();
+    setTokenColor(cr, palette.inkOnActive, isActive ? 0.85 : palette.inactiveAlpha);
+    cr.setLineWidth(palette.thinStrokeWidth);
+    cr.stroke();
 
     cr.restore();
 }

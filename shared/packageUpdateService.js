@@ -219,8 +219,36 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
         return {updates: null, failed: !cancellable?.is_cancelled()};
     }
 
-    if (!txPath || cancellable?.is_cancelled())
+    let cancelSent = false;
+    const cancelTransaction = () => {
+        if (cancelSent || !txPath)
+            return;
+        cancelSent = true;
+        try {
+            Promise.resolve(
+                callDbus(
+                    PK_BUS_NAME,
+                    txPath,
+                    PK_TX_IFACE,
+                    'Cancel',
+                    {
+                        bus: systemBus,
+                        timeoutMs: pkCreateTimeoutMs,
+                    }
+                )
+            ).catch(() => {
+                // Best-effort: ignore errors if the transaction already finished
+            });
+        } catch {
+            // Best-effort: ignore synchronous errors from stubbed/closed bus
+        }
+    };
+
+    if (!txPath || cancellable?.is_cancelled()) {
+        if (txPath && cancellable?.is_cancelled())
+            cancelTransaction();
         return {updates: null, failed: !cancellable?.is_cancelled()};
+    }
 
     try {
         await callDbus(
@@ -236,11 +264,15 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
             }
         );
     } catch {
+        if (cancellable?.is_cancelled())
+            cancelTransaction();
         return {updates: null, failed: !cancellable?.is_cancelled()};
     }
 
-    if (cancellable?.is_cancelled())
+    if (cancellable?.is_cancelled()) {
+        cancelTransaction();
         return {updates: null, failed: false};
+    }
 
     const updates = await new Promise(resolve => {
         const entries = [];
@@ -297,6 +329,7 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
         };
 
         if (cancellable?.is_cancelled()) {
+            cancelTransaction();
             done(null, false);
             return;
         }
@@ -362,12 +395,14 @@ async function queryPackageKitCacheOnly(cancellable = null, deps = {}) {
 
         if (cancellable) {
             cancelHandlerId = cancellable.connect(() => {
+                cancelTransaction();
                 done(null, true);
             });
         }
 
         timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, pkTimeoutMs, () => {
             timeoutId = 0;
+            cancelTransaction();
             done(null, false);
             return GLib.SOURCE_REMOVE;
         });
