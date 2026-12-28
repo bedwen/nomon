@@ -60,6 +60,17 @@ import {
     sanitizeSuffix,
 } from '../extensions/file/logic/outputNaming.js';
 import {
+    formatMissingToolMessage,
+    isCancellationError,
+    sanitizeSubprocessError,
+    sanitizeUserErrorMessage,
+} from '../extensions/file/logic/errorSanitizer.js';
+import {
+    DROP_CAPSULE_HIT_MARGIN,
+    DROP_CAPSULE_OFFSET_X,
+    DROP_CAPSULE_OFFSET_Y,
+    DROP_CAPSULE_PADDING,
+    DROP_CAPSULE_REANCHOR_DISTANCE,
     OUTER_RING_INNER,
     OUTER_RING_OUTER,
     WHEEL_CANVAS_SIZE,
@@ -68,11 +79,13 @@ import {
     clampWheelPosition,
     computeSliceAngles,
     computeSubArcAngles,
+    getScaledDropCapsuleMetrics,
     getScaledRadialMetrics,
     hitTestRadial,
     isAngleInArc,
     normalizeAngle,
     normalizeScaleFactor,
+    resolveDropStageCoords,
     resolveRadialKeyAction,
 } from '../extensions/file/logic/radialGeometry.js';
 import {
@@ -2434,5 +2447,269 @@ describe('Nomon File - PDF Split/Rotate, Image Rotate & Post-Action Reveal/Copy'
         assert(extSrc.includes("'Copy Files'") && extSrc.includes("'Copy File'"));
         assert(extSrc.includes('tracker.disposed'), 'extension.js must guard notification callbacks against disposed tracker');
         assert(extSrc.includes('result?.checksum') && extSrc.includes('clipboard.copyText(result.checksum)'), 'extension.js must preserve checksum copy flow');
+    });
+});
+
+describe('Nomon File - Batch Processing, Cancellation, Drop Coords/HiDPI & Error Sanitization', () => {
+    test('errorSanitizer strips raw multi-line stderr dumps, ANSI codes, and staging paths', () => {
+        const ffmpegStderr = [
+            'ffmpeg version 6.1.1 Copyright (c) 2000-2023 the FFmpeg developers',
+            '  built with gcc 13',
+            '  configuration: --enable-gpl --enable-libx264',
+            '  libavutil      58. 29.100 / 58. 29.100',
+            '\u001b[31mError opening input file /tmp/nomon-file-Ab12Cd/input.mp4: Invalid data found when processing input\u001b[0m',
+            'Error opening input files: Invalid data found when processing input',
+        ].join('\n');
+        const sanitizedFfmpeg = sanitizeSubprocessError('ffmpeg', {stderr: ffmpegStderr, exitStatus: 1});
+        assert(!sanitizedFfmpeg.includes('\n'), 'Sanitized error must be single-line');
+        assert(!sanitizedFfmpeg.includes('ffmpeg version'), 'Sanitized error must strip FFmpeg banner');
+        assert(!sanitizedFfmpeg.includes('\u001b['), 'Sanitized error must strip ANSI escapes');
+        assert(!sanitizedFfmpeg.includes('/tmp/nomon-file-'), 'Sanitized error must redact staging paths');
+        assert(sanitizedFfmpeg.includes('Invalid data found'), `Expected concise error, got: ${sanitizedFfmpeg}`);
+
+        const pythonTraceback = [
+            'Traceback (most recent call last):',
+            '  File "/usr/bin/mat2", line 42, in <module>',
+            '    main()',
+            '  File "/usr/lib/python3/dist-packages/libmat2/parser.py", line 88, in parse',
+            '    raise ValueError("Unsupported file format: /tmp/nomon-file-Xy99Zz/secret.bin")',
+            'ValueError: Unsupported file format: /tmp/nomon-file-Xy99Zz/secret.bin',
+        ].join('\n');
+        const sanitizedPy = sanitizeSubprocessError('mat2', {stderr: pythonTraceback, exitStatus: 1});
+        assert(!sanitizedPy.includes('Traceback'), 'Must strip Python traceback header');
+        assert(!sanitizedPy.includes('/usr/bin/mat2'), 'Must strip stack frame lines');
+        assert(!sanitizedPy.includes('/tmp/nomon-file-'), 'Must redact temp staging path');
+        assert(sanitizedPy.includes('ValueError: Unsupported file format'), `Expected final exception, got: ${sanitizedPy}`);
+
+        assertEqual(
+            sanitizeSubprocessError('gs', {timedOut: true, exitStatus: -1}),
+            'gs timed out before finishing.'
+        );
+        assertEqual(
+            sanitizeSubprocessError('qpdf', {stderr: '', stdout: '', exitStatus: 2}),
+            'qpdf failed (exit code 2).'
+        );
+
+        const userMsg = sanitizeUserErrorMessage(new Error('Line 1\nLine 2\nError: /tmp/nomon-file-123/out.pdf permission denied'));
+        assert(!userMsg.includes('\n'), 'sanitizeUserErrorMessage must return single line');
+        assert(!userMsg.includes('/tmp/nomon-file-123'), 'sanitizeUserErrorMessage must redact staging paths');
+        assert(userMsg.includes('permission denied'));
+
+        assertEqual(isCancellationError(new Error('Operation cancelled')), true);
+        assertEqual(isCancellationError(new Error('Command cancelled: magick')), true);
+        assertEqual(isCancellationError(new Error('Checksum cancelled')), true);
+        assertEqual(isCancellationError(new Error('Invalid image header')), false);
+
+        assert(
+            formatMissingToolMessage({label: 'WEBP', sliceLabel: 'Convert', missingPackage: 'imagemagick'})
+                .includes('imagemagick'),
+            'Missing tool message must name the required package'
+        );
+        assert(
+            formatMissingToolMessage({label: 'Convert', missingPackage: 'Unsupported type'})
+                .includes('not supported'),
+            'Unsupported type message must be clear and not instruct to install a package'
+        );
+        assert(
+            formatMissingToolMessage({label: 'Compress', missingPackage: 'Image/PDF only'})
+                .includes('image and PDF'),
+            'Image/PDF only message must be clear'
+        );
+    });
+
+    test('getScaledDropCapsuleMetrics and resolveDropStageCoords handle HiDPI scaling and multi-monitor drops', () => {
+        const m1 = getScaledDropCapsuleMetrics(1);
+        assertEqual(m1.offsetX, DROP_CAPSULE_OFFSET_X);
+        assertEqual(m1.offsetY, DROP_CAPSULE_OFFSET_Y);
+        assertEqual(m1.padding, DROP_CAPSULE_PADDING);
+        assertEqual(m1.reanchorDistance, DROP_CAPSULE_REANCHOR_DISTANCE);
+        assertEqual(m1.hitMargin, DROP_CAPSULE_HIT_MARGIN);
+
+        const m2 = getScaledDropCapsuleMetrics(2);
+        assertEqual(m2.scaleFactor, 2);
+        assertEqual(m2.offsetX, DROP_CAPSULE_OFFSET_X * 2);
+        assertEqual(m2.offsetY, DROP_CAPSULE_OFFSET_Y * 2);
+        assertEqual(m2.padding, DROP_CAPSULE_PADDING * 2);
+        assertEqual(m2.reanchorDistance, DROP_CAPSULE_REANCHOR_DISTANCE * 2);
+        assertEqual(m2.hitMargin, DROP_CAPSULE_HIT_MARGIN * 2);
+
+        const mInvalid = getScaledDropCapsuleMetrics(0);
+        assertEqual(mInvalid.scaleFactor, 1);
+
+        // Local drop coords (42, 16) on capsule at stage (2400, 620) -> stage (2442, 636)
+        assertDeepEqual(
+            resolveDropStageCoords(42, 16, {actorPosition: [2400, 620], pointerPosition: [100, 100]}),
+            [2442, 636]
+        );
+        // Falls back to pointer position when actorPosition is unavailable
+        assertDeepEqual(
+            resolveDropStageCoords(42, 16, {actorPosition: null, pointerPosition: [1950, 480]}),
+            [1950, 480]
+        );
+        // Falls back to local coords when both actor and pointer are unavailable
+        assertDeepEqual(
+            resolveDropStageCoords(42, 16, {actorPosition: null, pointerPosition: null}),
+            [42, 16]
+        );
+    });
+
+    test('FileProcessorService batch-processes all selected files, reports partial failures, and supports active cancellation', async () => {
+        const Cairo = (await import('cairo')).default;
+        const {FileProcessorService, cleanupTempDirs} = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-batch-test-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            // Create two valid PNG images using Cairo (zero external CLI tools required)
+            const img1 = GLib.build_filenamev([baseTmp, 'alpha.png']);
+            const img2 = GLib.build_filenamev([baseTmp, 'beta.png']);
+            const missingImg = GLib.build_filenamev([baseTmp, 'missing.png']);
+
+            for (const [imgPath, rgb] of [[img1, [1, 0, 0]], [img2, [0, 0, 1]]]) {
+                const surf = new Cairo.ImageSurface(Cairo.Format.ARGB32, 16, 16);
+                const cr = new Cairo.Context(surf);
+                cr.setSourceRGB(rgb[0], rgb[1], rgb[2]);
+                cr.paint();
+                cr.$dispose();
+                surf.writeToPNG(imgPath);
+                surf.finish();
+            }
+
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {detectAsync: async () => ({})};
+            const processor = new FileProcessorService(tracker, fakeSettings, fakeDetector);
+
+            // 1. Multi-file convert (images -> individual PDFs via Cairo fallback) processes ALL files
+            const batchRes = await processor.executeAction(
+                {action: 'convert', targetExt: 'pdf', tool: 'cairo-pdf'},
+                [img1, img2]
+            );
+            assertEqual(batchRes.ok, true);
+            assertEqual(batchRes.succeeded, 2);
+            assertEqual(batchRes.failed, 0);
+            assertEqual(batchRes.errors.length, 0);
+            assertEqual(batchRes.outputPaths.length, 2);
+            assertEqual(batchRes.outputPaths[0], GLib.build_filenamev([baseTmp, 'alpha.pdf']));
+            assertEqual(batchRes.outputPaths[1], GLib.build_filenamev([baseTmp, 'beta.pdf']));
+            assert(batchRes.outputPaths.every(p => Gio.File.new_for_path(p).query_exists(null)));
+
+            // 2. Partial failure: valid files still succeed and errors/counts are accurately reported
+            const partialRes = await processor.executeAction(
+                {action: 'convert', targetExt: 'pdf', tool: 'cairo-pdf'},
+                [img1, missingImg, img2]
+            );
+            assertEqual(partialRes.ok, true);
+            assertEqual(partialRes.partial, true);
+            assertEqual(partialRes.succeeded, 2);
+            assertEqual(partialRes.failed, 1);
+            assertEqual(partialRes.errors.length, 1);
+            assertEqual(partialRes.errors[0].basename, 'missing.png');
+            assertEqual(partialRes.outputPaths.length, 2);
+            assert(partialRes.message.includes('2 of 3') && partialRes.message.includes('1 failed'));
+
+            // 3. All-fail batch throws a concise sanitized error
+            let allFailMsg = '';
+            try {
+                await processor.executeAction(
+                    {action: 'convert', targetExt: 'pdf', tool: 'cairo-pdf'},
+                    [missingImg, GLib.build_filenamev([baseTmp, 'also-missing.png'])]
+                );
+            } catch (err) {
+                allFailMsg = err.message;
+            }
+            assert(allFailMsg.includes('Failed to process all 2 files'), `Expected batch failure summary, got: ${allFailMsg}`);
+            assert(!allFailMsg.includes('\n'), 'Batch failure message must be single-line');
+
+            // 4. External cancellable aborts execution cleanly without leaking tracked cancellables
+            const extCancel = new Gio.Cancellable();
+            extCancel.cancel();
+            let cancelErr = null;
+            try {
+                await processor.executeAction(
+                    {action: 'convert', targetExt: 'pdf', tool: 'cairo-pdf'},
+                    [img1, img2],
+                    {cancellable: extCancel}
+                );
+            } catch (err) {
+                cancelErr = err;
+            }
+            assert(cancelErr !== null, 'Pre-cancelled operation must reject');
+            assert(
+                cancelErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) || isCancellationError(cancelErr),
+                `Expected cancellation error, got: ${cancelErr}`
+            );
+
+            // 5. cancelActive() cancels an in-flight operation cleanly
+            let inFlightErr = null;
+            const slowDetector = {
+                detectAsync: async () => {
+                    await new Promise(resolve => {
+                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 25, () => {
+                            resolve();
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    });
+                    return {};
+                },
+            };
+            const slowProcessor = new FileProcessorService(tracker, fakeSettings, slowDetector);
+            const pending = slowProcessor.executeAction(
+                {action: 'convert', targetExt: 'pdf', tool: 'cairo-pdf'},
+                [img1, img2]
+            ).catch(err => {
+                inFlightErr = err;
+            });
+            slowProcessor.cancelActive();
+            await pending;
+            assert(inFlightErr !== null, 'cancelActive() must abort in-flight operation');
+            assert(
+                inFlightErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) || isCancellationError(inFlightErr),
+                `Expected cancellation error from cancelActive(), got: ${inFlightErr}`
+            );
+            assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released after batch & cancellation tests');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('UI controllers and extension uphold cancellation token, drop stage coords, HiDPI, and dead-end/stderr contracts', async () => {
+        const [controllerSrc, capsuleSrc, radialSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/file/ui/fileMenuController.js'),
+            readTextFile('extensions/file/ui/dropCapsuleView.js'),
+            readTextFile('extensions/file/ui/radialMenuView.js'),
+            readTextFile('extensions/file/extension.js'),
+        ]);
+
+        // 1. FileMenuController: operation token, active cancellable, empty-state notification, missing-tool handler
+        assert(controllerSrc.includes('_operationToken'), 'fileMenuController must track operation generation token');
+        assert(controllerSrc.includes('_activeCancellable'), 'fileMenuController must track active Gio.Cancellable');
+        assert(controllerSrc.includes('this._operationToken === token'), 'fileMenuController finally block must check generation token before closing');
+        assert(controllerSrc.includes('_cancelActiveOperation()'), 'fileMenuController close() must cancel active operation');
+        assert(controllerSrc.includes('files.length === 0') && controllerSrc.includes('onNotify'), 'fileMenuController must notify instead of opening dead-end empty wheel');
+        assert(controllerSrc.includes('formatMissingToolMessage'), 'fileMenuController must format missing tool notifications');
+
+        // 2. DropCapsuleView: actor-local -> stage coords before hide() and HiDPI scaling
+        const acceptDropIdx = capsuleSrc.indexOf('acceptDrop:');
+        const getTransformedIdx = capsuleSrc.indexOf('get_transformed_position', acceptDropIdx);
+        const hideIdx = capsuleSrc.indexOf('this.hide()', acceptDropIdx);
+        assert(acceptDropIdx !== -1 && getTransformedIdx !== -1 && hideIdx !== -1 && getTransformedIdx < hideIdx,
+            'dropCapsuleView must read get_transformed_position() before hiding actor on drop');
+        assert(capsuleSrc.includes('resolveDropStageCoords('), 'dropCapsuleView must convert drop coordinates to stage space');
+        assert(capsuleSrc.includes('getScaledDropCapsuleMetrics('), 'dropCapsuleView must apply HiDPI scale factor to offsets, padding, and thresholds');
+        assert(capsuleSrc.includes('observeStageScaleFactor('), 'dropCapsuleView must observe stage scale-factor changes');
+
+        // 3. RadialMenuView: missing-tool callback on disabled slice/sub-action activation
+        assert(radialSrc.includes('onMissingTool'), 'radialMenuView must support onMissingTool callback for disabled slices');
+
+        // 4. extension.js: cancelAction, onNotify, cancellation suppression, and error sanitization
+        assert(extSrc.includes('cancelAction: () => processor.cancelActive()'), 'extension.js must wire cancelAction to processor.cancelActive()');
+        assert(extSrc.includes('onNotify:'), 'extension.js must wire onNotify for empty-state and missing-tool feedback');
+        assert(extSrc.includes('sanitizeUserErrorMessage('), 'extension.js must sanitize error messages before Main.notifyError');
+        assert(extSrc.includes('isCancellationError('), 'extension.js must suppress error notifications for user cancellations');
     });
 });
