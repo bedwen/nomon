@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Island",
+    "description": "Added an interactive media seek bar with live time scrubbing to the expanded media card and a collapsible inline audio output device switcher to quick controls.",
+    "pr": 120
+  },
+  {
+    "date": "2026-12-28",
     "title": "Inset",
     "description": "Added persistent per-application floating rules by WM_CLASS, a keyboard shortcut to toggle the focused app's floating rule with OSD feedback, and a live-updating Floating Applications section in preferences.",
     "pr": 119
