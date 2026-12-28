@@ -17,9 +17,12 @@ import {AUTO_TILE_KEYBINDING_KEYS} from './logic/bspLayout.js';
 import {INTERNAL_INSET_STATE_KEYS} from './logic/dockAutoHideLogic.js';
 import {
     TILE_KEYBINDING_KEYS,
+    addFloatingAppClass,
     findShortcutConflicts,
     isValidAcceleratorString,
     normalizeAccelerator,
+    normalizeFloatingAppClasses,
+    removeFloatingAppClass,
 } from './logic/insetGeometry.js';
 import {
     SNAP_LAYOUT_PRESET_OPTIONS,
@@ -378,6 +381,15 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         signalIds.push(settings.connect('changed::respect-island-top-gap', syncInsetDependentRows));
         signalIds.push(settings.connect('changed::respect-dock-gap', syncInsetDependentRows));
         syncInsetDependentRows();
+
+        // Floating Applications group
+        const floatingAppsGroup = new Adw.PreferencesGroup({
+            title: 'Floating Applications',
+            description: 'Applications matching these WM_CLASS values stay floating during automatic BSP tiling. Changes apply immediately.',
+        });
+        page.add(floatingAppsGroup);
+
+        this._addFloatingAppsSection(floatingAppsGroup, window, settings, signalIds);
 
         const allShortcutSpecs = [
             ...AUTO_TILE_KEYBINDING_KEYS,
@@ -768,6 +780,109 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         dialog.add_controller(keyController);
         dialog.present(parentWindow);
         inhibitShortcuts();
+    }
+
+    _addFloatingAppsSection(group, window, settings, signalIds) {
+        const entryRow = new Adw.EntryRow({
+            title: 'Add application WM_CLASS',
+            show_apply_button: false,
+        });
+
+        const addBtn = new Gtk.Button({
+            icon_name: 'list-add-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: 'Add application class to floating list',
+            sensitive: false,
+        });
+        if (typeof addBtn.update_property === 'function' && Gtk.AccessibleProperty?.LABEL !== undefined) {
+            addBtn.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                ['Add application class to floating list']
+            );
+        }
+
+        const submitClassEntry = () => {
+            const raw = entryRow.get_text();
+            const current = settings.get_strv('floating-app-classes');
+            const result = addFloatingAppClass(current, raw);
+            if (!result.value)
+                return;
+
+            if (!result.added) {
+                if (typeof window.add_toast === 'function') {
+                    const toast = new Adw.Toast({use_markup: false});
+                    toast.set_title(`${result.value} is already in the floating list`);
+                    window.add_toast(toast);
+                }
+                return;
+            }
+
+            settings.set_strv('floating-app-classes', result.classes);
+            entryRow.set_text('');
+        };
+
+        entryRow.connect('changed', () => {
+            addBtn.sensitive = entryRow.get_text().trim().length > 0;
+        });
+        entryRow.connect('entry-activated', submitClassEntry);
+        addBtn.connect('clicked', submitClassEntry);
+
+        entryRow.add_suffix(addBtn);
+        group.add(entryRow);
+
+        let renderedRows = [];
+
+        const syncFloatingAppRows = () => {
+            for (const row of renderedRows)
+                group.remove(row);
+            renderedRows = [];
+
+            const classes = normalizeFloatingAppClasses(settings.get_strv('floating-app-classes'));
+            if (classes.length === 0) {
+                const emptyRow = new Adw.ActionRow({
+                    title: 'No excluded applications',
+                    subtitle: 'Add a WM_CLASS above or use the Toggle App Floating Rule shortcut on a focused window.',
+                    use_markup: false,
+                    sensitive: false,
+                });
+                group.add(emptyRow);
+                renderedRows.push(emptyRow);
+                return;
+            }
+
+            for (const className of classes) {
+                const row = new Adw.ActionRow({use_markup: false});
+                row.set_title(className);
+
+                const removeBtn = new Gtk.Button({
+                    icon_name: 'user-trash-symbolic',
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['flat'],
+                    tooltip_text: `Remove ${className} from floating applications`,
+                });
+                if (typeof removeBtn.update_property === 'function' && Gtk.AccessibleProperty?.LABEL !== undefined) {
+                    removeBtn.update_property(
+                        [Gtk.AccessibleProperty.LABEL],
+                        [`Remove ${className} from floating applications`]
+                    );
+                }
+
+                removeBtn.connect('clicked', () => {
+                    const current = settings.get_strv('floating-app-classes');
+                    const result = removeFloatingAppClass(current, className);
+                    if (result.removed)
+                        settings.set_strv('floating-app-classes', result.classes);
+                });
+
+                row.add_suffix(removeBtn);
+                group.add(row);
+                renderedRows.push(row);
+            }
+        };
+
+        signalIds.push(settings.connect('changed::floating-app-classes', syncFloatingAppRows));
+        syncFloatingAppRows();
     }
 
     _addResetRow(group, window, settings) {

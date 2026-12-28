@@ -957,6 +957,232 @@ export function isTrackableWindow(info, {normalWindowType = 0} = {}) {
 }
 
 /**
+ * Normalizes a list of WM_CLASS exclusion entries: trims whitespace, drops
+ * non-string or empty entries, and deduplicates case-insensitively while
+ * preserving first-seen casing and order.
+ */
+export function normalizeFloatingAppClasses(classes) {
+    if (!classes || typeof classes[Symbol.iterator] !== 'function')
+        return [];
+
+    const normalized = [];
+    const seen = new Set();
+
+    for (const entry of classes) {
+        if (typeof entry !== 'string')
+            continue;
+        const trimmed = entry.trim();
+        if (!trimmed)
+            continue;
+        const lower = trimmed.toLowerCase();
+        if (seen.has(lower))
+            continue;
+        seen.add(lower);
+        normalized.push(trimmed);
+    }
+
+    return normalized;
+}
+
+/**
+ * Resolves the preferred application class identifier for a window descriptor,
+ * preferring `wmClass` and falling back to `wmClassInstance`.
+ */
+export function resolveWindowClassName(info) {
+    if (typeof info === 'string')
+        return info.trim();
+    if (!info || typeof info !== 'object')
+        return '';
+
+    const wmClass = typeof info.wmClass === 'string' ? info.wmClass.trim() : '';
+    if (wmClass)
+        return wmClass;
+
+    const wmClassInstance = typeof info.wmClassInstance === 'string'
+        ? info.wmClassInstance.trim()
+        : '';
+    return wmClassInstance;
+}
+
+function collectLowerWindowClasses(info) {
+    const candidates = new Set();
+    if (typeof info === 'string') {
+        const trimmed = info.trim();
+        if (trimmed)
+            candidates.add(trimmed.toLowerCase());
+        return candidates;
+    }
+
+    if (!info || typeof info !== 'object')
+        return candidates;
+
+    if (typeof info.wmClass === 'string') {
+        const trimmed = info.wmClass.trim();
+        if (trimmed)
+            candidates.add(trimmed.toLowerCase());
+    }
+
+    if (typeof info.wmClassInstance === 'string') {
+        const trimmed = info.wmClassInstance.trim();
+        if (trimmed)
+            candidates.add(trimmed.toLowerCase());
+    }
+
+    return candidates;
+}
+
+/**
+ * Returns true if a window's `wmClass` or `wmClassInstance` matches any entry
+ * in `excludedClasses` (case-insensitive, trimmed, ignoring empty entries).
+ */
+export function isWindowExcludedByClass(info, excludedClasses) {
+    const candidates = collectLowerWindowClasses(info);
+    if (candidates.size === 0)
+        return false;
+
+    if (!excludedClasses || typeof excludedClasses[Symbol.iterator] !== 'function')
+        return false;
+
+    for (const entry of excludedClasses) {
+        if (typeof entry !== 'string')
+            continue;
+        const trimmed = entry.trim();
+        if (!trimmed)
+            continue;
+        if (candidates.has(trimmed.toLowerCase()))
+            return true;
+    }
+
+    return false;
+}
+
+/**
+ * Adds a WM_CLASS entry to a floating application list with trimming and
+ * case-insensitive deduplication.
+ */
+export function addFloatingAppClass(classes, className) {
+    const normalized = normalizeFloatingAppClasses(classes);
+    const trimmed = typeof className === 'string' ? className.trim() : '';
+    if (!trimmed)
+        return {classes: normalized, added: false, value: ''};
+
+    const lower = trimmed.toLowerCase();
+    const existing = normalized.find(entry => entry.toLowerCase() === lower);
+    if (existing)
+        return {classes: normalized, added: false, value: existing};
+
+    return {
+        classes: [...normalized, trimmed],
+        added: true,
+        value: trimmed,
+    };
+}
+
+/**
+ * Removes all case-insensitive matches for `className` from a floating
+ * application list.
+ */
+export function removeFloatingAppClass(classes, className) {
+    const normalized = normalizeFloatingAppClasses(classes);
+    const trimmed = typeof className === 'string' ? className.trim() : '';
+    if (!trimmed)
+        return {classes: normalized, removed: false, value: ''};
+
+    const lower = trimmed.toLowerCase();
+    const next = normalized.filter(entry => entry.toLowerCase() !== lower);
+    return {
+        classes: next,
+        removed: next.length !== normalized.length,
+        value: trimmed,
+    };
+}
+
+/**
+ * Toggles a window's application class in a persistent floating list.
+ * If the window matches any entry via `wmClass` or `wmClassInstance`, all
+ * matching entries are removed. Otherwise the resolved class name (`wmClass`,
+ * falling back to `wmClassInstance`) is appended.
+ */
+export function toggleFloatingAppClass(classes, infoOrClassName) {
+    const normalized = normalizeFloatingAppClasses(classes);
+    const candidates = collectLowerWindowClasses(infoOrClassName);
+    const primaryClass = resolveWindowClassName(infoOrClassName);
+
+    if (candidates.size === 0 || !primaryClass) {
+        return {
+            classes: normalized,
+            excluded: false,
+            className: '',
+            changed: false,
+        };
+    }
+
+    const matched = normalized.find(entry => candidates.has(entry.toLowerCase()));
+    if (matched) {
+        const next = normalized.filter(entry => !candidates.has(entry.toLowerCase()));
+        return {
+            classes: next,
+            excluded: false,
+            className: matched,
+            changed: true,
+        };
+    }
+
+    return {
+        classes: [...normalized, primaryClass],
+        excluded: true,
+        className: primaryClass,
+        changed: true,
+    };
+}
+
+/**
+ * Resolves whether a window is currently floating under combined per-window
+ * state and persistent WM_CLASS exclusion rules.
+ */
+export function isWindowFloating({
+    isManuallyFloating = false,
+    isClassExcluded = false,
+    isForcedTiled = false,
+} = {}) {
+    if (isManuallyFloating)
+        return true;
+    if (isClassExcluded)
+        return !isForcedTiled;
+    return false;
+}
+
+/**
+ * Computes the next per-window floating override state when the user invokes
+ * per-window `toggleFloatingFocused()` without mutating persistent class rules.
+ */
+export function computeNextWindowFloatState({
+    isManuallyFloating = false,
+    isClassExcluded = false,
+    isForcedTiled = false,
+} = {}) {
+    const currentlyFloating = isWindowFloating({
+        isManuallyFloating,
+        isClassExcluded,
+        isForcedTiled,
+    });
+
+    if (currentlyFloating) {
+        return {
+            isManuallyFloating: false,
+            isForcedTiled: Boolean(isClassExcluded),
+            nowFloating: false,
+        };
+    }
+
+    return {
+        isManuallyFloating: !isClassExcluded,
+        isForcedTiled: false,
+        nowFloating: true,
+    };
+}
+
+/**
  * Determines whether WindowInsetService is the geometry authority on
  * monitor/workarea/workspace changes. When auto-tile is active, AutoTileService
  * is the single authority so WindowInsetService must not reapply saved slots.

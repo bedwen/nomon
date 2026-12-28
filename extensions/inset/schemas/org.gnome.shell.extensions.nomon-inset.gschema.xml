@@ -16,6 +16,11 @@
       <summary>Auto-tile windows</summary>
       <description>Automatically arrange eligible normal windows on each workspace and monitor using a Binary Space Partitioning tree inside the padded work area.</description>
     </key>
+    <key name="floating-app-classes" type="as">
+      <default>[]</default>
+      <summary>Floating application classes</summary>
+      <description>List of application WM_CLASS values automatically excluded from BSP auto-tiling.</description>
+    </key>
     <key name="drag-snap-enabled" type="b">
       <default>true</default>
       <summary>Enable smart drag-to-snap and BSP drag-to-tile</summary>
@@ -167,6 +172,11 @@
       <default>['&lt;Super&gt;&lt;Alt&gt;g']</default>
       <summary>Toggle window floating</summary>
       <description>Exclude or re-include the focused window in automatic BSP tiling.</description>
+    </key>
+    <key name="toggle-floating-app" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;c']</default>
+      <summary>Toggle application floating rule</summary>
+      <description>Persistently exclude or re-include the focused window's application class in automatic BSP tiling.</description>
     </key>
     <key name="rotate-split" type="as">
       <default>['&lt;Super&gt;&lt;Alt&gt;r']</default>

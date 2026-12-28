@@ -565,6 +565,8 @@ describe('insetWindowUtils - Shared Window Helpers, Gap Settings Cache & Confirm
             isOverrideRedirect: false,
             isSkipTaskbar: true,
             isMinimized: true,
+            wmClass: '',
+            wmClassInstance: '',
         });
 
         // getMonitorScale
