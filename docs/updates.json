@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Inset",
+    "description": "Added three-column and two-thirds tiling shortcuts, live edge and corner drag-snap previews, a modifier-triggered multi-zone layout overlay with 2x2, thirds, and priority-center presets, and smart BSP drag-to-tile split and swap.",
+    "pr": 116
+  },
+  {
+    "date": "2026-12-28",
     "title": "Island",
     "description": "Extended Nomon Island's fused liquid-droplet OSD to display keyboard backlight levels alongside concise status indicators for microphone mute, touchpad toggle, airplane mode, keyboard layout switching, and screen rotation lock.",
     "pr": 115
