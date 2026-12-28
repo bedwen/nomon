@@ -99,7 +99,7 @@ describe('Nomon Manager - Pure Shortcut Normalization & Conflict Detection', () 
         assertEqual(isAcceleratorString('<Super>v'), true);
         assertEqual(isAcceleratorString('F5'), true);
         assertEqual(isAcceleratorString('workspace'), false);
-        assertEqual(isAcceleratorString('org.keepassxc.KeePassXC'), false);
+        assertEqual(isAcceleratorString('org.example.PasswordApp'), false);
 
         // Active shortcut key
         assertEqual(isShortcutSchemaKey('tile-fill', {
@@ -627,6 +627,44 @@ describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
         await app._handleImportSettings();
         assertEqual(confirmCalled, false);
         assert(toasts.some(t => t.includes('Cannot import settings: Invalid JSON file')), 'should toast error on invalid JSON');
+
+        app._onShutdown();
+    });
+
+    test('NomonManagerApp._handleShowShortcuts() guards against concurrent invocations', async () => {
+        let collectCalls = 0;
+        let showCalls = 0;
+        let resolveOverview = null;
+        const mockSettingsBackup = {
+            collectShortcutOverview: () => {
+                collectCalls += 1;
+                return new Promise(resolve => {
+                    resolveOverview = resolve;
+                });
+            },
+        };
+
+        const app = new NomonManagerApp(REPO_ROOT, {settingsBackup: mockSettingsBackup});
+        app._window = {
+            showShortcutsDialog: () => {
+                showCalls += 1;
+            },
+        };
+
+        const firstCall = app._handleShowShortcuts();
+        const secondCall = app._handleShowShortcuts();
+        assertEqual(collectCalls, 1);
+
+        resolveOverview({groups: [], conflicts: [], totalShortcuts: 0});
+        await Promise.all([firstCall, secondCall]);
+        assertEqual(showCalls, 1);
+
+        // Once settled, a subsequent invocation succeeds
+        const thirdCall = app._handleShowShortcuts();
+        assertEqual(collectCalls, 2);
+        resolveOverview({groups: [], conflicts: [], totalShortcuts: 0});
+        await thirdCall;
+        assertEqual(showCalls, 2);
 
         app._onShutdown();
     });

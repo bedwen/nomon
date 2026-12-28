@@ -128,6 +128,7 @@ export class NomonManagerApp {
         this._packageUpdates = packageUpdates ?? new PackageUpdateService();
         this._settingsBackup = settingsBackup ?? new SettingsBackupService();
         this._settingsTransferBusy = false;
+        this._shortcutsLoading = false;
         this._depCache = new Map();
         this._depCheckInFlight = new Map();
         this._depCheckSeq = new Map();
@@ -1003,9 +1004,10 @@ export class NomonManagerApp {
     }
 
     async _handleShowShortcuts() {
-        if (this._tracker.disposed || !this._window)
+        if (this._tracker.disposed || !this._window || this._shortcutsLoading)
             return;
 
+        this._shortcutsLoading = true;
         const scope = this._tracker.createScope();
         this._commandScopes.add(scope);
         const cancellable = scope.createCancellable();
@@ -1018,6 +1020,7 @@ export class NomonManagerApp {
                 return;
             this._window?.showShortcutsDialog?.(overview);
         } finally {
+            this._shortcutsLoading = false;
             this._commandScopes.delete(scope);
             scope.dispose();
         }
