@@ -990,6 +990,33 @@
     background-color: transparent;
 }
 
+.nomon-island-media-seek-row {
+    spacing: 8px;
+    padding-top: 2px;
+}
+
+.nomon-island-media-time {
+    font-size: 7.5pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.72);
+    min-width: 34px;
+    font-feature-settings: "tnum";
+}
+
+.nomon-island-media-time-elapsed {
+    text-align: left;
+}
+
+.nomon-island-media-time-total {
+    text-align: right;
+}
+
+.nomon-island-media-seek-slider {
+    min-height: 14px;
+    -barlevel-height: 3.5px;
+    -slider-handle-radius: 5px;
+}
+
 .nomon-island-ctrl-btn {
     min-width: 30px;
     min-height: 30px;
@@ -1619,17 +1646,25 @@
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
-/* Inline quick controls (volume & brightness sliders) */
+/* Inline quick controls (volume & brightness sliders + inline audio output drawer) */
 .nomon-island-quick-row {
     background-color: rgba(255, 255, 255, 0.05);
     border: none;
     border-radius: 14px;
     padding: 4px 8px;
+    spacing: 6px;
+}
+
+.nomon-island-quick-controls-row {
     spacing: 8px;
 }
 
 .nomon-island-quick-row-split {
     padding: 4px 8px;
+    spacing: 6px;
+}
+
+.nomon-island-quick-row-split .nomon-island-quick-controls-row {
     spacing: 8px;
 }
 
@@ -1696,6 +1731,82 @@
 .nomon-island-slider:focus {
     -barlevel-active-background-color: #78aeed;
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-output-toggle-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 4px;
+}
+
+.nomon-island-output-toggle-btn-active {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.nomon-island-output-toggle-btn-active:hover {
+    background-color: rgba(255, 255, 255, 0.24);
+    color: #ffffff;
+}
+
+.nomon-island-output-toggle-icon {
+    icon-size: 14px;
+}
+
+.nomon-island-audio-drawer {
+    spacing: 3px;
+    margin-top: 2px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nomon-island-audio-device-btn {
+    border-radius: 10px;
+    padding: 5px 8px;
+    background-color: transparent;
+    color: rgba(245, 245, 247, 0.86);
+    transition-duration: 120ms;
+}
+
+.nomon-island-audio-device-btn:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+}
+
+.nomon-island-audio-device-btn:focus {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
+.nomon-island-audio-device-btn-active {
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+}
+
+.nomon-island-audio-device-btn-active:hover {
+    background-color: rgba(255, 255, 255, 0.20);
+}
+
+.nomon-island-audio-device-row {
+    spacing: 8px;
+}
+
+.nomon-island-audio-device-icon {
+    icon-size: 14px;
+    color: rgba(245, 245, 247, 0.88);
+}
+
+.nomon-island-audio-device-label {
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: inherit;
+    text-align: left;
+}
+
+.nomon-island-audio-device-check {
+    icon-size: 13px;
+    color: #78aeed;
 }
 
 /* Positioning polish for Quick Settings & Calendar popups anchored beneath Nomon Island */
@@ -1953,6 +2064,7 @@
 .nomon-island-theme-light .nomon-island-idle-note,
 .nomon-island-theme-light .nomon-island-salah-hijri,
 .nomon-island-theme-light .nomon-island-salah-name,
+.nomon-island-theme-light .nomon-island-media-time,
 .nomon-island-theme-light .nomon-island-quick-pct {
     color: rgba(29, 29, 31, 0.68);
 }
@@ -2066,6 +2178,38 @@
     -barlevel-active-background-color: #1d1d1f;
 }
 
+.nomon-island-theme-light .nomon-island-output-toggle-btn-active {
+    background-color: rgba(0, 0, 0, 0.14);
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-audio-drawer {
+    border-top-color: rgba(0, 0, 0, 0.10);
+}
+
+.nomon-island-theme-light .nomon-island-audio-device-btn {
+    color: rgba(29, 29, 31, 0.88);
+}
+
+.nomon-island-theme-light .nomon-island-audio-device-btn:hover,
+.nomon-island-theme-light .nomon-island-audio-device-btn:focus {
+    background-color: rgba(0, 0, 0, 0.10);
+    color: #000000;
+}
+
+.nomon-island-theme-light .nomon-island-audio-device-btn-active {
+    background-color: rgba(0, 0, 0, 0.12);
+    color: #000000;
+}
+
+.nomon-island-theme-light .nomon-island-audio-device-icon {
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-audio-device-check {
+    color: #1c71d8;
+}
+
 .nomon-island-theme-light .nomon-island-stats-separator,
 .nomon-island-theme-light .nomon-island-quick-divider {
     background-color: rgba(0, 0, 0, 0.14);
@@ -2101,8 +2245,17 @@
 .nomon-island-theme-high-contrast .nomon-island-notif-heading,
 .nomon-island-theme-high-contrast .nomon-island-notif-body,
 .nomon-island-theme-high-contrast .nomon-island-push-body,
+.nomon-island-theme-high-contrast .nomon-island-media-time,
 .nomon-island-theme-high-contrast .nomon-island-quick-pct {
     color: #ffffff;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-audio-drawer {
+    border-top: 1px solid #ffffff;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-audio-device-btn-active {
+    border: 1px solid #ffffff;
 }
 
 .nomon-island-tooltip.nomon-island-theme-high-contrast {
@@ -2137,8 +2290,17 @@
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-notif-heading,
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-notif-body,
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-push-body,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-media-time,
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-quick-pct {
     color: #000000;
+}
+
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-audio-drawer {
+    border-top: 1px solid #000000;
+}
+
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-audio-device-btn-active {
+    border: 1px solid #000000;
 }
 
 .nomon-island-tooltip.nomon-island-theme-light.nomon-island-theme-high-contrast {

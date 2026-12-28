@@ -16,6 +16,12 @@
  * in standalone GJS.
  */
 
+import {
+    DEFAULT_OUTPUT_ICON,
+    buildOutputDeviceList,
+    resolveActiveOutputSummary,
+} from '../logic/audioOutputLogic.js';
+
 const QUICK_SETTINGS_POLL_INTERVAL_MS = 50;
 const QUICK_SETTINGS_MAX_WAIT_ATTEMPTS = 60;
 
@@ -153,5 +159,214 @@ export class VolumeMixerCoordinator {
         this._onReady = null;
         this._layoutManager = null;
         this._tracker = null;
+    }
+}
+
+function readDeviceDescriptor(device, fallbackId = null) {
+    if (!device)
+        return null;
+
+    const rawId = typeof device.get_id === 'function' ? device.get_id() : device.id;
+    const id = typeof rawId === 'number' && Number.isFinite(rawId) ? rawId : fallbackId;
+    if (typeof id !== 'number' || !Number.isFinite(id))
+        return null;
+
+    const description = typeof device.get_description === 'function'
+        ? device.get_description()
+        : (device.description ?? '');
+    const origin = typeof device.get_origin === 'function'
+        ? device.get_origin()
+        : (device.origin ?? '');
+    const iconName = typeof device.get_icon_name === 'function'
+        ? device.get_icon_name()
+        : (device.icon_name ?? device.iconName ?? '');
+
+    return {id, description, origin, iconName};
+}
+
+/**
+ * Tracks Gvc.MixerControl audio output devices and active output selection
+ * via a scoped ResourceTracker (zero polling, directly unit-testable in GJS).
+ */
+export class VolumeOutputTracker {
+    constructor(control, controlScope, onChange, {isDisposed = () => false} = {}) {
+        this._control = control;
+        this._scope = controlScope;
+        this._onChange = onChange;
+        this._isDisposed = isDisposed;
+        this._devices = new Map();
+        this._activeOutputId = null;
+
+        if (!this._control || this._isDisposed(this._control) || !this._scope)
+            return;
+
+        this._scope.connect(this._control, 'output-added', (_ctrl, id) => {
+            this._handleOutputAdded(id);
+        });
+        this._scope.connect(this._control, 'output-removed', (_ctrl, id) => {
+            this._handleOutputRemoved(id);
+        });
+        this._scope.connect(this._control, 'active-output-update', (_ctrl, id) => {
+            this._handleActiveOutputUpdate(id);
+        });
+
+        this._seedExistingOutputs();
+    }
+
+    _isControlAlive() {
+        return Boolean(this._control) && !this._isDisposed(this._control) && !this._scope?.disposed;
+    }
+
+    _seedExistingOutputs() {
+        if (!this._isControlAlive())
+            return;
+
+        try {
+            const sinks = typeof this._control.get_sinks === 'function'
+                ? this._control.get_sinks()
+                : [];
+            if (Array.isArray(sinks)) {
+                for (const sink of sinks) {
+                    if (!sink || this._isDisposed(sink))
+                        continue;
+                    const device = typeof this._control.lookup_device_from_stream === 'function'
+                        ? this._control.lookup_device_from_stream(sink)
+                        : null;
+                    const descriptor = readDeviceDescriptor(device);
+                    if (descriptor)
+                        this._devices.set(descriptor.id, descriptor);
+                }
+            }
+
+            const defaultSink = typeof this._control.get_default_sink === 'function'
+                ? this._control.get_default_sink()
+                : null;
+            if (defaultSink && !this._isDisposed(defaultSink)) {
+                const activeDevice = typeof this._control.lookup_device_from_stream === 'function'
+                    ? this._control.lookup_device_from_stream(defaultSink)
+                    : null;
+                const descriptor = readDeviceDescriptor(activeDevice);
+                if (descriptor) {
+                    this._devices.set(descriptor.id, descriptor);
+                    this._activeOutputId = descriptor.id;
+                }
+            }
+        } catch {
+            // Ignore transient mixer errors during startup
+        }
+    }
+
+    _handleOutputAdded(id) {
+        if (!this._isControlAlive())
+            return;
+
+        let device = null;
+        try {
+            device = typeof this._control.lookup_output_id === 'function'
+                ? this._control.lookup_output_id(id)
+                : null;
+        } catch {
+            return;
+        }
+
+        const descriptor = readDeviceDescriptor(device, id);
+        if (!descriptor)
+            return;
+
+        this._devices.set(descriptor.id, descriptor);
+        this._onChange?.();
+    }
+
+    _handleOutputRemoved(id) {
+        if (!this._isControlAlive())
+            return;
+
+        if (!this._devices.delete(id))
+            return;
+
+        if (this._activeOutputId === id)
+            this._activeOutputId = null;
+
+        this._onChange?.();
+    }
+
+    _handleActiveOutputUpdate(id) {
+        if (!this._isControlAlive())
+            return;
+
+        const nextId = typeof id === 'number' && Number.isFinite(id) ? id : null;
+        if (nextId !== null && !this._devices.has(nextId)) {
+            try {
+                const device = typeof this._control.lookup_output_id === 'function'
+                    ? this._control.lookup_output_id(nextId)
+                    : null;
+                const descriptor = readDeviceDescriptor(device, nextId);
+                if (descriptor)
+                    this._devices.set(descriptor.id, descriptor);
+            } catch {
+                // Device unavailable
+            }
+        }
+
+        this._activeOutputId = nextId;
+        this._onChange?.();
+    }
+
+    syncFromDefaultSink() {
+        if (!this._isControlAlive())
+            return;
+
+        try {
+            const defaultSink = typeof this._control.get_default_sink === 'function'
+                ? this._control.get_default_sink()
+                : null;
+            if (!defaultSink || this._isDisposed(defaultSink))
+                return;
+
+            const activeDevice = typeof this._control.lookup_device_from_stream === 'function'
+                ? this._control.lookup_device_from_stream(defaultSink)
+                : null;
+            const descriptor = readDeviceDescriptor(activeDevice);
+            if (descriptor) {
+                this._devices.set(descriptor.id, descriptor);
+                this._activeOutputId = descriptor.id;
+            }
+        } catch {
+            // Ignore transient lookup errors
+        }
+    }
+
+    getSnapshot() {
+        const outputs = buildOutputDeviceList(this._devices.values(), this._activeOutputId);
+        const summary = resolveActiveOutputSummary(outputs, this._activeOutputId);
+        return {
+            activeOutputId: summary.activeOutputId,
+            activeOutputName: summary.activeOutputName,
+            activeOutputIcon: summary.activeOutputIcon || DEFAULT_OUTPUT_ICON,
+            outputs,
+        };
+    }
+
+    setOutputDevice(deviceId) {
+        if (!this._isControlAlive())
+            return false;
+        if (typeof deviceId !== 'number' || !Number.isFinite(deviceId))
+            return false;
+
+        try {
+            const device = typeof this._control.lookup_output_id === 'function'
+                ? this._control.lookup_output_id(deviceId)
+                : null;
+            if (!device || this._isDisposed(device))
+                return false;
+
+            if (typeof this._control.change_output !== 'function')
+                return false;
+
+            this._control.change_output(device);
+            return true;
+        } catch {
+            return false;
+        }
     }
 }

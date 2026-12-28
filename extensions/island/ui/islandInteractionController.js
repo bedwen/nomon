@@ -72,6 +72,7 @@ export class IslandInteractionController {
         microCapsuleActor = null,
         onVolumeStep = null,
         onWorkspaceStep = null,
+        isInteractionActive = null,
         getFocusContainer = null,
         tabDirections = {forward: 0, backward: 1},
         getStage = () => globalThis.global?.stage ?? null,
@@ -91,6 +92,7 @@ export class IslandInteractionController {
         this._microCapsuleActor = microCapsuleActor;
         this._onVolumeStep = onVolumeStep;
         this._onWorkspaceStep = onWorkspaceStep;
+        this._isInteractionActive = isInteractionActive;
         this._getFocusContainer = getFocusContainer;
         this._tabDirections = tabDirections;
         this._getStage = getStage;
@@ -249,6 +251,7 @@ export class IslandInteractionController {
         if (this._reveal.mode === 'expanded') {
             const shouldAutoCollapse =
                 !this._reveal.editMode &&
+                !this._isInteractionActive?.() &&
                 this._reveal.expandSource === 'hover' &&
                 this._settings.get_boolean('expand-on-hover');
             if (shouldAutoCollapse) {
@@ -257,6 +260,7 @@ export class IslandInteractionController {
                     if (this._hasLivePill() &&
                         !this._getPill().hover &&
                         !this._reveal.editMode &&
+                        !this._isInteractionActive?.() &&
                         this._reveal.mode === 'expanded' &&
                         this._reveal.expandSource === 'hover' &&
                         this._settings.get_boolean('expand-on-hover')) {

@@ -39,8 +39,10 @@ export class IslandShell {
         onVolumeStep,
         onWorkspaceStep,
         onVisibilityChanged,
+        onExpandedVisibilityChanged = null,
         onCompactStatsVisibilityChanged = null,
         onGeometryChanged = null,
+        isInteractionActive = null,
     }) {
         this._tracker = tracker;
         this._settings = settings;
@@ -52,8 +54,10 @@ export class IslandShell {
         this._edgeBarrier = edgeBarrier;
         this._tooltip = tooltip;
         this._onVisibilityChanged = onVisibilityChanged;
+        this._onExpandedVisibilityChanged = onExpandedVisibilityChanged;
         this._onCompactStatsVisibilityChanged = onCompactStatsVisibilityChanged;
         this._onGeometryChanged = onGeometryChanged;
+        this._lastExpandedVisible = null;
         this._lastCompactStatsVisible = null;
         this._bannerFadingOut = false;
         this._themeState = {isLight: false, isHighContrast: false};
@@ -199,6 +203,7 @@ export class IslandShell {
             microCapsuleActor: this._microCapsuleView?.actor ?? null,
             onVolumeStep,
             onWorkspaceStep,
+            isInteractionActive,
             getFocusContainer: () => this._expandedView?.actor ?? this._pill,
             tabDirections: {
                 forward: St.DirectionType.TAB_FORWARD,
@@ -348,7 +353,10 @@ export class IslandShell {
     _syncContentVisibility() {
         const expandedVisible = this._reveal.mode === 'expanded' && !this._reveal.hiddenForFullscreen;
         this._expandedView?.setVisible?.(expandedVisible);
-
+        if (this._lastExpandedVisible !== expandedVisible) {
+            this._lastExpandedVisible = expandedVisible;
+            this._onExpandedVisibilityChanged?.(expandedVisible);
+        }
         const compactStatsVisible = this.isCompactStatsVisible();
         if (this._lastCompactStatsVisible !== compactStatsVisible) {
             this._lastCompactStatsVisible = compactStatsVisible;
@@ -360,11 +368,7 @@ export class IslandShell {
         if (!isActorAlive(actor))
             return;
         actor.remove_all_transitions();
-        actor.visible = visible;
-        actor.opacity = visible ? 255 : 0;
-        actor.translation_y = 0;
-        actor.scale_x = 1.0;
-        actor.scale_y = 1.0;
+        actor.set({visible, opacity: visible ? 255 : 0, translation_y: 0, scale_x: 1.0, scale_y: 1.0});
     }
 
     _snapViewsToCompact() {
@@ -685,11 +689,8 @@ export class IslandShell {
                     try { pill.destroy(); } catch { /* already destroyed */ }
             }
         }
-
         this._destroyMenuAnchor();
-        this._surface = null;
-        this._contentBox = null;
-        this._compactStack = null;
+        this._surface = this._contentBox = this._compactStack = null;
         this._geometry.resetCache();
     }
 }

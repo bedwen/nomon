@@ -8,6 +8,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {estimatePlaybackPosition} from '../logic/mediaSeekLogic.js';
+
 const MPRIS_NAMESPACE = 'org.mpris.MediaPlayer2';
 const MPRIS_PREFIX = `${MPRIS_NAMESPACE}.`;
 const MPRIS_PATH = '/org/mpris/MediaPlayer2';
@@ -22,6 +24,8 @@ const RELEVANT_INVALIDATED_PROPS = new Set([
     'CanGoPrevious',
     'CanPlay',
     'CanPause',
+    'CanSeek',
+    'Rate',
 ]);
 
 function unwrapVariant(value) {
@@ -40,6 +44,13 @@ function parseMicroseconds(value) {
     if (typeof unwrapped === 'bigint' && unwrapped >= 0n)
         return Number(unwrapped);
     return null;
+}
+
+function parseRate(value, fallback = 1.0) {
+    const unwrapped = unwrapVariant(value);
+    if (typeof unwrapped === 'number' && Number.isFinite(unwrapped) && unwrapped >= 0)
+        return unwrapped;
+    return fallback;
 }
 
 /**
@@ -75,6 +86,7 @@ export class MprisService {
         this._activeBusName = null;
         this._selectedBusName = null;
         this._nameOwnerSubId = 0;
+        this._expanded = false;
 
         this._init();
     }
@@ -146,25 +158,31 @@ export class MprisService {
         const scope = this._tracker.createScope();
         const cancellable = scope.createCancellable();
 
+        const nowUs = GLib.get_monotonic_time();
         const entry = {
             busName,
             scope,
             cancellable,
             propSubId: 0,
+            seekedSubId: 0,
             identity: derivePlayerIdentity(busName),
             status: 'Stopped',
             title: '',
             artist: '',
             artUrl: '',
+            trackId: null,
             canControl: true,
             canGoNext: true,
             canGoPrevious: true,
             canPlay: true,
             canPause: true,
+            canSeek: false,
             canRaise: false,
+            rate: 1.0,
             position: null,
             length: null,
-            updatedAt: GLib.get_monotonic_time(),
+            positionUpdatedAt: nowUs,
+            updatedAt: nowUs,
         };
 
         entry.propSubId = this._bus.signal_subscribe(
@@ -182,6 +200,12 @@ export class MprisService {
                 if (ifaceName !== MPRIS_PLAYER_IFACE)
                     return;
 
+                const prevTrackId = entry.trackId;
+                const prevTitle = entry.title;
+                const hasPosition = Boolean(
+                    changedProps && typeof changedProps === 'object' &&
+                    Object.prototype.hasOwnProperty.call(changedProps, 'Position')
+                );
                 const changed = this._applyPlayerProperties(entry, changedProps);
                 const invalidatedRelevant = Array.isArray(invalidatedProps) &&
                     invalidatedProps.some(prop => RELEVANT_INVALIDATED_PROPS.has(prop));
@@ -191,6 +215,32 @@ export class MprisService {
 
                 if (invalidatedRelevant)
                     this._fetchPlayerProperties(entry);
+                else if (this._expanded && !hasPosition &&
+                    entry.busName === this._activeBusName &&
+                    (entry.trackId !== prevTrackId || entry.title !== prevTitle))
+                    this.refreshPosition();
+            }
+        );
+
+        entry.seekedSubId = this._bus.signal_subscribe(
+            busName,
+            MPRIS_PLAYER_IFACE,
+            'Seeked',
+            MPRIS_PATH,
+            null,
+            Gio.DBusSignalFlags.NONE,
+            (_conn, _sender, _path, _iface, _signal, params) => {
+                if (scope.disposed)
+                    return;
+
+                const [rawPosition] = params.deepUnpack();
+                const nextPos = parseMicroseconds(rawPosition);
+                if (nextPos === null)
+                    return;
+
+                entry.position = nextPos;
+                entry.positionUpdatedAt = GLib.get_monotonic_time();
+                this._emitState();
             }
         );
 
@@ -198,6 +248,10 @@ export class MprisService {
             if (entry.propSubId) {
                 this._bus.signal_unsubscribe(entry.propSubId);
                 entry.propSubId = 0;
+            }
+            if (entry.seekedSubId) {
+                this._bus.signal_unsubscribe(entry.seekedSubId);
+                entry.seekedSubId = 0;
             }
         });
 
@@ -319,11 +373,26 @@ export class MprisService {
             return false;
 
         let changed = false;
+        const nowUs = GLib.get_monotonic_time();
+        const hasPosition = Object.prototype.hasOwnProperty.call(props, 'Position');
 
         if (Object.prototype.hasOwnProperty.call(props, 'PlaybackStatus')) {
             const rawStatus = unwrapVariant(props['PlaybackStatus']);
             const nextStatus = typeof rawStatus === 'string' && rawStatus ? rawStatus : 'Stopped';
             if (nextStatus !== entry.status) {
+                if (!hasPosition && entry.position !== null) {
+                    if (entry.status === 'Playing' && nextStatus !== 'Playing') {
+                        entry.position = estimatePlaybackPosition({
+                            positionUs: entry.position,
+                            lengthUs: entry.length,
+                            rate: entry.rate,
+                            playing: true,
+                            anchorTimeUs: entry.positionUpdatedAt,
+                            nowUs,
+                        });
+                    }
+                    entry.positionUpdatedAt = nowUs;
+                }
                 entry.status = nextStatus;
                 changed = true;
             }
@@ -334,6 +403,9 @@ export class MprisService {
             const rawTitle = unwrapVariant(meta['xesam:title']) ?? '';
             const rawArtists = unwrapVariant(meta['xesam:artist']) ?? [];
             const rawArtUrl = unwrapVariant(meta['mpris:artUrl']) ?? '';
+            const rawTrackId = Object.prototype.hasOwnProperty.call(meta, 'mpris:trackid')
+                ? unwrapVariant(meta['mpris:trackid'])
+                : null;
 
             const nextTitle = typeof rawTitle === 'string' ? rawTitle.trim() : '';
             const nextArtist = Array.isArray(rawArtists)
@@ -343,15 +415,25 @@ export class MprisService {
             const nextLength = Object.prototype.hasOwnProperty.call(meta, 'mpris:length')
                 ? parseMicroseconds(meta['mpris:length'])
                 : null;
+            const nextTrackId = typeof rawTrackId === 'string' && rawTrackId.trim()
+                ? rawTrackId.trim()
+                : null;
 
+            const trackChanged = nextTrackId !== entry.trackId;
             if (nextTitle !== entry.title ||
                 nextArtist !== entry.artist ||
                 nextArtUrl !== entry.artUrl ||
-                nextLength !== entry.length) {
+                nextLength !== entry.length ||
+                trackChanged) {
+                if (trackChanged && entry.trackId !== null && !hasPosition) {
+                    entry.position = 0;
+                    entry.positionUpdatedAt = nowUs;
+                }
                 entry.title = nextTitle;
                 entry.artist = nextArtist;
                 entry.artUrl = nextArtUrl;
                 entry.length = nextLength;
+                entry.trackId = nextTrackId;
                 changed = true;
             }
         }
@@ -396,12 +478,41 @@ export class MprisService {
             }
         }
 
+        if (Object.prototype.hasOwnProperty.call(props, 'CanSeek')) {
+            const next = parseOptionalBool(props['CanSeek'], false);
+            if (next !== entry.canSeek) {
+                entry.canSeek = next;
+                changed = true;
+            }
+        }
+
+        if (Object.prototype.hasOwnProperty.call(props, 'Rate')) {
+            const next = parseRate(props['Rate'], 1.0);
+            if (next !== entry.rate) {
+                if (!hasPosition && entry.status === 'Playing' && entry.position !== null) {
+                    entry.position = estimatePlaybackPosition({
+                        positionUs: entry.position,
+                        lengthUs: entry.length,
+                        rate: entry.rate,
+                        playing: true,
+                        anchorTimeUs: entry.positionUpdatedAt,
+                        nowUs,
+                    });
+                    entry.positionUpdatedAt = nowUs;
+                }
+                entry.rate = next;
+                changed = true;
+            }
+        }
+
         // Snapshot Position opportunistically without triggering UI wakeups on Position-only signals
-        if (Object.prototype.hasOwnProperty.call(props, 'Position'))
+        if (hasPosition) {
             entry.position = parseMicroseconds(props['Position']);
+            entry.positionUpdatedAt = nowUs;
+        }
 
         if (changed)
-            entry.updatedAt = GLib.get_monotonic_time();
+            entry.updatedAt = nowUs;
 
         return changed;
     }
@@ -474,13 +585,17 @@ export class MprisService {
                 title: '',
                 artist: '',
                 artUrl: '',
+                trackId: null,
                 canGoNext: false,
                 canGoPrevious: false,
                 canPlay: false,
                 canPause: false,
+                canSeek: false,
                 canRaise: false,
+                rate: 1.0,
                 position: null,
                 length: null,
+                positionUpdatedAt: null,
                 players,
             };
         }
@@ -495,13 +610,17 @@ export class MprisService {
             title: active.title || 'Media Playing',
             artist: active.artist || '',
             artUrl: active.artUrl || '',
+            trackId: active.trackId,
             canGoNext: canControl && Boolean(active.canGoNext),
             canGoPrevious: canControl && Boolean(active.canGoPrevious),
             canPlay: canControl && Boolean(active.canPlay),
             canPause: canControl && Boolean(active.canPause),
+            canSeek: canControl && Boolean(active.canSeek),
             canRaise: Boolean(active.canRaise),
+            rate: active.rate,
             position: active.position,
             length: active.length,
+            positionUpdatedAt: active.positionUpdatedAt,
             players,
         };
     }
@@ -524,7 +643,156 @@ export class MprisService {
         this._selectedBusName = busName;
         this._activeBusName = busName;
         this._emitState();
+        if (this._expanded)
+            this.refreshPosition();
         return true;
+    }
+
+    /**
+     * Notifies the service when the expanded media card opens or closes.
+     * Triggers a single one-shot async Position read when opening (zero polling).
+     */
+    setExpanded(expanded) {
+        const next = Boolean(expanded);
+        if (this._expanded === next)
+            return;
+        this._expanded = next;
+        if (next && this._activeBusName)
+            this.refreshPosition();
+    }
+
+    /**
+     * Performs a one-shot async D-Bus Position property read for the active player.
+     */
+    refreshPosition() {
+        if (!this._bus)
+            return false;
+
+        const entry = this._activeBusName ? this._players.get(this._activeBusName) : null;
+        if (!entry || entry.scope.disposed)
+            return false;
+
+        this._bus.call(
+            entry.busName,
+            MPRIS_PATH,
+            DBUS_PROPERTIES_IFACE,
+            'Get',
+            new GLib.Variant('(ss)', [MPRIS_PLAYER_IFACE, 'Position']),
+            GLib.VariantType.new('(v)'),
+            Gio.DBusCallFlags.NONE,
+            2000,
+            entry.cancellable,
+            (conn, res) => {
+                let reply;
+                try {
+                    reply = conn.call_finish(res);
+                } catch {
+                    return;
+                }
+
+                if (entry.scope.disposed || !this._players.has(entry.busName))
+                    return;
+
+                const [rawPos] = reply.deepUnpack();
+                const nextPos = parseMicroseconds(rawPos);
+                if (nextPos === null)
+                    return;
+
+                entry.position = nextPos;
+                entry.positionUpdatedAt = GLib.get_monotonic_time();
+                this._emitState();
+            }
+        );
+        return true;
+    }
+
+    _seekRelative(entry, targetUs, basePositionUs) {
+        if (!this._bus || !entry || entry.scope.disposed)
+            return false;
+
+        const offsetUs = Math.round(targetUs - basePositionUs);
+        this._bus.call(
+            entry.busName,
+            MPRIS_PATH,
+            MPRIS_PLAYER_IFACE,
+            'Seek',
+            new GLib.Variant('(x)', [offsetUs]),
+            null,
+            Gio.DBusCallFlags.NONE,
+            2000,
+            entry.cancellable,
+            (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                } catch {
+                    // Ignore transient player seek errors
+                }
+            }
+        );
+        return true;
+    }
+
+    /**
+     * Seeks the active player asynchronously to positionUs (microseconds).
+     * Uses SetPosition(trackId, positionUs) when a valid mpris:trackid object
+     * path is available, falling back to relative Seek(offsetUs) otherwise or
+     * if SetPosition fails.
+     */
+    seekTo(positionUs) {
+        if (!this._bus || typeof positionUs !== 'number' || !Number.isFinite(positionUs))
+            return false;
+
+        const entry = this._activeBusName ? this._players.get(this._activeBusName) : null;
+        if (!entry || entry.scope.disposed || !entry.canControl || !entry.canSeek)
+            return false;
+
+        const nowUs = GLib.get_monotonic_time();
+        const hasLength = typeof entry.length === 'number' && Number.isFinite(entry.length) && entry.length > 0;
+        const targetUs = hasLength
+            ? Math.max(0, Math.min(Math.round(entry.length), Math.round(positionUs)))
+            : Math.max(0, Math.round(positionUs));
+
+        const currentPosUs = estimatePlaybackPosition({
+            positionUs: entry.position,
+            lengthUs: entry.length,
+            rate: entry.rate,
+            playing: entry.status === 'Playing',
+            anchorTimeUs: entry.positionUpdatedAt,
+            nowUs,
+        });
+
+        entry.position = targetUs;
+        entry.positionUpdatedAt = nowUs;
+        this._emitState();
+
+        const hasValidTrackId = typeof entry.trackId === 'string' &&
+            entry.trackId.length > 0 &&
+            GLib.Variant.is_object_path(entry.trackId);
+
+        if (hasValidTrackId) {
+            this._bus.call(
+                entry.busName,
+                MPRIS_PATH,
+                MPRIS_PLAYER_IFACE,
+                'SetPosition',
+                new GLib.Variant('(ox)', [entry.trackId, targetUs]),
+                null,
+                Gio.DBusCallFlags.NONE,
+                2000,
+                entry.cancellable,
+                (conn, res) => {
+                    try {
+                        conn.call_finish(res);
+                    } catch {
+                        if (!entry.scope.disposed && !entry.cancellable.is_cancelled())
+                            this._seekRelative(entry, targetUs, currentPosUs);
+                    }
+                }
+            );
+            return true;
+        }
+
+        return this._seekRelative(entry, targetUs, currentPosUs);
     }
 
     /**

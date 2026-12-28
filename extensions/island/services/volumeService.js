@@ -9,7 +9,12 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
-import {VolumeMixerCoordinator, hasQuickSettingsSlider} from './volumeLogic.js';
+import {DEFAULT_OUTPUT_ICON} from '../logic/audioOutputLogic.js';
+import {
+    VolumeMixerCoordinator,
+    VolumeOutputTracker,
+    hasQuickSettingsSlider,
+} from './volumeLogic.js';
 
 const DEFAULT_RESTORE_RATIO = 0.25;
 
@@ -19,6 +24,7 @@ export class VolumeService {
         this._onChange = onChange;
         this._control = null;
         this._controlScope = null;
+        this._outputTracker = null;
         this._stream = null;
         this._streamScope = null;
         this._lastNonZeroVolume = 0;
@@ -27,6 +33,7 @@ export class VolumeService {
         this._tracker.addCleanup(() => {
             this._disposed = true;
             this._unbindStream();
+            this._outputTracker = null;
             this._controlScope?.dispose();
             this._controlScope = null;
             this._control = null;
@@ -64,6 +71,12 @@ export class VolumeService {
         this._controlScope = this._tracker.createScope();
         this._controlScope.connect(this._control, 'default-sink-changed', () => this._bindDefaultSink());
         this._controlScope.connect(this._control, 'state-changed', () => this._bindDefaultSink());
+        this._outputTracker = new VolumeOutputTracker(
+            this._control,
+            this._controlScope,
+            () => this._emit(),
+            {isDisposed: isObjectDisposed}
+        );
 
         this._bindDefaultSink();
     }
@@ -80,6 +93,7 @@ export class VolumeService {
             return;
 
         const nextStream = this._control.get_default_sink();
+        this._outputTracker?.syncFromDefaultSink();
         if (nextStream === this._stream) {
             this._emit();
             return;
@@ -112,10 +126,20 @@ export class VolumeService {
         return 'audio-volume-high-symbolic';
     }
 
+    _getOutputSnapshot() {
+        return this._outputTracker?.getSnapshot() ?? {
+            activeOutputId: null,
+            activeOutputName: '',
+            activeOutputIcon: DEFAULT_OUTPUT_ICON,
+            outputs: [],
+        };
+    }
+
     _emit() {
         if (this._disposed)
             return;
 
+        const outputSnapshot = this._getOutputSnapshot();
         const maxNorm = this._control && !isObjectDisposed(this._control)
             ? this._control.get_vol_max_norm()
             : 0;
@@ -126,6 +150,7 @@ export class VolumeService {
                 percentage: 0,
                 muted: true,
                 iconName: 'audio-volume-muted-symbolic',
+                ...outputSnapshot,
             });
             return;
         }
@@ -143,7 +168,15 @@ export class VolumeService {
             percentage: Math.round(effectiveLevel * 100),
             muted,
             iconName: this._iconFor(effectiveLevel, muted),
+            ...outputSnapshot,
         });
+    }
+
+    setOutputDevice(deviceId) {
+        if (this._disposed || !this._control || isObjectDisposed(this._control))
+            return false;
+
+        return Boolean(this._outputTracker?.setOutputDevice(deviceId));
     }
 
     setLevel(level) {

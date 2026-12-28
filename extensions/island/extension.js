@@ -254,6 +254,8 @@ export default class DynamicIslandExtension extends Extension {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
             onBrightnessChange: level => brightnessService?.setLevel(level),
+            onSelectOutput: deviceId => volumeService?.setOutputDevice(deviceId),
+            onOutputDrawerChanged: () => shell?.relayout(true, 'resize'),
         });
         const initialFetchRemoteArt = this._settings.get_boolean('fetch-remote-art');
         const artLoader = new ArtLoader(this._tracker, {
@@ -269,6 +271,7 @@ export default class DynamicIslandExtension extends Extension {
                 shell?.setExpanded(false);
                 mprisService?.raisePlayer();
             },
+            onSeek: positionUs => mprisService?.seekTo(positionUs),
             artLoader,
             allowRemoteArt: initialFetchRemoteArt,
         });
@@ -391,6 +394,12 @@ export default class DynamicIslandExtension extends Extension {
                 else
                     statsService?.setVisible?.(shell?.isCompactStatsVisible?.() ?? true);
             },
+            onExpandedVisibilityChanged: visible => {
+                mprisService?.setExpanded?.(visible);
+                if (!visible)
+                    quickControlsSection.collapseOutputDrawer({notify: false});
+            },
+            isInteractionActive: () => mediaCardView.isSeeking(),
             onCompactStatsVisibilityChanged: visible => statsService?.setVisible?.(visible),
             onGeometryChanged: rect => {
                 companions?.getService('focus')?.reportHostAnchor(rect);
@@ -480,8 +489,9 @@ export default class DynamicIslandExtension extends Extension {
         statsService.setVisible(shell.isCompactStatsVisible());
 
         volumeService = new VolumeService(this._tracker, volumeState => {
-            quickControlsSection.updateVolume(volumeState);
-            if (compactView.updateVolume(volumeState))
+            const quickChanged = quickControlsSection.updateVolume(volumeState);
+            const compactChanged = compactView.updateVolume(volumeState);
+            if (quickChanged || compactChanged)
                 shell.relayout(true, 'resize');
         });
 
