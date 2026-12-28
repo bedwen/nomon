@@ -41,6 +41,7 @@ import {PillSettingsCoordinator} from './services/pillSettingsCoordinator.js';
 import {SalahExtensionService} from './services/salahExtensionService.js';
 import {ScreenRecordingService} from './services/screenRecordingService.js';
 import {ShelfExtensionService} from './services/shelfExtensionService.js';
+import {ShelfThumbnailService} from './services/shelfThumbnailService.js';
 import {ShellMenuService} from './services/shellMenuService.js';
 import {SystemStatsService} from './services/systemStatsService.js';
 import {ThemeService} from './services/themeService.js';
@@ -186,6 +187,8 @@ export default class DynamicIslandExtension extends Extension {
             onLockScreen: lockScreen,
         });
 
+        const shelfThumbnailService = new ShelfThumbnailService(this._tracker);
+
         let topActionsRow = null;
         companions = new CompanionRegistry(this._tracker, createCompanionDescriptors({
             InsetServiceClass: InsetExtensionService,
@@ -212,6 +215,7 @@ export default class DynamicIslandExtension extends Extension {
             }),
             createShelfView: (scope, {getService}) => new ShelfSectionView(scope, {
                 tooltip,
+                thumbnailService: shelfThumbnailService,
                 onActivateItem: (id, item) => {
                     if (item && (item.kind === 'file' || item.type === 'file') && !item.missing)
                         shell?.setExpanded(false);
@@ -238,6 +242,10 @@ export default class DynamicIslandExtension extends Extension {
                 return pillChanged;
             },
             onShelfState: shelfState => {
+                if (shelfState?.available)
+                    shelfThumbnailService.syncItems(shelfState.items);
+                else
+                    shelfThumbnailService.clear();
                 shelfDropOverlay?.updateShelfState(shelfState);
                 return false;
             },
@@ -437,6 +445,7 @@ export default class DynamicIslandExtension extends Extension {
                 resolveSlotAtX: x => shelfView.resolveSlotAtX?.(x) ?? -1,
                 setHoveredSlot: idx => shelfView.setHoveredDropSlot?.(idx),
             } : null,
+            thumbnailService: shelfThumbnailService,
             onMoveItem: (id, slotIndex) => companions?.getService('shelf')?.moveItem(id, slotIndex),
             onDropFileUri: (uri, slotIndex) => companions?.getService('shelf')?.addFileUri(uri, slotIndex),
             onDropText: (text, slotIndex) => companions?.getService('shelf')?.addText(text, slotIndex),
@@ -466,6 +475,7 @@ export default class DynamicIslandExtension extends Extension {
             shell.setThemeState(themeState);
             compactView.setThemeState(themeState);
             tooltip.setThemeState(themeState);
+            shelfView?.setThemeState?.(themeState);
             shelfDropOverlay.setThemeState(themeState);
             osdDropletView.setThemeState(themeState);
         }, {

@@ -1,0 +1,833 @@
+/**
+ * extensions/island/services/shelfThumbnailService.js
+ *
+ * Strictly offline asynchronous thumbnail loader and bounded LRU cache for
+ * Nomon Shelf items inside Nomon Island.
+ *
+ * - Reads cached shelf images from `$XDG_DATA_HOME/nomon-shelf/images` and
+ *   local raster image files (PNG, JPEG, WebP) from disk.
+ * - Zero network imports or remote fetches.
+ * - Zero synchronous I/O: all filesystem queries, reads, writes, and deletions
+ *   are async with Gio.Cancellable and ResourceTracker lifecycle cleanup.
+ * - Uses Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS to reject symbolic links
+ *   and enforces strict file-size and magic-byte validation before decoding.
+ */
+
+import GdkPixbuf from 'gi://GdkPixbuf';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {
+    classifyShelfItemPreview,
+    DEFAULT_MAX_CACHE_ENTRIES,
+    DEFAULT_MAX_THUMBNAIL_FILE_BYTES,
+    DEFAULT_SLOT_THUMB_SIZE,
+    hasValidShelfImageMagicBytes,
+    isValidThumbnailFileSize,
+    SHELF_PREVIEW_KINDS,
+} from '../logic/shelfPreviewLogic.js';
+
+// Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
+// repository-tree fallback for direct GJS unit tests.
+let disconnectCancellableHandler = null;
+let disconnectLoaderPromise = null;
+
+function ensureDisconnectCancellableHandler() {
+    if (disconnectCancellableHandler)
+        return Promise.resolve(disconnectCancellableHandler);
+
+    if (!disconnectLoaderPromise) {
+        disconnectLoaderPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'))
+            .then(mod => {
+                disconnectCancellableHandler = mod.disconnectCancellableHandler;
+                return disconnectCancellableHandler;
+            });
+    }
+
+    return disconnectLoaderPromise;
+}
+
+const READ_CHUNK_SIZE = 64 * 1024; // 64 KiB
+const MIN_TARGET_SIZE = 24;
+const MAX_TARGET_SIZE = 512;
+const THUMB_FILE_PREFIX = 'nomon-island-shelf-thumb-';
+
+function getDefaultShelfImagesDir() {
+    const dataDir = GLib.get_user_data_dir();
+    return GLib.build_filenamev([dataDir, 'nomon-shelf', 'images']);
+}
+
+function getDefaultThumbCacheDir() {
+    const baseDir = GLib.get_user_runtime_dir() || GLib.get_tmp_dir();
+    return GLib.build_filenamev([baseDir, 'nomon-island-shelf-thumbs']);
+}
+
+function clampTargetSize(size) {
+    if (typeof size !== 'number' || !Number.isFinite(size))
+        return DEFAULT_SLOT_THUMB_SIZE;
+    return Math.max(MIN_TARGET_SIZE, Math.min(MAX_TARGET_SIZE, Math.round(size)));
+}
+
+function closeStreamQuietly(stream) {
+    if (!stream || typeof stream.close_async !== 'function')
+        return;
+    try {
+        stream.close_async(GLib.PRIORITY_DEFAULT, null, (s, res) => {
+            try {
+                s.close_finish(res);
+            } catch {
+                // Ignore close errors
+            }
+        });
+    } catch {
+        // Already closed
+    }
+}
+
+function deleteFileAsync(file) {
+    if (!file)
+        return;
+    try {
+        file.delete_async(GLib.PRIORITY_DEFAULT, null, (f, res) => {
+            try {
+                f.delete_finish(res);
+            } catch {
+                // Already deleted or missing
+            }
+        });
+    } catch {
+        // Ignore cleanup errors
+    }
+}
+
+function queryInfoNoFollowAsync(file, attributes, cancellable) {
+    return new Promise((resolve, reject) => {
+        if (cancellable?.is_cancelled()) {
+            reject(new Error('Thumbnail file query cancelled'));
+            return;
+        }
+
+        file.query_info_async(
+            attributes,
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable ?? null,
+            (f, res) => {
+                try {
+                    resolve(f.query_info_finish(res));
+                } catch (err) {
+                    reject(err);
+                }
+            }
+        );
+    });
+}
+
+async function isRealDirectoryNoFollowAsync(dirPath, cancellable) {
+    try {
+        const dirFile = Gio.File.new_for_path(dirPath);
+        const info = await queryInfoNoFollowAsync(
+            dirFile,
+            'standard::type,standard::is-symlink',
+            cancellable
+        );
+        return !info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY;
+    } catch {
+        return false;
+    }
+}
+
+function openFileStreamAsync(file, cancellable) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                disconnectCancellableHandler?.(cancellable, id, inCancelCallback);
+            }
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            finish(true, new Error('Thumbnail read cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail read cancelled'), true);
+            });
+        }
+
+        file.read_async(
+            GLib.PRIORITY_DEFAULT,
+            cancellable ?? null,
+            (f, res) => {
+                try {
+                    const stream = f.read_finish(res);
+                    if (settled) {
+                        closeStreamQuietly(stream);
+                        return;
+                    }
+                    finish(false, stream);
+                } catch (err) {
+                    finish(true, err);
+                }
+            }
+        );
+    });
+}
+
+function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let totalBytes = 0;
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                disconnectCancellableHandler?.(cancellable, id, inCancelCallback);
+            }
+            closeStreamQuietly(inputStream);
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            finish(true, new Error('Thumbnail stream cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail stream cancelled'), true);
+            });
+        }
+
+        const readNext = () => {
+            if (settled)
+                return;
+            if (cancellable?.is_cancelled()) {
+                finish(true, new Error('Thumbnail stream cancelled'));
+                return;
+            }
+
+            inputStream.read_bytes_async(
+                READ_CHUNK_SIZE,
+                GLib.PRIORITY_DEFAULT,
+                cancellable ?? null,
+                (stream, res) => {
+                    let bytes;
+                    try {
+                        bytes = stream.read_bytes_finish(res);
+                    } catch (err) {
+                        finish(true, err);
+                        return;
+                    }
+
+                    if (settled)
+                        return;
+
+                    const size = bytes ? bytes.get_size() : 0;
+                    if (size === 0) {
+                        if (totalBytes === 0) {
+                            finish(true, new Error('Empty image file'));
+                            return;
+                        }
+                        const merged = new Uint8Array(totalBytes);
+                        let offset = 0;
+                        for (const chunk of chunks) {
+                            merged.set(chunk, offset);
+                            offset += chunk.byteLength;
+                        }
+                        finish(false, merged);
+                        return;
+                    }
+
+                    totalBytes += size;
+                    if (totalBytes > maxBytes) {
+                        finish(true, new Error(`Image exceeds ${maxBytes} byte limit`));
+                        return;
+                    }
+
+                    chunks.push(bytes.toArray());
+                    readNext();
+                }
+            );
+        };
+
+        readNext();
+    });
+}
+
+function decodeScaledPixbufAsync(rawBytes, targetSize, cancellable) {
+    return new Promise((resolve, reject) => {
+        if (cancellable?.is_cancelled()) {
+            reject(new Error('Thumbnail decode cancelled'));
+            return;
+        }
+
+        const memStream = Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(rawBytes));
+        GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
+            memStream,
+            targetSize,
+            targetSize,
+            true,
+            cancellable ?? null,
+            (_source, res) => {
+                closeStreamQuietly(memStream);
+                try {
+                    const pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res);
+                    resolve(pixbuf);
+                } catch (err) {
+                    reject(err);
+                }
+            }
+        );
+    });
+}
+
+function ensureCacheDirAsync(cacheDir, cancellable) {
+    return new Promise((resolve, reject) => {
+        const dirFile = Gio.File.new_for_path(cacheDir);
+
+        const verifyAndApplyPermissions = () => {
+            queryInfoNoFollowAsync(dirFile, 'standard::type,standard::is-symlink', cancellable)
+                .then(info => {
+                    if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.DIRECTORY) {
+                        reject(new Error('Thumbnail cache directory is not a regular directory'));
+                        return;
+                    }
+                    const modeInfo = new Gio.FileInfo();
+                    modeInfo.set_attribute_uint32('unix::mode', 0o700);
+                    dirFile.set_attributes_async(
+                        modeInfo,
+                        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                        GLib.PRIORITY_DEFAULT,
+                        cancellable ?? null,
+                        (file, res) => {
+                            try {
+                                file.set_attributes_finish(res);
+                            } catch {
+                                // Ignore on filesystems without unix::mode support
+                            }
+                            resolve(dirFile);
+                        }
+                    );
+                })
+                .catch(reject);
+        };
+
+        dirFile.make_directory_async(
+            GLib.PRIORITY_DEFAULT,
+            cancellable ?? null,
+            (file, res) => {
+                try {
+                    file.make_directory_finish(res);
+                } catch (err) {
+                    if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
+                        reject(err);
+                        return;
+                    }
+                }
+                verifyAndApplyPermissions();
+            }
+        );
+    });
+}
+
+function writeTempPngAsync(targetFile, pngBytes, cancellable) {
+    return new Promise((resolve, reject) => {
+        const bytes = new GLib.Bytes(pngBytes);
+        targetFile.replace_contents_bytes_async(
+            bytes,
+            null,
+            false,
+            Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
+            cancellable ?? null,
+            (file, res) => {
+                try {
+                    file.replace_contents_finish(res);
+                    resolve(file.get_uri());
+                } catch (err) {
+                    reject(err);
+                }
+            }
+        );
+    });
+}
+
+function cleanupStaleThumbFilesAsync(cacheDir, activePrefix, cancellable) {
+    const dirFile = Gio.File.new_for_path(cacheDir);
+    try {
+        dirFile.enumerate_children_async(
+            'standard::name,standard::type,standard::is-symlink',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_LOW,
+            cancellable ?? null,
+            (file, res) => {
+                let enumerator;
+                try {
+                    enumerator = file.enumerate_children_finish(res);
+                } catch {
+                    return;
+                }
+
+                const closeEnumerator = () => {
+                    try {
+                        enumerator.close_async(GLib.PRIORITY_LOW, null, (e, closeRes) => {
+                            try {
+                                e.close_finish(closeRes);
+                            } catch {
+                                // Ignore close errors
+                            }
+                        });
+                    } catch {
+                        // Ignore close errors
+                    }
+                };
+
+                const nextBatch = () => {
+                    if (cancellable?.is_cancelled()) {
+                        closeEnumerator();
+                        return;
+                    }
+
+                    enumerator.next_files_async(
+                        32,
+                        GLib.PRIORITY_LOW,
+                        cancellable ?? null,
+                        (e, batchRes) => {
+                            let infos;
+                            try {
+                                infos = e.next_files_finish(batchRes);
+                            } catch {
+                                closeEnumerator();
+                                return;
+                            }
+
+                            if (!infos || infos.length === 0) {
+                                closeEnumerator();
+                                return;
+                            }
+
+                            for (const info of infos) {
+                                const name = info.get_name();
+                                if (!name || !name.startsWith(THUMB_FILE_PREFIX) || !name.endsWith('.png'))
+                                    continue;
+                                if (activePrefix && name.startsWith(activePrefix))
+                                    continue;
+                                if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
+                                    continue;
+                                deleteFileAsync(dirFile.get_child(name));
+                            }
+                            nextBatch();
+                        }
+                    );
+                };
+
+                nextBatch();
+            }
+        );
+    } catch {
+        // Ignore enumeration errors
+    }
+}
+
+export class ShelfThumbnailService {
+    constructor(tracker, {
+        maxBytes = DEFAULT_MAX_THUMBNAIL_FILE_BYTES,
+        maxEntries = DEFAULT_MAX_CACHE_ENTRIES,
+        imagesDir = getDefaultShelfImagesDir(),
+        cacheDir = getDefaultThumbCacheDir(),
+        cleanupStaleOnInit = true,
+    } = {}) {
+        this._tracker = tracker;
+        this._maxBytes = Number.isFinite(maxBytes) && maxBytes > 0
+            ? Math.floor(maxBytes)
+            : DEFAULT_MAX_THUMBNAIL_FILE_BYTES;
+        this._maxEntries = Math.max(1, Number.isFinite(maxEntries) ? Math.floor(maxEntries) : DEFAULT_MAX_CACHE_ENTRIES);
+        this._imagesDir = typeof imagesDir === 'string' && imagesDir
+            ? imagesDir
+            : getDefaultShelfImagesDir();
+        this._cacheDir = typeof cacheDir === 'string' && cacheDir
+            ? cacheDir
+            : getDefaultThumbCacheDir();
+
+        this._cache = new Map(); // fullKey -> {file, itemCacheKey, meta}
+        this._inFlight = new Map(); // fullKey -> {scope, cancellable, itemCacheKey, waiters, settled, promise}
+        this._seq = 0;
+        this._cacheDirReady = false;
+        this._instancePrefix = `${THUMB_FILE_PREFIX}${GLib.get_monotonic_time()}-`;
+
+        if (cleanupStaleOnInit) {
+            const cleanupCancellable = this._tracker.createCancellable();
+            cleanupStaleThumbFilesAsync(this._cacheDir, this._instancePrefix, cleanupCancellable);
+        }
+
+        this._tracker.addCleanup(() => {
+            this.clear();
+        });
+    }
+
+    get imagesDir() {
+        return this._imagesDir;
+    }
+
+    get cacheDir() {
+        return this._cacheDir;
+    }
+
+    get cacheSize() {
+        return this._cache.size;
+    }
+
+    /**
+     * Resolves a safe local filesystem path for an image shelf item, or null
+     * if the item is not a supported local/cached raster image.
+     *
+     * @param {object|null} item
+     * @returns {{filePath: string, itemCacheKey: string, isCachedImage: boolean}|null}
+     */
+    _resolveSource(item) {
+        const classification = classifyShelfItemPreview(item);
+        if (classification.kind === SHELF_PREVIEW_KINDS.IMAGE_CACHE && classification.source) {
+            const resolved = GLib.build_filenamev([this._imagesDir, classification.source]);
+            const prefix = this._imagesDir.endsWith('/') ? this._imagesDir : `${this._imagesDir}/`;
+            if (!resolved.startsWith(prefix))
+                return null;
+            return {
+                filePath: resolved,
+                itemCacheKey: classification.cacheKey,
+                isCachedImage: true,
+            };
+        }
+
+        if (classification.kind === SHELF_PREVIEW_KINDS.IMAGE_FILE && classification.source) {
+            return {
+                filePath: classification.source,
+                itemCacheKey: classification.cacheKey,
+                isCachedImage: false,
+            };
+        }
+
+        return null;
+    }
+
+    /**
+     * Asynchronously loads, validates, and scales a local thumbnail for a
+     * shelf item. Returns `{uri, width, height, sizeBytes, cacheKey}` on
+     * success, or `null` when unsupported, invalid, symlinked, oversized,
+     * unreadable, or cancelled.
+     *
+     * @param {object|null} item
+     * @param {object} [options]
+     * @param {number} [options.targetSize=DEFAULT_SLOT_THUMB_SIZE]
+     * @param {Gio.Cancellable|null} [options.cancellable=null]
+     * @returns {Promise<{uri: string, width: number, height: number, sizeBytes: number, cacheKey: string}|null>}
+     */
+    async loadThumbnail(item, {
+        targetSize = DEFAULT_SLOT_THUMB_SIZE,
+        cancellable = null,
+    } = {}) {
+        if (this._tracker.disposed || cancellable?.is_cancelled())
+            return null;
+
+        const source = this._resolveSource(item);
+        if (!source)
+            return null;
+
+        const clampedSize = clampTargetSize(targetSize);
+        const fullKey = `${source.itemCacheKey}@${clampedSize}`;
+
+        const cached = this._cache.get(fullKey);
+        if (cached) {
+            // Refresh LRU order
+            this._cache.delete(fullKey);
+            this._cache.set(fullKey, cached);
+            return {...cached.meta};
+        }
+
+        if (!disconnectCancellableHandler) {
+            await ensureDisconnectCancellableHandler();
+            if (this._tracker.disposed || cancellable?.is_cancelled())
+                return null;
+        }
+
+        let flight = this._inFlight.get(fullKey);
+        if (!flight || flight.cancellable.is_cancelled())
+            flight = this._startFlight(source, fullKey, clampedSize);
+
+        return this._awaitFlight(flight, cancellable);
+    }
+
+    _startFlight(source, fullKey, targetSize) {
+        const scope = this._tracker.createScope();
+        const flightCancellable = scope.createCancellable();
+        const flight = {
+            scope,
+            cancellable: flightCancellable,
+            itemCacheKey: source.itemCacheKey,
+            waiters: 0,
+            settled: false,
+            promise: null,
+        };
+
+        flight.promise = this._decodeAndCache(source, fullKey, targetSize, flightCancellable)
+            .catch(() => null)
+            .finally(() => {
+                flight.settled = true;
+                if (this._inFlight.get(fullKey) === flight)
+                    this._inFlight.delete(fullKey);
+                scope.dispose();
+            });
+
+        this._inFlight.set(fullKey, flight);
+        return flight;
+    }
+
+    _awaitFlight(flight, cancellable) {
+        if (this._tracker.disposed || cancellable?.is_cancelled())
+            return Promise.resolve(null);
+
+        flight.waiters += 1;
+
+        return new Promise(resolve => {
+            let done = false;
+            let cancelHandlerId = 0;
+
+            const finish = (value, inCancelCallback = false) => {
+                if (done)
+                    return;
+                done = true;
+
+                if (cancelHandlerId) {
+                    const id = cancelHandlerId;
+                    cancelHandlerId = 0;
+                    disconnectCancellableHandler?.(cancellable, id, inCancelCallback);
+                }
+
+                flight.waiters = Math.max(0, flight.waiters - 1);
+                if (flight.waiters === 0 && !flight.settled && !flight.cancellable.is_cancelled())
+                    flight.cancellable.cancel();
+
+                resolve(value);
+            };
+
+            if (cancellable) {
+                cancelHandlerId = cancellable.connect(() => {
+                    finish(null, true);
+                });
+            }
+
+            flight.promise.then(meta => {
+                if (this._tracker.disposed || cancellable?.is_cancelled())
+                    finish(null);
+                else
+                    finish(meta ? {...meta} : null);
+            });
+        });
+    }
+
+    async _decodeAndCache(source, fullKey, targetSize, cancellable) {
+        if (this._tracker.disposed || cancellable.is_cancelled())
+            return null;
+
+        if (source.isCachedImage) {
+            const safeDir = await isRealDirectoryNoFollowAsync(this._imagesDir, cancellable);
+            if (!safeDir || this._tracker.disposed || cancellable.is_cancelled())
+                return null;
+        }
+
+        const localFile = Gio.File.new_for_path(source.filePath);
+        const info = await queryInfoNoFollowAsync(
+            localFile,
+            'standard::type,standard::size,standard::is-symlink',
+            cancellable
+        );
+        if (this._tracker.disposed || cancellable.is_cancelled())
+            return null;
+
+        if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.REGULAR)
+            return null;
+
+        const fileSize = info.get_size();
+        if (!isValidThumbnailFileSize(fileSize, this._maxBytes))
+            return null;
+
+        const stream = await openFileStreamAsync(localFile, cancellable);
+        const rawBytes = await readStreamWithLimitAsync(stream, this._maxBytes, cancellable);
+        if (this._tracker.disposed || cancellable.is_cancelled())
+            return null;
+
+        if (!hasValidShelfImageMagicBytes(rawBytes))
+            return null;
+
+        const pixbuf = await decodeScaledPixbufAsync(rawBytes, targetSize, cancellable);
+        if (!pixbuf || this._tracker.disposed || cancellable.is_cancelled())
+            return null;
+
+        const width = pixbuf.get_width();
+        const height = pixbuf.get_height();
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+            return null;
+
+        const [saved, pngBytes] = pixbuf.save_to_bufferv('png', [], []);
+        if (!saved || !pngBytes || pngBytes.length === 0)
+            return null;
+
+        if (!this._cacheDirReady) {
+            await ensureCacheDirAsync(this._cacheDir, cancellable);
+            this._cacheDirReady = true;
+        }
+        if (this._tracker.disposed || cancellable.is_cancelled())
+            return null;
+
+        const thumbPath = GLib.build_filenamev([
+            this._cacheDir,
+            `${this._instancePrefix}${++this._seq}.png`,
+        ]);
+        const targetFile = Gio.File.new_for_path(thumbPath);
+
+        let uri;
+        try {
+            uri = await writeTempPngAsync(targetFile, pngBytes, cancellable);
+        } catch {
+            deleteFileAsync(targetFile);
+            return null;
+        }
+
+        if (this._tracker.disposed || cancellable.is_cancelled()) {
+            deleteFileAsync(targetFile);
+            return null;
+        }
+
+        const meta = {
+            uri,
+            width,
+            height,
+            sizeBytes: fileSize,
+            cacheKey: source.itemCacheKey,
+        };
+        this._storeCacheEntry(fullKey, targetFile, source.itemCacheKey, meta);
+        return meta;
+    }
+
+    _storeCacheEntry(fullKey, file, itemCacheKey, meta) {
+        const existing = this._cache.get(fullKey);
+        if (existing) {
+            deleteFileAsync(existing.file);
+            this._cache.delete(fullKey);
+        }
+
+        this._cache.set(fullKey, {file, itemCacheKey, meta});
+
+        while (this._cache.size > this._maxEntries) {
+            const oldestKey = this._cache.keys().next().value;
+            const oldest = this._cache.get(oldestKey);
+            this._cache.delete(oldestKey);
+            if (oldest)
+                deleteFileAsync(oldest.file);
+        }
+    }
+
+    /**
+     * Evicts all cached thumbnail sizes for a single shelf item and cancels
+     * any in-flight reads for it.
+     *
+     * @param {object|null} item
+     */
+    evictItem(item) {
+        const classification = classifyShelfItemPreview(item);
+        if (!classification.cacheKey)
+            return;
+        this._evictByItemCacheKey(classification.cacheKey);
+    }
+
+    /**
+     * Synchronizes the thumbnail cache with the current shelf item list,
+     * evicting and deleting cached thumbnails for any removed items.
+     *
+     * @param {Array<object>} items
+     */
+    syncItems(items) {
+        const activeKeys = new Set();
+        if (Array.isArray(items)) {
+            for (const item of items) {
+                const classification = classifyShelfItemPreview(item);
+                if (classification.cacheKey)
+                    activeKeys.add(classification.cacheKey);
+            }
+        }
+
+        for (const [fullKey, entry] of [...this._cache.entries()]) {
+            if (!activeKeys.has(entry.itemCacheKey)) {
+                this._cache.delete(fullKey);
+                deleteFileAsync(entry.file);
+            }
+        }
+
+        for (const [fullKey, flight] of [...this._inFlight.entries()]) {
+            if (!activeKeys.has(flight.itemCacheKey)) {
+                if (!flight.cancellable.is_cancelled())
+                    flight.cancellable.cancel();
+                this._inFlight.delete(fullKey);
+            }
+        }
+    }
+
+    _evictByItemCacheKey(itemCacheKey) {
+        for (const [fullKey, entry] of [...this._cache.entries()]) {
+            if (entry.itemCacheKey === itemCacheKey) {
+                this._cache.delete(fullKey);
+                deleteFileAsync(entry.file);
+            }
+        }
+
+        for (const [fullKey, flight] of [...this._inFlight.entries()]) {
+            if (flight.itemCacheKey === itemCacheKey) {
+                if (!flight.cancellable.is_cancelled())
+                    flight.cancellable.cancel();
+                this._inFlight.delete(fullKey);
+            }
+        }
+    }
+
+    /**
+     * Cancels all in-flight thumbnail loads and deletes all cached thumbnail
+     * files asynchronously.
+     */
+    clear() {
+        for (const flight of this._inFlight.values()) {
+            try {
+                if (!flight.cancellable.is_cancelled())
+                    flight.cancellable.cancel();
+            } catch {
+                // Ignore cancellation errors
+            }
+        }
+        this._inFlight.clear();
+
+        for (const entry of this._cache.values())
+            deleteFileAsync(entry.file);
+        this._cache.clear();
+    }
+}

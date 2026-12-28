@@ -26,6 +26,7 @@ import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+import {sanitizeCssUrl} from '../logic/artUrlLogic.js';
 import {
     clampShelfSlotCount,
     computeDropShelfRect,
@@ -38,6 +39,12 @@ import {
     ShelfDragStateMachine,
     ShelfExternalDropCoordinator,
 } from '../logic/shelfDropLogic.js';
+import {
+    classifyShelfItemPreview,
+    DEFAULT_SLOT_THUMB_SIZE,
+    formatSlotTextPreview,
+    SHELF_PREVIEW_KINDS,
+} from '../logic/shelfPreviewLogic.js';
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
 const DRAWER_ANIM_MS = 160;
@@ -74,6 +81,7 @@ export class ShelfDropOverlay {
         onDropText = null,
         onDropImageBase64 = null,
         expandedTarget = null,
+        thumbnailService = null,
         readSelectionDndPayload = null,
         prefetchSelectionDndPayload = null,
         cancelActiveTransfer = null,
@@ -97,6 +105,7 @@ export class ShelfDropOverlay {
         this._onDropText = onDropText;
         this._onDropImageBase64 = onDropImageBase64;
         this._expandedTarget = expandedTarget;
+        this._thumbnailService = thumbnailService;
         this._readSelectionDndPayloadFn = readSelectionDndPayload;
         this._prefetchSelectionDndPayloadFn = prefetchSelectionDndPayload;
         this._cancelActiveTransferFn = cancelActiveTransfer;
@@ -325,12 +334,13 @@ export class ShelfDropOverlay {
         this._xdndScope = null;
         this._keyScope?.dispose();
         this._keyScope = null;
-        this._drawerSlotScope?.dispose();
-        this._drawerSlotScope = null;
         for (const slot of this._slotPool) {
+            this._cancelDrawerSlotThumbnail(slot);
             slot.item = null;
             slot.signature = null;
         }
+        this._drawerSlotScope?.dispose();
+        this._drawerSlotScope = null;
         this._slotPool = [];
         this._slotActors = [];
         this._renderedSlotCount = 0;
@@ -684,8 +694,12 @@ export class ShelfDropOverlay {
                 item: null,
                 signature: null,
                 button: null,
+                thumbBox: null,
+                textPreview: null,
                 icon: null,
                 label: null,
+                thumbScope: null,
+                thumbRequestToken: 0,
             };
 
             const slotContent = new St.BoxLayout({
@@ -695,6 +709,27 @@ export class ShelfDropOverlay {
                 x_align: Clutter.ActorAlign.FILL,
                 y_align: Clutter.ActorAlign.CENTER,
             });
+            const thumbBox = new St.Bin({
+                style_class: 'nomon-island-shelf-slot-thumb nomon-island-shelf-drop-slot-thumb',
+                x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER,
+                visible: false,
+            });
+            slotContent.add_child(thumbBox);
+
+            const textPreview = new St.Label({
+                style_class: 'nomon-island-shelf-slot-text-preview nomon-island-shelf-drop-slot-text-preview',
+                text: '',
+                x_expand: true,
+                x_align: Clutter.ActorAlign.FILL,
+                y_align: Clutter.ActorAlign.CENTER,
+                visible: false,
+            });
+            textPreview.clutter_text.line_wrap = true;
+            textPreview.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+            textPreview.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            slotContent.add_child(textPreview);
+
             const icon = new St.Icon({
                 style_class: 'nomon-island-shelf-drop-slot-icon',
                 icon_name: 'list-add-symbolic',
@@ -729,6 +764,8 @@ export class ShelfDropOverlay {
             });
 
             slot.button = button;
+            slot.thumbBox = thumbBox;
+            slot.textPreview = textPreview;
             slot.icon = icon;
             slot.label = label;
             this._slotPool.push(slot);
@@ -750,6 +787,7 @@ export class ShelfDropOverlay {
         for (let i = 0; i < this._slotPool.length; i++) {
             const slot = this._slotPool[i];
             if (i >= count) {
+                this._cancelDrawerSlotThumbnail(slot);
                 if (isActorAlive(slot.button))
                     slot.button.visible = false;
                 if (slot.item !== null || slot.signature !== null) {
@@ -778,11 +816,33 @@ export class ShelfDropOverlay {
         return changed;
     }
 
+    _cancelDrawerSlotThumbnail(slot) {
+        if (!slot)
+            return;
+        slot.thumbRequestToken += 1;
+        if (slot.thumbScope) {
+            slot.thumbScope.dispose();
+            slot.thumbScope = null;
+        }
+    }
+
     _patchDrawerSlot(slot, item, signature) {
+        this._cancelDrawerSlotThumbnail(slot);
         slot.item = item;
         slot.signature = signature;
         if (!isActorAlive(slot.button))
             return;
+
+        slot.button.remove_style_class_name('nomon-island-shelf-slot-has-thumb');
+        slot.button.remove_style_class_name('nomon-island-shelf-slot-has-text');
+        if (isActorAlive(slot.thumbBox)) {
+            slot.thumbBox.set_style(null);
+            slot.thumbBox.visible = false;
+        }
+        if (isActorAlive(slot.textPreview)) {
+            slot.textPreview.text = '';
+            slot.textPreview.visible = false;
+        }
 
         const nextIcon = iconNameForDropSlot(item);
         if (slot.icon.icon_name !== nextIcon)
@@ -796,6 +856,8 @@ export class ShelfDropOverlay {
             slot.button.can_focus = false;
             const emptyText = `Slot ${slot.index + 1}`;
             slot.button.accessible_name = emptyText;
+            slot.icon.visible = true;
+            slot.label.visible = true;
             if (slot.label.text !== emptyText)
                 slot.label.text = emptyText;
             return;
@@ -818,8 +880,66 @@ export class ShelfDropOverlay {
         slot.button.accessible_name = item.missing
             ? `Missing file: ${itemLabel}`
             : `Use shelf item: ${itemLabel}`;
+
+        const classification = classifyShelfItemPreview(item);
+        if (classification.kind === SHELF_PREVIEW_KINDS.TEXT) {
+            const formatted = formatSlotTextPreview(item, {
+                maxLines: 2,
+                maxCharsPerLine: 14,
+                maxTotalChars: 30,
+            });
+            slot.button.add_style_class_name('nomon-island-shelf-slot-has-text');
+            slot.icon.visible = false;
+            slot.textPreview.text = formatted.text || itemLabel;
+            slot.textPreview.visible = true;
+            slot.label.visible = false;
+            return;
+        }
+
+        slot.icon.visible = true;
+        slot.label.visible = true;
         if (slot.label.text !== itemLabel)
             slot.label.text = itemLabel;
+
+        if ((classification.kind === SHELF_PREVIEW_KINDS.IMAGE_CACHE ||
+            classification.kind === SHELF_PREVIEW_KINDS.IMAGE_FILE) &&
+            this._thumbnailService &&
+            this._drawerSlotScope) {
+            this._loadDrawerSlotThumbnail(slot, item);
+        }
+    }
+
+    _loadDrawerSlotThumbnail(slot, item) {
+        const token = ++slot.thumbRequestToken;
+        const thumbScope = this._drawerSlotScope.createScope();
+        slot.thumbScope = thumbScope;
+        const cancellable = thumbScope.createCancellable();
+        const scale = getScaleFactor(slot.button);
+        const targetSize = Math.round(DEFAULT_SLOT_THUMB_SIZE * scale);
+
+        this._thumbnailService.loadThumbnail(item, {targetSize, cancellable})
+            .then(result => {
+                if (this._destroyed || thumbScope.disposed || slot.thumbRequestToken !== token)
+                    return;
+                if (!result?.uri || !isActorAlive(slot.thumbBox) || !isActorAlive(slot.button))
+                    return;
+                const safeUrl = sanitizeCssUrl(result.uri);
+                if (!safeUrl)
+                    return;
+                slot.thumbBox.set_style(`background-image: url('${safeUrl}');`);
+                slot.thumbBox.visible = true;
+                if (isActorAlive(slot.icon))
+                    slot.icon.visible = false;
+                slot.button.add_style_class_name('nomon-island-shelf-slot-has-thumb');
+            })
+            .catch(() => {
+                // Keep symbolic icon fallback on thumbnail failure
+            })
+            .finally(() => {
+                if (slot.thumbScope === thumbScope)
+                    slot.thumbScope = null;
+                thumbScope.dispose();
+            });
     }
 
     _syncSlotHighlights() {

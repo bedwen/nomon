@@ -55,6 +55,7 @@ import './docsA11y.test.js';
 import './solidSecondaryCleanup.test.js';
 import './solidCoreCleanup.test.js';
 import './mediaSeekAndAudioOutput.test.js';
+import './shelfPreview.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;
