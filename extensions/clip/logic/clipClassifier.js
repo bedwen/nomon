@@ -295,6 +295,123 @@ export function formatPreviewText(rawText, maxChars = 140) {
     return out;
 }
 
+export const DEFAULT_FULL_PREVIEW_MAX_CHARS = 16384;
+export const DEFAULT_FULL_PREVIEW_MAX_LINES = 200;
+
+/**
+ * Formats multi-line text for safe plain-text full preview inside the Clip
+ * palette, capping both line count and character length so very large entries
+ * (for example > 16 KB) render responsively with a clear truncation notice.
+ *
+ * @param {string} rawText
+ * @param {object} [options]
+ * @param {number} [options.maxChars=DEFAULT_FULL_PREVIEW_MAX_CHARS]
+ * @param {number} [options.maxLines=DEFAULT_FULL_PREVIEW_MAX_LINES]
+ * @returns {{
+ *   text: string,
+ *   truncated: boolean,
+ *   totalChars: number,
+ *   totalLines: number,
+ *   shownChars: number,
+ *   shownLines: number,
+ *   notice: string|null,
+ * }}
+ */
+export function formatFullPreviewText(
+    rawText,
+    {
+        maxChars = DEFAULT_FULL_PREVIEW_MAX_CHARS,
+        maxLines = DEFAULT_FULL_PREVIEW_MAX_LINES,
+    } = {}
+) {
+    if (typeof rawText !== 'string' || rawText.length === 0) {
+        return {
+            text: '',
+            truncated: false,
+            totalChars: 0,
+            totalLines: 0,
+            shownChars: 0,
+            shownLines: 0,
+            notice: null,
+        };
+    }
+
+    const charLimit = Number.isFinite(maxChars) && maxChars > 0
+        ? Math.floor(maxChars)
+        : DEFAULT_FULL_PREVIEW_MAX_CHARS;
+    const lineLimit = Number.isFinite(maxLines) && maxLines > 0
+        ? Math.floor(maxLines)
+        : DEFAULT_FULL_PREVIEW_MAX_LINES;
+
+    const normalized = rawText.replace(/\r\n?/g, '\n');
+    const totalChars = normalized.length;
+
+    let totalLines = 1;
+    let shownLines = 1;
+    let cutIndex = totalChars;
+    let truncatedByLines = false;
+    let truncatedByChars = false;
+
+    for (let i = 0; i < totalChars; i++) {
+        if (normalized.charCodeAt(i) === 0x0a /* '\n' */) {
+            totalLines++;
+            if (cutIndex === totalChars) {
+                if (shownLines >= lineLimit) {
+                    cutIndex = i;
+                    truncatedByLines = true;
+                } else {
+                    shownLines++;
+                }
+            }
+        }
+        if (cutIndex === totalChars && i + 1 >= charLimit && i + 1 < totalChars) {
+            cutIndex = charLimit;
+            truncatedByChars = true;
+        }
+    }
+
+    if (cutIndex > charLimit) {
+        cutIndex = charLimit;
+        truncatedByChars = true;
+    }
+
+    const truncated = truncatedByChars || truncatedByLines || cutIndex < totalChars;
+    const body = truncated ? normalized.slice(0, cutIndex) : normalized;
+    const shownChars = body.length;
+
+    if (!truncated) {
+        return {
+            text: body,
+            truncated: false,
+            totalChars,
+            totalLines,
+            shownChars,
+            shownLines: totalLines,
+            notice: null,
+        };
+    }
+
+    let actualShownLines = 1;
+    for (let i = 0; i < body.length; i++) {
+        if (body.charCodeAt(i) === 0x0a)
+            actualShownLines++;
+    }
+
+    const notice = truncatedByLines && !truncatedByChars
+        ? `[Truncated — showing ${actualShownLines} of ${totalLines} lines]`
+        : `[Truncated — showing ${shownChars} of ${totalChars} characters]`;
+
+    return {
+        text: `${body}\n\n${notice}`,
+        truncated: true,
+        totalChars,
+        totalLines,
+        shownChars,
+        shownLines: actualShownLines,
+        notice,
+    };
+}
+
 /**
  * Prepares text before restoring to the clipboard/pasting.
  * Optionally strips trailing newline characters to mitigate accidental

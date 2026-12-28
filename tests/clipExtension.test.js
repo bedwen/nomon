@@ -20,9 +20,12 @@ import {listDirectory, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {ClipStorageService} from '../extensions/clip/services/clipStorageService.js';
 import {
+    DEFAULT_FULL_PREVIEW_MAX_CHARS,
+    DEFAULT_FULL_PREVIEW_MAX_LINES,
     classifyTextContent,
     extractLocalFileUris,
     extractUrlHost,
+    formatFullPreviewText,
     formatPreviewText,
     parseColorLiteral,
     preparePasteText,
@@ -39,12 +42,15 @@ import {
     enforceImageMemoryBudget,
     filterClipItems,
     findOrphanImageFiles,
+    isEditableClipKind,
     removeClipItem,
     resolveEmptyStateDetails,
     resolveEmptyStateMessage,
     resolveNextTabIndex,
+    resolveQuickSelectIndex,
     serializeHistory,
     togglePinItem,
+    updateClipItemText,
 } from '../extensions/clip/logic/clipStore.js';
 import {computePaletteRect} from '../extensions/clip/logic/paletteGeometry.js';
 import {
@@ -263,7 +269,7 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
     test('all St.Button instances in clipPaletteView define accessible_name', async () => {
         const src = await readTextFile('extensions/clip/ui/clipPaletteView.js');
         const buttonBlocks = [...src.matchAll(/new\s+St\.Button\(\{[\s\S]*?\}\)/g)];
-        assertEqual(buttonBlocks.length, 6, 'Expected 6 St.Button instances in clipPaletteView.js');
+        assertEqual(buttonBlocks.length, 12, 'Expected 12 St.Button instances in clipPaletteView.js');
         for (const match of buttonBlocks)
             assert(match[0].includes('accessible_name:'), `St.Button missing accessible_name:\n${match[0]}`);
     });
@@ -1690,5 +1696,296 @@ describe('Nomon Clip - Serialization Cache, Bounded Classifier & Incremental Sea
             assertEqual(filterClipItems(corpus, {query: 'unique-needle-xyz'}).length, 1);
         const avgWarmMs = ((GLib.get_monotonic_time() - tWarm) / 1000) / 5;
         assert(avgWarmMs < 10, `Expected cached filterClipItems on 100x16 KB < 10ms, got ${avgWarmMs.toFixed(2)}ms`);
+    });
+});
+
+describe('Nomon Clip - Inline Preview, Inline Text Editing & Numeric Quick-Select', () => {
+    test('updateClipItemText updates in place, re-classifies, updates hash/size, and preserves pinned/createdAt', () => {
+        const originalOther = {
+            id: 'other',
+            kind: 'text',
+            text: 'untouched note',
+            preview: 'untouched note',
+            colorValue: null,
+            host: null,
+            uris: [],
+            pinned: false,
+            createdAt: 50,
+            updatedAt: 150,
+            byteSize: 14,
+            hash: computeSimpleHash('untouched note'),
+        };
+        const target = {
+            id: 'edit-1',
+            kind: 'text',
+            text: 'draft note',
+            preview: 'draft note',
+            colorValue: null,
+            host: null,
+            uris: [],
+            pinned: true,
+            createdAt: 100,
+            updatedAt: 200,
+            byteSize: 10,
+            hash: computeSimpleHash('draft note'),
+        };
+
+        // 1. Re-classify text -> url
+        const toUrl = updateClipItemText([target, originalOther], 'edit-1', 'https://gnome.org/docs', {now: 300});
+        assertEqual(toUrl.updated, true);
+        assertEqual(toUrl.merged, false);
+        assertEqual(toUrl.reason, 'updated');
+        assertEqual(toUrl.item.id, 'edit-1');
+        assertEqual(toUrl.item.kind, 'url');
+        assertEqual(toUrl.item.host, 'gnome.org');
+        assertEqual(toUrl.item.preview, 'https://gnome.org/docs');
+        assertEqual(toUrl.item.hash, computeSimpleHash('https://gnome.org/docs'));
+        assertEqual(toUrl.item.byteSize, 22);
+        assertEqual(toUrl.item.pinned, true);
+        assertEqual(toUrl.item.createdAt, 100);
+        assertEqual(toUrl.item.updatedAt, 300);
+        assert(toUrl.items.includes(originalOther), 'Untouched item references must be preserved');
+
+        // 2. Re-classify url -> color
+        const toColor = updateClipItemText(toUrl.items, 'edit-1', '#78AEED', {now: 400});
+        assertEqual(toColor.updated, true);
+        assertEqual(toColor.item.kind, 'color');
+        assertEqual(toColor.item.colorValue, '#78aeed');
+        assertEqual(toColor.item.host, null);
+        assertEqual(toColor.item.pinned, true);
+        assertEqual(toColor.item.createdAt, 100);
+
+        // 3. Re-classify color -> multiline code (with UTF-8 bytes)
+        const codeText = 'const café = () => {\n  return 42;\n};';
+        const toCode = updateClipItemText(toColor.items, 'edit-1', codeText, {now: 500});
+        assertEqual(toCode.updated, true);
+        assertEqual(toCode.item.kind, 'code');
+        assertEqual(toCode.item.colorValue, null);
+        assertEqual(toCode.item.preview, formatPreviewText(codeText));
+        assertEqual(toCode.item.hash, computeSimpleHash(codeText));
+        assertEqual(toCode.item.byteSize, new TextEncoder().encode(codeText).length);
+        assertEqual(toCode.item.createdAt, 100);
+    });
+
+    test('updateClipItemText rejects empty/whitespace-only edits and non-editable items without mutating', () => {
+        const textItem = {
+            id: 't1',
+            kind: 'text',
+            text: 'keep me',
+            preview: 'keep me',
+            pinned: false,
+            createdAt: 10,
+            updatedAt: 20,
+            byteSize: 7,
+            hash: computeSimpleHash('keep me'),
+        };
+        const imageItem = {
+            id: 'img1',
+            kind: 'image',
+            text: '',
+            preview: 'Image (12 KB)',
+            imageFile: 'shot.png',
+            pinned: false,
+            createdAt: 11,
+            updatedAt: 21,
+            byteSize: 12288,
+            hash: 'img-hash',
+        };
+        const fileItem = {
+            id: 'f1',
+            kind: 'files',
+            text: 'file:///tmp/a.txt',
+            preview: 'a.txt',
+            uris: ['file:///tmp/a.txt'],
+            pinned: false,
+            createdAt: 12,
+            updatedAt: 22,
+            byteSize: 17,
+            hash: 'file-hash',
+        };
+        const list = [textItem, imageItem, fileItem];
+
+        assertEqual(isEditableClipKind('text'), true);
+        assertEqual(isEditableClipKind('code'), true);
+        assertEqual(isEditableClipKind('url'), true);
+        assertEqual(isEditableClipKind('color'), true);
+        assertEqual(isEditableClipKind('image'), false);
+        assertEqual(isEditableClipKind('files'), false);
+
+        const emptyRes = updateClipItemText(list, 't1', '');
+        assertEqual(emptyRes.updated, false);
+        assertEqual(emptyRes.reason, 'empty');
+        assertEqual(emptyRes.items.length, 3);
+        assertEqual(emptyRes.items[0].text, 'keep me');
+
+        const wsRes = updateClipItemText(list, 't1', '   \n\t  ');
+        assertEqual(wsRes.updated, false);
+        assertEqual(wsRes.reason, 'empty');
+        assertEqual(wsRes.items.length, 3);
+        assertEqual(wsRes.items[0].text, 'keep me');
+
+        const imgRes = updateClipItemText(list, 'img1', 'cannot edit image');
+        assertEqual(imgRes.updated, false);
+        assertEqual(imgRes.reason, 'not-editable');
+
+        const fileRes = updateClipItemText(list, 'f1', 'cannot edit files');
+        assertEqual(fileRes.updated, false);
+        assertEqual(fileRes.reason, 'not-editable');
+
+        const missingRes = updateClipItemText(list, 'missing-id', 'hello');
+        assertEqual(missingRes.updated, false);
+        assertEqual(missingRes.reason, 'not-found');
+    });
+
+    test('updateClipItemText deduplicates hash collisions cleanly and preserves pinned if either item was pinned', () => {
+        const makeText = (id, text, pinned, createdAt, updatedAt) => ({
+            id,
+            kind: 'text',
+            text,
+            preview: formatPreviewText(text),
+            colorValue: null,
+            host: null,
+            uris: [],
+            pinned,
+            createdAt,
+            updatedAt,
+            byteSize: text.length,
+            hash: computeSimpleHash(text),
+        });
+
+        // Unpinned item edited to match a pinned item -> single merged item, pinned preserved
+        const listA = [
+            makeText('p1', 'target snippet', true, 100, 200),
+            makeText('u1', 'draft snippet', false, 150, 250),
+            makeText('u2', 'unrelated', false, 160, 260),
+        ];
+        const mergedA = updateClipItemText(listA, 'u1', 'target snippet', {now: 400});
+        assertEqual(mergedA.updated, true);
+        assertEqual(mergedA.merged, true);
+        assertEqual(mergedA.reason, 'merged');
+        assertEqual(mergedA.items.length, 2, 'Duplicate entry must be removed on collision');
+        assertEqual(mergedA.item.pinned, true, 'Merged entry must stay pinned if duplicate was pinned');
+        assertEqual(mergedA.items.filter(i => i.text === 'target snippet').length, 1);
+
+        // Pinned item edited to match an unpinned item -> single merged item, pinned preserved
+        const listB = [
+            makeText('p2', 'old pinned', true, 100, 200),
+            makeText('u3', 'existing unpinned', false, 150, 250),
+        ];
+        const mergedB = updateClipItemText(listB, 'p2', 'existing unpinned', {now: 500});
+        assertEqual(mergedB.updated, true);
+        assertEqual(mergedB.merged, true);
+        assertEqual(mergedB.items.length, 1);
+        assertEqual(mergedB.item.pinned, true);
+        assertEqual(mergedB.item.createdAt, 100);
+    });
+
+    test('formatFullPreviewText preserves multiline text and caps oversized characters and lines with truncation notice', () => {
+        const empty = formatFullPreviewText('');
+        assertEqual(empty.text, '');
+        assertEqual(empty.truncated, false);
+        assertEqual(empty.notice, null);
+
+        const multi = formatFullPreviewText('line 1\r\nline 2\rline 3');
+        assertEqual(multi.text, 'line 1\nline 2\nline 3');
+        assertEqual(multi.truncated, false);
+        assertEqual(multi.totalLines, 3);
+        assertEqual(multi.shownLines, 3);
+
+        // Oversized character payload (> 16 KB default)
+        const huge = 'x'.repeat(DEFAULT_FULL_PREVIEW_MAX_CHARS + 500);
+        const charCapped = formatFullPreviewText(huge);
+        assertEqual(charCapped.truncated, true);
+        assertEqual(charCapped.shownChars, DEFAULT_FULL_PREVIEW_MAX_CHARS);
+        assertEqual(charCapped.totalChars, DEFAULT_FULL_PREVIEW_MAX_CHARS + 500);
+        assert(charCapped.notice.includes('Truncated'), 'Truncated preview must provide a clear notice');
+        assert(charCapped.text.includes(charCapped.notice));
+
+        // Oversized line count (> DEFAULT_FULL_PREVIEW_MAX_LINES)
+        const manyLines = Array.from({length: DEFAULT_FULL_PREVIEW_MAX_LINES + 25}, (_, i) => `row-${i}`).join('\n');
+        const lineCapped = formatFullPreviewText(manyLines);
+        assertEqual(lineCapped.truncated, true);
+        assertEqual(lineCapped.shownLines, DEFAULT_FULL_PREVIEW_MAX_LINES);
+        assertEqual(lineCapped.totalLines, DEFAULT_FULL_PREVIEW_MAX_LINES + 25);
+        assert(lineCapped.notice.includes('lines'));
+    });
+
+    test('resolveQuickSelectIndex maps 1..9 to 0..8 and rejects out-of-range digits or shorter lists', () => {
+        assertEqual(resolveQuickSelectIndex(1, 9), 0);
+        assertEqual(resolveQuickSelectIndex(5, 9), 4);
+        assertEqual(resolveQuickSelectIndex(9, 9), 8);
+        assertEqual(resolveQuickSelectIndex(9, 25), 8);
+
+        assertEqual(resolveQuickSelectIndex(1, 0), -1);
+        assertEqual(resolveQuickSelectIndex(4, 3), -1);
+        assertEqual(resolveQuickSelectIndex(0, 9), -1);
+        assertEqual(resolveQuickSelectIndex(10, 20), -1);
+        assertEqual(resolveQuickSelectIndex(-1, 5), -1);
+        assertEqual(resolveQuickSelectIndex(1.5, 5), -1);
+        assertEqual(resolveQuickSelectIndex(NaN, 5), -1);
+        assertEqual(resolveQuickSelectIndex(1, -2), -1);
+    });
+
+    test('clipPaletteView, clipController, extension, and stylesheet satisfy preview/edit, Ctrl+1..9, and layering contracts', async () => {
+        const [viewSrc, ctrlSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/ui/clipController.js'),
+            readTextFile('extensions/clip/extension.js'),
+            readTextFile('extensions/clip/stylesheet.css'),
+        ]);
+
+        // Plain-text rendering only (never Pango markup)
+        assert(!viewSrc.includes('set_markup') && !viewSrc.includes('use_markup'),
+            'clipPaletteView must never use Pango markup for clipboard text');
+
+        // Preview/edit panel, image validation, and keyboard shortcuts
+        assert(
+            viewSrc.includes('formatFullPreviewText(') &&
+            viewSrc.includes('isEditableClipKind(') &&
+            viewSrc.includes('resolveItemPreviewModel(') &&
+            viewSrc.includes('Clutter.KEY_F2') &&
+            viewSrc.includes('Clutter.KEY_space'),
+            'clipPaletteView must wire full preview, inline edit, F2, and Ctrl+Space'
+        );
+
+        // Numeric quick-select Ctrl+1..9 (top row & numpad) + modifier guards + index badge
+        assert(
+            viewSrc.includes('resolveQuickSelectIndex(') &&
+            viewSrc.includes('Clutter.KEY_1') &&
+            viewSrc.includes('Clutter.KEY_9') &&
+            viewSrc.includes('Clutter.KEY_KP_1') &&
+            viewSrc.includes('Clutter.KEY_KP_9') &&
+            viewSrc.includes('Clutter.ModifierType.MOD1_MASK') &&
+            viewSrc.includes('Clutter.ModifierType.SUPER_MASK') &&
+            viewSrc.includes("style_class: 'nomon-clip-item-index'"),
+            'clipPaletteView must handle Ctrl+1..9 (top row & numpad) with Alt/Super guards and render .nomon-clip-item-index'
+        );
+
+        // Wiring from view -> controller -> extension -> persistDebounced
+        assert(
+            ctrlSrc.includes('onUpdateItemText') &&
+            ctrlSrc.includes('dismissOnEscape: false'),
+            'clipController must forward onUpdateItemText and delegate Escape handling to ClipPaletteView'
+        );
+        assert(
+            extSrc.includes('updateClipItemText(') &&
+            extSrc.includes('onUpdateItemText:'),
+            'extension.js must wire updateClipItemText and persistDebounced'
+        );
+
+        // Layering: zero ../services/ imports in ui/
+        assert(!/from\s+['"]\.\.\/services\//.test(viewSrc), 'clipPaletteView must not import ../services/');
+        assert(!/from\s+['"]\.\.\/services\//.test(ctrlSrc), 'clipController must not import ../services/');
+
+        // CSS prefixing: all custom classes in stylesheet.css must use .nomon-clip-
+        const classTokens = [...cssSrc.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)].map(m => m[1]);
+        const nonPrefixed = classTokens.filter(cls => !cls.startsWith('nomon-clip-') && cls !== 'hint-text');
+        assertDeepEqual(nonPrefixed, [], 'stylesheet.css must use only .nomon-clip- class prefixes');
+        assert(
+            cssSrc.includes('.nomon-clip-item-index') &&
+            cssSrc.includes('.nomon-clip-detail') &&
+            cssSrc.includes('.nomon-clip-detail-editor'),
+            'stylesheet.css must style index badges and inline preview/edit panel'
+        );
     });
 });

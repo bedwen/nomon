@@ -6,9 +6,14 @@
  * filtering, and safe JSON serialization. Zero GI/Shell dependencies.
  */
 
-import {parseColorLiteral} from './clipClassifier.js';
+import {
+    classifyTextContent,
+    formatPreviewText,
+    parseColorLiteral,
+} from './clipClassifier.js';
 
 export const VALID_KINDS = new Set(['text', 'code', 'url', 'color', 'files', 'image']);
+export const EDITABLE_KINDS = new Set(['text', 'code', 'url', 'color']);
 export const VALID_TABS = new Set(['all', 'pinned', 'images', 'links', 'colors']);
 export const MAX_DESERIALIZED_ITEMS = 1000;
 export const MAX_DESERIALIZED_RAW_BYTES = 16 * 1024 * 1024;
@@ -287,6 +292,177 @@ export function togglePinItem(
             return a.pinned ? -1 : 1;
         return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
     });
+}
+
+function computeUtf8ByteLength(text) {
+    if (typeof text !== 'string' || text.length === 0)
+        return 0;
+    if (typeof TextEncoder === 'function')
+        return new TextEncoder().encode(text).length;
+
+    let bytes = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code <= 0x7f) {
+            bytes += 1;
+        } else if (code <= 0x7ff) {
+            bytes += 2;
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+            const next = text.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4;
+                i++;
+            } else {
+                bytes += 3;
+            }
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
+}
+
+/**
+ * Returns whether a clipboard item kind supports inline text editing.
+ * Image and file entries are non-editable.
+ *
+ * @param {unknown} kind
+ * @returns {boolean}
+ */
+export function isEditableClipKind(kind) {
+    return typeof kind === 'string' && EDITABLE_KINDS.has(kind);
+}
+
+/**
+ * Updates a text-based clipboard item in place: refreshes its single-line
+ * preview via `formatPreviewText`, re-classifies content via
+ * `classifyTextContent`, recomputes hash and UTF-8 byte size, and preserves
+ * `pinned` and `createdAt`.
+ *
+ * Rejects empty or whitespace-only edits without mutating or deleting the item.
+ * If the edited text collides with another existing item's hash, deduplicates
+ * cleanly into a single item and preserves `pinned` if either item was pinned.
+ *
+ * @param {Array<object>} items
+ * @param {string} id
+ * @param {string} nextText
+ * @param {object} [options]
+ * @param {number} [options.now=Date.now()]
+ * @returns {{
+ *   items: Array<object>,
+ *   item: object|null,
+ *   updated: boolean,
+ *   merged: boolean,
+ *   reason: 'updated'|'merged'|'empty'|'not-editable'|'not-found',
+ * }}
+ */
+export function updateClipItemText(items = [], id, nextText, {now = Date.now()} = {}) {
+    const current = Array.isArray(items) ? [...items] : [];
+    const targetIdx = current.findIndex(entry => entry && entry.id === id);
+    if (targetIdx === -1) {
+        return {
+            items: current,
+            item: null,
+            updated: false,
+            merged: false,
+            reason: 'not-found',
+        };
+    }
+
+    const target = current[targetIdx];
+    if (!isEditableClipKind(target.kind)) {
+        return {
+            items: current,
+            item: target,
+            updated: false,
+            merged: false,
+            reason: 'not-editable',
+        };
+    }
+
+    if (typeof nextText !== 'string' || nextText.trim().length === 0) {
+        return {
+            items: current,
+            item: target,
+            updated: false,
+            merged: false,
+            reason: 'empty',
+        };
+    }
+
+    const classified = classifyTextContent(nextText);
+    const nextHash = computeSimpleHash(nextText);
+    const nextPreview = formatPreviewText(nextText);
+    const nextByteSize = computeUtf8ByteLength(nextText);
+    const timestamp = Number.isFinite(now) ? now : Date.now();
+
+    const duplicateIdx = current.findIndex(
+        entry =>
+            entry &&
+            entry.id !== target.id &&
+            entry.kind !== 'image' &&
+            entry.hash === nextHash &&
+            entry.kind === classified.kind
+    );
+
+    const duplicate = duplicateIdx !== -1 ? current[duplicateIdx] : null;
+    const mergedPinned = Boolean(target.pinned || duplicate?.pinned);
+
+    const updatedItem = {
+        ...target,
+        kind: classified.kind,
+        text: nextText,
+        preview: nextPreview,
+        colorValue: classified.colorValue,
+        host: classified.host,
+        uris: classified.uris,
+        byteSize: nextByteSize,
+        hash: nextHash,
+        pinned: mergedPinned,
+        createdAt: target.createdAt,
+        updatedAt: timestamp,
+    };
+
+    const next = [];
+    for (let i = 0; i < current.length; i++) {
+        if (i === targetIdx)
+            next.push(updatedItem);
+        else if (i === duplicateIdx)
+            continue;
+        else
+            next.push(current[i]);
+    }
+
+    next.sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned))
+            return a.pinned ? -1 : 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+
+    return {
+        items: next,
+        item: updatedItem,
+        updated: true,
+        merged: Boolean(duplicate),
+        reason: duplicate ? 'merged' : 'updated',
+    };
+}
+
+/**
+ * Maps a numeric quick-select shortcut digit (`1..9`) to a 0-based list index
+ * (`0..8`), returning `-1` for out-of-range digits or empty/shorter lists.
+ *
+ * @param {number} digit
+ * @param {number} itemCount
+ * @returns {number}
+ */
+export function resolveQuickSelectIndex(digit, itemCount) {
+    if (!Number.isInteger(digit) || digit < 1 || digit > 9)
+        return -1;
+    if (!Number.isInteger(itemCount) || itemCount <= 0)
+        return -1;
+    const index = digit - 1;
+    return index < itemCount ? index : -1;
 }
 
 /**

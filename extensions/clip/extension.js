@@ -14,6 +14,7 @@ import {
     clearUnpinnedItems,
     removeClipItem,
     togglePinItem,
+    updateClipItemText,
 } from './logic/clipStore.js';
 import {ClipDbusService} from './services/clipDbusService.js';
 import {ClipKeybindingService} from './services/clipKeybindingService.js';
@@ -91,6 +92,14 @@ export default class NomonClipExtension extends Extension {
             onTogglePin: item => {
                 this._items = togglePinItem(this._items, item.id);
                 persistDebounced();
+            },
+            onUpdateItemText: (item, nextText) => {
+                const result = updateClipItemText(this._items, item.id, nextText);
+                if (result.updated) {
+                    this._items = result.items;
+                    persistDebounced();
+                }
+                return result;
             },
             onDeleteItem: item => {
                 const {items, removedImageFile} = removeClipItem(this._items, item.id);
