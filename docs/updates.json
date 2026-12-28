@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-28",
+    "title": "Clip",
+    "description": "Added an expandable inline preview and multi-line text editor inside the clipboard palette, along with numbered row badges and Ctrl+1–9 quick-select shortcuts for the first nine entries.",
+    "pr": 118
+  },
+  {
+    "date": "2026-12-28",
     "title": "Focus",
     "description": "Nomon Focus now keeps timers running across screen lock with optional lockscreen pause/auto-resume, defaults completion sound to off with a quick mute toggle, adds configurable overlay or banner break alerts, includes a first-run setup wizard, and automatically registers its desktop launcher on install.",
     "pr": 117
