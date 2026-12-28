@@ -408,6 +408,8 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
         assert(lo.argv.includes('--norestore'));
         assert(lo.argv.includes('--nolockcheck'));
         assert(lo.argv.includes('-env:UserInstallation=file:///tmp/lo-prof'));
+        assert(!lo.argv.includes('--'), 'LibreOffice rejects -- as an unknown option');
+        assertEqual(lo.argv.at(-1), '/tmp/in.docx');
         assertEqual(lo.argv[0], 'nice');
 
         const limits = buildMagickLimitArgs(90);
@@ -681,7 +683,7 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
         assert(protoIdxStrip !== -1 && ffmpegStrip.argv[protoIdxStrip + 1] === 'file', 'buildStripMetadata (ffmpeg) must set -protocol_whitelist file');
         assert(protoIdxStrip < inputIdxStrip, '-protocol_whitelist file must appear before -i in buildStripMetadata');
 
-        // 3. LibreOffice: -- before inputPath and URI-encoded profileDir
+        // 3. LibreOffice: guard leading-dash paths (LibreOffice rejects `--`) and URI-encode profileDir
         const loEncoded = buildLibreOfficeConvert({
             inputPath: '-leading-dash.docx',
             stagingDir: '/tmp/stage',
@@ -693,8 +695,8 @@ describe('Nomon File - toolCapabilities & commandBuilder', () => {
             loEncoded.argv.includes('-env:UserInstallation=file:///tmp/lo%20prof%231%3Fx%3D1%2520'),
             'LibreOffice UserInstallation must URI-encode profileDir'
         );
-        const loTermIdx = loEncoded.argv.indexOf('--');
-        assert(loTermIdx !== -1 && loEncoded.argv[loTermIdx + 1] === '-leading-dash.docx', 'LibreOffice must pass -- immediately before inputPath');
+        assert(!loEncoded.argv.includes('--'), 'LibreOffice rejects -- as an unknown option');
+        assertEqual(loEncoded.argv.at(-1), './-leading-dash.docx', 'LibreOffice must prefix leading-dash inputPath with ./');
 
         // 4. mat2: -- before stagedInputCopy
         const mat2Hardened = buildStripMetadata({

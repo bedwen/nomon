@@ -209,6 +209,7 @@ export function buildLibreOfficeConvert({inputPath, stagingDir, profileDir, targ
     const meta = extractFileMetadata(inputPath);
     const expectedOutput = joinStaging(stagingDir, `${meta.stem}.${fmt}`);
 
+    const safeInput = inputPath.startsWith('-') ? `./${inputPath}` : inputPath;
     const argv = wrapWithNice([
         bin,
         '--headless',
@@ -219,8 +220,7 @@ export function buildLibreOfficeConvert({inputPath, stagingDir, profileDir, targ
         `-env:UserInstallation=file://${encodeFileUriPath(profileDir)}`,
         '--convert-to', fmt,
         '--outdir', stagingDir,
-        '--',
-        inputPath,
+        safeInput,
     ], availableTools);
 
     return {strategy: 'argv', argv, expectedOutput, tool: bin};

@@ -1,6 +1,11 @@
 [
   {
     "date": "2026-12-28",
+    "title": "File",
+    "description": "Fixed LibreOffice document conversions (such as ODT and DOCX to PDF) failing with an unknown option error by removing the unsupported -- separator while safely guarding dash-prefixed filenames, and updated the website shortcut documentation to Super+Shift+F."
+  },
+  {
+    "date": "2026-12-28",
     "title": "Island",
     "description": "Added an inline screen brightness slider alongside volume in a compact side-by-side bar with independent Volume and Brightness toggles in preferences, and decluttered the expanded panel with borderless inner cards, a softer active prayer highlight, compact media controls, and cleaner Salah and Notifications headers."
   },
