@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "Inset",
+    "description": "Added keyboard shortcuts to grow or shrink tiled window split widths and heights and to equalize all BSP split ratios on the focused monitor.",
+    "pr": 132
+  },
+  {
+    "date": "2026-12-29",
     "title": "Manager",
     "description": "Added one-click diagnostics report copying with automatic home-path privacy redaction in the main menu and log viewer, plus quick Copy Diagnostics, View Logs, and Disable Extension recovery buttons directly on extension error cards.",
     "pr": 131
