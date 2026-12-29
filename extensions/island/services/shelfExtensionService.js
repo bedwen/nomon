@@ -194,6 +194,46 @@ export class ShelfExtensionService {
         return this._invokeBool('OpenPreferences');
     }
 
+    async sendAllToFile() {
+        if (this._disposed)
+            return {ok: false, count: 0, reason: 'disposed'};
+        try {
+            const reply = await this._bridge.call('SendAllToFile', {
+                replyType: '(s)',
+                timeoutMs: 3500,
+            });
+            const [raw] = reply?.deepUnpack?.() ?? ['{}'];
+            const parsed = JSON.parse(raw || '{}');
+            return {
+                ok: Boolean(parsed?.ok),
+                count: Number.isInteger(parsed?.count) ? parsed.count : 0,
+                reason: typeof parsed?.reason === 'string' ? parsed.reason : '',
+            };
+        } catch {
+            return {ok: false, count: 0, reason: 'unavailable'};
+        }
+    }
+
+    async copyAll() {
+        if (this._disposed)
+            return {ok: false, count: 0, reason: 'disposed'};
+        try {
+            const reply = await this._bridge.call('CopyAll', {
+                replyType: '(s)',
+                timeoutMs: 3500,
+            });
+            const [raw] = reply?.deepUnpack?.() ?? ['{}'];
+            const parsed = JSON.parse(raw || '{}');
+            return {
+                ok: Boolean(parsed?.ok),
+                count: Number.isInteger(parsed?.count) ? parsed.count : 0,
+                reason: typeof parsed?.reason === 'string' ? parsed.reason : '',
+            };
+        } catch {
+            return {ok: false, count: 0, reason: 'unavailable'};
+        }
+    }
+
     _emit() {
         if (this._disposed)
             return;

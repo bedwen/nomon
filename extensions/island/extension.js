@@ -226,6 +226,16 @@ export default class DynamicIslandExtension extends Extension {
                 onTogglePin: id => getService()?.togglePin(id),
                 onMoveItem: (id, slotIndex) => getService()?.moveItem(id, slotIndex),
                 onClear: () => getService()?.clear(),
+                onSendToFile: () => {
+                    const svc = getService();
+                    if (!svc?.sendAllToFile)
+                        return;
+                    svc.sendAllToFile().then(result => {
+                        if (result?.ok)
+                            shell?.setExpanded(false);
+                    }).catch(() => {});
+                },
+                onCopyAll: () => getService()?.copyAll?.().catch(() => {}),
                 onRefreshStatus: () => getService()?.refreshFileStatus(),
                 onDropFileUri: (uri, slotIndex) => getService()?.addFileUri(uri, slotIndex),
                 onDropText: (text, slotIndex) => getService()?.addText(text, slotIndex),

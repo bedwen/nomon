@@ -7,11 +7,13 @@
  */
 
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {dbusCall} from './lib/shared/async.js';
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {ShelfDbusService} from './services/shelfDbusService.js';
 import {ShelfManagerService} from './services/shelfManagerService.js';
@@ -75,12 +77,33 @@ export default class NomonShelfExtension extends Extension {
             }
         };
 
+        const openInNomonFile = async (uris, cancellable = null) => {
+            if (!Array.isArray(uris) || uris.length === 0)
+                return {ok: false, reason: 'no-files'};
+            try {
+                await dbusCall('org.nomon.File', '/org/nomon/File', 'org.nomon.File', 'OpenForUris', {
+                    parameters: new GLib.Variant('(as)', [uris]),
+                    timeoutMs: 3000,
+                    cancellable,
+                });
+                return {ok: true, count: uris.length, reason: ''};
+            } catch {
+                try {
+                    Main.notify('Nomon Shelf', 'Nomon File is unavailable. Enable Nomon File to process shelf files.');
+                } catch {
+                    // Ignore notification errors during session teardown
+                }
+                return {ok: false, count: 0, reason: 'file-unavailable'};
+            }
+        };
+
         this._manager = new ShelfManagerService(this._tracker, this._settings, this._storage, {
             onStateChanged: state => dbusService?.emitStateChanged(state),
             onDropRejected,
             setClipboardText,
             setClipboardImage,
             openLocalUri,
+            openInNomonFile,
         });
 
         dbusService = new ShelfDbusService(this._tracker, {
@@ -96,6 +119,8 @@ export default class NomonShelfExtension extends Extension {
             onActivateItem: id => this._manager?.activateItem(id),
             onRefreshFileStatus: () => this._manager?.refreshFileStatus(),
             onOpenPreferences: () => this.openPreferences(),
+            onSendAllToFile: () => this._manager?.sendAllToNomonFile(),
+            onCopyAll: () => this._manager?.copyAll(),
         });
         this._dbus = dbusService;
     }

@@ -20,9 +20,12 @@ import {
     verifyImageMagicBytes,
 } from '../logic/shelfItemLogic.js';
 import {
+    MAX_BATCH_FILE_URIS,
     addItemToShelf,
+    buildBatchCopyPayload,
     clampSlotCount,
     clearShelfItems,
+    collectBatchFileUris,
     formatDropRejectionMessage,
     markMissingFiles,
     moveItemToSlot,
@@ -66,6 +69,7 @@ export class ShelfManagerService {
         setClipboardText = null,
         setClipboardImage = null,
         openLocalUri = null,
+        openInNomonFile = null,
         nowMs = () => GLib.get_monotonic_time() / 1000,
         rejectionNotifyCooldownMs = DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS,
     } = {}) {
@@ -77,6 +81,7 @@ export class ShelfManagerService {
         this._setClipboardText = setClipboardText;
         this._setClipboardImage = setClipboardImage;
         this._openLocalUri = openLocalUri;
+        this._openInNomonFile = openInNomonFile;
         this._nowMs = typeof nowMs === 'function' ? nowMs : () => GLib.get_monotonic_time() / 1000;
         this._rejectionNotifyCooldownMs =
             Number.isFinite(rejectionNotifyCooldownMs) && rejectionNotifyCooldownMs >= 0
@@ -116,6 +121,7 @@ export class ShelfManagerService {
             this._setClipboardText = null;
             this._setClipboardImage = null;
             this._openLocalUri = null;
+            this._openInNomonFile = null;
         });
 
         this._hydrateAsync().catch(() => {});
@@ -690,6 +696,116 @@ export class ShelfManagerService {
             return false;
         } finally {
             this._tracker.releaseCancellable(cancellable);
+        }
+
+        if (this._disposed)
+            return false;
+
+        const updated = markMissingFiles(this._items, missingIds);
+        if (updated.changed) {
+            this._items = updated.items;
+            this._persistAsync();
+            this._emit();
+        }
+        return true;
+    }
+
+    async sendAllToNomonFile(externalCancellable = null) {
+        if (this._disposed)
+            return {ok: false, count: 0, reason: 'disposed'};
+
+        const ownsCancellable = !externalCancellable;
+        const cancellable = externalCancellable ?? this._tracker.createCancellable();
+        try {
+            const refreshed = await this._refreshFileStatusWithCancellable(cancellable);
+            if (this._disposed || cancellable?.is_cancelled?.())
+                return {ok: false, count: 0, reason: 'cancelled'};
+            if (!refreshed && this._items.length === 0)
+                return {ok: false, count: 0, reason: 'empty'};
+
+            const resolveImagePath = imageFile => this._storage?.getImagePath?.(imageFile) ?? null;
+            const uris = collectBatchFileUris(this._items, resolveImagePath, {maxUris: MAX_BATCH_FILE_URIS});
+            if (uris.length === 0)
+                return {ok: false, count: 0, reason: 'no-files'};
+
+            if (typeof this._openInNomonFile !== 'function')
+                return {ok: false, count: 0, reason: 'file-unavailable'};
+
+            const res = await this._openInNomonFile(uris, cancellable);
+            if (res && typeof res === 'object' && res.ok === false)
+                return {ok: false, count: 0, reason: res.reason || 'file-unavailable'};
+            if (res === false)
+                return {ok: false, count: 0, reason: 'file-unavailable'};
+
+            return {ok: true, count: uris.length, reason: ''};
+        } catch {
+            return {ok: false, count: 0, reason: 'file-unavailable'};
+        } finally {
+            if (ownsCancellable)
+                this._tracker.releaseCancellable(cancellable);
+        }
+    }
+
+    async copyAll(externalCancellable = null) {
+        if (this._disposed)
+            return {ok: false, count: 0, reason: 'disposed'};
+
+        const ownsCancellable = !externalCancellable;
+        const cancellable = externalCancellable ?? this._tracker.createCancellable();
+        try {
+            await this._refreshFileStatusWithCancellable(cancellable);
+            if (this._disposed || cancellable?.is_cancelled?.())
+                return {ok: false, count: 0, reason: 'cancelled'};
+
+            const resolveImagePath = imageFile => this._storage?.getImagePath?.(imageFile) ?? null;
+            const payload = buildBatchCopyPayload(this._items, resolveImagePath);
+            if (!payload)
+                return {ok: false, count: 0, reason: 'empty'};
+
+            if (typeof this._setClipboardText !== 'function')
+                return {ok: false, count: 0, reason: 'clipboard-unavailable'};
+
+            this._setClipboardText(payload);
+            const count = this._items.filter(item => {
+                if (!item || item.missing)
+                    return false;
+                if (item.kind === ITEM_KINDS.TEXT)
+                    return Boolean(item.text);
+                if (item.kind === ITEM_KINDS.FILE)
+                    return Boolean(item.path || item.uri);
+                if (item.kind === ITEM_KINDS.IMAGE)
+                    return Boolean(item.imageFile && resolveImagePath(item.imageFile));
+                return false;
+            }).length;
+
+            return {ok: true, count, reason: ''};
+        } catch {
+            return {ok: false, count: 0, reason: 'error'};
+        } finally {
+            if (ownsCancellable)
+                this._tracker.releaseCancellable(cancellable);
+        }
+    }
+
+    async _refreshFileStatusWithCancellable(cancellable) {
+        if (this._disposed || !this._storage?.checkFileExistsAsync)
+            return true;
+
+        const fileItems = this._items.filter(item => item.kind === ITEM_KINDS.FILE && item.path);
+        if (fileItems.length === 0)
+            return true;
+
+        const missingIds = new Set();
+        try {
+            for (const item of fileItems) {
+                if (this._disposed || cancellable?.is_cancelled?.())
+                    return false;
+                const probe = await this._storage.checkFileExistsAsync(item.path, cancellable);
+                if (!probe.exists)
+                    missingIds.add(item.id);
+            }
+        } catch {
+            return false;
         }
 
         if (this._disposed)

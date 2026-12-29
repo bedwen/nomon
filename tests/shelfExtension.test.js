@@ -35,9 +35,12 @@ import {
     verifyImageMagicBytes,
 } from '../extensions/shelf/logic/shelfItemLogic.js';
 import {
+    MAX_BATCH_FILE_URIS,
     addItemToShelf,
+    buildBatchCopyPayload,
     clampSlotCount,
     clearShelfItems,
+    collectBatchFileUris,
     deserializeShelfState,
     findOrphanImageFiles,
     formatDropRejectionMessage,
@@ -64,6 +67,7 @@ import {
     MAX_SHELF_SLOTS,
     normalizeShelfRemoteState,
     parseDroppedPayloadText,
+    resolveShelfBatchActionsState,
     resolveSlotIndexAtX,
     ShelfDragStateMachine,
     ShelfExternalDropCoordinator,
@@ -2005,5 +2009,173 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             'ShelfSectionView must reject full reject-policy drag-over with NO_DROP');
         assert(cssSrc.includes('.nomon-island-shelf-drop-slot-rejected'),
             'Island stylesheet.css must style rejected Shelf drop targets');
+    });
+});
+
+describe('Nomon Shelf - batch Send to File and Copy All', () => {
+    test('collectBatchFileUris deduplicates, skips missing, resolves images, and caps at 64', () => {
+        const items = [
+            {id: 'f1', kind: ITEM_KINDS.FILE, uri: 'file:///tmp/a.txt', path: '/tmp/a.txt', missing: false},
+            {id: 'f2', kind: ITEM_KINDS.FILE, uri: 'file:///tmp/a.txt', path: '/tmp/a.txt', missing: false},
+            {id: 'f3', kind: ITEM_KINDS.FILE, uri: 'file:///tmp/missing.txt', path: '/tmp/missing.txt', missing: true},
+            {id: 'i1', kind: ITEM_KINDS.IMAGE, imageFile: 'img-1.png', missing: false},
+            {id: 't1', kind: ITEM_KINDS.TEXT, text: 'hello world'},
+        ];
+        const resolveImg = name => `/cache/${name}`;
+        assertDeepEqual(collectBatchFileUris(items, resolveImg), [
+            'file:///tmp/a.txt',
+            'file:///cache/img-1.png',
+        ]);
+
+        const many = Array.from({length: 80}, (_v, i) => ({
+            id: `f-${i}`,
+            kind: ITEM_KINDS.FILE,
+            uri: `file:///tmp/file-${i}.txt`,
+            path: `/tmp/file-${i}.txt`,
+            missing: false,
+        }));
+        assertEqual(collectBatchFileUris(many, null).length, MAX_BATCH_FILE_URIS);
+        assertEqual(MAX_BATCH_FILE_URIS, 64);
+    });
+
+    test('buildBatchCopyPayload joins non-missing file paths, image paths, and text items', () => {
+        const items = [
+            {id: 'f1', kind: ITEM_KINDS.FILE, path: '/tmp/doc.pdf', uri: 'file:///tmp/doc.pdf', missing: false},
+            {id: 'f2', kind: ITEM_KINDS.FILE, path: '/tmp/gone.pdf', uri: 'file:///tmp/gone.pdf', missing: true},
+            {id: 'i1', kind: ITEM_KINDS.IMAGE, imageFile: 'shot.png', missing: false},
+            {id: 't1', kind: ITEM_KINDS.TEXT, text: 'note one'},
+        ];
+        assertEqual(
+            buildBatchCopyPayload(items, name => `/cache/${name}`),
+            '/tmp/doc.pdf\n/cache/shot.png\nnote one'
+        );
+    });
+
+    test('resolveShelfBatchActionsState computes header button visibility', () => {
+        assertDeepEqual(resolveShelfBatchActionsState({items: []}), {
+            showSendToFile: false,
+            showCopyAll: false,
+        });
+        assertDeepEqual(resolveShelfBatchActionsState({
+            items: [{kind: 'text', missing: false}],
+        }), {
+            showSendToFile: false,
+            showCopyAll: true,
+        });
+        assertDeepEqual(resolveShelfBatchActionsState({
+            items: [{kind: 'file', missing: true}],
+        }), {
+            showSendToFile: false,
+            showCopyAll: false,
+        });
+        assertDeepEqual(resolveShelfBatchActionsState({
+            items: [{kind: 'image', missing: false}],
+        }), {
+            showSendToFile: true,
+            showCopyAll: true,
+        });
+    });
+
+    test('ShelfManagerService.sendAllToNomonFile and copyAll verify existence and keep items', async () => {
+        const tracker = new ResourceTracker();
+        try {
+            const copied = [];
+            const sentBatches = [];
+            const storage = {
+                getImagePath: name => `/tmp/shelf-cache/${name}`,
+                checkFileExistsAsync: async path => ({exists: path !== '/tmp/gone.txt', isDirectory: false}),
+                cleanupOrphanImages: async () => {},
+            };
+            const settings = {
+                get_int: key => (key === 'slot-count' ? 6 : 5),
+                get_string: () => 'fifo',
+                get_boolean: key => key !== 'persist-items',
+            };
+            const manager = new ShelfManagerService(tracker, settings, storage, {
+                setClipboardText: text => copied.push(text),
+                openInNomonFile: async uris => {
+                    sentBatches.push(uris);
+                    return {ok: true, count: uris.length};
+                },
+            });
+
+            await manager.addFileUri('file:///tmp/keep.txt');
+            await manager.addFileUri('file:///tmp/gone.txt');
+            manager.addText('copied snippet');
+
+            const sendRes = await manager.sendAllToNomonFile();
+            assertDeepEqual(sendRes, {ok: true, count: 1, reason: ''});
+            assertDeepEqual(sentBatches, [['file:///tmp/keep.txt']]);
+            assertEqual(manager.getState().items.length, 3, 'sendAllToNomonFile must not delete shelf items');
+
+            const copyRes = await manager.copyAll();
+            assertDeepEqual(copyRes, {ok: true, count: 2, reason: ''});
+            assertEqual(copied[0], '/tmp/keep.txt\ncopied snippet');
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('ShelfDbusService enforces local-sender gate on SendAllToFileAsync and CopyAllAsync', async () => {
+        const tracker = new ResourceTracker();
+        try {
+            let sendCalls = 0;
+            let copyCalls = 0;
+            const dbus = new ShelfDbusService(tracker, {
+                autoExport: false,
+                getLocalUniqueName: () => ':1.100',
+                onSendAllToFile: async () => {
+                    sendCalls++;
+                    return {ok: true, count: 2, reason: ''};
+                },
+                onCopyAll: async () => {
+                    copyCalls++;
+                    return {ok: true, count: 3, reason: ''};
+                },
+            });
+
+            const invoke = async (method, sender) => new Promise(resolve => {
+                dbus._impl[method]([], {
+                    get_sender: () => sender,
+                    return_value: variant => resolve(JSON.parse(variant.deepUnpack()[0])),
+                });
+            });
+
+            const deniedSend = await invoke('SendAllToFileAsync', ':1.999');
+            assertEqual(deniedSend.ok, false);
+            assertEqual(deniedSend.reason, 'unauthorized');
+            const deniedCopy = await invoke('CopyAllAsync', null);
+            assertEqual(deniedCopy.ok, false);
+            assertEqual(deniedCopy.reason, 'unauthorized');
+            assertEqual(sendCalls, 0);
+            assertEqual(copyCalls, 0);
+
+            const allowedSend = await invoke('SendAllToFileAsync', ':1.100');
+            assertDeepEqual(allowedSend, {ok: true, count: 2, reason: ''});
+            const allowedCopy = await invoke('CopyAllAsync', ':1.100');
+            assertDeepEqual(allowedCopy, {ok: true, count: 3, reason: ''});
+            assertEqual(sendCalls, 1);
+            assertEqual(copyCalls, 1);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('Shelf extension notifies when Nomon File is inactive and Island wires batch header buttons', () => {
+        const shelfExtSrc = readRepoFile('extensions', 'shelf', 'extension.js');
+        const islandExtSrc = readRepoFile('extensions', 'island', 'extension.js');
+        const sectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        const cssSrc = readRepoFile('extensions', 'island', 'stylesheet.css');
+
+        assert(shelfExtSrc.includes("'OpenForUris'") && shelfExtSrc.includes('Nomon File is unavailable'),
+            'extensions/shelf/extension.js must call OpenForUris and notify when Nomon File is unavailable');
+        assert(sectionSrc.includes('_sendToFileBtn') && sectionSrc.includes('_copyAllBtn'),
+            'ShelfSectionView must render Send to File and Copy All buttons');
+        assert(!sectionSrc.includes('destroy_all_children'),
+            'ShelfSectionView must continue avoiding destroy_all_children');
+        assert(islandExtSrc.includes('onSendToFile') && islandExtSrc.includes('onCopyAll'),
+            'extensions/island/extension.js must wire batch shelf callbacks');
+        assert(cssSrc.includes('.nomon-island-shelf-action-btn'),
+            'Island stylesheet.css must style shelf header batch action buttons');
     });
 });
