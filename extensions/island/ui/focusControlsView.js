@@ -20,6 +20,7 @@ export class FocusControlsView {
     constructor(tracker, {
         onToggleFocus,
         onSkipFocus,
+        onExtendFocus,
         onOpenFocusApp,
     } = {}) {
         this._tracker = tracker;
@@ -70,6 +71,21 @@ export class FocusControlsView {
             onToggleFocus?.();
         });
         this.actor.add_child(this._toggleBtn);
+
+        this._extendBtn = new St.Button({
+            style_class: 'nomon-island-focus-extend-btn',
+            accessible_name: 'Extend focus session by 5 minutes',
+            label: '+5m',
+            reactive: true,
+            can_focus: true,
+            visible: false,
+        });
+        this._tracker.connect(this._extendBtn, 'clicked', () => {
+            if (!this._isAlive() || isObjectDisposed(this._extendBtn))
+                return;
+            onExtendFocus?.(300);
+        });
+        this.actor.add_child(this._extendBtn);
 
         this._skipBtn = new St.Button({
             style_class: 'nomon-island-focus-icon-btn',
@@ -172,6 +188,8 @@ export class FocusControlsView {
             else
                 this._toggleBtn.remove_style_class_name('nomon-island-focus-btn-active');
         }
+        if (!isObjectDisposed(this._extendBtn))
+            this._extendBtn.visible = isActive;
         if (!isObjectDisposed(this._skipBtn))
             this._skipBtn.visible = isActive;
 

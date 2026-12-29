@@ -42,6 +42,8 @@ import './packageUpdates.test.js';
 import './packageUpdateService.test.js';
 import './manager.test.js';
 import './focus.test.js';
+import './focusTimerLogic.test.js';
+import './focusExportLogic.test.js';
 import './salahEngine.test.js';
 import './gnome51Compat.test.js';
 import './shellMenuAlignment.test.js';

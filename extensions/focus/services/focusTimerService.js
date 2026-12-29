@@ -8,10 +8,12 @@
 import GLib from 'gi://GLib';
 
 import {
+    DEFAULT_EXTEND_SEC,
     FOCUS_STATUS,
     advanceTimerState,
     applyConfigToTimerState,
     createInitialTimerState,
+    extendTimerState,
     pauseTimerState,
     setPhaseState,
     setTagState,
@@ -212,6 +214,23 @@ export class FocusTimerService {
         this._stopTicker();
         const {state} = skipPhaseState(this._state, this._cachedConfig);
         this._state = state;
+        this._emitState();
+        return true;
+    }
+
+    extend(deltaSec = DEFAULT_EXTEND_SEC) {
+        if (this._disposed)
+            return false;
+        if (
+            this._state.status !== FOCUS_STATUS.RUNNING &&
+            this._state.status !== FOCUS_STATUS.PAUSED
+        ) {
+            return false;
+        }
+        const nextState = extendTimerState(this._state, deltaSec, Date.now());
+        if (nextState === this._state)
+            return false;
+        this._state = nextState;
         this._emitState();
         return true;
     }

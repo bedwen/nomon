@@ -235,6 +235,29 @@ button.nomon-focus-secondary-btn:hover {
     background-color: ${colors.surfaceControlHover};
 }
 
+button.nomon-focus-extend-btn {
+    padding: 10px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+
+button.nomon-focus-export-btn {
+    background-color: ${colors.surfaceControl};
+    color: ${colors.inkPrimary};
+    border-radius: 999px;
+    border: ${borderWidth} solid ${colors.borderCard};
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.nomon-focus-export-btn:hover {
+    background-color: ${colors.surfaceControlHover};
+    color: ${colors.inkHighlight};
+}
+
 button.nomon-focus-sound-muted {
     color: ${colors.inkMuted};
 }

@@ -12,6 +12,7 @@ import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
+import {resolveExportFormat} from '../../../shared/focusExportLogic.js';
 import {computeFocusStats} from '../../../shared/focusSessionsLogic.js';
 import {
     FOCUS_PHASES,
@@ -26,6 +27,40 @@ import {buildFocusAppCss, installFocusAppStyles} from './styles.js';
 import {TimerRingWidget} from './timerRingWidget.js';
 
 const QUICK_TAGS = ['Deep Work', 'Coding', 'Reading', 'Design', 'Planning'];
+
+function createHistoryExportFilters() {
+    if (typeof Gtk.FileFilter !== 'function' || typeof Gio.ListStore !== 'function')
+        return {filters: null, defaultFilter: null};
+
+    const csvFilter = new Gtk.FileFilter();
+    csvFilter.set_name('CSV Files (*.csv)');
+    csvFilter.add_pattern('*.csv');
+    if (typeof csvFilter.add_mime_type === 'function')
+        csvFilter.add_mime_type('text/csv');
+
+    const jsonFilter = new Gtk.FileFilter();
+    jsonFilter.set_name('JSON Files (*.json)');
+    jsonFilter.add_pattern('*.json');
+    if (typeof jsonFilter.add_mime_type === 'function')
+        jsonFilter.add_mime_type('application/json');
+
+    const filters = Gio.ListStore.new(Gtk.FileFilter.$gtype);
+    filters.append(csvFilter);
+    filters.append(jsonFilter);
+    return {filters, defaultFilter: csvFilter};
+}
+
+function isFileDialogCancelled(err) {
+    if (!err)
+        return false;
+    if (err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+        return true;
+    if (Gtk.DialogError && err.matches?.(Gtk.DialogError, Gtk.DialogError.DISMISSED))
+        return true;
+    if (Gtk.DialogError && err.matches?.(Gtk.DialogError, Gtk.DialogError.CANCELLED))
+        return true;
+    return false;
+}
 
 export class NomonFocusWindow {
     constructor({application, tracker, callbacks = {}}) {
@@ -265,6 +300,22 @@ export class NomonFocusWindow {
         });
         controlsRow.append(this._toggleBtn);
 
+        this._extendBtn = new Gtk.Button({
+            label: '+5m',
+            tooltip_text: 'Extend Session by 5 Minutes',
+            css_classes: ['nomon-focus-secondary-btn', 'nomon-focus-extend-btn'],
+            visible: false,
+            sensitive: false,
+        });
+        this._extendBtn.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Extend active session by 5 minutes']
+        );
+        this._tracker.connect(this._extendBtn, 'clicked', () => {
+            this._callbacks.onExtend?.(300);
+        });
+        controlsRow.append(this._extendBtn);
+
         this._skipBtn = new Gtk.Button({
             icon_name: 'media-skip-forward-symbolic',
             tooltip_text: 'Skip Phase',
@@ -458,6 +509,33 @@ export class NomonFocusWindow {
             margin_start: 16,
             margin_end: 16,
         });
+
+        // Statistics view header
+        const statsHeader = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            valign: Gtk.Align.CENTER,
+        });
+        statsHeader.append(new Gtk.Label({
+            label: 'Overview',
+            xalign: 0,
+            hexpand: true,
+            css_classes: ['nomon-focus-section-title'],
+        }));
+        this._exportBtn = new Gtk.Button({
+            label: 'Export History…',
+            tooltip_text: 'Export session history as CSV or JSON',
+            css_classes: ['nomon-focus-export-btn'],
+        });
+        this._exportBtn.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Export session history']
+        );
+        this._tracker.connect(this._exportBtn, 'clicked', () => {
+            this._openExportDialog();
+        });
+        statsHeader.append(this._exportBtn);
+        root.append(statsHeader);
 
         // 2x2 KPI grid
         const kpiGrid = new Gtk.Grid({
@@ -687,6 +765,7 @@ export class NomonFocusWindow {
 
         const isRunning = state.status === FOCUS_STATUS.RUNNING;
         const isPaused = state.status === FOCUS_STATUS.PAUSED;
+        const isActive = isRunning || isPaused;
         if (isRunning)
             this._toggleBtn.set_label('Pause');
         else if (isPaused)
@@ -694,7 +773,9 @@ export class NomonFocusWindow {
         else
             this._toggleBtn.set_label(`Start ${getPhaseLabel(state.phase)}`);
 
-        this._stopBtn.set_sensitive(state.status !== FOCUS_STATUS.IDLE);
+        this._stopBtn.set_sensitive(isActive);
+        this._extendBtn.set_visible(isActive);
+        this._extendBtn.set_sensitive(isActive);
 
         for (const [phase, btn] of this._phaseButtons.entries()) {
             if (phase === state.phase)
@@ -727,6 +808,63 @@ export class NomonFocusWindow {
             this._soundBtn.remove_css_class('nomon-focus-sound-muted');
         else
             this._soundBtn.add_css_class('nomon-focus-sound-muted');
+    }
+
+    _openExportDialog() {
+        if (this._tracker?.disposed)
+            return;
+
+        if (typeof Gtk.FileDialog !== 'function') {
+            this.showToast('File export dialog is unavailable in this GTK version');
+            return;
+        }
+
+        const {filters, defaultFilter} = createHistoryExportFilters();
+        const fileDialog = new Gtk.FileDialog({
+            title: 'Export Focus History',
+            initial_name: 'nomon-focus-history.csv',
+            modal: true,
+        });
+        if (filters)
+            fileDialog.set_filters(filters);
+        if (defaultFilter)
+            fileDialog.set_default_filter(defaultFilter);
+
+        const cancellable = this._tracker.createCancellable();
+        fileDialog.save(this._window, cancellable, (dlg, res) => {
+            let filePath = null;
+            try {
+                const file = dlg.save_finish(res);
+                filePath = file?.get_path?.() ?? null;
+            } catch (err) {
+                this._tracker.releaseCancellable(cancellable);
+                if (!isFileDialogCancelled(err) && !this._tracker?.disposed)
+                    this.showToast('Failed to open export file dialog');
+                return;
+            }
+
+            if (!filePath || this._tracker?.disposed) {
+                this._tracker.releaseCancellable(cancellable);
+                return;
+            }
+
+            const format = resolveExportFormat(filePath);
+            Promise.resolve(
+                this._callbacks.onExportHistory?.(filePath, format, this._sessions, cancellable)
+            ).then(result => {
+                if (this._tracker?.disposed || cancellable.is_cancelled())
+                    return;
+                const exportedFormat = String(result?.format || format).toUpperCase();
+                const count = Number.isFinite(result?.count) ? result.count : this._sessions.length;
+                const noun = count === 1 ? 'session' : 'sessions';
+                this.showToast(`Exported ${count} ${noun} as ${exportedFormat}`);
+            }).catch(err => {
+                if (!isFileDialogCancelled(err) && !this._tracker?.disposed)
+                    this.showToast('Failed to export session history');
+            }).finally(() => {
+                this._tracker.releaseCancellable(cancellable);
+            });
+        });
     }
 
     _clearBox(box) {

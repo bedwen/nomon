@@ -283,8 +283,11 @@ export class NomonFocusApp {
                 onToggle: tag => this._toggleTimer(tag),
                 onStop: () => this._activeTimer?.stop(),
                 onSkip: () => this._activeTimer?.skip(),
+                onExtend: (deltaSec = 300) => this._activeTimer?.extend?.(deltaSec),
                 onSetPhase: phase => this._activeTimer?.setPhase(phase),
                 onSetTag: tag => this._activeTimer?.setTag(tag),
+                onExportHistory: (targetPath, format, sessions, cancellable) =>
+                    this._sessionStore?.exportSessionsToFile(targetPath, format, sessions, {cancellable}),
                 onToggleSound: enabled => {
                     const next = Boolean(enabled);
                     this._soundEnabled = next;

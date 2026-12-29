@@ -118,6 +118,17 @@ export class FocusExtensionService {
         return this._invokeBool('Skip');
     }
 
+    extend(deltaSec = 300) {
+        if (this._disposed)
+            return false;
+        const sec = Number.isFinite(deltaSec) ? Math.round(deltaSec) : 300;
+        return this._bridge.invoke('Extend', {
+            parameters: new GLib.Variant('(i)', [sec]),
+            replyType: '(b)',
+            timeoutMs: 2000,
+        });
+    }
+
     stop() {
         return this._invokeBool('Stop');
     }

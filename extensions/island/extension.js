@@ -202,6 +202,7 @@ export default class DynamicIslandExtension extends Extension {
             createFocusView: (scope, {getService}) => new FocusControlsView(scope, {
                 onToggleFocus: () => getService()?.toggle(),
                 onSkipFocus: () => getService()?.skip(),
+                onExtendFocus: deltaSec => getService()?.extend(deltaSec),
                 onOpenFocusApp: () => {
                     shell?.setExpanded(false);
                     getService()?.openApp();
