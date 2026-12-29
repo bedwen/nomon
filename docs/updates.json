@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-12-29",
+    "title": "Touchpad",
+    "description": "Restored missing zone labels in the Touchpad preferences preview, fixed pointer warping on GNOME Shell 50/51, added HiDPI monitor scaling with flicker-free HUD opening, and throttled continuous touchpad move events to 60 Hz.",
+    "pr": 124
+  },
+  {
     "date": "2026-12-28",
     "title": "Manager",
     "description": "Added a Keyboard Shortcuts overview (Ctrl+? or F1) with cross-extension conflict detection and direct links to extension preferences, plus offline JSON settings export and validated restore from the overflow menu.",
