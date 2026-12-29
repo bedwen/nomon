@@ -691,6 +691,9 @@ export function mergeAndSortExtensions(
             repoMeta?.['version-name'] ?? shellVersionName ?? installedMeta?.['version-name']
         );
         const badgeLabel = resolveExtensionBadge(repoMeta ?? installedMeta, shellInfo);
+        const settingsSchema = (typeof installedMeta?.['settings-schema'] === 'string' && installedMeta['settings-schema'].trim()) ||
+            (typeof repoMeta?.['settings-schema'] === 'string' && repoMeta['settings-schema'].trim()) ||
+            null;
 
         const status = resolveExtensionStatus({
             installedOnDisk: entry.installedOnDisk,
@@ -712,6 +715,7 @@ export function mergeAndSortExtensions(
             description,
             versionLabel,
             badgeLabel,
+            settingsSchema,
             inRepo: Boolean(repoMeta),
             inShell: Boolean(shellInfo),
             installedOnDisk: entry.installedOnDisk,

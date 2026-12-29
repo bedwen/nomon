@@ -15,10 +15,13 @@ import {
     assert,
     assertDeepEqual,
     assertEqual,
+    assertRejects,
     describe,
+    sleep,
     test,
 } from './harness.js';
 import {execCommand, readTextFile} from '../shared/async.js';
+import {mergeAndSortExtensions} from '../tools/manager/logic/extensionModel.js';
 import {
     MANAGER_SHORTCUTS,
     buildShortcutOverview,
@@ -548,6 +551,278 @@ describe('Nomon Manager - SettingsBackupService Async & Compiled Schema Integrat
         } finally {
             await execCommand(['rm', '-rf', tmpDir]);
         }
+    });
+
+    test('SettingsBackupService.inspectInstalledSchemas() performs zero metadata.json reads when settingsSchema is populated', async () => {
+        let readCalls = 0;
+        const mockSchema = {
+            list_keys: () => ['enabled'],
+            get_key: () => ({
+                get_value_type: () => ({dup_string: () => 'b'}),
+                get_default_value: () => new GLib.Variant('b', false),
+                get_range: () => new GLib.Variant('(sv)', ['type', new GLib.Variant('as', [])]),
+                get_summary: () => 'Enabled',
+                get_description: () => '',
+            }),
+        };
+        const mockSettings = {
+            get_value: () => new GLib.Variant('b', true),
+        };
+
+        const merged = mergeAndSortExtensions(
+            [
+                {
+                    slug: 'clip',
+                    installedOnDisk: true,
+                    meta: {
+                        uuid: 'clip@nomon.local',
+                        name: 'Nomon Clip',
+                        'settings-schema': 'org.gnome.shell.extensions.nomon-clip',
+                    },
+                },
+                {
+                    slug: 'island',
+                    installedOnDisk: true,
+                    meta: {
+                        uuid: 'island@nomon.local',
+                        name: 'Nomon Island',
+                        'settings-schema': 'org.gnome.shell.extensions.nomon-island',
+                    },
+                },
+            ],
+            {},
+            {shellConnected: false}
+        );
+
+        const service = new SettingsBackupService({
+            installBase: '/tmp/nomon-fast-path-test',
+            readTextFileFn: async () => {
+                readCalls += 1;
+                throw new Error('readTextFile must not be called when settingsSchema is populated');
+            },
+            loadSchemaFn: () => ({schema: mockSchema, settings: mockSettings}),
+        });
+
+        const inspected = await service.inspectInstalledSchemas(merged);
+        assertEqual(readCalls, 0, 'should perform 0 metadata.json reads when settingsSchema is populated');
+        assertDeepEqual(Array.from(inspected.keys()), ['clip@nomon.local', 'island@nomon.local']);
+        assertEqual(inspected.get('clip@nomon.local').schemaId, 'org.gnome.shell.extensions.nomon-clip');
+        assertEqual(inspected.get('island@nomon.local').schemaId, 'org.gnome.shell.extensions.nomon-island');
+    });
+
+    test('SettingsBackupService.inspectInstalledSchemas() runs fallback reads with bounded concurrency and deterministic Map order', async () => {
+        const extensions = [
+            {uuid: 'alpha@nomon.local', displayName: 'Alpha', installedOnDisk: true},
+            {uuid: 'beta@nomon.local', displayName: 'Beta', installedOnDisk: true},
+            {uuid: 'gamma@nomon.local', displayName: 'Gamma', installedOnDisk: true},
+            {uuid: 'delta@nomon.local', displayName: 'Delta', installedOnDisk: true},
+            {uuid: 'epsilon@nomon.local', displayName: 'Epsilon', installedOnDisk: true},
+        ];
+        const delaysByUuid = {
+            'alpha@nomon.local': 45,
+            'beta@nomon.local': 10,
+            'gamma@nomon.local': 35,
+            'delta@nomon.local': 5,
+            'epsilon@nomon.local': 15,
+        };
+
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let readCalls = 0;
+
+        const mockSchema = {
+            list_keys: () => ['flag'],
+            get_key: () => ({
+                get_value_type: () => ({dup_string: () => 'b'}),
+                get_default_value: () => new GLib.Variant('b', false),
+                get_range: () => new GLib.Variant('(sv)', ['type', new GLib.Variant('as', [])]),
+                get_summary: () => 'Flag',
+                get_description: () => '',
+            }),
+        };
+        const mockSettings = {
+            get_value: () => new GLib.Variant('b', true),
+        };
+
+        const service = new SettingsBackupService({
+            installBase: '/tmp/nomon-parallel-test',
+            inspectConcurrency: 2,
+            readTextFileFn: async path => {
+                readCalls += 1;
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                const uuid = extensions.find(ext => path.includes(ext.uuid)).uuid;
+                try {
+                    await sleep(delaysByUuid[uuid]);
+                    const slug = uuid.replace(/@nomon\.local$/, '');
+                    return JSON.stringify({'settings-schema': `org.gnome.shell.extensions.nomon-${slug}`});
+                } finally {
+                    inFlight -= 1;
+                }
+            },
+            loadSchemaFn: () => ({schema: mockSchema, settings: mockSettings}),
+        });
+
+        const inspected = await service.inspectInstalledSchemas(extensions);
+        assertEqual(readCalls, extensions.length);
+        assert(maxInFlight > 1, `expected parallel inspection (>1 in-flight), got ${maxInFlight}`);
+        assert(maxInFlight <= 2, `expected bounded concurrency (<=2), got ${maxInFlight}`);
+        assertDeepEqual(
+            Array.from(inspected.keys()),
+            extensions.map(ext => ext.uuid),
+            'returned Map keys must preserve deterministic input order'
+        );
+    });
+
+    test('SettingsBackupService.inspectInstalledSchemas() stops remaining workers on cancellation and preserves CANCELLED error', async () => {
+        const extensions = [
+            {uuid: 'one@nomon.local', displayName: 'One', installedOnDisk: true},
+            {uuid: 'two@nomon.local', displayName: 'Two', installedOnDisk: true},
+            {uuid: 'three@nomon.local', displayName: 'Three', installedOnDisk: true},
+            {uuid: 'four@nomon.local', displayName: 'Four', installedOnDisk: true},
+        ];
+
+        // 1. Pre-cancelled cancellable
+        let preCancelReads = 0;
+        const preCancel = new Gio.Cancellable();
+        preCancel.cancel();
+
+        const preService = new SettingsBackupService({
+            installBase: '/tmp/nomon-cancel-test',
+            inspectConcurrency: 2,
+            readTextFileFn: async () => {
+                preCancelReads += 1;
+                return '{}';
+            },
+            loadSchemaFn: () => null,
+        });
+
+        const preErr = await assertRejects(
+            () => preService.inspectInstalledSchemas(extensions, preCancel)
+        );
+        assert(
+            preErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED),
+            'pre-cancelled inspection must throw Gio.IOErrorEnum.CANCELLED'
+        );
+        assertEqual(preCancelReads, 0, 'pre-cancelled inspection must not start any reads');
+
+        // 2. Mid-flight cancellation stops remaining workers
+        const midCancel = new Gio.Cancellable();
+        const started = [];
+
+        const midService = new SettingsBackupService({
+            installBase: '/tmp/nomon-cancel-test',
+            inspectConcurrency: 2,
+            readTextFileFn: async (path, cancellable) => {
+                started.push(path);
+                if (started.length === 2)
+                    midCancel.cancel();
+                await sleep(15);
+                if (cancellable?.is_cancelled()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Read cancelled',
+                    });
+                }
+                return '{}';
+            },
+            loadSchemaFn: () => null,
+        });
+
+        const midErr = await assertRejects(
+            () => midService.inspectInstalledSchemas(extensions, midCancel)
+        );
+        assert(
+            midErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED),
+            'mid-flight cancellation must propagate Gio.IOErrorEnum.CANCELLED'
+        );
+        assertEqual(
+            started.length,
+            2,
+            `remaining queued workers should not start after cancellation, started=${started.length}`
+        );
+    });
+
+    test('SettingsBackupService.applyRestorePlan() batches writes with delay()/apply() or revert() and never calls Gio.Settings.sync()', async () => {
+        const events = [];
+        const clipSettings = {
+            delay: () => events.push('clip:delay'),
+            is_writable: () => true,
+            set_value: (key, variant) => {
+                events.push(`clip:set:${key}=${variant.deepUnpack()}`);
+                return true;
+            },
+            apply: () => events.push('clip:apply'),
+            revert: () => events.push('clip:revert'),
+        };
+        const failingSettings = {
+            delay: () => events.push('fail:delay'),
+            is_writable: () => false,
+            set_value: () => {
+                events.push('fail:set');
+                return true;
+            },
+            apply: () => events.push('fail:apply'),
+            revert: () => events.push('fail:revert'),
+        };
+
+        const service = new SettingsBackupService({
+            installBase: '/tmp/nomon-batch-restore-test',
+            loadSchemaFn: schemaId => {
+                if (schemaId === 'org.gnome.shell.extensions.nomon-clip')
+                    return {schema: {}, settings: clipSettings};
+                if (schemaId === 'org.gnome.shell.extensions.nomon-fail')
+                    return {schema: {}, settings: failingSettings};
+                return null;
+            },
+        });
+
+        const plan = {
+            applicableExtensions: [
+                {
+                    uuid: 'clip@nomon.local',
+                    schemaId: 'org.gnome.shell.extensions.nomon-clip',
+                    updates: [
+                        {key: 'auto-paste', type: 'b', value: true, changed: true},
+                        {key: 'max-history', type: 'i', value: 100, changed: true},
+                        {key: 'unchanged-key', type: 'i', value: 1, changed: false},
+                    ],
+                },
+                {
+                    uuid: 'fail@nomon.local',
+                    schemaId: 'org.gnome.shell.extensions.nomon-fail',
+                    updates: [
+                        {key: 'locked-key', type: 'b', value: true, changed: true},
+                    ],
+                },
+            ],
+            summary: {
+                skippedExtensionsCount: 0,
+                skippedKeysCount: 0,
+            },
+        };
+
+        const result = await service.applyRestorePlan(plan);
+        assertEqual(result.updatedExtensions, 1);
+        assertEqual(result.updatedKeys, 2);
+        assertEqual(result.failedKeys, 1);
+
+        assertDeepEqual(events, [
+            'clip:delay',
+            'clip:set:auto-paste=true',
+            'clip:set:max-history=100',
+            'clip:apply',
+            'fail:delay',
+            'fail:revert',
+        ]);
+
+        const serviceSrc = await readTextFile(
+            GLib.build_filenamev([REPO_ROOT, 'tools', 'manager', 'services', 'settingsBackupService.js'])
+        );
+        assert(
+            !serviceSrc.includes('Gio.Settings.sync'),
+            'settingsBackupService.js must not call synchronous Gio.Settings.sync()'
+        );
     });
 });
 

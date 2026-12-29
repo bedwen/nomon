@@ -469,6 +469,107 @@ describe('Nomon Manager - Extension Filtering, Merging, Sorting & Status Mapping
         );
     });
 
+    test('mergeAndSortExtensions() propagates settingsSchema with installedMeta > repoMeta > null precedence', () => {
+        const repoExts = [
+            {
+                slug: 'island',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'island@nomon.local',
+                    name: 'Nomon Island',
+                    'settings-schema': 'org.gnome.shell.extensions.nomon-island-repo',
+                },
+            },
+            {
+                slug: 'clip',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'clip@nomon.local',
+                    name: 'Nomon Clip',
+                    'settings-schema': '  org.gnome.shell.extensions.nomon-clip  ',
+                },
+            },
+            {
+                slug: 'inset',
+                installedOnDisk: false,
+                meta: {
+                    uuid: 'inset@nomon.local',
+                    name: 'Nomon Inset',
+                    'settings-schema': '   ',
+                },
+            },
+        ];
+
+        const installedExts = [
+            {
+                uuid: 'island@nomon.local',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'island@nomon.local',
+                    name: 'Nomon Island',
+                    'settings-schema': '  org.gnome.shell.extensions.nomon-island-installed  ',
+                },
+            },
+            {
+                uuid: 'clip@nomon.local',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'clip@nomon.local',
+                    name: 'Nomon Clip',
+                    'settings-schema': '   ',
+                },
+            },
+            {
+                uuid: 'focus@nomon.local',
+                installedOnDisk: true,
+                meta: {
+                    uuid: 'focus@nomon.local',
+                    name: 'Nomon Focus',
+                    'settings-schema': 'org.gnome.shell.extensions.nomon-focus',
+                },
+            },
+        ];
+
+        const shellExts = {
+            'dock@nomon.local': {
+                name: new GLib.Variant('s', 'Nomon Dock'),
+                state: new GLib.Variant('d', EXT_STATE.INACTIVE),
+            },
+        };
+
+        const merged = mergeAndSortExtensions(repoExts, shellExts, {
+            shellConnected: true,
+            installedExtensions: installedExts,
+        });
+        const byUuid = new Map(merged.map(ext => [ext.uuid, ext]));
+
+        assertEqual(
+            byUuid.get('island@nomon.local').settingsSchema,
+            'org.gnome.shell.extensions.nomon-island-installed',
+            'installedMeta settings-schema should take precedence over repoMeta'
+        );
+        assertEqual(
+            byUuid.get('clip@nomon.local').settingsSchema,
+            'org.gnome.shell.extensions.nomon-clip',
+            'blank installedMeta settings-schema should fall back to trimmed repoMeta'
+        );
+        assertEqual(
+            byUuid.get('focus@nomon.local').settingsSchema,
+            'org.gnome.shell.extensions.nomon-focus',
+            'installed-only extension should expose installedMeta settings-schema'
+        );
+        assertEqual(
+            byUuid.get('inset@nomon.local').settingsSchema,
+            null,
+            'whitespace-only settings-schema should normalize to null'
+        );
+        assertEqual(
+            byUuid.get('dock@nomon.local').settingsSchema,
+            null,
+            'extension without installedMeta or repoMeta settings-schema should normalize to null'
+        );
+    });
+
     test('resolvePrefsAvailability() returns accurate sensitivity and helpful subtitles', () => {
         const installedWithPrefs = {
             inShell: true,
