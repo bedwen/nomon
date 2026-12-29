@@ -43,6 +43,10 @@ const DBUS_INTERFACE_XML = `
     <method name="Skip">
       <arg name="ok" type="b" direction="out"/>
     </method>
+    <method name="Extend">
+      <arg name="delta_sec" type="i" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+    </method>
     <method name="SetTag">
       <arg name="tag" type="s" direction="in"/>
       <arg name="ok" type="b" direction="out"/>
@@ -84,6 +88,7 @@ export class FocusDbusService {
         onToggle,
         onStop,
         onSkip,
+        onExtend,
         onSetTag,
         onSetPhase,
         onSetSoundEnabled,
@@ -100,6 +105,7 @@ export class FocusDbusService {
         this._onToggle = onToggle;
         this._onStop = onStop;
         this._onSkip = onSkip;
+        this._onExtend = onExtend;
         this._onSetTag = onSetTag;
         this._onSetPhase = onSetPhase;
         this._onSetSoundEnabled = onSetSoundEnabled;
@@ -142,6 +148,12 @@ export class FocusDbusService {
 
     Skip() {
         return Boolean(this._onSkip?.());
+    }
+
+    Extend(deltaSec) {
+        if (typeof deltaSec !== 'number' || !Number.isFinite(deltaSec))
+            return false;
+        return Boolean(this._onExtend?.(Math.round(deltaSec)));
     }
 
     SetTag(tag) {

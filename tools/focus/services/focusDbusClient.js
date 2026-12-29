@@ -367,6 +367,11 @@ export class FocusDbusClient {
         return this._callBool('Skip');
     }
 
+    extend(deltaSec = 300) {
+        const sec = Number.isFinite(deltaSec) ? Math.round(deltaSec) : 300;
+        return this._callBool('Extend', new GLib.Variant('(i)', [sec]));
+    }
+
     setTag(tag) {
         return this._callBool('SetTag', new GLib.Variant('(s)', [String(tag ?? '')]));
     }

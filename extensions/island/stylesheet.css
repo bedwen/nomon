@@ -1518,6 +1518,27 @@
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
+.nomon-island-focus-extend-btn {
+    border-radius: 999px;
+    min-height: 28px;
+    padding: 4px 9px;
+    background-color: rgba(255, 255, 255, 0.08);
+    color: rgba(245, 245, 247, 0.90);
+    font-size: 8pt;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+    transition-duration: 120ms;
+}
+
+.nomon-island-focus-extend-btn:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+}
+
+.nomon-island-focus-extend-btn:focus {
+    box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
+}
+
 .nomon-island-focus-label {
     font-size: 8.5pt;
     font-weight: 600;
@@ -2101,6 +2122,7 @@
 .nomon-island-theme-light .nomon-island-mini-action-btn,
 .nomon-island-theme-light .nomon-island-chip,
 .nomon-island-theme-light .nomon-island-focus-icon-btn,
+.nomon-island-theme-light .nomon-island-focus-extend-btn,
 .nomon-island-theme-light .nomon-island-focus-pill-btn,
 .nomon-island-theme-light .nomon-island-notif-clear,
 .nomon-island-theme-light .nomon-island-notif-action-btn,
@@ -2121,6 +2143,7 @@
 .nomon-island-theme-light .nomon-island-mini-action-btn:hover,
 .nomon-island-theme-light .nomon-island-chip:hover,
 .nomon-island-theme-light .nomon-island-focus-icon-btn:hover,
+.nomon-island-theme-light .nomon-island-focus-extend-btn:hover,
 .nomon-island-theme-light .nomon-island-notif-clear:hover,
 .nomon-island-theme-light .nomon-island-notif-action-btn:hover,
 .nomon-island-theme-light .nomon-island-push-dismiss:hover,

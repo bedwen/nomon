@@ -23,6 +23,11 @@ export const DISPLAY_MODES = Object.freeze({
     INTEGRATED: 'integrated',
 });
 
+export const MIN_EXTEND_SEC = 60;
+export const MAX_EXTEND_SEC = 3600;
+export const DEFAULT_EXTEND_SEC = 300;
+export const MAX_REMAINING_SEC = 7200;
+
 export const DEFAULT_FOCUS_CONFIG = Object.freeze({
     focusDurationMin: 25,
     shortBreakMin: 5,
@@ -451,6 +456,56 @@ export function skipPhaseState(state, config = DEFAULT_FOCUS_CONFIG) {
             tag: normalizeTag(current.tag, cfg.defaultTag),
             startedAtIso: null,
         },
+    };
+}
+
+/**
+ * Extends an active (running or paused) timer session by `deltaSeconds`
+ * clamped to `[MIN_EXTEND_SEC, MAX_EXTEND_SEC]` and capped at `MAX_REMAINING_SEC`.
+ * Returns `state` unchanged when idle or invalid without mutating input state.
+ *
+ * @param {object} state
+ * @param {number} [deltaSeconds=DEFAULT_EXTEND_SEC]
+ * @param {number} [nowMs=Date.now()]
+ * @returns {object}
+ */
+export function extendTimerState(state, deltaSeconds = DEFAULT_EXTEND_SEC, nowMs = Date.now()) {
+    if (
+        !state ||
+        (state.status !== FOCUS_STATUS.RUNNING && state.status !== FOCUS_STATUS.PAUSED)
+    ) {
+        return state;
+    }
+
+    const clampedDelta = clampInt(
+        deltaSeconds,
+        MIN_EXTEND_SEC,
+        MAX_EXTEND_SEC,
+        DEFAULT_EXTEND_SEC
+    );
+    const currentRemaining = Number.isFinite(state.remainingSec) && state.remainingSec > 0
+        ? state.remainingSec
+        : 0;
+    const nextRemaining = Math.min(MAX_REMAINING_SEC, currentRemaining + clampedDelta);
+    const appliedDelta = Math.max(0, nextRemaining - currentRemaining);
+
+    const baseTotal = Number.isFinite(state.totalSec) && state.totalSec > 0
+        ? state.totalSec
+        : (Number.isFinite(state.durationSec) && state.durationSec > 0
+            ? state.durationSec
+            : currentRemaining);
+    const nextTotalSec = Math.max(nextRemaining, baseTotal + appliedDelta);
+    const safeNowMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+    const endAtMs = state.status === FOCUS_STATUS.RUNNING
+        ? Math.round(safeNowMs + nextRemaining * 1000)
+        : null;
+
+    return {
+        ...state,
+        remainingSec: nextRemaining,
+        totalSec: nextTotalSec,
+        durationSec: nextTotalSec,
+        endAtMs,
     };
 }
 

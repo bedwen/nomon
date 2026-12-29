@@ -65,6 +65,7 @@ export default class NomonFocusExtension extends Extension {
         capsuleView = new FocusCapsuleView(this._tracker, this._settings, {
             onToggle: () => timerService.toggle(),
             onSkip: () => timerService.skip(),
+            onExtend: deltaSec => timerService.extend(deltaSec),
             onOpenApp: () => appLauncher.open(),
             onToggleSound: () => {
                 const current = this._settings.get_boolean('sound-enabled');
@@ -145,6 +146,7 @@ export default class NomonFocusExtension extends Extension {
             onToggle: () => timerService.toggle(),
             onStop: () => timerService.stop(),
             onSkip: () => timerService.skip(),
+            onExtend: deltaSec => timerService.extend(deltaSec),
             onSetTag: tag => timerService.setTag(tag),
             onSetPhase: phase => timerService.setPhase(phase),
             onSetSoundEnabled: enabled => timerService.setSoundEnabled(enabled),

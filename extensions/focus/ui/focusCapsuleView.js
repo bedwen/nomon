@@ -37,6 +37,7 @@ export class FocusCapsuleView {
     constructor(tracker, settings, {
         onToggle,
         onSkip,
+        onExtend,
         onOpenApp,
         onToggleSound,
     } = {}) {
@@ -44,6 +45,7 @@ export class FocusCapsuleView {
         this._settings = settings;
         this._onToggle = onToggle;
         this._onSkip = onSkip;
+        this._onExtend = onExtend;
         this._onOpenApp = onOpenApp;
         this._onToggleSound = onToggleSound;
         this._destroyed = false;
@@ -104,6 +106,7 @@ export class FocusCapsuleView {
             }
             this._onToggle = null;
             this._onSkip = null;
+            this._onExtend = null;
             this._onOpenApp = null;
             this._onToggleSound = null;
         });
@@ -176,6 +179,21 @@ export class FocusCapsuleView {
                 this._onToggle?.();
         });
         actionsBox.add_child(this._toggleBtn);
+
+        this._extendBtn = new St.Button({
+            style_class: 'nomon-focus-extend-btn',
+            accessible_name: 'Extend session by 5 minutes',
+            label: '+5m',
+            reactive: true,
+            can_focus: true,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._extendBtn, 'clicked', () => {
+            if (!this._destroyed)
+                this._onExtend?.(300);
+        });
+        actionsBox.add_child(this._extendBtn);
 
         this._skipBtn = new St.Button({
             style_class: 'nomon-focus-icon-btn',
@@ -288,6 +306,7 @@ export class FocusCapsuleView {
 
         const isRunning = this._timerState.status === FOCUS_STATUS.RUNNING;
         const isPaused = this._timerState.status === FOCUS_STATUS.PAUSED;
+        const isActive = isRunning || isPaused;
         const isBreak = this._timerState.phase !== FOCUS_PHASES.FOCUS;
 
         const nextTimeText = formatTimeRemaining(this._timerState.remainingSec);
@@ -315,6 +334,9 @@ export class FocusCapsuleView {
         this._toggleBtn.accessible_name = isRunning
             ? 'Pause focus timer'
             : 'Resume focus timer';
+
+        if (!isObjectDisposed(this._extendBtn))
+            this._extendBtn.visible = isActive;
 
         this._syncPresentation();
     }

@@ -15,6 +15,12 @@ import {
     writeTextFile,
 } from '../../../shared/async.js';
 import {
+    EXPORT_FORMATS,
+    formatSessionsAsCsv,
+    formatSessionsAsJson,
+    resolveExportFormat,
+} from '../../../shared/focusExportLogic.js';
+import {
     appendSession,
     deserializeSessions,
     serializeSessions,
@@ -22,6 +28,40 @@ import {
 
 const OWNER_DIR_MODE = 0o700;
 const MAX_SESSIONS_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Atomically writes formatted focus session history (CSV or JSON) to
+ * `targetPath` using native asynchronous Gio/GLib APIs.
+ *
+ * @param {string} targetPath
+ * @param {'csv'|'json'|null|undefined} format
+ * @param {Array<object>} [sessions=[]]
+ * @param {object} [options]
+ * @param {Gio.Cancellable|null} [options.cancellable=null]
+ * @returns {Promise<{path: string, format: 'csv'|'json', count: number}>}
+ */
+export async function exportSessionsToFile(targetPath, format, sessions = [], {cancellable = null} = {}) {
+    if (typeof targetPath !== 'string' || !targetPath.trim())
+        throw new TypeError('Export target path must be a non-empty string');
+
+    const cleanPath = targetPath.trim();
+    const resolvedFormat = resolveExportFormat(cleanPath, format);
+    const list = Array.isArray(sessions) ? sessions : [];
+    const content = resolvedFormat === EXPORT_FORMATS.JSON
+        ? formatSessionsAsJson(list)
+        : formatSessionsAsCsv(list);
+
+    const parentDir = GLib.path_get_dirname(cleanPath);
+    if (parentDir && parentDir !== '.')
+        await ensureDirectoryAsync(parentDir, cancellable);
+
+    await writeTextFile(cleanPath, content, {cancellable, privateOnly: true});
+    return {
+        path: cleanPath,
+        format: resolvedFormat,
+        count: list.length,
+    };
+}
 
 export class FocusSessionFileService {
     constructor(tracker, {onChanged = null, baseDir = null} = {}) {
@@ -123,5 +163,18 @@ export class FocusSessionFileService {
         });
 
         return this._queue.then(() => latest);
+    }
+
+    async exportSessionsToFile(targetPath, format, sessions = null, {cancellable = null} = {}) {
+        if (this._disposed) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Session file service has been disposed',
+            });
+        }
+        const sourceSessions = Array.isArray(sessions)
+            ? sessions
+            : await this.loadSessions(cancellable);
+        return exportSessionsToFile(targetPath, format, sourceSessions, {cancellable});
     }
 }
