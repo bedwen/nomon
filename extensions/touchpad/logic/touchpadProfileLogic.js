@@ -2,15 +2,91 @@
  * extensions/touchpad/logic/touchpadProfileLogic.js
  *
  * Pure policy helpers for contextual touchpad profiles (Shift secondary layer,
- * browser tab-switching top edge), startup Layer 1/2 handshake gating, and
- * physical-aspect-ratio HiDPI HUD surface sizing.
+ * user-configurable per-application WM_CLASS profiles, browser tab-switching
+ * top-edge fallback), startup Layer 1/2 handshake gating, and physical-aspect-ratio
+ * HiDPI HUD surface sizing.
  * Zero GI, Shell, or UI imports.
  */
+
+import {EDGE_ACTION_SPECS, GRID_ACTION_SPECS} from './activationLogic.js';
 
 export const DEFAULT_ASPECT_RATIO = 1.625;
 export const MIN_ASPECT_RATIO = 1.15;
 export const MAX_ASPECT_RATIO = 2.2;
 export const BASE_HUD_SURFACE_HEIGHT = 192;
+
+export const MAX_APP_PROFILES = 32;
+export const MAX_PROFILE_JSON_BYTES = 32768;
+export const MAX_PROFILE_ID_LENGTH = 64;
+export const MAX_PROFILE_NAME_LENGTH = 48;
+export const MAX_PROFILE_BADGE_LENGTH = 24;
+export const MAX_MATCH_CLASSES_PER_PROFILE = 16;
+export const MAX_CLASS_TOKEN_LENGTH = 64;
+export const MAX_GRID_TILE_SLOTS = 9;
+
+const EDGE_OVERRIDE_KEYS = Object.freeze(['left', 'right', 'top', 'bottom']);
+const EDGE_CONFIG_KEY_MAP = Object.freeze({
+    left: 'leftEdgeAction',
+    right: 'rightEdgeAction',
+    top: 'topEdgeAction',
+    bottom: 'bottomEdgeAction',
+});
+
+const VALID_EDGE_ACTION_IDS = new Set(EDGE_ACTION_SPECS.map(spec => spec.id));
+const VALID_GRID_ACTION_IDS = new Set(GRID_ACTION_SPECS.map(spec => spec.id));
+
+export const APP_PROFILE_TEMPLATES = Object.freeze([
+    Object.freeze({
+        id: 'preset-browser',
+        name: 'Browser',
+        matchClasses: Object.freeze(['browser', 'org.example.Browser']),
+        enabled: true,
+        edgeOverrides: Object.freeze({
+            top: 'browser-tab',
+        }),
+        gridOverrides: Object.freeze({}),
+    }),
+    Object.freeze({
+        id: 'preset-code-editor',
+        name: 'Code Editor',
+        matchClasses: Object.freeze(['editor', 'ide', 'org.example.Editor']),
+        enabled: true,
+        edgeOverrides: Object.freeze({
+            top: 'workspace',
+        }),
+        gridOverrides: Object.freeze({
+            0: 'inset-tile-left',
+            1: 'inset-tile-right',
+        }),
+    }),
+    Object.freeze({
+        id: 'preset-terminal',
+        name: 'Terminal',
+        matchClasses: Object.freeze(['terminal', 'org.example.Terminal']),
+        enabled: true,
+        edgeOverrides: Object.freeze({
+            top: 'workspace',
+        }),
+        gridOverrides: Object.freeze({
+            0: 'clip-toggle',
+            1: 'inset-tile-fill',
+        }),
+    }),
+    Object.freeze({
+        id: 'preset-media-player',
+        name: 'Media Player',
+        matchClasses: Object.freeze(['media-player', 'org.example.MediaPlayer']),
+        enabled: true,
+        edgeOverrides: Object.freeze({
+            top: 'media-seek',
+            bottom: 'media-track',
+        }),
+        gridOverrides: Object.freeze({
+            0: 'media-play-pause',
+            1: 'volume-mute',
+        }),
+    }),
+]);
 
 export const BROWSER_WM_CLASS_TOKENS = Object.freeze([
     'firefox',
@@ -42,6 +118,227 @@ function clampRange(value, min, max, fallback) {
     return value;
 }
 
+function sanitizeText(value, maxLength) {
+    if (typeof value !== 'string')
+        return '';
+    const cleaned = value.replace(/[\x00-\x1f\x7f]/g, '').trim();
+    if (cleaned.length === 0)
+        return '';
+    return cleaned.length > maxLength ? cleaned.slice(0, maxLength).trim() : cleaned;
+}
+
+function isValidEdgeActionId(actionId) {
+    return typeof actionId === 'string' && VALID_EDGE_ACTION_IDS.has(actionId);
+}
+
+function isValidGridActionId(actionId) {
+    if (typeof actionId !== 'string' || actionId.length === 0)
+        return false;
+    if (VALID_GRID_ACTION_IDS.has(actionId))
+        return true;
+    if (actionId.startsWith('app:') && actionId.length <= 128) {
+        const desktopId = actionId.slice(4);
+        if (desktopId.length === 0 || /[\x00-\x1f\x7f/\\]/.test(desktopId) || desktopId.includes('..'))
+            return false;
+        return true;
+    }
+    return false;
+}
+
+function sanitizeEdgeOverrides(rawOverrides) {
+    const out = {};
+    if (!rawOverrides || typeof rawOverrides !== 'object' || Array.isArray(rawOverrides))
+        return out;
+
+    for (const key of EDGE_OVERRIDE_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(rawOverrides, key))
+            continue;
+        const val = rawOverrides[key];
+        if (isValidEdgeActionId(val))
+            out[key] = val;
+    }
+    return out;
+}
+
+function sanitizeGridOverrides(rawOverrides) {
+    const out = {};
+    if (!rawOverrides || typeof rawOverrides !== 'object' || Array.isArray(rawOverrides))
+        return out;
+
+    for (const [rawKey, val] of Object.entries(rawOverrides)) {
+        if (!/^[0-8]$/.test(rawKey))
+            continue;
+        if (isValidGridActionId(val))
+            out[rawKey] = val;
+    }
+    return out;
+}
+
+function sanitizeMatchClasses(rawClasses) {
+    if (!Array.isArray(rawClasses))
+        return [];
+
+    const out = [];
+    const seenLower = new Set();
+    for (const item of rawClasses) {
+        if (out.length >= MAX_MATCH_CLASSES_PER_PROFILE)
+            break;
+        const token = sanitizeText(item, MAX_CLASS_TOKEN_LENGTH);
+        if (!token)
+            continue;
+        const lower = token.toLowerCase();
+        if (seenLower.has(lower))
+            continue;
+        seenLower.add(lower);
+        out.push(token);
+    }
+    return out;
+}
+
+function normalizeProfileList(rawList) {
+    if (!Array.isArray(rawList))
+        return [];
+
+    const profiles = [];
+    const seenIds = new Set();
+
+    for (let i = 0; i < rawList.length && profiles.length < MAX_APP_PROFILES; i++) {
+        const entry = rawList[i];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+            continue;
+
+        const name = sanitizeText(entry.name, MAX_PROFILE_NAME_LENGTH);
+        if (!name)
+            continue;
+
+        const matchClasses = sanitizeMatchClasses(entry.matchClasses);
+        if (matchClasses.length === 0)
+            continue;
+
+        let id = sanitizeText(entry.id, MAX_PROFILE_ID_LENGTH);
+        if (!id)
+            id = `profile-${profiles.length + 1}`;
+        if (seenIds.has(id)) {
+            let suffix = 2;
+            while (seenIds.has(`${id}-${suffix}`))
+                suffix++;
+            id = `${id}-${suffix}`;
+        }
+        seenIds.add(id);
+
+        const enabled = typeof entry.enabled === 'boolean' ? entry.enabled : true;
+        const edgeOverrides = sanitizeEdgeOverrides(entry.edgeOverrides);
+        const gridOverrides = sanitizeGridOverrides(entry.gridOverrides);
+
+        profiles.push({
+            id,
+            name,
+            matchClasses,
+            enabled,
+            edgeOverrides,
+            gridOverrides,
+        });
+    }
+
+    return profiles;
+}
+
+/**
+ * Parse, validate, sanitize, and bound a JSON string of per-application profiles.
+ * Resilient to malformed JSON, invalid types, unknown action IDs, and oversized payloads.
+ *
+ * @param {string|null|undefined} rawJson
+ * @returns {Array<{id: string, name: string, matchClasses: string[], enabled: boolean, edgeOverrides: Record<string, string>, gridOverrides: Record<string, string>}>}
+ */
+export function parseAppProfiles(rawJson) {
+    if (typeof rawJson !== 'string')
+        return [];
+
+    const trimmed = rawJson.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_PROFILE_JSON_BYTES)
+        return [];
+
+    let parsed;
+    try {
+        parsed = JSON.parse(trimmed);
+    } catch {
+        return [];
+    }
+
+    return normalizeProfileList(parsed);
+}
+
+/**
+ * Normalize and serialize a list of per-application profile objects into compact JSON.
+ *
+ * @param {Array<object>} profiles
+ * @returns {string}
+ */
+export function serializeAppProfiles(profiles) {
+    return JSON.stringify(normalizeProfileList(profiles));
+}
+
+/**
+ * Format an active custom profile object into a concise HUD badge string.
+ *
+ * @param {{name?: string}|null|undefined} profile
+ * @returns {string}
+ */
+export function formatActiveProfileBadge(profile) {
+    if (!profile || typeof profile !== 'object')
+        return '';
+
+    const clean = sanitizeText(profile.name, MAX_PROFILE_NAME_LENGTH);
+    if (!clean)
+        return '';
+
+    if (clean.length > MAX_PROFILE_BADGE_LENGTH)
+        return `${clean.slice(0, MAX_PROFILE_BADGE_LENGTH - 1).trimEnd()}…`;
+
+    return clean;
+}
+
+/**
+ * Find the first enabled custom profile matching a focused window WM_CLASS
+ * using case-insensitive token matching.
+ *
+ * @param {Array<object>|string|null|undefined} appProfiles
+ * @param {string|null|undefined} focusedWmClass
+ * @returns {object|null}
+ */
+function findMatchingAppProfile(appProfiles, focusedWmClass) {
+    if (typeof focusedWmClass !== 'string' || focusedWmClass.trim().length === 0)
+        return null;
+
+    const profiles = typeof appProfiles === 'string'
+        ? parseAppProfiles(appProfiles)
+        : (Array.isArray(appProfiles) ? appProfiles : []);
+
+    if (profiles.length === 0)
+        return null;
+
+    const normalizedWmClass = focusedWmClass.trim().toLowerCase();
+
+    for (const profile of profiles) {
+        if (!profile || typeof profile !== 'object' || profile.enabled === false)
+            continue;
+        if (!Array.isArray(profile.matchClasses) || profile.matchClasses.length === 0)
+            continue;
+
+        const matched = profile.matchClasses.some(token => {
+            if (typeof token !== 'string')
+                return false;
+            const normalizedToken = token.trim().toLowerCase();
+            return normalizedToken.length > 0 && normalizedWmClass.includes(normalizedToken);
+        });
+
+        if (matched)
+            return profile;
+    }
+
+    return null;
+}
+
 /**
  * Returns true if a window WM_CLASS string matches a known web browser.
  *
@@ -57,24 +354,69 @@ export function isBrowserWmClass(wmClass) {
 }
 
 /**
- * Resolve effective surface layout configuration given transient Shift state
- * and optional browser context.
+ * Resolve effective touchpad surface configuration given transient Shift state,
+ * user-configured per-application WM_CLASS profiles, and optional built-in
+ * browser top-edge fallback.
  *
  * @param {object} baseConfig
  * @param {object} [context]
  * @param {boolean} [context.shiftActive=false]
  * @param {string} [context.focusedWmClass='']
  * @param {boolean} [context.contextBrowserTopEdge=false]
- * @returns {{config: object, contextTag: string, shiftActive: boolean, browserContextActive: boolean}}
+ * @param {Array<object>|string} [context.appProfiles=[]]
+ * @returns {{config: object, contextTag: string, shiftActive: boolean, browserContextActive: boolean, activeProfile: object|null}}
  */
-export function resolveEffectiveSurfaceConfig(
+export function resolveEffectiveProfile(
     baseConfig,
-    {shiftActive = false, focusedWmClass = '', contextBrowserTopEdge = false} = {}
+    {
+        shiftActive = false,
+        focusedWmClass = '',
+        contextBrowserTopEdge = false,
+        appProfiles = [],
+    } = {}
 ) {
-    const config = {...(baseConfig ?? {})};
+    const config = {
+        ...(baseConfig ?? {}),
+    };
+    if (Array.isArray(baseConfig?.gridActions))
+        config.gridActions = [...baseConfig.gridActions];
+
     const tags = [];
     const activeShift = Boolean(shiftActive);
-    const browserContextActive = Boolean(contextBrowserTopEdge && isBrowserWmClass(focusedWmClass));
+    const matchedProfile = findMatchingAppProfile(appProfiles, focusedWmClass);
+
+    let browserContextActive = false;
+    let activeProfile = null;
+
+    if (matchedProfile) {
+        activeProfile = matchedProfile;
+
+        const edgeOverrides = sanitizeEdgeOverrides(matchedProfile.edgeOverrides);
+        for (const [edgeKey, actionId] of Object.entries(edgeOverrides)) {
+            const configKey = EDGE_CONFIG_KEY_MAP[edgeKey];
+            if (configKey)
+                config[configKey] = actionId;
+        }
+
+        const gridOverrides = sanitizeGridOverrides(matchedProfile.gridOverrides);
+        const gridEntries = Object.entries(gridOverrides);
+        if (gridEntries.length > 0) {
+            const mergedGrid = Array.isArray(config.gridActions) ? [...config.gridActions] : [];
+            for (const [slotKey, actionId] of gridEntries) {
+                const idx = Number(slotKey);
+                if (!Number.isInteger(idx) || idx < 0 || idx >= MAX_GRID_TILE_SLOTS)
+                    continue;
+                while (mergedGrid.length <= idx)
+                    mergedGrid.push('none');
+                mergedGrid[idx] = actionId;
+            }
+            config.gridActions = mergedGrid;
+        }
+    } else {
+        browserContextActive = Boolean(contextBrowserTopEdge && isBrowserWmClass(focusedWmClass));
+        if (browserContextActive)
+            config.topEdgeAction = 'browser-tab';
+    }
 
     if (activeShift) {
         const secondary = Array.isArray(config.secondaryGridActions)
@@ -84,12 +426,15 @@ export function resolveEffectiveSurfaceConfig(
             action => typeof action === 'string' && action.length > 0 && action !== 'none'
         );
         if (hasAnySecondaryAction)
-            config.gridActions = secondary;
+            config.gridActions = [...secondary];
         tags.push('Shift');
     }
 
-    if (browserContextActive) {
-        config.topEdgeAction = 'browser-tab';
+    if (activeProfile) {
+        const badge = formatActiveProfileBadge(activeProfile);
+        if (badge)
+            tags.push(badge);
+    } else if (browserContextActive) {
         tags.push('Browser');
     }
 
@@ -98,7 +443,19 @@ export function resolveEffectiveSurfaceConfig(
         contextTag: tags.join(' · '),
         shiftActive: activeShift,
         browserContextActive,
+        activeProfile,
     };
+}
+
+/**
+ * Backward-compatible alias for `resolveEffectiveProfile`.
+ *
+ * @param {object} baseConfig
+ * @param {object} [context]
+ * @returns {{config: object, contextTag: string, shiftActive: boolean, browserContextActive: boolean, activeProfile: object|null}}
+ */
+export function resolveEffectiveSurfaceConfig(baseConfig, context = {}) {
+    return resolveEffectiveProfile(baseConfig, context);
 }
 
 /**

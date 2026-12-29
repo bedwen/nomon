@@ -19,7 +19,8 @@ import {ActivationController} from './logic/activationLogic.js';
 import {GestureStateMachine} from './logic/gestureStateMachine.js';
 import {
     isBrowserWmClass,
-    resolveEffectiveSurfaceConfig,
+    parseAppProfiles,
+    resolveEffectiveProfile,
     resolveStartupHudLayer,
     shouldDeferLayer2Input,
 } from './logic/touchpadProfileLogic.js';
@@ -58,6 +59,7 @@ const LAYOUT_SETTINGS_KEYS = [
     'secondary-grid-actions',
     'two-finger-action',
     'context-browser-top-edge',
+    'app-profiles',
     'island-feedback',
     'layer2-swipe-up-action',
 ];
@@ -88,6 +90,7 @@ export default class NomonTouchpadExtension extends Extension {
         this._handshakeTimerId = 0;
         this._shiftActive = false;
         this._browserContextActive = false;
+        this._activeProfileId = null;
         this._lastFeedback = null;
         this._autoProbeCache = new AutoModeProbeCache();
         this._cachedSettings = {
@@ -96,6 +99,7 @@ export default class NomonTouchpadExtension extends Extension {
             islandFeedback: this._settings.get_boolean('island-feedback'),
             autoCloseOnTile: this._settings.get_boolean('auto-close-on-tile'),
             contextBrowserTopEdge: this._settings.get_boolean('context-browser-top-edge'),
+            appProfiles: parseAppProfiles(this._settings.get_string('app-profiles')),
         };
 
         const syncCachedSetting = key => {
@@ -114,6 +118,9 @@ export default class NomonTouchpadExtension extends Extension {
                 break;
             case 'context-browser-top-edge':
                 this._cachedSettings.contextBrowserTopEdge = this._settings.get_boolean('context-browser-top-edge');
+                break;
+            case 'app-profiles':
+                this._cachedSettings.appProfiles = parseAppProfiles(this._settings.get_string('app-profiles'));
                 break;
             default:
                 break;
@@ -163,12 +170,14 @@ export default class NomonTouchpadExtension extends Extension {
         };
 
         const resolveLayout = () => {
-            const resolved = resolveEffectiveSurfaceConfig(readBaseLayoutConfig(), {
+            const resolved = resolveEffectiveProfile(readBaseLayoutConfig(), {
                 shiftActive: this._shiftActive,
                 focusedWmClass: getFocusedWindowWmClass(),
                 contextBrowserTopEdge: this._cachedSettings.contextBrowserTopEdge,
+                appProfiles: this._cachedSettings.appProfiles,
             });
             this._browserContextActive = resolved.browserContextActive;
+            this._activeProfileId = resolved.activeProfile?.id ?? null;
             return {
                 layout: computeSurfaceLayout(resolved.config),
                 contextTag: resolved.contextTag,
@@ -483,7 +492,21 @@ export default class NomonTouchpadExtension extends Extension {
 
         if (global.display && typeof global.display.connect === 'function') {
             this._tracker.connect(global.display, 'notify::focus-window', () => {
-                if (!this._modal?.isOpen || !this._cachedSettings.contextBrowserTopEdge)
+                if (!this._modal?.isOpen)
+                    return;
+                if (this._cachedSettings.appProfiles.length > 0) {
+                    const preview = resolveEffectiveProfile({}, {
+                        focusedWmClass: getFocusedWindowWmClass(),
+                        contextBrowserTopEdge: this._cachedSettings.contextBrowserTopEdge,
+                        appProfiles: this._cachedSettings.appProfiles,
+                    });
+                    const nextProfileId = preview.activeProfile?.id ?? null;
+                    if (nextProfileId !== this._activeProfileId ||
+                        preview.browserContextActive !== this._browserContextActive)
+                        applyActiveLayout();
+                    return;
+                }
+                if (!this._cachedSettings.contextBrowserTopEdge)
                     return;
                 const nextBrowserActive = isBrowserWmClass(getFocusedWindowWmClass());
                 if (nextBrowserActive !== this._browserContextActive)
@@ -521,6 +544,7 @@ export default class NomonTouchpadExtension extends Extension {
             this._awaitingPhysicalStatus = false;
             this._shiftActive = false;
             this._browserContextActive = false;
+            this._activeProfileId = null;
         });
     }
 
