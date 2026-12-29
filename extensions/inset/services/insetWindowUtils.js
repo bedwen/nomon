@@ -22,6 +22,7 @@ export const GAP_SETTING_KEYS = Object.freeze([
     'bottom-gap',
     'side-gap',
     'inner-gap',
+    'smart-gaps',
     'respect-island-top-gap',
     'island-top-clearance',
     'respect-dock-gap',
@@ -226,9 +227,9 @@ export class InsetGapSettingsReader {
         this._insetEnabled = this._readInsetEnabled();
 
         for (const key of GAP_SETTING_KEYS) {
-            if (key === 'inset-enabled' &&
+            if ((key === 'inset-enabled' || key === 'smart-gaps') &&
                 this._settings.settings_schema &&
-                !this._settings.settings_schema.has_key('inset-enabled')) {
+                !this._settings.settings_schema.has_key(key)) {
                 continue;
             }
             tracker.connect(this._settings, `changed::${key}`, () => {
@@ -253,6 +254,16 @@ export class InsetGapSettingsReader {
         return true;
     }
 
+    _readSmartGaps() {
+        try {
+            if (!this._settings.settings_schema || this._settings.settings_schema.has_key('smart-gaps'))
+                return Boolean(this._settings.get_boolean('smart-gaps'));
+        } catch {
+            // Fall through to default false
+        }
+        return false;
+    }
+
     isInsetEnabled() {
         return this._insetEnabled;
     }
@@ -270,6 +281,7 @@ export class InsetGapSettingsReader {
                 bottomGap: this._settings.get_int('bottom-gap'),
                 sideGap: this._settings.get_int('side-gap'),
                 innerGap: this._settings.get_int('inner-gap'),
+                smartGaps: this._readSmartGaps(),
                 respectIslandTopGap: this._settings.get_boolean('respect-island-top-gap'),
                 islandTopClearance: this._settings.get_int('island-top-clearance'),
                 respectDockGap: this._settings.get_boolean('respect-dock-gap'),

@@ -617,8 +617,9 @@ describe('insetWindowUtils - Shared Window Helpers, Gap Settings Cache & Confirm
             };
 
             const reader = new InsetGapSettingsReader(tracker, fakeSettings);
-            assertEqual(GAP_SETTING_KEYS.length, 9);
+            assertEqual(GAP_SETTING_KEYS.length, 10);
             assertEqual(reader.isInsetEnabled(), true);
+            assertEqual(reader.read().smartGaps, false);
 
             const first = reader.read();
             const second = reader.read();
@@ -636,6 +637,18 @@ describe('insetWindowUtils - Shared Window Helpers, Gap Settings Cache & Confirm
             fakeSettings.emit('changed::inset-enabled');
             assertEqual(reader.isInsetEnabled(), false);
             assertEqual(reader.read().insetEnabled, false);
+
+            values['smart-gaps'] = true;
+            const smartReader = new InsetGapSettingsReader(tracker, {
+                ...emitter,
+                settings_schema: {has_key: k => Object.prototype.hasOwnProperty.call({...values, 'smart-gaps': true}, k)},
+                get_boolean: k => Boolean(values[k]),
+                get_int: k => values[k],
+            });
+            assertEqual(smartReader.read().smartGaps, true);
+            values['smart-gaps'] = false;
+            fakeSettings.emit('changed::smart-gaps');
+            assertEqual(smartReader.read().smartGaps, false);
         } finally {
             tracker.dispose();
         }

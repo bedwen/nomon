@@ -47,6 +47,7 @@ import {
     isWindowFloating,
     normalizeFloatingAppClasses,
     rectsMatch,
+    resolveEffectiveGaps,
     shouldApplyDockClearance,
     toggleFloatingAppClass,
 } from '../logic/insetGeometry.js';
@@ -594,14 +595,17 @@ export class AutoTileService {
         const wsIndex = workspace.index?.() ?? 0;
         const key = `${wsIndex}:${monitorIndex}`;
         const gaps = this._readGapSettings();
-        const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, gaps);
+        const tree = this._trees.get(key) ?? null;
+        const effectiveGaps = !tree
+            ? resolveEffectiveGaps(gaps, {tiledWindowCount: 1})
+            : gaps;
+        const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, effectiveGaps);
         if (!layoutInfo) {
             this._activeBspDrop = null;
             this._onBspDropPreviewChange?.(null);
             return;
         }
 
-        const tree = this._trees.get(key) ?? null;
         if (!tree) {
             this._activeBspDrop = {
                 key,
@@ -979,12 +983,6 @@ export class AutoTileService {
                     continue;
                 }
 
-                const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, gaps, envClearances);
-                if (!layoutInfo)
-                    continue;
-
-                const {innerRect, innerGap} = layoutInfo;
-
                 const windowById = new Map();
                 const activeIds = [];
                 for (const metaWindow of windows) {
@@ -994,6 +992,15 @@ export class AutoTileService {
                         activeIds.push(id);
                     }
                 }
+
+                const effectiveGaps = resolveEffectiveGaps(gaps, {
+                    tiledWindowCount: activeIds.length,
+                });
+                const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, effectiveGaps, envClearances);
+                if (!layoutInfo)
+                    continue;
+
+                const {innerRect, innerGap} = layoutInfo;
 
                 const prevTree = this._trees.get(key) ?? null;
                 const nextTree = reconcileTree(prevTree, activeIds, {

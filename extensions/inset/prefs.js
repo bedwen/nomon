@@ -356,6 +356,12 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             2,
             8
         );
+        const smartGapsRow = new Adw.SwitchRow({
+            title: 'Smart outer gaps',
+            subtitle: 'Hide outer monitor gaps when only a single tiled window is open on that monitor.',
+        });
+        settings.bind('smart-gaps', smartGapsRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        gapsGroup.add(smartGapsRow);
 
         const syncInsetDependentRows = () => {
             const insetEnabled = settings.get_boolean('inset-enabled');
@@ -375,6 +381,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
             topGapRow.sensitive = insetEnabled;
             bottomGapRow.sensitive = insetEnabled;
             sideGapRow.sensitive = insetEnabled;
+            smartGapsRow.sensitive = insetEnabled && autoTileActive;
         };
         signalIds.push(settings.connect('changed::inset-enabled', syncInsetDependentRows));
         signalIds.push(settings.connect('changed::auto-tile', syncInsetDependentRows));

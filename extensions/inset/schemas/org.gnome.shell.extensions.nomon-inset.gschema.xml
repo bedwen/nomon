@@ -71,6 +71,11 @@
       <summary>Inner tiling gap</summary>
       <description>Spacing in pixels between adjacent tiled windows in half and quarter layouts.</description>
     </key>
+    <key name="smart-gaps" type="b">
+      <default>false</default>
+      <summary>Smart outer gaps</summary>
+      <description>Hide outer monitor gaps when only a single tiled window is present on a monitor during auto-tiling.</description>
+    </key>
     <key name="respect-island-top-gap" type="b">
       <default>true</default>
       <summary>Respect Nomon Island top clearance</summary>

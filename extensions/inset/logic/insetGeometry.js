@@ -306,6 +306,24 @@ export function computeDockClearance({
 }
 
 /**
+ * Resolves effective gap settings for a monitor given the number of tiled windows.
+ * When `gaps.smartGaps` is true and exactly one tiled window is present, outer
+ * monitor gaps (`topGap`, `bottomGap`, `sideGap`) are zeroed while preserving
+ * `insetEnabled`, `innerGap`, Island top clearance, and dock clearance settings.
+ */
+export function resolveEffectiveGaps(gaps = {}, {tiledWindowCount = 0} = {}) {
+    if (gaps?.smartGaps && tiledWindowCount === 1) {
+        return {
+            ...gaps,
+            topGap: 0,
+            bottomGap: 0,
+            sideGap: 0,
+        };
+    }
+    return {...gaps};
+}
+
+/**
  * Normalizes gap settings and resolves effective outer clearances for
  * Nomon Island (primary monitor top edge) and a floating/intellihide dock
  * (along the configured dock edge).

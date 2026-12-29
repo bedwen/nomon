@@ -362,8 +362,11 @@ describe('bspLayout: reconciliation & edge cases', () => {
 
         // GSettings caching and single clearances lookup outside per-monitor loop
         assert(autoTileSrc.includes('InsetGapSettingsReader'), 'AutoTileService must cache GSettings gap values via InsetGapSettingsReader');
-        assert(autoTileSrc.includes('this._getMonitorLayoutInfo(monitorIndex, gaps, envClearances)'),
-            'AutoTileService must pass pre-fetched envClearances into per-monitor loop');
+        assert(
+            autoTileSrc.includes('this._getMonitorLayoutInfo(monitorIndex, gaps, envClearances)') ||
+            autoTileSrc.includes('this._getMonitorLayoutInfo(monitorIndex, effectiveGaps, envClearances)'),
+            'AutoTileService must pass pre-fetched envClearances into per-monitor loop'
+        );
 
         // Inactive tree pruning, windowManager map/first-frame tracking, and confirm timer cancellation
         assert(autoTileSrc.includes('removeLeaf(tree, id)'),
