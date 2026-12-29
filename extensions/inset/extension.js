@@ -26,6 +26,7 @@ const GAP_SETTING_KEYS = [
     'bottom-gap',
     'side-gap',
     'inner-gap',
+    'smart-gaps',
     'respect-island-top-gap',
     'island-top-clearance',
     'respect-dock-gap',

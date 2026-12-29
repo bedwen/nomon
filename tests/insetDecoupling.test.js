@@ -30,6 +30,7 @@ import {
     computePaddedRect,
     computeTiledRect,
     normalizeGaps,
+    resolveEffectiveGaps,
     shouldWindowInsetTrackWindows,
 } from '../extensions/inset/logic/insetGeometry.js';
 import {
@@ -158,6 +159,50 @@ describe('Inset Decoupling: Zero-Inset Edge-to-Edge Tiling Geometry', () => {
             sideGap: 0,
             innerGap: 20,
         });
+    });
+
+    test('resolveEffectiveGaps hides outer gaps only when smartGaps is true and exactly 1 tiled window exists', () => {
+        const smart = {...configuredGaps, insetEnabled: true, smartGaps: true};
+
+        // 1 tiled window: outer gaps zeroed, clearances and innerGap preserved
+        const single = resolveEffectiveGaps(smart, {tiledWindowCount: 1});
+        assertEqual(single.topGap, 0);
+        assertEqual(single.bottomGap, 0);
+        assertEqual(single.sideGap, 0);
+        assertEqual(single.innerGap, 10);
+        assertEqual(single.insetEnabled, true);
+        assertEqual(single.respectIslandTopGap, true);
+        assertEqual(single.islandTopClearance, 40);
+        assertEqual(single.respectDockGap, true);
+        assertEqual(single.dockClearance, 64);
+
+        const singleNorm = normalizeGaps(single, {
+            isPrimaryMonitor: true,
+            detectedIslandClearance: 40,
+            dockEdge: DOCK_EDGES.BOTTOM,
+            detectedDockClearance: 64,
+            scaleFactor: 1,
+        });
+        assertEqual(singleNorm.topGap, 40, 'Island clearance preserved on single tiled window');
+        assertEqual(singleNorm.bottomGap, 64, 'Dock clearance preserved on single tiled window');
+        assertEqual(singleNorm.sideGap, 0);
+
+        // Multiple tiled windows: full outer gaps retained
+        const multi = resolveEffectiveGaps(smart, {tiledWindowCount: 2});
+        assertEqual(multi.topGap, 12);
+        assertEqual(multi.bottomGap, 12);
+        assertEqual(multi.sideGap, 12);
+
+        // Disabled smartGaps: full outer gaps retained even for 1 window
+        const disabled = resolveEffectiveGaps({...configuredGaps, insetEnabled: true, smartGaps: false}, {tiledWindowCount: 1});
+        assertEqual(disabled.topGap, 12);
+        assertEqual(disabled.bottomGap, 12);
+        assertEqual(disabled.sideGap, 12);
+
+        // insetEnabled=false preserved untouched
+        const noInset = resolveEffectiveGaps({...configuredGaps, insetEnabled: false, smartGaps: true}, {tiledWindowCount: 1});
+        assertEqual(noInset.insetEnabled, false);
+        assertEqual(noInset.innerGap, 10);
     });
 
     test('computePaddedRect and computeTiledRect tile edge-to-edge when insetEnabled is false', () => {
