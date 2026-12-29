@@ -76,9 +76,34 @@ export function createDependencyLoadingRow() {
     const loadingRow = new Adw.ActionRow({
         title: 'Scanning local CLI tools…',
         subtitle: 'Reading installed versions and local distro cache (offline).',
+        use_markup: false,
     });
     loadingRow.add_suffix(new Gtk.Spinner({spinning: true, valign: Gtk.Align.CENTER}));
     return loadingRow;
+}
+
+/**
+ * Creates a Pango-safe error row shown when local CLI dependency detection fails.
+ *
+ * @param {string|null|undefined} errorMessage
+ * @returns {Adw.ActionRow}
+ */
+export function createDependencyErrorRow(errorMessage = null) {
+    const subtitle = typeof errorMessage === 'string' && errorMessage.trim()
+        ? errorMessage.trim()
+        : 'Local dependency detection failed. Click refresh to try again.';
+    const row = new Adw.ActionRow({
+        title: 'Unable to check CLI dependencies',
+        subtitle,
+        use_markup: false,
+    });
+    const pill = new Gtk.Label({
+        label: 'Error',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-pill', 'nomon-manager-pill-error'],
+    });
+    row.add_suffix(pill);
+    return row;
 }
 
 /**
@@ -170,6 +195,7 @@ export function clearDependencyRows(state) {
 export function syncDependencyGroup(state, ext, {
     syncRefreshButton,
     createLoadingRow = createDependencyLoadingRow,
+    createErrorRow = createDependencyErrorRow,
     createRow = createDependencyRow,
     updateRow = updateDependencyRow,
 }) {
@@ -201,6 +227,31 @@ export function syncDependencyGroup(state, ext, {
         state.loadingRow = createLoadingRow();
         state.depsGroup.add(state.loadingRow);
         state.mode = 'loading';
+        return;
+    }
+
+    if (report.error) {
+        if (state.updatesBtn)
+            state.updatesBtn.visible = false;
+        const errorDesc = 'Offline CLI dependency check failed. Use the refresh button to retry.';
+        if (state.lastDescription !== errorDesc) {
+            state.lastDescription = errorDesc;
+            state.depsGroup.description = errorDesc;
+        }
+        const errorSubtitle = typeof report.errorMessage === 'string' && report.errorMessage.trim()
+            ? report.errorMessage.trim()
+            : 'Local dependency detection failed. Click refresh to try again.';
+        if (state.mode === 'error' && state.rows.length === 1) {
+            if (state.rows[0].subtitle !== errorSubtitle)
+                state.rows[0].subtitle = errorSubtitle;
+            return;
+        }
+
+        clearDependencyRows(state);
+        const errorRow = createErrorRow(errorSubtitle);
+        state.depsGroup.add(errorRow);
+        state.rows.push(errorRow);
+        state.mode = 'error';
         return;
     }
 

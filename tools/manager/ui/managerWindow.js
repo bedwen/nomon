@@ -22,6 +22,7 @@ import {
 } from './buttonLoading.js';
 import {
     buildDependencySection,
+    createDependencyErrorRow,
     createDependencyLoadingRow,
     createDependencyRow,
     syncDependencyGroup,
@@ -109,6 +110,7 @@ export class NomonManagerWindow {
         this._depMode = 'none';
         this._lastDepsDescription = null;
         this._securityNoticeRows = [];
+        this._securityNoticeUuid = null;
 
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._styleManager = Adw.StyleManager.get_default();
@@ -359,6 +361,7 @@ export class NomonManagerWindow {
             this._pendingToggleTargets.delete(uuid);
         }
 
+        this._syncBulkActionButtons();
         this._syncSelectedDetail();
         this._syncSidebarRowSensitivity(uuid);
 
@@ -664,6 +667,7 @@ export class NomonManagerWindow {
             this._pendingToggleFocus?.clear();
             this._depCheckingUuids?.clear();
             this._depRowEntries?.clear();
+            this._securityNoticeUuid = null;
             this._listScope?.dispose();
             this._listScope = null;
             this._previewCard?.dispose();
@@ -703,6 +707,11 @@ export class NomonManagerWindow {
 
         switch (action) {
         case 'refresh':
+            if (
+                this._refreshBtn &&
+                (this._getButtonLoader().isLoading(this._refreshBtn) || this._refreshBtn.sensitive === false)
+            )
+                return true;
             this._callbacks?.onRefresh?.();
             return true;
         case 'shortcuts':
@@ -1039,9 +1048,10 @@ export class NomonManagerWindow {
 
         const eligibleCount = getUpdatableRepoExtensions(this._extensions).length;
         const perExtBusy = this._hasPerExtensionPackageBusy();
+        const toggleBusy = Boolean(this._pendingToggles && this._pendingToggles.size > 0);
         const isUpdatingAll = this._bulkPackageAction === 'updateAll';
         const isInstallingAll = this._bulkPackageAction === 'installAll';
-        const hasOtherPackageBusy = isInstallingAll || perExtBusy;
+        const hasOtherPackageBusy = isInstallingAll || perExtBusy || toggleBusy;
 
         if (this._updateAllBtn) {
             let tooltip;
@@ -1065,7 +1075,7 @@ export class NomonManagerWindow {
         }
 
         if (this._installAllBtn) {
-            const installAllSensitive = !isUpdatingAll && !isInstallingAll && !perExtBusy;
+            const installAllSensitive = !isUpdatingAll && !isInstallingAll && !perExtBusy && !toggleBusy;
             const hasTextLabel = Boolean(
                 typeof this._installAllBtn.get_label === 'function' &&
                 this._installAllBtn.get_label()
@@ -1178,14 +1188,18 @@ export class NomonManagerWindow {
             busyActions,
             syncButtonState,
             bulkPackageBusy: this._isBulkPackageBusy(),
+            pendingToggle: this._pendingToggles.has(ext.uuid),
         });
 
         this._syncDependencyGroup(ext);
+        const nextSecurityUuid = ext?.uuid ?? null;
         this._securityNoticeRows = syncSecurityNoticeSection(
             this._securityNoticeGroup,
             this._securityNoticeRows ?? [],
-            ext
+            ext,
+            this._securityNoticeUuid
         );
+        this._securityNoticeUuid = nextSecurityUuid;
     }
 
     _syncDepsRefreshButton(uuid) {
@@ -1202,6 +1216,10 @@ export class NomonManagerWindow {
 
     _createDependencyLoadingRow() {
         return createDependencyLoadingRow();
+    }
+
+    _createDependencyErrorRow(errorMessage) {
+        return createDependencyErrorRow(errorMessage);
     }
 
     _createDependencyRow(item) {
@@ -1240,6 +1258,7 @@ export class NomonManagerWindow {
         syncDependencyGroup(depState, ext, {
             syncRefreshButton: uuid => this._syncDepsRefreshButton(uuid),
             createLoadingRow: () => this._createDependencyLoadingRow(),
+            createErrorRow: msg => this._createDependencyErrorRow(msg),
             createRow: item => this._createDependencyRow(item),
             updateRow: (entry, item) => this._updateDependencyRow(entry, item),
         });
@@ -1269,6 +1288,8 @@ export class NomonManagerWindow {
             return this._installBtn;
         case 'uninstall':
             return this._uninstallBtn;
+        case 'logs':
+            return this._logsBtn;
         default:
             return null;
         }

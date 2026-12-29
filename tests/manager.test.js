@@ -41,6 +41,8 @@ import {
     formatManagerDisplayName,
     formatVersion,
     getUpdatableRepoExtensions,
+    hasExtensionUpdate,
+    hasRepoUpdate,
     isInstalledRepoExtension,
     isNomonUuid,
     isValidExtensionSlug,
@@ -86,6 +88,7 @@ import {
     resolveManagerRootDir,
 } from '../tools/manager.js';
 import {ButtonLoadingController} from '../tools/manager/ui/buttonLoading.js';
+import {syncSecurityNoticeSection} from '../tools/manager/ui/detailSections.js';
 import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
 import {PreviewCard} from '../tools/manager/ui/previewCard.js';
 import {buildManagerCss, buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
@@ -3973,19 +3976,79 @@ describe('Nomon Manager - Bulk Update All (Offline Local Rebuild)', () => {
 
     test('filterExtensionsForSidebar() and EXTENSION_PRESETS filter sidebar rows accurately', () => {
         const items = [
-            {uuid: 'island@nomon.local', name: 'Nomon Island', description: 'Top pill', installedOnDisk: true, enabled: true, state: EXT_STATE.ACTIVE, inRepo: true},
-            {uuid: 'inset@nomon.local', name: 'Nomon Inset', description: 'Tiling', installedOnDisk: true, enabled: false, state: EXT_STATE.INACTIVE, inRepo: true},
-            {uuid: 'clip@nomon.local', name: 'Nomon Clip', description: 'Clipboard', installedOnDisk: false, enabled: false, state: EXT_STATE.UNINSTALLED, inRepo: true},
+            {
+                uuid: 'island@nomon.local',
+                name: 'Nomon Island',
+                description: 'Top pill',
+                installedOnDisk: true,
+                inRepo: true,
+                hasUpdate: true,
+                status: {isActive: true, state: EXT_STATE.ACTIVE},
+            },
+            {
+                uuid: 'inset@nomon.local',
+                name: 'Nomon Inset',
+                description: 'Tiling',
+                installedOnDisk: true,
+                inRepo: true,
+                hasUpdate: false,
+                status: {isActive: false, state: EXT_STATE.INACTIVE},
+            },
+            {
+                uuid: 'clip@nomon.local',
+                name: 'Nomon Clip',
+                description: 'Clipboard',
+                installedOnDisk: false,
+                inRepo: true,
+                hasUpdate: true,
+                status: {isActive: false, state: EXT_STATE.UNINSTALLED},
+            },
         ];
 
         assertEqual(filterExtensionsForSidebar(items, {filter: 'all'}).length, 3);
         assertEqual(filterExtensionsForSidebar(items, {filter: 'installed'}).length, 2);
         assertDeepEqual(filterExtensionsForSidebar(items, {filter: 'active'}).map(i => i.uuid), ['island@nomon.local']);
-        assertEqual(filterExtensionsForSidebar(items, {filter: 'updates'}).length, 2);
+        assertDeepEqual(filterExtensionsForSidebar(items, {filter: 'updates'}).map(i => i.uuid), ['island@nomon.local']);
         assertDeepEqual(filterExtensionsForSidebar(items, {query: 'clipboard'}).map(i => i.uuid), ['clip@nomon.local']);
         assert(EXTENSION_PRESETS.some(p => p.id === 'minimal'), 'Expected minimal preset');
         assert(EXTENSION_PRESETS.some(p => p.id === 'productivity'), 'Expected productivity preset');
         assert(EXTENSION_PRESETS.some(p => p.id === 'full'), 'Expected full preset');
+
+        // Fallback for bare objects without status
+        const legacyItems = [
+            {uuid: 'focus@nomon.local', name: 'Focus', installedOnDisk: true, inRepo: true, enabled: true, state: EXT_STATE.ACTIVE},
+            {uuid: 'file@nomon.local', name: 'File', installedOnDisk: true, inRepo: true, enabled: false, state: EXT_STATE.INACTIVE},
+        ];
+        assertDeepEqual(filterExtensionsForSidebar(legacyItems, {filter: 'active'}).map(i => i.uuid), ['focus@nomon.local']);
+        assertEqual(filterExtensionsForSidebar(legacyItems, {filter: 'updates'}).length, 0);
+
+        // Version comparison helpers & mergeAndSortExtensions() hasUpdate flag
+        assertEqual(hasRepoUpdate({version: 2}, {version: 1}), true);
+        assertEqual(hasRepoUpdate({version: 1}, {version: 1}), false);
+        assertEqual(hasRepoUpdate({version: 1, 'version-name': '1.2.0'}, {version: 1, 'version-name': '1.1.0'}), true);
+        assertEqual(hasRepoUpdate({version: 1, 'version-name': '1.2.0'}, {version: 1, 'version-name': '1.2.0'}), false);
+        assertEqual(hasExtensionUpdate({inRepo: true, installedOnDisk: true, repoMeta: {version: 3}, installedMeta: {version: 2}}), true);
+        assertEqual(hasExtensionUpdate({inRepo: true, installedOnDisk: true, repoMeta: {version: 2}, installedMeta: {version: 2}}), false);
+
+        const merged = mergeAndSortExtensions(
+            [
+                {slug: 'island', meta: {uuid: 'island@nomon.local', name: 'Nomon Island', version: 2}, installedOnDisk: true},
+                {slug: 'inset', meta: {uuid: 'inset@nomon.local', name: 'Nomon Inset', version: 1}, installedOnDisk: true},
+            ],
+            {
+                'island@nomon.local': {state: EXT_STATE.ACTIVE, version: 1},
+                'inset@nomon.local': {state: EXT_STATE.INACTIVE, version: 1},
+            },
+            {
+                shellConnected: true,
+                installedExtensions: [
+                    {uuid: 'island@nomon.local', meta: {uuid: 'island@nomon.local', version: 1}, installedOnDisk: true},
+                    {uuid: 'inset@nomon.local', meta: {uuid: 'inset@nomon.local', version: 1}, installedOnDisk: true},
+                ],
+            }
+        );
+        assertDeepEqual(filterExtensionsForSidebar(merged, {filter: 'active'}).map(i => i.uuid), ['island@nomon.local']);
+        assertDeepEqual(filterExtensionsForSidebar(merged, {filter: 'updates'}).map(i => i.uuid), ['island@nomon.local']);
     });
 
     test('NomonManagerApp._refresh() runs repo scan, installed scan, and GNOME Shell query concurrently and suppresses cancelled updates', async () => {
@@ -4225,6 +4288,324 @@ describe('Nomon Manager - Bulk Update All (Offline Local Rebuild)', () => {
         } finally {
             await execCommand(['rm', '-rf', '--', tmpRoot]);
         }
+    });
+});
+
+describe('Nomon Manager - Presets, Logs, Touchpad Preview, Schema Cache & Async Guards', () => {
+    test('_handleApplyPreset() uses real ext.status.isActive to disable out-of-preset extensions and reports accurate count', async () => {
+        const enabledCalls = [];
+        const disabledCalls = [];
+        const app = new NomonManagerApp('/tmp/nomon-test');
+        const mockWindow = createMockManagerWindow();
+        app._window = mockWindow;
+        app._refresh = async () => {};
+        app._shell = {
+            isConnected: true,
+            enableExtension: async uuid => {
+                enabledCalls.push(uuid);
+                return true;
+            },
+            disableExtension: async uuid => {
+                disabledCalls.push(uuid);
+                return true;
+            },
+            dispose: () => {},
+        };
+
+        app._extensions = [
+            {uuid: 'island@nomon.local', installedOnDisk: true, status: {isActive: true}},
+            {uuid: 'clip@nomon.local', installedOnDisk: true, status: {isActive: true}},
+            {uuid: 'focus@nomon.local', installedOnDisk: true, status: {isActive: false}},
+        ];
+
+        // Minimal preset only enables island@nomon.local -> must disable clip, skip already-active island and already-inactive focus
+        await app._handleApplyPreset('minimal');
+        assertDeepEqual(enabledCalls, []);
+        assertDeepEqual(disabledCalls, ['clip@nomon.local']);
+        assert(mockWindow.toasts.at(-1).includes('1 updated'), `Unexpected toast: ${mockWindow.toasts.at(-1)}`);
+
+        // Re-applying minimal when already matching reports already active with 0 changes
+        app._extensions[1].status.isActive = false;
+        await app._handleApplyPreset('minimal');
+        assert(mockWindow.toasts.at(-1).includes('already active'), `Unexpected toast: ${mockWindow.toasts.at(-1)}`);
+        app._onShutdown();
+    });
+
+    test('_handleShowLogs() uses action loading feedback and shows error toast on command failure or rejection', async () => {
+        let nextResult = {ok: true, exitStatus: 0, stdout: 'island@nomon.local: ready\nother line\n', stderr: ''};
+        let shouldThrow = false;
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            exec: async () => {
+                if (shouldThrow)
+                    throw new Error('journalctl unavailable');
+                return nextResult;
+            },
+        });
+        const mockWindow = createMockManagerWindow();
+        const dialogs = [];
+        mockWindow.showLogsDialog = (title, body) => dialogs.push({title, body});
+        app._window = mockWindow;
+
+        const ext = {uuid: 'island@nomon.local', displayName: 'Island'};
+        await app._handleShowLogs(ext);
+        assertEqual(mockWindow.loadingEvents.at(-1).actionKey, 'logs');
+        assertEqual(dialogs.length, 1);
+        assertEqual(dialogs[0].title, 'Island Logs');
+        assertEqual(dialogs[0].body, 'island@nomon.local: ready');
+
+        // Non-ok exit shows error toast and does not open dialog
+        nextResult = {ok: false, exitStatus: 1, stdout: '', stderr: 'No journal files were found'};
+        await app._handleShowLogs(ext);
+        assertEqual(dialogs.length, 1);
+        assert(
+            mockWindow.toasts.at(-1).includes('Failed to load logs for Island'),
+            `Expected error toast, got: ${mockWindow.toasts.at(-1)}`
+        );
+
+        // Thrown error shows error toast and clears loading guard
+        shouldThrow = true;
+        await app._handleShowLogs(ext);
+        assertEqual(app._logsLoading, false);
+        assert(
+            mockWindow.toasts.at(-1).includes('journalctl unavailable'),
+            `Expected thrown error toast, got: ${mockWindow.toasts.at(-1)}`
+        );
+        app._onShutdown();
+    });
+
+    test('drawTouchpadPreview() renders with valid palette keys across dark, light, and high-contrast themes without white-block fallback', () => {
+        const themes = [
+            {dark: true, highContrast: false},
+            {dark: false, highContrast: false},
+            {dark: true, highContrast: true},
+            {dark: false, highContrast: true},
+        ];
+
+        for (const theme of themes) {
+            const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 320, 180);
+            const cr = new Cairo.Context(surface);
+            const colorsUsed = [];
+            const origSetSourceRGBA = cr.setSourceRGBA.bind(cr);
+            cr.setSourceRGBA = (r, g, b, a) => {
+                colorsUsed.push([r, g, b, a]);
+                return origSetSourceRGBA(r, g, b, a);
+            };
+            drawTouchpadPreview(cr, 320, 180, {
+                extension: {status: {isActive: true}},
+                theme,
+            });
+            assert(colorsUsed.length >= 10, 'Expected touchpad preview to draw multiple themed shapes');
+            // In dark non-HC mode, inactive tiles/sliders must NOT be solid opaque white (1, 1, 1, 1.0)
+            if (theme.dark && !theme.highContrast) {
+                const opaqueWhiteCount = colorsUsed.filter(
+                    ([r, g, b, a]) => r === 1 && g === 1 && b === 1 && a >= 0.99
+                ).length;
+                assertEqual(opaqueWhiteCount, 0, 'Dark touchpad preview must not paint opaque white fallback blocks');
+            }
+        }
+    });
+
+    test('_readExtensionSettings() caches compiled schema sources and Gio.Settings per (schemaDir, schemaId) and clears on invalidation', async () => {
+        const app = new NomonManagerApp('/tmp/nomon-test');
+        const schemaDir = GLib.build_filenamev(['/app/nomon', 'dist', 'island@nomon.local', 'schemas']);
+        const origNewFromDir = Gio.SettingsSchemaSource.new_from_directory;
+        let diskReads = 0;
+        const fakeSettings = {get_strv: () => ['media']};
+        const fakeSchema = {id: 'org.gnome.shell.extensions.nomon-island'};
+        Gio.SettingsSchemaSource.new_from_directory = () => {
+            diskReads += 1;
+            return {
+                lookup: id => (id === 'org.gnome.shell.extensions.nomon-island' ? fakeSchema : null),
+            };
+        };
+
+        try {
+            // Prime settings cache via lookup when missing schema -> cached as null
+            assertEqual(app._readExtensionSettings('org.gnome.shell.extensions.missing', schemaDir), null);
+            assertEqual(app._readExtensionSettings('org.gnome.shell.extensions.missing', schemaDir), null);
+            assertEqual(diskReads, 1, 'Expected repeated lookups in same schemaDir to reuse cached SettingsSchemaSource');
+
+            // Direct cache hit returns identical instance without extra disk read
+            app._extensionSettingsCache.set(`${schemaDir}\0org.gnome.shell.extensions.nomon-island`, fakeSettings);
+            const first = app._readExtensionSettings('org.gnome.shell.extensions.nomon-island', schemaDir);
+            const second = app._readExtensionSettings('org.gnome.shell.extensions.nomon-island', schemaDir);
+            assertEqual(first, fakeSettings);
+            assertEqual(second, fakeSettings);
+            assertEqual(diskReads, 1);
+
+            // Clearing cache forces fresh read
+            app._clearExtensionSettingsCache();
+            assertEqual(app._extensionSettingsCache.size, 0);
+            assertEqual(app._schemaSourceCache.size, 0);
+        } finally {
+            Gio.SettingsSchemaSource.new_from_directory = origNewFromDir;
+            app._onShutdown();
+        }
+    });
+
+    test('syncSecurityNoticeSection() avoids tearing down and rebuilding rows when selected UUID is unchanged', () => {
+        let removals = 0;
+        const group = {
+            visible: false,
+            title: '',
+            description: '',
+            add() {},
+            remove() {
+                removals += 1;
+            },
+        };
+        const existingRows = [{id: 'row-1'}, {id: 'row-2'}];
+
+        // Same UUID -> returns existingRows untouched with zero removals
+        const unchanged = syncSecurityNoticeSection(
+            group,
+            existingRows,
+            {uuid: 'touchpad@nomon.local'},
+            'touchpad@nomon.local'
+        );
+        assertEqual(unchanged, existingRows);
+        assertEqual(removals, 0, 'Unchanged UUID must not remove/rebuild security notice rows');
+
+        // Different UUID without notice -> removes old rows and hides group
+        const cleared = syncSecurityNoticeSection(
+            group,
+            existingRows,
+            {uuid: 'island@nomon.local'},
+            'touchpad@nomon.local'
+        );
+        assertEqual(removals, 2);
+        assertDeepEqual(cleared, []);
+        assertEqual(group.visible, false);
+    });
+
+    test('async guards prevent concurrent toggle/install/bulk races, Ctrl+R respects in-progress refresh, and failed dep checks show error state', async () => {
+        let resolveEnable = null;
+        let enableCalls = 0;
+        let installCalls = 0;
+        let refreshCalls = 0;
+        let resolveRefresh = null;
+
+        const app = new NomonManagerApp('/tmp/nomon-test', {
+            installService: {
+                installExtension: async () => {
+                    installCalls += 1;
+                    return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                },
+                installAll: async () => {
+                    installCalls += 1;
+                    return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                },
+            },
+            packageUpdates: {
+                checkForExtension: async () => {
+                    throw new Error('local cache probe failed');
+                },
+            },
+        });
+        const mockWindow = createMockManagerWindow();
+        const depReports = [];
+        mockWindow.setDependencyReport = (uuid, report) => depReports.push({uuid, report});
+        mockWindow.setDependencyChecking = () => {};
+        app._window = mockWindow;
+        app._shell = {
+            isConnected: true,
+            enableExtension: async () => {
+                enableCalls += 1;
+                return new Promise(r => {
+                    resolveEnable = r;
+                });
+            },
+            disableExtension: async () => true,
+            dispose: () => {},
+        };
+        app._refresh = async () => {
+            refreshCalls += 1;
+            if (resolveRefresh === 'hold') {
+                await new Promise(r => {
+                    resolveRefresh = r;
+                });
+            }
+        };
+
+        const ext = {uuid: 'island@nomon.local', slug: 'island', displayName: 'Island', installedOnDisk: true};
+
+        // 1. Concurrent toggle + install + bulk install on same extension are blocked while toggle is active
+        const toggleP = app._handleToggleExtension(ext, true);
+        await app._handleToggleExtension(ext, false);
+        await app._handleInstallExtension(ext);
+        await app._runInstallAll();
+        assertEqual(enableCalls, 1, 'Duplicate toggle must be ignored while in flight');
+        assertEqual(installCalls, 0, 'Install and bulk install must be blocked while toggle is in flight');
+        resolveEnable(true);
+        await toggleP;
+
+        // 2. Overlapping _refreshWithLoading() (e.g. rapid Ctrl+R / F5) is guarded
+        refreshCalls = 0;
+        resolveRefresh = 'hold';
+        const r1 = app._refreshWithLoading();
+        const r2 = app._refreshWithLoading();
+        assertEqual(refreshCalls, 1, 'Overlapping _refreshWithLoading() must be ignored');
+        resolveRefresh();
+        await Promise.all([r1, r2]);
+
+        // 3. NomonManagerWindow._handleShortcutAction('refresh') respects loading/insensitive refresh button
+        let shortcutRefreshCount = 0;
+        const win = Object.create(NomonManagerWindow.prototype);
+        win._tracker = {disposed: false};
+        win._callbacks = {onRefresh: () => { shortcutRefreshCount += 1; }};
+        win._refreshBtn = {sensitive: false};
+        win._buttonLoader = {isLoading: () => true};
+        assertEqual(win._handleShortcutAction('refresh'), true);
+        assertEqual(shortcutRefreshCount, 0, 'Refresh shortcut must not fire while refresh button is loading');
+        win._refreshBtn.sensitive = true;
+        win._buttonLoader = {isLoading: () => false};
+        assertEqual(win._handleShortcutAction('refresh'), true);
+        assertEqual(shortcutRefreshCount, 1);
+
+        // 4. Failed dependency detection populates explicit error state instead of leaving spinner stuck
+        const errReport = await app._ensureDependenciesChecked('file@nomon.local');
+        assertEqual(errReport?.error, true);
+        assertEqual(errReport?.errorMessage, 'local cache probe failed');
+        assertEqual(depReports.at(-1)?.report?.error, true);
+
+        // Verify _syncDependencyGroup renders error row and clears loadingRow
+        const {win: depWin, tracker: depTracker} = createMockWindowForDetailActions();
+        const groupRows = [];
+        depWin._depsGroup = {
+            visible: false,
+            description: '',
+            add(row) {
+                groupRows.push(row);
+            },
+            remove(row) {
+                const idx = groupRows.indexOf(row);
+                if (idx !== -1)
+                    groupRows.splice(idx, 1);
+            },
+        };
+        depWin._depsUpdatesBtn = {visible: false};
+        depWin._createDependencyLoadingRow = () => ({kind: 'loading'});
+        depWin._createDependencyErrorRow = msg => ({kind: 'error', subtitle: msg});
+        depWin._syncDepsRefreshButton = () => {};
+        const fileExt = createSampleExtension('file@nomon.local', {displayName: 'File'});
+
+        // Initially loading
+        depWin._syncDependencyGroup(fileExt);
+        assertEqual(depWin._depMode, 'loading');
+        assertEqual(groupRows.length, 1);
+        assertEqual(groupRows[0].kind, 'loading');
+
+        // On error report -> replaces loading spinner with explicit error row
+        depWin._dependencyReports.set('file@nomon.local', errReport);
+        depWin._syncDependencyGroup(fileExt);
+        assertEqual(depWin._depMode, 'error');
+        assertEqual(depWin._depLoadingRow, null);
+        assertEqual(groupRows.length, 1);
+        assertEqual(groupRows[0].kind, 'error');
+        assertEqual(groupRows[0].subtitle, 'local cache probe failed');
+
+        depTracker.dispose();
+        app._onShutdown();
     });
 });
 
