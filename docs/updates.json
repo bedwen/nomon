@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "Manager",
+    "description": "Added one-click diagnostics report copying with automatic home-path privacy redaction in the main menu and log viewer, plus quick Copy Diagnostics, View Logs, and Disable Extension recovery buttons directly on extension error cards.",
+    "pr": 131
+  },
+  {
+    "date": "2026-12-29",
     "title": "Focus",
     "description": "Extend active or paused focus sessions by +5m directly from the Focus app, capsule, or Island controls, and export your local session history as CSV or JSON from the Statistics view.",
     "pr": 130
