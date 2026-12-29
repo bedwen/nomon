@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "Island",
+    "description": "Reduced laptop GPU power usage during background media playback by replacing the continuous ambient animation loop with a static tint, fixed oversized Island rendering on 1x primary monitors in mixed-DPI multi-monitor setups, and ensured GNOME Shell's top panel visibility and Quick Settings alignment restore cleanly when disabling or locking the screen.",
+    "pr": 128
+  },
+  {
+    "date": "2026-12-29",
     "title": "Manager",
     "description": "Fixed sidebar Active and Updates filtering, profile switching, log loading feedback, touchpad preview contrast, schema caching, async action guards, dependency check error states, and PackageKit transaction cancellation on abort or timeout.",
     "pr": 127
