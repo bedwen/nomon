@@ -25,7 +25,7 @@ All extensions target **GNOME Shell 50**, live in isolated directories under `ex
 
 Written in pure GJS with zero third-party runtime dependencies:
 
-- **Nomon Manager** (`tools/manager.js`, launch with `make ui`) — Split-view Libadwaita control center for toggling extensions, viewing live Cairo desktop previews, opening extension preferences, running static quality checks, and performing offline/cache-only CLI tool version checks.
+- **Nomon Manager** (`tools/manager.js`, launch with `make ui`) — Split-view Libadwaita control center for toggling extensions, customizing themes and colors with GNOME theme sync (`Ctrl+,`), viewing live Cairo desktop previews, opening extension preferences, running static quality checks, and performing offline/cache-only CLI tool version checks.
 - **Nomon Focus App** (`tools/focus.js`, launch with `make focus`, install launcher with `make install-focus-app`) — Standalone GTK 4 / Libadwaita Focus app with session history charts and GStreamer ambient soundscapes. Synchronizes live over `org.nomon.Focus` when `focus@nomon.local` is active, and runs seamlessly standalone when it is absent or disabled.
 
 ## Architecture
@@ -41,6 +41,10 @@ Written in pure GJS with zero third-party runtime dependencies:
   - `packageUpdatesLogic.js` — Pure version comparison and tool dependency evaluation logic.
   - `salah/` — Pure offline Jean Meeus solar ephemeris prayer calculator, Hijri calendar conversion, schedule, and reminder logic.
   - `settings.js` — Safe GSettings key observation helpers integrated with `ResourceTracker`.
+  - `shellThemeCssLogic.js` — Pure scoped `.nomon-<slug>-*` CSS override generator for GNOME Shell `St` stylesheets.
+  - `shellThemeService.js` — Async runtime stylesheet loader/unloader syncing extensions with `theme.json` and GNOME theme changes.
+  - `themeConfigService.js` — Non-blocking async reader/writer and file/GSettings monitor for shared Nomon theme settings.
+  - `themeLogic.js` — Pure color math, WCAG contrast checks, GNOME/Yaru accent mapping, surface presets, and theme config validation.
 - `tools/` — Native GTK 4 + Libadwaita entrypoints (`manager.js`, `focus.js`) and their modular logic/services/UI trees.
 - `docs/` — Zero-dependency static interactive showcase published via GitHub Pages at [https://bedwen.github.io/nomon/](https://bedwen.github.io/nomon/) (preview locally with `make site`).
 - `scripts/` — Build, installation, packaging, scaffolding, static quality check, nested dev session, and headless visual test scripts.

@@ -1,5 +1,15 @@
 [
   {
+    "date": "2026-12-30",
+    "title": "Manager",
+    "description": "Added centralized Appearance and theme customization (Ctrl+,) with GNOME theme sync for light/dark mode, neutral surfaces, and system accent colors, plus surface presets, accent swatches, custom hex pickers, and live sync across Manager, Focus, Island, and extension overlays."
+  },
+  {
+    "date": "2026-12-30",
+    "title": "Island",
+    "description": "Fixed oversized pill, HUD, and drop capsule rendering under GNOME 50/51 fractional and logical framebuffer scaling by capping per-monitor geometry scale to the active stage scale factor across Island, Touchpad, and File."
+  },
+  {
     "date": "2026-12-29",
     "title": "Touchpad",
     "description": "Added user-configurable per-application (WM_CLASS) profiles so you can automatically override edge sliders and center grid actions for specific apps, complete with quick category presets in Preferences and live profile badges on the HUD.",
