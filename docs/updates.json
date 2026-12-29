@@ -11,6 +11,42 @@
   },
   {
     "date": "2026-12-29",
+    "title": "Shelf",
+    "description": "Added batch Send to File and Copy All actions in the Shelf drawer and Nomon Island's Shelf section so you can process all staged files or copy every staged text and link entry in one click.",
+    "pr": 139
+  },
+  {
+    "date": "2026-12-29",
+    "title": "Island",
+    "description": "Added a compact Bluetooth power toggle and expandable paired-device drawer inside Nomon Island's quick controls for fast one-click device connections.",
+    "pr": 138
+  },
+  {
+    "date": "2026-12-29",
+    "title": "Inset",
+    "description": "Added a Smart Gaps option in Nomon Inset to automatically remove outer gaps when only a single tiled window is open on a monitor.",
+    "pr": 137
+  },
+  {
+    "date": "2026-12-29",
+    "title": "Inset",
+    "description": "Added four-way directional keyboard focus switching (Super+Ctrl+H/L/K/J) to move focus cleanly between adjacent tiled windows without reaching for the pointer.",
+    "pr": 136
+  },
+  {
+    "date": "2026-12-29",
+    "title": "File",
+    "description": "Added two-stage safe archive extraction via an Extract slice in Nomon File, performing pre-flight entry validation and symlink auditing before unpacking into a dedicated folder.",
+    "pr": 135
+  },
+  {
+    "date": "2026-12-29",
+    "title": "Touchpad",
+    "description": "Added custom keyboard shortcut (key:) and safe direct command (cmd:) actions in Nomon Touchpad Preferences so center-grid tiles can trigger your own shortcuts or tools.",
+    "pr": 134
+  },
+  {
+    "date": "2026-12-29",
     "title": "Touchpad",
     "description": "Added user-configurable per-application (WM_CLASS) profiles so you can automatically override edge sliders and center grid actions for specific apps, complete with quick category presets in Preferences and live profile badges on the HUD.",
     "pr": 133
@@ -158,8 +194,8 @@
   },
   {
     "date": "2026-12-27",
-    "title": "Lower memory usage, fewer idle wake-ups, and smoother responsiveness across…",
-    "description": "Improves battery life, memory hygiene, and input responsiveness across four extensions by releasing window animation references and file operation cancellables promptly, yielding to the compositor during multi-image PDF exports, aborting oversized drag-and-drop transfers mid-stream, aligning Salah timers to exact prayer and minute boundaries, caching…",
+    "title": "Performance & Power Efficiency",
+    "description": "Improved battery life, memory hygiene, and input responsiveness across four extensions by releasing window animation references and file operation cancellables promptly, yielding to the compositor during multi-image PDF exports, aborting oversized drag-and-drop transfers mid-stream, and aligning Salah timers to exact prayer and minute boundaries.",
     "pr": 109
   },
   {

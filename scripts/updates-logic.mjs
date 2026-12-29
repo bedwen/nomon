@@ -22,6 +22,7 @@ const LIVE_WEBSITE_FILES = new Set([
 
 const LIVE_WEBSITE_PREFIXES = [
     'docs/assets/',
+    'docs/js/',
 ];
 
 const PLACEHOLDER_PATTERNS = [
@@ -46,6 +47,8 @@ export const AREA_DISPLAY_NAMES = new Map([
     ['manager', 'Manager'],
     ['website', 'Website'],
 ]);
+
+export const PROHIBITED_WORD_PATTERN = /\b(?:g\x6fd|tanr[i\u0131])\b/i;
 
 export const OPSEC_RULES = [
     {
@@ -80,6 +83,10 @@ export const OPSEC_RULES = [
         name: 'internal automation or session term',
         pattern: /\b(?:stitch|devbox|jules|sandbox|subagent|harness|xvfb|dbus-run-session|github_token|workflow_dispatch|jm\d+-[0-9a-f]{6,})\b/i,
     },
+    {
+        name: 'prohibited word',
+        pattern: PROHIBITED_WORD_PATTERN,
+    },
 ];
 
 export const MIN_TITLE_LENGTH = 2;
@@ -104,8 +111,9 @@ const KNOWN_AREA_PREFIX_PATTERN = new RegExp(
     'i'
 );
 
-const BOLD_AREA_PREFIX_PATTERN = /^\*\*([A-Za-z0-9 &/+-]{2,60})\*\*\s*(?::|[—–-])\s+(.+)$/;
+const BOLD_AREA_PREFIX_PATTERN = /^\*\*([A-Za-z0-9 &/+,-]{2,60})\*\*\s*(?::|[—–-])\s+(.+)$/;
 const DASH_AREA_PREFIX_PATTERN = /^([A-Za-z0-9 &/+-]{2,48})\s+[—–]\s+(.+)$/;
+const TRAILING_ELLIPSIS_PATTERN = /(?:\u2026|\.{3})$/;
 
 const RAW_HTML_TAG_NAMES = new Set([
     'a', 'abbr', 'applet', 'area', 'article', 'aside', 'audio',
@@ -356,7 +364,8 @@ export function isValidIsoDate(value) {
 
 /**
  * Returns true if the normalized repository-relative path is a live public
- * website asset (docs/index.html, docs/app.js, docs/styles.css, or docs/assets/*).
+ * website asset (docs/index.html, docs/app.js, docs/styles.css, docs/assets/*,
+ * or docs/js/*).
  *
  * @param {string} path
  * @returns {boolean}
@@ -503,7 +512,7 @@ export function parseReleaseNotes(prBody, context = {}) {
         return [];
 
     const normalizedBody = prBody.replace(/\r\n?/g, '\n');
-    const headingRegex = /^##[ \t]+Release[ \t]+Note[ \t]*$/im;
+    const headingRegex = /^##[ \t]+Release[ \t]+Notes?[ \t]*$/im;
     const match = headingRegex.exec(normalizedBody);
     if (!match)
         return [];
@@ -1036,10 +1045,13 @@ export function validateUpdatesData(data) {
         if (typeof title !== 'string' || !title.trim()) {
             errors.push(`${prefix}: "title" must be a non-empty string.`);
         } else {
+            const trimmedTitle = title.trim();
             if (/[\r\n]/.test(title))
                 errors.push(`${prefix}: "title" must be single-line.`);
-            if (title.trim().length < MIN_TITLE_LENGTH || title.trim().length > MAX_TITLE_LENGTH)
+            if (trimmedTitle.length < MIN_TITLE_LENGTH || trimmedTitle.length > MAX_TITLE_LENGTH)
                 errors.push(`${prefix}: "title" length must be between ${MIN_TITLE_LENGTH} and ${MAX_TITLE_LENGTH} characters.`);
+            if (TRAILING_ELLIPSIS_PATTERN.test(trimmedTitle))
+                errors.push(`${prefix}: "title" must not be truncated with a trailing ellipsis.`);
             if (containsRawHtmlTag(title))
                 errors.push(`${prefix}: "title" must not contain raw HTML tags.`);
             for (const violation of scanOpsecViolations(title))
@@ -1049,10 +1061,13 @@ export function validateUpdatesData(data) {
         if (typeof description !== 'string' || !description.trim()) {
             errors.push(`${prefix}: "description" must be a non-empty string.`);
         } else {
+            const trimmedDescription = description.trim();
             if (/[\r\n]/.test(description))
                 errors.push(`${prefix}: "description" must be single-line.`);
-            if (description.trim().length < MIN_DESCRIPTION_LENGTH || description.trim().length > MAX_DESCRIPTION_LENGTH)
+            if (trimmedDescription.length < MIN_DESCRIPTION_LENGTH || trimmedDescription.length > MAX_DESCRIPTION_LENGTH)
                 errors.push(`${prefix}: "description" length must be between ${MIN_DESCRIPTION_LENGTH} and ${MAX_DESCRIPTION_LENGTH} characters.`);
+            if (TRAILING_ELLIPSIS_PATTERN.test(trimmedDescription))
+                errors.push(`${prefix}: "description" must not be truncated with a trailing ellipsis.`);
             if (containsRawHtmlTag(description))
                 errors.push(`${prefix}: "description" must not contain raw HTML tags.`);
             for (const violation of scanOpsecViolations(description))

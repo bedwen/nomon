@@ -5,7 +5,7 @@
  * restoration, toast notifications, and clipboard copy button helpers.
  */
 
-import {SVG_NS} from './presets.js';
+import {SVG_NS} from './presets.js?v=15';
 
 const SVG_PARSER = new DOMParser();
 

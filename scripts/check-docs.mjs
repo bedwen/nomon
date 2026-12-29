@@ -24,8 +24,6 @@ import {fileURLToPath} from 'node:url';
 
 import {OPSEC_RULES} from './updates-logic.mjs';
 
-const PROHIBITED_WORD_PATTERN = /\b(?:g\x6fd|tanr[i\u0131])\b/i;
-
 // Narrow, documented allowlist for legitimate public docs strings that would
 // otherwise trigger generic email or home-path OPSEC patterns.
 const DOCS_OPSEC_ALLOWLIST = [
@@ -469,12 +467,16 @@ export function validateDocs(rootDir) {
             if (match)
                 errors.push(`OPSEC violation (${rule.name}) in ${relDoc}: ${match[0].trim()}`);
         }
-        const prohibited = PROHIBITED_WORD_PATTERN.exec(rawContent);
-        if (prohibited)
-            errors.push(`Prohibited word detected in ${relDoc}: ${prohibited[0].trim()}`);
     }
 
     // 2. Static DOM ID reference integrity, ESM syntax, and local module imports (docs/**/*.js -> docs/index.html)
+    const entryModuleMatch = /<script\b[^>]*\btype\s*=\s*(?:"module"|'module')[^>]*\bsrc\s*=\s*(?:"(\.\/app\.js(?:\?[^"]*)?)"|'(\.\/app\.js(?:\?[^']*)?)')|<script\b[^>]*\bsrc\s*=\s*(?:"(\.\/app\.js(?:\?[^"]*)?)"|'(\.\/app\.js(?:\?[^']*)?)')[^>]*\btype\s*=\s*(?:"module"|'module')/i.exec(indexHtml);
+    const entryModuleSrc = entryModuleMatch
+        ? (entryModuleMatch[1] ?? entryModuleMatch[2] ?? entryModuleMatch[3] ?? entryModuleMatch[4] ?? '')
+        : '';
+    const entryVersionMatch = /\?v=(\d+)$/.exec(entryModuleSrc);
+    const expectedModuleVersion = entryVersionMatch ? entryVersionMatch[1] : null;
+
     const getByIdRegex = /\bdocument\.getElementById\(\s*(['"])([^'"`]+)\1\s*\)/g;
     const esmImportRegex = /\b(?:import|export)\b[^;'"]*?\bfrom\s*(['"])([^'"]+)\1|\bimport\s*\(\s*(['"])([^'"]+)\3\s*\)|\bimport\s+(['"])([^'"]+)\5/g;
     for (const mod of jsModules) {
@@ -508,6 +510,20 @@ export function validateDocs(rootDir) {
             }
             if (!fs.existsSync(resolved))
                 errors.push(`Missing local ES module imported in ${mod.relPath}: "${spec}"`);
+
+            const specVersionMatch = /\?v=(\d+)$/.exec(spec);
+            const actualVersion = specVersionMatch ? specVersionMatch[1] : null;
+            if (expectedModuleVersion !== null) {
+                if (actualVersion !== expectedModuleVersion) {
+                    errors.push(
+                        `Cache-busting ?v= mismatch in ${mod.relPath}: "${spec}" must use "?v=${expectedModuleVersion}" to match docs/index.html (${entryModuleSrc}).`
+                    );
+                }
+            } else if (actualVersion !== null) {
+                errors.push(
+                    `Inconsistent cache-busting ?v=${actualVersion} in ${mod.relPath}: "${spec}" has a version query param while docs/index.html loads ./app.js without ?v=.`
+                );
+            }
         }
 
         getByIdRegex.lastIndex = 0;

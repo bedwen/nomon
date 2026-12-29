@@ -1484,4 +1484,71 @@ describe('Docs Website — CSP, Links, OPSEC & Parity', () => {
         assertEqual(leakedDocumentsSubpath.ok, false, 'Non-allowlisted ~/Documents subpath must fail OPSEC');
         assert(leakedDocumentsSubpath.stderr.includes('local filesystem path'), leakedDocumentsSubpath.stderr);
     });
+
+    test('docs/js/ modules are treated as live website assets with Website area title', () => {
+        assertEqual(isInternalOnlyChange(['docs/js/updatesPanel.js']), false);
+        assertEqual(isInternalOnlyChange(['docs/js/stagePreview.js', 'tests/docsA11y.test.js']), false);
+        assertEqual(inferAreaTitle(['docs/js/updatesPanel.js']), 'Website');
+    });
+
+    test('validateUpdatesData rejects titles and descriptions ending with trailing ellipsis', () => {
+        const truncatedTitle = validateUpdatesData([
+            {
+                date: '2026-12-29',
+                title: 'Truncated headline…',
+                description: 'Complete description without any trailing ellipsis.',
+            },
+        ]);
+        assertEqual(truncatedTitle.valid, false);
+        assert(truncatedTitle.errors.some(e => e.includes('"title"') && e.includes('ellipsis')), truncatedTitle.errors.join('; '));
+
+        const truncatedTitleAscii = validateUpdatesData([
+            {
+                date: '2026-12-29',
+                title: 'Truncated headline...',
+                description: 'Complete description without any trailing ellipsis.',
+            },
+        ]);
+        assertEqual(truncatedTitleAscii.valid, false);
+        assert(truncatedTitleAscii.errors.some(e => e.includes('"title"') && e.includes('ellipsis')), truncatedTitleAscii.errors.join('; '));
+
+        const truncatedDesc = validateUpdatesData([
+            {
+                date: '2026-12-29',
+                title: 'Website',
+                description: 'This description ends mid-sentence with an ellipsis…',
+            },
+        ]);
+        assertEqual(truncatedDesc.valid, false);
+        assert(truncatedDesc.errors.some(e => e.includes('"description"') && e.includes('ellipsis')), truncatedDesc.errors.join('; '));
+
+        const truncatedDescAscii = validateUpdatesData([
+            {
+                date: '2026-12-29',
+                title: 'Website',
+                description: 'This description ends mid-sentence with ASCII dots...',
+            },
+        ]);
+        assertEqual(truncatedDescAscii.valid, false);
+        assert(truncatedDescAscii.errors.some(e => e.includes('"description"') && e.includes('ellipsis')), truncatedDescAscii.errors.join('; '));
+    });
+
+    test('parseReleaseNotes supports plural Release Notes heading and comma-separated multi-area bold prefixes', () => {
+        const notes = parseReleaseNotes([
+            '## Summary',
+            'Cross-extension responsiveness improvements.',
+            '',
+            '## Release Notes',
+            '- **Clip, File, and Touchpad**: Faster clipboard search, parallel multi-file processing, and lower-latency gesture controls.',
+        ].join('\n'));
+        assertEqual(notes.length, 1);
+        assertEqual(notes[0].title, 'Clip, File, and Touchpad');
+        assert(notes[0].description.includes('Faster clipboard search'));
+    });
+
+    test('scanOpsecViolations enforces prohibited-word parity with check-docs.mjs', () => {
+        const prohibitedWord = `g${String.fromCharCode(111)}d`;
+        const violations = scanOpsecViolations(`Avoid using ${prohibitedWord} in public docs.`);
+        assert(violations.includes('prohibited word'), `Expected prohibited word violation, got: ${violations.join(', ')}`);
+    });
 });
