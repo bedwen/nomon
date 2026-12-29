@@ -25,6 +25,9 @@ export const MEDIA_EXTS = new Set([
 export const VIDEO_EXTS = new Set(['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v']);
 export const AUDIO_EXTS = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'opus', 'aac']);
 export const PDF_EXTS = new Set(['pdf']);
+export const ARCHIVE_EXTS = new Set([
+    'zip', 'tar', 'tar.gz', 'tgz', 'tar.bz2', 'tbz2', 'tar.xz', 'txz', 'tar.zst',
+]);
 
 export const TOOL_DEFINITIONS = Object.freeze([
     Object.freeze({
@@ -100,6 +103,14 @@ export const TOOL_DEFINITIONS = Object.freeze([
         purpose: 'Create .zip archives',
     }),
     Object.freeze({
+        id: 'unzip',
+        binary: 'unzip',
+        fallbackBinary: null,
+        label: 'unzip',
+        packageHint: 'unzip',
+        purpose: 'Extract .zip archives safely',
+    }),
+    Object.freeze({
         id: 'tar',
         binary: 'tar',
         fallbackBinary: null,
@@ -166,7 +177,7 @@ export function getToolStatuses(availableTools = {}) {
  * Classifies an array of file paths into a coarse file category for menu generation.
  *
  * @param {string[]} filePaths
- * @returns {{kind: 'empty'|'image'|'document'|'media'|'video'|'audio'|'pdf'|'mixed'|'other', count: number, extensions: string[], allImages: boolean, allPdfs: boolean, allDocuments: boolean, allMedia: boolean, allPdfOrImage: boolean}}
+ * @returns {{kind: 'empty'|'image'|'document'|'media'|'video'|'audio'|'pdf'|'archive'|'mixed'|'other', count: number, extensions: string[], allImages: boolean, allPdfs: boolean, allDocuments: boolean, allMedia: boolean, allPdfOrImage: boolean, allArchives: boolean}}
  */
 export function classifyFiles(filePaths = []) {
     if (!Array.isArray(filePaths) || filePaths.length === 0) {
@@ -179,6 +190,7 @@ export function classifyFiles(filePaths = []) {
             allDocuments: false,
             allMedia: false,
             allPdfOrImage: false,
+            allArchives: false,
         };
     }
 
@@ -189,6 +201,7 @@ export function classifyFiles(filePaths = []) {
     let allMedia = true;
     let allVideo = true;
     let allAudio = true;
+    let allArchives = true;
 
     for (const filePath of filePaths) {
         const {ext} = extractFileMetadata(filePath);
@@ -207,6 +220,8 @@ export function classifyFiles(filePaths = []) {
             allVideo = false;
         if (!AUDIO_EXTS.has(ext))
             allAudio = false;
+        if (!ARCHIVE_EXTS.has(ext))
+            allArchives = false;
     }
 
     const allPdfOrImage = filePaths.every(fp => {
@@ -227,6 +242,8 @@ export function classifyFiles(filePaths = []) {
         kind = 'audio';
     else if (allMedia)
         kind = 'media';
+    else if (allArchives)
+        kind = 'archive';
     else if (filePaths.length > 1)
         kind = 'mixed';
 
@@ -239,6 +256,7 @@ export function classifyFiles(filePaths = []) {
         allDocuments,
         allMedia,
         allPdfOrImage,
+        allArchives,
     };
 }
 
@@ -630,6 +648,32 @@ export function buildMenuSlices(
             subActions: [],
         },
     ];
+
+    if (info.allArchives) {
+        const needsUnzip = info.extensions.includes('zip');
+        const needsTarZst = info.extensions.includes('tar.zst');
+        const needsTar = info.extensions.some(ext => ext !== 'zip' && ext !== 'tar.zst');
+        const missingParts = [];
+        if (needsUnzip && !availableTools?.unzip)
+            missingParts.push('unzip');
+        if (needsTarZst && !hasTz)
+            missingParts.push('tar + zstd');
+        if (needsTar && !availableTools?.tar && !missingParts.includes('tar + zstd'))
+            missingParts.push('tar');
+
+        const canExtract = missingParts.length === 0;
+        slices.push({
+            id: 'extract',
+            label: 'Extract',
+            iconName: 'extract-archive-symbolic',
+            enabled: canExtract,
+            missingPackage: canExtract ? null : missingParts.join(' and '),
+            directAction: canExtract
+                ? {id: 'extract-archive', label: 'Extract', action: 'extract-archive', enabled: true}
+                : null,
+            subActions: [],
+        });
+    }
 
     if (info.count > 1 && info.allPdfOrImage) {
         const canMerge = info.allImages || hasQpdf;
