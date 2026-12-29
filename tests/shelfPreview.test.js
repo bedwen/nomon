@@ -115,6 +115,55 @@ function waitMs(ms) {
     });
 }
 
+function withTimeout(promise, ms, label) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            timeoutId = 0;
+            if (settled)
+                return GLib.SOURCE_REMOVE;
+            settled = true;
+            reject(new Error(`Timed out after ${ms}ms waiting for: ${label}`));
+            return GLib.SOURCE_REMOVE;
+        });
+
+        Promise.resolve(promise).then(
+            value => {
+                if (settled)
+                    return;
+                settled = true;
+                if (timeoutId) {
+                    GLib.Source.remove(timeoutId);
+                    timeoutId = 0;
+                }
+                resolve(value);
+            },
+            err => {
+                if (settled)
+                    return;
+                settled = true;
+                if (timeoutId) {
+                    GLib.Source.remove(timeoutId);
+                    timeoutId = 0;
+                }
+                reject(err);
+            }
+        );
+    });
+}
+
+function decodePixbufFromStreamAsync(stream) {
+    return new Promise((resolve, reject) => {
+        GdkPixbuf.Pixbuf.new_from_stream_async(stream, null, (_source, res) => {
+            try {
+                resolve(GdkPixbuf.Pixbuf.new_from_stream_finish(res));
+            } catch (err) {
+                reject(err);
+            }
+        });
+    });
+}
+
 function listDirEntries(dirPath) {
     const dir = Gio.File.new_for_path(dirPath);
     if (!dir.query_exists(null))
@@ -453,9 +502,13 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             });
 
             // 1. Cached shelf image loads and scales to <= 64px preserving 2:1 aspect ratio
-            const cachedRes = await svc.loadThumbnail(
-                {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
-                {targetSize: 64}
+            const cachedRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
+                    {targetSize: 64}
+                ),
+                10000,
+                'load cached-1.png @64'
             );
             assert(cachedRes !== null, 'cached shelf PNG should load');
             assert(cachedRes.uri.startsWith('file:///'), 'thumbnail URI must be local file://');
@@ -465,17 +518,25 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             assertEqual(thumb1File.query_exists(null), true);
 
             // Cache hit returns same URI without creating a new entry
-            const cachedHit = await svc.loadThumbnail(
-                {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
-                {targetSize: 64}
+            const cachedHit = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
+                    {targetSize: 64}
+                ),
+                10000,
+                'cache hit cached-1.png @64'
             );
             assertEqual(cachedHit.uri, cachedRes.uri);
             assertEqual(svc.cacheSize, 1);
 
             // 2. Local JPEG file loads and scales
-            const localRes = await svc.loadThumbnail(
-                {id: 'f1', kind: 'file', path: localJpegPath},
-                {targetSize: 48}
+            const localRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'f1', kind: 'file', path: localJpegPath},
+                    {targetSize: 48}
+                ),
+                10000,
+                'load local photo.jpg @48'
             );
             assert(localRes !== null, 'local JPEG file should load');
             assertEqual(localRes.width, 48);
@@ -483,32 +544,59 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             assertEqual(svc.cacheSize, 2);
 
             // 3. Symlink, fake magic bytes, missing file, traversal, and oversized file all return null
-            assertEqual(await svc.loadThumbnail({id: 's1', kind: 'file', path: symlinkPath}), null);
-            assertEqual(await svc.loadThumbnail({id: 'b1', kind: 'file', path: fakePngPath}), null);
-            assertEqual(await svc.loadThumbnail({id: 'm1', kind: 'file', path: `${localDir}/missing.png`}), null);
-            assertEqual(await svc.loadThumbnail({id: 't1', kind: 'image', imageFile: '../local/photo.jpg'}), null);
-            assertEqual(await svc.loadThumbnail({id: 'o1', kind: 'file', path: oversizedPath}), null);
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 's1', kind: 'file', path: symlinkPath}), 10000, 'reject symlink'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 'b1', kind: 'file', path: fakePngPath}), 10000, 'reject fake.png'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 'm1', kind: 'file', path: `${localDir}/missing.png`}), 10000, 'reject missing.png'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 't1', kind: 'image', imageFile: '../local/photo.jpg'}), 10000, 'reject traversal'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 'o1', kind: 'file', path: oversizedPath}), 10000, 'reject oversized.png'),
+                null
+            );
 
             // 4. Pre-cancelled Gio.Cancellable returns null cleanly
             const cancelled = new Gio.Cancellable();
             cancelled.cancel();
             assertEqual(
-                await svc.loadThumbnail({id: 'i1', kind: 'image', imageFile: 'cached-1.png'}, {
-                    targetSize: 96,
-                    cancellable: cancelled,
-                }),
+                await withTimeout(
+                    svc.loadThumbnail({id: 'i1', kind: 'image', imageFile: 'cached-1.png'}, {
+                        targetSize: 96,
+                        cancellable: cancelled,
+                    }),
+                    10000,
+                    'pre-cancelled loadThumbnail'
+                ),
                 null
             );
 
             // 5. Bounded LRU eviction (maxEntries = 2): loading a 3rd entry evicts oldest (cached-1.png)
-            const popoverRes = await svc.loadThumbnail(
-                {id: 'f1', kind: 'file', path: localJpegPath},
-                {targetSize: 96}
+            const popoverRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'f1', kind: 'file', path: localJpegPath},
+                    {targetSize: 96}
+                ),
+                10000,
+                'load local photo.jpg @96 (LRU eviction)'
             );
             assert(popoverRes !== null, 'third thumbnail should load and trigger LRU eviction');
             assertEqual(svc.cacheSize, 2);
             assert(
-                await waitForCondition(() => !thumb1File.query_exists(null), 2000),
+                await withTimeout(
+                    waitForCondition(() => !thumb1File.query_exists(null), 2000),
+                    10000,
+                    'wait for LRU eviction file deletion'
+                ),
                 'evicted LRU thumbnail file must be deleted'
             );
 
@@ -518,17 +606,25 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             svc.syncItems([]);
             assertEqual(svc.cacheSize, 0);
             assert(
-                await waitForCondition(
-                    () => !localThumbFile.query_exists(null) && !popoverThumbFile.query_exists(null),
-                    2000
+                await withTimeout(
+                    waitForCondition(
+                        () => !localThumbFile.query_exists(null) && !popoverThumbFile.query_exists(null),
+                        2000
+                    ),
+                    10000,
+                    'wait for syncItems file deletion'
                 ),
                 'syncItems must delete all cached thumbnail files for removed items'
             );
 
             // 7. tracker.dispose() clears remaining cache entries and deletes temp files
-            const reloadRes = await svc.loadThumbnail(
-                {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
-                {targetSize: 64}
+            const reloadRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
+                    {targetSize: 64}
+                ),
+                10000,
+                'reload cached-1.png @64'
             );
             assert(reloadRes !== null);
             const reloadFile = Gio.File.new_for_uri(reloadRes.uri);
@@ -536,7 +632,11 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             tracker.dispose();
             assertEqual(svc.cacheSize, 0);
             assert(
-                await waitForCondition(() => !reloadFile.query_exists(null), 2000),
+                await withTimeout(
+                    waitForCondition(() => !reloadFile.query_exists(null), 2000),
+                    10000,
+                    'wait for tracker.dispose file deletion'
+                ),
                 'tracker disposal must delete cached thumbnail files'
             );
         } finally {
@@ -560,8 +660,13 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
 
         let badRejected = false;
         try {
-            await readStreamWithLimitAsync(badStream, 4 * READ_CHUNK_SIZE, null);
-        } catch {
+            await withTimeout(
+                readStreamWithLimitAsync(badStream, 4 * READ_CHUNK_SIZE, null),
+                10000,
+                'readStreamWithLimitAsync bad magic chunk 1'
+            );
+        } catch (err) {
+            assert(!err.message.startsWith('Timed out'), err.message);
             badRejected = true;
         }
         assertEqual(badRejected, true);
@@ -577,8 +682,13 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
 
         let sizeRejected = false;
         try {
-            await readStreamWithLimitAsync(oversizedStream, READ_CHUNK_SIZE + 1024, null);
-        } catch {
+            await withTimeout(
+                readStreamWithLimitAsync(oversizedStream, READ_CHUNK_SIZE + 1024, null),
+                10000,
+                'readStreamWithLimitAsync oversized stream'
+            );
+        } catch (err) {
+            assert(!err.message.startsWith('Timed out'), err.message);
             sizeRejected = true;
         }
         assertEqual(sizeRejected, true);
@@ -590,10 +700,18 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
         const part2 = pngBytes.subarray(4, 16);
         const part3 = pngBytes.subarray(16);
         const validStream = createMockChunkInputStream([part1, part2, part3]);
-        const memStream = await readStreamWithLimitAsync(validStream, 1024 * 1024, null);
+        const memStream = await withTimeout(
+            readStreamWithLimitAsync(validStream, 1024 * 1024, null),
+            10000,
+            'readStreamWithLimitAsync valid 3-chunk stream'
+        );
         assert(memStream instanceof Gio.MemoryInputStream, 'readStreamWithLimitAsync must return Gio.MemoryInputStream');
         assertEqual(validStream.reads, 3);
-        const pixbuf = GdkPixbuf.Pixbuf.new_from_stream(memStream, null);
+        const pixbuf = await withTimeout(
+            decodePixbufFromStreamAsync(memStream),
+            10000,
+            'decode 3-chunk Gio.MemoryInputStream'
+        );
         memStream.close(null);
         assertEqual(pixbuf.get_width(), 32);
         assertEqual(pixbuf.get_height(), 32);
@@ -631,8 +749,9 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
         cancelToken.cancel();
         let cancelRejected = false;
         try {
-            await cancelReadPromise;
-        } catch {
+            await withTimeout(cancelReadPromise, 10000, 'readStreamWithLimitAsync mid-flight cancel');
+        } catch (err) {
+            assert(!err.message.startsWith('Timed out'), err.message);
             cancelRejected = true;
         }
         assertEqual(cancelRejected, true);
@@ -671,7 +790,14 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             });
 
             // Corrupt PNG returns null and leaves no partial files
-            assertEqual(await svc.loadThumbnail({id: 'c1', kind: 'file', path: corruptPngPath}), null);
+            assertEqual(
+                await withTimeout(
+                    svc.loadThumbnail({id: 'c1', kind: 'file', path: corruptPngPath}),
+                    10000,
+                    'reject corrupt.png'
+                ),
+                null
+            );
 
             // Mid-flight cancellations at staggered timings return null and leave no partial files
             for (const delayMs of [0, 1, 2]) {
@@ -691,7 +817,11 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
                     });
                 }
                 try {
-                    const res = await promise;
+                    const res = await withTimeout(
+                        promise,
+                        10000,
+                        `mid-flight cancel large.png (delay=${delayMs}ms)`
+                    );
                     assertEqual(res, null);
                 } finally {
                     if (timeoutId)
@@ -705,10 +835,17 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
                 {targetSize: 320}
             );
             tracker.dispose();
-            assertEqual(await disposedPromise, null);
+            assertEqual(
+                await withTimeout(disposedPromise, 10000, 'mid-flight tracker.dispose() large.png'),
+                null
+            );
 
             assert(
-                await waitForCondition(() => listDirEntries(cacheDir).length === 0, 2000),
+                await withTimeout(
+                    waitForCondition(() => listDirEntries(cacheDir).length === 0, 2000),
+                    10000,
+                    'wait for empty cacheDir after cancellation/failure'
+                ),
                 `expected empty cacheDir after cancellation/failure, found: ${listDirEntries(cacheDir).join(', ')}`
             );
         } finally {

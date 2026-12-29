@@ -355,73 +355,81 @@ export function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
                     cancellable ?? null,
                     (stream, res) => {
                         readPending = false;
-                        let bytes;
                         try {
-                            bytes = stream.read_bytes_finish(res);
+                            let bytes;
+                            try {
+                                bytes = stream.read_bytes_finish(res);
+                            } catch (err) {
+                                if (settled) {
+                                    closeInputOnce(false);
+                                    return;
+                                }
+                                finish(true, err);
+                                return;
+                            }
+
+                            if (settled) {
+                                closeInputOnce(false);
+                                return;
+                            }
+
+                            const size = bytes ? bytes.get_size() : 0;
+                            if (size === 0) {
+                                if (totalBytes === 0) {
+                                    finish(true, new Error('Empty image file'));
+                                    return;
+                                }
+                                if (!headerChecked) {
+                                    const headerBytes = headerBuf ? headerBuf.subarray(0, headerLen) : null;
+                                    if (!hasValidShelfImageMagicBytes(headerBytes)) {
+                                        finish(true, new Error('Invalid image header'));
+                                        return;
+                                    }
+                                }
+                                finish(false, memStream);
+                                return;
+                            }
+
+                            totalBytes += size;
+                            if (totalBytes > maxBytes) {
+                                finish(true, new Error(`Image exceeds ${maxBytes} byte limit`));
+                                return;
+                            }
+
+                            if (!headerChecked) {
+                                if (headerLen === 0 && size >= MAGIC_HEADER_BYTES) {
+                                    const headerSlice = bytes.new_from_bytes(0, MAGIC_HEADER_BYTES);
+                                    headerChecked = true;
+                                    if (!hasValidShelfImageMagicBytes(headerSlice.toArray())) {
+                                        finish(true, new Error('Invalid image header'));
+                                        return;
+                                    }
+                                } else {
+                                    if (!headerBuf)
+                                        headerBuf = new Uint8Array(MAGIC_HEADER_BYTES);
+                                    const needed = Math.min(MAGIC_HEADER_BYTES - headerLen, size);
+                                    const headerSlice = bytes.new_from_bytes(0, needed);
+                                    headerBuf.set(headerSlice.toArray(), headerLen);
+                                    headerLen += needed;
+                                    if (headerLen >= MAGIC_HEADER_BYTES) {
+                                        headerChecked = true;
+                                        if (!hasValidShelfImageMagicBytes(headerBuf)) {
+                                            finish(true, new Error('Invalid image header'));
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+
+                            memStream.add_bytes(bytes);
+                            readNext();
                         } catch (err) {
                             if (settled) {
                                 closeInputOnce(false);
                                 return;
                             }
                             finish(true, err);
-                            return;
                         }
-
-                        if (settled) {
-                            closeInputOnce(false);
-                            return;
-                        }
-
-                        const size = bytes ? bytes.get_size() : 0;
-                        if (size === 0) {
-                            if (totalBytes === 0) {
-                                finish(true, new Error('Empty image file'));
-                                return;
-                            }
-                            if (!headerChecked) {
-                                const headerBytes = headerBuf ? headerBuf.subarray(0, headerLen) : null;
-                                if (!hasValidShelfImageMagicBytes(headerBytes)) {
-                                    finish(true, new Error('Invalid image header'));
-                                    return;
-                                }
-                            }
-                            finish(false, memStream);
-                            return;
-                        }
-
-                        totalBytes += size;
-                        if (totalBytes > maxBytes) {
-                            finish(true, new Error(`Image exceeds ${maxBytes} byte limit`));
-                            return;
-                        }
-
-                        if (!headerChecked) {
-                            if (headerLen === 0 && size >= MAGIC_HEADER_BYTES) {
-                                const headerSlice = bytes.new_from_bytes(0, MAGIC_HEADER_BYTES);
-                                headerChecked = true;
-                                if (!hasValidShelfImageMagicBytes(headerSlice.toArray())) {
-                                    finish(true, new Error('Invalid image header'));
-                                    return;
-                                }
-                            } else {
-                                if (!headerBuf)
-                                    headerBuf = new Uint8Array(MAGIC_HEADER_BYTES);
-                                const needed = Math.min(MAGIC_HEADER_BYTES - headerLen, size);
-                                const headerSlice = bytes.new_from_bytes(0, needed);
-                                headerBuf.set(headerSlice.toArray(), headerLen);
-                                headerLen += needed;
-                                if (headerLen >= MAGIC_HEADER_BYTES) {
-                                    headerChecked = true;
-                                    if (!hasValidShelfImageMagicBytes(headerBuf)) {
-                                        finish(true, new Error('Invalid image header'));
-                                        return;
-                                    }
-                                }
-                            }
-                        }
-
-                        memStream.add_bytes(bytes);
-                        readNext();
                     }
                 );
             } catch (err) {
@@ -573,16 +581,20 @@ function ensureCacheDirAsync(cacheDir, cancellable) {
                 cancellable ?? null,
                 (file, res) => {
                     try {
-                        file.make_directory_finish(res);
-                    } catch (err) {
-                        if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
-                            finish(true, err);
-                            return;
+                        try {
+                            file.make_directory_finish(res);
+                        } catch (err) {
+                            if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
+                                finish(true, err);
+                                return;
+                            }
                         }
+                        if (settled)
+                            return;
+                        verifyAndApplyPermissions();
+                    } catch (err) {
+                        finish(true, err);
                     }
-                    if (settled)
-                        return;
-                    verifyAndApplyPermissions();
                 }
             );
         } catch (err) {
@@ -746,8 +758,8 @@ function savePixbufToStreamAsync(pixbuf, outStream, cancellable, onCallbackDone 
             pixbuf.save_to_streamv_async(
                 outStream,
                 'png',
-                [],
-                [],
+                null,
+                null,
                 cancellable ?? null,
                 (_source, res) => {
                     let saved = false;
@@ -758,7 +770,11 @@ function savePixbufToStreamAsync(pixbuf, outStream, cancellable, onCallbackDone 
                         error = err;
                     }
                     const wasSettled = settled;
-                    onCallbackDone?.(wasSettled);
+                    try {
+                        onCallbackDone?.(wasSettled);
+                    } catch {
+                        // Ignore cleanup callback errors
+                    }
                     if (wasSettled)
                         return;
                     if (error) {
