@@ -332,7 +332,26 @@ describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () 
                 css.includes(customTheme.colors.focusAccent) || css.includes(accentRgbFragment),
                 `${slug} CSS must include accent color`
             );
+            // Verify leading scoped class is repeated 4x to override static St.Theme rules
+            const firstMatch = css.match(/(\.nomon-[a-z]+-[a-z0-9-]+)\1\1\1/);
+            assert(
+                Boolean(firstMatch),
+                `${slug} CSS must boost selector specificity with 4x repeated class`
+            );
         }
+
+        const islandCss = buildExtensionThemeOverrideCss('island', customTheme);
+        for (const cls of ['nomon-island-inset-btn-active', 'nomon-island-quick-row', 'nomon-island-header-date']) {
+            assert(islandCss.includes(cls), `Island override CSS must cover ${cls}`);
+        }
+
+        const clipCss = buildExtensionThemeOverrideCss('clip', customTheme);
+        const clipChipIdx = clipCss.indexOf('nomon-clip-chip,');
+        const clipChipActiveIdx = clipCss.indexOf('nomon-clip-chip-active');
+        assert(
+            clipChipIdx >= 0 && clipChipActiveIdx > clipChipIdx,
+            'Clip override CSS must declare .nomon-clip-chip-active after .nomon-clip-chip'
+        );
 
         const lightTheme = resolveEffectiveTheme({
             systemTheme: {dark: false, highContrast: false},
@@ -341,6 +360,23 @@ describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () 
         assertEqual(buildExtensionThemeOverrideCss('island', lightTheme), '');
         for (const slug of ['clip', 'focus', 'file', 'inset', 'touchpad'])
             assertScopedBalancedCss(buildExtensionThemeOverrideCss(slug, lightTheme), slug);
+
+        const lightInsetCss = buildExtensionThemeOverrideCss('inset', lightTheme);
+        assert(
+            /nomon-inset-zone-tile[^{]*\{\s*background-color:\s*rgba\(/.test(lightInsetCss),
+            'Light inset override CSS must use translucent rgba() for inactive zone tiles'
+        );
+
+        const lightTouchpadCss = buildExtensionThemeOverrideCss('touchpad', lightTheme);
+        assert(
+            lightTouchpadCss.includes('nomon-touchpad-tile-icon') &&
+                lightTouchpadCss.includes(`color: ${lightTheme.colors.inkPrimary}`),
+            'Light touchpad override CSS must set dark inkPrimary on .nomon-touchpad-tile-icon'
+        );
+        assert(
+            /nomon-touchpad-edge-fill[^{]*\{\s*background-color:\s*rgba\(/.test(lightTouchpadCss),
+            'Light touchpad override CSS must use translucent rgba() for .nomon-touchpad-edge-fill'
+        );
 
         const hcTheme = resolveEffectiveTheme({
             systemTheme: {dark: false, highContrast: true},
@@ -496,6 +532,13 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
 
         const focusSrc = await readTextFile('tools/focus.js');
         assert(focusSrc.includes('new ThemeConfigService('));
+
+        const shellThemeSrc = await readTextFile('shared/shellThemeService.js');
+        assert(
+            shellThemeSrc.includes('_isPathLoadedOn(') &&
+                shellThemeSrc.includes('get_custom_stylesheets'),
+            'ShellThemeService must deduplicate stylesheets via get_custom_stylesheets() on theme replacement'
+        );
 
         for (const slug of ['island', 'clip', 'focus', 'file', 'inset', 'touchpad']) {
             const extSrc = await readTextFile(`extensions/${slug}/extension.js`);

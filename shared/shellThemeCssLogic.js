@@ -2,17 +2,71 @@
  * shared/shellThemeCssLogic.js
  *
  * Pure CSS override generator for GNOME Shell `St` stylesheets.
- * Every emitted selector is strictly scoped to `.nomon-<slug>-*` to satisfy
- * conflict-free CSS rules and scripts/check.sh validation.
+ * Every emitted selector is strictly scoped to `.nomon-<slug>-*` and repeats
+ * its leading scoped class 4× (specificity `(0,4,0)`) so runtime overrides
+ * loaded via `St.Theme.load_stylesheet()` (which uses `g_slist_prepend()`)
+ * reliably win over static `(0,1,0)`–`(0,3,0)` rules in
+ * `extensions/<slug>/stylesheet.css` while leaving inline `set_style()` intact.
  *
  * Zero gi://, resource:///, ui/, or services/ imports.
  */
 
 import {hexToRgb, rgbaString} from './themeLogic.js';
 
+const SPECIFICITY_REPEAT = 4;
+
 function accentAlpha(colors, alpha) {
     const rgb = hexToRgb(colors.focusAccent);
     return rgbaString(rgb, alpha);
+}
+
+/**
+ * Repeats the leading `.nomon-<slug>-*` class token in a single CSS selector
+ * so it reaches `(0,4,0)` specificity while remaining strictly scoped.
+ *
+ * @param {string} selector
+ * @param {string} slug
+ * @returns {string}
+ */
+export function boostScopedSelector(selector, slug) {
+    const trimmed = selector.trim();
+    if (!trimmed)
+        return trimmed;
+    const prefix = `.nomon-${slug}-`;
+    if (!trimmed.startsWith(prefix))
+        return trimmed;
+
+    const match = trimmed.match(/^(\.[A-Za-z0-9_-]+)/);
+    if (!match)
+        return trimmed;
+
+    const leadingClass = match[1];
+    return leadingClass.repeat(SPECIFICITY_REPEAT) + trimmed.slice(leadingClass.length);
+}
+
+/**
+ * Boosts the specificity of every selector block in a generated CSS string.
+ * Preserves block comments and declaration bodies verbatim.
+ *
+ * @param {string} css
+ * @param {string} slug
+ * @returns {string}
+ */
+export function boostCssSpecificity(css, slug) {
+    if (!css)
+        return '';
+    return css.replace(/(\/\*[\s\S]*?\*\/)|([^{}/]+(?=\{))/g, (match, comment, selectorList) => {
+        if (comment)
+            return comment;
+        const parts = selectorList
+            .split(',')
+            .map(part => boostScopedSelector(part, slug))
+            .filter(Boolean);
+        if (parts.length === 0)
+            return selectorList;
+        const leadingNewline = selectorList.startsWith('\n') ? '\n' : '';
+        return `${leadingNewline}${parts.join(',\n')}`;
+    });
 }
 
 function buildIslandOverrideCss(resolvedTheme) {
@@ -26,6 +80,7 @@ function buildIslandOverrideCss(resolvedTheme) {
     const focusShadow = `inset 0 0 0 2px ${c.focusRing}`;
     const accentTint = accentAlpha(c, isLight ? 0.16 : 0.22);
     const accentBorder = accentAlpha(c, isLight ? 0.55 : 0.65);
+    const sliderTrack = isLight ? 'rgba(0, 0, 0, 0.16)' : 'rgba(255, 255, 255, 0.16)';
 
     const blocks = [
         `/* Generated runtime theme overrides for Nomon Island */`,
@@ -33,7 +88,7 @@ function buildIslandOverrideCss(resolvedTheme) {
 .nomon-island-pill-expanded,
 .nomon-island-pill-micro {
     background-color: ${c.surfaceBase};
-    border-color: ${isHc ? c.borderExpanded : c.borderExpanded};
+    border-color: ${c.borderExpanded};
     color: ${c.inkPrimary};
 }`,
         `.nomon-island-tooltip,
@@ -82,15 +137,26 @@ function buildIslandOverrideCss(resolvedTheme) {
 }`,
         `.nomon-island-unified-bar,
 .nomon-island-media-card,
-.nomon-island-shelf-section {
+.nomon-island-shelf-section,
+.nomon-island-quick-row,
+.nomon-island-quick-row-split,
+.nomon-island-inset-card,
+.nomon-island-focus-card,
+.nomon-island-salah-card {
     background-color: ${c.surfaceCard};
     border-color: ${c.borderCard};
     color: ${c.inkPrimary};
 }`,
-        `.nomon-island-unified-divider {
+        `.nomon-island-unified-divider,
+.nomon-island-quick-divider {
     background-color: ${c.borderCard};
 }`,
-        `.nomon-island-media-title,
+        `.nomon-island-clock,
+.nomon-island-battery-icon,
+.nomon-island-battery-label,
+.nomon-island-header-date,
+.nomon-island-workspace-badge-label,
+.nomon-island-media-title,
 .nomon-island-notif-heading,
 .nomon-island-notif-title,
 .nomon-island-shelf-title,
@@ -99,15 +165,61 @@ function buildIslandOverrideCss(resolvedTheme) {
 .nomon-island-shelf-preview-body,
 .nomon-island-osd-droplet-icon,
 .nomon-island-osd-droplet-pct,
-.nomon-island-osd-droplet-status {
+.nomon-island-osd-droplet-status,
+.nomon-island-quick-icon,
+.nomon-island-quick-pct,
+.nomon-island-salah-hijri,
+.nomon-island-salah-time {
     color: ${c.inkPrimary};
 }`,
         `.nomon-island-media-artist,
 .nomon-island-media-time,
 .nomon-island-notif-body,
 .nomon-island-shelf-count,
-.nomon-island-shelf-preview-footer {
+.nomon-island-shelf-preview-footer,
+.nomon-island-salah-name {
     color: ${c.inkMuted};
+}`,
+        `.nomon-island-workspace-badge,
+.nomon-island-icon-btn,
+.nomon-island-ctrl-btn,
+.nomon-island-salah-slot,
+.nomon-island-salah-countdown {
+    background-color: ${c.surfaceControl};
+    border-color: ${c.borderCard};
+    color: ${c.inkPrimary};
+}`,
+        `.nomon-island-workspace-badge:hover,
+.nomon-island-icon-btn:hover,
+.nomon-island-ctrl-btn:hover,
+.nomon-island-workspace-pill:hover,
+.nomon-island-inset-btn:hover {
+    background-color: ${c.surfaceControlHover};
+    color: ${c.inkHighlight};
+}`,
+        `.nomon-island-workspace-dot {
+    background-color: ${c.inkDisabled};
+}`,
+        `.nomon-island-workspace-pill,
+.nomon-island-inset-btn {
+    color: ${c.inkSecondary};
+}`,
+        `.nomon-island-inset-btn-active {
+    background-color: ${accentTint};
+    border-color: ${accentBorder};
+    color: ${c.inkHighlight};
+}`,
+        `.nomon-island-inset-btn-active:hover {
+    background-color: ${accentAlpha(c, isLight ? 0.24 : 0.30)};
+    color: ${c.inkHighlight};
+}`,
+        `.nomon-island-salah-slot-active {
+    background-color: ${accentTint};
+    border-color: ${accentBorder};
+}`,
+        `.nomon-island-salah-slot-active .nomon-island-salah-name,
+.nomon-island-salah-slot-active .nomon-island-salah-time {
+    color: ${c.inkHighlight};
 }`,
         `.nomon-island-micro-dot-active,
 .nomon-island-workspace-dot-active,
@@ -115,6 +227,7 @@ function buildIslandOverrideCss(resolvedTheme) {
 .nomon-island-workspace-pill-active,
 .nomon-island-mini-action-btn-active,
 .nomon-island-focus-btn-active,
+.nomon-island-ctrl-btn-primary,
 .nomon-island-output-toggle-btn-active,
 .nomon-island-bluetooth-toggle-btn-active,
 .nomon-island-bluetooth-power-btn-active,
@@ -126,6 +239,7 @@ function buildIslandOverrideCss(resolvedTheme) {
 .nomon-island-workspace-pill-active:hover,
 .nomon-island-mini-action-btn-active:hover,
 .nomon-island-focus-btn-active:hover,
+.nomon-island-ctrl-btn-primary:hover,
 .nomon-island-output-toggle-btn-active:hover,
 .nomon-island-bluetooth-toggle-btn-active:hover,
 .nomon-island-audio-device-btn-active:hover {
@@ -152,6 +266,8 @@ function buildIslandOverrideCss(resolvedTheme) {
     border-color: ${accentBorder};
 }`,
         `.nomon-island-slider {
+    color: ${c.inkPrimary};
+    -barlevel-background-color: ${sliderTrack};
     -barlevel-active-background-color: ${c.activeBg};
 }`,
         `.nomon-island-slider:focus,
@@ -180,7 +296,9 @@ function buildIslandOverrideCss(resolvedTheme) {
         blocks.push(`.nomon-island-pill,
 .nomon-island-pill-expanded,
 .nomon-island-shelf-section,
-.nomon-island-media-card {
+.nomon-island-media-card,
+.nomon-island-quick-row,
+.nomon-island-salah-card {
     border-width: ${borderWidth};
     border-color: ${c.borderExpanded};
 }`);
@@ -218,6 +336,10 @@ function buildClipOverrideCss(resolvedTheme) {
     caret-color: ${c.focusAccent};
 }
 
+.nomon-clip-search StLabel.hint-text {
+    color: ${c.inkMuted};
+}
+
 .nomon-clip-search:focus,
 .nomon-clip-detail-editor:focus,
 .nomon-clip-icon-btn:focus,
@@ -239,19 +361,6 @@ function buildClipOverrideCss(resolvedTheme) {
     background-color: ${c.surfaceControlHover};
 }
 
-.nomon-clip-icon-btn-active,
-.nomon-clip-chip-active {
-    background-color: ${c.activeBg};
-    border-color: ${c.activeBg};
-    color: ${c.inkOnActive};
-}
-
-.nomon-clip-icon-btn-active:hover,
-.nomon-clip-chip-active:hover {
-    background-color: ${c.activeBgHover};
-    color: ${c.inkOnActive};
-}
-
 .nomon-clip-chip,
 .nomon-clip-item,
 .nomon-clip-detail {
@@ -266,6 +375,19 @@ function buildClipOverrideCss(resolvedTheme) {
     color: ${c.inkPrimary};
 }
 
+.nomon-clip-icon-btn-active,
+.nomon-clip-chip-active {
+    background-color: ${c.activeBg};
+    border-color: ${c.activeBg};
+    color: ${c.inkOnActive};
+}
+
+.nomon-clip-icon-btn-active:hover,
+.nomon-clip-chip-active:hover {
+    background-color: ${c.activeBgHover};
+    color: ${c.inkOnActive};
+}
+
 .nomon-clip-item-selected {
     background-color: ${c.surfaceControl};
     border-color: ${accentBorder};
@@ -276,6 +398,19 @@ function buildClipOverrideCss(resolvedTheme) {
     background-color: ${accentTint};
     border-color: ${accentBorder};
     color: ${c.inkHighlight};
+}
+
+.nomon-clip-item-icon {
+    color: ${c.inkSecondary};
+}
+
+.nomon-clip-item-selected .nomon-clip-item-icon,
+.nomon-clip-item-selected .nomon-clip-item-preview {
+    color: ${c.inkHighlight};
+}
+
+.nomon-clip-item-selected .nomon-clip-item-meta {
+    color: ${c.inkSecondary};
 }
 
 .nomon-clip-item-index {
@@ -310,6 +445,15 @@ function buildClipOverrideCss(resolvedTheme) {
 .nomon-clip-row-btn:hover {
     background-color: ${c.surfaceControlHover};
     color: ${c.inkPrimary};
+}
+
+.nomon-clip-item-selected .nomon-clip-row-btn {
+    color: ${c.inkSecondary};
+}
+
+.nomon-clip-item-selected .nomon-clip-row-btn:hover {
+    background-color: ${c.surfaceControlHover};
+    color: ${c.inkHighlight};
 }
 
 .nomon-clip-row-btn-pinned,
@@ -396,10 +540,16 @@ function buildFocusOverrideCss(resolvedTheme) {
     color: ${c.inkPrimary};
 }
 
+.nomon-focus-icon-btn-muted {
+    background-color: ${c.surfaceDisabled};
+    color: ${c.inkMuted};
+}
+
 .nomon-focus-icon-btn:hover,
 .nomon-focus-extend-btn:hover,
 .nomon-focus-break-secondary-btn:hover,
-.nomon-focus-break-banner-btn:hover {
+.nomon-focus-break-banner-btn:hover,
+.nomon-focus-open-btn:hover {
     background-color: ${c.surfaceControlHover};
     color: ${c.inkHighlight};
 }
@@ -478,12 +628,17 @@ function buildInsetOverrideCss(resolvedTheme) {
         return '';
 
     const c = resolvedTheme.colors;
+    const isLight = !resolvedTheme.dark;
     const isHc = Boolean(resolvedTheme.highContrast);
     const borderWidth = isHc ? '3px' : '2px';
     const previewBg = accentAlpha(c, isHc ? 0.30 : 0.22);
     const swapBg = accentAlpha(c, isHc ? 0.36 : 0.28);
     const previewBorder = accentAlpha(c, isHc ? 1.0 : 0.88);
     const labelBg = c.surfaceMenu;
+    const zoneTileBg = rgbaString(
+        hexToRgb(c.surfaceBase),
+        isHc ? 0.52 : (isLight ? 0.34 : 0.42)
+    );
 
     return `/* Generated runtime theme overrides for Nomon Inset */
 .nomon-inset-snap-preview {
@@ -504,7 +659,7 @@ function buildInsetOverrideCss(resolvedTheme) {
 }
 
 .nomon-inset-zone-tile {
-    background-color: ${c.surfaceCard};
+    background-color: ${zoneTileBg};
     border: ${isHc ? '2px' : '1px'} solid ${c.borderCard};
 }
 
@@ -520,8 +675,12 @@ function buildTouchpadOverrideCss(resolvedTheme) {
         return '';
 
     const c = resolvedTheme.colors;
+    const isLight = !resolvedTheme.dark;
     const isHc = Boolean(resolvedTheme.highContrast);
     const borderWidth = isHc ? '2px' : '1px';
+    const edgeFillBg = accentAlpha(c, isLight ? 0.26 : 0.30);
+    const toggledBg = accentAlpha(c, isLight ? 0.16 : 0.22);
+    const toggledBorder = accentAlpha(c, 0.55);
 
     return `/* Generated runtime theme overrides for Nomon Touchpad */
 .nomon-touchpad-hud {
@@ -540,6 +699,23 @@ function buildTouchpadOverrideCss(resolvedTheme) {
     background-color: ${c.surfaceControl};
     border: ${borderWidth} solid ${c.borderCard};
     color: ${c.inkPrimary};
+}
+
+.nomon-touchpad-tile-icon {
+    color: ${c.inkPrimary};
+}
+
+.nomon-touchpad-tile-toggled {
+    background-color: ${toggledBg};
+    border-color: ${toggledBorder};
+}
+
+.nomon-touchpad-tile-toggled .nomon-touchpad-tile-icon {
+    color: ${c.focusAccent};
+}
+
+.nomon-touchpad-tile-status-dot {
+    background-color: ${c.focusAccent};
 }
 
 .nomon-touchpad-badge,
@@ -568,8 +744,13 @@ function buildTouchpadOverrideCss(resolvedTheme) {
 
 .nomon-touchpad-edge-active .nomon-touchpad-edge-label,
 .nomon-touchpad-edge-active .nomon-touchpad-edge-icon,
+.nomon-touchpad-tile-active .nomon-touchpad-tile-icon,
 .nomon-touchpad-tile-active .nomon-touchpad-tile-key {
     color: ${c.inkOnActive};
+}
+
+.nomon-touchpad-tile-active .nomon-touchpad-tile-status-dot {
+    background-color: ${c.inkOnActive};
 }
 
 .nomon-touchpad-finger-dot {
@@ -581,9 +762,12 @@ function buildTouchpadOverrideCss(resolvedTheme) {
     background-color: ${c.surfaceControlHover};
 }
 
-.nomon-touchpad-level-fill,
-.nomon-touchpad-edge-fill {
+.nomon-touchpad-level-fill {
     background-color: ${c.focusAccent};
+}
+
+.nomon-touchpad-edge-fill {
+    background-color: ${edgeFillBg};
 }
 `;
 }
@@ -598,9 +782,9 @@ const BUILDERS = Object.freeze({
 });
 
 /**
- * Generates a scoped `.nomon-<slug>-*` CSS override stylesheet for the given
- * extension slug and resolved theme object. Returns `''` when no runtime
- * override is needed.
+ * Generates a specificity-boosted, strictly `.nomon-<slug>-*` scoped CSS
+ * override stylesheet for the given extension slug and resolved theme object.
+ * Returns `''` when no runtime override is needed.
  *
  * @param {string} slug
  * @param {object} resolvedTheme
@@ -612,5 +796,5 @@ export function buildExtensionThemeOverrideCss(slug, resolvedTheme) {
     const builder = BUILDERS[slug];
     if (!builder)
         return '';
-    return builder(resolvedTheme);
+    return boostCssSpecificity(builder(resolvedTheme), slug);
 }

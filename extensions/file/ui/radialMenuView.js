@@ -666,6 +666,9 @@ export class RadialMenuView {
         cr.scale(scale, scale);
 
         const colors = getNomonColors(this._themeState);
+        const isLight = this._themeState?.dark === false;
+        const disabledTextAlpha = isLight ? 0.52 : 0.36;
+        const inactiveBorderAlpha = isLight ? 0.16 : 0.09;
 
         // Obsidian wheel base plate (separate sub-paths so no horizontal connector line is drawn)
         cr.newPath();
@@ -725,7 +728,7 @@ export class RadialMenuView {
                     slice.enabled ? 0.06 : 0.03
                 );
                 cr.fillPreserve();
-                setSourceToken(cr, colors.borderCard, 0.09);
+                setSourceToken(cr, colors.borderCard, inactiveBorderAlpha);
                 cr.setLineWidth(1.0);
                 cr.stroke();
             }
@@ -738,7 +741,7 @@ export class RadialMenuView {
             else if (slice.enabled)
                 setSourceToken(cr, colors.inkPrimary, 0.94);
             else
-                setSourceToken(cr, colors.inkDisabled, 0.36);
+                setSourceToken(cr, colors.inkDisabled, disabledTextAlpha);
 
             drawCenteredText(cr, slice.label, pt.x, pt.y, 11.5, isActive || isParent);
 
@@ -804,7 +807,7 @@ export class RadialMenuView {
                 else if (sub.enabled)
                     setSourceToken(cr, colors.inkPrimary, 0.94);
                 else
-                    setSourceToken(cr, colors.inkDisabled, 0.36);
+                    setSourceToken(cr, colors.inkDisabled, disabledTextAlpha);
 
                 drawCenteredText(cr, sub.label, pt.x, pt.y, 10.5, true);
             }

@@ -4,9 +4,10 @@
  * GNOME Shell runtime theme synchronizer.
  * Observes the shared Nomon theme config (`theme.json`) and GNOME desktop
  * `color-scheme` / `accent-color` / `high-contrast` preferences, writes scoped
- * `.nomon-<slug>-*` CSS overrides asynchronously to
- * `$XDG_CACHE_HOME/nomon/theme-<slug>.css`, and attaches/detaches them cleanly
- * via `St.Theme.load_stylesheet()` / `unload_stylesheet()`.
+ * `.nomon-<slug>-*` CSS overrides asynchronously to alternating cache files
+ * `$XDG_CACHE_HOME/nomon/theme-<slug>-{a,b}.css` (so St.Theme never serves a
+ * stale cached stylesheet for the same GFile URI), and attaches/detaches them
+ * cleanly via `St.Theme.load_stylesheet()` / `unload_stylesheet()`.
  */
 
 import Gio from 'gi://Gio';
@@ -14,6 +15,7 @@ import GLib from 'gi://GLib';
 import St from 'gi://St';
 
 import {
+    deleteFileNoFollowAsync,
     ensureDirectoryAsync,
     isRealDirectoryAsync,
     writeTextFile,
@@ -56,7 +58,12 @@ export class ShellThemeService {
         this._slug = slug;
         this._onThemeChanged = onThemeChanged;
         this._cacheDir = cacheBaseDir || resolveDefaultCacheDir();
-        this._cssPath = GLib.build_filenamev([this._cacheDir, `theme-${slug}.css`]);
+        this._slotPaths = [
+            GLib.build_filenamev([this._cacheDir, `theme-${slug}-a.css`]),
+            GLib.build_filenamev([this._cacheDir, `theme-${slug}-b.css`]),
+        ];
+        this._slotIndex = 0;
+        this._cssPath = this._slotPaths[0];
         this._stSettings = stSettings !== undefined ? stSettings : (St.Settings?.get?.() ?? null);
         this._preferLightEnum = preferLightEnum ?? (St.SystemColorScheme?.PREFER_LIGHT ?? null);
         this._getThemeContext = getThemeContext ?? (() => {
@@ -71,6 +78,7 @@ export class ShellThemeService {
         this._cssQueue = Promise.resolve();
         this._lastCss = null;
         this._loadedFile = null;
+        this._loadedPath = null;
         this._attachedTheme = null;
         this._applyingStylesheet = false;
         this._currentTheme = null;
@@ -117,6 +125,8 @@ export class ShellThemeService {
         this._tracker.addCleanup(() => {
             this._disposed = true;
             this._unloadCurrentStylesheet();
+            for (const slotPath of this._slotPaths)
+                deleteFileNoFollowAsync(slotPath).catch(() => {});
             this._onThemeChanged = null;
             this._getThemeContext = null;
             this._stSettings = null;
@@ -130,7 +140,7 @@ export class ShellThemeService {
     }
 
     get cssPath() {
-        return this._cssPath;
+        return this._loadedPath ?? this._cssPath;
     }
 
     async reload() {
@@ -156,6 +166,48 @@ export class ShellThemeService {
         this._cssQueue = task.catch(() => {});
     }
 
+    _findLoadedFiles(theme, targetPath) {
+        if (!theme || !targetPath)
+            return [];
+        if (typeof theme.get_custom_stylesheets !== 'function')
+            return [];
+        try {
+            const list = theme.get_custom_stylesheets();
+            if (!Array.isArray(list))
+                return [];
+            return list.filter(f => {
+                try {
+                    return Boolean(f && typeof f.get_path === 'function' && f.get_path() === targetPath);
+                } catch {
+                    return false;
+                }
+            });
+        } catch {
+            return [];
+        }
+    }
+
+    _isPathLoadedOn(theme, targetPath) {
+        return this._findLoadedFiles(theme, targetPath).length > 0;
+    }
+
+    _unloadAllSlotsFrom(theme) {
+        if (!theme || typeof theme.unload_stylesheet !== 'function')
+            return;
+        for (const slotPath of this._slotPaths) {
+            const matches = typeof theme.get_custom_stylesheets === 'function'
+                ? this._findLoadedFiles(theme, slotPath)
+                : [Gio.File.new_for_path(slotPath)];
+            for (const file of matches) {
+                try {
+                    theme.unload_stylesheet(file);
+                } catch {
+                    // Slot was not loaded on this theme instance
+                }
+            }
+        }
+    }
+
     _reattachIfThemeReplaced() {
         if (this._disposed || this._applyingStylesheet || !this._loadedFile)
             return;
@@ -165,32 +217,52 @@ export class ShellThemeService {
 
         this._applyingStylesheet = true;
         try {
+            for (const slotPath of this._slotPaths) {
+                if (slotPath !== this._loadedPath && this._isPathLoadedOn(theme, slotPath)) {
+                    for (const staleFile of this._findLoadedFiles(theme, slotPath)) {
+                        try {
+                            theme.unload_stylesheet(staleFile);
+                        } catch {
+                            // Slot not loaded on replacement theme
+                        }
+                    }
+                }
+            }
+            // Main.loadTheme() copies existing custom_stylesheets onto the new
+            // St.Theme. Calling load_stylesheet() again duplicates the entry in
+            // libst and leaves an orphaned NULL slot on unload.
+            if (this._isPathLoadedOn(theme, this._loadedPath)) {
+                this._attachedTheme = theme;
+                return;
+            }
             theme.load_stylesheet(this._loadedFile);
             this._attachedTheme = theme;
-        } catch {
-            // Theme object unavailable or rejected stylesheet
+        } catch (err) {
+            console.warn(`[Nomon ${this._slug}] Failed to reattach theme stylesheet: ${err?.message ?? err}`);
         } finally {
             this._applyingStylesheet = false;
         }
     }
 
     _unloadCurrentStylesheet() {
-        const file = this._loadedFile;
-        const theme = this._attachedTheme;
+        const prevTheme = this._attachedTheme;
+        const currentTheme = this._getThemeContext?.()?.get_theme?.() ?? null;
         this._loadedFile = null;
+        this._loadedPath = null;
         this._attachedTheme = null;
-
-        if (!file || !theme)
-            return;
 
         this._applyingStylesheet = true;
         try {
-            theme.unload_stylesheet(file);
-        } catch {
-            // Already unloaded or theme disposed
+            if (prevTheme)
+                this._unloadAllSlotsFrom(prevTheme);
+            if (currentTheme && currentTheme !== prevTheme)
+                this._unloadAllSlotsFrom(currentTheme);
         } finally {
             this._applyingStylesheet = false;
         }
+
+        for (const slotPath of this._slotPaths)
+            deleteFileNoFollowAsync(slotPath).catch(() => {});
     }
 
     async _applyCss(css) {
@@ -202,45 +274,62 @@ export class ShellThemeService {
             return;
         }
 
+        const nextSlot = this._slotIndex % this._slotPaths.length;
+        this._slotIndex = (this._slotIndex + 1) % this._slotPaths.length;
+        const nextPath = this._slotPaths[nextSlot];
+        const prevPath = this._loadedPath;
+
         try {
             await ensureDirectoryAsync(this._cacheDir, this._cancellable, OWNER_DIR_MODE);
             const dirSafe = await isRealDirectoryAsync(this._cacheDir, this._cancellable);
             if (!dirSafe || this._disposed)
                 return;
 
-            await writeTextFile(this._cssPath, css, {
+            await writeTextFile(nextPath, css, {
                 cancellable: this._cancellable,
                 privateOnly: true,
             });
-        } catch {
+        } catch (err) {
+            if (!err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                console.warn(`[Nomon ${this._slug}] Failed to write theme CSS: ${err?.message ?? err}`);
             return;
         }
 
-        if (this._disposed)
+        if (this._disposed) {
+            deleteFileNoFollowAsync(nextPath).catch(() => {});
             return;
+        }
 
+        // Re-read current theme AFTER awaiting disk I/O so we never unload
+        // from a stale St.Theme replaced by Main.loadTheme() on color-scheme changes.
+        const attachedTheme = this._attachedTheme;
         const theme = this._getThemeContext?.()?.get_theme?.() ?? null;
         if (!theme || typeof theme.load_stylesheet !== 'function')
             return;
 
-        const nextFile = Gio.File.new_for_path(this._cssPath);
+        const nextFile = Gio.File.new_for_path(nextPath);
         this._applyingStylesheet = true;
         try {
-            if (this._loadedFile && this._attachedTheme) {
-                try {
-                    this._attachedTheme.unload_stylesheet(this._loadedFile);
-                } catch {
-                    // Previous stylesheet already unloaded
-                }
-            }
-            theme.load_stylesheet(nextFile);
+            if (attachedTheme && attachedTheme !== theme)
+                this._unloadAllSlotsFrom(attachedTheme);
+            this._unloadAllSlotsFrom(theme);
+            if (!this._isPathLoadedOn(theme, nextPath))
+                theme.load_stylesheet(nextFile);
             this._loadedFile = nextFile;
+            this._loadedPath = nextPath;
+            this._cssPath = nextPath;
             this._attachedTheme = theme;
-        } catch {
+        } catch (err) {
             this._loadedFile = null;
+            this._loadedPath = null;
             this._attachedTheme = null;
+            console.warn(`[Nomon ${this._slug}] Failed to load theme stylesheet ${nextPath}: ${err?.message ?? err}`);
+            return;
         } finally {
             this._applyingStylesheet = false;
         }
+
+        if (prevPath && prevPath !== nextPath)
+            deleteFileNoFollowAsync(prevPath).catch(() => {});
     }
 }
