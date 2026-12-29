@@ -44,6 +44,7 @@ import {
 import {
     confirmSettingsImportDialog,
     confirmUninstallDialog,
+    copyTextToClipboard,
     pickExportSettingsFile,
     pickImportSettingsFile,
     showCheckFailureDialog,
@@ -502,8 +503,15 @@ export class NomonManagerWindow {
         showCheckFailureDialog(this._window, output);
     }
 
-    showLogsDialog(title, output) {
-        showLogsDialog(this._window, title, output);
+    showLogsDialog(title, output, options = {}) {
+        showLogsDialog(this._window, title, output, {
+            tracker: this._tracker,
+            ...options,
+        });
+    }
+
+    copyToClipboard(text) {
+        return copyTextToClipboard(text);
     }
 
     showShortcutsDialog(overview) {
@@ -646,6 +654,7 @@ export class NomonManagerWindow {
         this._shortcutsBtn = sidebar.shortcutsBtn;
         this._exportSettingsBtn = sidebar.exportSettingsBtn;
         this._importSettingsBtn = sidebar.importSettingsBtn;
+        this._copyDiagnosticsBtn = sidebar.copyDiagnosticsBtn;
         this._installAllBtn = sidebar.installAllBtn;
         this._updateAllBtn = sidebar.updateAllBtn;
         this._sidebarStack = sidebar.sidebarStack;
@@ -869,7 +878,13 @@ export class NomonManagerWindow {
         prefsPage.add(previewGroup);
 
         // 2. Hero Metadata & Error Details Card
-        const hero = buildHeroSection();
+        const hero = buildHeroSection({
+            tracker: this._tracker,
+            getSelectedExtension,
+            onCopyDiagnostics: ext => this._callbacks.onCopyDiagnostics?.(ext),
+            onShowLogs: ext => this._callbacks.onShowLogs?.(ext),
+            onDisableExtension: ext => this._callbacks.onDisableExtension?.(ext),
+        });
         this._heroName = hero.heroName;
         this._heroBadgePill = hero.heroBadgePill;
         this._heroVersionPill = hero.heroVersionPill;
@@ -879,6 +894,9 @@ export class NomonManagerWindow {
         this._heroStatusDetail = hero.heroStatusDetail;
         this._errorBox = hero.errorBox;
         this._errorBody = hero.errorBody;
+        this._errorCopyDiagBtn = hero.errorCopyDiagBtn;
+        this._errorViewLogsBtn = hero.errorViewLogsBtn;
+        this._errorDisableBtn = hero.errorDisableBtn;
         prefsPage.add(hero.group);
 
         // 3. Extension Controls Group (Enable/Disable + Open Preferences)
@@ -1159,7 +1177,18 @@ export class NomonManagerWindow {
             heroStatusDetail: this._heroStatusDetail,
             errorBox: this._errorBox,
             errorBody: this._errorBody,
-        }, ext, busyState);
+            errorCopyDiagBtn: this._errorCopyDiagBtn,
+            errorViewLogsBtn: this._errorViewLogsBtn,
+            errorDisableBtn: this._errorDisableBtn,
+        }, ext, busyState, {
+            shellConnected: this._shellConnected,
+            isPendingToggle: this._pendingToggles.has(ext.uuid),
+            isPackageBusy: Boolean(
+                this._isBulkPackageBusy() ||
+                busyActions?.has('install') ||
+                busyActions?.has('uninstall')
+            ),
+        });
 
         syncControlsSection({
             enableSwitchRow: this._enableSwitchRow,
@@ -1282,6 +1311,10 @@ export class NomonManagerWindow {
             return this._exportSettingsBtn;
         case 'importSettings':
             return this._importSettingsBtn;
+        case 'copyDiagnostics':
+            return this._copyDiagnosticsBtn;
+        case 'errorCopyDiagnostics':
+            return this._errorCopyDiagBtn;
         case 'prefs':
             return this._openPrefsBtn;
         case 'install':

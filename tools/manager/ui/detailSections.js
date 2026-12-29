@@ -27,9 +27,21 @@ import {
 /**
  * Builds the Hero Metadata & Error Details PreferencesGroup.
  *
+ * @param {object} [options]
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker|null} [options.tracker=null]
+ * @param {(() => object|null)|null} [options.getSelectedExtension=null]
+ * @param {((ext: object) => void)|null} [options.onCopyDiagnostics=null]
+ * @param {((ext: object) => void)|null} [options.onShowLogs=null]
+ * @param {((ext: object) => void)|null} [options.onDisableExtension=null]
  * @returns {object}
  */
-export function buildHeroSection() {
+export function buildHeroSection({
+    tracker = null,
+    getSelectedExtension = null,
+    onCopyDiagnostics = null,
+    onShowLogs = null,
+    onDisableExtension = null,
+} = {}) {
     const heroGroup = new Adw.PreferencesGroup();
     const heroBox = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
@@ -114,6 +126,67 @@ export function buildHeroSection() {
         css_classes: ['nomon-manager-error-body'],
     });
     errorBox.append(errorBody);
+
+    const connectClick = (button, handler) => {
+        const callback = () => {
+            const ext = getSelectedExtension?.();
+            if (ext)
+                handler?.(ext);
+        };
+        if (tracker)
+            tracker.connect(button, 'clicked', callback);
+        else
+            button.connect('clicked', callback);
+    };
+
+    const errorActionsBox = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 6,
+        margin_top: 6,
+        css_classes: ['nomon-manager-error-actions'],
+    });
+
+    const errorCopyDiagBtn = new Gtk.Button({
+        label: 'Copy Diagnostics',
+        tooltip_text: 'Copy system summary, extension error, and recent journal lines',
+        css_classes: ['nomon-manager-action-btn', 'nomon-manager-error-action-btn'],
+    });
+    setButtonAccessibleLabel(
+        errorCopyDiagBtn,
+        'Copy Diagnostics',
+        'Copy system summary, extension error, and recent journal lines'
+    );
+    connectClick(errorCopyDiagBtn, onCopyDiagnostics);
+    errorActionsBox.append(errorCopyDiagBtn);
+
+    const errorViewLogsBtn = new Gtk.Button({
+        label: 'View Logs',
+        tooltip_text: 'Open recent GNOME Shell journal entries for this extension',
+        css_classes: ['nomon-manager-action-btn', 'nomon-manager-error-action-btn'],
+    });
+    setButtonAccessibleLabel(
+        errorViewLogsBtn,
+        'View Logs',
+        'Open recent GNOME Shell journal entries for this extension'
+    );
+    connectClick(errorViewLogsBtn, onShowLogs);
+    errorActionsBox.append(errorViewLogsBtn);
+
+    const errorDisableBtn = new Gtk.Button({
+        label: 'Disable Extension',
+        tooltip_text: 'Disable this extension immediately to recover',
+        visible: false,
+        css_classes: ['destructive-action', 'nomon-manager-action-btn', 'nomon-manager-error-action-btn'],
+    });
+    setButtonAccessibleLabel(
+        errorDisableBtn,
+        'Disable Extension',
+        'Disable this extension immediately to recover'
+    );
+    connectClick(errorDisableBtn, onDisableExtension);
+    errorActionsBox.append(errorDisableBtn);
+
+    errorBox.append(errorActionsBox);
     heroBox.append(errorBox);
 
     heroGroup.add(heroBox);
@@ -129,6 +202,10 @@ export function buildHeroSection() {
         heroStatusDetail,
         errorBox,
         errorBody,
+        errorActionsBox,
+        errorCopyDiagBtn,
+        errorViewLogsBtn,
+        errorDisableBtn,
     };
 }
 
@@ -138,9 +215,19 @@ export function buildHeroSection() {
  * @param {object} widgets
  * @param {object} ext
  * @param {{action: string, label: string, detail: string}|null} busyState
+ * @param {object} [options]
+ * @param {boolean} [options.shellConnected=true]
+ * @param {boolean} [options.isPendingToggle=false]
+ * @param {boolean} [options.isPackageBusy=false]
  */
-export function syncHeroSection(widgets, ext, busyState) {
-    setLabelIfChanged(widgets.heroName, getExtensionDisplayName(ext));
+export function syncHeroSection(
+    widgets,
+    ext,
+    busyState,
+    {shellConnected = true, isPendingToggle = false, isPackageBusy = false} = {}
+) {
+    const displayName = getExtensionDisplayName(ext);
+    setLabelIfChanged(widgets.heroName, displayName);
     applyBadgePill(widgets.heroBadgePill, ext.badgeLabel);
     setLabelIfChanged(widgets.heroVersionPill, ext.versionLabel);
     applyStatusPill(widgets.heroStatusPill, ext.status);
@@ -148,9 +235,37 @@ export function syncHeroSection(widgets, ext, busyState) {
     setLabelIfChanged(widgets.heroDescription, ext.description);
     setLabelIfChanged(widgets.heroStatusDetail, busyState ? busyState.detail : ext.status.detail);
 
-    widgets.errorBox.visible = ext.status.hasError;
-    if (ext.status.hasError)
+    const hasError = Boolean(ext.status?.hasError);
+    widgets.errorBox.visible = hasError;
+    if (hasError)
         setLabelIfChanged(widgets.errorBody, ext.status.errorText);
+
+    if (widgets.errorCopyDiagBtn) {
+        setButtonAccessibleLabel(
+            widgets.errorCopyDiagBtn,
+            `Copy Diagnostics for ${displayName}`,
+            'Copy system summary, extension error, and recent journal lines'
+        );
+    }
+    if (widgets.errorViewLogsBtn) {
+        setButtonAccessibleLabel(
+            widgets.errorViewLogsBtn,
+            `View Logs for ${displayName}`,
+            'Open recent GNOME Shell journal entries for this extension'
+        );
+    }
+    if (widgets.errorDisableBtn) {
+        const isCurrentlyEnabled = Boolean(ext.status?.isActive || ext.enabled);
+        widgets.errorDisableBtn.visible = hasError && isCurrentlyEnabled;
+        widgets.errorDisableBtn.sensitive = Boolean(
+            shellConnected && !isPendingToggle && !isPackageBusy
+        );
+        setButtonAccessibleLabel(
+            widgets.errorDisableBtn,
+            `Disable ${displayName}`,
+            'Disable this extension immediately to recover'
+        );
+    }
 }
 
 /**

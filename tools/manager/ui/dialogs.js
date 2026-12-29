@@ -6,11 +6,36 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {ResourceTracker} from '../../../shared/lifecycle.js';
+import {redactHomePaths} from '../logic/diagnosticsLogic.js';
 import {formatRestorePreviewSummary} from '../logic/settingsBackupModel.js';
+import {setButtonAccessibleLabel} from './uiHelpers.js';
+
+/**
+ * Copies plain text to the default GDK display clipboard safely.
+ *
+ * @param {string} text
+ * @returns {boolean} True when text was handed to the clipboard.
+ */
+export function copyTextToClipboard(text) {
+    if (typeof text !== 'string')
+        return false;
+
+    try {
+        const display = Gdk.Display.get_default();
+        const clipboard = display?.get_clipboard?.();
+        if (!clipboard || typeof clipboard.set !== 'function')
+            return false;
+        clipboard.set(text);
+        return true;
+    } catch {
+        return false;
+    }
+}
 
 /**
  * Displays a Pango-safe plain-text toast in the given Adw.ToastOverlay.
@@ -138,16 +163,29 @@ export function showCheckFailureDialog(parentWindow, output) {
 }
 
 /**
- * Presents a scrollable monospace log viewer dialog for extension journal output.
+ * Presents a scrollable monospace log viewer dialog for extension journal output,
+ * with one-click Copy and optional Copy with System Info actions in the header bar.
  *
  * @param {Gtk.Window} parentWindow
  * @param {string} title
  * @param {string} output
+ * @param {object} [options]
+ * @param {((logText: string) => Promise<string|null>|string|null)|null} [options.onCopyWithSystemInfo=null]
+ * @param {string|null} [options.homeDir=null]
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker|null} [options.tracker=null]
  */
-export function showLogsDialog(parentWindow, title, output) {
+export function showLogsDialog(parentWindow, title, output, options = {}) {
+    const {
+        onCopyWithSystemInfo = null,
+        homeDir = null,
+        tracker = null,
+    } = options ?? {};
+
+    const scope = tracker ? tracker.createScope() : new ResourceTracker();
     const text = (typeof output === 'string' && output.trim())
         ? output.trim()
         : 'No recent GNOME Shell log entries found for this extension.';
+    const safeCopyText = redactHomePaths(text, homeDir);
     const buffer = new Gtk.TextBuffer();
     buffer.set_text(text, -1);
 
@@ -171,9 +209,101 @@ export function showLogsDialog(parentWindow, title, output) {
         child: textView,
     });
 
+    const headerBar = new Adw.HeaderBar();
+    const toastOverlay = new Adw.ToastOverlay();
+
+    let copyResetTimerId = 0;
+    const copyBtn = new Gtk.Button({
+        label: 'Copy',
+        tooltip_text: 'Copy logs to clipboard',
+        css_classes: ['nomon-manager-action-btn'],
+    });
+    setButtonAccessibleLabel(copyBtn, 'Copy Logs', 'Copy logs to clipboard');
+    scope.connect(copyBtn, 'clicked', () => {
+        const copied = copyTextToClipboard(safeCopyText);
+        if (copied) {
+            showToast(toastOverlay, 'Logs copied to clipboard', {
+                timeout: 2,
+                disposed: scope.disposed,
+            });
+            copyBtn.set_label('Copied');
+            if (copyResetTimerId) {
+                scope.removeSource(copyResetTimerId);
+                copyResetTimerId = 0;
+            }
+            copyResetTimerId = scope.timeout(1500, () => {
+                copyResetTimerId = 0;
+                if (!scope.disposed)
+                    copyBtn.set_label('Copy');
+                return false;
+            });
+        } else {
+            showToast(toastOverlay, 'Clipboard is unavailable', {
+                timeout: 3,
+                disposed: scope.disposed,
+            });
+        }
+    });
+    headerBar.pack_end(copyBtn);
+
+    if (typeof onCopyWithSystemInfo === 'function') {
+        const copySystemBtn = new Gtk.Button({
+            label: 'Copy with System Info',
+            tooltip_text: 'Copy logs together with an OPSEC-safe system diagnostics report',
+            css_classes: ['nomon-manager-action-btn'],
+        });
+        setButtonAccessibleLabel(
+            copySystemBtn,
+            'Copy with System Info',
+            'Copy logs together with system diagnostics'
+        );
+        let copyBusy = false;
+        scope.connect(copySystemBtn, 'clicked', () => {
+            if (copyBusy || scope.disposed)
+                return;
+            copyBusy = true;
+            copySystemBtn.sensitive = false;
+            Promise.resolve()
+                .then(() => onCopyWithSystemInfo(text))
+                .then(report => {
+                    if (scope.disposed)
+                        return;
+                    if (typeof report !== 'string' || !report.trim()) {
+                        showToast(toastOverlay, 'Failed to build diagnostics report', {
+                            timeout: 3,
+                            disposed: scope.disposed,
+                        });
+                        return;
+                    }
+                    const copied = copyTextToClipboard(report);
+                    showToast(
+                        toastOverlay,
+                        copied ? 'Diagnostics report copied to clipboard' : 'Clipboard is unavailable',
+                        {timeout: 3, disposed: scope.disposed}
+                    );
+                })
+                .catch(err => {
+                    if (scope.disposed)
+                        return;
+                    const message = err?.message || String(err);
+                    showToast(toastOverlay, `Failed to copy diagnostics: ${message}`, {
+                        timeout: 4,
+                        disposed: scope.disposed,
+                    });
+                })
+                .finally(() => {
+                    copyBusy = false;
+                    if (!scope.disposed)
+                        copySystemBtn.sensitive = true;
+                });
+        });
+        headerBar.pack_end(copySystemBtn);
+    }
+
     const toolbarView = new Adw.ToolbarView();
-    toolbarView.add_top_bar(new Adw.HeaderBar());
+    toolbarView.add_top_bar(headerBar);
     toolbarView.set_content(scrolled);
+    toastOverlay.set_child(toolbarView);
 
     if (Adw.Dialog) {
         const dialog = new Adw.Dialog({
@@ -181,7 +311,10 @@ export function showLogsDialog(parentWindow, title, output) {
             content_width: 680,
             content_height: 440,
             can_close: true,
-            child: toolbarView,
+            child: toastOverlay,
+        });
+        scope.connect(dialog, 'closed', () => {
+            scope.dispose();
         });
         dialog.present(parentWindow);
         return;
@@ -193,7 +326,10 @@ export function showLogsDialog(parentWindow, title, output) {
         title: title || 'Extension Logs',
         default_width: 680,
         default_height: 440,
-        content: toolbarView,
+        content: toastOverlay,
+    });
+    scope.connect(dialog, 'destroy', () => {
+        scope.dispose();
     });
     dialog.present();
 }

@@ -363,6 +363,52 @@ export class ShellDbusService {
         return Boolean(res.deepUnpack()[0]);
     }
 
+    /**
+     * Reads the running GNOME Shell version via the existing org.gnome.Shell.Extensions
+     * D-Bus proxy without spawning any external process.
+     *
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<string|null>}
+     */
+    async getShellVersion(cancellable = null) {
+        if (!this.isConnected)
+            return null;
+
+        try {
+            const cached = this._proxy.get_cached_property?.('ShellVersion');
+            if (cached) {
+                const value = typeof cached.deepUnpack === 'function'
+                    ? cached.deepUnpack()
+                    : (typeof cached.unpack === 'function' ? cached.unpack() : cached);
+                const text = typeof value === 'string' ? value.trim() : '';
+                if (text)
+                    return text;
+            }
+        } catch {
+            // Fall through to async D-Bus property query
+        }
+
+        try {
+            const res = await this._proxy.call(
+                'org.freedesktop.DBus.Properties.Get',
+                new GLib.Variant('(ss)', [SHELL_INTERFACE, 'ShellVersion']),
+                Gio.DBusCallFlags.NONE,
+                DBUS_TIMEOUT_MS,
+                cancellable
+            );
+            const unpacked = res?.deepUnpack?.()?.[0];
+            const inner = typeof unpacked?.deepUnpack === 'function'
+                ? unpacked.deepUnpack()
+                : (typeof unpacked?.unpack === 'function' ? unpacked.unpack() : unpacked);
+            const text = typeof inner === 'string' ? inner.trim() : '';
+            return text || null;
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw err;
+            return null;
+        }
+    }
+
     _resetProxy() {
         this._proxyScope?.dispose();
         this._proxyScope = null;

@@ -16,6 +16,7 @@ import {createDbusProxy, execCommand} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {PackageUpdateService} from '../shared/packageUpdateService.js';
 import {getDependenciesForExtension} from '../shared/packageUpdatesLogic.js';
+import {formatDiagnosticsReport} from './manager/logic/diagnosticsLogic.js';
 import {
     EXTENSION_PRESETS,
     formatBulkUpdateSummary,
@@ -36,6 +37,7 @@ import {
     ShellSettingsService,
     removeInstalledExtensionDir,
 } from './manager/services/shellDbusService.js';
+import {SystemInfoService} from './manager/services/systemInfoService.js';
 import {NomonManagerWindow} from './manager/ui/managerWindow.js';
 
 export const COMMAND_TIMEOUT_MS = 60_000;
@@ -107,6 +109,7 @@ export class NomonManagerApp {
         removeExtensionDir = removeInstalledExtensionDir,
         packageUpdates = null,
         settingsBackup = null,
+        systemInfo = null,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
@@ -127,8 +130,10 @@ export class NomonManagerApp {
         });
         this._packageUpdates = packageUpdates ?? new PackageUpdateService();
         this._settingsBackup = settingsBackup ?? new SettingsBackupService();
+        this._systemInfo = systemInfo ?? new SystemInfoService({shellService: this._shell});
         this._settingsTransferBusy = false;
         this._shortcutsLoading = false;
+        this._diagnosticsBusy = false;
         this._depCache = new Map();
         this._depCheckInFlight = new Map();
         this._depCheckSeq = new Map();
@@ -265,6 +270,7 @@ export class NomonManagerApp {
         this._presetInProgress = false;
         this._refreshInProgress = false;
         this._logsLoading = false;
+        this._diagnosticsBusy = false;
         this._clearExtensionSettingsCache();
         this._shellSettings.dispose();
         this._shell.dispose();
@@ -354,6 +360,19 @@ export class NomonManagerApp {
                 onShowLogs: ext => {
                     this._handleShowLogs(ext).catch(err =>
                         this._handleActionError('load extension logs', err));
+                },
+                onCopyDiagnostics: ext => {
+                    this._handleCopyExtensionDiagnostics(ext).catch(err =>
+                        this._handleActionError('copy extension diagnostics', err));
+                },
+                onDisableExtension: ext => {
+                    const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
+                    this._handleToggleExtension(ext, false).catch(err =>
+                        this._handleActionError(`disable ${label}`, err));
+                },
+                onCopySystemDiagnostics: () => {
+                    this._handleCopySystemDiagnostics().catch(err =>
+                        this._handleActionError('copy system diagnostics', err));
                 },
                 onApplyPreset: presetId => {
                     this._handleApplyPreset(presetId).catch(err =>
@@ -971,27 +990,121 @@ export class NomonManagerApp {
             this._window?.showWaylandRestartBanner?.();
     }
 
+    async _fetchExtensionLogs(ext) {
+        const slug = ext.uuid.replace(/@nomon\.local$/i, '');
+        const res = await this._runCommand([
+            'journalctl',
+            '--user',
+            '-n',
+            '200',
+            '--no-pager',
+            '-o',
+            'cat',
+            '/usr/bin/gnome-shell',
+        ]);
+        if (!res?.ok)
+            return {ok: false, text: '', res};
+
+        const lines = String(res.stdout ?? '')
+            .split('\n')
+            .filter(line => {
+                const lower = line.toLowerCase();
+                return lower.includes(ext.uuid.toLowerCase()) ||
+                    lower.includes(`nomon-${slug.toLowerCase()}`) ||
+                    lower.includes(`/${slug.toLowerCase()}@`);
+            });
+        return {
+            ok: true,
+            text: lines.slice(-100).join('\n'),
+            res,
+        };
+    }
+
+    async _buildDiagnosticsReport({focusExtension = null, recentLogs = null, cancellable = null} = {}) {
+        const info = await this._systemInfo.collect({
+            extensions: this._extensions,
+            focusExtension,
+            recentLogs,
+            cancellable,
+        });
+        return formatDiagnosticsReport(info);
+    }
+
+    async _handleCopySystemDiagnostics() {
+        if (this._tracker.disposed || !this._window || this._diagnosticsBusy)
+            return;
+
+        this._diagnosticsBusy = true;
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            const report = await this._buildDiagnosticsReport({cancellable});
+            if (this._tracker.disposed || scope.disposed)
+                return;
+            const copied = Boolean(this._window?.copyToClipboard?.(report));
+            this._window?.showToast(
+                copied ? 'System diagnostics copied to clipboard' : 'Clipboard is unavailable'
+            );
+        } finally {
+            this._diagnosticsBusy = false;
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
+    }
+
+    async _handleCopyExtensionDiagnostics(ext) {
+        if (!ext?.uuid || this._tracker.disposed || !this._window || this._diagnosticsBusy)
+            return;
+
+        this._diagnosticsBusy = true;
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            let recentLogs = '';
+            try {
+                const logResult = await this._fetchExtensionLogs(ext);
+                if (logResult.ok)
+                    recentLogs = logResult.text;
+            } catch (err) {
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    return;
+                // Still copy system summary + extension error even if journalctl is unavailable
+            }
+            if (this._tracker.disposed || scope.disposed)
+                return;
+
+            const report = await this._buildDiagnosticsReport({
+                focusExtension: ext,
+                recentLogs,
+                cancellable,
+            });
+            if (this._tracker.disposed || scope.disposed)
+                return;
+
+            const copied = Boolean(this._window?.copyToClipboard?.(report));
+            this._window?.showToast(
+                copied ? 'Diagnostics report copied to clipboard' : 'Clipboard is unavailable'
+            );
+        } finally {
+            this._diagnosticsBusy = false;
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
+    }
+
     async _handleShowLogs(ext) {
         if (!ext?.uuid || this._logsLoading)
             return;
 
         this._logsLoading = true;
         const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.uuid;
-        const slug = ext.uuid.replace(/@nomon\.local$/i, '');
 
         const loadLogs = async () => {
-            let res;
+            let logResult;
             try {
-                res = await this._runCommand([
-                    'journalctl',
-                    '--user',
-                    '-n',
-                    '200',
-                    '--no-pager',
-                    '-o',
-                    'cat',
-                    '/usr/bin/gnome-shell',
-                ]);
+                logResult = await this._fetchExtensionLogs(ext);
             } catch (err) {
                 if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) || this._tracker.disposed)
                     return;
@@ -1003,21 +1116,19 @@ export class NomonManagerApp {
             }
             if (this._tracker.disposed)
                 return;
-            if (!res?.ok) {
+            if (!logResult?.ok) {
                 this._window?.showToast(
-                    `Failed to load logs for ${displayName}: ${this._formatCommandFailure(res)}`
+                    `Failed to load logs for ${displayName}: ${this._formatCommandFailure(logResult?.res)}`
                 );
                 return;
             }
-            const lines = String(res.stdout ?? '')
-                .split('\n')
-                .filter(line => {
-                    const lower = line.toLowerCase();
-                    return lower.includes(ext.uuid.toLowerCase()) ||
-                        lower.includes(`nomon-${slug.toLowerCase()}`) ||
-                        lower.includes(`/${slug.toLowerCase()}@`);
-                });
-            this._window?.showLogsDialog(`${displayName} Logs`, lines.slice(-100).join('\n'));
+            this._window?.showLogsDialog(`${displayName} Logs`, logResult.text, {
+                homeDir: this._systemInfo.getHomeDir(),
+                onCopyWithSystemInfo: logText => this._buildDiagnosticsReport({
+                    focusExtension: ext,
+                    recentLogs: logText,
+                }),
+            });
         };
 
         try {

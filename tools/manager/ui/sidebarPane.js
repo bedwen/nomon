@@ -172,6 +172,23 @@ export function buildSidebarPage({
     });
     moreBox.append(importSettingsBtn);
 
+    const copyDiagnosticsBtn = new Gtk.Button({
+        label: 'Copy System Diagnostics',
+        tooltip_text: 'Copy an OPSEC-safe system and extension diagnostics report to the clipboard',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(
+        copyDiagnosticsBtn,
+        'Copy System Diagnostics',
+        'Copy system and extension diagnostics report to clipboard'
+    );
+    tracker.connect(copyDiagnosticsBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onCopySystemDiagnostics?.();
+    });
+    moreBox.append(copyDiagnosticsBtn);
+
     moreBox.append(new Gtk.Separator({
         margin_top: 4,
         margin_bottom: 4,
@@ -329,6 +346,7 @@ export function buildSidebarPage({
         shortcutsBtn,
         exportSettingsBtn,
         importSettingsBtn,
+        copyDiagnosticsBtn,
         installAllBtn,
         updateAllBtn,
         searchEntry,
