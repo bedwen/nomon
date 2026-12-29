@@ -207,6 +207,75 @@ describe('Nomon Touchpad - Pure Logic', () => {
         assertEqual(parseHelperMessage('{"type":"unknown"}'), null);
     });
 
+    test('NdjsonChunkFramer handles multi-line chunks, split UTF-8, split CRLF, boundary limits, overflow recovery, and ArrayLike inputs', () => {
+        const enc = new TextEncoder();
+
+        // 1. Multiple lines in one chunk (LF, CRLF, empty line, and trailing partial)
+        const multiFramer = new NdjsonChunkFramer(64);
+        const multi1 = multiFramer.push(enc.encode('{"a":1}\n{"b":2}\r\n\n{"c":'));
+        assertEqual(multi1.overflow, false);
+        assertDeepEqual(multi1.lines, ['{"a":1}', '{"b":2}', '']);
+        const multi2 = multiFramer.push(enc.encode('3}\n'));
+        assertEqual(multi2.overflow, false);
+        assertDeepEqual(multi2.lines, ['{"c":3}']);
+
+        // 2. Multi-byte UTF-8 sequences split across chunk boundaries (2-byte, 3-byte, 4-byte)
+        const utf8Framer = new NdjsonChunkFramer(64);
+        const utf8Payload = enc.encode('{"name":"café—🚀"}\n');
+        const splitA = utf8Payload.indexOf(0xc3) + 1; // mid 2-byte 'é'
+        const splitB = utf8Payload.indexOf(0xe2) + 2; // mid 3-byte '—'
+        const splitC = utf8Payload.indexOf(0xf0) + 2; // mid 4-byte '🚀'
+        assertDeepEqual(utf8Framer.push(utf8Payload.subarray(0, splitA)), {lines: [], overflow: false});
+        assertDeepEqual(utf8Framer.push(utf8Payload.subarray(splitA, splitB)), {lines: [], overflow: false});
+        assertDeepEqual(utf8Framer.push(utf8Payload.subarray(splitB, splitC)), {lines: [], overflow: false});
+        assertDeepEqual(utf8Framer.push(utf8Payload.subarray(splitC)), {
+            lines: ['{"name":"café—🚀"}'],
+            overflow: false,
+        });
+
+        // 3. Split CRLF where \r is the last byte of chunk 1 and \n is the first byte of chunk 2
+        const crlfFramer = new NdjsonChunkFramer(32);
+        assertDeepEqual(crlfFramer.push(enc.encode('{"ok":true}\r')), {lines: [], overflow: false});
+        assertDeepEqual(crlfFramer.push(enc.encode('\n{"next":1}\r\n')), {
+            lines: ['{"ok":true}', '{"next":1}'],
+            overflow: false,
+        });
+
+        // 4. Exact maxLineBytes boundary and pre-CR-trim overflow semantics
+        const boundFramer = new NdjsonChunkFramer(8);
+        // Exact 8 bytes without CR fits (single chunk and split across chunks)
+        assertDeepEqual(boundFramer.push(enc.encode('12345678\n')), {lines: ['12345678'], overflow: false});
+        assertDeepEqual(boundFramer.push(enc.encode('1234')), {lines: [], overflow: false});
+        assertDeepEqual(boundFramer.push(enc.encode('5678\n')), {lines: ['12345678'], overflow: false});
+        // 7 payload bytes + \r = 8 bytes before \n -> fits and trims \r
+        assertDeepEqual(boundFramer.push(enc.encode('1234567\r\n')), {lines: ['1234567'], overflow: false});
+        // 8 payload bytes + \r = 9 bytes before \n -> must overflow BEFORE trimming \r (single chunk)
+        assertDeepEqual(boundFramer.push(enc.encode('12345678\r\n')), {lines: [], overflow: true});
+        // 8 payload bytes in chunk 1 + \r\n in chunk 2 -> must overflow BEFORE trimming \r (split chunks)
+        assertDeepEqual(boundFramer.push(enc.encode('12345678')), {lines: [], overflow: false});
+        assertDeepEqual(boundFramer.push(enc.encode('\r\n')), {lines: [], overflow: true});
+        // Valid line followed by an overflowing line in the same chunk returns overflow with empty lines
+        assertDeepEqual(boundFramer.push(enc.encode('ok\n123456789\n')), {lines: [], overflow: true});
+
+        // 5. Overflow recovery and reset()
+        assertDeepEqual(boundFramer.push(enc.encode('after\n')), {lines: ['after'], overflow: false});
+        assertDeepEqual(boundFramer.push(enc.encode('partial')), {lines: [], overflow: false});
+        boundFramer.reset();
+        assertDeepEqual(boundFramer.push(enc.encode('fresh\n')), {lines: ['fresh'], overflow: false});
+
+        // 6. Plain ArrayLike inputs and invalid/empty input guards
+        const arrFramer = new NdjsonChunkFramer(32);
+        assertDeepEqual(arrFramer.push(null), {lines: [], overflow: false});
+        assertDeepEqual(arrFramer.push(undefined), {lines: [], overflow: false});
+        assertDeepEqual(arrFramer.push({}), {lines: [], overflow: false});
+        assertDeepEqual(arrFramer.push(new Uint8Array(0)), {lines: [], overflow: false});
+        assertDeepEqual(arrFramer.push([0x61, 0x62, 0x0a]), {lines: ['ab'], overflow: false});
+        assertDeepEqual(arrFramer.push({length: 4, 0: 0x63, 1: 0x64, 2: 0x0d, 3: 0x0a}), {
+            lines: ['cd'],
+            overflow: false,
+        });
+    });
+
     test('activationLogic supports hybrid tap/hold, single-key shortcuts, and hardened udev rule', () => {
         const ctrl = new ActivationController({mode: 'hybrid'});
 
