@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "Touchpad",
+    "description": "Added user-configurable per-application (WM_CLASS) profiles so you can automatically override edge sliders and center grid actions for specific apps, complete with quick category presets in Preferences and live profile badges on the HUD.",
+    "pr": 133
+  },
+  {
+    "date": "2026-12-29",
     "title": "Inset",
     "description": "Added keyboard shortcuts to grow or shrink tiled window split widths and heights and to equalize all BSP split ratios on the focused monitor.",
     "pr": 132
