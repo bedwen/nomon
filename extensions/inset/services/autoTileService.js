@@ -19,11 +19,15 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {watchSettings} from '../lib/shared/settings.js';
 import {
     BSP_DROP_ACTIONS,
+    DEFAULT_SPLIT_RATIO_STEP,
+    SPLIT_ORIENTATIONS,
     SWAP_DIRECTIONS,
+    adjustSplitRatio,
     applyBspDrop,
     computeBspRects,
     containsLeaf,
     createLeaf,
+    equalizeSplitRatios,
     findNeighborLeaf,
     reconcileTree,
     removeLeaf,
@@ -1106,6 +1110,16 @@ export class AutoTileService {
             return this.swapFocused(SWAP_DIRECTIONS.UP);
         case 'swap-down':
             return this.swapFocused(SWAP_DIRECTIONS.DOWN);
+        case 'resize-grow-width':
+            return this.resizeFocusedSplit(SPLIT_ORIENTATIONS.HORIZONTAL, DEFAULT_SPLIT_RATIO_STEP);
+        case 'resize-shrink-width':
+            return this.resizeFocusedSplit(SPLIT_ORIENTATIONS.HORIZONTAL, -DEFAULT_SPLIT_RATIO_STEP);
+        case 'resize-grow-height':
+            return this.resizeFocusedSplit(SPLIT_ORIENTATIONS.VERTICAL, DEFAULT_SPLIT_RATIO_STEP);
+        case 'resize-shrink-height':
+            return this.resizeFocusedSplit(SPLIT_ORIENTATIONS.VERTICAL, -DEFAULT_SPLIT_RATIO_STEP);
+        case 'equalize-splits':
+            return this.equalizeFocusedTreeSplits();
         default:
             return false;
         }
@@ -1243,6 +1257,40 @@ export class AutoTileService {
             return false;
 
         this._trees.set(context.key, swapped);
+        this.scheduleRelayout({immediate: true});
+        return true;
+    }
+
+    resizeFocusedSplit(orientation, delta = DEFAULT_SPLIT_RATIO_STEP) {
+        if (this._tracker.disposed || !this.isEnabled())
+            return false;
+
+        const context = this._getFocusedTreeContext();
+        if (!context)
+            return false;
+
+        const resized = adjustSplitRatio(context.tree, context.focusedId, orientation, delta);
+        if (resized === context.tree)
+            return false;
+
+        this._trees.set(context.key, resized);
+        this.scheduleRelayout({immediate: true});
+        return true;
+    }
+
+    equalizeFocusedTreeSplits() {
+        if (this._tracker.disposed || !this.isEnabled())
+            return false;
+
+        const context = this._getFocusedTreeContext();
+        if (!context)
+            return false;
+
+        const equalized = equalizeSplitRatios(context.tree);
+        if (equalized === context.tree)
+            return false;
+
+        this._trees.set(context.key, equalized);
         this.scheduleRelayout({immediate: true});
         return true;
     }

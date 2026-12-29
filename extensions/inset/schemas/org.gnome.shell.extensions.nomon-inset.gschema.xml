@@ -203,6 +203,31 @@
       <summary>Swap tiled window down</summary>
       <description>Swap the focused tiled window with its neighbor below.</description>
     </key>
+    <key name="resize-grow-width" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right']</default>
+      <summary>Grow tiled window width</summary>
+      <description>Increase the horizontal BSP split share for the focused tiled window.</description>
+    </key>
+    <key name="resize-shrink-width" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Left']</default>
+      <summary>Shrink tiled window width</summary>
+      <description>Decrease the horizontal BSP split share for the focused tiled window.</description>
+    </key>
+    <key name="resize-grow-height" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Down']</default>
+      <summary>Grow tiled window height</summary>
+      <description>Increase the vertical BSP split share for the focused tiled window.</description>
+    </key>
+    <key name="resize-shrink-height" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Up']</default>
+      <summary>Shrink tiled window height</summary>
+      <description>Decrease the vertical BSP split share for the focused tiled window.</description>
+    </key>
+    <key name="equalize-splits" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;e']</default>
+      <summary>Equalize split ratios</summary>
+      <description>Reset all BSP split ratios on the focused monitor to equal halves.</description>
+    </key>
     <key name="dock-autohide-saved" type="b">
       <default>false</default>
       <summary>Internal: dock auto-hide state saved</summary>
