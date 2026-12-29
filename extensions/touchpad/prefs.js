@@ -24,8 +24,13 @@ import {
     UDEV_REMOVE_COMMAND,
     UDEV_RULE_CONTENT,
     UDEV_RULE_PATH,
+    getGridActionSpec,
     validateTouchpadAccelerator,
 } from './logic/activationLogic.js';
+import {
+    parseCommandAction,
+    parseKeyAction,
+} from './logic/customActionLogic.js';
 import {resolveEffectiveSurfaceConfig} from './logic/touchpadProfileLogic.js';
 import {
     computeSurfaceLayout,
@@ -594,7 +599,7 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
                 cr.stroke();
 
                 const actionId = String(tile.action ?? tile.actionId ?? 'none');
-                const spec = gridSpecMap.get(actionId);
+                const spec = getGridActionSpec(actionId);
                 const label = actionId === 'none' ? '—' : (spec?.shortLabel ?? actionId);
                 setSourceRgba(cr, isActive ? CAIRO_COLORS.inkOnActive : CAIRO_COLORS.inkPrimary);
                 cr.selectFontFace('Sans', 0, 1);
@@ -800,57 +805,105 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         );
         zoneGroup.add(gridTriggerRow);
 
-        const tileRows = [];
-        const secondaryTileRows = [];
-        let updatingGridActions = false;
-        let updatingSecondaryActions = false;
+        const CUSTOM_KEY_SENTINEL = '__custom_key__';
+        const CUSTOM_CMD_SENTINEL = '__custom_cmd__';
+        const buildActionOptions = currentId => {
+            const opts = gridSpecs.map(spec => ({id: spec.id, label: spec.label}));
+            if (typeof currentId === 'string' &&
+                (currentId.startsWith('key:') || currentId.startsWith('cmd:') || currentId.startsWith('app:'))) {
+                const spec = getGridActionSpec(currentId);
+                const prefixLabel = currentId.startsWith('key:')
+                    ? 'Shortcut'
+                    : (currentId.startsWith('cmd:') ? 'Command' : 'App');
+                opts.push({id: currentId, label: `${prefixLabel}: ${spec.label}`});
+            }
+            opts.push({id: CUSTOM_KEY_SENTINEL, label: 'Custom Keyboard Shortcut…'});
+            opts.push({id: CUSTOM_CMD_SENTINEL, label: 'Custom Command…'});
+            return opts;
+        };
+
+        const createActionPickerRow = ({title, subtitle = null, getValue, setValue}) => {
+            let currentOptions = buildActionOptions(getValue());
+            const model = new Gtk.StringList({strings: currentOptions.map(o => o.label)});
+            const rowProps = {title, model, use_markup: false};
+            if (subtitle)
+                rowProps.subtitle = subtitle;
+            const row = new Adw.ComboRow(rowProps);
+
+            let syncing = false;
+            const syncFromValue = () => {
+                syncing = true;
+                try {
+                    const value = getValue() || 'none';
+                    currentOptions = buildActionOptions(value);
+                    const nextModel = new Gtk.StringList({strings: currentOptions.map(o => o.label)});
+                    row.set_model(nextModel);
+                    const idx = Math.max(0, currentOptions.findIndex(opt => opt.id === value));
+                    row.set_selected(idx);
+                    if (value.startsWith('key:') || value.startsWith('cmd:') || value.startsWith('app:'))
+                        row.set_subtitle(value);
+                    else
+                        row.set_subtitle(subtitle || '');
+                } finally {
+                    syncing = false;
+                }
+            };
+
+            row.connect('notify::selected', () => {
+                if (syncing)
+                    return;
+                const chosen = currentOptions[row.get_selected()]?.id;
+                if (!chosen)
+                    return;
+                if (chosen === CUSTOM_KEY_SENTINEL) {
+                    this._promptCustomActionDialog(window, 'key', getValue(), value => {
+                        setValue(value);
+                        syncFromValue();
+                    }, () => syncFromValue());
+                    return;
+                }
+                if (chosen === CUSTOM_CMD_SENTINEL) {
+                    this._promptCustomActionDialog(window, 'cmd', getValue(), value => {
+                        setValue(value);
+                        syncFromValue();
+                    }, () => syncFromValue());
+                    return;
+                }
+                if (chosen !== getValue())
+                    setValue(chosen);
+                syncFromValue();
+            });
+
+            syncFromValue();
+            return {row, syncFromValue};
+        };
+
+        const tileRowControllers = [];
+        const secondaryTileRowControllers = [];
 
         const syncTileRows = () => {
-            updatingGridActions = true;
-            updatingSecondaryActions = true;
-            try {
-                const {count} = readGridCount(settings.get_string('grid-layout'));
-                const actions = settings.get_strv('grid-actions');
-                const secondary = settings.get_strv('secondary-grid-actions');
-                for (let i = 0; i < MAX_GRID_TILES; i++) {
-                    const row = tileRows[i];
-                    row.set_sensitive(i < count);
-                    const actionId = actions[i] ?? 'none';
-                    const idx = Math.max(0, gridSpecs.findIndex(spec => spec.id === actionId));
-                    if (row.get_selected() !== idx)
-                        row.set_selected(idx);
-
-                    const secRow = secondaryTileRows[i];
-                    secRow.set_sensitive(i < count);
-                    const secActionId = secondary[i] ?? 'none';
-                    const secIdx = Math.max(0, gridSpecs.findIndex(spec => spec.id === secActionId));
-                    if (secRow.get_selected() !== secIdx)
-                        secRow.set_selected(secIdx);
-                }
-            } finally {
-                updatingGridActions = false;
-                updatingSecondaryActions = false;
+            const {count} = readGridCount(settings.get_string('grid-layout'));
+            for (let i = 0; i < MAX_GRID_TILES; i++) {
+                tileRowControllers[i].row.set_sensitive(i < count);
+                tileRowControllers[i].syncFromValue();
+                secondaryTileRowControllers[i].row.set_sensitive(i < count);
+                secondaryTileRowControllers[i].syncFromValue();
             }
         };
 
         for (let i = 0; i < MAX_GRID_TILES; i++) {
-            const model = new Gtk.StringList({strings: gridSpecs.map(spec => spec.label)});
-            const row = new Adw.ComboRow({
+            const controller = createActionPickerRow({
                 title: `Tile ${i + 1}`,
-                model,
+                getValue: () => settings.get_strv('grid-actions')[i] ?? 'none',
+                setValue: chosen => {
+                    const current = settings.get_strv('grid-actions');
+                    const next = Array.from({length: MAX_GRID_TILES}, (_v, idx) => current[idx] ?? 'none');
+                    next[i] = chosen;
+                    settings.set_strv('grid-actions', next);
+                },
             });
-            row.connect('notify::selected', () => {
-                if (updatingGridActions)
-                    return;
-                const selectedIdx = row.get_selected();
-                const chosen = gridSpecs[selectedIdx]?.id ?? 'none';
-                const current = settings.get_strv('grid-actions');
-                const next = Array.from({length: MAX_GRID_TILES}, (_v, idx) => current[idx] ?? 'none');
-                next[i] = chosen;
-                settings.set_strv('grid-actions', next);
-            });
-            tileRows.push(row);
-            zoneGroup.add(row);
+            tileRowControllers.push(controller);
+            zoneGroup.add(controller.row);
         }
 
         const edgeTweaksExpander = new Adw.ExpanderRow({
@@ -865,15 +918,13 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             settings.bind(edge.invertKey, invertRow, 'active', Gio.SettingsBindFlags.DEFAULT);
             edgeTweaksExpander.add_row(invertRow);
 
-            const clickRow = this._createComboRow(
-                settings,
-                signalIds,
-                edge.clickKey,
-                `${edge.title} click shortcut`,
-                null,
-                gridSpecs
-            );
-            edgeTweaksExpander.add_row(clickRow);
+            const clickController = createActionPickerRow({
+                title: `${edge.title} click shortcut`,
+                getValue: () => settings.get_string(edge.clickKey),
+                setValue: chosen => settings.set_string(edge.clickKey, chosen),
+            });
+            signalIds.push(settings.connect(`changed::${edge.clickKey}`, () => clickController.syncFromValue()));
+            edgeTweaksExpander.add_row(clickController.row);
         }
         zoneGroup.add(edgeTweaksExpander);
 
@@ -882,23 +933,18 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
             subtitle: 'Alternate grid actions activated while holding Shift inside the overlay.',
         });
         for (let i = 0; i < MAX_GRID_TILES; i++) {
-            const model = new Gtk.StringList({strings: gridSpecs.map(spec => spec.label)});
-            const row = new Adw.ComboRow({
+            const controller = createActionPickerRow({
                 title: `Shift Tile ${i + 1}`,
-                model,
+                getValue: () => settings.get_strv('secondary-grid-actions')[i] ?? 'none',
+                setValue: chosen => {
+                    const current = settings.get_strv('secondary-grid-actions');
+                    const next = Array.from({length: MAX_GRID_TILES}, (_v, idx) => current[idx] ?? 'none');
+                    next[i] = chosen;
+                    settings.set_strv('secondary-grid-actions', next);
+                },
             });
-            row.connect('notify::selected', () => {
-                if (updatingSecondaryActions)
-                    return;
-                const selectedIdx = row.get_selected();
-                const chosen = gridSpecs[selectedIdx]?.id ?? 'none';
-                const current = settings.get_strv('secondary-grid-actions');
-                const next = Array.from({length: MAX_GRID_TILES}, (_v, idx) => current[idx] ?? 'none');
-                next[i] = chosen;
-                settings.set_strv('secondary-grid-actions', next);
-            });
-            secondaryTileRows.push(row);
-            shiftLayerExpander.add_row(row);
+            secondaryTileRowControllers.push(controller);
+            shiftLayerExpander.add_row(controller.row);
         }
         zoneGroup.add(shiftLayerExpander);
 
@@ -1138,6 +1184,103 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         });
         resetRow.add_suffix(resetBtn);
         resetGroup.add(resetRow);
+    }
+
+    /**
+     * Open a modal dialog for entering and validating a custom `key:` shortcut
+     * or `cmd:` command action.
+     *
+     * @private
+     * @param {Adw.PreferencesWindow} window
+     * @param {'key'|'cmd'} kind
+     * @param {string} currentActionId
+     * @param {(actionId: string) => void} onSave
+     * @param {() => void} onCancel
+     */
+    _promptCustomActionDialog(window, kind, currentActionId, onSave, onCancel) {
+        const isKey = kind === 'key';
+        const dialog = new Adw.AlertDialog({
+            heading: isKey ? 'Custom Keyboard Shortcut' : 'Custom Command',
+            body: isKey
+                ? 'Enter a shortcut such as <Ctrl+Shift+T> or <Control><Shift>t.'
+                : 'Commands execute locally as direct argument arrays without a shell wrapper.',
+        });
+
+        const box = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+            margin_top: 4,
+        });
+
+        const initialText = (isKey && currentActionId?.startsWith('key:'))
+            ? currentActionId.slice(4)
+            : (!isKey && currentActionId?.startsWith('cmd:'))
+                ? currentActionId.slice(4)
+                : '';
+
+        const entry = new Gtk.Entry({
+            text: initialText,
+            placeholder_text: isKey ? '<Ctrl+Shift+T>' : 'notify-send "Hello"',
+        });
+        box.append(entry);
+
+        const statusLabel = new Gtk.Label({
+            label: '',
+            xalign: 0,
+            wrap: true,
+            use_markup: false,
+        });
+        statusLabel.add_css_class('dim-label');
+        box.append(statusLabel);
+
+        const validate = () => {
+            const raw = entry.get_text().trim();
+            const candidate = isKey ? `key:${raw}` : `cmd:${raw}`;
+            const result = isKey ? parseKeyAction(candidate) : parseCommandAction(candidate);
+            dialog.set_response_enabled('save', result.ok);
+            if (result.ok) {
+                statusLabel.set_text(isKey ? `Normalized: ${result.normalized}` : 'Valid local command.');
+                statusLabel.remove_css_class('error');
+            } else {
+                statusLabel.set_text(raw.length === 0 ? '' : result.reason);
+                if (raw.length > 0)
+                    statusLabel.add_css_class('error');
+                else
+                    statusLabel.remove_css_class('error');
+            }
+            return {result, candidate};
+        };
+
+        entry.connect('changed', validate);
+
+        dialog.set_extra_child(box);
+        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('save', 'Save');
+        dialog.set_response_appearance('save', Adw.ResponseAppearance.SUGGESTED);
+        dialog.set_default_response('save');
+        dialog.set_close_response('cancel');
+
+        validate();
+
+        dialog.choose(window, null, (_dlg, res) => {
+            let response = 'cancel';
+            try {
+                response = dialog.choose_finish(res);
+            } catch {
+                onCancel?.();
+                return;
+            }
+            if (response !== 'save') {
+                onCancel?.();
+                return;
+            }
+            const {result, candidate} = validate();
+            if (!result.ok) {
+                onCancel?.();
+                return;
+            }
+            onSave?.(isKey ? result.normalized : candidate);
+        });
     }
 
     /**
