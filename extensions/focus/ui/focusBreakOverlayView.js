@@ -47,6 +47,11 @@ export class FocusBreakOverlayView {
         this._countdownLabel = null;
         this._startBtn = null;
         this._card = null;
+        this._renderedTitle = null;
+        this._renderedSubtitle = null;
+        this._renderedCountdownText = null;
+        this._renderedStartLabel = null;
+        this._renderedStartAccessibleName = null;
 
         if (Main.layoutManager) {
             this._tracker.connect(Main.layoutManager, 'monitors-changed', () => {
@@ -101,6 +106,16 @@ export class FocusBreakOverlayView {
     }
 
     hide() {
+        if (
+            !this._visible &&
+            !this._modalGrab &&
+            !this._previousKeyFocus &&
+            this._monitorActors.length === 0 &&
+            !this._activeScope
+        ) {
+            return;
+        }
+
         this._visible = false;
         this._releaseModalAndFocus();
         this._destroyActors();
@@ -269,15 +284,27 @@ export class FocusBreakOverlayView {
             timerStatus: this._lastTimerState?.status ?? 'idle',
         });
 
-        if (!isObjectDisposed(this._titleLabel))
+        if (!isObjectDisposed(this._titleLabel) && prompt.title !== this._renderedTitle) {
             this._titleLabel.text = prompt.title;
-        if (!isObjectDisposed(this._subtitleLabel))
+            this._renderedTitle = prompt.title;
+        }
+        if (!isObjectDisposed(this._subtitleLabel) && prompt.subtitle !== this._renderedSubtitle) {
             this._subtitleLabel.text = prompt.subtitle;
-        if (!isObjectDisposed(this._countdownLabel))
+            this._renderedSubtitle = prompt.subtitle;
+        }
+        if (!isObjectDisposed(this._countdownLabel) && prompt.countdownText !== this._renderedCountdownText) {
             this._countdownLabel.text = prompt.countdownText;
+            this._renderedCountdownText = prompt.countdownText;
+        }
         if (!isObjectDisposed(this._startBtn)) {
-            this._startBtn.label = prompt.startLabel;
-            this._startBtn.accessible_name = prompt.startLabel;
+            if (prompt.startLabel !== this._renderedStartLabel) {
+                this._startBtn.label = prompt.startLabel;
+                this._renderedStartLabel = prompt.startLabel;
+            }
+            if (prompt.startLabel !== this._renderedStartAccessibleName) {
+                this._startBtn.accessible_name = prompt.startLabel;
+                this._renderedStartAccessibleName = prompt.startLabel;
+            }
         }
     }
 
@@ -408,5 +435,10 @@ export class FocusBreakOverlayView {
         this._countdownLabel = null;
         this._startBtn = null;
         this._card = null;
+        this._renderedTitle = null;
+        this._renderedSubtitle = null;
+        this._renderedCountdownText = null;
+        this._renderedStartLabel = null;
+        this._renderedStartAccessibleName = null;
     }
 }

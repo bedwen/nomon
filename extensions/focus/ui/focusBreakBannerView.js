@@ -42,6 +42,11 @@ export class FocusBreakBannerView {
         this._transitionSeq = 0;
         this._lastBreakPhase = 'short_break';
         this._lastTimerState = null;
+        this._topMargin = this._readTopMargin();
+        this._renderedTitle = null;
+        this._renderedCountdownText = null;
+        this._renderedStartLabel = null;
+        this._renderedStartAccessibleName = null;
 
         this._buildUi();
 
@@ -50,13 +55,25 @@ export class FocusBreakBannerView {
             trackFullscreen: false,
         });
 
-        this._tracker.connect(this._settings, 'changed::top-margin', () => this._syncPosition());
-        if (Main.layoutManager)
-            this._tracker.connect(Main.layoutManager, 'monitors-changed', () => this._syncPosition());
+        this._tracker.connect(this._settings, 'changed::top-margin', () => {
+            this._topMargin = this._readTopMargin();
+            if (this._visible)
+                this._syncPosition();
+        });
+        if (Main.layoutManager) {
+            this._tracker.connect(Main.layoutManager, 'monitors-changed', () => {
+                if (this._visible)
+                    this._syncPosition();
+            });
+        }
         try {
             const themeContext = St.ThemeContext.get_for_stage(global.stage);
-            if (themeContext)
-                this._tracker.connect(themeContext, 'notify::scale-factor', () => this._syncPosition());
+            if (themeContext) {
+                this._tracker.connect(themeContext, 'notify::scale-factor', () => {
+                    if (this._visible)
+                        this._syncPosition();
+                });
+            }
         } catch {
             // Headless safety
         }
@@ -192,9 +209,17 @@ export class FocusBreakBannerView {
         }
     }
 
+    _readTopMargin() {
+        try {
+            return Math.max(0, this._settings?.get_int('top-margin') ?? 6);
+        } catch {
+            return 6;
+        }
+    }
+
     _syncContent() {
         if (this._destroyed || isObjectDisposed(this._container))
-            return;
+            return false;
 
         const prompt = formatBreakPrompt({
             breakPhase: this._lastBreakPhase,
@@ -202,10 +227,34 @@ export class FocusBreakBannerView {
             timerStatus: this._lastTimerState?.status ?? 'idle',
         });
 
-        this._titleLabel.text = prompt.title;
-        this._timeLabel.text = prompt.countdownText;
-        this._startBtn.label = prompt.startLabel;
-        this._startBtn.accessible_name = prompt.startLabel;
+        let layoutChanged = false;
+
+        if (prompt.title !== this._renderedTitle) {
+            this._titleLabel.text = prompt.title;
+            this._renderedTitle = prompt.title;
+            layoutChanged = true;
+        }
+
+        if (prompt.countdownText !== this._renderedCountdownText) {
+            const prevLen = this._renderedCountdownText?.length ?? 0;
+            this._timeLabel.text = prompt.countdownText;
+            this._renderedCountdownText = prompt.countdownText;
+            if (prompt.countdownText.length !== prevLen)
+                layoutChanged = true;
+        }
+
+        if (prompt.startLabel !== this._renderedStartLabel) {
+            this._startBtn.label = prompt.startLabel;
+            this._renderedStartLabel = prompt.startLabel;
+            layoutChanged = true;
+        }
+
+        if (prompt.startLabel !== this._renderedStartAccessibleName) {
+            this._startBtn.accessible_name = prompt.startLabel;
+            this._renderedStartAccessibleName = prompt.startLabel;
+        }
+
+        return layoutChanged;
     }
 
     _syncPosition() {
@@ -232,8 +281,7 @@ export class FocusBreakBannerView {
 
         const edgeMargin = Math.round(EDGE_MARGIN_PX * scaleFactor);
         const panelHeight = Main.panel?.visible ? Math.round(Main.panel.height || 0) : 0;
-        const topMargin = Math.max(0, this._settings?.get_int('top-margin') ?? 6);
-        const offsetY = Math.round((topMargin + BANNER_TOP_OFFSET_PX) * scaleFactor);
+        const offsetY = Math.round((this._topMargin + BANNER_TOP_OFFSET_PX) * scaleFactor);
 
         const minX = monitor.x + edgeMargin;
         const maxX = Math.max(minX, monitor.x + monitor.width - width - edgeMargin);
@@ -252,10 +300,11 @@ export class FocusBreakBannerView {
 
         this._lastBreakPhase = breakPhase;
         this._lastTimerState = timerState;
-        this._syncContent();
+        const layoutChanged = this._syncContent();
 
         if (this._visible) {
-            this._syncPosition();
+            if (layoutChanged)
+                this._syncPosition();
             return;
         }
 
@@ -304,13 +353,15 @@ export class FocusBreakBannerView {
         if (timerState)
             this._lastTimerState = timerState;
         if (this._visible) {
-            this._syncContent();
-            this._syncPosition();
+            if (this._syncContent())
+                this._syncPosition();
         }
     }
 
     hide({immediate = false} = {}) {
         if (this._destroyed || isObjectDisposed(this._container))
+            return;
+        if (!this._visible && !this._container.visible)
             return;
 
         const wasVisible = this._visible || this._container.visible;

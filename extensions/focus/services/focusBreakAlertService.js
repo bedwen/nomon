@@ -40,10 +40,12 @@ export class FocusBreakAlertService {
         this._locked = false;
         this._snoozeSourceId = 0;
         this._disposed = false;
+        this._breakAlertMode = this._readBreakAlertMode();
 
         this._tracker.connect(this._settings, 'changed::break-alert-mode', () => {
             if (this._disposed)
                 return;
+            this._breakAlertMode = this._readBreakAlertMode();
             if (this._getBreakAlertMode() === 'none') {
                 this._cancelSnoozeTimer();
                 this._alertState = dismissBreakAlert();
@@ -64,12 +66,16 @@ export class FocusBreakAlertService {
         });
     }
 
-    _getBreakAlertMode() {
+    _readBreakAlertMode() {
         try {
             return normalizeBreakAlertMode(this._settings?.get_string('break-alert-mode'));
         } catch {
             return 'overlay';
         }
+    }
+
+    _getBreakAlertMode() {
+        return this._breakAlertMode;
     }
 
     _cancelSnoozeTimer() {
