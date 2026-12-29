@@ -96,6 +96,7 @@ export class TouchpadHud {
         this._surfaceH = DEFAULT_SURFACE_H;
         this._lastLayout = null;
         this._activeKey = null;
+        this._monitorsChangedId = 0;
 
         this._edgeActors = new Map();
         this._tileActors = new Map();
@@ -169,13 +170,14 @@ export class TouchpadHud {
         this._levelFill.scale_x = 0;
         this._levelTrack.add_child(this._levelFill);
 
-        // Touchpad surface canvas
+        // Touchpad surface canvas (sized for active monitor HiDPI scale before first show)
         this._surface = new St.Widget({
             width: this._surfaceW,
             height: this._surfaceH,
             style_class: 'nomon-touchpad-surface',
             layout_manager: new Clutter.FixedLayout(),
         });
+        this._applySurfaceDimensions();
 
         // Live finger tracking dot (positioned via GPU translation only)
         this._fingerDot = new St.Widget({
@@ -195,6 +197,18 @@ export class TouchpadHud {
             affectsStruts: false,
             trackFullscreen: false,
         });
+
+        if (Main.layoutManager && typeof Main.layoutManager.connect === 'function') {
+            if (tracker?.connect) {
+                tracker.connect(Main.layoutManager, 'monitors-changed', () => {
+                    this._syncMonitorGeometry();
+                });
+            } else {
+                this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
+                    this._syncMonitorGeometry();
+                });
+            }
+        }
 
         if (tracker?.addCleanup)
             tracker.addCleanup(() => this.dispose());
@@ -228,6 +242,20 @@ export class TouchpadHud {
             return;
         this._contextTag = typeof tag === 'string' ? tag.trim() : '';
         this._syncBadgeText();
+    }
+
+    /**
+     * Synchronize the active input layer (1 = Physical, 2 = Gesture) before
+     * rebuilding layout or showing the HUD so it never flashes the wrong layer.
+     *
+     * @param {number} [layer=1]
+     */
+    setLayer(layer = 1) {
+        if (this._disposed)
+            return;
+        this._layer = layer === 2 ? 2 : 1;
+        this._syncBadgeText();
+        this._syncLayerCues();
     }
 
     /**
@@ -487,26 +515,41 @@ export class TouchpadHud {
         if (this._disposed)
             return;
 
-        this._layer = layer;
+        const wasVisible = this._visible;
+        this._layer = layer === 2 ? 2 : 1;
         this._visualVisible = Boolean(visualVisible);
         this._syncBadgeText();
-        for (const meta of this._edgeMeta.values()) {
-            if (meta.cueLabel)
-                meta.cueLabel.visible = layer !== 1 && Boolean(meta.cueText);
-        }
-        this.actor.remove_all_transitions();
-        this._visible = true;
-        this.actor.reactive = true;
-        this.actor.show();
+        this._syncLayerCues();
+        if (this._applySurfaceDimensions())
+            this._relayoutZones();
+
+        this.actor.ensure_style?.();
         this._positionOnMonitor();
 
+        this._visible = true;
+        this.actor.reactive = true;
+
         if (!this._visualVisible) {
+            this.actor.remove_all_transitions();
             this.actor.opacity = 0;
             this._fingerDot.hide();
+            this.actor.show();
             return;
         }
 
+        if (!wasVisible) {
+            this.actor.remove_all_transitions();
+            this.actor.opacity = 0;
+            this.actor.set_scale(HIDDEN_SCALE, HIDDEN_SCALE);
+        }
+
+        this.actor.show();
+
+        if (wasVisible && this.actor.opacity === 255)
+            return;
+
         if (this._animationsEnabled()) {
+            this.actor.remove_all_transitions();
             this.actor.ease({
                 opacity: 255,
                 scale_x: 1,
@@ -515,6 +558,7 @@ export class TouchpadHud {
                 mode: Clutter.AnimationMode.EASE_OUT_EXPO,
             });
         } else {
+            this.actor.remove_all_transitions();
             this.actor.opacity = 255;
             this.actor.set_scale(1, 1);
         }
@@ -635,6 +679,15 @@ export class TouchpadHud {
         this._disposed = true;
         this._visible = false;
 
+        if (this._monitorsChangedId) {
+            try {
+                Main.layoutManager?.disconnect?.(this._monitorsChangedId);
+            } catch {
+                // Layout manager already disconnected
+            }
+            this._monitorsChangedId = 0;
+        }
+
         this._edgeActors.clear();
         this._tileActors.clear();
         this._edgeMeta.clear();
@@ -677,16 +730,42 @@ export class TouchpadHud {
     }
 
     /** @private */
-    _applySurfaceDimensions() {
-        const monitor = Main.layoutManager?.currentMonitor ?? Main.layoutManager?.primaryMonitor;
-        let scaleFactor = 1;
+    _syncLayerCues() {
+        const showCues = this._layer !== 1;
+        for (const meta of this._edgeMeta.values()) {
+            if (meta.cueLabel)
+                meta.cueLabel.visible = showCues && Boolean(meta.cueText);
+        }
+    }
+
+    /** @private */
+    _syncMonitorGeometry() {
+        if (this._disposed)
+            return;
+        this._applySurfaceDimensions();
+        this._relayoutZones();
+        if (this._visible)
+            this._positionOnMonitor();
+    }
+
+    /** @private */
+    _resolveScaleFactor(monitor) {
+        if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
+            return monitor.geometry_scale;
         try {
             const ctx = St.ThemeContext?.get_for_stage?.(global.stage);
             if (Number.isFinite(ctx?.scale_factor) && ctx.scale_factor > 0)
-                scaleFactor = ctx.scale_factor;
+                return ctx.scale_factor;
         } catch {
-            scaleFactor = 1;
+            // ThemeContext unavailable
         }
+        return 1;
+    }
+
+    /** @private */
+    _applySurfaceDimensions() {
+        const monitor = Main.layoutManager?.currentMonitor ?? Main.layoutManager?.primaryMonitor;
+        const scaleFactor = this._resolveScaleFactor(monitor);
 
         const dims = computeHudSurfaceDimensions({
             aspectRatio: this._aspectRatio,
@@ -694,9 +773,11 @@ export class TouchpadHud {
             monitorWidth: monitor?.width ?? 1920,
             monitorHeight: monitor?.height ?? 1080,
         });
+        const changed = dims.width !== this._surfaceW || dims.height !== this._surfaceH;
         this._surfaceW = dims.width;
         this._surfaceH = dims.height;
         this._surface?.set_size(this._surfaceW, this._surfaceH);
+        return changed;
     }
 
     /** @private */
@@ -779,10 +860,12 @@ export class TouchpadHud {
         const w = natW > 0 ? natW : this._surfaceW + 28;
         const h = natH > 0 ? natH : this._surfaceH + 68;
 
+        const scaleFactor = this._resolveScaleFactor(monitor);
+        const margin = Math.round(HUD_MONITOR_MARGIN * scaleFactor);
         const x = Math.round(monitor.x + (monitor.width - w) / 2);
         const preferredY = Math.round(monitor.y + monitor.height * 0.72 - h / 2);
-        const minY = monitor.y + HUD_MONITOR_MARGIN;
-        const maxY = monitor.y + monitor.height - h - HUD_MONITOR_MARGIN;
+        const minY = monitor.y + margin;
+        const maxY = monitor.y + monitor.height - h - margin;
         const y = clamp(preferredY, minY, Math.max(minY, maxY));
 
         this.actor.set_position(x, y);

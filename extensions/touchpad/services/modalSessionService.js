@@ -67,6 +67,31 @@ function digitIndexFromKeyval(keyval) {
     return -1;
 }
 
+/**
+ * Resolve the active Clutter seat safely across GNOME Shell 50/51 (where
+ * `Clutter.get_default_backend()` was removed) and older shells.
+ *
+ * @returns {object|null}
+ */
+function resolveDefaultSeat() {
+    try {
+        const seat = global.stage?.get_context?.()?.get_backend?.()?.get_default_seat?.()
+            ?? global.stage?.context?.get_backend?.()?.get_default_seat?.()
+            ?? global.backend?.get_default_seat?.()
+            ?? null;
+        if (seat)
+            return seat;
+    } catch {
+        // Stage context/backend unavailable
+    }
+
+    try {
+        return Clutter.get_default_backend?.()?.get_default_seat?.() ?? null;
+    } catch {
+        return null;
+    }
+}
+
 export class ModalSessionService {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
@@ -303,9 +328,12 @@ export class ModalSessionService {
                 const cx = Math.round(monitor.x + monitor.width / 2);
                 const cy = Math.round(monitor.y + monitor.height / 2);
                 try {
-                    Clutter.get_default_backend()?.get_default_seat?.()?.warp_pointer(cx, cy);
-                    this._lastPointerX = cx;
-                    this._lastPointerY = cy;
+                    const seat = resolveDefaultSeat();
+                    if (seat && typeof seat.warp_pointer === 'function') {
+                        seat.warp_pointer(cx, cy);
+                        this._lastPointerX = cx;
+                        this._lastPointerY = cy;
+                    }
                 } catch {
                     // Pointer warp unavailable
                 }
@@ -477,7 +505,7 @@ export class ModalSessionService {
 
         if (!this._virtualKeyboard) {
             try {
-                const seat = Clutter.get_default_backend?.()?.get_default_seat?.();
+                const seat = resolveDefaultSeat();
                 if (seat && typeof seat.create_virtual_device === 'function')
                     this._virtualKeyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
             } catch {
@@ -570,9 +598,7 @@ export class ModalSessionService {
 
         if (hasSavedPointer) {
             try {
-                Clutter.get_default_backend()
-                    ?.get_default_seat?.()
-                    ?.warp_pointer(savedX, savedY);
+                resolveDefaultSeat()?.warp_pointer?.(savedX, savedY);
             } catch {
                 // Pointer warp unavailable
             }

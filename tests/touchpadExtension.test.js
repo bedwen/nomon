@@ -16,7 +16,7 @@ import {
     test,
 } from './harness.js';
 
-import {readTextFile} from '../shared/async.js';
+import {execCommand, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     ActivationController,
@@ -864,5 +864,149 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
         tracker.dispose();
         assertEqual(bus.subscriptions.size, 0, 'dispose() must unsubscribe all D-Bus signals');
         assert(bus.unsubscribedIds.length >= activeSubCount);
+    });
+
+    test('prefs.js uses safe Cairo xBearing fallback and caches surface GSettings out of draw callback', async () => {
+        const prefsSrc = await readTextFile('extensions/touchpad/prefs.js');
+
+        // Both edge and tile Cairo label positions must use xBearing ?? x_bearing ?? 0
+        const bearingMatches = prefsSrc.match(/ext\.xBearing \?\? ext\.x_bearing \?\? 0/g) ?? [];
+        assertEqual(bearingMatches.length, 2, 'prefs.js must use ext.xBearing ?? ext.x_bearing ?? 0 for both edge and tile labels');
+        assert(!/-\s*ext\.x_bearing\b/.test(prefsSrc), 'prefs.js must not subtract raw ext.x_bearing directly');
+
+        // Draw callback must read cachedSurfaceSettings rather than performing synchronous GSettings reads
+        const drawStart = prefsSrc.indexOf('drawingArea.set_draw_func(');
+        const drawEnd = prefsSrc.indexOf('const previewBox =', drawStart);
+        assert(drawStart >= 0 && drawEnd > drawStart, 'Expected drawingArea.set_draw_func block in prefs.js');
+        const drawBody = prefsSrc.slice(drawStart, drawEnd);
+        assert(!/settings\.get_/.test(drawBody), 'drawingArea.set_draw_func must not perform synchronous GSettings reads');
+        assert(prefsSrc.includes('cachedSurfaceSettings') && prefsSrc.includes('syncCachedSurfaceSetting'),
+            'prefs.js must cache surface GSettings and update them via changed signals');
+
+        for (const key of [
+            'edge-width-percent',
+            'deadzone-percent',
+            'grid-layout',
+            'left-edge-action',
+            'right-edge-action',
+            'top-edge-action',
+            'bottom-edge-action',
+            'grid-actions',
+            'secondary-grid-actions',
+        ]) {
+            assert(
+                prefsSrc.includes(`case '${key}':`),
+                `syncCachedSurfaceSetting must handle '${key}'`
+            );
+        }
+    });
+
+    test('modalSessionService.js resolves default seat safely for GNOME Shell 50/51 pointer warping', async () => {
+        const modalSrc = await readTextFile('extensions/touchpad/services/modalSessionService.js');
+
+        assert(
+            modalSrc.includes('function resolveDefaultSeat()') &&
+            modalSrc.includes('global.stage?.get_context?.()?.get_backend?.()?.get_default_seat?.()') &&
+            modalSrc.includes('Clutter.get_default_backend?.()?.get_default_seat?.()'),
+            'modalSessionService.js must resolve seat via global.stage context/backend with Clutter fallback'
+        );
+
+        const modalCode = modalSrc
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/[^\n]*/g, '');
+        const backendRefs = modalCode.match(/Clutter\.get_default_backend/g) ?? [];
+        assertEqual(backendRefs.length, 1, 'Only the fallback inside resolveDefaultSeat() may reference Clutter.get_default_backend');
+
+        const seatCalls = modalSrc.match(/resolveDefaultSeat\(\)/g) ?? [];
+        assert(seatCalls.length >= 3, 'All pointer warp and virtual keyboard call sites must use resolveDefaultSeat()');
+    });
+
+    test('touchpadHud.js applies monitor geometry_scale, syncs on monitors-changed, and positions/initializes layer before show', async () => {
+        const [hudSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/touchpad/ui/touchpadHud.js'),
+            readTextFile('extensions/touchpad/extension.js'),
+        ]);
+
+        assert(
+            hudSrc.includes('monitor.geometry_scale') &&
+            hudSrc.includes('St.ThemeContext?.get_for_stage?.(global.stage)'),
+            'TouchpadHud must prefer monitor.geometry_scale and fall back to St.ThemeContext scale_factor'
+        );
+        assert(
+            hudSrc.includes("'monitors-changed'") && hudSrc.includes('_syncMonitorGeometry()'),
+            'TouchpadHud must subscribe to Main.layoutManager monitors-changed to re-sync geometry'
+        );
+        assert(
+            hudSrc.includes('this._layer = 1;') && hudSrc.includes('setLayer(layer = 1)'),
+            'TouchpadHud must initialize in Layer 1 and expose setLayer()'
+        );
+        assert(
+            extSrc.includes('this._hud.setLayer(this._layer);'),
+            'extension.js must initialize HUD layer before rebuilding layout on session open'
+        );
+
+        const showIdx = hudSrc.indexOf('show(layer = 1');
+        const hideIdx = hudSrc.indexOf('hide() {');
+        const showBody = hudSrc.slice(showIdx, hideIdx);
+        const posIdx = showBody.indexOf('this._positionOnMonitor();');
+        const actorShowIdx = showBody.indexOf('this.actor.show();');
+        assert(posIdx >= 0 && actorShowIdx > posIdx,
+            'TouchpadHud.show() must compute monitor position before calling this.actor.show() to prevent open jump');
+    });
+
+    test('evdev_helper.py throttles continuous 250 Hz SYN_REPORT moves to ~60 Hz while emitting touch/click transitions immediately', async () => {
+        const script = [
+            'import importlib.util, json',
+            'spec = importlib.util.spec_from_file_location("evdev_helper", "extensions/touchpad/helpers/evdev_helper.py")',
+            'mod = importlib.util.module_from_spec(spec)',
+            'spec.loader.exec_module(mod)',
+            'now = [1.0]',
+            'caps = {"name": "TestTP", "use_mt": True, "mt_protocol_b": True, "has_mt_slot": True, "has_mt_tracking": True, "has_mt_tool_type": True, "has_mt_major": False, "slot_min": 0, "num_slots": 2, "x_min": 0, "x_max": 1000, "y_min": 0, "y_max": 1000, "major_min": 0, "major_max": 0, "aspect_ratio": 1.6}',
+            'sess = mod.TouchpadSession(None, caps, clock=lambda: now[0])',
+            'emitted = []',
+            'emit = lambda f: emitted.append((round(now[0], 4), f))',
+            '# Touch down at t=1.000 -> immediate',
+            'sess.process_event(mod.EV_ABS, mod.ABS_MT_TRACKING_ID, 1, emit)',
+            'sess.process_event(mod.EV_ABS, mod.ABS_MT_POSITION_X, 100, emit)',
+            'sess.process_event(mod.EV_ABS, mod.ABS_MT_POSITION_Y, 500, emit)',
+            'sess.process_event(mod.EV_KEY, mod.BTN_TOUCH, 1, emit)',
+            'sess.process_event(mod.EV_SYN, mod.SYN_REPORT, 0, emit)',
+            '# 10 continuous moves at 4ms (250 Hz): t=1.004 .. 1.040',
+            'for i in range(1, 11):',
+            '    now[0] = 1.0 + i * 0.004',
+            '    sess.process_event(mod.EV_ABS, mod.ABS_MT_POSITION_X, 100 + i * 50, emit)',
+            '    sess.process_event(mod.EV_SYN, mod.SYN_REPORT, 0, emit)',
+            'count_after_burst = len(emitted)',
+            'timeout_before_flush = sess.pending_timeout()',
+            '# Advance past throttle interval and flush final resting coordinate',
+            'now[0] = 1.050',
+            'sess.flush_pending(emit)',
+            'count_after_flush = len(emitted)',
+            '# Click press 2ms later -> immediate bypass of throttle',
+            'now[0] = 1.052',
+            'sess.process_event(mod.EV_KEY, mod.BTN_LEFT, 1, emit)',
+            'sess.process_event(mod.EV_SYN, mod.SYN_REPORT, 0, emit)',
+            '# Touch up 2ms later -> immediate bypass of throttle',
+            'now[0] = 1.054',
+            'sess.process_event(mod.EV_KEY, mod.BTN_LEFT, 0, emit)',
+            'sess.process_event(mod.EV_KEY, mod.BTN_TOUCH, 0, emit)',
+            'sess.process_event(mod.EV_ABS, mod.ABS_MT_TRACKING_ID, -1, emit)',
+            'sess.process_event(mod.EV_SYN, mod.SYN_REPORT, 0, emit)',
+            'print(json.dumps({"count_after_burst": count_after_burst, "timeout_before_flush": timeout_before_flush, "count_after_flush": count_after_flush, "total": len(emitted), "last_flush_x": emitted[count_after_flush - 1][1]["x"], "click_frame": emitted[-2][1]["clicked"], "up_touching": emitted[-1][1]["touching"]}))',
+        ].join('\n');
+
+        const result = await execCommand(['python3', '-I', '-u', '-B', '-c', script], {timeoutMs: 10000});
+        assertEqual(result.exitStatus, 0, `evdev_helper behavioral check failed: ${result.stderr}`);
+        const data = JSON.parse(result.stdout.trim());
+
+        // Touch-down (1) + moves at +16ms and +32ms (2) = 3 frames during a 10-event 250 Hz burst
+        assertEqual(data.count_after_burst, 3, '250 Hz 40ms burst must throttle continuous moves to ~60 Hz');
+        assert(data.timeout_before_flush > 0 && data.timeout_before_flush <= 0.016,
+            'Pending throttled move must report remaining select timeout');
+        assertEqual(data.count_after_flush, 4, 'Trailing resting move must flush after throttle interval');
+        assertEqual(data.last_flush_x, 0.6, 'Trailing flush must deliver the exact final resting x coordinate');
+        assertEqual(data.click_frame, true, 'Click transition must emit immediately without waiting for move throttle');
+        assertEqual(data.up_touching, false, 'Touch-up transition must emit immediately without waiting for move throttle');
+        assertEqual(data.total, 6);
     });
 });

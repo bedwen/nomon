@@ -427,6 +427,7 @@ export default class NomonTouchpadExtension extends Extension {
             this._layer = startupLayer;
             this._awaitingPhysicalStatus = shouldUseEvdev;
 
+            this._hud.setLayer(this._layer);
             applyActiveLayout();
             this._hud.show(this._layer, {visualVisible: this._cachedSettings.showHud});
             this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
