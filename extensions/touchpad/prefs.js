@@ -33,6 +33,7 @@ import {
     readLayoutRect,
 } from './logic/zoneModel.js';
 import {EvdevSubprocessClient} from './services/evdevSubprocessClient.js';
+import {createAppProfilesGroup} from './ui/appProfilesPrefsView.js';
 
 const TOGGLE_SHORTCUT_KEY = 'toggle-touchpad-shortcut';
 const DEFAULT_SHORTCUT = '<Super>z';
@@ -50,6 +51,7 @@ const RESET_KEYS = [
     'island-feedback',
     'two-finger-action',
     'context-browser-top-edge',
+    'app-profiles',
     'layer2-swipe-up-action',
     'edge-width-percent',
     'deadzone-percent',
@@ -932,7 +934,20 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         }
 
         // ------------------------------------------------------------------
-        // 4. Hardware & Permissions
+        // 4. App Profiles
+        // ------------------------------------------------------------------
+        const appProfilesGroup = createAppProfilesGroup({
+            settings,
+            window,
+            signalIds,
+            edgeSpecs,
+            gridSpecs,
+            showToast,
+        });
+        page.add(appProfilesGroup);
+
+        // ------------------------------------------------------------------
+        // 5. Hardware & Permissions
         // ------------------------------------------------------------------
         const hwGroup = new Adw.PreferencesGroup({
             title: 'Hardware &amp; Permissions',
