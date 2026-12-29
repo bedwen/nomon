@@ -106,7 +106,7 @@ describe('Nomon File - archive extraction logic', () => {
         assertEqual(validateArchiveEntries(['../escape.txt']).ok, false);
         assertEqual(validateArchiveEntries(['sub/../../escape.txt']).ok, false);
         assertEqual(validateArchiveEntries(['sub\\escape.txt']).ok, false);
-        assertEqual(validateArchiveEntries(['\\windows\\path']).ok, false);
+        assertEqual(validateArchiveEntries(['\\nested\\path']).ok, false);
         assertEqual(validateArchiveEntries(['bad\x00name.txt']).ok, false);
         assertEqual(validateArchiveEntries(['bad\nname.txt']).ok, false);
         assertEqual(validateArchiveEntries(['a', 'b', 'c'], {maxEntries: 2}).ok, false);
