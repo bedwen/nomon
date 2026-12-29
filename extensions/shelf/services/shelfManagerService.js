@@ -23,6 +23,7 @@ import {
     addItemToShelf,
     clampSlotCount,
     clearShelfItems,
+    formatDropRejectionMessage,
     markMissingFiles,
     moveItemToSlot,
     normalizeOverflowPolicy,
@@ -56,20 +57,33 @@ const WATCHED_KEYS = [
     'persist-items',
 ];
 
+const DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS = 1500;
+
 export class ShelfManagerService {
     constructor(tracker, settings, storage, {
         onStateChanged = null,
+        onDropRejected = null,
         setClipboardText = null,
         setClipboardImage = null,
         openLocalUri = null,
+        nowMs = () => GLib.get_monotonic_time() / 1000,
+        rejectionNotifyCooldownMs = DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS,
     } = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._storage = storage;
         this._onStateChanged = onStateChanged;
+        this._onDropRejected = onDropRejected;
         this._setClipboardText = setClipboardText;
         this._setClipboardImage = setClipboardImage;
         this._openLocalUri = openLocalUri;
+        this._nowMs = typeof nowMs === 'function' ? nowMs : () => GLib.get_monotonic_time() / 1000;
+        this._rejectionNotifyCooldownMs =
+            Number.isFinite(rejectionNotifyCooldownMs) && rejectionNotifyCooldownMs >= 0
+                ? rejectionNotifyCooldownMs
+                : DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS;
+        this._lastRejectionReason = null;
+        this._lastRejectionNotifyAtMs = -Infinity;
 
         this._items = [];
         this._slotCount = clampSlotCount(settings?.get_int?.('slot-count'));
@@ -79,6 +93,7 @@ export class ShelfManagerService {
         this._persistItems = Boolean(settings?.get_boolean?.('persist-items') ?? true);
         this._disposed = false;
         this._seq = 0;
+        this._lastTimestamp = 0;
         this._mutationEpoch = 0;
         this._persistInFlight = false;
         this._persistDirty = false;
@@ -97,6 +112,7 @@ export class ShelfManagerService {
         this._tracker.addCleanup(() => {
             this._disposed = true;
             this._onStateChanged = null;
+            this._onDropRejected = null;
             this._setClipboardText = null;
             this._setClipboardImage = null;
             this._openLocalUri = null;
@@ -115,6 +131,44 @@ export class ShelfManagerService {
     _nextId(prefix = 'item') {
         this._seq += 1;
         return `${prefix}-${Date.now()}-${this._seq}`;
+    }
+
+    _nextTimestamp() {
+        const now = Date.now();
+        this._lastTimestamp = now > this._lastTimestamp ? now : this._lastTimestamp + 1;
+        return this._lastTimestamp;
+    }
+
+    _notifyDropRejected(reason, {suppress = false} = {}) {
+        if (this._disposed || suppress || typeof this._onDropRejected !== 'function')
+            return;
+        const message = formatDropRejectionMessage(reason, {
+            slotCount: this._slotCount,
+            maxImageBytes: this._maxImageBytes,
+        });
+        if (!message)
+            return;
+
+        const now = this._nowMs();
+        if (
+            this._rejectionNotifyCooldownMs > 0 &&
+            this._lastRejectionReason === reason &&
+            (now - this._lastRejectionNotifyAtMs) < this._rejectionNotifyCooldownMs
+        ) {
+            return;
+        }
+
+        this._lastRejectionReason = reason;
+        this._lastRejectionNotifyAtMs = now;
+        try {
+            this._onDropRejected({
+                reason,
+                title: 'Nomon Shelf',
+                message,
+            });
+        } catch {
+            // Ignore notification callback errors
+        }
     }
 
     getState() {
@@ -258,13 +312,15 @@ export class ShelfManagerService {
         }
     }
 
-    async addFileUri(rawUri, slotIndex = -1) {
+    async addFileUri(rawUri, slotIndex = -1, {suppressNotification = false} = {}) {
         if (this._disposed)
             return {ok: false, reason: 'disposed'};
 
         const validated = validateFileUri(rawUri);
-        if (!validated.valid)
+        if (!validated.valid) {
+            this._notifyDropRejected(validated.reason, {suppress: suppressNotification});
             return {ok: false, reason: validated.reason};
+        }
 
         const cancellable = this._tracker.createCancellable();
         let exists = true;
@@ -291,18 +347,22 @@ export class ShelfManagerService {
             uri: validated.uri,
             isDirectory,
             missing: !exists,
-        }, {id: this._nextId('file')});
+        }, {id: this._nextId('file'), now: this._nextTimestamp()});
 
-        if (!created.ok)
+        if (!created.ok) {
+            this._notifyDropRejected(created.reason, {suppress: suppressNotification});
             return created;
+        }
 
         const added = addItemToShelf(this._items, created.item, {
             slotCount: this._slotCount,
             overflowPolicy: this._overflowPolicy,
             targetSlotIndex: slotIndex,
         });
-        if (!added.ok)
+        if (!added.ok) {
+            this._notifyDropRejected(added.reason, {suppress: suppressNotification});
             return {ok: false, reason: added.reason};
+        }
 
         this._mutationEpoch += 1;
         this._items = added.items;
@@ -312,6 +372,33 @@ export class ShelfManagerService {
         return {ok: true, item: added.item};
     }
 
+    async addFileUris(rawUris, slotIndex = -1) {
+        if (this._disposed)
+            return {ok: false, reason: 'disposed', items: [], rejected: []};
+        if (!Array.isArray(rawUris) || rawUris.length === 0)
+            return {ok: false, reason: 'empty', items: [], rejected: []};
+
+        const addedItems = [];
+        const rejected = [];
+        for (let i = 0; i < rawUris.length; i++) {
+            const targetSlot = i === 0 ? slotIndex : -1;
+            const res = await this.addFileUri(rawUris[i], targetSlot, {suppressNotification: true});
+            if (res.ok)
+                addedItems.push(res.item);
+            else
+                rejected.push({uri: rawUris[i], reason: res.reason});
+        }
+
+        if (rejected.length > 0)
+            this._notifyDropRejected(rejected[0].reason);
+
+        return {
+            ok: addedItems.length > 0,
+            items: addedItems,
+            rejected,
+        };
+    }
+
     addText(text, slotIndex = -1) {
         if (this._disposed)
             return {ok: false, reason: 'disposed'};
@@ -319,17 +406,21 @@ export class ShelfManagerService {
         const created = createShelfItem({
             kind: ITEM_KINDS.TEXT,
             text,
-        }, {id: this._nextId('text')});
-        if (!created.ok)
+        }, {id: this._nextId('text'), now: this._nextTimestamp()});
+        if (!created.ok) {
+            this._notifyDropRejected(created.reason);
             return created;
+        }
 
         const added = addItemToShelf(this._items, created.item, {
             slotCount: this._slotCount,
             overflowPolicy: this._overflowPolicy,
             targetSlotIndex: slotIndex,
         });
-        if (!added.ok)
+        if (!added.ok) {
+            this._notifyDropRejected(added.reason);
             return {ok: false, reason: added.reason};
+        }
 
         this._mutationEpoch += 1;
         this._items = added.items;
@@ -344,11 +435,15 @@ export class ShelfManagerService {
             return {ok: false, reason: 'disposed'};
 
         const precheck = validateBase64ImageInput(mimeType, base64Data, this._maxImageBytes);
-        if (!precheck.valid)
+        if (!precheck.valid) {
+            this._notifyDropRejected(precheck.reason);
             return {ok: false, reason: precheck.reason};
+        }
 
-        if (this._overflowPolicy === OVERFLOW_POLICIES.REJECT && this._items.length >= this._slotCount)
+        if (this._overflowPolicy === OVERFLOW_POLICIES.REJECT && this._items.length >= this._slotCount) {
+            this._notifyDropRejected('full');
             return {ok: false, reason: 'full'};
+        }
 
         let bytes;
         try {
@@ -362,11 +457,15 @@ export class ShelfManagerService {
             byteLength: bytes?.length ?? 0,
             maxBytes: this._maxImageBytes,
         });
-        if (!validation.valid)
+        if (!validation.valid) {
+            this._notifyDropRejected(validation.reason);
             return {ok: false, reason: validation.reason};
+        }
 
-        if (!verifyImageMagicBytes(validation.mimeType, bytes))
+        if (!verifyImageMagicBytes(validation.mimeType, bytes)) {
+            this._notifyDropRejected('invalid-image-signature');
             return {ok: false, reason: 'invalid-image-signature'};
+        }
 
         const itemId = this._nextId('img');
         const filename = `${itemId}.${validation.extension}`;
@@ -376,19 +475,25 @@ export class ShelfManagerService {
             imageFile: filename,
             byteLength: bytes.length,
             label,
-        }, {id: itemId, maxImageBytes: this._maxImageBytes});
-        if (!created.ok)
+        }, {id: itemId, now: this._nextTimestamp(), maxImageBytes: this._maxImageBytes});
+        if (!created.ok) {
+            this._notifyDropRejected(created.reason);
             return created;
+        }
 
         const projected = addItemToShelf(this._items, created.item, {
             slotCount: this._slotCount,
             overflowPolicy: this._overflowPolicy,
             targetSlotIndex: slotIndex,
         });
-        if (!projected.ok)
+        if (!projected.ok) {
+            this._notifyDropRejected(projected.reason);
             return {ok: false, reason: projected.reason};
-        if (this._totalImageCacheBytes(projected.items) > MAX_TOTAL_IMAGE_CACHE_BYTES)
+        }
+        if (this._totalImageCacheBytes(projected.items) > MAX_TOTAL_IMAGE_CACHE_BYTES) {
+            this._notifyDropRejected('cache-limit-exceeded');
             return {ok: false, reason: 'cache-limit-exceeded'};
+        }
 
         const cancellable = this._tracker.createCancellable();
         try {
@@ -413,10 +518,12 @@ export class ShelfManagerService {
         });
         if (!added.ok) {
             this._deleteImagesForItems([created.item]);
+            this._notifyDropRejected(added.reason);
             return {ok: false, reason: added.reason};
         }
         if (this._totalImageCacheBytes(added.items) > MAX_TOTAL_IMAGE_CACHE_BYTES) {
             this._deleteImagesForItems([created.item]);
+            this._notifyDropRejected('cache-limit-exceeded');
             return {ok: false, reason: 'cache-limit-exceeded'};
         }
 
@@ -472,10 +579,10 @@ export class ShelfManagerService {
         return true;
     }
 
-    clear() {
+    clear({keepPinned = true} = {}) {
         if (this._disposed)
             return false;
-        const res = clearShelfItems(this._items, {keepPinned: false});
+        const res = clearShelfItems(this._items, {keepPinned: Boolean(keepPinned)});
         if (res.removed.length === 0)
             return true;
         this._mutationEpoch += 1;

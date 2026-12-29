@@ -40,6 +40,7 @@ import {
     clearShelfItems,
     deserializeShelfState,
     findOrphanImageFiles,
+    formatDropRejectionMessage,
     markMissingFiles,
     moveItemToSlot,
     normalizeOverflowPolicy,
@@ -54,6 +55,7 @@ import {OPEN_PREFERENCES_COOLDOWN_MS, ShelfDbusService} from '../extensions/shel
 import {ShelfManagerService} from '../extensions/shelf/services/shelfManagerService.js';
 import {ShelfStorageService} from '../extensions/shelf/services/shelfStorageService.js';
 import {
+    canAcceptShelfDrop,
     computeDropShelfRect,
     computeShelfSlotSignature,
     dispatchDndPayload,
@@ -1764,5 +1766,244 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             islandExtSrc.includes("onMoveItem: (id, slotIndex) => companions?.getService('shelf')?.moveItem(id, slotIndex)"),
             'Island extension.js must wire onMoveItem to ShelfSectionView and ShelfDropOverlay'
         );
+    });
+
+    test('ShelfManagerService.clear() preserves pinned items and cached images, and handles all-pinned shelves gracefully', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-clear-pinned-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            let stateEmits = 0;
+            const fakeSettings = {
+                get_int: key => (key === 'slot-count' ? 5 : 10),
+                get_string: () => 'fifo',
+                get_boolean: () => true,
+            };
+            const manager = new ShelfManagerService(tracker, fakeSettings, storage, {
+                onStateChanged: () => { stateEmits += 1; },
+            });
+
+            const validPng = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+            const pngB64 = GLib.base64_encode(validPng);
+
+            const pinnedText = manager.addText('keep-text').item;
+            const unpinnedText = manager.addText('drop-text').item;
+            const pinnedImg = (await manager.addImageBase64('image/png', pngB64, 'Pinned.png')).item;
+            const unpinnedImg = (await manager.addImageBase64('image/png', pngB64, 'Temp.png')).item;
+
+            assertEqual(manager.togglePin(pinnedText.id), true);
+            assertEqual(manager.togglePin(pinnedImg.id), true);
+
+            const pinnedImgPath = storage.getImagePath(pinnedImg.imageFile);
+            const unpinnedImgPath = storage.getImagePath(unpinnedImg.imageFile);
+            assertEqual(Gio.File.new_for_path(pinnedImgPath).query_exists(null), true);
+            assertEqual(Gio.File.new_for_path(unpinnedImgPath).query_exists(null), true);
+
+            // Default clear() removes only unpinned items and deletes only unpinned cached images
+            assertEqual(manager.clear(), true);
+            await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+
+            const afterClear = manager.getState().items;
+            assertDeepEqual(afterClear.map(i => i.id), [pinnedText.id, pinnedImg.id]);
+            assert(!afterClear.some(i => i.id === unpinnedText.id), 'unpinned text must be removed');
+            assertEqual(Gio.File.new_for_path(pinnedImgPath).query_exists(null), true,
+                'pinned cached image must remain on disk after clear()');
+            assertEqual(Gio.File.new_for_path(unpinnedImgPath).query_exists(null), false,
+                'unpinned cached image must be deleted on clear()');
+
+            // Calling clear() again when all remaining items are pinned is a graceful no-op
+            const emitsBeforeSecondClear = stateEmits;
+            assertEqual(manager.clear(), true);
+            assertDeepEqual(manager.getState().items.map(i => i.id), [pinnedText.id, pinnedImg.id]);
+            assertEqual(stateEmits, emitsBeforeSecondClear,
+                'all-pinned clear() must not emit redundant state changes');
+            assertEqual(Gio.File.new_for_path(pinnedImgPath).query_exists(null), true,
+                'pinned cached image must remain untouched on all-pinned clear()');
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('multi-file drops place first URI at target slot and subsequent URIs via -1 without overwriting on FIFO or reject shelves', async () => {
+        // 1. Pure dispatchers send slotIndex only for the first URI and -1 for subsequent URIs
+        const dndCalls = [];
+        assertEqual(
+            dispatchDndPayload(
+                {kind: 'file', uris: ['file:///tmp/1.txt', 'file:///tmp/2.txt', 'file:///tmp/3.txt']},
+                1,
+                {
+                    onDropFileUri: (uri, slot) => {
+                        dndCalls.push([uri, slot]);
+                        return true;
+                    },
+                }
+            ),
+            true
+        );
+        assertDeepEqual(dndCalls, [
+            ['file:///tmp/1.txt', 1],
+            ['file:///tmp/2.txt', -1],
+            ['file:///tmp/3.txt', -1],
+        ]);
+
+        const internalCalls = [];
+        assertDeepEqual(
+            dispatchInternalDndSource(
+                {text: 'file:///tmp/a.txt\nfile:///tmp/b.txt\nfile:///tmp/c.txt'},
+                2,
+                {
+                    onDropFileUri: (uri, slot) => {
+                        internalCalls.push([uri, slot]);
+                        return true;
+                    },
+                }
+            ),
+            {handled: true, accepted: true}
+        );
+        assertDeepEqual(internalCalls, [
+            ['file:///tmp/a.txt', 2],
+            ['file:///tmp/b.txt', -1],
+            ['file:///tmp/c.txt', -1],
+        ]);
+
+        // 2. End-to-end ShelfManagerService: multi-file drop onto full FIFO shelf preserves all dropped files
+        const tracker = new ResourceTracker();
+        try {
+            let policy = 'fifo';
+            const rejections = [];
+            const fakeSettings = {
+                get_int: key => (key === 'slot-count' ? 3 : 10),
+                get_string: () => policy,
+                get_boolean: key => key !== 'persist-items',
+            };
+            const manager = new ShelfManagerService(tracker, fakeSettings, null, {
+                onDropRejected: info => rejections.push(info),
+            });
+
+            manager.addText('old-1');
+            manager.addText('old-2');
+            manager.addText('old-3');
+
+            const batchRes = await manager.addFileUris(
+                ['file:///tmp/new-1.txt', 'file:///tmp/new-2.txt'],
+                0
+            );
+            assertEqual(batchRes.ok, true);
+            assertEqual(batchRes.items.length, 2);
+            assertEqual(batchRes.rejected.length, 0);
+            const urisAfterFifo = manager.getState().items.map(i => i.uri ?? i.text);
+            assert(urisAfterFifo.includes('file:///tmp/new-1.txt'), 'first dropped file must not be overwritten');
+            assert(urisAfterFifo.includes('file:///tmp/new-2.txt'), 'second dropped file must be placed in shelf');
+            assertEqual(urisAfterFifo[0], 'file:///tmp/new-1.txt', 'first dropped file should occupy target slot 0');
+            assertEqual(rejections.length, 0);
+
+            // 3. Reject policy: multi-file drop exceeding capacity adds what fits and notifies once for overflow
+            policy = 'reject';
+            const rejectManager = new ShelfManagerService(tracker, fakeSettings, null, {
+                onDropRejected: info => rejections.push(info),
+            });
+            rejectManager.addText('existing-1');
+            rejectManager.addText('existing-2');
+            const partialRes = await rejectManager.addFileUris(
+                ['file:///tmp/fit.txt', 'file:///tmp/overflow.txt'],
+                0
+            );
+            assertEqual(partialRes.ok, true);
+            assertEqual(partialRes.items.length, 1);
+            assertEqual(partialRes.rejected.length, 1);
+            assertEqual(partialRes.rejected[0].reason, 'full');
+            assertEqual(rejections.length, 1);
+            assertEqual(rejections[0].reason, 'full');
+            assert(rejections[0].message.includes('3/3'), 'rejection message should mention capacity');
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('canAcceptShelfDrop(), formatDropRejectionMessage(), and drop-rejection feedback cover full/size limits and UI contracts', async () => {
+        // Pure canAcceptShelfDrop predicate
+        assertEqual(canAcceptShelfDrop(null), false);
+        assertEqual(canAcceptShelfDrop({available: false, slotCount: 3, overflowPolicy: 'fifo', items: []}), false);
+        assertEqual(canAcceptShelfDrop({available: true, slotCount: 3, overflowPolicy: 'fifo', items: [1, 2, 3]}), true);
+        assertEqual(canAcceptShelfDrop({available: true, slotCount: 3, overflowPolicy: 'reject', items: [1, 2]}), true);
+        assertEqual(canAcceptShelfDrop({available: true, slotCount: 3, overflowPolicy: 'reject', items: [1, 2, 3]}), false);
+        assertEqual(
+            canAcceptShelfDrop({available: true, slotCount: 3, overflowPolicy: 'reject', items: [1, 2, 3]}, {isInternalMove: true}),
+            true
+        );
+
+        // Pure rejection message formatting
+        assert(formatDropRejectionMessage('full', {slotCount: 5}).includes('5/5'));
+        assert(formatDropRejectionMessage('image-too-large', {maxImageBytes: 4 * 1024 * 1024}).includes('4.0 MB'));
+        assert(formatDropRejectionMessage('text-too-large').includes('256 KB'));
+        assert(formatDropRejectionMessage('cache-limit-exceeded').includes('cache'));
+        assertEqual(formatDropRejectionMessage('disposed'), null);
+        assertEqual(formatDropRejectionMessage('empty-text'), null);
+
+        // ShelfManagerService notifies on full shelf, oversized text, oversized image, and deduplicates within cooldown
+        const tracker = new ResourceTracker();
+        try {
+            let fakeNow = 1000;
+            const notifications = [];
+            const fakeSettings = {
+                get_int: key => (key === 'slot-count' ? 3 : 1),
+                get_string: () => 'reject',
+                get_boolean: key => key !== 'persist-items',
+            };
+            const manager = new ShelfManagerService(tracker, fakeSettings, null, {
+                onDropRejected: info => notifications.push(info),
+                nowMs: () => fakeNow,
+                rejectionNotifyCooldownMs: 1500,
+            });
+
+            // Oversized text triggers user-visible feedback
+            assertEqual(manager.addText('X'.repeat(MAX_TEXT_BYTES + 16)).ok, false);
+            assertEqual(notifications.length, 1);
+            assertEqual(notifications[0].reason, 'text-too-large');
+
+            // Oversized image triggers user-visible feedback
+            const oversizedB64 = 'A'.repeat(2 * 1024 * 1024);
+            assertEqual((await manager.addImageBase64('image/png', oversizedB64, 'Big.png')).ok, false);
+            assertEqual(notifications.length, 2);
+            assertEqual(notifications[1].reason, 'image-too-large');
+
+            // Fill shelf to 3/3 under reject policy; consecutive full rejections coalesce within cooldown
+            assertEqual(manager.addText('one').ok, true);
+            assertEqual(manager.addText('two').ok, true);
+            assertEqual(manager.addText('three').ok, true);
+            assertEqual(manager.addText('four').ok, false);
+            assertEqual(manager.addText('five').ok, false);
+            assertEqual(notifications.length, 3, 'rapid identical full rejections should be coalesced');
+            assertEqual(notifications[2].reason, 'full');
+
+            // After cooldown elapses, another full rejection notifies again
+            fakeNow += 2000;
+            assertEqual(manager.addText('six').ok, false);
+            assertEqual(notifications.length, 4);
+            assertEqual(notifications[3].reason, 'full');
+        } finally {
+            tracker.dispose();
+        }
+
+        // UI & extension source contracts for rejected drop highlights and Main.notify wiring
+        const shelfExtSrc = readRepoFile('extensions', 'shelf', 'extension.js');
+        const overlaySrc = readRepoFile('extensions', 'island', 'ui', 'shelfDropOverlay.js');
+        const sectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        const cssSrc = readRepoFile('extensions', 'island', 'stylesheet.css');
+
+        assert(shelfExtSrc.includes('Main.notify(') && shelfExtSrc.includes('onDropRejected'),
+            'extensions/shelf/extension.js must wire onDropRejected to Main.notify');
+        assert(overlaySrc.includes('canAcceptShelfDrop(') && overlaySrc.includes('DND.DragMotionResult.NO_DROP'),
+            'ShelfDropOverlay must reject full reject-policy drag-over with NO_DROP');
+        assert(overlaySrc.includes('nomon-island-shelf-drop-slot-rejected'),
+            'ShelfDropOverlay must distinguish rejected full targets from valid drop highlights');
+        assert(sectionSrc.includes('canAcceptShelfDrop(') && sectionSrc.includes('DND.DragMotionResult.NO_DROP'),
+            'ShelfSectionView must reject full reject-policy drag-over with NO_DROP');
+        assert(cssSrc.includes('.nomon-island-shelf-drop-slot-rejected'),
+            'Island stylesheet.css must style rejected Shelf drop targets');
     });
 });

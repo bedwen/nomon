@@ -18,6 +18,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {sanitizeCssUrl} from '../logic/artUrlLogic.js';
 import {
+    canAcceptShelfDrop,
     clampShelfSlotCount,
     computeShelfSlotSignature,
     DEFAULT_SHELF_SLOTS,
@@ -90,6 +91,7 @@ export class ShelfSectionView {
         };
         this._expandedVisible = false;
         this._hoveredDropSlot = -1;
+        this._isInternalDragOver = false;
         this._renderedSlotCount = 0;
         this._slotPool = [];
         this._slotActors = [];
@@ -144,7 +146,7 @@ export class ShelfSectionView {
         this._clearBtn = new St.Button({
             style_class: 'nomon-island-shelf-clear-btn',
             label: 'Clear',
-            accessible_name: 'Clear all shelf items',
+            accessible_name: 'Clear unpinned shelf items',
             reactive: true,
             can_focus: true,
             visible: false,
@@ -196,16 +198,20 @@ export class ShelfSectionView {
 
     _createDropDelegate(defaultSlotIndex = -1) {
         return {
-            handleDragOver: (_source, _actor, x) => {
+            handleDragOver: (source, _actor, x) => {
                 if (!this._isAlive() || !this._state.available)
                     return DND.DragMotionResult.CONTINUE;
+                const isInternalMove = Boolean(source?._shelfItem);
                 let idx = defaultSlotIndex;
                 if (idx < 0 && isActorAlive(this._slotsRow)) {
                     const [rowX] = this._slotsRow.get_transformed_position?.() ?? [0];
                     const rowW = this._slotsRow.width ?? 0;
                     idx = resolveSlotIndexAtX(rowX + x, rowX, rowW, this._state.slotCount);
                 }
+                this._isInternalDragOver = isInternalMove;
                 this.setHoveredDropSlot(idx);
+                if (!canAcceptShelfDrop(this._state, {isInternalMove}))
+                    return DND.DragMotionResult.NO_DROP;
                 return DND.DragMotionResult.COPY_DROP;
             },
             acceptDrop: (source, _actor, x) => {
@@ -254,6 +260,8 @@ export class ShelfSectionView {
         const next = Number.isInteger(slotIndex) && slotIndex >= 0 && slotIndex < this._state.slotCount
             ? slotIndex
             : -1;
+        if (next < 0)
+            this._isInternalDragOver = false;
         if (this._hoveredDropSlot === next)
             return;
         this._hoveredDropSlot = next;
@@ -263,14 +271,23 @@ export class ShelfSectionView {
     }
 
     _syncDropHighlights() {
+        const canAccept = canAcceptShelfDrop(this._state, {
+            isInternalMove: this._isInternalDragOver,
+        });
         for (let i = 0; i < this._slotActors.length; i++) {
             const actor = this._slotActors[i];
             if (!isActorAlive(actor))
                 continue;
-            if (i === this._hoveredDropSlot)
+            if (i === this._hoveredDropSlot && canAccept) {
                 actor.add_style_class_name('nomon-island-shelf-drop-slot-hover');
-            else
+                actor.remove_style_class_name('nomon-island-shelf-drop-slot-rejected');
+            } else if (i === this._hoveredDropSlot && !canAccept) {
                 actor.remove_style_class_name('nomon-island-shelf-drop-slot-hover');
+                actor.add_style_class_name('nomon-island-shelf-drop-slot-rejected');
+            } else {
+                actor.remove_style_class_name('nomon-island-shelf-drop-slot-hover');
+                actor.remove_style_class_name('nomon-island-shelf-drop-slot-rejected');
+            }
         }
     }
 
@@ -312,7 +329,7 @@ export class ShelfSectionView {
         const nextCountText = `${this._state.items.length}/${this._state.slotCount}`;
         if (!isObjectDisposed(this._countLabel) && this._countLabel.text !== nextCountText)
             this._countLabel.text = nextCountText;
-        const nextClearVisible = this._state.items.length > 0;
+        const nextClearVisible = this._state.items.some(item => !item?.pinned);
         if (!isObjectDisposed(this._clearBtn) && this._clearBtn.visible !== nextClearVisible)
             this._clearBtn.visible = nextClearVisible;
 
