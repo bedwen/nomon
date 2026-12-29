@@ -52,6 +52,10 @@ export const AUTO_TILE_KEYBINDING_KEYS = Object.freeze([
     Object.freeze({action: 'resize-grow-height', key: 'resize-grow-height', label: 'Grow Tiled Window Height'}),
     Object.freeze({action: 'resize-shrink-height', key: 'resize-shrink-height', label: 'Shrink Tiled Window Height'}),
     Object.freeze({action: 'equalize-splits', key: 'equalize-splits', label: 'Equalize Split Ratios'}),
+    Object.freeze({action: 'focus-left', key: 'focus-left', label: 'Focus Window Left'}),
+    Object.freeze({action: 'focus-right', key: 'focus-right', label: 'Focus Window Right'}),
+    Object.freeze({action: 'focus-up', key: 'focus-up', label: 'Focus Window Up'}),
+    Object.freeze({action: 'focus-down', key: 'focus-down', label: 'Focus Window Down'}),
 ]);
 
 export const DEFAULT_SPLIT_RATIO = 0.5;

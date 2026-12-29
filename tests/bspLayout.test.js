@@ -286,7 +286,7 @@ describe('bspLayout: reconciliation & edge cases', () => {
     });
 
     test('AUTO_TILE_KEYBINDING_KEYS exports all expected auto-tiling actions', () => {
-        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 13);
+        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 17);
         const keys = AUTO_TILE_KEYBINDING_KEYS.map(entry => entry.key);
         assert(keys.includes('toggle-auto-tile'));
         assert(keys.includes('toggle-floating'));
@@ -301,6 +301,25 @@ describe('bspLayout: reconciliation & edge cases', () => {
         assert(keys.includes('resize-grow-height'));
         assert(keys.includes('resize-shrink-height'));
         assert(keys.includes('equalize-splits'));
+        assert(keys.includes('focus-left'));
+        assert(keys.includes('focus-right'));
+        assert(keys.includes('focus-up'));
+        assert(keys.includes('focus-down'));
+    });
+
+    test('findNeighborLeaf resolves four-way directional focus targets in a 2x2 grid', () => {
+        const rects = new Map([
+            [1, {x: 0, y: 0, width: 500, height: 400}],
+            [2, {x: 510, y: 0, width: 500, height: 400}],
+            [3, {x: 0, y: 410, width: 500, height: 400}],
+            [4, {x: 510, y: 410, width: 500, height: 400}],
+        ]);
+        assertEqual(findNeighborLeaf(rects, 1, SWAP_DIRECTIONS.RIGHT), 2);
+        assertEqual(findNeighborLeaf(rects, 1, SWAP_DIRECTIONS.DOWN), 3);
+        assertEqual(findNeighborLeaf(rects, 1, SWAP_DIRECTIONS.LEFT), null);
+        assertEqual(findNeighborLeaf(rects, 1, SWAP_DIRECTIONS.UP), null);
+        assertEqual(findNeighborLeaf(rects, 4, SWAP_DIRECTIONS.LEFT), 3);
+        assertEqual(findNeighborLeaf(rects, 4, SWAP_DIRECTIONS.UP), 2);
     });
 
     test('shouldScheduleAutoTileRelayout filters disabled mode, inactive workspaces, and ineligible windows', () => {

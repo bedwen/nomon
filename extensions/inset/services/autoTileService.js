@@ -29,6 +29,7 @@ import {
     createLeaf,
     equalizeSplitRatios,
     findNeighborLeaf,
+    listLeafIds,
     reconcileTree,
     removeLeaf,
     rotateSplitForLeaf,
@@ -1120,6 +1121,14 @@ export class AutoTileService {
             return this.resizeFocusedSplit(SPLIT_ORIENTATIONS.VERTICAL, -DEFAULT_SPLIT_RATIO_STEP);
         case 'equalize-splits':
             return this.equalizeFocusedTreeSplits();
+        case 'focus-left':
+            return this.focusNeighbor(SWAP_DIRECTIONS.LEFT);
+        case 'focus-right':
+            return this.focusNeighbor(SWAP_DIRECTIONS.RIGHT);
+        case 'focus-up':
+            return this.focusNeighbor(SWAP_DIRECTIONS.UP);
+        case 'focus-down':
+            return this.focusNeighbor(SWAP_DIRECTIONS.DOWN);
         default:
             return false;
         }
@@ -1295,6 +1304,57 @@ export class AutoTileService {
         return true;
     }
 
+    focusNeighbor(direction) {
+        if (this._tracker.disposed || !this.isEnabled())
+            return false;
+
+        const context = this._getFocusedTreeContext();
+        if (!context || !context.workspace || isObjectDisposed(context.workspace))
+            return false;
+
+        const leafIds = listLeafIds(context.tree);
+        if (leafIds.length < 2)
+            return false;
+
+        const gaps = this._readGapSettings();
+        const layoutInfo = this._getMonitorLayoutInfo(context.monitorIndex, gaps);
+        if (!layoutInfo)
+            return false;
+
+        const rects = computeBspRects(context.tree, layoutInfo.innerRect, layoutInfo.innerGap);
+        const neighborId = findNeighborLeaf(rects, context.focusedId, direction);
+        if (neighborId === null)
+            return false;
+
+        let targetWindow = null;
+        let windows = [];
+        try {
+            windows = context.workspace.list_windows() ?? [];
+        } catch {
+            return false;
+        }
+        for (const win of windows) {
+            if (!win || isObjectDisposed(win))
+                continue;
+            if (getWindowId(win) === neighborId) {
+                targetWindow = win;
+                break;
+            }
+        }
+
+        if (!targetWindow || isObjectDisposed(targetWindow))
+            return false;
+
+        try {
+            if (targetWindow.minimized)
+                return false;
+            targetWindow.activate(global.get_current_time?.() ?? 0);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     _getFocusedTreeContext() {
         const focused = this._getFocusedWindow();
         if (!focused || isObjectDisposed(focused))
@@ -1323,6 +1383,6 @@ export class AutoTileService {
         if (!tree)
             return null;
 
-        return {key, tree, focusedId, monitorIndex};
+        return {key, tree, focusedId, monitorIndex, workspace};
     }
 }
