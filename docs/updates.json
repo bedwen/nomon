@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "Focus",
+    "description": "Extend active or paused focus sessions by +5m directly from the Focus app, capsule, or Island controls, and export your local session history as CSV or JSON from the Statistics view.",
+    "pr": 130
+  },
+  {
+    "date": "2026-12-29",
     "title": "Island",
     "description": "Reduced laptop GPU power usage during background media playback by replacing the continuous ambient animation loop with a static tint, fixed oversized Island rendering on 1x primary monitors in mixed-DPI multi-monitor setups, and ensured GNOME Shell's top panel visibility and Quick Settings alignment restore cleanly when disabling or locking the screen.",
     "pr": 128
