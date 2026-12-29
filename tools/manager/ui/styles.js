@@ -271,6 +271,16 @@ window.nomon-manager-window .nomon-manager-error-body {
     font-size: 8.5pt;
 }
 
+.nomon-manager-error-actions {
+    margin-top: 4px;
+}
+
+.nomon-manager-error-action-btn {
+    min-height: 26px;
+    padding: 3px 10px;
+    font-size: 8.5pt;
+}
+
 .nomon-manager-section-label {
     color: ${colors.inkMuted};
     font-size: 8.5pt;

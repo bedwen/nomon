@@ -672,6 +672,7 @@ export function mergeAndSortExtensions(
         const shellVersion = shellInfo ? unpackVariant(shellInfo.version) : null;
         const shellVersionName = shellInfo ? unpackVariant(shellInfo['version-name']) : null;
         const hasPrefs = Boolean(shellInfo ? unpackVariant(shellInfo.hasPrefs) : false);
+        const shellEnabled = Boolean(shellInfo ? unpackVariant(shellInfo.enabled) : false);
 
         const name = (typeof repoMeta?.name === 'string' && repoMeta.name.trim()) ||
             (typeof shellName === 'string' && shellName.trim()) ||
@@ -716,6 +717,7 @@ export function mergeAndSortExtensions(
             installedOnDisk: entry.installedOnDisk,
             hasUpdate,
             hasPrefs,
+            enabled: Boolean(status.isActive || shellEnabled),
             status,
         });
     }
