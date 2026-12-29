@@ -66,6 +66,35 @@ export function resolveCapsulePresentation({
 }
 
 /**
+ * Resolves the explicit height for the Focus capsule when docked beside a
+ * compact Nomon Island pill so both capsules align vertically edge-to-edge.
+ * Returns `null` in expanded or standalone modes to use natural CSS height.
+ *
+ * @param {object} params
+ * @param {string} params.mode
+ * @param {{height?: number, expanded?: boolean}|null} [params.anchor=null]
+ * @param {number} [params.scaleFactor=1]
+ * @returns {number|null}
+ */
+export function resolveCompanionCapsuleHeight({
+    mode,
+    anchor = null,
+    scaleFactor = 1,
+} = {}) {
+    if (
+        mode !== FOCUS_PRESENTATION_MODES.COMPANION ||
+        !anchor ||
+        anchor.expanded ||
+        !Number.isFinite(anchor.height) ||
+        anchor.height <= 0
+    ) {
+        return null;
+    }
+    const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+    return Math.max(Math.round(24 * safeScale), Math.round(anchor.height));
+}
+
+/**
  * Computes screen coordinates for the Focus capsule in companion or standalone mode.
  *
  * @param {object} params

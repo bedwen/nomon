@@ -51,6 +51,7 @@ import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
     resolveCapsulePresentation,
+    resolveCompanionCapsuleHeight,
 } from '../extensions/focus/logic/focusGeometryLogic.js';
 import {
     BREAK_ALERT_MODES,
@@ -1725,5 +1726,39 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
         assert(focusWindowSrc.includes('Run Setup Wizard'), 'focusWindow.js must expose Run Setup Wizard menu item');
         assert(setupDialogSrc.includes('Adw.Dialog'), 'focusSetupDialog.js must use Libadwaita Adw.Dialog');
         assert(setupDialogSrc.includes('Skip') && setupDialogSrc.includes('Done'), 'focusSetupDialog.js must provide Skip and Done actions');
+    });
+});
+
+describe('Focus companion capsule height matching', () => {
+    test('resolveCompanionCapsuleHeight matches compact Island height and respects clamps', async () => {
+        assertEqual(resolveCompanionCapsuleHeight({
+            mode: FOCUS_PRESENTATION_MODES.COMPANION,
+            anchor: {height: 32, expanded: false},
+            scaleFactor: 1,
+        }), 32);
+        assertEqual(resolveCompanionCapsuleHeight({
+            mode: FOCUS_PRESENTATION_MODES.COMPANION,
+            anchor: {height: 12, expanded: false},
+            scaleFactor: 1,
+        }), 24);
+        assertEqual(resolveCompanionCapsuleHeight({
+            mode: FOCUS_PRESENTATION_MODES.COMPANION,
+            anchor: {height: 30, expanded: false},
+            scaleFactor: 2,
+        }), 48);
+        assertEqual(resolveCompanionCapsuleHeight({
+            mode: FOCUS_PRESENTATION_MODES.COMPANION,
+            anchor: {height: 320, expanded: true},
+            scaleFactor: 1,
+        }), null);
+        assertEqual(resolveCompanionCapsuleHeight({
+            mode: FOCUS_PRESENTATION_MODES.STANDALONE,
+            anchor: {height: 32, expanded: false},
+            scaleFactor: 1,
+        }), null);
+
+        const viewSrc = await readTextFile('extensions/focus/ui/focusCapsuleView.js');
+        assert(viewSrc.includes('resolveCompanionCapsuleHeight('), 'FocusCapsuleView must call resolveCompanionCapsuleHeight()');
+        assert(viewSrc.includes('this._container.set_height(desiredActorHeight)'), 'FocusCapsuleView must sync explicit actor height');
     });
 });

@@ -27,10 +27,11 @@ import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
     resolveCapsulePresentation,
+    resolveCompanionCapsuleHeight,
 } from '../logic/focusGeometryLogic.js';
 
 const FALLBACK_WIDTH = 128;
-const FALLBACK_HEIGHT = 30;
+const FALLBACK_HEIGHT = 32;
 const ENTER_SLIDE_PX = 10;
 
 export class FocusCapsuleView {
@@ -54,6 +55,7 @@ export class FocusCapsuleView {
         this._lastMode = FOCUS_PRESENTATION_MODES.STANDALONE;
         this._lastX = null;
         this._lastY = null;
+        this._appliedHeight = -1;
         this._timerState = {
             status: FOCUS_STATUS.IDLE,
             phase: FOCUS_PHASES.FOCUS,
@@ -430,13 +432,28 @@ export class FocusCapsuleView {
             return;
 
         const {width, height, scaleFactor} = this._measureSize();
+        const targetHeight = resolveCompanionCapsuleHeight({
+            mode: this._lastMode,
+            anchor: this._hostState.anchor,
+            scaleFactor,
+        });
+        const desiredActorHeight = targetHeight ?? -1;
+        if (this._appliedHeight !== desiredActorHeight) {
+            this._appliedHeight = desiredActorHeight;
+            try {
+                this._container.set_height(desiredActorHeight);
+            } catch {
+                // Ignore if actor does not support set_height
+            }
+        }
+        const effectiveHeight = targetHeight ?? height;
         const panelHeight = Main.panel?.visible ? Math.round(Main.panel.height || 0) : 0;
         const pos = computeCapsulePosition({
             mode: this._lastMode,
             monitor,
             anchor: this._hostState.anchor,
             capsuleWidth: width,
-            capsuleHeight: height,
+            capsuleHeight: effectiveHeight,
             topMargin: this._settings.get_int('top-margin'),
             panelHeight,
             scaleFactor,

@@ -4,8 +4,8 @@
     background-color: #0a0a0c;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 999px;
-    padding: 4px 8px 4px 10px;
-    spacing: 6px;
+    padding: 2px 6px 2px 10px;
+    spacing: 5px;
 }
 
 .nomon-focus-capsule-paused {
@@ -16,7 +16,7 @@
     background-color: transparent;
     border: none;
     border-radius: 999px;
-    padding: 2px 4px;
+    padding: 1px 4px;
     transition-duration: 120ms;
 }
 
@@ -70,9 +70,9 @@
     background-color: rgba(255, 255, 255, 0.09);
     color: #f5f5f7;
     border-radius: 999px;
-    min-width: 22px;
-    min-height: 22px;
-    padding: 4px;
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px;
     transition-duration: 120ms;
 }
 
@@ -100,15 +100,15 @@
 }
 
 .nomon-focus-icon {
-    icon-size: 13px;
+    icon-size: 12px;
 }
 
 .nomon-focus-extend-btn {
     background-color: rgba(255, 255, 255, 0.09);
     color: #f5f5f7;
     border-radius: 999px;
-    min-height: 22px;
-    padding: 2px 7px;
+    min-height: 20px;
+    padding: 1px 6px;
     font-size: 7.5pt;
     font-weight: 600;
     font-feature-settings: "tnum";

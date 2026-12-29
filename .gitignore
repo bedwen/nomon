@@ -13,8 +13,9 @@ gschemas.compiled
 *.bak
 .sentry-native/
 
-# Local environment variables and secrets
+# Local environment variables, notes, and secrets
 .env
+TODO.md
 
 # Documentation & local agent rules (only tracked Markdown files are allowed)
 *.md
