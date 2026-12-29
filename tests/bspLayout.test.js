@@ -18,14 +18,21 @@ import {readTextFile} from '../shared/async.js';
 
 import {
     AUTO_TILE_KEYBINDING_KEYS,
+    DEFAULT_SPLIT_RATIO,
+    DEFAULT_SPLIT_RATIO_STEP,
+    MAX_SPLIT_RATIO,
+    MIN_SPLIT_RATIO,
     MIN_SPLIT_TILE_HEIGHT,
     MIN_SPLIT_TILE_WIDTH,
     SPLIT_ORIENTATIONS,
     SWAP_DIRECTIONS,
+    adjustSplitRatio,
     chooseSplitOrientation,
     computeBspRects,
     containsLeaf,
     createLeaf,
+    createSplit,
+    equalizeSplitRatios,
     findNeighborLeaf,
     insertLeaf,
     listLeafIds,
@@ -279,7 +286,7 @@ describe('bspLayout: reconciliation & edge cases', () => {
     });
 
     test('AUTO_TILE_KEYBINDING_KEYS exports all expected auto-tiling actions', () => {
-        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 8);
+        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 13);
         const keys = AUTO_TILE_KEYBINDING_KEYS.map(entry => entry.key);
         assert(keys.includes('toggle-auto-tile'));
         assert(keys.includes('toggle-floating'));
@@ -289,6 +296,11 @@ describe('bspLayout: reconciliation & edge cases', () => {
         assert(keys.includes('swap-right'));
         assert(keys.includes('swap-up'));
         assert(keys.includes('swap-down'));
+        assert(keys.includes('resize-grow-width'));
+        assert(keys.includes('resize-shrink-width'));
+        assert(keys.includes('resize-grow-height'));
+        assert(keys.includes('resize-shrink-height'));
+        assert(keys.includes('equalize-splits'));
     });
 
     test('shouldScheduleAutoTileRelayout filters disabled mode, inactive workspaces, and ineligible windows', () => {
@@ -360,5 +372,218 @@ describe('bspLayout: reconciliation & edge cases', () => {
             'AutoTileService must watch windowManager map + first-frame for Wayland windows that launch maximized');
         assert(autoTileSrc.includes('_cancelConfirmTimer()'),
             'AutoTileService must cancel pending post-unmaximize confirm timers when disabled or destroyed');
+    });
+});
+
+describe('bspLayout: split ratio resizing and equalization', () => {
+    test('adjustSplitRatio grows and shrinks first vs second child consistently', () => {
+        const tree = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createLeaf(2),
+            DEFAULT_SPLIT_RATIO
+        );
+
+        // Positive delta on first child increases ratio and widens leaf 1
+        const growFirst = adjustSplitRatio(tree, 1, SPLIT_ORIENTATIONS.HORIZONTAL, 0.05);
+        assertEqual(growFirst.ratio, 0.55);
+        const growFirstRects = computeBspRects(growFirst, AREA, 10);
+        const baseRects = computeBspRects(tree, AREA, 10);
+        assert(growFirstRects.get(1).width > baseRects.get(1).width);
+        assert(growFirstRects.get(2).width < baseRects.get(2).width);
+
+        // Negative delta on first child decreases ratio and narrows leaf 1
+        const shrinkFirst = adjustSplitRatio(tree, 1, SPLIT_ORIENTATIONS.HORIZONTAL, -0.05);
+        assertEqual(shrinkFirst.ratio, 0.45);
+        const shrinkFirstRects = computeBspRects(shrinkFirst, AREA, 10);
+        assert(shrinkFirstRects.get(1).width < baseRects.get(1).width);
+
+        // Positive delta on second child decreases ratio so leaf 2 grows wider
+        const growSecond = adjustSplitRatio(tree, 2, SPLIT_ORIENTATIONS.HORIZONTAL, 0.05);
+        assertEqual(growSecond.ratio, 0.45);
+        const growSecondRects = computeBspRects(growSecond, AREA, 10);
+        assert(growSecondRects.get(2).width > baseRects.get(2).width);
+        assert(growSecondRects.get(1).width < baseRects.get(1).width);
+
+        // Negative delta on second child increases ratio so leaf 2 shrinks
+        const shrinkSecond = adjustSplitRatio(tree, 2, SPLIT_ORIENTATIONS.HORIZONTAL, -0.05);
+        assertEqual(shrinkSecond.ratio, 0.55);
+        const shrinkSecondRects = computeBspRects(shrinkSecond, AREA, 10);
+        assert(shrinkSecondRects.get(2).width < baseRects.get(2).width);
+
+        // Vertical split grows and shrinks height symmetrically
+        const vTree = createSplit(
+            SPLIT_ORIENTATIONS.VERTICAL,
+            createLeaf(1),
+            createLeaf(2),
+            DEFAULT_SPLIT_RATIO
+        );
+        assertEqual(adjustSplitRatio(vTree, 1, SPLIT_ORIENTATIONS.VERTICAL, 0.1).ratio, 0.6);
+        assertEqual(adjustSplitRatio(vTree, 2, SPLIT_ORIENTATIONS.VERTICAL, 0.1).ratio, 0.4);
+    });
+
+    test('adjustSplitRatio walks up past opposite-orientation ancestors to the nearest matching split', () => {
+        // Horizontal root: leaf 1 on left, vertical split (leaf 2 top, leaf 3 bottom) on right
+        const tree = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createSplit(
+                SPLIT_ORIENTATIONS.VERTICAL,
+                createLeaf(2),
+                createLeaf(3),
+                0.5
+            ),
+            0.5
+        );
+
+        // Growing width of leaf 3 skips its immediate vertical parent and adjusts the horizontal root
+        // Leaf 3 is in root.second, so positive delta decreases root.ratio (0.5 -> 0.45)
+        const widerRight = adjustSplitRatio(tree, 3, SPLIT_ORIENTATIONS.HORIZONTAL, DEFAULT_SPLIT_RATIO_STEP);
+        assertEqual(widerRight.ratio, 0.45);
+        assertEqual(widerRight.second.ratio, 0.5);
+
+        // Growing height of leaf 3 adjusts its immediate vertical parent (leaf 3 is second -> 0.5 -> 0.45)
+        const tallerBottom = adjustSplitRatio(tree, 3, SPLIT_ORIENTATIONS.VERTICAL, DEFAULT_SPLIT_RATIO_STEP);
+        assertEqual(tallerBottom.ratio, 0.5);
+        assertEqual(tallerBottom.second.ratio, 0.45);
+
+        // Nested same-orientation splits: only the nearest matching ancestor is adjusted
+        const nestedH = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createSplit(
+                SPLIT_ORIENTATIONS.HORIZONTAL,
+                createLeaf(2),
+                createLeaf(3),
+                0.5
+            ),
+            0.5
+        );
+        const adjustedNested = adjustSplitRatio(nestedH, 2, SPLIT_ORIENTATIONS.HORIZONTAL, 0.1);
+        assertEqual(adjustedNested.ratio, 0.5);
+        assertEqual(adjustedNested.second.ratio, 0.6);
+    });
+
+    test('adjustSplitRatio clamps at MIN_SPLIT_RATIO (0.15) and MAX_SPLIT_RATIO (0.85)', () => {
+        const tree = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createLeaf(2),
+            0.8
+        );
+
+        const atMax = adjustSplitRatio(tree, 1, SPLIT_ORIENTATIONS.HORIZONTAL, 0.2);
+        assertEqual(atMax.ratio, MAX_SPLIT_RATIO);
+
+        // Growing again when already at MAX_SPLIT_RATIO is a no-op returning the original root
+        const stillAtMax = adjustSplitRatio(atMax, 1, SPLIT_ORIENTATIONS.HORIZONTAL, 0.05);
+        assertEqual(stillAtMax, atMax);
+
+        const nearMin = createSplit(
+            SPLIT_ORIENTATIONS.VERTICAL,
+            createLeaf(1),
+            createLeaf(2),
+            0.2
+        );
+        const atMin = adjustSplitRatio(nearMin, 1, SPLIT_ORIENTATIONS.VERTICAL, -0.2);
+        assertEqual(atMin.ratio, MIN_SPLIT_RATIO);
+
+        const stillAtMin = adjustSplitRatio(atMin, 1, SPLIT_ORIENTATIONS.VERTICAL, -0.05);
+        assertEqual(stillAtMin, atMin);
+    });
+
+    test('adjustSplitRatio returns original root unchanged on no-op cases and preserves immutability', () => {
+        assertEqual(adjustSplitRatio(null, 1, SPLIT_ORIENTATIONS.HORIZONTAL, 0.05), null);
+
+        const single = createLeaf(1);
+        assertEqual(adjustSplitRatio(single, 1, SPLIT_ORIENTATIONS.HORIZONTAL, 0.05), single);
+
+        const hOnly = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createLeaf(2),
+            0.5
+        );
+
+        // Missing leaf
+        assertEqual(adjustSplitRatio(hOnly, 99, SPLIT_ORIENTATIONS.HORIZONTAL, 0.05), hOnly);
+        // No matching split orientation ancestor
+        assertEqual(adjustSplitRatio(hOnly, 1, SPLIT_ORIENTATIONS.VERTICAL, 0.05), hOnly);
+        // Zero or non-finite delta
+        assertEqual(adjustSplitRatio(hOnly, 1, SPLIT_ORIENTATIONS.HORIZONTAL, 0), hOnly);
+        assertEqual(adjustSplitRatio(hOnly, 1, SPLIT_ORIENTATIONS.HORIZONTAL, NaN), hOnly);
+        // Invalid orientation
+        assertEqual(adjustSplitRatio(hOnly, 1, 'diagonal', 0.05), hOnly);
+
+        // Immutability check: original tree and nested subtrees must not be mutated
+        const original = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(2), createLeaf(3), 0.6),
+            0.4
+        );
+        const updated = adjustSplitRatio(original, 2, SPLIT_ORIENTATIONS.VERTICAL, 0.1);
+        assert(updated !== original);
+        assert(updated.second !== original.second);
+        assertEqual(original.ratio, 0.4);
+        assertEqual(original.second.ratio, 0.6);
+        assertEqual(updated.ratio, 0.4);
+        assertEqual(updated.second.ratio, 0.7);
+        // Untouched sibling subtree shares reference
+        assertEqual(updated.first, original.first);
+    });
+
+    test('equalizeSplitRatios recursively resets all split ratios to 0.5 immutably', () => {
+        assertEqual(equalizeSplitRatios(null), null);
+
+        const single = createLeaf(1);
+        assertEqual(equalizeSplitRatios(single), single);
+
+        const uneven = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(1), createLeaf(2), 0.75),
+            createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(3), createLeaf(4), 0.25),
+            0.65
+        );
+
+        const equalized = equalizeSplitRatios(uneven);
+        assert(equalized !== uneven);
+        assertEqual(equalized.ratio, DEFAULT_SPLIT_RATIO);
+        assertEqual(equalized.first.ratio, DEFAULT_SPLIT_RATIO);
+        assertEqual(equalized.second.ratio, DEFAULT_SPLIT_RATIO);
+
+        // Original tree remains untouched
+        assertEqual(uneven.ratio, 0.65);
+        assertEqual(uneven.first.ratio, 0.75);
+        assertEqual(uneven.second.ratio, 0.25);
+
+        // Equalizing an already-equalized tree returns the same root reference
+        const alreadyEqual = equalizeSplitRatios(equalized);
+        assertEqual(alreadyEqual, equalized);
+    });
+
+    test('schema, AutoTileService, and InsetKeybindingService wire split resize and equalize shortcuts', async () => {
+        const schemaSrc = await readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml');
+        const autoTileSrc = await readTextFile('extensions/inset/services/autoTileService.js');
+        const keybindingSrc = await readTextFile('extensions/inset/services/insetKeybindingService.js');
+
+        const expectedSchemaDefaults = [
+            ['resize-grow-width', '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right'],
+            ['resize-shrink-width', '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Left'],
+            ['resize-grow-height', '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Down'],
+            ['resize-shrink-height', '&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Up'],
+            ['equalize-splits', '&lt;Super&gt;&lt;Alt&gt;e'],
+        ];
+
+        for (const [key, accel] of expectedSchemaDefaults) {
+            assert(schemaSrc.includes(`name="${key}"`), `Schema must define key ${key}`);
+            assert(schemaSrc.includes(`<default>['${accel}']</default>`), `Schema must define default ${accel} for ${key}`);
+            assert(autoTileSrc.includes(`case '${key}':`), `AutoTileService.handleAction must handle ${key}`);
+        }
+
+        assert(autoTileSrc.includes('adjustSplitRatio('), 'AutoTileService must call adjustSplitRatio');
+        assert(autoTileSrc.includes('equalizeSplitRatios('), 'AutoTileService must call equalizeSplitRatios');
+        assert(keybindingSrc.includes('AUTO_TILE_KEYBINDING_KEYS'), 'InsetKeybindingService must register AUTO_TILE_KEYBINDING_KEYS');
+        assert(keybindingSrc.includes('Main.wm.removeKeybinding'), 'InsetKeybindingService must unregister all keybindings on disable');
     });
 });

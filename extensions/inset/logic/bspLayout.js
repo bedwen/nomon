@@ -47,11 +47,17 @@ export const AUTO_TILE_KEYBINDING_KEYS = Object.freeze([
     Object.freeze({action: 'swap-right', key: 'swap-right', label: 'Swap Window Right'}),
     Object.freeze({action: 'swap-up', key: 'swap-up', label: 'Swap Window Up'}),
     Object.freeze({action: 'swap-down', key: 'swap-down', label: 'Swap Window Down'}),
+    Object.freeze({action: 'resize-grow-width', key: 'resize-grow-width', label: 'Grow Tiled Window Width'}),
+    Object.freeze({action: 'resize-shrink-width', key: 'resize-shrink-width', label: 'Shrink Tiled Window Width'}),
+    Object.freeze({action: 'resize-grow-height', key: 'resize-grow-height', label: 'Grow Tiled Window Height'}),
+    Object.freeze({action: 'resize-shrink-height', key: 'resize-shrink-height', label: 'Shrink Tiled Window Height'}),
+    Object.freeze({action: 'equalize-splits', key: 'equalize-splits', label: 'Equalize Split Ratios'}),
 ]);
 
-const DEFAULT_SPLIT_RATIO = 0.5;
-const MIN_SPLIT_RATIO = 0.15;
-const MAX_SPLIT_RATIO = 0.85;
+export const DEFAULT_SPLIT_RATIO = 0.5;
+export const MIN_SPLIT_RATIO = 0.15;
+export const MAX_SPLIT_RATIO = 0.85;
+export const DEFAULT_SPLIT_RATIO_STEP = 0.05;
 
 // Safe minimum leaf dimensions when splitting in insertLeaf(), kept comfortably
 // above typical GTK 4 client minimum widths (~208px) so dense chained launches
@@ -440,6 +446,107 @@ export function rotateSplitForLeaf(root, targetId) {
         return createSplit(root.orientation, root.first, nextSecond, root.ratio);
 
     return root;
+}
+
+/**
+ * Walks up from `leafId` to find the nearest ancestor split matching
+ * `orientation` ('horizontal' for width, 'vertical' for height), adjusts its
+ * `ratio` by `+delta` if `leafId` is in `first` or `-delta` if in `second`
+ * (so positive `delta` grows the focused leaf and negative `delta` shrinks it),
+ * clamps to [MIN_SPLIT_RATIO, MAX_SPLIT_RATIO], and returns a new immutable
+ * tree. Returns the original `root` unchanged if `leafId` is missing, no
+ * matching split ancestor exists, or the clamped ratio is unchanged.
+ */
+export function adjustSplitRatio(
+    root,
+    leafId,
+    orientation,
+    delta = DEFAULT_SPLIT_RATIO_STEP
+) {
+    if (
+        !root ||
+        root.type === 'leaf' ||
+        leafId === null ||
+        leafId === undefined ||
+        (orientation !== SPLIT_ORIENTATIONS.HORIZONTAL &&
+            orientation !== SPLIT_ORIENTATIONS.VERTICAL) ||
+        !Number.isFinite(delta) ||
+        delta === 0
+    )
+        return root;
+
+    const visit = node => {
+        if (!node)
+            return {found: false, adjusted: false, node};
+
+        if (node.type === 'leaf')
+            return {found: node.id === leafId, adjusted: false, node};
+
+        const firstResult = visit(node.first);
+        if (firstResult.found) {
+            if (firstResult.adjusted) {
+                const nextNode = firstResult.node === node.first
+                    ? node
+                    : createSplit(node.orientation, firstResult.node, node.second, node.ratio);
+                return {found: true, adjusted: true, node: nextNode};
+            }
+            if (node.orientation === orientation) {
+                const nextRatio = Math.round(
+                    clamp(node.ratio + delta, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO) * 1e6
+                ) / 1e6;
+                const nextNode = nextRatio === node.ratio
+                    ? node
+                    : createSplit(node.orientation, node.first, node.second, nextRatio);
+                return {found: true, adjusted: true, node: nextNode};
+            }
+            return {found: true, adjusted: false, node};
+        }
+
+        const secondResult = visit(node.second);
+        if (secondResult.found) {
+            if (secondResult.adjusted) {
+                const nextNode = secondResult.node === node.second
+                    ? node
+                    : createSplit(node.orientation, node.first, secondResult.node, node.ratio);
+                return {found: true, adjusted: true, node: nextNode};
+            }
+            if (node.orientation === orientation) {
+                const nextRatio = Math.round(
+                    clamp(node.ratio - delta, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO) * 1e6
+                ) / 1e6;
+                const nextNode = nextRatio === node.ratio
+                    ? node
+                    : createSplit(node.orientation, node.first, node.second, nextRatio);
+                return {found: true, adjusted: true, node: nextNode};
+            }
+            return {found: true, adjusted: false, node};
+        }
+
+        return {found: false, adjusted: false, node};
+    };
+
+    return visit(root).node;
+}
+
+/**
+ * Recursively resets all split nodes in `root` to `DEFAULT_SPLIT_RATIO` (0.5),
+ * returning a new immutable tree (or the original `root` if already equalized).
+ */
+export function equalizeSplitRatios(root) {
+    if (!root || root.type === 'leaf')
+        return root;
+
+    const nextFirst = equalizeSplitRatios(root.first);
+    const nextSecond = equalizeSplitRatios(root.second);
+
+    if (
+        root.ratio === DEFAULT_SPLIT_RATIO &&
+        nextFirst === root.first &&
+        nextSecond === root.second
+    )
+        return root;
+
+    return createSplit(root.orientation, nextFirst, nextSecond, DEFAULT_SPLIT_RATIO);
 }
 
 /**
