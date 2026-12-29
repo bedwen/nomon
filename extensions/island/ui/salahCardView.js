@@ -12,6 +12,8 @@
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {shouldShowCompanionCard} from '../logic/expandedSectionsLogic.js';
 import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
@@ -74,7 +76,7 @@ export class SalahCardView {
         this._gridLayout = new Clutter.GridLayout({
             column_homogeneous: true,
             row_homogeneous: true,
-            column_spacing: Math.round(GRID_COLUMN_SPACING * getScaleFactor()),
+            column_spacing: Math.round(GRID_COLUMN_SPACING * getScaleFactor(this.actor)),
         });
         this._grid = new St.Widget({
             style_class: 'nomon-island-salah-grid',
@@ -126,15 +128,18 @@ export class SalahCardView {
         });
         this.actor.add_child(this._setupBtn);
 
+        const syncGridSpacing = () => {
+            if (this._isAlive() && this._gridLayout)
+                this._gridLayout.column_spacing = Math.round(GRID_COLUMN_SPACING * getScaleFactor(this.actor));
+        };
+
         const themeContext = !isObjectDisposed(global.stage)
             ? St.ThemeContext.get_for_stage(global.stage)
             : null;
-        if (themeContext) {
-            this._tracker.connect(themeContext, 'notify::scale-factor', () => {
-                if (this._isAlive() && this._gridLayout)
-                    this._gridLayout.column_spacing = Math.round(GRID_COLUMN_SPACING * getScaleFactor());
-            });
-        }
+        if (themeContext)
+            this._tracker.connect(themeContext, 'notify::scale-factor', syncGridSpacing);
+        if (Main.layoutManager)
+            this._tracker.connect(Main.layoutManager, 'monitors-changed', syncGridSpacing);
     }
 
     _isAlive() {

@@ -21,8 +21,8 @@ export class PanelController {
         this._tracker = tracker;
         this._settings = settings;
         this._panelBox = Main.layoutManager.panelBox;
-        this._wasVisibleOnEnable = Boolean(this._panelBox?.visible);
         this._originalAffectsStruts = this._getTrackedAffectsStruts();
+        this._didHidePanel = false;
         this._hidden = null;
         this._applying = false;
         this._restoring = false;
@@ -97,6 +97,7 @@ export class PanelController {
         this._applying = true;
         try {
             this._hidden = true;
+            this._didHidePanel = true;
             this._setAffectsStruts(false);
             if (this._panelBox.visible)
                 this._panelBox.hide();
@@ -126,18 +127,13 @@ export class PanelController {
         this._restoring = true;
         this._hidden = false;
         try {
-            this._setAffectsStruts(this._originalAffectsStruts);
-            if (!isObjectDisposed(this._panelBox)) {
-                if (this._wasVisibleOnEnable) {
-                    if (!this._panelBox.visible)
-                        this._panelBox.show();
-                } else if (this._panelBox.visible) {
-                    this._panelBox.hide();
-                }
-            }
+            this._setAffectsStruts(this._originalAffectsStruts || this._didHidePanel);
+            if (!isObjectDisposed(this._panelBox) && !this._panelBox.visible)
+                this._panelBox.show();
             Main.layoutManager._queueUpdateRegions?.();
         } finally {
             this._restoring = false;
+            this._didHidePanel = false;
             this._panelBox = null;
             this._settings = null;
             this._tracker = null;

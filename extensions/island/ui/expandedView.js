@@ -11,6 +11,8 @@ import Clutter from 'gi://Clutter';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
@@ -51,15 +53,18 @@ export class ExpandedSplitRow {
         if (this._rightSection?.actor)
             this._layout.attach(this._rightSection.actor, 1, 0, 1, 1);
 
+        const syncSpacing = () => {
+            if (this._isAlive() && this._layout)
+                this.syncVisibility();
+        };
+
         const themeContext = !isObjectDisposed(global.stage)
             ? St.ThemeContext.get_for_stage(global.stage)
             : null;
-        if (themeContext) {
-            this._tracker.connect(themeContext, 'notify::scale-factor', () => {
-                if (this._isAlive() && this._layout)
-                    this._layout.column_spacing = Math.round(SPLIT_ROW_SPACING * getScaleFactor());
-            });
-        }
+        if (themeContext)
+            this._tracker.connect(themeContext, 'notify::scale-factor', syncSpacing);
+        if (Main.layoutManager)
+            this._tracker.connect(Main.layoutManager, 'monitors-changed', syncSpacing);
     }
 
     _isAlive() {
@@ -78,7 +83,7 @@ export class ExpandedSplitRow {
         if (this._layout) {
             this._layout.column_homogeneous = bothVisible;
             this._layout.column_spacing = bothVisible
-                ? Math.round(SPLIT_ROW_SPACING * getScaleFactor())
+                ? Math.round(SPLIT_ROW_SPACING * getScaleFactor(this.actor))
                 : 0;
         }
 

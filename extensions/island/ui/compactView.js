@@ -48,6 +48,9 @@ const VOLUME_FEEDBACK_EXTRA_WIDTH = 56;
 const VOLUME_FEEDBACK_DURATION_MS = 1200;
 const HOT_THRESHOLD_PERCENT = 85;
 const HOT_THRESHOLD_CELSIUS = 85;
+const MEDIA_AMBIENT_A_OPACITY = 160;
+const MEDIA_AMBIENT_B_OPACITY = 100;
+const MEDIA_AMBIENT_FADE_IN_MS = 260;
 const LEADING_CAPSULE_ITEMS = new Set([
     'workspace',
     'media',
@@ -435,7 +438,7 @@ export class CompactView {
         // 1. Workspace indicator
         this._itemActors.set('workspace', this._buildWorkspaceBadge(tracker, onWorkspaceClick));
 
-        // 2. Live media indicator (dot + active track title + GPU-only ambient glow loop)
+        // 2. Live media indicator (dot + active track title + static ambient tint)
         this._mediaBox = new St.Widget({
             style_class: 'nomon-island-media-compact-shell',
             layout_manager: new Clutter.BinLayout(),
@@ -1105,36 +1108,36 @@ export class CompactView {
         this._mediaAmbientRunning = true;
         this._mediaAmbientA.visible = true;
         this._mediaAmbientB.visible = true;
+        this._mediaAmbientA.remove_all_transitions();
+        this._mediaAmbientB.remove_all_transitions();
 
         const animationsEnabled = St.Settings?.get?.()?.enable_animations !== false;
         if (!animationsEnabled) {
-            this._mediaAmbientA.opacity = 160;
-            this._mediaAmbientB.opacity = 100;
+            this._mediaAmbientA.opacity = MEDIA_AMBIENT_A_OPACITY;
+            this._mediaAmbientB.opacity = MEDIA_AMBIENT_B_OPACITY;
             return;
         }
 
-        // Animate opacity only so both layers stay strictly inside _mediaBox
-        // and preserve their pill-rounded (border-radius: 999px) silhouette.
-        const pulse = (actor, forward, duration, minOp, maxOp) => {
+        // Run a single finite fade-in to static ambient tint layers and stop all
+        // transitions on completion so background playback never keeps the GPU awake.
+        const fadeIn = (actor, targetOpacity) => {
             if (!this._mediaAmbientRunning || !this._isAlive() || isObjectDisposed(actor))
                 return;
             actor.remove_all_transitions();
+            actor.opacity = 0;
             actor.ease({
-                opacity: forward ? maxOp : minOp,
-                duration,
-                mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
+                opacity: targetOpacity,
+                duration: MEDIA_AMBIENT_FADE_IN_MS,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                 onComplete: () => {
-                    if (this._mediaAmbientRunning && this._isAlive() && !isObjectDisposed(actor))
-                        pulse(actor, !forward, duration, minOp, maxOp);
+                    if (!isObjectDisposed(actor))
+                        actor.remove_all_transitions();
                 },
             });
         };
 
-        this._mediaAmbientA.opacity = 70;
-        this._mediaAmbientB.opacity = 200;
-
-        pulse(this._mediaAmbientA, true, 2400, 70, 215);
-        pulse(this._mediaAmbientB, false, 3100, 65, 200);
+        fadeIn(this._mediaAmbientA, MEDIA_AMBIENT_A_OPACITY);
+        fadeIn(this._mediaAmbientB, MEDIA_AMBIENT_B_OPACITY);
     }
 
     _stopMediaAmbient() {
