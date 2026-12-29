@@ -122,12 +122,15 @@ export class DropCapsuleView {
                 if (Number.isInteger(found) && found >= 0)
                     idx = found;
             }
+            const rawStageScale = getStageScaleFactor(St, global.stage);
+            const hasStageScale = Number.isFinite(rawStageScale) && rawStageScale > 0;
+            const capToStage = rawScale => (hasStageScale ? Math.min(rawScale, rawStageScale) : rawScale);
             const displayScale = global.display?.get_monitor_scale?.(idx);
             if (Number.isFinite(displayScale) && displayScale > 0)
-                return normalizeScaleFactor(displayScale);
+                return normalizeScaleFactor(capToStage(displayScale));
             const monitorScale = Main.layoutManager?.monitors?.[idx]?.geometry_scale;
             if (Number.isFinite(monitorScale) && monitorScale > 0)
-                return normalizeScaleFactor(monitorScale);
+                return normalizeScaleFactor(capToStage(monitorScale));
         } catch {
             // Fall back to stage scale factor
         }

@@ -750,15 +750,21 @@ export class TouchpadHud {
 
     /** @private */
     _resolveScaleFactor(monitor) {
-        if (monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0)
-            return monitor.geometry_scale;
+        let stageScale = null;
         try {
             const ctx = St.ThemeContext?.get_for_stage?.(global.stage);
             if (Number.isFinite(ctx?.scale_factor) && ctx.scale_factor > 0)
-                return ctx.scale_factor;
+                stageScale = ctx.scale_factor;
         } catch {
             // ThemeContext unavailable
         }
+        const hasMonitorScale = monitor && Number.isFinite(monitor.geometry_scale) && monitor.geometry_scale > 0;
+        if (hasMonitorScale && stageScale !== null)
+            return Math.min(monitor.geometry_scale, stageScale);
+        if (hasMonitorScale)
+            return monitor.geometry_scale;
+        if (stageScale !== null)
+            return stageScale;
         return 1;
     }
 

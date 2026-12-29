@@ -20,15 +20,26 @@ export const MICRO_CAPSULE_COLLAPSE_DELAY_MS = 400;
 
 /**
  * Resolves the effective display scale factor for a target monitor in
- * mixed-DPI setups. Prefers the monitor's own geometry_scale when valid,
- * falling back to the stage ThemeContext scale_factor, and finally 1.
+ * mixed-DPI and fractional/logical framebuffer setups.
+ * - When both `monitor.geometry_scale` and `stageScaleFactor` are valid,
+ *   caps the returned factor to `Math.min(monitorScale, stageScaleFactor)` so
+ *   GNOME 50/51 logical `scale-monitor-framebuffer` mode (`stageScaleFactor = 1`)
+ *   never double-scales UI geometry while mixed-DPI physical integer scaling
+ *   (`stageScaleFactor = 2`, `monitor.geometry_scale = 1`) keeps per-monitor scale.
+ * - Falls back to whichever factor is valid, and finally `1`.
  */
 export function resolveMonitorScaleFactor({monitor = null, stageScaleFactor = null} = {}) {
     const monitorScale = monitor?.geometry_scale;
-    if (Number.isFinite(monitorScale) && monitorScale > 0)
+    const hasMonitorScale = Number.isFinite(monitorScale) && monitorScale > 0;
+    const hasStageScale = Number.isFinite(stageScaleFactor) && stageScaleFactor > 0;
+
+    if (hasMonitorScale && hasStageScale)
+        return Math.min(monitorScale, stageScaleFactor);
+
+    if (hasMonitorScale)
         return monitorScale;
 
-    if (Number.isFinite(stageScaleFactor) && stageScaleFactor > 0)
+    if (hasStageScale)
         return stageScaleFactor;
 
     return 1;

@@ -1943,13 +1943,37 @@ describe('GPU Wakeup, Mixed-DPI Scaling & Panel/Menu Restore Fixes', () => {
             2
         );
 
-        // Fractional monitor geometry_scale is preserved
+        // Fractional monitor geometry_scale is preserved when stage scale covers it
         assertEqual(
             resolveMonitorScaleFactor({
                 monitor: {geometry_scale: 1.5},
                 stageScaleFactor: 2,
             }),
             1.5
+        );
+
+        // Logical framebuffer mode (stageScaleFactor = 1) caps monitor geometry_scale to 1
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: 2},
+                stageScaleFactor: 1,
+            }),
+            1
+        );
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: 1.3333},
+                stageScaleFactor: 1,
+            }),
+            1
+        );
+        // When stageScaleFactor is unavailable, monitor geometry_scale is preserved
+        assertEqual(
+            resolveMonitorScaleFactor({
+                monitor: {geometry_scale: 2},
+                stageScaleFactor: null,
+            }),
+            2
         );
 
         // Missing or invalid geometry_scale falls back to stageScaleFactor
