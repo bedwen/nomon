@@ -40,7 +40,11 @@ import {
     computeShelfSlotSignature,
     normalizeShelfRemoteState,
 } from '../extensions/island/logic/shelfDropLogic.js';
-import {ShelfThumbnailService} from '../extensions/island/services/shelfThumbnailService.js';
+import {
+    READ_CHUNK_SIZE,
+    readStreamWithLimitAsync,
+    ShelfThumbnailService,
+} from '../extensions/island/services/shelfThumbnailService.js';
 
 const ROOT_DIR = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_path();
 
@@ -109,6 +113,76 @@ function waitMs(ms) {
             return GLib.SOURCE_REMOVE;
         });
     });
+}
+
+function listDirEntries(dirPath) {
+    const dir = Gio.File.new_for_path(dirPath);
+    if (!dir.query_exists(null))
+        return [];
+    const names = [];
+    const enumerator = dir.enumerate_children(
+        'standard::name',
+        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+        null
+    );
+    try {
+        let child;
+        while ((child = enumerator.next_file(null)) !== null)
+            names.push(child.get_name());
+    } finally {
+        enumerator.close(null);
+    }
+    return names;
+}
+
+function createMockChunkInputStream(chunkArrays) {
+    let index = 0;
+    let reads = 0;
+    let closed = false;
+
+    const stream = {
+        get reads() {
+            return reads;
+        },
+        get closed() {
+            return closed;
+        },
+        read_bytes_async(_count, _priority, cancellable, callback) {
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                if (cancellable?.is_cancelled()) {
+                    callback(stream, {
+                        cancelled: true,
+                    });
+                    return GLib.SOURCE_REMOVE;
+                }
+                if (index < chunkArrays.length) {
+                    reads += 1;
+                    const chunk = chunkArrays[index++];
+                    callback(stream, {bytes: new GLib.Bytes(chunk)});
+                } else {
+                    callback(stream, {bytes: new GLib.Bytes(new Uint8Array(0))});
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        },
+        read_bytes_finish(res) {
+            if (res.cancelled)
+                throw new Error('Mock stream cancelled');
+            return res.bytes;
+        },
+        close_async(_priority, _cancellable, callback) {
+            closed = true;
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                callback(stream, {});
+                return GLib.SOURCE_REMOVE;
+            });
+        },
+        close_finish() {
+            return true;
+        },
+    };
+
+    return stream;
 }
 
 async function waitForCondition(predicate, timeoutMs = 2000, pollMs = 15) {
@@ -471,6 +545,128 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             removeDirRecursive(tmpRoot);
         }
     });
+
+    test('readStreamWithLimitAsync() uses 256-512 KiB chunks, rejects bad magic bytes on first chunk, and enforces maxBytes', async () => {
+        assert(
+            READ_CHUNK_SIZE >= 256 * 1024 && READ_CHUNK_SIZE <= 512 * 1024,
+            `READ_CHUNK_SIZE must be between 256 KiB and 512 KiB (got ${READ_CHUNK_SIZE})`
+        );
+
+        // 1. Invalid magic bytes must abort on the very first chunk without reading remaining chunks
+        const invalidChunk1 = new Uint8Array(READ_CHUNK_SIZE);
+        invalidChunk1.set(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 0);
+        const unusedChunk = new Uint8Array(READ_CHUNK_SIZE);
+        const badStream = createMockChunkInputStream([invalidChunk1, unusedChunk, unusedChunk, unusedChunk]);
+
+        let badRejected = false;
+        try {
+            await readStreamWithLimitAsync(badStream, 4 * READ_CHUNK_SIZE, null);
+        } catch {
+            badRejected = true;
+        }
+        assertEqual(badRejected, true);
+        assertEqual(badStream.reads, 1);
+        assertEqual(badStream.closed, true);
+
+        // 2. Oversized stream with valid PNG header must abort as soon as maxBytes is exceeded
+        const pngBytes = createSyntheticImageBytes('png', 32, 32, 0x336699ff);
+        const oversizedChunk1 = new Uint8Array(READ_CHUNK_SIZE);
+        oversizedChunk1.set(pngBytes.subarray(0, Math.min(pngBytes.length, READ_CHUNK_SIZE)), 0);
+        const oversizedChunk2 = new Uint8Array(READ_CHUNK_SIZE);
+        const oversizedStream = createMockChunkInputStream([oversizedChunk1, oversizedChunk2, unusedChunk]);
+
+        let sizeRejected = false;
+        try {
+            await readStreamWithLimitAsync(oversizedStream, READ_CHUNK_SIZE + 1024, null);
+        } catch {
+            sizeRejected = true;
+        }
+        assertEqual(sizeRejected, true);
+        assertEqual(oversizedStream.reads, 2);
+        assertEqual(oversizedStream.closed, true);
+
+        // 3. Valid multi-chunk stream (including a short 4-byte first chunk) returns Gio.MemoryInputStream
+        const part1 = pngBytes.subarray(0, 4);
+        const part2 = pngBytes.subarray(4, 16);
+        const part3 = pngBytes.subarray(16);
+        const validStream = createMockChunkInputStream([part1, part2, part3]);
+        const memStream = await readStreamWithLimitAsync(validStream, 1024 * 1024, null);
+        assert(memStream instanceof Gio.MemoryInputStream, 'readStreamWithLimitAsync must return Gio.MemoryInputStream');
+        assertEqual(validStream.reads, 3);
+        const pixbuf = GdkPixbuf.Pixbuf.new_from_stream(memStream, null);
+        memStream.close(null);
+        assertEqual(pixbuf.get_width(), 32);
+        assertEqual(pixbuf.get_height(), 32);
+    });
+
+    test('cancellation and decode failures leave zero partial .png files in cacheDir', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-shelf-thumb-cancel-XXXXXX');
+        const imagesDir = GLib.build_filenamev([tmpRoot, 'images']);
+        const cacheDir = GLib.build_filenamev([tmpRoot, 'cache']);
+        const localDir = GLib.build_filenamev([tmpRoot, 'local']);
+        GLib.mkdir_with_parents(imagesDir, 0o700);
+        GLib.mkdir_with_parents(localDir, 0o700);
+
+        const tracker = new ResourceTracker();
+        try {
+            const largePngBytes = createSyntheticImageBytes('png', 512, 512, 0x4488aaff);
+            const largePngPath = GLib.build_filenamev([localDir, 'large.png']);
+            writeBytesToPath(largePngPath, largePngBytes);
+
+            // Corrupt payload with valid PNG magic header so it passes header check but fails decode
+            const corruptPngPath = GLib.build_filenamev([localDir, 'corrupt.png']);
+            const corruptBytes = new Uint8Array([
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+                0x00, 0x00, 0x00, 0x0d, 0xff, 0xff, 0xff, 0xff,
+            ]);
+            writeBytesToPath(corruptPngPath, corruptBytes);
+
+            const svc = new ShelfThumbnailService(tracker, {
+                imagesDir,
+                cacheDir,
+                cleanupStaleOnInit: false,
+            });
+
+            // Corrupt PNG returns null and leaves no partial files
+            assertEqual(await svc.loadThumbnail({id: 'c1', kind: 'file', path: corruptPngPath}), null);
+
+            // Mid-flight cancellations at staggered timings return null and leave no partial files
+            for (const delayMs of [0, 1, 2]) {
+                const cancellable = new Gio.Cancellable();
+                const promise = svc.loadThumbnail(
+                    {id: `cancel-${delayMs}`, kind: 'file', path: largePngPath},
+                    {targetSize: 240 + delayMs, cancellable}
+                );
+                if (delayMs === 0) {
+                    cancellable.cancel();
+                } else {
+                    GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+                        cancellable.cancel();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+                const res = await promise;
+                assertEqual(res, null);
+            }
+
+            // Disposing tracker mid-flight also leaves no partial files
+            const disposedPromise = svc.loadThumbnail(
+                {id: 'dispose-1', kind: 'file', path: largePngPath},
+                {targetSize: 320}
+            );
+            tracker.dispose();
+            assertEqual(await disposedPromise, null);
+
+            assert(
+                await waitForCondition(() => listDirEntries(cacheDir).length === 0, 2000),
+                `expected empty cacheDir after cancellation/failure, found: ${listDirEntries(cacheDir).join(', ')}`
+            );
+        } finally {
+            if (!tracker.disposed)
+                tracker.dispose();
+            removeDirRecursive(tmpRoot);
+        }
+    });
 });
 
 describe('Nomon Island Shelf Preview - Architecture & UI Contracts', () => {
@@ -529,5 +725,102 @@ describe('Nomon Island Shelf Preview - Architecture & UI Contracts', () => {
         const sigA = computeShelfSlotSignature(norm.items[0], 0);
         const sigB = computeShelfSlotSignature({...norm.items[0], imageFile: 'shot-2.png'}, 0);
         assert(sigA !== sigB, 'changing imageFile must update slot signature');
+    });
+
+    test('ShelfThumbnailService uses off-main-thread async PNG stream encoding and zero-copy chunked reading', () => {
+        const thumbSvcSrc = readRepoFile('extensions', 'island', 'services', 'shelfThumbnailService.js');
+
+        // Zero synchronous PNG encoding or sync file I/O
+        assert(!thumbSvcSrc.includes('save_to_bufferv'),
+            'ShelfThumbnailService must not call synchronous pixbuf.save_to_bufferv()');
+        assert(!thumbSvcSrc.includes('writeTempPngAsync'),
+            'ShelfThumbnailService must replace writeTempPngAsync() with async stream encoding');
+        assert(!thumbSvcSrc.includes('new Uint8Array(totalBytes)'),
+            'ShelfThumbnailService must not allocate a merged Uint8Array copy');
+        assert(!thumbSvcSrc.includes('bytes.toArray()'),
+            'ShelfThumbnailService must not copy full GLib.Bytes chunks via bytes.toArray()');
+
+        // Async stream PNG encoding & zero-copy Gio.MemoryInputStream contracts
+        assert(thumbSvcSrc.includes('Gio.MemoryInputStream.new()'),
+            'ShelfThumbnailService must construct Gio.MemoryInputStream directly');
+        assert(thumbSvcSrc.includes('memStream.add_bytes(bytes)'),
+            'ShelfThumbnailService must feed GLib.Bytes chunks directly into Gio.MemoryInputStream.add_bytes()');
+        assert(thumbSvcSrc.includes('targetFile.replace_async('),
+            'ShelfThumbnailService must open temp files with targetFile.replace_async()');
+        assert(thumbSvcSrc.includes('Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION'),
+            'ShelfThumbnailService must preserve PRIVATE | REPLACE_DESTINATION flags');
+        assert(thumbSvcSrc.includes('pixbuf.save_to_streamv_async('),
+            'ShelfThumbnailService must encode PNGs asynchronously via pixbuf.save_to_streamv_async()');
+        assert(thumbSvcSrc.includes('GdkPixbuf.Pixbuf.save_to_stream_finish('),
+            'ShelfThumbnailService must finish stream encoding with GdkPixbuf.Pixbuf.save_to_stream_finish()');
+        assert(thumbSvcSrc.includes('outStream.close_async('),
+            'ShelfThumbnailService must close output streams asynchronously');
+    });
+
+    test('ShelfSectionView gates thumbnail loading on _expandedVisible and recovers cleanly on fast collapse/re-expand', () => {
+        const sectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+
+        // Pooled slot tracks pendingThumbItem and clears it in all cleanup paths
+        assert(sectionSrc.includes('pendingThumbItem: null,'),
+            'ShelfSectionView._createPooledSlot() must initialize pendingThumbItem: null');
+
+        const cancelMatch = sectionSrc.match(/_cancelSlotThumbnail\(slot\)\s*\{[\s\S]*?\n    \}/);
+        assert(cancelMatch && cancelMatch[0].includes('slot.pendingThumbItem = null;'),
+            '_cancelSlotThumbnail() must clear slot.pendingThumbItem');
+
+        const disposeMatch = sectionSrc.match(/_disposeSlotPool\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(disposeMatch && disposeMatch[0].includes('slot.pendingThumbItem = null;'),
+            '_disposeSlotPool() must clear slot.pendingThumbItem');
+
+        const hideAllMatch = sectionSrc.match(/_hideAllSlots\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(hideAllMatch && hideAllMatch[0].includes('slot.pendingThumbItem = null;'),
+            '_hideAllSlots() must clear slot.pendingThumbItem');
+
+        const syncSlotsMatch = sectionSrc.match(/_syncSlots\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(syncSlotsMatch && syncSlotsMatch[0].includes('slot.pendingThumbItem = null;'),
+            '_syncSlots() hidden-slot cleanup must clear slot.pendingThumbItem');
+
+        // _loadSlotThumbnail() defers while collapsed and guards async resolution on _expandedVisible
+        const loadMatch = sectionSrc.match(/_loadSlotThumbnail\(slot, item\)\s*\{[\s\S]*?\n    \}/);
+        assert(loadMatch, 'ShelfSectionView must define _loadSlotThumbnail(slot, item)');
+        const loadBody = loadMatch[0];
+        const guardIdx = loadBody.indexOf('if (!this._expandedVisible)');
+        const callIdx = loadBody.indexOf('this._thumbnailService.loadThumbnail(');
+        assert(guardIdx !== -1 && callIdx !== -1 && guardIdx < callIdx,
+            '_loadSlotThumbnail() must guard on !this._expandedVisible before calling loadThumbnail()');
+        assert(loadBody.includes('slot.pendingThumbItem = item;'),
+            '_loadSlotThumbnail() must store slot.pendingThumbItem = item while collapsed');
+        assert(loadBody.includes('slot.pendingThumbItem = null;'),
+            '_loadSlotThumbnail() must clear slot.pendingThumbItem when loading');
+        assert(
+            loadBody.includes('this._destroyed || !this._expandedVisible ||') &&
+            loadBody.includes('thumbScope.disposed || slot.thumbRequestToken !== token'),
+            '_loadSlotThumbnail() .then() callback must guard on _expandedVisible, _destroyed, thumbScope.disposed, and token'
+        );
+
+        // setVisible() cancels and re-queues in-flight loads on hide and flushes pending loads on show
+        const setVisibleMatch = sectionSrc.match(/setVisible\(visible\)\s*\{[\s\S]*?\n    \}/);
+        assert(setVisibleMatch, 'ShelfSectionView must define setVisible(visible)');
+        const setVisibleBody = setVisibleMatch[0];
+        assert(setVisibleBody.includes('if (slot.thumbScope !== null)'),
+            'setVisible(false) must only cancel and re-queue slots with an in-flight load');
+        assert(setVisibleBody.includes('this._cancelSlotThumbnail(slot);'),
+            'setVisible(false) must cancel in-flight thumbnail loads');
+        assert(setVisibleBody.includes('slot.pendingThumbItem = inFlightItem;'),
+            'setVisible(false) must re-store pendingThumbItem for cancelled in-flight loads');
+        assert(setVisibleBody.includes('this._flushPendingThumbnails();'),
+            'setVisible(true) must call _flushPendingThumbnails()');
+
+        const flushMatch = sectionSrc.match(/_flushPendingThumbnails\(\)\s*\{[\s\S]*?\n    \}/);
+        assert(flushMatch, 'ShelfSectionView must define _flushPendingThumbnails()');
+        const flushBody = flushMatch[0];
+        assert(
+            flushBody.includes('!this._expandedVisible') &&
+            flushBody.includes('!this._thumbnailService') &&
+            flushBody.includes('!this._slotsScope'),
+            '_flushPendingThumbnails() must guard on _expandedVisible, _thumbnailService, and _slotsScope'
+        );
+        assert(flushBody.includes('this._loadSlotThumbnail(slot, pendingItem);'),
+            '_flushPendingThumbnails() must trigger _loadSlotThumbnail() for pending visible slots');
     });
 });
