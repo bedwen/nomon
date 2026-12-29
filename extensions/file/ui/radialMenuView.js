@@ -18,7 +18,7 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {NOMON_COLORS, NOMON_MOTION} from '../lib/shared/designTokens.js';
+import {NOMON_MOTION, getNomonColors} from '../lib/shared/designTokens.js';
 import {
     POPUP_CHROME_OPTIONS,
     animatePopupClose,
@@ -149,9 +149,16 @@ export class RadialMenuView {
         this._lastPointerX = null;
         this._lastPointerY = null;
         this._lastWorkArea = null;
+        this._themeState = null;
 
         this._buildActors();
         this._tracker.addCleanup(() => this._destroy());
+    }
+
+    setThemeState(themeState) {
+        this._themeState = themeState ?? null;
+        if (this._visible)
+            this._canvas?.queue_repaint?.();
     }
 
     _getScaleFactor() {
@@ -658,17 +665,19 @@ export class RadialMenuView {
         cr.save();
         cr.scale(scale, scale);
 
+        const colors = getNomonColors(this._themeState);
+
         // Obsidian wheel base plate (separate sub-paths so no horizontal connector line is drawn)
         cr.newPath();
         cr.arc(cx, cy, WHEEL_RADIUS, 0, Math.PI * 2);
         cr.newSubPath();
         cr.arcNegative(cx, cy, WHEEL_INNER_DEAD_ZONE, Math.PI * 2, 0);
         cr.closePath();
-        setSourceToken(cr, NOMON_COLORS.surfaceBase, 0.94);
+        setSourceToken(cr, colors.surfaceBase, 0.94);
         cr.fill();
         cr.newPath();
         cr.arc(cx, cy, WHEEL_RADIUS, 0, Math.PI * 2);
-        setSourceToken(cr, NOMON_COLORS.borderExpanded, 0.14);
+        setSourceToken(cr, colors.borderExpanded, 0.14);
         cr.setLineWidth(1.0);
         cr.stroke();
 
@@ -694,29 +703,29 @@ export class RadialMenuView {
             );
 
             if (isActive && slice.enabled) {
-                setSourceToken(cr, NOMON_COLORS.activeBg, 0.98);
+                setSourceToken(cr, colors.activeBg, 0.98);
                 cr.fillPreserve();
                 setSourceToken(
                     cr,
-                    this._keyboardFocus ? NOMON_COLORS.focusAccent : NOMON_COLORS.borderExpanded,
+                    this._keyboardFocus ? colors.focusAccent : colors.borderExpanded,
                     this._keyboardFocus ? 0.95 : 0.25
                 );
                 cr.setLineWidth(this._keyboardFocus ? 2.0 : 1.0);
                 cr.stroke();
             } else if (isParent) {
-                setSourceToken(cr, NOMON_COLORS.surfaceControlHover, 0.28);
+                setSourceToken(cr, colors.surfaceControlHover, 0.28);
                 cr.fillPreserve();
-                setSourceToken(cr, NOMON_COLORS.focusAccent, 0.85);
+                setSourceToken(cr, colors.focusAccent, 0.85);
                 cr.setLineWidth(1.2);
                 cr.stroke();
             } else {
                 setSourceToken(
                     cr,
-                    slice.enabled ? NOMON_COLORS.surfaceCard : NOMON_COLORS.surfaceDisabled,
+                    slice.enabled ? colors.surfaceCard : colors.surfaceDisabled,
                     slice.enabled ? 0.06 : 0.03
                 );
                 cr.fillPreserve();
-                setSourceToken(cr, NOMON_COLORS.borderCard, 0.09);
+                setSourceToken(cr, colors.borderCard, 0.09);
                 cr.setLineWidth(1.0);
                 cr.stroke();
             }
@@ -725,11 +734,11 @@ export class RadialMenuView {
             const labelR = (WHEEL_INNER_DEAD_ZONE + WHEEL_RADIUS) / 2 + 4;
             const pt = polarToCartesian(cx, cy, labelR, angle.mid);
             if (isActive && slice.enabled)
-                setSourceToken(cr, NOMON_COLORS.inkOnActive, 1.0);
+                setSourceToken(cr, colors.inkOnActive, 1.0);
             else if (slice.enabled)
-                setSourceToken(cr, NOMON_COLORS.inkPrimary, 0.94);
+                setSourceToken(cr, colors.inkPrimary, 0.94);
             else
-                setSourceToken(cr, NOMON_COLORS.inkDisabled, 0.36);
+                setSourceToken(cr, colors.inkDisabled, 0.36);
 
             drawCenteredText(cr, slice.label, pt.x, pt.y, 11.5, isActive || isParent);
 
@@ -739,13 +748,13 @@ export class RadialMenuView {
                 cr.newPath();
                 cr.arc(dotPt.x, dotPt.y, 2.2, 0, Math.PI * 2);
                 if (isActive && slice.enabled)
-                    setSourceToken(cr, NOMON_COLORS.inkOnActive, 0.72);
+                    setSourceToken(cr, colors.inkOnActive, 0.72);
                 else if (isParent)
-                    setSourceToken(cr, NOMON_COLORS.focusAccent, 0.95);
+                    setSourceToken(cr, colors.focusAccent, 0.95);
                 else if (slice.enabled)
-                    setSourceToken(cr, NOMON_COLORS.inkMuted, 0.65);
+                    setSourceToken(cr, colors.inkMuted, 0.65);
                 else
-                    setSourceToken(cr, NOMON_COLORS.inkDisabled, 0.30);
+                    setSourceToken(cr, colors.inkDisabled, 0.30);
                 cr.fill();
             }
         }
@@ -771,17 +780,17 @@ export class RadialMenuView {
                 );
 
                 if (isSubActive && sub.enabled) {
-                    setSourceToken(cr, NOMON_COLORS.activeBg, 0.98);
+                    setSourceToken(cr, colors.activeBg, 0.98);
                     cr.fillPreserve();
-                    setSourceToken(cr, NOMON_COLORS.focusAccent, 0.95);
+                    setSourceToken(cr, colors.focusAccent, 0.95);
                     cr.setLineWidth(this._keyboardFocus ? 2.0 : 1.2);
                     cr.stroke();
                 } else {
-                    setSourceToken(cr, NOMON_COLORS.surfaceBase, 0.94);
+                    setSourceToken(cr, colors.surfaceBase, 0.94);
                     cr.fillPreserve();
                     setSourceToken(
                         cr,
-                        sub.enabled ? NOMON_COLORS.borderExpanded : NOMON_COLORS.borderSubtle,
+                        sub.enabled ? colors.borderExpanded : colors.borderSubtle,
                         sub.enabled ? 0.16 : 0.08
                     );
                     cr.setLineWidth(1.0);
@@ -791,11 +800,11 @@ export class RadialMenuView {
                 const textR = (OUTER_RING_INNER + OUTER_RING_OUTER) / 2;
                 const pt = polarToCartesian(cx, cy, textR, subAngle.mid);
                 if (isSubActive && sub.enabled)
-                    setSourceToken(cr, NOMON_COLORS.inkOnActive, 1.0);
+                    setSourceToken(cr, colors.inkOnActive, 1.0);
                 else if (sub.enabled)
-                    setSourceToken(cr, NOMON_COLORS.inkPrimary, 0.94);
+                    setSourceToken(cr, colors.inkPrimary, 0.94);
                 else
-                    setSourceToken(cr, NOMON_COLORS.inkDisabled, 0.36);
+                    setSourceToken(cr, colors.inkDisabled, 0.36);
 
                 drawCenteredText(cr, sub.label, pt.x, pt.y, 10.5, true);
             }
@@ -804,7 +813,7 @@ export class RadialMenuView {
         // Crisp inner dead-zone ring
         cr.newPath();
         cr.arc(cx, cy, WHEEL_INNER_DEAD_ZONE, 0, Math.PI * 2);
-        setSourceToken(cr, NOMON_COLORS.borderExpanded, 0.16);
+        setSourceToken(cr, colors.borderExpanded, 0.16);
         cr.setLineWidth(1.0);
         cr.stroke();
 

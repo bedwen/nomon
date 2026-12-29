@@ -1,0 +1,508 @@
+/**
+ * tests/themeCustomization.test.js
+ *
+ * Unit, async service, CSS scoping, and UI wiring contract tests for Nomon
+ * theme & color customization with GNOME theme sync.
+ */
+
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {deleteFileNoFollowAsync, ensureDirectoryAsync, readTextFile} from '../shared/async.js';
+import {
+    NOMON_COLORS,
+    NOMON_HIGH_CONTRAST_DARK_COLORS,
+    NOMON_HIGH_CONTRAST_LIGHT_COLORS,
+    NOMON_LIGHT_COLORS,
+    getNomonColors,
+    getNomonDesignTokens,
+    resolveThemeState,
+} from '../shared/designTokens.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
+import {buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
+import {ThemeConfigService, getThemeConfigPath} from '../shared/themeConfigService.js';
+import {
+    ACCENT_PRESETS,
+    DEFAULT_THEME_CONFIG,
+    GNOME_ACCENT_COLOR_MAP,
+    SURFACE_PRESET_SPECS,
+    THEME_ACCENT_MODES,
+    THEME_MODES,
+    THEME_SURFACE_PRESETS,
+    contrastRatio,
+    hexToRgb,
+    isDefaultThemeConfig,
+    mixRgb,
+    normalizeHexColor,
+    normalizeThemeConfig,
+    parseThemeConfigJson,
+    pickContrastingInk,
+    relativeLuminance,
+    resolveEffectiveTheme,
+    resolveGnomeAccentHex,
+    rgbToHex,
+    rgbaString,
+    sanitizeGnomeSurfaceHex,
+    serializeThemeConfig,
+} from '../shared/themeLogic.js';
+import {getStatsChartPalette, getTimerRingPalette} from '../tools/focus/logic/focusThemeLogic.js';
+import {buildFocusAppCss} from '../tools/focus/ui/styles.js';
+import {getPreviewPalette} from '../tools/manager/previews/cairoHelpers.js';
+import {buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
+
+import {assert, assertDeepEqual, assertEqual, describe, test} from './harness.js';
+
+function assertScopedBalancedCss(css, slug) {
+    assert(css.length > 0, `Expected non-empty override CSS for ${slug}`);
+    const cleaned = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    let depth = 0;
+    for (let i = 0; i < cleaned.length; i++) {
+        if (cleaned[i] === '{')
+            depth += 1;
+        else if (cleaned[i] === '}')
+            depth -= 1;
+        assert(depth >= 0, `Unbalanced closing brace in ${slug} override CSS`);
+    }
+    assertEqual(depth, 0, `Unbalanced opening brace in ${slug} override CSS`);
+
+    const prefix = `.nomon-${slug}-`;
+    const selectorBlocks = cleaned.match(/[^{}]+(?=\{)/g) ?? [];
+    assert(selectorBlocks.length > 0, `Expected at least one selector block for ${slug}`);
+    for (const block of selectorBlocks) {
+        const selectors = block.split(',').map(s => s.trim()).filter(Boolean);
+        for (const selector of selectors) {
+            assert(
+                selector.startsWith(prefix),
+                `Unscoped CSS selector for ${slug} (expected ${prefix}*): ${selector}`
+            );
+        }
+    }
+}
+
+function makeFakeGSettings(initial = {}) {
+    const values = {...initial};
+    const handlers = new Map();
+    let nextId = 1;
+    return {
+        settings_schema: {
+            has_key: key => Object.prototype.hasOwnProperty.call(values, key),
+        },
+        get_string: key => String(values[key] ?? ''),
+        get_boolean: key => Boolean(values[key]),
+        connect(signal, cb) {
+            const id = nextId++;
+            handlers.set(id, {signal, cb});
+            return id;
+        },
+        disconnect(id) {
+            handlers.delete(id);
+        },
+        emitChange(key, value) {
+            values[key] = value;
+            for (const entry of handlers.values()) {
+                if (entry.signal === `changed::${key}`)
+                    entry.cb();
+            }
+        },
+        listenerCount() {
+            return handlers.size;
+        },
+    };
+}
+
+describe('shared/themeLogic.js - Color math & config validation', () => {
+    test('normalizes hex colors, converts RGB, and computes WCAG contrast accurately', () => {
+        assertEqual(normalizeHexColor('#ABC'), '#aabbcc');
+        assertEqual(normalizeHexColor('78AEED'), '#78aeed');
+        assertEqual(normalizeHexColor('  #0a0a0c  '), '#0a0a0c');
+        assertEqual(normalizeHexColor('not-a-color', '#112233'), '#112233');
+        assertEqual(normalizeHexColor('', null), null);
+
+        assertDeepEqual(hexToRgb('#78aeed'), [120, 174, 237]);
+        assertEqual(rgbToHex([120, 174, 237]), '#78aeed');
+        assertEqual(rgbaString([120, 174, 237], 0.5), 'rgba(120, 174, 237, 0.5)');
+        assertDeepEqual(mixRgb([0, 0, 0], [200, 100, 50], 0.5), [100, 50, 25]);
+
+        const whiteLum = relativeLuminance([255, 255, 255]);
+        const blackLum = relativeLuminance([0, 0, 0]);
+        assert(whiteLum > 0.99 && blackLum < 0.01);
+        assert(contrastRatio([255, 255, 255], [0, 0, 0]) > 20.9);
+
+        assertEqual(pickContrastingInk(hexToRgb('#f6d32d')), '#0a0a0c');
+        assertEqual(pickContrastingInk(hexToRgb('#1c71d8')), '#ffffff');
+    });
+
+    test('maps GNOME and Yaru accent names and sanitizes sampled surface hex values', () => {
+        assertEqual(resolveGnomeAccentHex('brown', {dark: true}), GNOME_ACCENT_COLOR_MAP.brown.dark);
+        assertEqual(resolveGnomeAccentHex('brown', {dark: false}), GNOME_ACCENT_COLOR_MAP.brown.light);
+        assertEqual(resolveGnomeAccentHex('wartybrown', {dark: true}), GNOME_ACCENT_COLOR_MAP.wartybrown.dark);
+        assertEqual(resolveGnomeAccentHex('unknown-accent', {dark: true}), GNOME_ACCENT_COLOR_MAP.blue.dark);
+        assertEqual(resolveGnomeAccentHex('brown', {dark: true, rgbaHex: '#33aa66'}), '#33aa66');
+
+        assertEqual(
+            sanitizeGnomeSurfaceHex('#000000', true),
+            SURFACE_PRESET_SPECS[THEME_SURFACE_PRESETS.GNOME].darkHex
+        );
+        assertEqual(
+            sanitizeGnomeSurfaceHex('#24273a', true),
+            '#24273a'
+        );
+        assertEqual(
+            sanitizeGnomeSurfaceHex('#202020', false),
+            SURFACE_PRESET_SPECS[THEME_SURFACE_PRESETS.GNOME].lightHex
+        );
+        assertEqual(
+            sanitizeGnomeSurfaceHex('#f0f2f5', false),
+            '#f0f2f5'
+        );
+    });
+
+    test('normalizes, parses, and serializes theme config safely', () => {
+        assert(isDefaultThemeConfig(DEFAULT_THEME_CONFIG));
+        assert(isDefaultThemeConfig(parseThemeConfigJson('')));
+        assert(isDefaultThemeConfig(parseThemeConfigJson('{invalid json')));
+        assert(isDefaultThemeConfig(parseThemeConfigJson('[1, 2, 3]')));
+
+        const normalized = normalizeThemeConfig({
+            mode: 'invalid',
+            syncGnomeTheme: true,
+            surfacePreset: 'bogus',
+            customSurfaceHex: '123',
+            accentMode: 'preset',
+            accentPreset: 'PURPLE',
+            customAccentHex: 'not-hex',
+            accentActiveControls: false,
+        });
+        assertEqual(normalized.mode, THEME_MODES.SYSTEM);
+        assertEqual(normalized.syncGnomeTheme, true);
+        assertEqual(normalized.surfacePreset, THEME_SURFACE_PRESETS.OBSIDIAN);
+        assertEqual(normalized.customSurfaceHex, '#112233');
+        assertEqual(normalized.accentMode, THEME_ACCENT_MODES.PRESET);
+        assertEqual(normalized.accentPreset, 'purple');
+        assertEqual(normalized.customAccentHex, DEFAULT_THEME_CONFIG.customAccentHex);
+        assertEqual(normalized.accentActiveControls, false);
+
+        const serialized = serializeThemeConfig(normalized);
+        assert(serialized.endsWith('\n'));
+        assertDeepEqual(parseThemeConfigJson(serialized), normalized);
+    });
+});
+
+describe('shared/themeLogic.js & designTokens.js - Effective theme resolution', () => {
+    test('preserves exact base token references when no custom colors are active', () => {
+        const darkResolved = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        assertEqual(darkResolved.hasCustomColors, false);
+        assertEqual(getNomonColors(darkResolved), NOMON_COLORS);
+
+        const lightResolved = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        assertEqual(lightResolved.hasCustomColors, false);
+        assertEqual(getNomonColors(lightResolved), NOMON_LIGHT_COLORS);
+
+        const hcDark = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        assertEqual(getNomonColors(hcDark), NOMON_HIGH_CONTRAST_DARK_COLORS);
+
+        const hcLight = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        assertEqual(getNomonColors(hcLight), NOMON_HIGH_CONTRAST_LIGHT_COLORS);
+    });
+
+    test('syncGnomeTheme overrides mode, surface, and accent from GNOME theme state', () => {
+        const resolved = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                mode: THEME_MODES.DARK,
+                syncGnomeTheme: true,
+                surfacePreset: THEME_SURFACE_PRESETS.OBSIDIAN,
+                accentMode: THEME_ACCENT_MODES.NOMON,
+            },
+            gnomeTheme: {
+                colorScheme: 'prefer-light',
+                highContrast: false,
+                accentName: 'brown',
+            },
+        });
+
+        assertEqual(resolved.dark, false);
+        assertEqual(resolved.effectiveMode, THEME_MODES.SYSTEM);
+        assertEqual(resolved.surfacePreset, THEME_SURFACE_PRESETS.GNOME);
+        assertEqual(resolved.accentMode, THEME_ACCENT_MODES.GNOME);
+        assertEqual(resolved.hasCustomColors, true);
+        assertEqual(resolved.colors.focusAccent, GNOME_ACCENT_COLOR_MAP.brown.light);
+    });
+
+    test('custom surface hex automatically selects contrasting ink polarity and respects accentActiveControls', () => {
+        const lightCustomInDarkMode = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                mode: THEME_MODES.DARK,
+                surfacePreset: THEME_SURFACE_PRESETS.CUSTOM,
+                customSurfaceHex: '#f5f0e6',
+                accentMode: THEME_ACCENT_MODES.CUSTOM,
+                customAccentHex: '#e66100',
+                accentActiveControls: true,
+            },
+        });
+        assertEqual(lightCustomInDarkMode.hasCustomColors, true);
+        assertEqual(lightCustomInDarkMode.colors.surfaceBase, '#f5f0e6');
+        assertEqual(lightCustomInDarkMode.colors.inkPrimary, '#1c1c1e');
+        assertEqual(lightCustomInDarkMode.colors.activeBg, lightCustomInDarkMode.colors.focusAccent);
+
+        const monoActive = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                mode: THEME_MODES.DARK,
+                accentMode: THEME_ACCENT_MODES.PRESET,
+                accentPreset: ACCENT_PRESETS[2].id,
+                accentActiveControls: false,
+            },
+        });
+        assertEqual(monoActive.colors.focusAccent, ACCENT_PRESETS[2].dark);
+        assertEqual(monoActive.colors.activeBg, '#ffffff');
+        assertEqual(monoActive.colors.inkOnActive, '#0a0a0c');
+
+        const stateWithColors = resolveThemeState(monoActive);
+        assertEqual(stateWithColors.hasCustomColors, true);
+        assertEqual(getNomonDesignTokens(monoActive).colors.focusAccent, ACCENT_PRESETS[2].dark);
+    });
+
+    test('High Contrast mode preserves accessible surfaces and rejects low-contrast custom accents', () => {
+        const lowContrastHc = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: true},
+            themeConfig: {
+                accentMode: THEME_ACCENT_MODES.CUSTOM,
+                customAccentHex: '#202020',
+                accentActiveControls: true,
+            },
+        });
+        assertEqual(lowContrastHc.colors.surfaceBase, '#000000');
+        assertEqual(lowContrastHc.colors.activeBg, '#ffffff');
+        assertEqual(lowContrastHc.colors.focusAccent, NOMON_HIGH_CONTRAST_DARK_COLORS.focusAccent);
+
+        const highContrastAccent = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: true},
+            themeConfig: {
+                accentMode: THEME_ACCENT_MODES.CUSTOM,
+                customAccentHex: '#f6d32d',
+                accentActiveControls: true,
+            },
+        });
+        assertEqual(highContrastAccent.colors.surfaceBase, '#000000');
+        assertEqual(highContrastAccent.colors.focusAccent, '#f6d32d');
+        assertEqual(highContrastAccent.colors.activeBg, '#ffffff');
+    });
+});
+
+describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () => {
+    const ALL_SLUGS = ['island', 'clip', 'focus', 'file', 'inset', 'touchpad'];
+
+    test('emits empty CSS for default dark themes and valid scoped CSS for custom/light/HC themes', () => {
+        const defaultDark = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        for (const slug of ALL_SLUGS)
+            assertEqual(buildExtensionThemeOverrideCss(slug, defaultDark), '');
+
+        const customTheme = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                accentMode: THEME_ACCENT_MODES.PRESET,
+                accentPreset: 'orange',
+                accentActiveControls: true,
+            },
+        });
+        const [ar, ag, ab] = hexToRgb(customTheme.colors.focusAccent);
+        const accentRgbFragment = `rgba(${ar}, ${ag}, ${ab},`;
+        for (const slug of ALL_SLUGS) {
+            const css = buildExtensionThemeOverrideCss(slug, customTheme);
+            assertScopedBalancedCss(css, slug);
+            assert(
+                css.includes(customTheme.colors.focusAccent) || css.includes(accentRgbFragment),
+                `${slug} CSS must include accent color`
+            );
+        }
+
+        const lightTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        assertEqual(buildExtensionThemeOverrideCss('island', lightTheme), '');
+        for (const slug of ['clip', 'focus', 'file', 'inset', 'touchpad'])
+            assertScopedBalancedCss(buildExtensionThemeOverrideCss(slug, lightTheme), slug);
+
+        const hcTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        for (const slug of ['clip', 'focus', 'file', 'inset', 'touchpad']) {
+            const css = buildExtensionThemeOverrideCss(slug, hcTheme);
+            assertScopedBalancedCss(css, slug);
+            assert(css.includes('2px'), `${slug} HC CSS must strengthen borders to 2px`);
+        }
+    });
+});
+
+describe('shared/themeConfigService.js - Async persistence & GNOME signals', () => {
+    test('handles missing file, saves 0600 inside 0700 dir, reloads, resets, and tracks GSettings', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-theme-test-XXXXXX');
+        const configDir = GLib.build_filenamev([tmpRoot, 'nomon']);
+        const tracker = new ResourceTracker();
+        const iface = makeFakeGSettings({'color-scheme': 'prefer-dark', 'accent-color': 'brown'});
+        const a11y = makeFakeGSettings({'high-contrast': false});
+        const events = [];
+
+        try {
+            const svc = new ThemeConfigService(tracker, {
+                baseDir: configDir,
+                interfaceSettings: iface,
+                a11ySettings: a11y,
+                autoLoad: false,
+                watchFile: false,
+                onChange: (resolved, config, gnome) => events.push({resolved, config, gnome}),
+            });
+
+            assertEqual(svc.path, getThemeConfigPath(configDir));
+            const initial = await svc.load();
+            assert(isDefaultThemeConfig(initial));
+            assertEqual(events.length, 1);
+
+            await svc.save({
+                ...DEFAULT_THEME_CONFIG,
+                syncGnomeTheme: true,
+            });
+            assertEqual(events[events.length - 1].resolved.accentHex, GNOME_ACCENT_COLOR_MAP.brown.dark);
+
+            // Verify POSIX modes (0700 dir, 0600 file)
+            const dirInfo = await Gio.File.new_for_path(configDir).query_info_async(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                null
+            );
+            const fileInfo = await Gio.File.new_for_path(svc.path).query_info_async(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                null
+            );
+            assertEqual(dirInfo.get_attribute_uint32('unix::mode') & 0o777, 0o700);
+            assertEqual(fileInfo.get_attribute_uint32('unix::mode') & 0o777, 0o600);
+
+            // Simulate GNOME changing accent color live
+            iface.emitChange('accent-color', 'teal');
+            assertEqual(events[events.length - 1].resolved.accentHex, GNOME_ACCENT_COLOR_MAP.teal.dark);
+
+            // Reload from disk via a second instance
+            const tracker2 = new ResourceTracker();
+            const svc2 = new ThemeConfigService(tracker2, {
+                baseDir: configDir,
+                interfaceSettings: iface,
+                a11ySettings: a11y,
+                autoLoad: false,
+                watchFile: false,
+            });
+            const loaded = await svc2.load();
+            assertEqual(loaded.syncGnomeTheme, true);
+            tracker2.dispose();
+
+            await svc.reset();
+            assert(isDefaultThemeConfig(svc.getConfig()));
+
+            tracker.dispose();
+            assertEqual(iface.listenerCount(), 0);
+            assertEqual(a11y.listenerCount(), 0);
+        } finally {
+            tracker.dispose();
+            await deleteFileNoFollowAsync(getThemeConfigPath(configDir)).catch(() => {});
+            await ensureDirectoryAsync(tmpRoot).catch(() => {});
+            try {
+                await Gio.File.new_for_path(configDir).delete_async(GLib.PRIORITY_DEFAULT, null);
+            } catch {
+                // Already removed
+            }
+            try {
+                await Gio.File.new_for_path(tmpRoot).delete_async(GLib.PRIORITY_DEFAULT, null);
+            } catch {
+                // Already removed
+            }
+        }
+    });
+});
+
+describe('Theme integration across Manager, Focus, and Shell extensions', () => {
+    test('Manager CSS, Manager Cairo previews, Focus CSS, and Focus Cairo palettes apply custom theme colors', () => {
+        const customTheme = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                accentMode: THEME_ACCENT_MODES.CUSTOM,
+                customAccentHex: '#e66100',
+                accentActiveControls: true,
+            },
+        });
+
+        const managerCss = buildManagerCssForTheme(customTheme);
+        assert(managerCss.includes('#0d1117'), 'Manager CSS must apply custom midnight surface');
+        assert(managerCss.includes(customTheme.colors.focusAccent), 'Manager CSS must apply custom accent');
+        assert(managerCss.includes('.nomon-manager-appearance-preview'), 'Manager CSS must include appearance preview styles');
+
+        const previewPalette = getPreviewPalette(customTheme);
+        assertEqual(previewPalette.overlaySurface, '#0d1117');
+        assertEqual(previewPalette.focusAccent, customTheme.colors.focusAccent);
+
+        const focusCss = buildFocusAppCss(customTheme);
+        assert(focusCss.includes('#0d1117'), 'Focus CSS must apply custom midnight surface');
+        assert(focusCss.includes(customTheme.colors.focusAccent), 'Focus CSS must apply custom accent');
+        assert(!focusCss.includes('#121216'), 'Focus custom dark CSS must derive popover from custom surface');
+
+        const ring = getTimerRingPalette(customTheme);
+        const chart = getStatsChartPalette(customTheme);
+        assertEqual(ring.breakArcRgb.length, 3);
+        assertEqual(chart.barCurrentRgba.length, 4);
+        assert(ring.focusArcRgb[0] > 0.7 && ring.focusArcRgb[2] < 0.2, 'Focus ring arc must reflect orange custom accent');
+        assert(ring.timeRgba[0] > 0.9 && ring.timeRgba[1] > 0.9, 'Focus timer digits must stay crisp inkHighlight');
+    });
+
+    test('Manager, Focus, and visual extensions wire ThemeConfigService, ShellThemeService, and Appearance UI cleanly', async () => {
+        const sidebarSrc = await readTextFile('tools/manager/ui/sidebarPane.js');
+        assert(sidebarSrc.includes('preferences-desktop-appearance-symbolic'));
+        assert(sidebarSrc.includes('callbacks.onShowAppearance?.()'));
+
+        const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
+        assert(winSrc.includes("addShortcut('<Control>comma', 'appearance')"));
+        assert(winSrc.includes('showAppearanceDialog('));
+        assert(winSrc.includes('setThemeConfig('));
+        assert(!winSrc.includes('Adw.ColorScheme.PREFER_DARK'));
+
+        const appearanceSrc = await readTextFile('tools/manager/ui/appearanceDialog.js');
+        assert(appearanceSrc.includes('Sync with GNOME theme'));
+        assert(!appearanceSrc.includes('../services/'));
+
+        const managerSrc = await readTextFile('tools/manager.js');
+        assert(managerSrc.includes('new ThemeConfigService('));
+        assert(managerSrc.includes('onShowAppearance:'));
+
+        const focusSrc = await readTextFile('tools/focus.js');
+        assert(focusSrc.includes('new ThemeConfigService('));
+
+        for (const slug of ['island', 'clip', 'focus', 'file', 'inset', 'touchpad']) {
+            const extSrc = await readTextFile(`extensions/${slug}/extension.js`);
+            assert(
+                extSrc.includes(`new ShellThemeService(this._tracker, '${slug}'`),
+                `extensions/${slug}/extension.js must instantiate ShellThemeService for '${slug}'`
+            );
+        }
+    });
+});

@@ -134,6 +134,19 @@ export function buildSidebarPage({
     });
     moreBox.append(shortcutsBtn);
 
+    const appearanceMenuBtn = new Gtk.Button({
+        label: 'Appearance…',
+        tooltip_text: 'Customize colors, surface palette, and GNOME theme sync (Ctrl+,)',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(appearanceMenuBtn, 'Appearance', 'Customize Nomon theme and colors (Ctrl+,)');
+    tracker.connect(appearanceMenuBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onShowAppearance?.();
+    });
+    moreBox.append(appearanceMenuBtn);
+
     moreBox.append(new Gtk.Separator({
         margin_top: 4,
         margin_bottom: 4,
@@ -243,6 +256,17 @@ export function buildSidebarPage({
     });
     header.pack_end(updateAllBtn);
 
+    const appearanceBtn = new Gtk.Button({
+        icon_name: 'preferences-desktop-appearance-symbolic',
+        tooltip_text: 'Appearance & theme (Ctrl+,)',
+        css_classes: ['flat', 'nomon-manager-action-btn'],
+    });
+    setButtonAccessibleLabel(appearanceBtn, 'Appearance', 'Appearance & theme (Ctrl+,)');
+    tracker.connect(appearanceBtn, 'clicked', () => {
+        callbacks.onShowAppearance?.();
+    });
+    header.pack_end(appearanceBtn);
+
     toolbarView.add_top_bar(header);
 
     // Search + status filter bar
@@ -344,6 +368,7 @@ export function buildSidebarPage({
         refreshBtn,
         checkBtn,
         shortcutsBtn,
+        appearanceBtn,
         exportSettingsBtn,
         importSettingsBtn,
         copyDiagnosticsBtn,

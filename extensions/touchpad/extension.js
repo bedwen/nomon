@@ -15,6 +15,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {watchSettings} from './lib/shared/settings.js';
+import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {ActivationController} from './logic/activationLogic.js';
 import {GestureStateMachine} from './logic/gestureStateMachine.js';
 import {
@@ -84,6 +85,7 @@ export default class NomonTouchpadExtension extends Extension {
     enable() {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
+        new ShellThemeService(this._tracker, 'touchpad');
         this._layer = 2;
         this._lastResolvedLayer = null;
         this._awaitingPhysicalStatus = false;

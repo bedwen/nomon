@@ -9,6 +9,7 @@
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {ShellThemeService} from './lib/shared/shellThemeService.js';
 
 import {FocusAppLauncherService} from './services/focusAppLauncherService.js';
 import {FocusBreakAlertService} from './services/focusBreakAlertService.js';
@@ -30,6 +31,7 @@ export default class NomonFocusExtension extends Extension {
     enable() {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
+        new ShellThemeService(this._tracker, 'focus');
 
         const storageService = new FocusStorageService(this._tracker);
         const dndService = new FocusDndService(this._tracker, this._settings);

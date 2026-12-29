@@ -162,11 +162,12 @@ export const NOMON_DESIGN_TOKENS = Object.freeze({
 });
 
 /**
- * Normalizes an Adw.StyleManager or plain theme state object into a frozen
- * `{dark, highContrast, variant}` descriptor.
+ * Normalizes an Adw.StyleManager, resolved theme object, or plain theme state
+ * object into a frozen `{dark, highContrast, variant}` descriptor. Preserves
+ * resolved custom color palettes when present.
  *
  * @param {object|null|undefined} source
- * @returns {Readonly<{dark: boolean, highContrast: boolean, variant: string}>}
+ * @returns {Readonly<{dark: boolean, highContrast: boolean, variant: string, colors?: typeof NOMON_COLORS, hasCustomColors?: boolean}>}
  */
 export function resolveThemeState(source = null) {
     const dark = source && typeof source.dark === 'boolean'
@@ -189,16 +190,31 @@ export function resolveThemeState(source = null) {
     else
         variant = dark ? THEME_VARIANTS.DARK : THEME_VARIANTS.LIGHT;
 
+    if (source?.colors && typeof source.colors === 'object' && source.hasCustomColors) {
+        return Object.freeze({
+            dark,
+            highContrast,
+            variant,
+            hasCustomColors: true,
+            colors: source.colors,
+        });
+    }
+
     return Object.freeze({dark, highContrast, variant});
 }
 
 /**
  * Returns the frozen color token set matching the given theme state.
+ * Preserves exact identity with the base frozen constants when no custom
+ * colors are active.
  *
  * @param {object|null|undefined} themeState
  * @returns {typeof NOMON_COLORS}
  */
 export function getNomonColors(themeState = null) {
+    if (themeState?.colors && themeState?.hasCustomColors)
+        return themeState.colors;
+
     const {dark, highContrast} = resolveThemeState(themeState);
     if (highContrast)
         return dark ? NOMON_HIGH_CONTRAST_DARK_COLORS : NOMON_HIGH_CONTRAST_LIGHT_COLORS;
@@ -212,6 +228,15 @@ export function getNomonColors(themeState = null) {
  * @returns {typeof NOMON_DESIGN_TOKENS}
  */
 export function getNomonDesignTokens(themeState = null) {
+    if (themeState?.colors && themeState?.hasCustomColors) {
+        return Object.freeze({
+            colors: themeState.colors,
+            radii: NOMON_RADII,
+            spacing: NOMON_SPACING,
+            motion: NOMON_MOTION,
+        });
+    }
+
     const {dark, highContrast} = resolveThemeState(themeState);
     if (dark && !highContrast)
         return NOMON_DESIGN_TOKENS;

@@ -25,8 +25,10 @@ function parseHexRgb(hex) {
  */
 export function getTimerRingPalette(themeState = null) {
     const {dark, highContrast, variant} = resolveThemeState(themeState);
-    const colors = getNomonColors({dark, highContrast});
+    const colors = getNomonColors(themeState);
+    const hasCustom = Boolean(themeState?.hasCustomColors && themeState?.colors && !highContrast);
     const highlightRgb = parseHexRgb(colors.inkHighlight);
+    const activeRgb = parseHexRgb(hasCustom ? colors.activeBg : colors.inkHighlight);
     const primaryRgb = parseHexRgb(colors.inkPrimary);
     const accentRgb = parseHexRgb(colors.focusAccent);
 
@@ -55,7 +57,7 @@ export function getTimerRingPalette(themeState = null) {
             variant,
             lineWidth: 8,
             trackRgba: Object.freeze([1, 1, 1, 0.08]),
-            focusArcRgb: Object.freeze(highlightRgb),
+            focusArcRgb: Object.freeze(activeRgb),
             breakArcRgb: Object.freeze(accentRgb),
             runningAlpha: 0.96,
             pausedAlpha: 0.45,
@@ -72,7 +74,7 @@ export function getTimerRingPalette(themeState = null) {
         variant,
         lineWidth: 8,
         trackRgba: Object.freeze([0, 0, 0, 0.11]),
-        focusArcRgb: Object.freeze(highlightRgb),
+        focusArcRgb: Object.freeze(activeRgb),
         breakArcRgb: Object.freeze(accentRgb),
         runningAlpha: 0.94,
         pausedAlpha: 0.48,
@@ -93,8 +95,10 @@ export function getTimerRingPalette(themeState = null) {
  */
 export function getStatsChartPalette(themeState = null) {
     const {dark, highContrast, variant} = resolveThemeState(themeState);
-    const colors = getNomonColors({dark, highContrast});
+    const colors = getNomonColors(themeState);
+    const hasCustom = Boolean(themeState?.hasCustomColors && themeState?.colors && !highContrast);
     const highlightRgb = parseHexRgb(colors.inkHighlight);
+    const activeRgb = parseHexRgb(hasCustom ? colors.activeBg : colors.inkHighlight);
     const primaryRgb = parseHexRgb(colors.inkPrimary);
     const accentRgb = parseHexRgb(colors.focusAccent);
 
@@ -128,7 +132,9 @@ export function getStatsChartPalette(themeState = null) {
             gridZeroRgba: Object.freeze([1, 1, 1, 0.14]),
             gridRgba: Object.freeze([1, 1, 1, 0.06]),
             tickTextRgba: Object.freeze([0.96, 0.96, 0.97, 0.45]),
-            barCurrentRgba: Object.freeze([1, 1, 1, 0.96]),
+            barCurrentRgba: hasCustom
+                ? Object.freeze([...activeRgb, 0.96])
+                : Object.freeze([1, 1, 1, 0.96]),
             barPastRgba: Object.freeze([...accentRgb, 0.80]),
             barEmptyRgba: Object.freeze([1, 1, 1, 0.08]),
             barStrokeRgba: null,
@@ -144,7 +150,7 @@ export function getStatsChartPalette(themeState = null) {
         gridZeroRgba: Object.freeze([0, 0, 0, 0.20]),
         gridRgba: Object.freeze([0, 0, 0, 0.09]),
         tickTextRgba: Object.freeze([...primaryRgb, 0.60]),
-        barCurrentRgba: Object.freeze([...highlightRgb, 0.92]),
+        barCurrentRgba: Object.freeze([...activeRgb, 0.92]),
         barPastRgba: Object.freeze([...accentRgb, 0.86]),
         barEmptyRgba: Object.freeze([0, 0, 0, 0.10]),
         barStrokeRgba: null,

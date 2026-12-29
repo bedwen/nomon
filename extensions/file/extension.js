@@ -13,6 +13,7 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
+import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {isCancellationError, sanitizeUserErrorMessage} from './logic/errorSanitizer.js';
 
 import {ClipboardService} from './services/clipboardService.js';
@@ -138,6 +139,13 @@ export default class NomonFileExtension extends Extension {
         // Warm tool cache asynchronously on idle after enable()
         toolDetector.detectAsync().catch(() => {});
 
+        let fileThemeController = null;
+        const fileThemeService = new ShellThemeService(this._tracker, 'file', {
+            onThemeChanged: resolvedTheme => {
+                fileThemeController?.setThemeState?.(resolvedTheme);
+            },
+        });
+
         const controller = new FileMenuController(this._tracker, {
             readClipboardFiles: () => {
                 const cancellable = this._tracker.createCancellable();
@@ -179,6 +187,9 @@ export default class NomonFileExtension extends Extension {
         });
 
         this._controller = controller;
+        fileThemeController = controller;
+        if (fileThemeService.currentTheme)
+            controller.setThemeState(fileThemeService.currentTheme);
 
         const toggleMenuAt = (x, y) => {
             if (controller.isOpen) {

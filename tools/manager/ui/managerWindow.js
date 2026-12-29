@@ -13,6 +13,10 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
 import {
+    DEFAULT_THEME_CONFIG,
+    resolveEffectiveTheme,
+} from '../../../shared/themeLogic.js';
+import {
     filterExtensionsForSidebar,
     getUpdatableRepoExtensions,
 } from '../logic/extensionModel.js';
@@ -52,6 +56,7 @@ import {
     showToast,
 } from './dialogs.js';
 import {PreviewCard} from './previewCard.js';
+import {showAppearanceDialog} from './appearanceDialog.js';
 import {showShortcutsDialog} from './shortcutsDialog.js';
 import {
     buildSidebarPage,
@@ -115,6 +120,9 @@ export class NomonManagerWindow {
 
         this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._styleManager = Adw.StyleManager.get_default();
+        this._themeConfig = DEFAULT_THEME_CONFIG;
+        this._gnomeTheme = null;
+        this._appearanceDialog = null;
         this._themeState = resolveThemeState(this._styleManager);
         this._cssProvider = null;
         this._wordmarkLabel = null;
@@ -523,6 +531,61 @@ export class NomonManagerWindow {
         });
     }
 
+    showAppearanceDialog({config, gnomeTheme = null, onUpdateConfig, onResetConfig} = {}) {
+        if (this._appearanceDialog?.dialog) {
+            this._appearanceDialog.update(
+                config ?? this._themeConfig,
+                this._themeState,
+                gnomeTheme ?? this._gnomeTheme
+            );
+            return this._appearanceDialog;
+        }
+
+        const handle = showAppearanceDialog(this._window, {
+            tracker: this._tracker,
+            config: config ?? this._themeConfig,
+            resolvedTheme: this._themeState,
+            gnomeTheme: gnomeTheme ?? this._gnomeTheme,
+            onUpdateConfig: nextCfg => onUpdateConfig?.(nextCfg),
+            onResetConfig: () => onResetConfig?.(),
+        });
+        this._appearanceDialog = handle;
+        const clearIfSame = () => {
+            if (this._appearanceDialog === handle)
+                this._appearanceDialog = null;
+        };
+        if (handle?.dialog && this._tracker) {
+            this._tracker.connect(handle.dialog, 'closed', clearIfSame);
+            this._tracker.connect(handle.dialog, 'close-request', () => {
+                clearIfSame();
+                return false;
+            });
+        }
+        return handle;
+    }
+
+    setThemeConfig(themeConfig, gnomeTheme = null) {
+        this._themeConfig = themeConfig ?? DEFAULT_THEME_CONFIG;
+        if (gnomeTheme)
+            this._gnomeTheme = gnomeTheme;
+        this._applyColorSchemeForConfig(this._themeConfig);
+        this._syncTheme();
+    }
+
+    _applyColorSchemeForConfig(themeConfig) {
+        if (!this._styleManager || typeof this._styleManager.set_color_scheme !== 'function')
+            return;
+        if (!Adw.ColorScheme)
+            return;
+
+        if (themeConfig?.syncGnomeTheme || !themeConfig?.mode || themeConfig.mode === 'system')
+            this._styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
+        else if (themeConfig.mode === 'dark')
+            this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_DARK);
+        else if (themeConfig.mode === 'light')
+            this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT);
+    }
+
     pickExportSettingsFile(options = {}) {
         return pickExportSettingsFile(this._window, options);
     }
@@ -594,15 +657,22 @@ export class NomonManagerWindow {
 
         this._tracker.connect(this._styleManager, 'notify::dark', () => this._syncTheme());
         this._tracker.connect(this._styleManager, 'notify::high-contrast', () => this._syncTheme());
+        if (this._styleManager.accent_color !== undefined)
+            this._tracker.connect(this._styleManager, 'notify::accent-color', () => this._syncTheme());
     }
 
     _syncTheme() {
-        const nextTheme = resolveThemeState(this._styleManager);
+        const nextTheme = resolveEffectiveTheme({
+            systemTheme: this._styleManager,
+            themeConfig: this._themeConfig,
+            gnomeTheme: this._gnomeTheme,
+        });
         this._themeState = nextTheme;
         this._applyThemeClasses(nextTheme);
         if (this._cssProvider)
             this._cssProvider.load_from_string(buildManagerCssForTheme(nextTheme));
         this._previewCard?.setTheme(nextTheme);
+        this._appearanceDialog?.update?.(this._themeConfig, nextTheme, this._gnomeTheme);
     }
 
     _buildWindow(previewRegistry) {
@@ -652,6 +722,7 @@ export class NomonManagerWindow {
         this._refreshBtn = sidebar.refreshBtn;
         this._checkBtn = sidebar.checkBtn;
         this._shortcutsBtn = sidebar.shortcutsBtn;
+        this._appearanceBtn = sidebar.appearanceBtn;
         this._exportSettingsBtn = sidebar.exportSettingsBtn;
         this._importSettingsBtn = sidebar.importSettingsBtn;
         this._copyDiagnosticsBtn = sidebar.copyDiagnosticsBtn;
@@ -670,6 +741,7 @@ export class NomonManagerWindow {
         this._installShortcuts();
 
         this._tracker.addCleanup(() => {
+            this._appearanceDialog = null;
             this._rowMap?.clear();
             this._extensionBusyActions?.clear();
             this._bulkPackageAction = null;
@@ -704,6 +776,7 @@ export class NomonManagerWindow {
 
         addShortcut('<Control>r|F5', 'refresh');
         addShortcut('<Control>question|F1', 'shortcuts');
+        addShortcut('<Control>comma', 'appearance');
         addShortcut('<Control>q|<Control>w', 'close');
         addShortcut('Escape|<Alt>Left', 'back');
 
@@ -725,6 +798,9 @@ export class NomonManagerWindow {
             return true;
         case 'shortcuts':
             this._callbacks?.onShowShortcuts?.();
+            return true;
+        case 'appearance':
+            this._callbacks?.onShowAppearance?.();
             return true;
         case 'close':
             this._window?.close?.();

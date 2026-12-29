@@ -41,6 +41,7 @@ export class ShellMenuService {
         this._menuCloseScopes = new Map();
         this._observedMenus = new Set();
         this._styledMenuActors = new Set();
+        this._resolvedThemeState = null;
         this._lastReportedMenuOpen = false;
         this._pendingOpenTimer = 0;
         this._disposed = false;
@@ -75,9 +76,20 @@ export class ShellMenuService {
         this.syncMenuTheme();
     }
 
+    setThemeState(resolvedTheme) {
+        this._resolvedThemeState = resolvedTheme ?? null;
+        this.syncMenuTheme();
+    }
+
     _shouldApplyDarkMenuTheme() {
         if (!this._settings?.get_boolean('theme-shell-menus'))
             return false;
+
+        if (this._resolvedThemeState) {
+            if (this._resolvedThemeState.highContrast)
+                return false;
+            return Boolean(this._resolvedThemeState.dark);
+        }
 
         if (this._stSettings?.high_contrast)
             return false;

@@ -16,6 +16,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {watchSetting, watchSettings} from './lib/shared/settings.js';
+import {ShellThemeService} from './lib/shared/shellThemeService.js';
 
 import {sanitizeExpandedSections} from './logic/expandedSectionsLogic.js';
 import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
@@ -492,16 +493,41 @@ export default class DynamicIslandExtension extends Extension {
             onOsd: payload => osdDropletView?.show(payload),
         });
 
-        new ThemeService(this._tracker, themeState => {
+        const applyIslandTheme = themeState => {
             shell.setThemeState(themeState);
             compactView.setThemeState(themeState);
             tooltip.setThemeState(themeState);
             shelfView?.setThemeState?.(themeState);
             shelfDropOverlay.setThemeState(themeState);
             osdDropletView.setThemeState(themeState);
+        };
+
+        let activeShellTheme = null;
+        new ThemeService(this._tracker, themeState => {
+            if (activeShellTheme) {
+                applyIslandTheme({
+                    isLight: !activeShellTheme.dark,
+                    isHighContrast: Boolean(activeShellTheme.highContrast),
+                });
+                return;
+            }
+            applyIslandTheme(themeState);
         }, {
             stSettings: St.Settings?.get?.() ?? null,
             preferLightEnum: St.SystemColorScheme?.PREFER_LIGHT ?? null,
+        });
+
+        new ShellThemeService(this._tracker, 'island', {
+            stSettings: St.Settings?.get?.() ?? null,
+            preferLightEnum: St.SystemColorScheme?.PREFER_LIGHT ?? null,
+            onThemeChanged: resolvedTheme => {
+                activeShellTheme = resolvedTheme;
+                applyIslandTheme({
+                    isLight: !resolvedTheme.dark,
+                    isHighContrast: Boolean(resolvedTheme.highContrast),
+                });
+                shellMenus?.setThemeState?.(resolvedTheme);
+            },
         });
 
         workspaceService = new WorkspaceService(this._tracker, workspaceState => {

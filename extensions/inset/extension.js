@@ -11,6 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {watchSettings} from './lib/shared/settings.js';
+import {ShellThemeService} from './lib/shared/shellThemeService.js';
 
 import {AutoTileService} from './services/autoTileService.js';
 import {DockAutoHideService} from './services/dockAutoHideService.js';
@@ -37,6 +38,7 @@ export default class NomonInsetExtension extends Extension {
     enable() {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
+        new ShellThemeService(this._tracker, 'inset');
 
         let windowInsetService = null;
         let autoTileService = null;

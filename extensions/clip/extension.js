@@ -9,6 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {
     addClipItem,
     clearUnpinnedItems,
@@ -27,6 +28,7 @@ export default class NomonClipExtension extends Extension {
     enable() {
         this._tracker = new ResourceTracker();
         this._settings = this.getSettings();
+        new ShellThemeService(this._tracker, 'clip');
         this._items = [];
 
         const storage = new ClipStorageService();

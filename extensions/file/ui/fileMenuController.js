@@ -71,6 +71,10 @@ export class FileMenuController {
         return this._radialView.isVisible;
     }
 
+    setThemeState(themeState) {
+        this._radialView?.setThemeState?.(themeState);
+    }
+
     _getWorkAreaAt(x, y) {
         return getWorkAreaAtPoint(x, y, {
             layoutManager: Main.layoutManager,

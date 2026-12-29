@@ -16,6 +16,7 @@ import {createDbusProxy, execCommand} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {PackageUpdateService} from '../shared/packageUpdateService.js';
 import {getDependenciesForExtension} from '../shared/packageUpdatesLogic.js';
+import {ThemeConfigService} from '../shared/themeConfigService.js';
 import {formatDiagnosticsReport} from './manager/logic/diagnosticsLogic.js';
 import {
     EXTENSION_PRESETS,
@@ -110,6 +111,7 @@ export class NomonManagerApp {
         packageUpdates = null,
         settingsBackup = null,
         systemInfo = null,
+        themeConfigService = null,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
@@ -131,6 +133,7 @@ export class NomonManagerApp {
         this._packageUpdates = packageUpdates ?? new PackageUpdateService();
         this._settingsBackup = settingsBackup ?? new SettingsBackupService();
         this._systemInfo = systemInfo ?? new SystemInfoService({shellService: this._shell});
+        this._themeConfigService = themeConfigService;
         this._settingsTransferBusy = false;
         this._shortcutsLoading = false;
         this._diagnosticsBusy = false;
@@ -276,6 +279,48 @@ export class NomonManagerApp {
         this._shell.dispose();
         this._tracker.dispose();
         this._window = null;
+        this._themeConfigService = null;
+    }
+
+    _readAdwGnomeThemeExtras(styleManager) {
+        if (!styleManager)
+            return null;
+        const extra = {};
+        if (typeof styleManager.get_accent_color_rgba === 'function') {
+            try {
+                const rgba = styleManager.get_accent_color_rgba();
+                if (rgba && typeof rgba.red === 'number') {
+                    const hexByte = v => Math.min(255, Math.max(0, Math.round(v * 255)))
+                        .toString(16)
+                        .padStart(2, '0');
+                    extra.accentRgbaHex = `#${hexByte(rgba.red)}${hexByte(rgba.green)}${hexByte(rgba.blue)}`;
+                }
+            } catch {
+                // Accent color RGBA unavailable
+            }
+        }
+        return extra;
+    }
+
+    _handleShowAppearance() {
+        if (!this._window || this._tracker.disposed)
+            return;
+
+        const config = this._themeConfigService?.getConfig?.() ?? null;
+        const gnomeTheme = this._themeConfigService?.getGnomeThemeState?.() ?? null;
+        this._window.showAppearanceDialog?.({
+            config,
+            gnomeTheme,
+            onUpdateConfig: nextConfig => {
+                this._themeConfigService?.save?.(nextConfig).catch(err =>
+                    this._handleActionError('save appearance settings', err));
+            },
+            onResetConfig: () => {
+                this._themeConfigService?.reset?.()
+                    .then(() => this._window?.showToast('Appearance reset to defaults'))
+                    .catch(err => this._handleActionError('reset appearance settings', err));
+            },
+        });
     }
 
     _onActivate() {
@@ -288,6 +333,15 @@ export class NomonManagerApp {
         const styleManager = Adw.StyleManager.get_default();
         if (styleManager)
             styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
+
+        if (!this._themeConfigService) {
+            this._themeConfigService = new ThemeConfigService(this._tracker, {
+                getExtraGnomeTheme: () => this._readAdwGnomeThemeExtras(styleManager),
+                onChange: (_resolved, config, gnomeTheme) => {
+                    this._window?.setThemeConfig?.(config, gnomeTheme);
+                },
+            });
+        }
 
         this._window = new NomonManagerWindow({
             application: this._app,
@@ -385,6 +439,9 @@ export class NomonManagerApp {
                 onShowShortcuts: () => {
                     this._handleShowShortcuts().catch(err =>
                         this._handleActionError('load keyboard shortcuts', err));
+                },
+                onShowAppearance: () => {
+                    this._handleShowAppearance();
                 },
                 onExportSettings: () => {
                     this._handleExportSettings().catch(err =>

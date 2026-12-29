@@ -10,6 +10,7 @@ import {
     getNomonDesignTokens,
     resolveThemeState,
 } from '../../../shared/designTokens.js';
+import {hexToRgb, rgbaString} from '../../../shared/themeLogic.js';
 
 /**
  * Generates scoped GTK 4 CSS for Nomon Manager using shared design tokens.
@@ -53,12 +54,13 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS, themeState = null)
         ? colors.semanticWarning
         : (dark ? 'rgba(255, 159, 10, 0.38)' : 'rgba(174, 95, 0, 0.44)');
 
+    const accentRgb = hexToRgb(colors.focusAccent);
     const badgePillBg = highContrast
-        ? (dark ? 'rgba(120, 174, 237, 0.24)' : 'rgba(28, 113, 216, 0.14)')
-        : (dark ? 'rgba(120, 174, 237, 0.14)' : 'rgba(28, 113, 216, 0.10)');
+        ? rgbaString(accentRgb, dark ? 0.24 : 0.14)
+        : rgbaString(accentRgb, dark ? 0.14 : 0.10);
     const badgePillBorder = highContrast
         ? colors.focusAccent
-        : (dark ? 'rgba(120, 174, 237, 0.36)' : 'rgba(28, 113, 216, 0.34)');
+        : rgbaString(accentRgb, dark ? 0.36 : 0.34);
 
     const errorCardBg = highContrast
         ? (dark ? 'rgba(255, 123, 114, 0.16)' : 'rgba(165, 29, 45, 0.10)')
@@ -357,6 +359,81 @@ window.nomon-manager-window .nomon-manager-error-body {
     color: ${colors.semanticWarning};
     border: ${borderWidth} solid ${warningPillBorder};
 }
+
+.nomon-manager-appearance-preview {
+    background-color: ${colors.surfaceBase};
+    border: ${borderWidth} solid ${colors.borderExpanded};
+    border-radius: ${radii.expanded}px;
+    padding: 14px 16px;
+}
+
+.nomon-manager-preview-surface-pill {
+    background-color: ${colors.surfaceCard};
+    border: ${borderWidth} solid ${colors.borderCard};
+    border-radius: ${radii.pill}px;
+    padding: 6px 10px;
+}
+
+.nomon-manager-preview-accent-dot {
+    background-color: ${colors.focusAccent};
+    border-radius: ${radii.pill}px;
+    min-width: 10px;
+    min-height: 10px;
+}
+
+.nomon-manager-preview-title {
+    color: ${colors.inkHighlight};
+    font-size: 9.5pt;
+    font-weight: 600;
+}
+
+.nomon-manager-preview-muted {
+    color: ${colors.inkMuted};
+    font-family: monospace;
+    font-size: 8pt;
+}
+
+.nomon-manager-preview-active-chip {
+    background-color: ${colors.activeBg};
+    color: ${colors.inkOnActive};
+    border-radius: ${radii.pill}px;
+    padding: 3px 10px;
+    font-size: 8pt;
+    font-weight: 600;
+}
+
+.nomon-manager-preview-idle-chip {
+    background-color: ${colors.surfaceControl};
+    color: ${colors.inkPrimary};
+    border: ${borderWidth} solid ${colors.borderCard};
+    border-radius: ${radii.pill}px;
+    padding: 3px 10px;
+    font-size: 8pt;
+    font-weight: 600;
+}
+
+button.nomon-manager-swatch-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    border-radius: ${radii.pill}px;
+    border: 2px solid transparent;
+    background-image: none;
+    box-shadow: none;
+}
+
+button.nomon-manager-swatch-btn-active {
+    border-color: ${colors.inkHighlight};
+    outline: 2px solid ${colors.focusRing};
+    outline-offset: 1px;
+}
+
+entry.nomon-manager-hex-entry {
+    font-family: monospace;
+    font-size: 8.5pt;
+    min-height: 28px;
+    border-radius: ${radii.chip}px;
+}
 `;
 }
 
@@ -369,5 +446,5 @@ window.nomon-manager-window .nomon-manager-error-body {
  */
 export function buildManagerCssForTheme(themeState = null) {
     const resolved = resolveThemeState(themeState);
-    return buildManagerCss(getNomonDesignTokens(resolved), resolved);
+    return buildManagerCss(getNomonDesignTokens(themeState ?? resolved), resolved);
 }

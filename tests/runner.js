@@ -64,6 +64,7 @@ import './mediaSeekAndAudioOutput.test.js';
 import './shelfPreview.test.js';
 import './shortcutsAndBackup.test.js';
 import './managerDiagnosticsLogic.test.js';
+import './themeCustomization.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

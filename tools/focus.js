@@ -17,6 +17,7 @@ import System from 'system';
 
 import {FOCUS_STATUS, getPhaseLabel} from '../shared/focusTimerLogic.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {ThemeConfigService} from '../shared/themeConfigService.js';
 import {
     DEFAULT_SETUP_VALUES,
     normalizeSetupValues,
@@ -210,6 +211,30 @@ export class NomonFocusApp {
         const styleManager = Adw.StyleManager.get_default();
         if (styleManager)
             styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
+
+        this._themeConfigService = new ThemeConfigService(this._tracker, {
+            getExtraGnomeTheme: () => {
+                if (!styleManager || typeof styleManager.get_accent_color_rgba !== 'function')
+                    return null;
+                try {
+                    const rgba = styleManager.get_accent_color_rgba();
+                    if (rgba && typeof rgba.red === 'number') {
+                        const hexByte = v => Math.min(255, Math.max(0, Math.round(v * 255)))
+                            .toString(16)
+                            .padStart(2, '0');
+                        return {
+                            accentRgbaHex: `#${hexByte(rgba.red)}${hexByte(rgba.green)}${hexByte(rgba.blue)}`,
+                        };
+                    }
+                } catch {
+                    // Accent color RGBA unavailable
+                }
+                return null;
+            },
+            onChange: (_resolved, config, gnomeTheme) => {
+                this._window?.setThemeConfig?.(config, gnomeTheme);
+            },
+        });
 
         this._audio = new AmbientAudioService(this._tracker);
         this._settings = loadFocusSettings();

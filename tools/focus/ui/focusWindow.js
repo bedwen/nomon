@@ -12,6 +12,10 @@ import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
+import {
+    DEFAULT_THEME_CONFIG,
+    resolveEffectiveTheme,
+} from '../../../shared/themeLogic.js';
 import {resolveExportFormat} from '../../../shared/focusExportLogic.js';
 import {computeFocusStats} from '../../../shared/focusSessionsLogic.js';
 import {
@@ -79,6 +83,8 @@ export class NomonFocusWindow {
         this._setupDialog = null;
 
         this._styleManager = Adw.StyleManager.get_default();
+        this._themeConfig = DEFAULT_THEME_CONFIG;
+        this._gnomeTheme = null;
         this._themeState = resolveThemeState(this._styleManager);
         this._cssProvider = installFocusAppStyles(this._themeState, this._tracker);
 
@@ -149,7 +155,24 @@ export class NomonFocusWindow {
         if (this._styleManager && this._tracker) {
             this._tracker.connect(this._styleManager, 'notify::dark', () => this._syncTheme());
             this._tracker.connect(this._styleManager, 'notify::high-contrast', () => this._syncTheme());
+            if (this._styleManager.accent_color !== undefined)
+                this._tracker.connect(this._styleManager, 'notify::accent-color', () => this._syncTheme());
         }
+    }
+
+    setThemeConfig(themeConfig, gnomeTheme = null) {
+        this._themeConfig = themeConfig ?? DEFAULT_THEME_CONFIG;
+        if (gnomeTheme)
+            this._gnomeTheme = gnomeTheme;
+        if (this._styleManager && typeof this._styleManager.set_color_scheme === 'function' && Adw.ColorScheme) {
+            if (this._themeConfig?.syncGnomeTheme || !this._themeConfig?.mode || this._themeConfig.mode === 'system')
+                this._styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
+            else if (this._themeConfig.mode === 'dark')
+                this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_DARK);
+            else if (this._themeConfig.mode === 'light')
+                this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT);
+        }
+        this._syncTheme();
     }
 
     _applyThemeClasses(themeState) {
@@ -171,7 +194,11 @@ export class NomonFocusWindow {
     }
 
     _syncTheme() {
-        const nextTheme = resolveThemeState(this._styleManager);
+        const nextTheme = resolveEffectiveTheme({
+            systemTheme: this._styleManager,
+            themeConfig: this._themeConfig,
+            gnomeTheme: this._gnomeTheme,
+        });
         this._themeState = nextTheme;
         this._applyThemeClasses(nextTheme);
         if (this._cssProvider)

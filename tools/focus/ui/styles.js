@@ -18,7 +18,8 @@ import {getNomonColors, resolveThemeState} from '../../../shared/designTokens.js
  */
 export function buildFocusAppCss(themeState = null) {
     const {dark, highContrast} = resolveThemeState(themeState);
-    const colors = getNomonColors({dark, highContrast});
+    const colors = getNomonColors(themeState);
+    const hasCustom = Boolean(themeState?.hasCustomColors && themeState?.colors && !highContrast);
     const borderWidth = highContrast ? '2px' : '1px';
 
     const dividerColor = highContrast
@@ -35,7 +36,7 @@ export function buildFocusAppCss(themeState = null) {
         : (dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.22)');
     const popoverBg = highContrast
         ? colors.surfaceMenu
-        : (dark ? '#121216' : '#ffffff');
+        : (hasCustom ? colors.surfaceMenu : (dark ? '#121216' : '#ffffff'));
     const popoverBorder = highContrast
         ? colors.borderExpanded
         : (dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.14)');

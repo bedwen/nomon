@@ -98,7 +98,7 @@ export function parseColorToRgba(colorStr) {
  */
 export function getPreviewPalette(themeState = null) {
     const {dark, highContrast, variant} = resolveThemeState(themeState);
-    const colors = getNomonColors({dark, highContrast});
+    const colors = getNomonColors(themeState);
 
     return Object.freeze({
         dark,
@@ -190,7 +190,7 @@ export function drawDesktopBackdrop(
     {showTopBar = false, showDock = true, theme = null} = {}
 ) {
     const {dark, highContrast} = resolveThemeState(theme);
-    const colors = getNomonColors({dark, highContrast});
+    const colors = getNomonColors(theme);
     const outerRadius = Math.min(16, Math.max(10, Math.min(width, height) * 0.065));
 
     cr.save();
@@ -330,17 +330,17 @@ export function drawMiniWindow(
         return;
 
     const {dark, highContrast} = resolveThemeState(theme);
-    const colors = getNomonColors({dark, highContrast});
+    const colors = getNomonColors(theme);
     const r = Math.min(radius, width / 4, height / 4);
 
     // Window body
     roundedRectPath(cr, x, y, width, height, r);
     if (dark) {
-        setTokenColor(cr, NOMON_COLORS.surfaceBase, focused ? 0.90 : 0.72);
+        setTokenColor(cr, colors.surfaceBase, focused ? 0.90 : 0.72);
         cr.fillPreserve();
 
         // Subtle glass sheen overlay
-        setTokenColor(cr, NOMON_COLORS.inkHighlight, focused ? 0.065 : 0.035);
+        setTokenColor(cr, colors.inkHighlight, focused ? 0.065 : 0.035);
         cr.fillPreserve();
     } else {
         setTokenColor(cr, colors.surfaceCard, focused ? 0.98 : 0.88);
@@ -354,7 +354,7 @@ export function drawMiniWindow(
     } else if (focused) {
         setTokenColor(
             cr,
-            dark ? NOMON_COLORS.inkHighlight : colors.borderExpanded,
+            dark ? colors.inkHighlight : colors.borderExpanded,
             highContrast ? 0.92 : (dark ? 0.22 : 0.28)
         );
         cr.setLineWidth(highContrast ? 1.8 : 1.1);
