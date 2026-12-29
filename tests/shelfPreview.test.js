@@ -597,6 +597,49 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
         memStream.close(null);
         assertEqual(pixbuf.get_width(), 32);
         assertEqual(pixbuf.get_height(), 32);
+
+        // 4. Mid-flight cancellation rejects immediately and defers inputStream close until pending read settles
+        let pendingReadCallback = null;
+        let closedWhilePending = false;
+        let closedAfterRead = false;
+        let readInFlight = false;
+        const slowStream = {
+            read_bytes_async(_count, _priority, _cancellable, callback) {
+                readInFlight = true;
+                pendingReadCallback = callback;
+            },
+            read_bytes_finish() {
+                readInFlight = false;
+                throw new Error('Cancelled read');
+            },
+            close_async(_priority, _cancellable, callback) {
+                if (readInFlight)
+                    closedWhilePending = true;
+                else
+                    closedAfterRead = true;
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    callback(slowStream, {});
+                    return GLib.SOURCE_REMOVE;
+                });
+            },
+            close_finish() {
+                return true;
+            },
+        };
+        const cancelToken = new Gio.Cancellable();
+        const cancelReadPromise = readStreamWithLimitAsync(slowStream, 1024 * 1024, cancelToken);
+        cancelToken.cancel();
+        let cancelRejected = false;
+        try {
+            await cancelReadPromise;
+        } catch {
+            cancelRejected = true;
+        }
+        assertEqual(cancelRejected, true);
+        assertEqual(closedWhilePending, false);
+        assert(typeof pendingReadCallback === 'function', 'expected pending read callback');
+        pendingReadCallback(slowStream, {});
+        assertEqual(closedAfterRead, true);
     });
 
     test('cancellation and decode failures leave zero partial .png files in cacheDir', async () => {
@@ -633,6 +676,7 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
             // Mid-flight cancellations at staggered timings return null and leave no partial files
             for (const delayMs of [0, 1, 2]) {
                 const cancellable = new Gio.Cancellable();
+                let timeoutId = 0;
                 const promise = svc.loadThumbnail(
                     {id: `cancel-${delayMs}`, kind: 'file', path: largePngPath},
                     {targetSize: 240 + delayMs, cancellable}
@@ -640,13 +684,19 @@ describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security &
                 if (delayMs === 0) {
                     cancellable.cancel();
                 } else {
-                    GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+                    timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+                        timeoutId = 0;
                         cancellable.cancel();
                         return GLib.SOURCE_REMOVE;
                     });
                 }
-                const res = await promise;
-                assertEqual(res, null);
+                try {
+                    const res = await promise;
+                    assertEqual(res, null);
+                } finally {
+                    if (timeoutId)
+                        GLib.Source.remove(timeoutId);
+                }
             }
 
             // Disposing tracker mid-flight also leaves no partial files
