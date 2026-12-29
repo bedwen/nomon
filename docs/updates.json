@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "Manager",
+    "description": "Fixed sidebar Active and Updates filtering, profile switching, log loading feedback, touchpad preview contrast, schema caching, async action guards, dependency check error states, and PackageKit transaction cancellation on abort or timeout.",
+    "pr": 127
+  },
+  {
+    "date": "2026-12-29",
     "title": "File",
     "description": "Multi-file actions now process every selected file with accurate batch summaries, dismissing the wheel cancels running tasks cleanly, drop targets open at the cursor with HiDPI scaling, and missing tools or empty selections show clear messages.",
     "pr": 126
