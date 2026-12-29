@@ -14,6 +14,11 @@ import St from 'gi://St';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {DEFAULT_OUTPUT_ICON} from '../logic/audioOutputLogic.js';
+import {
+    DEFAULT_BLUETOOTH_ICON,
+    buildBluetoothToggleAccessibleName,
+    preparePairedBluetoothDevices,
+} from '../logic/bluetoothLogic.js';
 import {computeQuickControlsLayout} from '../logic/expandedSectionsLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
@@ -29,10 +34,16 @@ export class QuickControlsSectionView {
         onBrightnessChange,
         onSelectOutput,
         onOutputDrawerChanged,
+        onToggleBluetoothPower,
+        onToggleBluetoothDevice,
+        onBluetoothDrawerChanged,
     }) {
         this._tracker = tracker;
         this._onSelectOutput = onSelectOutput;
         this._onOutputDrawerChanged = onOutputDrawerChanged;
+        this._onToggleBluetoothPower = onToggleBluetoothPower;
+        this._onToggleBluetoothDevice = onToggleBluetoothDevice;
+        this._onBluetoothDrawerChanged = onBluetoothDrawerChanged;
         this._syncingVolume = false;
         this._syncingBrightness = false;
         this._volumeEnabled = true;
@@ -49,6 +60,17 @@ export class QuickControlsSectionView {
         this._drawerItemsScope = null;
         this._lastOutputsKey = '';
 
+        this._btControlState = {
+            hasAdapter: false,
+            powered: false,
+            adapterPending: false,
+            devices: [],
+        };
+        this._btPairedDevices = [];
+        this._bluetoothDrawerExpanded = false;
+        this._btDrawerItemsScope = null;
+        this._lastBtKey = '';
+
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-card nomon-island-quick-row',
             orientation: Clutter.Orientation.VERTICAL,
@@ -58,6 +80,7 @@ export class QuickControlsSectionView {
         this._tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
             this._disposeDrawerItems();
+            this._disposeBluetoothDrawerItems();
         });
 
         this._controlsRow = new St.BoxLayout({
@@ -173,6 +196,23 @@ export class QuickControlsSectionView {
         this._brightnessGroup.add_child(this._brightnessPctLabel);
         this._controlsRow.add_child(this._brightnessGroup);
 
+        // Compact Bluetooth drawer toggle (auto-hidden when no adapter is present)
+        this._bluetoothToggleIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-bluetooth-toggle-icon',
+            icon_name: DEFAULT_BLUETOOTH_ICON,
+        });
+        this._bluetoothToggleBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-bluetooth-toggle-btn',
+            accessible_name: 'Show Bluetooth controls',
+            child: this._bluetoothToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._bluetoothToggleBtn, 'clicked', () => this._toggleBluetoothDrawer());
+        this._controlsRow.add_child(this._bluetoothToggleBtn);
+
         this.actor.add_child(this._controlsRow);
 
         // Collapsible inline audio output device list drawer directly beneath the volume row
@@ -184,7 +224,231 @@ export class QuickControlsSectionView {
         });
         this.actor.add_child(this._outputDrawer);
 
+        // Collapsible inline Bluetooth power + paired-device drawer
+        this._bluetoothDrawer = new St.BoxLayout({
+            style_class: 'nomon-island-audio-drawer nomon-island-bluetooth-drawer',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+        this.actor.add_child(this._bluetoothDrawer);
+
         this._syncLayout();
+    }
+
+    _disposeBluetoothDrawerItems() {
+        if (this._btDrawerItemsScope) {
+            this._btDrawerItemsScope.dispose();
+            this._btDrawerItemsScope = null;
+        }
+        if (isActorAlive(this._bluetoothDrawer))
+            this._bluetoothDrawer.destroy_all_children();
+    }
+
+    _syncBluetoothToggleAccessibleName() {
+        if (!isActorAlive(this._bluetoothToggleBtn))
+            return;
+        const connected = this._btPairedDevices.filter(d => d.connected);
+        this._bluetoothToggleBtn.accessible_name = buildBluetoothToggleAccessibleName({
+            powered: this._btControlState.powered,
+            expanded: this._bluetoothDrawerExpanded,
+            connectedCount: connected.length,
+            deviceName: connected[0]?.name ?? '',
+        });
+    }
+
+    _toggleBluetoothDrawer() {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return;
+        if (!this._btControlState.hasAdapter)
+            return;
+
+        if (!this._bluetoothDrawerExpanded && this._outputDrawerExpanded)
+            this.collapseOutputDrawer({notify: false});
+
+        this._bluetoothDrawerExpanded = !this._bluetoothDrawerExpanded;
+        this._bluetoothDrawer.visible = this._bluetoothDrawerExpanded;
+        if (this._bluetoothDrawerExpanded)
+            this._bluetoothToggleBtn.add_style_class_name('nomon-island-bluetooth-toggle-btn-active');
+        else
+            this._bluetoothToggleBtn.remove_style_class_name('nomon-island-bluetooth-toggle-btn-active');
+
+        this._syncBluetoothToggleAccessibleName();
+        this._onBluetoothDrawerChanged?.(this._bluetoothDrawerExpanded);
+    }
+
+    collapseBluetoothDrawer({notify = false} = {}) {
+        if (!this._bluetoothDrawerExpanded)
+            return false;
+
+        this._bluetoothDrawerExpanded = false;
+        if (!this._destroyed && isActorAlive(this._bluetoothDrawer))
+            this._bluetoothDrawer.visible = false;
+        if (!this._destroyed && isActorAlive(this._bluetoothToggleBtn)) {
+            this._bluetoothToggleBtn.remove_style_class_name('nomon-island-bluetooth-toggle-btn-active');
+            this._syncBluetoothToggleAccessibleName();
+        }
+        if (notify)
+            this._onBluetoothDrawerChanged?.(false);
+        return true;
+    }
+
+    collapseDrawers({notify = false} = {}) {
+        const audioCollapsed = this.collapseOutputDrawer({notify: false});
+        const btCollapsed = this.collapseBluetoothDrawer({notify: false});
+        const changed = audioCollapsed || btCollapsed;
+        if (changed && notify) {
+            this._onOutputDrawerChanged?.(false);
+            this._onBluetoothDrawerChanged?.(false);
+        }
+        return changed;
+    }
+
+    _rebuildBluetoothDrawer() {
+        if (this._destroyed || !isActorAlive(this._bluetoothDrawer))
+            return;
+
+        this._disposeBluetoothDrawerItems();
+        if (!this._btControlState.hasAdapter)
+            return;
+
+        this._btDrawerItemsScope = this._tracker.createScope();
+        const powered = Boolean(this._btControlState.powered);
+        const adapterPending = Boolean(this._btControlState.adapterPending);
+
+        // Drawer header with adapter power toggle button
+        const headerRow = new St.BoxLayout({
+            style_class: 'nomon-island-bluetooth-drawer-header',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        headerRow.add_child(new St.Label({
+            style_class: 'nomon-island-bluetooth-drawer-title',
+            text: 'Bluetooth',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+        const powerBtn = new St.Button({
+            style_class: powered
+                ? 'nomon-island-bluetooth-power-btn nomon-island-bluetooth-power-btn-active'
+                : 'nomon-island-bluetooth-power-btn',
+            label: adapterPending ? '…' : (powered ? 'On' : 'Off'),
+            accessible_name: adapterPending
+                ? 'Bluetooth power change pending'
+                : (powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on'),
+            reactive: !adapterPending,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._btDrawerItemsScope.connect(powerBtn, 'clicked', () => {
+            if (!this._btControlState.adapterPending)
+                this._onToggleBluetoothPower?.(!this._btControlState.powered);
+        });
+        headerRow.add_child(powerBtn);
+        this._bluetoothDrawer.add_child(headerRow);
+
+        if (this._btPairedDevices.length === 0) {
+            this._bluetoothDrawer.add_child(new St.Label({
+                style_class: 'nomon-island-bluetooth-empty-label',
+                text: powered ? 'No paired devices' : 'Bluetooth is off',
+                x_expand: true,
+            }));
+            return;
+        }
+
+        for (const device of this._btPairedDevices) {
+            const rowContent = new St.BoxLayout({
+                style_class: 'nomon-island-audio-device-row',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            rowContent.add_child(new St.Icon({
+                style_class: 'nomon-island-audio-device-icon',
+                icon_name: device.iconName,
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+            const nameLabel = new St.Label({
+                style_class: 'nomon-island-audio-device-label',
+                text: device.name,
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            rowContent.add_child(nameLabel);
+            if (device.pending) {
+                rowContent.add_child(new St.Label({
+                    style_class: 'nomon-island-bluetooth-pending-label',
+                    text: '…',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            } else if (device.connected) {
+                rowContent.add_child(new St.Icon({
+                    style_class: 'nomon-island-audio-device-check',
+                    icon_name: 'object-select-symbolic',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            }
+
+            const btn = new St.Button({
+                style_class: device.connected
+                    ? 'nomon-island-audio-device-btn nomon-island-audio-device-btn-active'
+                    : 'nomon-island-audio-device-btn',
+                accessible_name: device.accessibleName,
+                child: rowContent,
+                reactive: !device.pending && powered,
+                can_focus: true,
+                x_expand: true,
+            });
+            this._btDrawerItemsScope.connect(btn, 'clicked', () => {
+                if (!device.pending && this._btControlState.powered)
+                    this._onToggleBluetoothDevice?.(device.path, !device.connected);
+            });
+            this._bluetoothDrawer.add_child(btn);
+        }
+    }
+
+    updateBluetooth(controlState = {}) {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return false;
+
+        const hasAdapter = Boolean(controlState?.hasAdapter);
+        const powered = Boolean(controlState?.powered);
+        const adapterPending = Boolean(controlState?.adapterPending);
+        const pairedDevices = preparePairedBluetoothDevices(controlState?.devices ?? []);
+
+        const prevRowCount = this._btPairedDevices.length;
+        this._btControlState = {
+            hasAdapter,
+            powered,
+            adapterPending,
+            devices: Array.isArray(controlState?.devices) ? controlState.devices : [],
+        };
+        this._btPairedDevices = pairedDevices;
+
+        this._bluetoothToggleBtn.visible = hasAdapter;
+        this._bluetoothToggleBtn.reactive = hasAdapter;
+        this._bluetoothToggleBtn.can_focus = hasAdapter;
+        this._bluetoothToggleIcon.icon_name = powered
+            ? DEFAULT_BLUETOOTH_ICON
+            : 'bluetooth-disabled-symbolic';
+        this._syncBluetoothToggleAccessibleName();
+
+        let layoutChanged = false;
+        if (!hasAdapter && this._bluetoothDrawerExpanded)
+            layoutChanged = this.collapseBluetoothDrawer({notify: false});
+
+        const btKey = `${hasAdapter ? 1 : 0}|${powered ? 1 : 0}|${adapterPending ? 1 : 0}|` +
+            pairedDevices.map(d => `${d.path}:${d.name}:${d.iconName}:${d.connected ? 1 : 0}:${d.pending ? 1 : 0}`).join(';');
+        if (btKey !== this._lastBtKey) {
+            this._lastBtKey = btKey;
+            this._rebuildBluetoothDrawer();
+            if (this._bluetoothDrawerExpanded && prevRowCount !== pairedDevices.length)
+                layoutChanged = true;
+        }
+
+        if (this._syncLayout())
+            layoutChanged = true;
+        return layoutChanged;
     }
 
     _disposeDrawerItems() {
@@ -210,6 +474,9 @@ export class QuickControlsSectionView {
             return;
         if (!this._volumeEnabled || this._outputs.length < 2)
             return;
+
+        if (!this._outputDrawerExpanded && this._bluetoothDrawerExpanded)
+            this.collapseBluetoothDrawer({notify: false});
 
         this._outputDrawerExpanded = !this._outputDrawerExpanded;
         this._outputDrawer.visible = this._outputDrawerExpanded;
@@ -240,7 +507,7 @@ export class QuickControlsSectionView {
 
     setVisible(visible) {
         if (!visible)
-            this.collapseOutputDrawer({notify: false});
+            this.collapseDrawers({notify: false});
     }
 
     _rebuildOutputDrawer() {
@@ -313,8 +580,9 @@ export class QuickControlsSectionView {
         if (!layout.showVolume && this._outputDrawerExpanded)
             drawerCollapsed = this.collapseOutputDrawer({notify: false});
 
+        const visible = layout.visible || this._btControlState.hasAdapter;
         const changed =
-            this.actor.visible !== layout.visible ||
+            this.actor.visible !== visible ||
             this._volumeGroup.visible !== layout.showVolume ||
             this._brightnessGroup.visible !== layout.showBrightness ||
             this._splitMode !== layout.split ||
@@ -323,7 +591,7 @@ export class QuickControlsSectionView {
         this._volumeGroup.visible = layout.showVolume;
         this._brightnessGroup.visible = layout.showBrightness;
         this._divider.visible = layout.split;
-        this.actor.visible = layout.visible;
+        this.actor.visible = visible;
         this._splitMode = layout.split;
 
         if (layout.split)
@@ -426,10 +694,14 @@ export class QuickControlsSectionView {
         if (this._destroyed || !isActorAlive(this.actor) || !this.actor.visible)
             return 0;
 
-        const fallback = this._outputDrawerExpanded && this._outputDrawer.visible
-            ? FALLBACK_ROW_HEIGHT + FALLBACK_DRAWER_HEADER_GAP +
-                this._outputs.length * FALLBACK_DRAWER_ITEM_HEIGHT
-            : FALLBACK_ROW_HEIGHT;
+        let fallback = FALLBACK_ROW_HEIGHT;
+        if (this._outputDrawerExpanded && this._outputDrawer.visible) {
+            fallback += FALLBACK_DRAWER_HEADER_GAP +
+                this._outputs.length * FALLBACK_DRAWER_ITEM_HEIGHT;
+        } else if (this._bluetoothDrawerExpanded && this._bluetoothDrawer.visible) {
+            const btRows = Math.max(1, this._btPairedDevices.length) + 1;
+            fallback += FALLBACK_DRAWER_HEADER_GAP + btRows * FALLBACK_DRAWER_ITEM_HEIGHT;
+        }
         return measurePreferredHeight(this.actor, fallback, {forWidth});
     }
 }
