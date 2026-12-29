@@ -2,10 +2,60 @@
  * extensions/touchpad/logic/actionRegistryLogic.js
  *
  * Pure registry and dispatch helper for Touchpad action handlers.
- * Maps action IDs (and optional prefixes such as 'app:') to domain handlers
- * exposing `{executeContinuous?, executeStep?, executeTile?, getState?, dispose?}`.
+ * Maps action IDs (and optional prefixes such as 'app:', 'key:', 'cmd:') to
+ * domain handlers exposing `{executeContinuous?, executeStep?, executeTile?, getState?, dispose?}`.
  * Zero GI, Shell, or UI imports.
  */
+
+import {formatCustomActionLabel} from './customActionLogic.js';
+
+/**
+ * Resolve normalized display metadata for prefixed custom actions
+ * (`app:`, `key:`, `cmd:`). Returns null for non-prefixed action IDs.
+ *
+ * @param {string} actionId
+ * @returns {{label: string, shortLabel: string, iconName: string, category: string}|null}
+ */
+export function resolveActionMetadata(actionId) {
+    if (typeof actionId !== 'string' || actionId.length === 0)
+        return null;
+
+    if (actionId.startsWith('app:')) {
+        const desktopId = actionId.slice(4).trim();
+        const baseName = desktopId.replace(/\.desktop$/i, '') || 'App';
+        const segments = baseName.split('.');
+        const tail = segments[segments.length - 1] || baseName;
+        const shortLabel = tail.length > 8 ? tail.slice(0, 8) : tail;
+        return {
+            label: baseName,
+            shortLabel,
+            iconName: 'application-x-executable-symbolic',
+            category: 'app',
+        };
+    }
+
+    if (actionId.startsWith('key:')) {
+        const {label, shortLabel} = formatCustomActionLabel(actionId);
+        return {
+            label: label || 'Shortcut',
+            shortLabel: shortLabel || 'Key',
+            iconName: 'input-keyboard-symbolic',
+            category: 'key',
+        };
+    }
+
+    if (actionId.startsWith('cmd:')) {
+        const {label, shortLabel} = formatCustomActionLabel(actionId);
+        return {
+            label: label || 'Command',
+            shortLabel: shortLabel || 'Cmd',
+            iconName: 'utilities-terminal-symbolic',
+            category: 'cmd',
+        };
+    }
+
+    return null;
+}
 
 /**
  * Clamp a number into [min, max].

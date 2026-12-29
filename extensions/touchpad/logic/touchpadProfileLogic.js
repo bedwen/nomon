@@ -9,6 +9,7 @@
  */
 
 import {EDGE_ACTION_SPECS, GRID_ACTION_SPECS} from './activationLogic.js';
+import {parseCommandAction, parseKeyAction} from './customActionLogic.js';
 
 export const DEFAULT_ASPECT_RATIO = 1.625;
 export const MIN_ASPECT_RATIO = 1.15;
@@ -142,6 +143,10 @@ function isValidGridActionId(actionId) {
             return false;
         return true;
     }
+    if (actionId.startsWith('key:'))
+        return parseKeyAction(actionId).ok;
+    if (actionId.startsWith('cmd:'))
+        return parseCommandAction(actionId).ok;
     return false;
 }
 

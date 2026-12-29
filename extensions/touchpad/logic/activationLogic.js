@@ -3,6 +3,8 @@
  * No platform or UI imports allowed.
  */
 
+import {formatCustomActionLabel} from './customActionLogic.js';
+
 export const HOLD_THRESHOLD_MS = 220;
 
 export const ACTIVATION_MODES = Object.freeze(['hybrid', 'hold', 'toggle']);
@@ -314,7 +316,8 @@ export function getEdgeActionSpec(actionId) {
 }
 
 /**
- * Resolve grid action metadata by ID, including `app:<desktop-id>` launchers.
+ * Resolve grid action metadata by ID, including `app:<desktop-id>`,
+ * `key:<chord>`, and `cmd:<command>` custom actions.
  * @param {string} actionId
  * @returns {{id: string, label: string, shortLabel: string, iconName: string}}
  */
@@ -330,6 +333,26 @@ export function getGridActionSpec(actionId) {
             label: baseName,
             shortLabel,
             iconName: 'application-x-executable-symbolic',
+        };
+    }
+
+    if (typeof actionId === 'string' && actionId.startsWith('key:')) {
+        const {label, shortLabel} = formatCustomActionLabel(actionId);
+        return {
+            id: actionId,
+            label: label || 'Shortcut',
+            shortLabel: shortLabel || 'Key',
+            iconName: 'input-keyboard-symbolic',
+        };
+    }
+
+    if (typeof actionId === 'string' && actionId.startsWith('cmd:')) {
+        const {label, shortLabel} = formatCustomActionLabel(actionId);
+        return {
+            id: actionId,
+            label: label || 'Command',
+            shortLabel: shortLabel || 'Cmd',
+            iconName: 'utilities-terminal-symbolic',
         };
     }
 

@@ -9,6 +9,7 @@
 import {ActionRegistry} from '../logic/actionRegistryLogic.js';
 import {createAudioActions} from './actions/audioActions.js';
 import {createBrightnessActions} from './actions/brightnessActions.js';
+import {createCustomActions} from './actions/customActions.js';
 import {createDesktopToggleActions} from './actions/desktopToggleActions.js';
 import {createMprisActions} from './actions/mprisActions.js';
 import {createNomonEcosystemActions} from './actions/nomonEcosystemActions.js';
@@ -35,6 +36,7 @@ export class ActionExecutorService {
             createBrightnessActions({tracker, settings}),
             createDesktopToggleActions(),
             createWindowShellActions({onRequestCloseModal, onDispatchKeyChord}),
+            createCustomActions({onDispatchKeyChord}),
             createMprisActions({tracker}),
             this._ecosystemHandler,
         ];
