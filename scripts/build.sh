@@ -139,8 +139,6 @@ bundle_shared_modules() {
     local ext_dir="$1"
     local out_dir="$2"
 
-    [[ -d "$SHARED_DIR" ]] || return 0
-
     local -a queue=()
     local -A seen=()
     local ref
@@ -179,7 +177,10 @@ bundle_shared_modules() {
         seen["$rel"]=1
 
         local src="$SHARED_DIR/$rel"
-        [[ -f "$src" ]] || continue
+        if [[ ! -f "$src" ]]; then
+            nomon_log_error "missing shared module imported by $(basename -- "$ext_dir"): lib/shared/$rel (expected $src)"
+            return 1
+        fi
 
         local dest="$out_dir/lib/shared/$rel"
         mkdir -p -- "$(dirname -- "$dest")"
@@ -199,7 +200,11 @@ bundle_shared_modules() {
             fi
             local norm
             norm="$(realpath -m --relative-to="$SHARED_DIR" "$SHARED_DIR/$joined" 2>/dev/null || true)"
-            if [[ -n "$norm" && "$norm" != ../* && "$norm" != ".." && -z "${seen[$norm]+x}" ]]; then
+            if [[ -z "$norm" || "$norm" == ../* || "$norm" == ".." || "$norm" == /* ]]; then
+                echo "Error: refusing to bundle shared module outside shared/: $joined" >&2
+                return 1
+            fi
+            if [[ -z "${seen[$norm]+x}" ]]; then
                 queue+=("$norm")
             fi
         done < <(

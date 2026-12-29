@@ -40,7 +40,14 @@ missing_tool_issue() {
 
 TMP_STRIPPED="$(mktemp /tmp/nomon_stripped.XXXXXX)"
 TMP_MATCHES="$(mktemp /tmp/nomon_lint.XXXXXX)"
-trap 'rm -f "$TMP_STRIPPED" "$TMP_MATCHES"' EXIT
+TMP_PY_DIR=""
+cleanup_check_tmp() {
+    rm -f -- "$TMP_STRIPPED" "$TMP_MATCHES"
+    if [[ -n "${TMP_PY_DIR:-}" && -d "$TMP_PY_DIR" ]]; then
+        rm -rf -- "$TMP_PY_DIR"
+    fi
+}
+trap cleanup_check_tmp EXIT
 
 # Strips // and /* ... */ comments from JS while preserving string literals,
 # template literals (including nested ${...}), regex literals (including [...] classes),
@@ -420,7 +427,7 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
 
         # Enforce unidirectional layering: services/ must not import from ui/
         if [[ "$rel" == extensions/*/services/*.js || "$rel" == tools/*/services/*.js ]]; then
-            if grep -E "from[[:space:]]+['\"]\.\./ui/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            if grep -E "from[[:space:]]+['\"](\.\./)+ui/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
                 echo "[ERROR] Architectural violation: services/ must not import from ui/ ($rel):"
                 cat "$TMP_MATCHES"
                 ERRORS=$((ERRORS + 1))
@@ -429,7 +436,7 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
 
         # Enforce unidirectional layering: ui/ must not import from services/
         if [[ "$rel" == extensions/*/ui/*.js || "$rel" == tools/*/ui/*.js ]]; then
-            if grep -E "from[[:space:]]+['\"]\.\./services/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            if grep -E "from[[:space:]]+['\"](\.\./)+services/" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
                 echo "[ERROR] Architectural violation: ui/ must not import from services/ ($rel):"
                 cat "$TMP_MATCHES"
                 ERRORS=$((ERRORS + 1))
@@ -438,7 +445,7 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
 
         # Enforce pure neutral logic layer: zero gi://, resource:///, ui/, or services/ imports
         if [[ "$rel" == extensions/*/logic/*.js || "$rel" == tools/*/logic/*.js || "$rel" == shared/*Logic.js || "$rel" == shared/*/*Logic.js ]]; then
-            if grep -E "from[[:space:]]+['\"](gi://|resource:///|\.\./ui/|\.\./services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            if grep -E "from[[:space:]]+['\"](gi://|resource:///|(\.\./)+ui/|(\.\./)+services/)" "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
                 echo "[ERROR] Architectural violation: pure logic module must not import gi://, resource:///, ui/, or services/ ($rel):"
                 cat "$TMP_MATCHES"
                 ERRORS=$((ERRORS + 1))
@@ -797,37 +804,43 @@ while IFS= read -r -d '' css_file; do
     fi
 done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'stylesheet.css' -print0 2>/dev/null | sort -z)
 
-# 7. Validate changelog automation scripts and docs/updates.json schema/OPSEC rules
-if [[ -f "$ROOT_DIR/scripts/update-changelog.mjs" ]]; then
-    if command -v node >/dev/null 2>&1; then
-        for mjs_file in "$ROOT_DIR"/scripts/*.mjs; do
-            [[ -f "$mjs_file" ]] || continue
-            mjs_rel="${mjs_file#"$ROOT_DIR"/}"
-            if ! node --check "$mjs_file" > "$TMP_MATCHES" 2>&1; then
-                echo "[ERROR] JavaScript ESM syntax error ($mjs_rel):"
-                cat "$TMP_MATCHES"
-                ERRORS=$((ERRORS + 1))
+# 7. Validate scripts/**/*.mjs ESM syntax and docs/updates.json schema/OPSEC rules
+if [[ -d "$ROOT_DIR/scripts" ]]; then
+    MJS_FILES=()
+    while IFS= read -r -d '' mjs_file; do
+        MJS_FILES+=("$mjs_file")
+    done < <(find "$ROOT_DIR/scripts" -type f -name '*.mjs' -print0 2>/dev/null | sort -z)
+
+    if [[ "${#MJS_FILES[@]}" -gt 0 || -f "$ROOT_DIR/docs/updates.json" ]]; then
+        if command -v node >/dev/null 2>&1; then
+            for mjs_file in "${MJS_FILES[@]}"; do
+                mjs_rel="${mjs_file#"$ROOT_DIR"/}"
+                if ! node --check "$mjs_file" > "$TMP_MATCHES" 2>&1; then
+                    echo "[ERROR] JavaScript ESM syntax error ($mjs_rel):"
+                    cat "$TMP_MATCHES"
+                    ERRORS=$((ERRORS + 1))
+                fi
+            done
+            if [[ -f "$ROOT_DIR/scripts/update-changelog.mjs" && -f "$ROOT_DIR/docs/updates.json" ]]; then
+                if ! node "$ROOT_DIR/scripts/update-changelog.mjs" --validate "$ROOT_DIR/docs/updates.json" > "$TMP_MATCHES" 2>&1; then
+                    echo "[ERROR] Changelog validation failed (docs/updates.json):"
+                    cat "$TMP_MATCHES"
+                    ERRORS=$((ERRORS + 1))
+                fi
             fi
-        done
-        if [[ -f "$ROOT_DIR/docs/updates.json" ]]; then
-            if ! node "$ROOT_DIR/scripts/update-changelog.mjs" --validate "$ROOT_DIR/docs/updates.json" > "$TMP_MATCHES" 2>&1; then
-                echo "[ERROR] Changelog validation failed (docs/updates.json):"
-                cat "$TMP_MATCHES"
-                ERRORS=$((ERRORS + 1))
-            fi
+        else
+            missing_tool_issue "Skipping scripts/**/*.mjs and docs/updates.json validation (node is not installed)."
         fi
-    else
-        missing_tool_issue "Skipping docs/updates.json validation (node is not installed)."
     fi
 fi
 
-# 7b. Validate Bash syntax and run ShellCheck across scripts/, extensions/*/test-visual-scenario.sh, and .githooks/pre-commit
+# 7b. Validate Bash syntax and run ShellCheck across scripts/**, extensions/**/*.sh, and .githooks/pre-commit
 SH_FILES=()
 for sh_search_dir in "$ROOT_DIR/scripts" "$ROOT_DIR/extensions"; do
     [[ -d "$sh_search_dir" ]] || continue
     while IFS= read -r -d '' sh_file; do
         SH_FILES+=("$sh_file")
-    done < <(find "$sh_search_dir" -maxdepth 2 -type f -name '*.sh' -print0 2>/dev/null | sort -z)
+    done < <(find "$sh_search_dir" -type f -name '*.sh' -print0 2>/dev/null | sort -z)
 done
 if [[ -f "$ROOT_DIR/.githooks/pre-commit" ]]; then
     SH_FILES+=("$ROOT_DIR/.githooks/pre-commit")
@@ -851,6 +864,38 @@ if [[ "${#SH_FILES[@]}" -gt 0 ]]; then
         fi
     else
         missing_tool_issue "Skipping ShellCheck static analysis (shellcheck is not installed)."
+    fi
+fi
+
+# 7c. Validate Python helper syntax recursively via isolated python3 -I -m py_compile
+PY_SEARCH_DIRS=()
+for py_dir in "$ROOT_DIR/extensions" "$ROOT_DIR/scripts" "$ROOT_DIR/tools" "$ROOT_DIR/shared"; do
+    [[ -d "$py_dir" ]] && PY_SEARCH_DIRS+=("$py_dir")
+done
+
+PY_FILES=()
+if [[ "${#PY_SEARCH_DIRS[@]}" -gt 0 ]]; then
+    while IFS= read -r -d '' py_file; do
+        PY_FILES+=("$py_file")
+    done < <(find "${PY_SEARCH_DIRS[@]}" -type f -name '*.py' ! -path '*/__pycache__/*' -print0 2>/dev/null | sort -z)
+fi
+
+if [[ "${#PY_FILES[@]}" -gt 0 ]]; then
+    if command -v python3 >/dev/null 2>&1; then
+        TMP_PY_DIR="$(mktemp -d /tmp/nomon_pycompile.XXXXXX)"
+        for py_file in "${PY_FILES[@]}"; do
+            py_rel="${py_file#"$ROOT_DIR"/}"
+            py_copy="$TMP_PY_DIR/$py_rel"
+            mkdir -p -- "$(dirname -- "$py_copy")"
+            cp -- "$py_file" "$py_copy"
+            if ! (cd "$TMP_PY_DIR" && python3 -I -m py_compile "$py_rel") > "$TMP_MATCHES" 2>&1; then
+                echo "[ERROR] Python syntax error ($py_rel):"
+                cat "$TMP_MATCHES"
+                ERRORS=$((ERRORS + 1))
+            fi
+        done
+    else
+        missing_tool_issue "Skipping Python helper syntax validation (python3 is not installed)."
     fi
 fi
 

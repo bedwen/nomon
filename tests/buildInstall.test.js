@@ -403,10 +403,32 @@ describe('Release Extension Zips Workflow Security', () => {
         const header = wf.slice(0, jobsIdx);
         assert(header.includes('permissions:\n  contents: read'), 'Top-level permissions must be contents: read');
         assert(!header.includes('contents: write'), 'Top-level permissions must not grant contents: write');
+        assert(!header.includes('attestations: write'), 'Top-level permissions must not grant attestations: write');
+        assert(!header.includes('id-token: write'), 'Top-level permissions must not grant id-token: write');
+
+        // Both verify and publish-release jobs must define explicit timeout-minutes
+        const publishIdx = wf.indexOf('\n  publish-release:');
+        assert(publishIdx > jobsIdx, 'Expected publish-release job in release-zips.yml');
+        const verifyJob = wf.slice(jobsIdx, publishIdx);
+        const publishJob = wf.slice(publishIdx);
+        assert(/timeout-minutes:\s*\d+/.test(verifyJob), 'verify job must declare timeout-minutes');
+        assert(/timeout-minutes:\s*\d+/.test(publishJob), 'publish-release job must declare timeout-minutes');
+        assert(!verifyJob.includes('attestations: write'), 'verify job must not request attestations: write');
+        assert(!verifyJob.includes('id-token: write'), 'verify job must not request id-token: write');
+        assert(publishJob.includes('attestations: write'), 'publish-release job must scope attestations: write');
+        assert(publishJob.includes('id-token: write'), 'publish-release job must scope id-token: write');
+        assert(
+            /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}/.test(publishJob),
+            'publish-release job must pin actions/attest-build-provenance to a full 40-char commit SHA'
+        );
+        assert(
+            publishJob.includes('dist/release/*.shell-extension.zip') && publishJob.includes('dist/release/SHA256SUMS.txt'),
+            'Build provenance attestation must cover extension ZIP archives and SHA256SUMS.txt'
+        );
 
         // All uses: entries must be pinned to 40-char commit SHAs
         const usesMatches = Array.from(wf.matchAll(/uses:\s*([^\s#]+)/g));
-        assert(usesMatches.length >= 4, 'Expected checkout, upload-artifact, and download-artifact uses: steps');
+        assert(usesMatches.length >= 5, 'Expected checkout, upload-artifact, download-artifact, and attest-build-provenance uses: steps');
         for (const match of usesMatches) {
             assert(
                 /@[0-9a-f]{40}$/.test(match[1]),
@@ -427,6 +449,155 @@ describe('Release Extension Zips Workflow Security', () => {
                 'run: blocks must pass dynamic values via env: instead of interpolating ${{ ... }}'
             );
         }
+    });
+
+    test('updates-changelog.yml scopes contents: write to update-changelog job, sets timeout-minutes, and validates docs before push', () => {
+        const wf = readRepoFile('.github', 'workflows', 'updates-changelog.yml');
+        const jobsIdx = wf.indexOf('\njobs:');
+        assert(jobsIdx > 0, 'Expected jobs: section in updates-changelog.yml');
+        const header = wf.slice(0, jobsIdx);
+        const jobBody = wf.slice(jobsIdx);
+
+        assert(header.includes('permissions:\n  contents: read'), 'Top-level permissions in updates-changelog.yml must be contents: read');
+        assert(!header.includes('contents: write'), 'Top-level permissions in updates-changelog.yml must not grant contents: write');
+        assert(/timeout-minutes:\s*\d+/.test(jobBody), 'update-changelog job must declare timeout-minutes');
+        assert(jobBody.includes('contents: write'), 'update-changelog job must scope contents: write');
+        assert(jobBody.includes('pull-requests: read'), 'update-changelog job must scope pull-requests: read');
+
+        const jqIdx = jobBody.indexOf("jq -e 'type == \"array\"' docs/updates.json");
+        const validateIdx = jobBody.indexOf('node scripts/update-changelog.mjs --validate docs/updates.json');
+        const checkDocsIdx = jobBody.indexOf('node scripts/check-docs.mjs');
+        const commitIdx = jobBody.indexOf('git commit -m');
+        assert(jqIdx > 0 && validateIdx > 0 && checkDocsIdx > 0 && commitIdx > 0, 'Expected JSON, changelog, and site integrity validation steps');
+        assert(jqIdx < commitIdx && validateIdx < commitIdx && checkDocsIdx < commitIdx, 'All docs/updates.json and site validations must run before git commit');
+    });
+
+    test('scripts/build.sh fails explicitly on missing direct or transitive lib/shared/*.js imports', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-build-missing-shared-XXXXXX');
+        const tmpDist = GLib.build_filenamev([tmpRoot, 'dist']);
+        try {
+            const buildSrc = readRepoFile('scripts', 'build.sh');
+            const tmpBuild = GLib.build_filenamev([tmpRoot, 'scripts', 'build.sh']);
+            GLib.mkdir_with_parents(GLib.build_filenamev([tmpRoot, 'scripts']), 0o700);
+            GLib.file_set_contents(tmpBuild, buildSrc);
+            Gio.File.new_for_path(tmpBuild).set_attribute_uint32('unix::mode', 0o755, Gio.FileQueryInfoFlags.NONE, null);
+
+            // Direct missing shared import
+            const directExt = GLib.build_filenamev([tmpRoot, 'extensions', 'direct-miss']);
+            GLib.mkdir_with_parents(directExt, 0o700);
+            GLib.file_set_contents(
+                GLib.build_filenamev([directExt, 'metadata.json']),
+                JSON.stringify({uuid: 'direct-miss@nomon.local', name: 'Direct Miss', 'shell-version': ['50', '51']})
+            );
+            GLib.file_set_contents(
+                GLib.build_filenamev([directExt, 'extension.js']),
+                "import {nope} from './lib/shared/doesNotExist.js';\nexport default class DirectMiss { enable() { return nope; } }\n"
+            );
+
+            const directRes = await execCommand([
+                '/usr/bin/env',
+                `DIST_DIR=${tmpDist}`,
+                tmpBuild,
+                '--build',
+                '--',
+                'direct-miss',
+            ]);
+            assertEqual(directRes.ok, false, 'build.sh must fail non-zero on missing direct lib/shared/*.js import');
+            assert(
+                directRes.stderr.includes('missing shared module'),
+                `Expected missing shared module error, got: ${directRes.stderr}`
+            );
+
+            // Transitive missing shared import
+            GLib.mkdir_with_parents(GLib.build_filenamev([tmpRoot, 'shared']), 0o700);
+            GLib.file_set_contents(
+                GLib.build_filenamev([tmpRoot, 'shared', 'present.js']),
+                "import {ghost} from './missingDep.js';\nexport const X = ghost;\n"
+            );
+            const transExt = GLib.build_filenamev([tmpRoot, 'extensions', 'trans-miss']);
+            GLib.mkdir_with_parents(transExt, 0o700);
+            GLib.file_set_contents(
+                GLib.build_filenamev([transExt, 'metadata.json']),
+                JSON.stringify({uuid: 'trans-miss@nomon.local', name: 'Trans Miss', 'shell-version': ['50', '51']})
+            );
+            GLib.file_set_contents(
+                GLib.build_filenamev([transExt, 'extension.js']),
+                "import {X} from './lib/shared/present.js';\nexport default class TransMiss { enable() { return X; } }\n"
+            );
+
+            const transRes = await execCommand([
+                '/usr/bin/env',
+                `DIST_DIR=${tmpDist}`,
+                tmpBuild,
+                '--build',
+                '--',
+                'trans-miss',
+            ]);
+            assertEqual(transRes.ok, false, 'build.sh must fail non-zero on missing transitive shared import');
+            assert(
+                transRes.stderr.includes('missingDep.js'),
+                `Expected missing transitive module name in stderr, got: ${transRes.stderr}`
+            );
+        } finally {
+            removeDirRecursive(tmpRoot);
+        }
+    });
+
+    test('scripts/test-visual.sh tracks and cleans up isolated XDG dirs and Makefile test-visual supports EXTS and COEXISTENCE safely', async () => {
+        const testVisualSrc = readRepoFile('scripts', 'test-visual.sh');
+        assert(
+            !testVisualSrc.includes('$(create_isolated_xdg_root)'),
+            'test-visual.sh must not invoke create_isolated_xdg_root in a subshell (which drops TMP_XDG_DIRS tracking)'
+        );
+        assert(
+            testVisualSrc.includes('ISOLATED_XDG_ROOT="$root"') && testVisualSrc.includes('TMP_XDG_DIRS+=("$root")'),
+            'create_isolated_xdg_root must track created dirs in parent shell TMP_XDG_DIRS'
+        );
+
+        // Verify create_isolated_xdg_root + cleanup_tmp_xdg cleans up created temp dir on exit
+        const cleanupProbe = await execCommand([
+            'bash',
+            '-c',
+            [
+                'set -euo pipefail',
+                'TMP_XDG_DIRS=()',
+                'ISOLATED_XDG_ROOT=""',
+                'cleanup_tmp_xdg() { local d; if [[ "${#TMP_XDG_DIRS[@]}" -gt 0 ]]; then for d in "${TMP_XDG_DIRS[@]}"; do [[ -n "$d" && -d "$d" ]] && rm -rf -- "$d"; done; fi; }',
+                'trap cleanup_tmp_xdg EXIT INT TERM',
+                'create_isolated_xdg_root() { local r; r="$(mktemp -d /tmp/nomon-visual-xdg.XXXXXX)"; mkdir -p -- "$r/data" "$r/config" "$r/cache" "$r/state"; TMP_XDG_DIRS+=("$r"); ISOLATED_XDG_ROOT="$r"; }',
+                'create_isolated_xdg_root',
+                'printf "%s\\n" "$ISOLATED_XDG_ROOT"',
+            ].join('\n'),
+        ]);
+        assertEqual(cleanupProbe.ok, true, `Cleanup probe failed: ${cleanupProbe.stderr}`);
+        const createdDir = cleanupProbe.stdout.trim();
+        assert(createdDir.startsWith('/tmp/nomon-visual-xdg.'), `Unexpected temp dir path: ${createdDir}`);
+        assertEqual(
+            Gio.File.new_for_path(createdDir).query_exists(null),
+            false,
+            `Expected trap cleanup_tmp_xdg to remove ${createdDir} on exit`
+        );
+
+        // Verify Makefile test-visual dry-run quoting for EXTS and COEXISTENCE=1
+        const makeDryMulti = await execCommand([
+            '/usr/bin/env', 'make', '-C', ROOT_DIR, '-n', '--no-print-directory',
+            'test-visual', 'EXTS=island touchpad', 'COEXISTENCE=1',
+        ]);
+        assertEqual(makeDryMulti.ok, true, `make -n test-visual failed: ${makeDryMulti.stderr}`);
+        assert(
+            makeDryMulti.stdout.includes("./scripts/test-visual.sh --coexistence -- 'island' 'touchpad'"),
+            `Unexpected Makefile test-visual command: ${makeDryMulti.stdout}`
+        );
+
+        const makeDryNoCoex = await execCommand([
+            '/usr/bin/env', 'make', '-C', ROOT_DIR, '-n', '--no-print-directory',
+            'test-visual', 'EXT=touchpad', 'COEXISTENCE=0',
+        ]);
+        assertEqual(makeDryNoCoex.ok, true);
+        assert(
+            !makeDryNoCoex.stdout.includes('--coexistence') && makeDryNoCoex.stdout.includes("-- 'touchpad'"),
+            `COEXISTENCE=0 must not emit --coexistence: ${makeDryNoCoex.stdout}`
+        );
     });
 });
 

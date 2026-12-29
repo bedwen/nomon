@@ -608,6 +608,41 @@ _visual_boot_headless_shell() {
     return 0
 }
 
+wait_for_extensions_registered() {
+    local -a target_uuids=("$@")
+    [[ "${#target_uuids[@]}" -gt 0 ]] || return 0
+
+    local js_list="" u
+    for u in "${target_uuids[@]}"; do
+        [[ -z "$u" ]] && continue
+        if [[ -n "$js_list" ]]; then
+            js_list+=", "
+        fi
+        js_list+="'${u}'"
+    done
+    [[ -n "$js_list" ]] || return 0
+
+    local all_registered=false
+    for _ in $(seq 1 40); do
+        if [[ "${GS_PID:-0}" != "0" ]] && ! kill -0 "$GS_PID" 2>/dev/null; then
+            echo "[scenario] ERROR: Headless GNOME Shell exited before extension registration." >&2
+            return 1
+        fi
+        if shell_eval "(() => { const ids = [${js_list}]; return ids.every(id => { const ext = Main.extensionManager?.lookup?.(id); return Boolean(ext && ext.state !== undefined); }); })()" \
+            | grep -qE "^\(true,[[:space:]]*['\"]?true['\"]?\)" \
+            && grep -q 'GNOME Shell started' "$LOG_FILE" 2>/dev/null; then
+            all_registered=true
+            break
+        fi
+        sleep 0.25
+    done
+
+    if [[ "$all_registered" != "true" ]]; then
+        echo "[scenario] WARN: One or more extensions (${target_uuids[*]}) not yet registered in Main.extensionManager.lookup(); continuing with enable." >&2
+    fi
+    return 0
+}
+
 visual_harness_init() {
     UUID="$1"
     OUT_DIR="$2"
@@ -624,24 +659,7 @@ visual_harness_init() {
 
     _visual_boot_headless_shell || return 1
 
-    local ext_registered=false
-    for _ in $(seq 1 40); do
-        if ! kill -0 "$GS_PID" 2>/dev/null; then
-            echo "[scenario] ERROR: Headless GNOME Shell exited before extension registration." >&2
-            return 1
-        fi
-        if shell_eval "(() => { const ext = Main.extensionManager?.lookup?.('${UUID}'); return Boolean(ext && ext.state !== undefined); })()" \
-            | grep -qE "^\(true,[[:space:]]*['\"]?true['\"]?\)" \
-            && grep -q 'GNOME Shell started' "$LOG_FILE" 2>/dev/null; then
-            ext_registered=true
-            break
-        fi
-        sleep 0.25
-    done
-
-    if [[ "$ext_registered" != "true" ]]; then
-        echo "[scenario] WARN: Extension $UUID not yet registered in Main.extensionManager.lookup(); continuing with enable." >&2
-    fi
+    wait_for_extensions_registered "$UUID" || return 1
 
     local enable_out=""
     if ! enable_out="$(gnome-extensions enable "$UUID" 2>&1)"; then
@@ -675,6 +693,8 @@ run_coexistence_scenario() {
 
     local uuids=()
     IFS=',' read -r -a uuids <<< "$uuid_csv"
+
+    wait_for_extensions_registered "${uuids[@]}" || return 1
 
     local u enable_out
     for u in "${uuids[@]}"; do
@@ -738,6 +758,15 @@ run_coexistence_scenario() {
     fi
     if [[ ",$uuid_csv," == *",island@nomon.local,"* ]]; then
         assert_actor_visible "a.has_style_class_name?.('nomon-island-pill')" "coexistence island pill" || return 1
+    fi
+    if [[ ",$uuid_csv," == *",touchpad@nomon.local,"* ]]; then
+        shell_eval_checked "coexistence_touchpad_ready" "
+            (() => {
+                const ext = Main.extensionManager.lookup('touchpad@nomon.local')?.stateObj;
+                if (!ext || !ext._hud || !ext._keybinding)
+                    throw new Error('Touchpad extension runtime components missing in coexistence mode');
+                return 'touchpad-ready';
+            })();" >/dev/null || return 1
     fi
 
     return 0

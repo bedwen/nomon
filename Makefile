@@ -5,6 +5,7 @@ SQUOTE := '
 # Single-quote a value for bash so globs and shell metacharacters cannot expand or inject
 SHELL_QUOTE = '$(subst $(SQUOTE),$(SQUOTE)"$(SQUOTE)"$(SQUOTE),$(1))'
 EXT_ARGS = $(foreach t,$(EXT_TARGETS),$(call SHELL_QUOTE,$(t)))
+COEXISTENCE_FLAG := $(if $(filter 1 true yes on,$(strip $(value COEXISTENCE))),--coexistence)
 
 .PHONY: help new build install update uninstall pack check test ui focus install-focus-app uninstall-focus-app site dev test-visual logs clean
 
@@ -26,7 +27,7 @@ help:
 	@echo "  make uninstall-focus-app                Remove Focus launcher and .desktop entry"
 	@echo "  make site                               Serve docs/ locally on http://127.0.0.1:8080"
 	@echo "  make dev [EXT=slug]                     Start an isolated nested GNOME Shell session"
-	@echo "  make test-visual [EXT=slug]             Run isolated headless visual screenshot test"
+	@echo "  make test-visual [EXT=slug | EXTS=\"a b\"] [COEXISTENCE=1]  Run isolated headless visual screenshot test"
 	@echo "  make logs                               Tail GNOME Shell logs for extensions"
 	@echo "  make clean                              Remove dist/ build artifacts"
 
@@ -73,7 +74,7 @@ dev:
 	@./scripts/dev.sh $(if $(strip $(value EXT)),-- $(call SHELL_QUOTE,$(value EXT)))
 
 test-visual:
-	@./scripts/test-visual.sh $(if $(strip $(value EXT)),-- $(call SHELL_QUOTE,$(value EXT)))
+	@./scripts/test-visual.sh $(COEXISTENCE_FLAG) $(if $(EXT_TARGETS),-- $(EXT_ARGS))
 
 logs:
 	@journalctl -f -o cat /usr/bin/gnome-shell | grep --line-buffered -iE 'nomon|error|warning|gjs'
