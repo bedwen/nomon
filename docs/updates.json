@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "Shelf",
+    "description": "Preserved pinned items and their cached images when clicking Clear, prevented multi-file drops from overwriting the same slot, and added clear visual and notification feedback when drops are rejected due to full capacity or size limits.",
+    "pr": 125
+  },
+  {
+    "date": "2026-12-29",
     "title": "Touchpad",
     "description": "Restored missing zone labels in the Touchpad preferences preview, fixed pointer warping on GNOME Shell 50/51, added HiDPI monitor scaling with flicker-free HUD opening, and throttled continuous touchpad move events to 60 Hz.",
     "pr": 124
