@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-29",
+    "title": "File",
+    "description": "Multi-file actions now process every selected file with accurate batch summaries, dismissing the wheel cancels running tasks cleanly, drop targets open at the cursor with HiDPI scaling, and missing tools or empty selections show clear messages.",
+    "pr": 126
+  },
+  {
+    "date": "2026-12-29",
     "title": "Shelf",
     "description": "Preserved pinned items and their cached images when clicking Clear, prevented multi-file drops from overwriting the same slot, and added clear visual and notification feedback when drops are rejected due to full capacity or size limits.",
     "pr": 125
