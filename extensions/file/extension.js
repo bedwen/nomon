@@ -6,11 +6,14 @@
  * strict ResourceTracker teardown in disable().
  */
 
+import Gio from 'gi://Gio';
+
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
+import {isCancellationError, sanitizeUserErrorMessage} from './logic/errorSanitizer.js';
 
 import {ClipboardService} from './services/clipboardService.js';
 import {DbusTriggerService} from './services/dbusTriggerService.js';
@@ -153,14 +156,25 @@ export default class NomonFileExtension extends Extension {
                 imageResizePreset: this._settings.get_string('image-resize-preset'),
                 pdfCompressPreset: this._settings.get_string('pdf-compress-preset'),
             }),
-            executeAction: async (action, filePaths) => {
+            executeAction: async (action, filePaths, options = {}) => {
                 try {
-                    const result = await processor.executeAction(action, filePaths);
+                    const result = await processor.executeAction(action, filePaths, options);
                     this._notifyActionResult(result, {clipboard, fileReveal});
                 } catch (err) {
-                    const message = err?.message ?? String(err);
-                    Main.notifyError('Nomon File', message);
+                    const cancelled = Boolean(
+                        options?.cancellable?.is_cancelled?.() ||
+                        err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ||
+                        isCancellationError(err)
+                    );
+                    if (cancelled || this._tracker?.disposed)
+                        return;
+                    Main.notifyError('Nomon File', sanitizeUserErrorMessage(err));
                 }
+            },
+            cancelAction: () => processor.cancelActive(),
+            onNotify: message => {
+                if (!this._tracker?.disposed && message)
+                    Main.notify('Nomon File', message);
             },
         });
 

@@ -12,6 +12,12 @@ export const OUTER_RING_OUTER = 204;
 export const CANVAS_MARGIN = 24;
 export const WHEEL_CANVAS_SIZE = (OUTER_RING_OUTER + CANVAS_MARGIN) * 2;
 
+export const DROP_CAPSULE_OFFSET_X = 28;
+export const DROP_CAPSULE_OFFSET_Y = 24;
+export const DROP_CAPSULE_PADDING = 12;
+export const DROP_CAPSULE_REANCHOR_DISTANCE = 160;
+export const DROP_CAPSULE_HIT_MARGIN = 12;
+
 const TWO_PI = Math.PI * 2;
 
 /**
@@ -50,6 +56,65 @@ export function getScaledRadialMetrics(scaleFactor = 1) {
         canvasMargin: CANVAS_MARGIN * scale,
         canvasSize: Math.round(WHEEL_CANVAS_SIZE * scale),
     };
+}
+
+/**
+ * Returns drop capsule positioning offsets, work-area padding, re-anchor
+ * distance, and hit-test margin scaled for the active monitor HiDPI factor.
+ *
+ * @param {number} [scaleFactor=1]
+ * @returns {{
+ *   scaleFactor: number,
+ *   offsetX: number,
+ *   offsetY: number,
+ *   padding: number,
+ *   reanchorDistance: number,
+ *   hitMargin: number,
+ * }}
+ */
+export function getScaledDropCapsuleMetrics(scaleFactor = 1) {
+    const scale = normalizeScaleFactor(scaleFactor);
+    return {
+        scaleFactor: scale,
+        offsetX: Math.round(DROP_CAPSULE_OFFSET_X * scale),
+        offsetY: Math.round(DROP_CAPSULE_OFFSET_Y * scale),
+        padding: Math.round(DROP_CAPSULE_PADDING * scale),
+        reanchorDistance: DROP_CAPSULE_REANCHOR_DISTANCE * scale,
+        hitMargin: Math.round(DROP_CAPSULE_HIT_MARGIN * scale),
+    };
+}
+
+/**
+ * Converts actor-local DnD drop coordinates `(localX, localY)` to stage
+ * coordinates using the drop target actor's transformed stage origin, falling
+ * back to the current stage pointer position when unavailable.
+ *
+ * @param {number} localX
+ * @param {number} localY
+ * @param {object} [sources]
+ * @param {[number, number]|null} [sources.actorPosition=null]
+ * @param {[number, number]|null} [sources.pointerPosition=null]
+ * @returns {[number, number]}
+ */
+export function resolveDropStageCoords(localX, localY, {actorPosition = null, pointerPosition = null} = {}) {
+    const hasLocal = Number.isFinite(localX) && Number.isFinite(localY);
+    const hasActorPos = Array.isArray(actorPosition) &&
+        Number.isFinite(actorPosition[0]) &&
+        Number.isFinite(actorPosition[1]);
+
+    if (hasLocal && hasActorPos)
+        return [actorPosition[0] + localX, actorPosition[1] + localY];
+
+    const hasPointer = Array.isArray(pointerPosition) &&
+        Number.isFinite(pointerPosition[0]) &&
+        Number.isFinite(pointerPosition[1]);
+    if (hasPointer)
+        return [pointerPosition[0], pointerPosition[1]];
+
+    if (hasLocal)
+        return [localX, localY];
+
+    return [0, 0];
 }
 
 /**

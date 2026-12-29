@@ -21,24 +21,29 @@ import {
     animatePopupOpen,
     clampRectToWorkArea,
     destroyTopChromeActor,
+    getStageScaleFactor,
     getWorkAreaAtPoint,
     mountTopChromeActor,
+    observeStageScaleFactor,
 } from '../lib/shared/popupModal.js';
-
-const OFFSET_X = 28;
-const OFFSET_Y = 24;
-const REANCHOR_DISTANCE_PX = 160;
+import {
+    DROP_CAPSULE_HIT_MARGIN,
+    getScaledDropCapsuleMetrics,
+    normalizeScaleFactor,
+    resolveDropStageCoords,
+} from '../logic/radialGeometry.js';
 
 export class DropCapsuleView {
     /**
      * @param {import('../lib/shared/lifecycle.js').ResourceTracker} tracker
      * @param {object} callbacks
-     * @param {(source: any, x: number, y: number) => void} callbacks.onDrop
+     * @param {(source: any, x: number, y: number, actor?: any) => void} callbacks.onDrop
      */
     constructor(tracker, {onDrop}) {
         this._tracker = tracker;
         this._onDrop = onDrop;
         this._visible = false;
+        this._scaleFactor = normalizeScaleFactor(getStageScaleFactor(St, global.stage));
 
         this._actor = new St.BoxLayout({
             style_class: 'nomon-file-drop-capsule',
@@ -69,9 +74,19 @@ export class DropCapsuleView {
                 return DND.DragMotionResult.COPY_DROP;
             },
             acceptDrop: (source, actor, x, y) => {
+                const actorPosition = typeof this._actor?.get_transformed_position === 'function'
+                    ? this._actor.get_transformed_position()
+                    : null;
+                const pointerPosition = typeof global.get_pointer === 'function'
+                    ? global.get_pointer()
+                    : null;
+                const [stageX, stageY] = resolveDropStageCoords(x, y, {
+                    actorPosition,
+                    pointerPosition,
+                });
                 this.setHovered(false);
                 this.hide();
-                this._onDrop?.(source, x, y, actor);
+                this._onDrop?.(source, stageX, stageY, actor);
                 return true;
             },
         };
@@ -81,8 +96,42 @@ export class DropCapsuleView {
             return Clutter.EVENT_PROPAGATE;
         });
 
+        observeStageScaleFactor(this._tracker, {
+            St,
+            stage: global.stage,
+            onChange: () => {
+                this._scaleFactor = normalizeScaleFactor(getStageScaleFactor(St, global.stage));
+            },
+        });
+
         mountTopChromeActor(this._actor, Main.layoutManager, POPUP_CHROME_OPTIONS);
         this._tracker.addCleanup(() => this._destroy());
+    }
+
+    _getScaleFactorAt(x, y) {
+        try {
+            let idx = Main.layoutManager?.primaryIndex ?? 0;
+            if (Mtk?.Rectangle && Number.isFinite(x) && Number.isFinite(y)) {
+                const rect = new Mtk.Rectangle({
+                    x: Math.round(x),
+                    y: Math.round(y),
+                    width: 1,
+                    height: 1,
+                });
+                const found = global.display?.get_monitor_index_for_rect?.(rect);
+                if (Number.isInteger(found) && found >= 0)
+                    idx = found;
+            }
+            const displayScale = global.display?.get_monitor_scale?.(idx);
+            if (Number.isFinite(displayScale) && displayScale > 0)
+                return normalizeScaleFactor(displayScale);
+            const monitorScale = Main.layoutManager?.monitors?.[idx]?.geometry_scale;
+            if (Number.isFinite(monitorScale) && monitorScale > 0)
+                return normalizeScaleFactor(monitorScale);
+        } catch {
+            // Fall back to stage scale factor
+        }
+        return normalizeScaleFactor(getStageScaleFactor(St, global.stage) || this._scaleFactor);
     }
 
     _clampToWorkArea(x, y) {
@@ -91,16 +140,19 @@ export class DropCapsuleView {
             display: global.display,
             Mtk,
         });
+        const scale = this._getScaleFactorAt(x, y);
+        this._scaleFactor = scale;
+        const metrics = getScaledDropCapsuleMetrics(scale);
         const [, natW] = this._actor.get_preferred_width(-1);
         const [, natH] = this._actor.get_preferred_height(-1);
 
         const pos = clampRectToWorkArea({
-            x: x + OFFSET_X,
-            y: y + OFFSET_Y,
+            x: x + metrics.offsetX,
+            y: y + metrics.offsetY,
             width: natW,
             height: natH,
             workArea: wa,
-            padding: 12,
+            padding: metrics.padding,
         });
         return [pos.x, pos.y];
     }
@@ -131,7 +183,8 @@ export class DropCapsuleView {
         const [aw, ah] = this._actor.get_size();
         const cx = ax + aw / 2;
         const cy = ay + ah / 2;
-        if (Math.hypot(x - cx, y - cy) < REANCHOR_DISTANCE_PX)
+        const metrics = getScaledDropCapsuleMetrics(this._getScaleFactorAt(x, y));
+        if (Math.hypot(x - cx, y - cy) < metrics.reanchorDistance)
             return;
 
         const [px, py] = this._clampToWorkArea(x, y);
@@ -147,7 +200,7 @@ export class DropCapsuleView {
             this._actor.remove_style_class_name('nomon-file-drop-capsule-hover');
     }
 
-    containsPoint(x, y, margin = 12) {
+    containsPoint(x, y, margin = DROP_CAPSULE_HIT_MARGIN) {
         if (!this._visible || !this._actor)
             return false;
         const [ax, ay] = this._actor.get_position();
@@ -158,11 +211,13 @@ export class DropCapsuleView {
         }
         if (aw <= 0 || ah <= 0)
             return false;
+        const scale = this._getScaleFactorAt(x, y);
+        const scaledMargin = Math.round(margin * scale);
         return (
-            x >= ax - margin &&
-            x <= ax + aw + margin &&
-            y >= ay - margin &&
-            y <= ay + ah + margin
+            x >= ax - scaledMargin &&
+            x <= ax + aw + scaledMargin &&
+            y >= ay - scaledMargin &&
+            y <= ay + ah + scaledMargin
         );
     }
 

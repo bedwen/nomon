@@ -17,7 +17,9 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {buildActionPlan} from '../logic/commandBuilder.js';
+import {isCancellationError, sanitizeSubprocessError, sanitizeUserErrorMessage} from '../logic/errorSanitizer.js';
 import {buildOutputPath, buildSplitOutputDir, isSafeOutputPath, joinPath} from '../logic/outputNaming.js';
+import {DOCUMENT_EXTS, hasLibreOffice} from '../logic/toolCapabilities.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
 
 // Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
@@ -485,6 +487,220 @@ export class FileProcessorService {
         this._tracker = tracker;
         this._settings = settings;
         this._toolDetector = toolDetector;
+        this._activeCancellable = null;
+        this._operationToken = 0;
+    }
+
+    /**
+     * Cancels any currently running operation so its background subprocess
+     * terminates cleanly.
+     */
+    cancelActive() {
+        const active = this._activeCancellable;
+        this._activeCancellable = null;
+        this._operationToken++;
+        if (active && !active.is_cancelled()) {
+            try {
+                active.cancel();
+            } catch {
+                // Already cancelled
+            }
+        }
+    }
+
+    _isCancelled(err, cancellable = null) {
+        if (cancellable?.is_cancelled?.())
+            return true;
+        if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+            return true;
+        return isCancellationError(err);
+    }
+
+    async _validateSingleInputSize(filePath, maxMb, maxBytes, cancellable) {
+        if (cancellable?.is_cancelled()) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Operation cancelled',
+            });
+        }
+        const size = await getFileSizeAsync(filePath, cancellable);
+        if (cancellable?.is_cancelled()) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Operation cancelled',
+            });
+        }
+        if (size < 0)
+            throw new Error(`Cannot read file: ${extractFileMetadata(filePath).basename}`);
+        if (size > maxBytes) {
+            const name = extractFileMetadata(filePath).basename;
+            throw new Error(`${name} exceeds the ${maxMb} MB safety limit.`);
+        }
+    }
+
+    async _executeSingleInputItem({
+        action,
+        itemPath,
+        allInputPaths,
+        itemStageDir,
+        profileDir,
+        timeoutMs,
+        suffix,
+        preferDirect,
+        availableTools,
+        dirTakenCache,
+        cancellable,
+        helpers,
+    }) {
+        const {ensureDirectoryAsync, execCommand, listDirectory} = helpers;
+        const itemMeta = extractFileMetadata(itemPath);
+        const operationType = action.action === 'convert' ? 'convert' : 'same-format';
+        const targetExt = action.targetExt ?? itemMeta.ext;
+        const stagingOut = joinPath(
+            itemStageDir,
+            targetExt ? `output.${targetExt}` : 'output'
+        );
+
+        const plan = buildActionPlan({
+            action,
+            inputPaths: [itemPath],
+            stagingDir: itemStageDir,
+            profileDir,
+            stagingOut,
+            timeoutSec: Math.floor(timeoutMs / 1000),
+            availableTools,
+        });
+
+        const outputDir = itemMeta.dir || GLib.get_home_dir();
+        const getTakenSet = async () => {
+            if (!dirTakenCache.has(outputDir)) {
+                const existing = await listDirectory(outputDir, cancellable).catch(() => []);
+                dirTakenCache.set(outputDir, new Set(existing));
+            }
+            return dirTakenCache.get(outputDir);
+        };
+
+        if (plan.strategy === 'pdf-split') {
+            const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+            if (!res.ok || res.exitStatus !== 0)
+                throw new Error(sanitizeSubprocessError(plan.tool, res));
+
+            const stagedEntries = await listDirectory(plan.stagingDir, cancellable);
+            const pageFiles = stagedEntries
+                .filter(name => name.toLowerCase().endsWith('.pdf'))
+                .sort((a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: 'base'}));
+
+            if (pageFiles.length === 0)
+                throw new Error(`No split page files were produced (${plan.tool}).`);
+
+            const takenSet = await getTakenSet();
+            const targetDir = buildSplitOutputDir({
+                inputPath: itemPath,
+                outputDir,
+                existingNames: takenSet,
+            });
+
+            if (!isSafeOutputPath(targetDir, allInputPaths))
+                throw new Error('Refused unsafe output directory to protect original files.');
+
+            await ensureDirectoryAsync(targetDir, cancellable);
+            takenSet.add(extractFileMetadata(targetDir).basename);
+
+            const itemOutputs = [];
+            for (const pageName of pageFiles) {
+                if (cancellable.is_cancelled()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Operation cancelled',
+                    });
+                }
+
+                const stagedPagePath = joinPath(plan.stagingDir, pageName);
+                const pageSize = await getFileSizeAsync(stagedPagePath, cancellable);
+                if (pageSize <= 0)
+                    throw new Error(`Generated page file is empty (${pageName}).`);
+
+                const finalPagePath = joinPath(targetDir, pageName);
+                if (!isSafeOutputPath(finalPagePath, allInputPaths))
+                    throw new Error('Refused unsafe output path to protect original files.');
+
+                const srcFile = Gio.File.new_for_path(stagedPagePath);
+                const dstFile = Gio.File.new_for_path(finalPagePath);
+                await srcFile.copy_async(
+                    dstFile,
+                    Gio.FileCopyFlags.NONE,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable,
+                    null
+                );
+                itemOutputs.push(finalPagePath);
+            }
+
+            return {
+                strategy: 'pdf-split',
+                targetDir,
+                outputPaths: itemOutputs,
+            };
+        }
+
+        if (plan.stagedInputCopy) {
+            const src = Gio.File.new_for_path(itemPath);
+            const dst = Gio.File.new_for_path(plan.stagedInputCopy);
+            await src.copy_async(
+                dst,
+                Gio.FileCopyFlags.OVERWRITE,
+                GLib.PRIORITY_DEFAULT,
+                cancellable,
+                null
+            );
+        }
+
+        if (plan.strategy === 'gjs-cairo-pdf') {
+            await renderImagesToPdfAsync(plan.inputPaths, plan.expectedOutput, cancellable);
+        } else {
+            const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+            if (!res.ok || res.exitStatus !== 0) {
+                if (plan.tool === 'img2pdf')
+                    await renderImagesToPdfAsync([itemPath], plan.expectedOutput, cancellable);
+                else
+                    throw new Error(sanitizeSubprocessError(plan.tool, res));
+            }
+        }
+
+        const producedSize = await getFileSizeAsync(plan.expectedOutput, cancellable);
+        if (producedSize <= 0)
+            throw new Error(`Expected output was not produced or is empty (${plan.tool}).`);
+
+        const takenSet = await getTakenSet();
+        const finalPath = buildOutputPath({
+            inputPath: itemPath,
+            outputDir,
+            operationType,
+            targetExt,
+            existingNames: takenSet,
+            suffix,
+            preferDirectConversionName: preferDirect,
+        });
+
+        if (!isSafeOutputPath(finalPath, allInputPaths))
+            throw new Error('Refused unsafe output path to protect original files.');
+
+        const stagedFile = Gio.File.new_for_path(plan.expectedOutput);
+        const finalFile = Gio.File.new_for_path(finalPath);
+        await stagedFile.copy_async(
+            finalFile,
+            Gio.FileCopyFlags.NONE,
+            GLib.PRIORITY_DEFAULT,
+            cancellable,
+            null
+        );
+
+        takenSet.add(extractFileMetadata(finalPath).basename);
+        return {
+            strategy: plan.strategy,
+            finalPath,
+            outputPaths: [finalPath],
+        };
     }
 
     /**
@@ -542,13 +758,19 @@ export class FileProcessorService {
      *
      * @param {object} action Action descriptor from `buildMenuSlices`.
      * @param {string[]} inputPaths Absolute paths to input files.
-     * @returns {Promise<{ok: boolean, message: string, outputPaths?: string[], checksum?: string}>}
+     * @param {object} [options]
+     * @param {Gio.Cancellable|null} [options.cancellable=null] Optional external cancellable.
+     * @returns {Promise<{ok: boolean, message: string, outputPaths?: string[], checksum?: string, succeeded?: number, failed?: number, errors?: Array<{inputPath: string, basename: string, message: string}>, partial?: boolean}>}
      */
-    async executeAction(action, inputPaths) {
+    async executeAction(action, inputPaths, options = {}) {
         if (!action || !Array.isArray(inputPaths) || inputPaths.length === 0)
             throw new Error('No files selected.');
 
-        const cancellable = this._tracker.createCancellable();
+        const externalCancellable = options?.cancellable ?? null;
+        const ownsCancellable = !externalCancellable;
+        const cancellable = externalCancellable ?? this._tracker.createCancellable();
+        const token = ++this._operationToken;
+        this._activeCancellable = cancellable;
         const tempDirs = [];
         try {
             const {
@@ -579,214 +801,177 @@ export class FileProcessorService {
                 return {
                     ok: true,
                     checksum,
+                    succeeded: inputPaths.length,
+                    failed: 0,
+                    errors: [],
                     message: inputPaths.length === 1
                         ? `SHA-256 copied (${checksum.slice(0, 12)}…)`
                         : `Copied SHA-256 for ${inputPaths.length} files`,
                 };
             }
 
-            await this._validateInputSizes(inputPaths, cancellable);
-
+            const isMultiOp = action.action === 'archive' || action.action === 'merge-pdf';
             const stagingDir = await this._createTempDir('nomon-file', cancellable);
             tempDirs.push(stagingDir);
 
             let profileDir = '';
-            const needsProfile = action.action === 'convert' && action.tool === 'libreoffice';
+            const needsProfile = action.action === 'convert' && (
+                action.tool === 'libreoffice' ||
+                (hasLibreOffice(availableTools) &&
+                    inputPaths.some(fp => DOCUMENT_EXTS.has(extractFileMetadata(fp).ext)))
+            );
             if (needsProfile) {
                 profileDir = await this._createTempDir('nomon-lo', cancellable);
                 tempDirs.push(profileDir);
             }
 
-            if (action.action === 'rotate-image' && inputPaths.length > 1) {
-                const outputPaths = [];
+            if (!isMultiOp) {
+                const helpers = {ensureDirectoryAsync, execCommand, listDirectory};
                 const dirTakenCache = new Map();
 
+                if (inputPaths.length === 1) {
+                    await this._validateInputSizes(inputPaths, cancellable);
+                    const singleRes = await this._executeSingleInputItem({
+                        action,
+                        itemPath: inputPaths[0],
+                        allInputPaths: inputPaths,
+                        itemStageDir: stagingDir,
+                        profileDir,
+                        timeoutMs,
+                        suffix,
+                        preferDirect,
+                        availableTools,
+                        dirTakenCache,
+                        cancellable,
+                        helpers,
+                    });
+
+                    if (singleRes.strategy === 'pdf-split') {
+                        const dirName = extractFileMetadata(singleRes.targetDir).basename;
+                        const pageWord = singleRes.outputPaths.length === 1 ? 'page' : 'pages';
+                        return {
+                            ok: true,
+                            outputPaths: singleRes.outputPaths,
+                            succeeded: 1,
+                            failed: 0,
+                            errors: [],
+                            message: `Split into ${singleRes.outputPaths.length} ${pageWord} in ${dirName}`,
+                        };
+                    }
+
+                    const finalName = extractFileMetadata(singleRes.finalPath).basename;
+                    return {
+                        ok: true,
+                        outputPaths: singleRes.outputPaths,
+                        succeeded: 1,
+                        failed: 0,
+                        errors: [],
+                        message: `Saved ${finalName}`,
+                    };
+                }
+
+                // Batch-process all selected files for single-input operations
+                const maxMb = this._settings.get_int('max-file-size-mb');
+                const maxBytes = maxMb * BYTES_PER_MIB;
+                const outputPaths = [];
+                const errors = [];
+                let succeeded = 0;
+                let failed = 0;
+
                 for (let i = 0; i < inputPaths.length; i++) {
-                    if (cancellable.is_cancelled())
-                        throw new Error('Cancelled');
+                    if (cancellable.is_cancelled()) {
+                        throw new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Operation cancelled',
+                        });
+                    }
 
                     const itemPath = inputPaths[i];
                     const itemMeta = extractFileMetadata(itemPath);
-                    const itemStageDir = joinPath(stagingDir, `item-${i}`);
-                    await ensureDirectoryAsync(itemStageDir, cancellable, 0o700);
 
-                    const itemTargetExt = itemMeta.ext;
-                    const itemStagingOut = joinPath(
-                        itemStageDir,
-                        itemTargetExt ? `output.${itemTargetExt}` : 'output'
-                    );
+                    try {
+                        await this._validateSingleInputSize(itemPath, maxMb, maxBytes, cancellable);
+                        const itemStageDir = joinPath(stagingDir, `item-${i}`);
+                        await ensureDirectoryAsync(itemStageDir, cancellable, 0o700);
 
-                    const itemPlan = buildActionPlan({
-                        action,
-                        inputPaths: [itemPath],
-                        stagingDir: itemStageDir,
-                        profileDir: '',
-                        stagingOut: itemStagingOut,
-                        timeoutSec: Math.floor(timeoutMs / 1000),
-                        availableTools,
-                    });
-
-                    if (itemPlan.stagedInputCopy) {
-                        const src = Gio.File.new_for_path(itemPath);
-                        const dst = Gio.File.new_for_path(itemPlan.stagedInputCopy);
-                        await src.copy_async(
-                            dst,
-                            Gio.FileCopyFlags.OVERWRITE,
-                            GLib.PRIORITY_DEFAULT,
+                        const itemRes = await this._executeSingleInputItem({
+                            action,
+                            itemPath,
+                            allInputPaths: inputPaths,
+                            itemStageDir,
+                            profileDir,
+                            timeoutMs,
+                            suffix,
+                            preferDirect,
+                            availableTools,
+                            dirTakenCache,
                             cancellable,
-                            null
-                        );
+                            helpers,
+                        });
+                        outputPaths.push(...itemRes.outputPaths);
+                        succeeded++;
+                    } catch (err) {
+                        if (this._isCancelled(err, cancellable))
+                            throw err;
+                        failed++;
+                        errors.push({
+                            inputPath: itemPath,
+                            basename: itemMeta.basename,
+                            message: sanitizeUserErrorMessage(err),
+                        });
                     }
+                }
 
-                    const res = await execCommand(itemPlan.argv, {cancellable, timeoutMs});
-                    if (!res.ok || res.exitStatus !== 0) {
-                        const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
-                        throw new Error(detail || `${itemPlan.tool} exited with status ${res.exitStatus}.`);
-                    }
-
-                    const producedSize = await getFileSizeAsync(itemPlan.expectedOutput, cancellable);
-                    if (producedSize <= 0)
-                        throw new Error(`Expected output was not produced or is empty (${itemPlan.tool}).`);
-
-                    const itemOutDir = itemMeta.dir || GLib.get_home_dir();
-                    if (!dirTakenCache.has(itemOutDir)) {
-                        const existing = await listDirectory(itemOutDir, cancellable).catch(() => []);
-                        dirTakenCache.set(itemOutDir, new Set(existing));
-                    }
-                    const takenSet = dirTakenCache.get(itemOutDir);
-                    const finalPath = buildOutputPath({
-                        inputPath: itemPath,
-                        outputDir: itemOutDir,
-                        operationType: 'same-format',
-                        targetExt: itemTargetExt,
-                        existingNames: takenSet,
-                        suffix,
-                        preferDirectConversionName: preferDirect,
-                    });
-
-                    if (!isSafeOutputPath(finalPath, inputPaths))
-                        throw new Error('Refused unsafe output path to protect original files.');
-
-                    const stagedFile = Gio.File.new_for_path(itemPlan.expectedOutput);
-                    const finalFile = Gio.File.new_for_path(finalPath);
-                    await stagedFile.copy_async(
-                        finalFile,
-                        Gio.FileCopyFlags.NONE,
-                        GLib.PRIORITY_DEFAULT,
-                        cancellable,
-                        null
+                if (succeeded === 0) {
+                    if (errors.length === 1)
+                        throw new Error(errors[0].message);
+                    throw new Error(
+                        `Failed to process all ${failed} files (${errors[0].basename}: ${errors[0].message})`
                     );
+                }
 
-                    takenSet.add(extractFileMetadata(finalPath).basename);
-                    outputPaths.push(finalPath);
+                let message;
+                if (failed === 0) {
+                    if (action.action === 'rotate-image')
+                        message = `Saved ${outputPaths.length} rotated images`;
+                    else if (action.action === 'split-pdf')
+                        message = `Split ${succeeded} PDFs into ${outputPaths.length} pages`;
+                    else
+                        message = `Saved ${outputPaths.length} files`;
+                } else {
+                    message = `Processed ${succeeded} of ${inputPaths.length} files (${failed} failed: ${errors[0].basename})`;
                 }
 
                 return {
                     ok: true,
+                    partial: failed > 0,
                     outputPaths,
-                    message: `Saved ${outputPaths.length} rotated images`,
+                    succeeded,
+                    failed,
+                    errors,
+                    message,
                 };
             }
 
-            const firstMeta = extractFileMetadata(inputPaths[0]);
-            const isMultiOp = action.action === 'archive' || action.action === 'merge-pdf';
-            const operationType = action.action === 'archive'
-                ? 'archive'
-                : (action.action === 'merge-pdf'
-                    ? 'merge'
-                    : (action.action === 'convert' ? 'convert' : 'same-format'));
+            await this._validateInputSizes(inputPaths, cancellable);
 
+            const firstMeta = extractFileMetadata(inputPaths[0]);
+            const operationType = action.action === 'archive' ? 'archive' : 'merge';
             const targetExt = action.targetExt ?? firstMeta.ext;
             const stagingOut = joinPath(
                 stagingDir,
                 targetExt ? `output.${targetExt}` : 'output'
             );
 
-            const workPaths = isMultiOp ? inputPaths : [inputPaths[0]];
             const plan = buildActionPlan({
                 action,
-                inputPaths: workPaths,
+                inputPaths,
                 stagingDir,
                 profileDir,
                 stagingOut,
                 timeoutSec: Math.floor(timeoutMs / 1000),
                 availableTools,
             });
-
-            if (plan.strategy === 'pdf-split') {
-                const res = await execCommand(plan.argv, {cancellable, timeoutMs});
-                if (!res.ok || res.exitStatus !== 0) {
-                    const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
-                    throw new Error(detail || `${plan.tool} exited with status ${res.exitStatus}.`);
-                }
-
-                const stagedEntries = await listDirectory(plan.stagingDir, cancellable);
-                const pageFiles = stagedEntries
-                    .filter(name => name.toLowerCase().endsWith('.pdf'))
-                    .sort((a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: 'base'}));
-
-                if (pageFiles.length === 0)
-                    throw new Error(`No split page files were produced (${plan.tool}).`);
-
-                const outputDir = firstMeta.dir || GLib.get_home_dir();
-                const existingNames = await listDirectory(outputDir, cancellable).catch(() => []);
-                const targetDir = buildSplitOutputDir({
-                    inputPath: inputPaths[0],
-                    outputDir,
-                    existingNames,
-                });
-
-                if (!isSafeOutputPath(targetDir, inputPaths))
-                    throw new Error('Refused unsafe output directory to protect original files.');
-
-                await ensureDirectoryAsync(targetDir, cancellable);
-
-                const outputPaths = [];
-                for (const pageName of pageFiles) {
-                    if (cancellable.is_cancelled())
-                        throw new Error('Cancelled');
-
-                    const stagedPagePath = joinPath(plan.stagingDir, pageName);
-                    const pageSize = await getFileSizeAsync(stagedPagePath, cancellable);
-                    if (pageSize <= 0)
-                        throw new Error(`Generated page file is empty (${pageName}).`);
-
-                    const finalPagePath = joinPath(targetDir, pageName);
-                    if (!isSafeOutputPath(finalPagePath, inputPaths))
-                        throw new Error('Refused unsafe output path to protect original files.');
-
-                    const srcFile = Gio.File.new_for_path(stagedPagePath);
-                    const dstFile = Gio.File.new_for_path(finalPagePath);
-                    await srcFile.copy_async(
-                        dstFile,
-                        Gio.FileCopyFlags.NONE,
-                        GLib.PRIORITY_DEFAULT,
-                        cancellable,
-                        null
-                    );
-                    outputPaths.push(finalPagePath);
-                }
-
-                const dirName = extractFileMetadata(targetDir).basename;
-                const pageWord = outputPaths.length === 1 ? 'page' : 'pages';
-                return {
-                    ok: true,
-                    outputPaths,
-                    message: `Split into ${outputPaths.length} ${pageWord} in ${dirName}`,
-                };
-            }
-
-            if (plan.stagedInputCopy) {
-                const src = Gio.File.new_for_path(workPaths[0]);
-                const dst = Gio.File.new_for_path(plan.stagedInputCopy);
-                await src.copy_async(
-                    dst,
-                    Gio.FileCopyFlags.OVERWRITE,
-                    GLib.PRIORITY_DEFAULT,
-                    cancellable,
-                    null
-                );
-            }
 
             if (plan.strategy === 'gjs-cairo-pdf') {
                 await renderImagesToPdfAsync(plan.inputPaths, plan.expectedOutput, cancellable);
@@ -813,19 +998,15 @@ export class FileProcessorService {
                     {cancellable, failFast: true}
                 );
                 const res = await execCommand(plan.argv, {cancellable, timeoutMs});
-                if (!res.ok || res.exitStatus !== 0) {
-                    const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
-                    throw new Error(detail || `${plan.tool} exited with status ${res.exitStatus}.`);
-                }
+                if (!res.ok || res.exitStatus !== 0)
+                    throw new Error(sanitizeSubprocessError(plan.tool, res));
             } else {
                 const res = await execCommand(plan.argv, {cancellable, timeoutMs});
                 if (!res.ok || res.exitStatus !== 0) {
-                    if (plan.tool === 'img2pdf') {
-                        await renderImagesToPdfAsync(workPaths, plan.expectedOutput, cancellable);
-                    } else {
-                        const detail = (res.stderr || res.stdout || '').trim().slice(0, 200);
-                        throw new Error(detail || `${plan.tool} exited with status ${res.exitStatus}.`);
-                    }
+                    if (plan.tool === 'img2pdf')
+                        await renderImagesToPdfAsync(inputPaths, plan.expectedOutput, cancellable);
+                    else
+                        throw new Error(sanitizeSubprocessError(plan.tool, res));
                 }
             }
 
@@ -862,10 +1043,16 @@ export class FileProcessorService {
             return {
                 ok: true,
                 outputPaths: [finalPath],
+                succeeded: 1,
+                failed: 0,
+                errors: [],
                 message: `Saved ${finalName}`,
             };
         } finally {
-            this._tracker?.releaseCancellable?.(cancellable);
+            if (this._operationToken === token)
+                this._activeCancellable = null;
+            if (ownsCancellable)
+                this._tracker?.releaseCancellable?.(cancellable);
             if (tempDirs.length > 0)
                 await this._cleanupTempDirs(tempDirs);
         }

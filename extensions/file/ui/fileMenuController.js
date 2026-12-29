@@ -13,6 +13,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {PopupModalSession, getWorkAreaAtPoint} from '../lib/shared/popupModal.js';
+import {formatMissingToolMessage} from '../logic/errorSanitizer.js';
 import {buildMenuSlices} from '../logic/toolCapabilities.js';
 import {extractUrisFromDropSource} from '../logic/uriParser.js';
 import {DropCapsuleView} from './dropCapsuleView.js';
@@ -26,18 +27,24 @@ export class FileMenuController {
      * @param {(uris: string[]) => Promise<string[]>} deps.resolveUris
      * @param {() => Promise<Record<string, boolean>>} deps.detectTools
      * @param {() => {imageResizePreset: string, pdfCompressPreset: string}} deps.getPresets
-     * @param {(action: object, filePaths: string[]) => Promise<void>} deps.executeAction
+     * @param {(action: object, filePaths: string[], options?: {cancellable?: import('gi://Gio').Cancellable}) => Promise<void>} deps.executeAction
+     * @param {() => void} [deps.cancelAction]
+     * @param {(message: string) => void} [deps.onNotify]
      */
     constructor(tracker, deps) {
         this._tracker = tracker;
         this._deps = deps;
         this._currentFiles = [];
         this._running = false;
+        this._operationToken = 0;
+        this._openToken = 0;
+        this._activeCancellable = null;
         this._dragSession = null;
 
         this._radialView = new RadialMenuView(tracker, {
             onSelectAction: action => this._handleSelectAction(action),
             onDismiss: () => this.close(),
+            onMissingTool: info => this._handleMissingTool(info),
         });
 
         this._dropCapsule = new DropCapsuleView(tracker, {
@@ -73,7 +80,7 @@ export class FileMenuController {
     }
 
     async openFromDrop(source, pointerX = null, pointerY = null, actor = null) {
-        const [px, py] = pointerX !== null && pointerY !== null
+        const [px, py] = Number.isFinite(pointerX) && Number.isFinite(pointerY)
             ? [pointerX, pointerY]
             : global.get_pointer();
 
@@ -92,7 +99,7 @@ export class FileMenuController {
     }
 
     async openFromClipboard(pointerX = null, pointerY = null) {
-        const [px, py] = pointerX !== null && pointerY !== null
+        const [px, py] = Number.isFinite(pointerX) && Number.isFinite(pointerY)
             ? [pointerX, pointerY]
             : global.get_pointer();
 
@@ -101,7 +108,7 @@ export class FileMenuController {
     }
 
     async openFromUris(uris, pointerX = null, pointerY = null) {
-        const [px, py] = pointerX !== null && pointerY !== null
+        const [px, py] = Number.isFinite(pointerX) && Number.isFinite(pointerY)
             ? [pointerX, pointerY]
             : global.get_pointer();
 
@@ -109,15 +116,51 @@ export class FileMenuController {
         await this.openForFiles(filePaths, px, py);
     }
 
+    _cancelActiveOperation() {
+        this._operationToken++;
+        this._running = false;
+        const active = this._activeCancellable;
+        this._activeCancellable = null;
+        if (active) {
+            if (!active.is_cancelled()) {
+                try {
+                    active.cancel();
+                } catch {
+                    // Already cancelled
+                }
+            }
+            this._tracker?.releaseCancellable?.(active);
+        }
+        this._deps.cancelAction?.();
+    }
+
+    _handleMissingTool(info) {
+        const message = formatMissingToolMessage(info);
+        this.close();
+        this._deps.onNotify?.(message);
+    }
+
     async openForFiles(filePaths, pointerX, pointerY) {
         if (this._tracker.disposed)
             return;
 
         this._dropCapsule.hide();
-        this._currentFiles = Array.isArray(filePaths) ? [...filePaths] : [];
+        const files = Array.isArray(filePaths) ? filePaths.filter(Boolean) : [];
+        if (files.length === 0) {
+            this.close();
+            this._deps.onNotify?.('Copy one or more files first, or drag them onto the drop capsule.');
+            return;
+        }
+
+        // Ensure any previous in-flight operation is cancelled before opening a fresh menu
+        if (this._running || this._activeCancellable)
+            this._cancelActiveOperation();
+
+        const openToken = ++this._openToken;
+        this._currentFiles = [...files];
 
         const availableTools = await this._deps.detectTools();
-        if (this._tracker.disposed)
+        if (this._tracker.disposed || this._openToken !== openToken)
             return;
 
         const presets = this._deps.getPresets();
@@ -138,13 +181,20 @@ export class FileMenuController {
         if (this._running || this._currentFiles.length === 0)
             return;
 
+        const token = ++this._operationToken;
+        const cancellable = this._tracker.createCancellable();
+        this._activeCancellable = cancellable;
         this._running = true;
         this._radialView.setBusy(true, 'Processing…');
         try {
-            await this._deps.executeAction(action, this._currentFiles);
+            await this._deps.executeAction(action, this._currentFiles, {cancellable});
         } finally {
-            this._running = false;
-            this.close();
+            this._tracker?.releaseCancellable?.(cancellable);
+            if (this._operationToken === token) {
+                this._running = false;
+                this._activeCancellable = null;
+                this.close();
+            }
         }
     }
 
@@ -239,6 +289,9 @@ export class FileMenuController {
     }
 
     close() {
+        this._openToken++;
+        if (this._running || this._activeCancellable)
+            this._cancelActiveOperation();
         this._modal.release();
         this._radialView.close();
     }

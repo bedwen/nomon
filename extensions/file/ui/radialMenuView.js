@@ -126,11 +126,13 @@ export class RadialMenuView {
      * @param {object} callbacks
      * @param {(action: object) => void} callbacks.onSelectAction
      * @param {() => void} callbacks.onDismiss
+     * @param {(info: {label: string, sliceLabel: string, missingPackage: string|null}) => void} [callbacks.onMissingTool]
      */
-    constructor(tracker, {onSelectAction, onDismiss}) {
+    constructor(tracker, {onSelectAction, onDismiss, onMissingTool = null}) {
         this._tracker = tracker;
         this._onSelectAction = onSelectAction;
         this._onDismiss = onDismiss;
+        this._onMissingTool = onMissingTool;
 
         this._visible = false;
         this._busy = false;
@@ -495,6 +497,14 @@ export class RadialMenuView {
                 this._onSelectAction?.(sub);
                 return true;
             }
+            if (sub.missingPackage) {
+                this._onMissingTool?.({
+                    label: sub.label,
+                    sliceLabel: slice.label,
+                    missingPackage: sub.missingPackage,
+                });
+                return true;
+            }
             return false;
         }
 
@@ -513,6 +523,15 @@ export class RadialMenuView {
                 this._canvas.queue_repaint();
                 return true;
             }
+        }
+
+        if (!slice.enabled && slice.missingPackage) {
+            this._onMissingTool?.({
+                label: slice.label,
+                sliceLabel: slice.label,
+                missingPackage: slice.missingPackage,
+            });
+            return true;
         }
 
         return false;
@@ -551,8 +570,10 @@ export class RadialMenuView {
             this._hoveredSubIndex = -1;
             this._updateSubArcForSlice(hit.sliceIndex);
             this._activateCurrentSelection();
-            this._updateTooltip();
-            this._canvas.queue_repaint();
+            if (this._visible) {
+                this._updateTooltip();
+                this._canvas.queue_repaint();
+            }
         }
         return Clutter.EVENT_STOP;
     }
