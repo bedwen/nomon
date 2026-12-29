@@ -18,6 +18,7 @@ const PROPERTIES_IFACE = 'org.freedesktop.DBus.Properties';
 const ADAPTER_IFACE = 'org.bluez.Adapter1';
 const DEVICE_IFACE = 'org.bluez.Device1';
 const ADAPTER_PATH_RE = /^(\/org\/bluez\/hci\d+)\//;
+const DBUS_WRITE_TIMEOUT_MS = 10000;
 
 function unwrapVariant(value) {
     let current = value;
@@ -100,18 +101,23 @@ export class BluetoothService {
         bus = null,
         watchName = null,
         unwatchName = null,
+        onControlChange = null,
     } = {}) {
         this._tracker = tracker;
         this._onChange = onChange;
+        this._onControlChange = onControlChange;
         this._bus = bus;
         this._watchNameFn = typeof watchName === 'function' ? watchName : Gio.bus_watch_name;
         this._unwatchNameFn = typeof unwatchName === 'function' ? unwatchName : Gio.bus_unwatch_name;
         this._cancellable = tracker.createCancellable();
         this._adapters = new Map();
         this._devices = new Map();
+        this._adapterPending = new Set();
+        this._pendingDevices = new Set();
         this._subIds = [];
         this._watchId = 0;
         this._lastSnapshot = null;
+        this._lastControlKey = '';
         this._disposed = false;
 
         this._tracker.addCleanup(() => {
@@ -120,11 +126,15 @@ export class BluetoothService {
             this._unsubscribeAll();
             this._adapters.clear();
             this._devices.clear();
+            this._adapterPending.clear();
+            this._pendingDevices.clear();
             this._lastSnapshot = null;
+            this._lastControlKey = '';
             this._bus = null;
             this._watchNameFn = null;
             this._unwatchNameFn = null;
             this._onChange = null;
+            this._onControlChange = null;
         });
 
         this._init();
@@ -205,6 +215,9 @@ export class BluetoothService {
                             connected: readBoolProp(devProps, 'Connected'),
                             name: alias || name,
                             adapter: deriveAdapterPath(objectPath, devProps),
+                            paired: readBoolProp(devProps, 'Paired'),
+                            icon: readStringProp(devProps, 'Icon'),
+                            address: readStringProp(devProps, 'Address'),
                         });
                         changed = true;
                     }
@@ -290,13 +303,19 @@ export class BluetoothService {
                         !('Connected' in changed) &&
                         !('Alias' in changed) &&
                         !('Name' in changed) &&
-                        !('Adapter' in changed)
+                        !('Adapter' in changed) &&
+                        !('Paired' in changed) &&
+                        !('Icon' in changed) &&
+                        !('Address' in changed)
                     ))
                         return;
                     const prev = this._devices.get(objectPath) ?? {
                         connected: false,
                         name: '',
                         adapter: deriveAdapterPath(objectPath, null),
+                        paired: false,
+                        icon: '',
+                        address: '',
                     };
                     const alias = 'Alias' in changed ? readStringProp(changed, 'Alias') : '';
                     const name = 'Name' in changed ? readStringProp(changed, 'Name') : '';
@@ -306,6 +325,9 @@ export class BluetoothService {
                         adapter: 'Adapter' in changed
                             ? (readStringProp(changed, 'Adapter') || prev.adapter)
                             : prev.adapter,
+                        paired: 'Paired' in changed ? readBoolProp(changed, 'Paired') : Boolean(prev.paired),
+                        icon: 'Icon' in changed ? readStringProp(changed, 'Icon') : (prev.icon || ''),
+                        address: 'Address' in changed ? readStringProp(changed, 'Address') : (prev.address || ''),
                     };
                     this._devices.set(objectPath, next);
                     this._emit();
@@ -384,6 +406,9 @@ export class BluetoothService {
                             connected: readBoolProp(devProps, 'Connected'),
                             name: alias || name,
                             adapter: deriveAdapterPath(objectPath, devProps),
+                            paired: readBoolProp(devProps, 'Paired'),
+                            icon: readStringProp(devProps, 'Icon'),
+                            address: readStringProp(devProps, 'Address'),
                         });
                     }
                     this._emit();
@@ -412,10 +437,16 @@ export class BluetoothService {
                             const name = unpackString(devProps.lookup_value('Name', new GLib.VariantType('s')));
                             const adapter = unpackString(devProps.lookup_value('Adapter', new GLib.VariantType('o')))
                                 || deriveAdapterPath(objectPath, null);
+                            const paired = unpackBoolean(devProps.lookup_value('Paired', new GLib.VariantType('b')));
+                            const icon = unpackString(devProps.lookup_value('Icon', new GLib.VariantType('s')));
+                            const address = unpackString(devProps.lookup_value('Address', new GLib.VariantType('s')));
                             this._devices.set(objectPath, {
                                 connected,
                                 name: alias || name,
                                 adapter,
+                                paired,
+                                icon,
+                                address,
                             });
                         }
                         this._emit();
@@ -446,17 +477,173 @@ export class BluetoothService {
         };
     }
 
+    getControlState() {
+        const adapterEntries = [...this._adapters.entries()];
+        const hasAdapter = adapterEntries.length > 0;
+        const primaryAdapter = hasAdapter ? adapterEntries[0] : null;
+        const adapterPath = primaryAdapter ? primaryAdapter[0] : '';
+        const powered = adapterEntries.some(([, isOn]) => isOn === true);
+        const adapterPending = adapterPath ? this._adapterPending.has(adapterPath) : false;
+
+        const devices = [];
+        for (const [path, info] of this._devices.entries()) {
+            if (!info || info.paired !== true)
+                continue;
+            const effectiveConnected = info.connected === true &&
+                !(info.adapter && this._adapters.get(info.adapter) === false);
+            devices.push({
+                path,
+                name: info.name || '',
+                address: info.address || '',
+                icon: info.icon || '',
+                paired: true,
+                connected: effectiveConnected,
+                pending: this._pendingDevices.has(path),
+            });
+        }
+
+        return {
+            hasAdapter,
+            adapterPath,
+            powered,
+            adapterPending,
+            devices,
+        };
+    }
+
+    _resolvePrimaryAdapterPath() {
+        const first = this._adapters.keys().next();
+        return first.done ? '' : first.value;
+    }
+
+    setPowered(powered) {
+        const bus = this._bus;
+        if (this._disposed || !bus || this._cancellable.is_cancelled())
+            return false;
+
+        const adapterPath = this._resolvePrimaryAdapterPath();
+        if (!adapterPath || this._adapterPending.has(adapterPath))
+            return false;
+
+        const targetPowered = Boolean(powered);
+        this._adapterPending.add(adapterPath);
+        this._emitControl();
+
+        try {
+            bus.call(
+                BLUEZ_BUS,
+                adapterPath,
+                PROPERTIES_IFACE,
+                'Set',
+                new GLib.Variant('(ssv)', [ADAPTER_IFACE, 'Powered', new GLib.Variant('b', targetPowered)]),
+                null,
+                Gio.DBusCallFlags.NONE,
+                DBUS_WRITE_TIMEOUT_MS,
+                this._cancellable,
+                (conn, res) => {
+                    this._adapterPending.delete(adapterPath);
+                    if (this._disposed)
+                        return;
+                    try {
+                        conn.call_finish(res);
+                        if (this._adapters.has(adapterPath))
+                            this._adapters.set(adapterPath, targetPowered);
+                    } catch {
+                        // Roll back to last known BlueZ state by leaving _adapters unchanged
+                    }
+                    this._emit();
+                }
+            );
+            return true;
+        } catch {
+            this._adapterPending.delete(adapterPath);
+            this._emitControl();
+            return false;
+        }
+    }
+
+    connectDevice(path) {
+        return this._callDeviceMethod(path, 'Connect');
+    }
+
+    disconnectDevice(path) {
+        return this._callDeviceMethod(path, 'Disconnect');
+    }
+
+    _callDeviceMethod(path, method) {
+        const bus = this._bus;
+        if (this._disposed || !bus || this._cancellable.is_cancelled())
+            return false;
+        if (typeof path !== 'string' || !this._devices.has(path))
+            return false;
+        if (this._pendingDevices.has(path))
+            return false;
+
+        this._pendingDevices.add(path);
+        this._emitControl();
+
+        try {
+            bus.call(
+                BLUEZ_BUS,
+                path,
+                DEVICE_IFACE,
+                method,
+                null,
+                null,
+                Gio.DBusCallFlags.NONE,
+                DBUS_WRITE_TIMEOUT_MS,
+                this._cancellable,
+                (conn, res) => {
+                    this._pendingDevices.delete(path);
+                    if (this._disposed)
+                        return;
+                    try {
+                        conn.call_finish(res);
+                        const prev = this._devices.get(path);
+                        if (prev) {
+                            this._devices.set(path, {
+                                ...prev,
+                                connected: method === 'Connect',
+                            });
+                        }
+                    } catch {
+                        // Roll back to last known BlueZ state by leaving _devices unchanged
+                    }
+                    this._emit();
+                }
+            );
+            return true;
+        } catch {
+            this._pendingDevices.delete(path);
+            this._emitControl();
+            return false;
+        }
+    }
+
+    _emitControl() {
+        if (this._disposed || typeof this._onControlChange !== 'function')
+            return;
+        const control = this.getControlState();
+        const key = `${control.hasAdapter ? 1 : 0}|${control.adapterPath}|${control.powered ? 1 : 0}|${control.adapterPending ? 1 : 0}|` +
+            control.devices.map(d => `${d.path}:${d.name}:${d.icon}:${d.connected ? 1 : 0}:${d.pending ? 1 : 0}`).join(';');
+        if (key === this._lastControlKey)
+            return;
+        this._lastControlKey = key;
+        this._onControlChange(control);
+    }
+
     _emit() {
         if (this._disposed)
             return;
         const snapshot = this.getState();
-        if (this._lastSnapshot &&
-            this._lastSnapshot.connected === snapshot.connected &&
-            this._lastSnapshot.count === snapshot.count &&
-            this._lastSnapshot.deviceName === snapshot.deviceName) {
-            return;
+        const compactChanged = !this._lastSnapshot ||
+            this._lastSnapshot.connected !== snapshot.connected ||
+            this._lastSnapshot.count !== snapshot.count ||
+            this._lastSnapshot.deviceName !== snapshot.deviceName;
+        if (compactChanged) {
+            this._lastSnapshot = snapshot;
+            this._onChange?.(snapshot);
         }
-        this._lastSnapshot = snapshot;
-        this._onChange?.(snapshot);
+        this._emitControl();
     }
 }

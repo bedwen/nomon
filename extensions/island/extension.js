@@ -86,6 +86,7 @@ export default class DynamicIslandExtension extends Extension {
         let notificationService = null;
         let recordingService = null;
         let volumeService = null;
+        let bluetoothService = null;
         let brightnessService = null;
         let dndService = null;
         let nightLightService = null;
@@ -265,6 +266,13 @@ export default class DynamicIslandExtension extends Extension {
             onBrightnessChange: level => brightnessService?.setLevel(level),
             onSelectOutput: deviceId => volumeService?.setOutputDevice(deviceId),
             onOutputDrawerChanged: () => shell?.relayout(true, 'resize'),
+            onToggleBluetoothPower: powered => bluetoothService?.setPowered(powered),
+            onToggleBluetoothDevice: (path, connect) => (
+                connect
+                    ? bluetoothService?.connectDevice(path)
+                    : bluetoothService?.disconnectDevice(path)
+            ),
+            onBluetoothDrawerChanged: () => shell?.relayout(true, 'resize'),
         });
         const initialFetchRemoteArt = this._settings.get_boolean('fetch-remote-art');
         const artLoader = new ArtLoader(this._tracker, {
@@ -405,8 +413,10 @@ export default class DynamicIslandExtension extends Extension {
             },
             onExpandedVisibilityChanged: visible => {
                 mprisService?.setExpanded?.(visible);
-                if (!visible)
+                if (!visible) {
                     quickControlsSection.collapseOutputDrawer({notify: false});
+                    quickControlsSection.collapseBluetoothDrawer({notify: false});
+                }
             },
             isInteractionActive: () => mediaCardView.isSeeking(),
             onCompactStatsVisibilityChanged: visible => statsService?.setVisible?.(visible),
@@ -568,9 +578,14 @@ export default class DynamicIslandExtension extends Extension {
                 shell.relayout(true, 'resize');
         });
 
-        new BluetoothService(this._tracker, btState => {
+        bluetoothService = new BluetoothService(this._tracker, btState => {
             if (compactView.updateBluetooth(btState))
                 shell.relayout(true, 'resize');
+        }, {
+            onControlChange: controlState => {
+                if (quickControlsSection.updateBluetooth(controlState))
+                    shell.relayout(true, 'resize');
+            },
         });
 
         new ClockService(this._tracker, clockState => {
