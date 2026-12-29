@@ -31,8 +31,10 @@ import {
     resolveBspDropTarget,
 } from '../extensions/inset/logic/bspLayout.js';
 import {
+    BspDragSessionCache,
     DEFAULT_CORNER_SIZE_PX,
     DEFAULT_EDGE_THRESHOLD_PX,
+    ManualDragSessionCache,
     detectEdgeSnapSlot,
     findMonitorIndexAtPoint,
     getTileSlotLabel,
@@ -514,5 +516,271 @@ describe('Inset Drag-Snap & BSP Drop: move-grab filtering and architectural cont
         assert(extSrc.includes('SnapPreviewOverlay') && extSrc.includes('SnapZoneOverlay'), 'extension.js must wire overlays');
         assert(prefsSrc.includes('drag-snap-enabled') && prefsSrc.includes('snap-layout-preset') && prefsSrc.includes('snap-overlay-modifier'),
             'prefs.js must expose all drag-snap settings');
+    });
+
+    test('BspDragSessionCache short-circuits steady pointers, caches per-monitor/tree rects, invalidates on tree change, and cleans up on restart', () => {
+        const gaps = {topGap: 8, bottomGap: 8, sideGap: 8, innerGap: 10};
+        const area0 = {x: 12, y: 52, width: 1896, height: 952};
+        const area1 = {x: 1932, y: 12, width: 2536, height: 1416};
+
+        let tree0 = insertLeaf(null, 1, {innerRect: area0, innerGap: 10});
+        tree0 = insertLeaf(tree0, 2, {targetId: 1, innerRect: area0, innerGap: 10});
+        const tree1 = insertLeaf(null, 3, {innerRect: area1, innerGap: 10});
+
+        let envCalls = 0;
+        let layoutCalls = 0;
+        let bspRectCalls = 0;
+        let previewCalls = 0;
+
+        let session = new BspDragSessionCache();
+        const runTick = (px, py, wsIndex, monitorIndex, tree) => {
+            session.syncContext(gaps, () => {
+                envCalls += 1;
+                return {};
+            });
+            if (session.shouldSkipPoll(px, py, wsIndex, monitorIndex, tree))
+                return;
+            const layoutInfo = session.getOrComputeLayoutInfo(monitorIndex, Boolean(tree), () => {
+                layoutCalls += 1;
+                return {innerRect: monitorIndex === 0 ? area0 : area1, innerGap: 10};
+            });
+            const key = `${wsIndex}:${monitorIndex}`;
+            const rects = session.getOrComputeBspRects(key, tree, layoutInfo, () => {
+                bspRectCalls += 1;
+                return computeBspRects(tree, layoutInfo.innerRect, layoutInfo.innerGap);
+            });
+            const target = resolveBspDropTarget(px, py, rects, 1, {innerGap: layoutInfo.innerGap});
+            if (target && session.shouldEmitPreview(target.previewRect, {label: target.label, variant: target.action === BSP_DROP_ACTIONS.SWAP ? 'swap' : 'default'}))
+                previewCalls += 1;
+            else if (!target && session.shouldEmitPreview(null))
+                previewCalls += 1;
+        };
+
+        // First tick computes layout, rects, and emits preview
+        runTick(1400, 500, 0, 0, tree0);
+        assertEqual(envCalls, 1);
+        assertEqual(layoutCalls, 1);
+        assertEqual(bspRectCalls, 1);
+        assertEqual(previewCalls, 1);
+
+        // Steady pointer on subsequent ticks short-circuits completely
+        runTick(1400, 500, 0, 0, tree0);
+        runTick(1400, 500, 0, 0, tree0);
+        assertEqual(envCalls, 1);
+        assertEqual(layoutCalls, 1);
+        assertEqual(bspRectCalls, 1);
+        assertEqual(previewCalls, 1);
+
+        // Pointer moves within same tile center -> reuses cached layout and rects, does not re-emit identical preview
+        runTick(1420, 510, 0, 0, tree0);
+        assertEqual(layoutCalls, 1);
+        assertEqual(bspRectCalls, 1);
+        assertEqual(previewCalls, 1);
+
+        // Monitor switch to monitor 1 -> computes monitor 1 once; moving back to monitor 0 reuses cache
+        runTick(2500, 600, 0, 1, tree1);
+        assertEqual(layoutCalls, 2);
+        assertEqual(bspRectCalls, 2);
+        assertEqual(previewCalls, 2);
+
+        runTick(1400, 500, 0, 0, tree0);
+        assertEqual(layoutCalls, 2);
+        assertEqual(bspRectCalls, 2);
+        assertEqual(previewCalls, 3);
+
+        // Tree update on same monitor invalidates cached rects and steady-pointer guard
+        const updatedTree0 = insertLeaf(tree0, 4, {targetId: 2, innerRect: area0, innerGap: 10});
+        runTick(1400, 500, 0, 0, updatedTree0);
+        assertEqual(layoutCalls, 2);
+        assertEqual(bspRectCalls, 3);
+
+        // Restarting drag creates a fresh session with empty caches
+        session.reset();
+        session = new BspDragSessionCache();
+        runTick(1400, 500, 0, 0, updatedTree0);
+        assertEqual(envCalls, 2);
+        assertEqual(layoutCalls, 3);
+        assertEqual(bspRectCalls, 4);
+    });
+
+    test('ManualDragSessionCache short-circuits steady pointers, caches per-monitor zones across movement and modifier toggles, and cleans up on restart', () => {
+        const gaps = {topGap: 8, bottomGap: 8, sideGap: 8, innerGap: 10, respectIslandTopGap: false};
+        const workAreas = [
+            {x: 0, y: 0, width: 1920, height: 1080},
+            {x: 1920, y: 0, width: 2560, height: 1440},
+        ];
+
+        let envCalls = 0;
+        let ctxCalls = 0;
+        let zoneComputeCalls = 0;
+        let snapPreviewCalls = 0;
+        let zoneOverlayCalls = 0;
+
+        let session = new ManualDragSessionCache();
+        const runTick = (px, py, modState) => {
+            session.syncContext(gaps, SNAP_LAYOUT_PRESETS.THIRDS, 'shift', () => {
+                envCalls += 1;
+                return {};
+            });
+            if (session.shouldSkipPoll(px, py, modState))
+                return null;
+
+            const monitorIndex = findMonitorIndexAtPoint(px, py, workAreas);
+            const monitorData = session.getOrComputeMonitorData(monitorIndex, () => {
+                ctxCalls += 1;
+                return {
+                    ctx: {workArea: workAreas[monitorIndex], monitorBounds: workAreas[monitorIndex]},
+                    geometryOptions: {isPrimaryMonitor: monitorIndex === 0, scaleFactor: 1},
+                };
+            });
+
+            const overlayActive = isOverlayModifierActive(modState, 'shift', DEFAULT_MODIFIER_MASKS);
+            const cachedZones = overlayActive
+                ? session.getOrComputePresetZones(monitorData, () => {
+                    zoneComputeCalls += 1;
+                    return computePresetZones(monitorData.ctx.workArea, SNAP_LAYOUT_PRESETS.THIRDS, gaps, monitorData.geometryOptions);
+                })
+                : null;
+            const target = resolveManualDragTarget({
+                pointerX: px,
+                pointerY: py,
+                workArea: monitorData.ctx.workArea,
+                monitorBounds: monitorData.ctx.monitorBounds,
+                presetId: SNAP_LAYOUT_PRESETS.THIRDS,
+                overlayActive,
+                gaps,
+                geometryOptions: monitorData.geometryOptions,
+                zones: cachedZones,
+            });
+
+            if (target.mode === 'overlay') {
+                if (session.shouldEmitSnapPreview(null))
+                    snapPreviewCalls += 1;
+                if (session.shouldEmitZoneOverlay(target.zones, target.activeZone?.id ?? null))
+                    zoneOverlayCalls += 1;
+            } else if (target.mode === 'edge' && target.targetRect) {
+                if (session.shouldEmitZoneOverlay(null))
+                    zoneOverlayCalls += 1;
+                if (session.shouldEmitSnapPreview(target.targetRect, {label: target.label, variant: 'default'}))
+                    snapPreviewCalls += 1;
+            } else {
+                if (session.shouldEmitSnapPreview(null))
+                    snapPreviewCalls += 1;
+                if (session.shouldEmitZoneOverlay(null))
+                    zoneOverlayCalls += 1;
+            }
+            return target;
+        };
+
+        const shiftMask = DEFAULT_MODIFIER_MASKS.SHIFT_MASK;
+
+        // First tick with Shift held on monitor 0 computes context and preset zones once
+        const first = runTick(960, 540, shiftMask);
+        assertEqual(first.mode, 'overlay');
+        assertEqual(first.activeZone?.id, TILE_SLOTS.CENTER_THIRD);
+        assertEqual(envCalls, 1);
+        assertEqual(ctxCalls, 1);
+        assertEqual(zoneComputeCalls, 1);
+        assertEqual(zoneOverlayCalls, 1);
+        assertEqual(snapPreviewCalls, 0);
+
+        // Steady pointer + modifier short-circuits completely
+        runTick(960, 540, shiftMask);
+        runTick(960, 540, shiftMask);
+        assertEqual(ctxCalls, 1);
+        assertEqual(zoneComputeCalls, 1);
+        assertEqual(zoneOverlayCalls, 1);
+
+        // Pointer moves within same center zone -> no recompute and no redundant overlay callback
+        runTick(980, 560, shiftMask);
+        assertEqual(ctxCalls, 1);
+        assertEqual(zoneComputeCalls, 1);
+        assertEqual(zoneOverlayCalls, 1);
+
+        // Pointer moves to left zone on same monitor -> reuses cached zones, updates overlay once
+        const movedLeft = runTick(200, 540, shiftMask);
+        assertEqual(movedLeft.activeZone?.id, TILE_SLOTS.LEFT_THIRD);
+        assertEqual(ctxCalls, 1);
+        assertEqual(zoneComputeCalls, 1);
+        assertEqual(zoneOverlayCalls, 2);
+
+        // Modifier released -> hides zone overlay; pressing modifier again reuses cached zones
+        runTick(200, 540, 0);
+        assertEqual(zoneOverlayCalls, 3);
+        runTick(200, 540, shiftMask);
+        assertEqual(zoneComputeCalls, 1);
+        assertEqual(zoneOverlayCalls, 4);
+
+        // Switch to monitor 1 -> computes monitor 1 context and zones once
+        const mon1 = runTick(3200, 700, shiftMask);
+        assertEqual(mon1.mode, 'overlay');
+        assertEqual(ctxCalls, 2);
+        assertEqual(zoneComputeCalls, 2);
+        assertEqual(zoneOverlayCalls, 5);
+
+        // Edge snap on monitor 0 without modifier -> hides overlay once, shows snap preview once
+        runTick(5, 540, 0);
+        assertEqual(ctxCalls, 2);
+        assertEqual(zoneOverlayCalls, 6);
+        assertEqual(snapPreviewCalls, 1);
+        // Moving along left edge within same slot does not re-emit preview
+        runTick(6, 560, 0);
+        assertEqual(snapPreviewCalls, 1);
+
+        // Restart drag clears cache so fresh session recomputes
+        session.reset();
+        session = new ManualDragSessionCache();
+        runTick(960, 540, shiftMask);
+        assertEqual(envCalls, 2);
+        assertEqual(ctxCalls, 3);
+        assertEqual(zoneComputeCalls, 3);
+    });
+
+    test('services wire drag-session caching and overlays guard redundant label writes and stacking updates', async () => {
+        const [
+            autoTileSrc,
+            windowServiceSrc,
+            previewSrc,
+            zoneSrc,
+            dragLogicSrc,
+        ] = await Promise.all([
+            readTextFile('extensions/inset/services/autoTileService.js'),
+            readTextFile('extensions/inset/services/windowInsetService.js'),
+            readTextFile('extensions/inset/ui/snapPreviewOverlay.js'),
+            readTextFile('extensions/inset/ui/snapZoneOverlay.js'),
+            readTextFile('extensions/inset/logic/dragSnapLogic.js'),
+        ]);
+
+        // Pure logic contract
+        assert(!/from\s+['"]gi:\/\//.test(dragLogicSrc), 'dragSnapLogic.js must not import gi://');
+        assert(!/from\s+['"]\.\.\/services\//.test(dragLogicSrc), 'dragSnapLogic.js must not import ../services/');
+        assert(!/from\s+['"]\.\.\/ui\//.test(dragLogicSrc), 'dragSnapLogic.js must not import ../ui/');
+
+        // AutoTileService session caching and equality guard
+        assert(autoTileSrc.includes('new BspDragSessionCache()'), 'AutoTileService must create BspDragSessionCache on drag start');
+        assert(autoTileSrc.includes('session.shouldSkipPoll('), 'AutoTileService._pollBspDrag must short-circuit unchanged polls');
+        assert(autoTileSrc.includes('session.getOrComputeLayoutInfo('), 'AutoTileService._pollBspDrag must cache layoutInfo per monitor');
+        assert(autoTileSrc.includes('session.getOrComputeBspRects('), 'AutoTileService._pollBspDrag must cache computeBspRects per (key, tree)');
+        assert(autoTileSrc.includes('resolveBspDropTarget'), 'AutoTileService must import and call resolveBspDropTarget');
+
+        // WindowInsetService session caching and equality guard
+        assert(windowServiceSrc.includes('new ManualDragSessionCache()'), 'WindowInsetService must create ManualDragSessionCache on drag start');
+        assert(windowServiceSrc.includes('session.shouldSkipPoll('), 'WindowInsetService._pollDragSnap must short-circuit unchanged polls');
+        assert(windowServiceSrc.includes('session.getOrComputeMonitorData('), 'WindowInsetService._pollDragSnap must cache per-monitor context');
+        assert(windowServiceSrc.includes('session.getOrComputePresetZones('), 'WindowInsetService._pollDragSnap must cache computePresetZones per monitor');
+
+        // SnapPreviewOverlay label diffing and stacking guard
+        assert(previewSrc.includes('this._lastLabelText'), 'SnapPreviewOverlay must track _lastLabelText');
+        assert(previewSrc.includes('text !== this._lastLabelText'), 'SnapPreviewOverlay.show must update label only when text changes');
+        assert(
+            previewSrc.includes('!this._visible || uiGroup.get_last_child?.() !== actor'),
+            'SnapPreviewOverlay.show must skip set_child_above_sibling when already visible and top-most'
+        );
+
+        // SnapZoneOverlay stacking guard
+        assert(
+            zoneSrc.includes('!this._visible || uiGroup.get_last_child?.() !== container'),
+            'SnapZoneOverlay.show must skip set_child_above_sibling when already visible and top-most'
+        );
     });
 });

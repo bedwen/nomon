@@ -22,6 +22,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
+    ManualDragSessionCache,
     findMonitorIndexAtPoint,
     resolveManualDragTarget,
 } from '../logic/dragSnapLogic.js';
@@ -43,6 +44,7 @@ import {
     shouldWindowInsetTrackWindows,
 } from '../logic/insetGeometry.js';
 import {
+    computePresetZones,
     isOverlayModifierActive,
     normalizeOverlayModifier,
     normalizePresetId,
@@ -115,6 +117,7 @@ export class WindowInsetService {
         this._windowScopes = new Map();
         this._autoPadScope = null;
         this._dragScope = null;
+        this._dragSession = null;
         this._draggedWindow = null;
         this._activeDragTarget = null;
         this._managedSlots = new Map();
@@ -242,11 +245,13 @@ export class WindowInsetService {
         }
 
         this._tracker.connect(this._layoutManager, 'monitors-changed', () => {
+            this._dragSession?.invalidate();
             if (this._shouldHandleGeometry())
                 this.reapplyManagedWindows();
         });
 
         this._tracker.connect(this._display, 'workareas-changed', () => {
+            this._dragSession?.invalidate();
             if (this._shouldHandleGeometry())
                 this.reapplyManagedWindows();
         });
@@ -357,12 +362,31 @@ export class WindowInsetService {
         };
     }
 
+    _emitSnapPreview(rect, opts = null) {
+        if (this._dragSession && !this._dragSession.shouldEmitSnapPreview(rect, opts))
+            return;
+        if (rect)
+            this._onSnapPreviewChange?.(rect, opts);
+        else
+            this._onSnapPreviewChange?.(null);
+    }
+
+    _emitZoneOverlay(zones, activeZoneId = null) {
+        if (this._dragSession && !this._dragSession.shouldEmitZoneOverlay(zones, activeZoneId))
+            return;
+        if (Array.isArray(zones) && zones.length > 0)
+            this._onZoneOverlayChange?.(zones, activeZoneId);
+        else
+            this._onZoneOverlayChange?.(null);
+    }
+
     _startDragSnap(metaWindow) {
         this._cancelDragSnap();
         if (this._tracker.disposed || isObjectDisposed(metaWindow))
             return;
 
         this._draggedWindow = metaWindow;
+        this._dragSession = new ManualDragSessionCache();
         this._dragScope = this._tracker.createScope();
         this._pollDragSnap();
         this._dragScope.timeout(DRAG_POLL_INTERVAL_MS, () => {
@@ -374,15 +398,23 @@ export class WindowInsetService {
     }
 
     _cancelDragSnap() {
+        const hadSnapPreview = Boolean(this._dragSession?.hasVisibleSnapPreview());
+        const hadZoneOverlay = Boolean(this._dragSession?.hasVisibleZoneOverlay());
         this._draggedWindow = null;
         this._activeDragTarget = null;
+        if (this._dragSession) {
+            this._dragSession.reset();
+            this._dragSession = null;
+        }
         if (this._dragScope) {
             const scope = this._dragScope;
             this._dragScope = null;
             scope.dispose();
         }
-        this._onSnapPreviewChange?.(null);
-        this._onZoneOverlayChange?.(null);
+        if (hadSnapPreview)
+            this._onSnapPreviewChange?.(null);
+        if (hadZoneOverlay)
+            this._onZoneOverlayChange?.(null);
     }
 
     _pollDragSnap() {
@@ -397,7 +429,18 @@ export class WindowInsetService {
             return;
         }
 
+        const session = this._dragSession ?? (this._dragSession = new ManualDragSessionCache());
         const [pointerX, pointerY, modifierState] = this._readPointer();
+        const {gaps, envClearances} = session.syncContext(
+            this._readGapSettings(),
+            this._snapLayoutPreset,
+            this._snapOverlayModifier,
+            this._getEnvironmentClearances
+        );
+
+        if (session.shouldSkipPoll(pointerX, pointerY, modifierState))
+            return;
+
         const monitors = this._layoutManager?.monitors ?? [];
         let monitorIndex = findMonitorIndexAtPoint(pointerX, pointerY, monitors);
         if (monitorIndex < 0) {
@@ -408,61 +451,75 @@ export class WindowInsetService {
             }
         }
 
-        const ctx = this._getMonitorContextByIndex(monitorIndex);
-        if (!ctx) {
+        const monitorData = session.getOrComputeMonitorData(monitorIndex, () => {
+            const ctx = this._getMonitorContextByIndex(monitorIndex);
+            if (!ctx)
+                return null;
+            const resolvedClearances = envClearances ?? {};
+            const dockApplies = shouldApplyDockClearance({
+                isPrimaryMonitor: ctx.isPrimaryMonitor,
+                monitorIndex: ctx.monitorIndex,
+                primaryIndex: ctx.primaryIndex,
+                dockMultiMonitor: resolvedClearances.dockMultiMonitor,
+                dockPreferredMonitor: resolvedClearances.dockPreferredMonitor,
+            });
+            const geometryOptions = {
+                isPrimaryMonitor: ctx.isPrimaryMonitor,
+                detectedIslandClearance: resolvedClearances.detectedIslandClearance,
+                dockEdge: dockApplies ? resolvedClearances.dockEdge : undefined,
+                detectedDockClearance: dockApplies ? resolvedClearances.detectedDockClearance : 0,
+                scaleFactor: ctx.scaleFactor,
+            };
+            return {ctx, geometryOptions};
+        });
+        if (!monitorData) {
             this._activeDragTarget = null;
-            this._onSnapPreviewChange?.(null);
-            this._onZoneOverlayChange?.(null);
+            this._emitSnapPreview(null);
+            this._emitZoneOverlay(null);
             return;
         }
-
-        const gaps = this._readGapSettings();
-        const resolvedClearances = this._getEnvironmentClearances?.() ?? {};
-        const dockApplies = shouldApplyDockClearance({
-            isPrimaryMonitor: ctx.isPrimaryMonitor,
-            monitorIndex: ctx.monitorIndex,
-            primaryIndex: ctx.primaryIndex,
-            dockMultiMonitor: resolvedClearances.dockMultiMonitor,
-            dockPreferredMonitor: resolvedClearances.dockPreferredMonitor,
-        });
-        const geometryOptions = {
-            isPrimaryMonitor: ctx.isPrimaryMonitor,
-            detectedIslandClearance: resolvedClearances.detectedIslandClearance,
-            dockEdge: dockApplies ? resolvedClearances.dockEdge : undefined,
-            detectedDockClearance: dockApplies ? resolvedClearances.detectedDockClearance : 0,
-            scaleFactor: ctx.scaleFactor,
-        };
 
         const overlayActive = isOverlayModifierActive(
             modifierState,
             this._snapOverlayModifier,
             Clutter?.ModifierType
         );
+        const cachedZones = overlayActive
+            ? session.getOrComputePresetZones(monitorData, () =>
+                computePresetZones(
+                    monitorData.ctx.workArea,
+                    this._snapLayoutPreset,
+                    gaps,
+                    monitorData.geometryOptions
+                )
+            )
+            : null;
         const target = resolveManualDragTarget({
             pointerX,
             pointerY,
-            workArea: ctx.workArea,
-            monitorBounds: ctx.monitorBounds,
+            workArea: monitorData.ctx.workArea,
+            monitorBounds: monitorData.ctx.monitorBounds,
             presetId: this._snapLayoutPreset,
             overlayActive,
             gaps,
-            geometryOptions,
+            geometryOptions: monitorData.geometryOptions,
+            zones: cachedZones,
         });
 
         this._activeDragTarget = target;
 
         if (target.mode === 'overlay') {
-            this._onSnapPreviewChange?.(null);
-            this._onZoneOverlayChange?.(target.zones, target.activeZone?.id ?? null);
+            this._emitSnapPreview(null);
+            this._emitZoneOverlay(target.zones, target.activeZone?.id ?? null);
         } else if (target.mode === 'edge' && target.targetRect) {
-            this._onZoneOverlayChange?.(null);
-            this._onSnapPreviewChange?.(target.targetRect, {
+            this._emitZoneOverlay(null);
+            this._emitSnapPreview(target.targetRect, {
                 label: target.label,
                 variant: 'default',
             });
         } else {
-            this._onSnapPreviewChange?.(null);
-            this._onZoneOverlayChange?.(null);
+            this._emitSnapPreview(null);
+            this._emitZoneOverlay(null);
         }
     }
 

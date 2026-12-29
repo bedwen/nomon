@@ -18,6 +18,7 @@ import {readTextFile} from '../shared/async.js';
 
 import {
     AUTO_TILE_KEYBINDING_KEYS,
+    BSP_DROP_ACTIONS,
     DEFAULT_SPLIT_RATIO,
     DEFAULT_SPLIT_RATIO_STEP,
     MAX_SPLIT_RATIO,
@@ -38,6 +39,7 @@ import {
     listLeafIds,
     reconcileTree,
     removeLeaf,
+    resolveBspDropTarget,
     rotateSplitForLeaf,
     shouldScheduleAutoTileRelayout,
     swapLeaves,
@@ -607,5 +609,48 @@ describe('bspLayout: split ratio resizing and equalization', () => {
         assert(autoTileSrc.includes('equalizeSplitRatios('), 'AutoTileService must call equalizeSplitRatios');
         assert(keybindingSrc.includes('AUTO_TILE_KEYBINDING_KEYS'), 'InsetKeybindingService must register AUTO_TILE_KEYBINDING_KEYS');
         assert(keybindingSrc.includes('Main.wm.removeKeybinding'), 'InsetKeybindingService must unregister all keybindings on disable');
+    });
+
+    test('resolveBspDropTarget iterates Map directly without Array.from allocation and matches plain-object results', async () => {
+        const bspLayoutSrc = await readTextFile('extensions/inset/logic/bspLayout.js');
+        assert(
+            !bspLayoutSrc.includes('Array.from(tileRects.entries())'),
+            'resolveBspDropTarget must iterate Map directly without Array.from(tileRects.entries())'
+        );
+        assert(!/from\s+['"]gi:\/\//.test(bspLayoutSrc), 'bspLayout.js must not import gi://');
+        assert(!/from\s+['"]\.\.\/services\//.test(bspLayoutSrc), 'bspLayout.js must not import ../services/');
+        assert(!/from\s+['"]\.\.\/ui\//.test(bspLayoutSrc), 'bspLayout.js must not import ../ui/');
+
+        let tree = insertLeaf(null, 1, {innerRect: AREA, innerGap: 10});
+        tree = insertLeaf(tree, 2, {targetId: 1, innerRect: AREA, innerGap: 10});
+        tree = insertLeaf(tree, 3, {targetId: 2, innerRect: AREA, innerGap: 10});
+        const rectMap = computeBspRects(tree, AREA, 10);
+        const rectObj = Object.fromEntries(
+            Array.from(rectMap.entries(), ([id, rect]) => [String(id), rect])
+        );
+
+        let entriesCalls = 0;
+        const originalEntries = rectMap.entries.bind(rectMap);
+        rectMap.entries = () => {
+            entriesCalls += 1;
+            return originalEntries();
+        };
+
+        const r2 = rectMap.get(2);
+        const r3 = rectMap.get(3);
+
+        const swapFromMap = resolveBspDropTarget(r2.x + r2.width / 2, r2.y + r2.height / 2, rectMap, 1, {innerGap: 10});
+        const swapFromObj = resolveBspDropTarget(r2.x + r2.width / 2, r2.y + r2.height / 2, rectObj, '1', {innerGap: 10});
+        assertEqual(swapFromMap.targetId, 2);
+        assertEqual(swapFromMap.action, BSP_DROP_ACTIONS.SWAP);
+        assertDeepEqual(swapFromMap.previewRect, swapFromObj.previewRect);
+
+        const splitFromMap = resolveBspDropTarget(r3.x + 15, r3.y + r3.height / 2, rectMap, 1, {innerGap: 10});
+        const splitFromObj = resolveBspDropTarget(r3.x + 15, r3.y + r3.height / 2, rectObj, '1', {innerGap: 10});
+        assertEqual(splitFromMap.targetId, 3);
+        assertEqual(splitFromMap.action, BSP_DROP_ACTIONS.SPLIT_LEFT);
+        assertDeepEqual(splitFromMap.previewRect, splitFromObj.previewRect);
+
+        assertEqual(entriesCalls, 0, 'resolveBspDropTarget must iterate Map via Symbol.iterator without calling entries()');
     });
 });

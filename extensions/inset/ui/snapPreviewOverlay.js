@@ -31,6 +31,7 @@ export class SnapPreviewOverlay {
         this._visible = false;
         this._currentVariant = 'default';
         this._lastRect = null;
+        this._lastLabelText = '';
 
         this._tracker.addCleanup(() => {
             this.destroy();
@@ -75,6 +76,9 @@ export class SnapPreviewOverlay {
         });
 
         // Attach to uiGroup without reserving struts (affectsStruts: false).
+        this._currentVariant = 'default';
+        this._lastRect = null;
+        this._lastLabelText = '';
         uiGroup.add_child(this._actor);
         return this._actor;
     }
@@ -120,12 +124,20 @@ export class SnapPreviewOverlay {
 
         if (this._label && !isObjectDisposed(this._label)) {
             const text = typeof label === 'string' ? label.trim() : '';
-            this._label.text = text;
-            this._label.visible = text.length > 0;
+            if (text !== this._lastLabelText) {
+                this._lastLabelText = text;
+                this._label.text = text;
+                this._label.visible = text.length > 0;
+            }
         }
 
         const uiGroup = this._getUiGroup();
-        if (uiGroup && !isObjectDisposed(uiGroup) && typeof uiGroup.set_child_above_sibling === 'function')
+        if (
+            uiGroup &&
+            !isObjectDisposed(uiGroup) &&
+            typeof uiGroup.set_child_above_sibling === 'function' &&
+            (!this._visible || uiGroup.get_last_child?.() !== actor)
+        )
             uiGroup.set_child_above_sibling(actor, null);
 
         if (!this._visible) {
@@ -166,6 +178,7 @@ export class SnapPreviewOverlay {
     destroy() {
         this._visible = false;
         this._lastRect = null;
+        this._lastLabelText = '';
         const actor = this._actor;
         this._actor = null;
         this._label = null;
