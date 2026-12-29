@@ -70,6 +70,15 @@ function clampTargetSize(size) {
     return Math.max(MIN_TARGET_SIZE, Math.min(MAX_TARGET_SIZE, Math.round(size)));
 }
 
+function sliceHeaderBytes(bytes, length) {
+    if (typeof GLib.Bytes.new_from_bytes === 'function')
+        return GLib.Bytes.new_from_bytes(bytes, 0, length).get_data();
+    if (typeof bytes.new_from_bytes === 'function')
+        return bytes.new_from_bytes(0, length).get_data();
+    const data = bytes.get_data();
+    return data ? data.subarray(0, length) : null;
+}
+
 function closeStreamQuietly(stream) {
     if (!stream || typeof stream.close_async !== 'function')
         return;
@@ -398,9 +407,9 @@ export function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
 
                             if (!headerChecked) {
                                 if (headerLen === 0 && size >= MAGIC_HEADER_BYTES) {
-                                    const headerSlice = bytes.new_from_bytes(0, MAGIC_HEADER_BYTES);
+                                    const headerBytes = sliceHeaderBytes(bytes, MAGIC_HEADER_BYTES);
                                     headerChecked = true;
-                                    if (!hasValidShelfImageMagicBytes(headerSlice.toArray())) {
+                                    if (!hasValidShelfImageMagicBytes(headerBytes)) {
                                         finish(true, new Error('Invalid image header'));
                                         return;
                                     }
@@ -408,8 +417,12 @@ export function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
                                     if (!headerBuf)
                                         headerBuf = new Uint8Array(MAGIC_HEADER_BYTES);
                                     const needed = Math.min(MAGIC_HEADER_BYTES - headerLen, size);
-                                    const headerSlice = bytes.new_from_bytes(0, needed);
-                                    headerBuf.set(headerSlice.toArray(), headerLen);
+                                    const headerBytes = sliceHeaderBytes(bytes, needed);
+                                    if (!headerBytes || headerBytes.length < needed) {
+                                        finish(true, new Error('Invalid image header'));
+                                        return;
+                                    }
+                                    headerBuf.set(headerBytes, headerLen);
                                     headerLen += needed;
                                     if (headerLen >= MAGIC_HEADER_BYTES) {
                                         headerChecked = true;
@@ -758,8 +771,8 @@ function savePixbufToStreamAsync(pixbuf, outStream, cancellable, onCallbackDone 
             pixbuf.save_to_streamv_async(
                 outStream,
                 'png',
-                null,
-                null,
+                [],
+                [],
                 cancellable ?? null,
                 (_source, res) => {
                     let saved = false;

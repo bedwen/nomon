@@ -123,7 +123,6 @@ function withTimeout(promise, ms, label) {
             if (settled)
                 return GLib.SOURCE_REMOVE;
             settled = true;
-            print(`::error::shelfPreview timeout: ${label}`);
             reject(new Error(`Timed out after ${ms}ms waiting for: ${label}`));
             return GLib.SOURCE_REMOVE;
         });
@@ -463,411 +462,396 @@ describe('Nomon Island Shelf Preview - Pure Classification, Validation & Formatt
 
 describe('Nomon Island ShelfThumbnailService - Offline Async Loading, Security & LRU Lifecycle', () => {
     test('loads cached and local raster images, scales safely, and rejects symlinks/oversized/bad-magic files', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-shelf-thumb-test-XXXXXX');
+        const imagesDir = GLib.build_filenamev([tmpRoot, 'images']);
+        const cacheDir = GLib.build_filenamev([tmpRoot, 'cache']);
+        const localDir = GLib.build_filenamev([tmpRoot, 'local']);
+        GLib.mkdir_with_parents(imagesDir, 0o700);
+        GLib.mkdir_with_parents(localDir, 0o700);
+
+        const tracker = new ResourceTracker();
         try {
-            const tmpRoot = GLib.dir_make_tmp('nomon-shelf-thumb-test-XXXXXX');
-            const imagesDir = GLib.build_filenamev([tmpRoot, 'images']);
-            const cacheDir = GLib.build_filenamev([tmpRoot, 'cache']);
-            const localDir = GLib.build_filenamev([tmpRoot, 'local']);
-            GLib.mkdir_with_parents(imagesDir, 0o700);
-            GLib.mkdir_with_parents(localDir, 0o700);
+            const pngBytes = createSyntheticImageBytes('png', 160, 80, 0x2288ccff);
+            const jpegBytes = createSyntheticImageBytes('jpeg', 120, 120, 0xcc6622ff);
 
-            const tracker = new ResourceTracker();
-            try {
-                const pngBytes = createSyntheticImageBytes('png', 160, 80, 0x2288ccff);
-                const jpegBytes = createSyntheticImageBytes('jpeg', 120, 120, 0xcc6622ff);
+            writeBytesToPath(GLib.build_filenamev([imagesDir, 'cached-1.png']), pngBytes);
+            const localJpegPath = GLib.build_filenamev([localDir, 'photo.jpg']);
+            writeBytesToPath(localJpegPath, jpegBytes);
 
-                writeBytesToPath(GLib.build_filenamev([imagesDir, 'cached-1.png']), pngBytes);
-                const localJpegPath = GLib.build_filenamev([localDir, 'photo.jpg']);
-                writeBytesToPath(localJpegPath, jpegBytes);
+            // Symlink pointing to valid local image must be rejected (NOFOLLOW_SYMLINKS)
+            const symlinkPath = GLib.build_filenamev([localDir, 'link.jpg']);
+            Gio.File.new_for_path(symlinkPath).make_symbolic_link(localJpegPath, null);
 
-                // Symlink pointing to valid local image must be rejected (NOFOLLOW_SYMLINKS)
-                const symlinkPath = GLib.build_filenamev([localDir, 'link.jpg']);
-                Gio.File.new_for_path(symlinkPath).make_symbolic_link(localJpegPath, null);
+            // Corrupt / non-raster payload with .png extension must fail magic byte validation
+            const fakePngPath = GLib.build_filenamev([localDir, 'fake.png']);
+            writeBytesToPath(fakePngPath, new TextEncoder().encode('<svg>not a png</svg>'));
 
-                // Corrupt / non-raster payload with .png extension must fail magic byte validation
-                const fakePngPath = GLib.build_filenamev([localDir, 'fake.png']);
-                writeBytesToPath(fakePngPath, new TextEncoder().encode('<svg>not a png</svg>'));
+            // Oversized file exceeding custom maxBytes must be rejected
+            const maxBytes = Math.max(pngBytes.length, jpegBytes.length) + 128;
+            const oversizedPath = GLib.build_filenamev([localDir, 'huge.png']);
+            const oversizedBytes = new Uint8Array(maxBytes + 512);
+            oversizedBytes.set(pngBytes, 0);
+            writeBytesToPath(oversizedPath, oversizedBytes);
 
-                // Oversized file exceeding custom maxBytes must be rejected
-                const maxBytes = Math.max(pngBytes.length, jpegBytes.length) + 128;
-                const oversizedPath = GLib.build_filenamev([localDir, 'huge.png']);
-                const oversizedBytes = new Uint8Array(maxBytes + 512);
-                oversizedBytes.set(pngBytes, 0);
-                writeBytesToPath(oversizedPath, oversizedBytes);
+            const svc = new ShelfThumbnailService(tracker, {
+                imagesDir,
+                cacheDir,
+                maxBytes,
+                maxEntries: 2,
+                cleanupStaleOnInit: false,
+            });
 
-                const svc = new ShelfThumbnailService(tracker, {
-                    imagesDir,
-                    cacheDir,
-                    maxBytes,
-                    maxEntries: 2,
-                    cleanupStaleOnInit: false,
-                });
+            // 1. Cached shelf image loads and scales to <= 64px preserving 2:1 aspect ratio
+            const cachedRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
+                    {targetSize: 64}
+                ),
+                10000,
+                'load cached-1.png @64'
+            );
+            assert(cachedRes !== null, 'cached shelf PNG should load');
+            assert(cachedRes.uri.startsWith('file:///'), 'thumbnail URI must be local file://');
+            assertEqual(cachedRes.width, 64);
+            assertEqual(cachedRes.height, 32);
+            const thumb1File = Gio.File.new_for_uri(cachedRes.uri);
+            assertEqual(thumb1File.query_exists(null), true);
 
-                // 1. Cached shelf image loads and scales to <= 64px preserving 2:1 aspect ratio
-                const cachedRes = await withTimeout(
-                    svc.loadThumbnail(
-                        {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
-                        {targetSize: 64}
+            // Cache hit returns same URI without creating a new entry
+            const cachedHit = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
+                    {targetSize: 64}
+                ),
+                10000,
+                'cache hit cached-1.png @64'
+            );
+            assertEqual(cachedHit.uri, cachedRes.uri);
+            assertEqual(svc.cacheSize, 1);
+
+            // 2. Local JPEG file loads and scales
+            const localRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'f1', kind: 'file', path: localJpegPath},
+                    {targetSize: 48}
+                ),
+                10000,
+                'load local photo.jpg @48'
+            );
+            assert(localRes !== null, 'local JPEG file should load');
+            assertEqual(localRes.width, 48);
+            assertEqual(localRes.height, 48);
+            assertEqual(svc.cacheSize, 2);
+
+            // 3. Symlink, fake magic bytes, missing file, traversal, and oversized file all return null
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 's1', kind: 'file', path: symlinkPath}), 10000, 'reject symlink'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 'b1', kind: 'file', path: fakePngPath}), 10000, 'reject fake.png'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 'm1', kind: 'file', path: `${localDir}/missing.png`}), 10000, 'reject missing.png'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 't1', kind: 'image', imageFile: '../local/photo.jpg'}), 10000, 'reject traversal'),
+                null
+            );
+            assertEqual(
+                await withTimeout(svc.loadThumbnail({id: 'o1', kind: 'file', path: oversizedPath}), 10000, 'reject oversized.png'),
+                null
+            );
+
+            // 4. Pre-cancelled Gio.Cancellable returns null cleanly
+            const cancelled = new Gio.Cancellable();
+            cancelled.cancel();
+            assertEqual(
+                await withTimeout(
+                    svc.loadThumbnail({id: 'i1', kind: 'image', imageFile: 'cached-1.png'}, {
+                        targetSize: 96,
+                        cancellable: cancelled,
+                    }),
+                    10000,
+                    'pre-cancelled loadThumbnail'
+                ),
+                null
+            );
+
+            // 5. Bounded LRU eviction (maxEntries = 2): loading a 3rd entry evicts oldest (cached-1.png)
+            const popoverRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'f1', kind: 'file', path: localJpegPath},
+                    {targetSize: 96}
+                ),
+                10000,
+                'load local photo.jpg @96 (LRU eviction)'
+            );
+            assert(popoverRes !== null, 'third thumbnail should load and trigger LRU eviction');
+            assertEqual(svc.cacheSize, 2);
+            assert(
+                await withTimeout(
+                    waitForCondition(() => !thumb1File.query_exists(null), 2000),
+                    10000,
+                    'wait for LRU eviction file deletion'
+                ),
+                'evicted LRU thumbnail file must be deleted'
+            );
+
+            // 6. syncItems() evicts removed items and deletes their cached files
+            const localThumbFile = Gio.File.new_for_uri(localRes.uri);
+            const popoverThumbFile = Gio.File.new_for_uri(popoverRes.uri);
+            svc.syncItems([]);
+            assertEqual(svc.cacheSize, 0);
+            assert(
+                await withTimeout(
+                    waitForCondition(
+                        () => !localThumbFile.query_exists(null) && !popoverThumbFile.query_exists(null),
+                        2000
                     ),
                     10000,
-                    'load cached-1.png @64'
-                );
-                assert(cachedRes !== null, 'cached shelf PNG should load');
-                assert(cachedRes.uri.startsWith('file:///'), 'thumbnail URI must be local file://');
-                assertEqual(cachedRes.width, 64);
-                assertEqual(cachedRes.height, 32);
-                const thumb1File = Gio.File.new_for_uri(cachedRes.uri);
-                assertEqual(thumb1File.query_exists(null), true);
+                    'wait for syncItems file deletion'
+                ),
+                'syncItems must delete all cached thumbnail files for removed items'
+            );
 
-                // Cache hit returns same URI without creating a new entry
-                const cachedHit = await withTimeout(
-                    svc.loadThumbnail(
-                        {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
-                        {targetSize: 64}
-                    ),
+            // 7. tracker.dispose() clears remaining cache entries and deletes temp files
+            const reloadRes = await withTimeout(
+                svc.loadThumbnail(
+                    {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
+                    {targetSize: 64}
+                ),
+                10000,
+                'reload cached-1.png @64'
+            );
+            assert(reloadRes !== null);
+            const reloadFile = Gio.File.new_for_uri(reloadRes.uri);
+            assertEqual(reloadFile.query_exists(null), true);
+            tracker.dispose();
+            assertEqual(svc.cacheSize, 0);
+            assert(
+                await withTimeout(
+                    waitForCondition(() => !reloadFile.query_exists(null), 2000),
                     10000,
-                    'cache hit cached-1.png @64'
-                );
-                assertEqual(cachedHit.uri, cachedRes.uri);
-                assertEqual(svc.cacheSize, 1);
-
-                // 2. Local JPEG file loads and scales
-                const localRes = await withTimeout(
-                    svc.loadThumbnail(
-                        {id: 'f1', kind: 'file', path: localJpegPath},
-                        {targetSize: 48}
-                    ),
-                    10000,
-                    'load local photo.jpg @48'
-                );
-                assert(localRes !== null, 'local JPEG file should load');
-                assertEqual(localRes.width, 48);
-                assertEqual(localRes.height, 48);
-                assertEqual(svc.cacheSize, 2);
-
-                // 3. Symlink, fake magic bytes, missing file, traversal, and oversized file all return null
-                assertEqual(
-                    await withTimeout(svc.loadThumbnail({id: 's1', kind: 'file', path: symlinkPath}), 10000, 'reject symlink'),
-                    null
-                );
-                assertEqual(
-                    await withTimeout(svc.loadThumbnail({id: 'b1', kind: 'file', path: fakePngPath}), 10000, 'reject fake.png'),
-                    null
-                );
-                assertEqual(
-                    await withTimeout(svc.loadThumbnail({id: 'm1', kind: 'file', path: `${localDir}/missing.png`}), 10000, 'reject missing.png'),
-                    null
-                );
-                assertEqual(
-                    await withTimeout(svc.loadThumbnail({id: 't1', kind: 'image', imageFile: '../local/photo.jpg'}), 10000, 'reject traversal'),
-                    null
-                );
-                assertEqual(
-                    await withTimeout(svc.loadThumbnail({id: 'o1', kind: 'file', path: oversizedPath}), 10000, 'reject oversized.png'),
-                    null
-                );
-
-                // 4. Pre-cancelled Gio.Cancellable returns null cleanly
-                const cancelled = new Gio.Cancellable();
-                cancelled.cancel();
-                assertEqual(
-                    await withTimeout(
-                        svc.loadThumbnail({id: 'i1', kind: 'image', imageFile: 'cached-1.png'}, {
-                            targetSize: 96,
-                            cancellable: cancelled,
-                        }),
-                        10000,
-                        'pre-cancelled loadThumbnail'
-                    ),
-                    null
-                );
-
-                // 5. Bounded LRU eviction (maxEntries = 2): loading a 3rd entry evicts oldest (cached-1.png)
-                const popoverRes = await withTimeout(
-                    svc.loadThumbnail(
-                        {id: 'f1', kind: 'file', path: localJpegPath},
-                        {targetSize: 96}
-                    ),
-                    10000,
-                    'load local photo.jpg @96 (LRU eviction)'
-                );
-                assert(popoverRes !== null, 'third thumbnail should load and trigger LRU eviction');
-                assertEqual(svc.cacheSize, 2);
-                assert(
-                    await withTimeout(
-                        waitForCondition(() => !thumb1File.query_exists(null), 2000),
-                        10000,
-                        'wait for LRU eviction file deletion'
-                    ),
-                    'evicted LRU thumbnail file must be deleted'
-                );
-
-                // 6. syncItems() evicts removed items and deletes their cached files
-                const localThumbFile = Gio.File.new_for_uri(localRes.uri);
-                const popoverThumbFile = Gio.File.new_for_uri(popoverRes.uri);
-                svc.syncItems([]);
-                assertEqual(svc.cacheSize, 0);
-                assert(
-                    await withTimeout(
-                        waitForCondition(
-                            () => !localThumbFile.query_exists(null) && !popoverThumbFile.query_exists(null),
-                            2000
-                        ),
-                        10000,
-                        'wait for syncItems file deletion'
-                    ),
-                    'syncItems must delete all cached thumbnail files for removed items'
-                );
-
-                // 7. tracker.dispose() clears remaining cache entries and deletes temp files
-                const reloadRes = await withTimeout(
-                    svc.loadThumbnail(
-                        {id: 'i1', kind: 'image', imageFile: 'cached-1.png'},
-                        {targetSize: 64}
-                    ),
-                    10000,
-                    'reload cached-1.png @64'
-                );
-                assert(reloadRes !== null);
-                const reloadFile = Gio.File.new_for_uri(reloadRes.uri);
-                assertEqual(reloadFile.query_exists(null), true);
+                    'wait for tracker.dispose file deletion'
+                ),
+                'tracker disposal must delete cached thumbnail files'
+            );
+        } finally {
+            if (!tracker.disposed)
                 tracker.dispose();
-                assertEqual(svc.cacheSize, 0);
-                assert(
-                    await withTimeout(
-                        waitForCondition(() => !reloadFile.query_exists(null), 2000),
-                        10000,
-                        'wait for tracker.dispose file deletion'
-                    ),
-                    'tracker disposal must delete cached thumbnail files'
-                );
-            } finally {
-                if (!tracker.disposed)
-                    tracker.dispose();
-                removeDirRecursive(tmpRoot);
-            }
-        } catch (err) {
-            print(`::error::shelfPreview error: ${err?.message ?? err}`);
-            throw err;
+            removeDirRecursive(tmpRoot);
         }
     });
 
     test('readStreamWithLimitAsync() uses 256-512 KiB chunks, rejects bad magic bytes on first chunk, and enforces maxBytes', async () => {
+        assert(
+            READ_CHUNK_SIZE >= 256 * 1024 && READ_CHUNK_SIZE <= 512 * 1024,
+            `READ_CHUNK_SIZE must be between 256 KiB and 512 KiB (got ${READ_CHUNK_SIZE})`
+        );
+
+        // 1. Invalid magic bytes must abort on the very first chunk without reading remaining chunks
+        const invalidChunk1 = new Uint8Array(READ_CHUNK_SIZE);
+        invalidChunk1.set(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 0);
+        const unusedChunk = new Uint8Array(READ_CHUNK_SIZE);
+        const badStream = createMockChunkInputStream([invalidChunk1, unusedChunk, unusedChunk, unusedChunk]);
+
+        let badRejected = false;
         try {
-            assert(
-                READ_CHUNK_SIZE >= 256 * 1024 && READ_CHUNK_SIZE <= 512 * 1024,
-                `READ_CHUNK_SIZE must be between 256 KiB and 512 KiB (got ${READ_CHUNK_SIZE})`
-            );
-
-            // 1. Invalid magic bytes must abort on the very first chunk without reading remaining chunks
-            const invalidChunk1 = new Uint8Array(READ_CHUNK_SIZE);
-            invalidChunk1.set(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 0);
-            const unusedChunk = new Uint8Array(READ_CHUNK_SIZE);
-            const badStream = createMockChunkInputStream([invalidChunk1, unusedChunk, unusedChunk, unusedChunk]);
-
-            let badRejected = false;
-            try {
-                await withTimeout(
-                    readStreamWithLimitAsync(badStream, 4 * READ_CHUNK_SIZE, null),
-                    10000,
-                    'readStreamWithLimitAsync bad magic chunk 1'
-                );
-            } catch (err) {
-                assert(!err.message.startsWith('Timed out'), err.message);
-                badRejected = true;
-            }
-            assertEqual(badRejected, true);
-            assertEqual(badStream.reads, 1);
-            assertEqual(badStream.closed, true);
-
-            // 2. Oversized stream with valid PNG header must abort as soon as maxBytes is exceeded
-            const pngBytes = createSyntheticImageBytes('png', 32, 32, 0x336699ff);
-            const oversizedChunk1 = new Uint8Array(READ_CHUNK_SIZE);
-            oversizedChunk1.set(pngBytes.subarray(0, Math.min(pngBytes.length, READ_CHUNK_SIZE)), 0);
-            const oversizedChunk2 = new Uint8Array(READ_CHUNK_SIZE);
-            const oversizedStream = createMockChunkInputStream([oversizedChunk1, oversizedChunk2, unusedChunk]);
-
-            let sizeRejected = false;
-            try {
-                await withTimeout(
-                    readStreamWithLimitAsync(oversizedStream, READ_CHUNK_SIZE + 1024, null),
-                    10000,
-                    'readStreamWithLimitAsync oversized stream'
-                );
-            } catch (err) {
-                assert(!err.message.startsWith('Timed out'), err.message);
-                sizeRejected = true;
-            }
-            assertEqual(sizeRejected, true);
-            assertEqual(oversizedStream.reads, 2);
-            assertEqual(oversizedStream.closed, true);
-
-            // 3. Valid multi-chunk stream (including a short 4-byte first chunk) returns Gio.MemoryInputStream
-            const part1 = pngBytes.subarray(0, 4);
-            const part2 = pngBytes.subarray(4, 16);
-            const part3 = pngBytes.subarray(16);
-            const validStream = createMockChunkInputStream([part1, part2, part3]);
-            const memStream = await withTimeout(
-                readStreamWithLimitAsync(validStream, 1024 * 1024, null),
+            await withTimeout(
+                readStreamWithLimitAsync(badStream, 4 * READ_CHUNK_SIZE, null),
                 10000,
-                'readStreamWithLimitAsync valid 3-chunk stream'
+                'readStreamWithLimitAsync bad magic chunk 1'
             );
-            assert(memStream instanceof Gio.MemoryInputStream, 'readStreamWithLimitAsync must return Gio.MemoryInputStream');
-            assertEqual(validStream.reads, 3);
-            const pixbuf = await withTimeout(
-                decodePixbufFromStreamAsync(memStream),
-                10000,
-                'decode 3-chunk Gio.MemoryInputStream'
-            );
-            memStream.close(null);
-            assertEqual(pixbuf.get_width(), 32);
-            assertEqual(pixbuf.get_height(), 32);
-
-            // 4. Mid-flight cancellation rejects immediately and defers inputStream close until pending read settles
-            let pendingReadCallback = null;
-            let closedWhilePending = false;
-            let closedAfterRead = false;
-            let readInFlight = false;
-            const slowStream = {
-                read_bytes_async(_count, _priority, _cancellable, callback) {
-                    readInFlight = true;
-                    pendingReadCallback = callback;
-                },
-                read_bytes_finish() {
-                    readInFlight = false;
-                    throw new Error('Cancelled read');
-                },
-                close_async(_priority, _cancellable, callback) {
-                    if (readInFlight)
-                        closedWhilePending = true;
-                    else
-                        closedAfterRead = true;
-                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                        callback(slowStream, {});
-                        return GLib.SOURCE_REMOVE;
-                    });
-                },
-                close_finish() {
-                    return true;
-                },
-            };
-            const cancelToken = new Gio.Cancellable();
-            const cancelReadPromise = readStreamWithLimitAsync(slowStream, 1024 * 1024, cancelToken);
-            cancelToken.cancel();
-            let cancelRejected = false;
-            try {
-                await withTimeout(cancelReadPromise, 10000, 'readStreamWithLimitAsync mid-flight cancel');
-            } catch (err) {
-                assert(!err.message.startsWith('Timed out'), err.message);
-                cancelRejected = true;
-            }
-            assertEqual(cancelRejected, true);
-            assertEqual(closedWhilePending, false);
-            assert(typeof pendingReadCallback === 'function', 'expected pending read callback');
-            pendingReadCallback(slowStream, {});
-            assertEqual(closedAfterRead, true);
         } catch (err) {
-            print(`::error::shelfPreview error: ${err?.message ?? err}`);
-            throw err;
+            assert(err.message.includes('Invalid image header'), `unexpected error: ${err.message}`);
+            badRejected = true;
         }
+        assertEqual(badRejected, true);
+        assertEqual(badStream.reads, 1);
+        assertEqual(badStream.closed, true);
+
+        // 2. Oversized stream with valid PNG header must abort as soon as maxBytes is exceeded
+        const pngBytes = createSyntheticImageBytes('png', 32, 32, 0x336699ff);
+        const oversizedChunk1 = new Uint8Array(READ_CHUNK_SIZE);
+        oversizedChunk1.set(pngBytes.subarray(0, Math.min(pngBytes.length, READ_CHUNK_SIZE)), 0);
+        const oversizedChunk2 = new Uint8Array(READ_CHUNK_SIZE);
+        const oversizedStream = createMockChunkInputStream([oversizedChunk1, oversizedChunk2, unusedChunk]);
+
+        let sizeRejected = false;
+        try {
+            await withTimeout(
+                readStreamWithLimitAsync(oversizedStream, READ_CHUNK_SIZE + 1024, null),
+                10000,
+                'readStreamWithLimitAsync oversized stream'
+            );
+        } catch (err) {
+            assert(err.message.includes('byte limit'), `unexpected error: ${err.message}`);
+            sizeRejected = true;
+        }
+        assertEqual(sizeRejected, true);
+        assertEqual(oversizedStream.reads, 2);
+        assertEqual(oversizedStream.closed, true);
+
+        // 3. Valid multi-chunk stream (including a short 4-byte first chunk) returns Gio.MemoryInputStream
+        const part1 = pngBytes.subarray(0, 4);
+        const part2 = pngBytes.subarray(4, 16);
+        const part3 = pngBytes.subarray(16);
+        const validStream = createMockChunkInputStream([part1, part2, part3]);
+        const memStream = await withTimeout(
+            readStreamWithLimitAsync(validStream, 1024 * 1024, null),
+            10000,
+            'readStreamWithLimitAsync valid 3-chunk stream'
+        );
+        assert(memStream instanceof Gio.MemoryInputStream, 'readStreamWithLimitAsync must return Gio.MemoryInputStream');
+        assertEqual(validStream.reads, 3);
+        const pixbuf = await withTimeout(
+            decodePixbufFromStreamAsync(memStream),
+            10000,
+            'decode 3-chunk Gio.MemoryInputStream'
+        );
+        memStream.close(null);
+        assertEqual(pixbuf.get_width(), 32);
+        assertEqual(pixbuf.get_height(), 32);
+
+        // 4. Mid-flight cancellation rejects immediately and defers inputStream close until pending read settles
+        let pendingReadCallback = null;
+        let closedWhilePending = false;
+        let closedAfterRead = false;
+        let readInFlight = false;
+        const slowStream = {
+            read_bytes_async(_count, _priority, _cancellable, callback) {
+                readInFlight = true;
+                pendingReadCallback = callback;
+            },
+            read_bytes_finish() {
+                readInFlight = false;
+                throw new Error('Cancelled read');
+            },
+            close_async(_priority, _cancellable, callback) {
+                if (readInFlight)
+                    closedWhilePending = true;
+                else
+                    closedAfterRead = true;
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    callback(slowStream, {});
+                    return GLib.SOURCE_REMOVE;
+                });
+            },
+            close_finish() {
+                return true;
+            },
+        };
+        const cancelToken = new Gio.Cancellable();
+        const cancelReadPromise = readStreamWithLimitAsync(slowStream, 1024 * 1024, cancelToken);
+        cancelToken.cancel();
+        let cancelRejected = false;
+        try {
+            await withTimeout(cancelReadPromise, 10000, 'readStreamWithLimitAsync mid-flight cancel');
+        } catch (err) {
+            assert(!err.message.startsWith('Timed out'), err.message);
+            cancelRejected = true;
+        }
+        assertEqual(cancelRejected, true);
+        assertEqual(closedWhilePending, false);
+        assert(typeof pendingReadCallback === 'function', 'expected pending read callback');
+        pendingReadCallback(slowStream, {});
+        assertEqual(closedAfterRead, true);
     });
 
     test('cancellation and decode failures leave zero partial .png files in cacheDir', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-shelf-thumb-cancel-XXXXXX');
+        const imagesDir = GLib.build_filenamev([tmpRoot, 'images']);
+        const cacheDir = GLib.build_filenamev([tmpRoot, 'cache']);
+        const localDir = GLib.build_filenamev([tmpRoot, 'local']);
+        GLib.mkdir_with_parents(imagesDir, 0o700);
+        GLib.mkdir_with_parents(localDir, 0o700);
+
+        const tracker = new ResourceTracker();
         try {
-            const tmpRoot = GLib.dir_make_tmp('nomon-shelf-thumb-cancel-XXXXXX');
-            const imagesDir = GLib.build_filenamev([tmpRoot, 'images']);
-            const cacheDir = GLib.build_filenamev([tmpRoot, 'cache']);
-            const localDir = GLib.build_filenamev([tmpRoot, 'local']);
-            GLib.mkdir_with_parents(imagesDir, 0o700);
-            GLib.mkdir_with_parents(localDir, 0o700);
+            const largePngBytes = createSyntheticImageBytes('png', 512, 512, 0x4488aaff);
+            const largePngPath = GLib.build_filenamev([localDir, 'large.png']);
+            writeBytesToPath(largePngPath, largePngBytes);
 
-            const tracker = new ResourceTracker();
-            try {
-                const largePngBytes = createSyntheticImageBytes('png', 512, 512, 0x4488aaff);
-                const largePngPath = GLib.build_filenamev([localDir, 'large.png']);
-                writeBytesToPath(largePngPath, largePngBytes);
+            // Corrupt payload with valid PNG magic header so it passes header check but fails decode
+            const corruptPngPath = GLib.build_filenamev([localDir, 'corrupt.png']);
+            const corruptBytes = new Uint8Array([
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+                0x00, 0x00, 0x00, 0x0d, 0xff, 0xff, 0xff, 0xff,
+            ]);
+            writeBytesToPath(corruptPngPath, corruptBytes);
 
-                // Corrupt payload with valid PNG magic header so it passes header check but fails decode
-                const corruptPngPath = GLib.build_filenamev([localDir, 'corrupt.png']);
-                const corruptBytes = new Uint8Array([
-                    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-                    0x00, 0x00, 0x00, 0x0d, 0xff, 0xff, 0xff, 0xff,
-                ]);
-                writeBytesToPath(corruptPngPath, corruptBytes);
+            const svc = new ShelfThumbnailService(tracker, {
+                imagesDir,
+                cacheDir,
+                cleanupStaleOnInit: false,
+            });
 
-                const svc = new ShelfThumbnailService(tracker, {
-                    imagesDir,
-                    cacheDir,
-                    cleanupStaleOnInit: false,
-                });
+            // Corrupt PNG returns null and leaves no partial files
+            assertEqual(
+                await withTimeout(
+                    svc.loadThumbnail({id: 'c1', kind: 'file', path: corruptPngPath}),
+                    10000,
+                    'reject corrupt.png'
+                ),
+                null
+            );
 
-                // Corrupt PNG returns null and leaves no partial files
-                assertEqual(
-                    await withTimeout(
-                        svc.loadThumbnail({id: 'c1', kind: 'file', path: corruptPngPath}),
-                        10000,
-                        'reject corrupt.png'
-                    ),
-                    null
+            // Mid-flight cancellations at staggered timings return null and leave no partial files
+            for (const delayMs of [0, 1, 2]) {
+                const cancellable = new Gio.Cancellable();
+                let timeoutId = 0;
+                const promise = svc.loadThumbnail(
+                    {id: `cancel-${delayMs}`, kind: 'file', path: largePngPath},
+                    {targetSize: 240 + delayMs, cancellable}
                 );
-
-                // Mid-flight cancellations at staggered timings return null and leave no partial files
-                for (const delayMs of [0, 1, 2]) {
-                    const cancellable = new Gio.Cancellable();
-                    let timeoutId = 0;
-                    const promise = svc.loadThumbnail(
-                        {id: `cancel-${delayMs}`, kind: 'file', path: largePngPath},
-                        {targetSize: 240 + delayMs, cancellable}
-                    );
-                    if (delayMs === 0) {
+                if (delayMs === 0) {
+                    cancellable.cancel();
+                } else {
+                    timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+                        timeoutId = 0;
                         cancellable.cancel();
-                    } else {
-                        timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
-                            timeoutId = 0;
-                            cancellable.cancel();
-                            return GLib.SOURCE_REMOVE;
-                        });
-                    }
-                    try {
-                        const res = await withTimeout(
-                            promise,
-                            10000,
-                            `mid-flight cancel large.png (delay=${delayMs}ms)`
-                        );
-                        assertEqual(res, null);
-                    } finally {
-                        if (timeoutId)
-                            GLib.Source.remove(timeoutId);
-                    }
+                        return GLib.SOURCE_REMOVE;
+                    });
                 }
-
-                // Disposing tracker mid-flight also leaves no partial files
-                const disposedPromise = svc.loadThumbnail(
-                    {id: 'dispose-1', kind: 'file', path: largePngPath},
-                    {targetSize: 320}
-                );
-                tracker.dispose();
-                assertEqual(
-                    await withTimeout(disposedPromise, 10000, 'mid-flight tracker.dispose() large.png'),
-                    null
-                );
-
-                assert(
-                    await withTimeout(
-                        waitForCondition(() => listDirEntries(cacheDir).length === 0, 2000),
+                try {
+                    const res = await withTimeout(
+                        promise,
                         10000,
-                        'wait for empty cacheDir after cancellation/failure'
-                    ),
-                    `expected empty cacheDir after cancellation/failure, found: ${listDirEntries(cacheDir).join(', ')}`
-                );
-            } finally {
-                if (!tracker.disposed)
-                    tracker.dispose();
-                removeDirRecursive(tmpRoot);
+                        `mid-flight cancel large.png (delay=${delayMs}ms)`
+                    );
+                    assertEqual(res, null);
+                } finally {
+                    if (timeoutId)
+                        GLib.Source.remove(timeoutId);
+                }
             }
-        } catch (err) {
-            print(`::error::shelfPreview error: ${err?.message ?? err}`);
-            throw err;
+
+            // Disposing tracker mid-flight also leaves no partial files
+            const disposedPromise = svc.loadThumbnail(
+                {id: 'dispose-1', kind: 'file', path: largePngPath},
+                {targetSize: 320}
+            );
+            tracker.dispose();
+            assertEqual(
+                await withTimeout(disposedPromise, 10000, 'mid-flight tracker.dispose() large.png'),
+                null
+            );
+
+            assert(
+                await withTimeout(
+                    waitForCondition(() => listDirEntries(cacheDir).length === 0, 2000),
+                    10000,
+                    'wait for empty cacheDir after cancellation/failure'
+                ),
+                `expected empty cacheDir after cancellation/failure, found: ${listDirEntries(cacheDir).join(', ')}`
+            );
+        } finally {
+            if (!tracker.disposed)
+                tracker.dispose();
+            removeDirRecursive(tmpRoot);
         }
     });
 });
