@@ -170,6 +170,7 @@ export class ClipPaletteView {
         this._pendingThumbs = [];
         this._thumbHydrationScheduled = false;
         this._uriCache = new Map();
+        this._previewCache = new WeakMap();
         this._lastWorkArea = null;
         this._chipButtons = new Map();
         this._tabButtons = [];
@@ -725,8 +726,16 @@ export class ClipPaletteView {
                     ? item.uris.join('\n')
                     : (item.preview || item.text || ''))
                 : (item.text || item.preview || '');
-            const formatted = formatFullPreviewText(rawContent);
-            this._detailPreviewText.set_text(formatted.text);
+            const cached = this._previewCache.get(item);
+            let previewText;
+            if (cached && cached.rawContent === rawContent) {
+                previewText = cached.text;
+            } else {
+                const formatted = formatFullPreviewText(rawContent);
+                previewText = formatted.text;
+                this._previewCache.set(item, {rawContent, text: previewText});
+            }
+            this._detailPreviewText.set_text(previewText);
         }
 
         this._detailPanel.visible = true;
@@ -1386,18 +1395,24 @@ export class ClipPaletteView {
         }
 
         if (sym === Clutter.KEY_Down && this._items.length > 0) {
-            this._selectedIndex = Math.min(this._items.length - 1, this._selectedIndex + 1);
-            this._syncSelectionClasses();
-            if (this._panelMode === 'preview')
-                this._openPreviewPanel(this._items[this._selectedIndex]);
+            const nextIndex = Math.min(this._items.length - 1, this._selectedIndex + 1);
+            if (nextIndex !== this._selectedIndex) {
+                this._selectedIndex = nextIndex;
+                this._syncSelectionClasses();
+                if (this._panelMode === 'preview')
+                    this._openPreviewPanel(this._items[this._selectedIndex]);
+            }
             return Clutter.EVENT_STOP;
         }
 
         if (sym === Clutter.KEY_Up && this._items.length > 0) {
-            this._selectedIndex = Math.max(0, this._selectedIndex - 1);
-            this._syncSelectionClasses();
-            if (this._panelMode === 'preview')
-                this._openPreviewPanel(this._items[this._selectedIndex]);
+            const nextIndex = Math.max(0, this._selectedIndex - 1);
+            if (nextIndex !== this._selectedIndex) {
+                this._selectedIndex = nextIndex;
+                this._syncSelectionClasses();
+                if (this._panelMode === 'preview')
+                    this._openPreviewPanel(this._items[this._selectedIndex]);
+            }
             return Clutter.EVENT_STOP;
         }
 
@@ -1434,6 +1449,7 @@ export class ClipPaletteView {
         this._pendingThumbs = [];
         this._thumbHydrationScheduled = false;
         this._uriCache.clear();
+        this._previewCache = new WeakMap();
         this._rowScope?.dispose();
         this._rowScope = null;
         if (this._root) {

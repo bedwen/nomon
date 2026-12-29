@@ -1910,6 +1910,83 @@ describe('Nomon Clip - Inline Preview, Inline Text Editing & Numeric Quick-Selec
         assert(lineCapped.notice.includes('lines'));
     });
 
+    test('formatFullPreviewText handles CRLF at exact charLimit boundary, CR-only multiline text, and bounded 1 MiB runtime', () => {
+        // CRLF straddling the exact charLimit boundary (fits cleanly without double-counting '\n')
+        const exactBoundary = formatFullPreviewText('abcd\r\n', {maxChars: 5, maxLines: 10});
+        assertEqual(exactBoundary.truncated, false);
+        assertEqual(exactBoundary.text, 'abcd\n');
+        assertEqual(exactBoundary.shownChars, 5);
+        assertEqual(exactBoundary.totalChars, 5);
+        assertEqual(exactBoundary.shownLines, 2);
+        assertEqual(exactBoundary.totalLines, 2);
+        assertEqual(exactBoundary.notice, null);
+
+        // CRLF at charLimit boundary followed by extra characters
+        const afterBoundary = formatFullPreviewText('abcd\r\nefg', {maxChars: 5, maxLines: 10});
+        assertEqual(afterBoundary.truncated, true);
+        assertEqual(afterBoundary.shownChars, 5);
+        assertEqual(afterBoundary.shownLines, 2);
+        assertEqual(afterBoundary.totalChars, 8);
+        assert(afterBoundary.text.startsWith('abcd\n\n\n[Truncated'));
+        assert(afterBoundary.notice.includes('characters'));
+
+        // Standalone CR-only multiline text (untruncated and short line-truncated)
+        const crOnlyFull = formatFullPreviewText('alpha\rbeta\rgamma', {maxChars: 100, maxLines: 10});
+        assertEqual(crOnlyFull.truncated, false);
+        assertEqual(crOnlyFull.text, 'alpha\nbeta\ngamma');
+        assertEqual(crOnlyFull.shownLines, 3);
+        assertEqual(crOnlyFull.totalLines, 3);
+
+        const crOnlyCapped = formatFullPreviewText('r1\rr2\rr3\rr4', {maxChars: 100, maxLines: 2});
+        assertEqual(crOnlyCapped.truncated, true);
+        assertEqual(crOnlyCapped.shownLines, 2);
+        assertEqual(crOnlyCapped.totalLines, 4);
+        assert(crOnlyCapped.text.startsWith('r1\nr2\n\n[Truncated'));
+        assert(crOnlyCapped.notice.includes('2 of 4 lines'));
+
+        // Line truncation on input exceeding charLimit uses bounded notice without scanning tail
+        const largeLines = 'line\r\n'.repeat(20000);
+        const boundedLineCapped = formatFullPreviewText(largeLines, {maxChars: 1000, maxLines: 10});
+        assertEqual(boundedLineCapped.truncated, true);
+        assertEqual(boundedLineCapped.shownLines, 10);
+        assert(boundedLineCapped.notice.includes('Truncated'));
+        assert(boundedLineCapped.notice.includes('lines'));
+
+        // Bounded runtime on a ~1 MiB CRLF payload
+        const oneMibCrlf = '0123456789abcdef\r\n'.repeat(60000); // ~1.08 MiB
+        const startMs = Date.now();
+        const hugeResult = formatFullPreviewText(oneMibCrlf);
+        const elapsedMs = Date.now() - startMs;
+        assertEqual(hugeResult.truncated, true);
+        assertEqual(hugeResult.shownLines, DEFAULT_FULL_PREVIEW_MAX_LINES);
+        assert(hugeResult.notice.includes('Truncated'));
+        assert(hugeResult.notice.includes('lines'));
+        assert(elapsedMs < 50, `Expected bounded preview formatting under 50ms on 1 MiB CRLF input, took ${elapsedMs}ms`);
+    });
+
+    test('clipPaletteView caches formatted full preview per item and skips redundant Up/Down preview refreshes', async () => {
+        const viewSrc = await readTextFile('extensions/clip/ui/clipPaletteView.js');
+        assert(
+            viewSrc.includes('this._previewCache = new WeakMap();'),
+            'clipPaletteView must initialize and reset _previewCache as a WeakMap'
+        );
+        const weakMapMatches = viewSrc.match(/this\._previewCache\s*=\s*new WeakMap\(\);/g) || [];
+        assert(
+            weakMapMatches.length >= 2,
+            'clipPaletteView must initialize _previewCache in constructor and reset it in _destroy()'
+        );
+        assert(
+            viewSrc.includes('this._previewCache.get(item)') &&
+            viewSrc.includes('cached.rawContent === rawContent') &&
+            viewSrc.includes('this._previewCache.set(item, {rawContent, text: previewText})'),
+            'clipPaletteView._openPreviewPanel must cache formatted preview text keyed by item with rawContent validation'
+        );
+        assert(
+            viewSrc.includes('if (nextIndex !== this._selectedIndex)'),
+            'clipPaletteView._onKeyPress must skip redundant preview refreshes when Up/Down does not change _selectedIndex'
+        );
+    });
+
     test('resolveQuickSelectIndex maps 1..9 to 0..8 and rejects out-of-range digits or shorter lists', () => {
         assertEqual(resolveQuickSelectIndex(1, 9), 0);
         assertEqual(resolveQuickSelectIndex(5, 9), 4);
