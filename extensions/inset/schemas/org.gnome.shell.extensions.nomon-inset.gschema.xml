@@ -203,6 +203,26 @@
       <summary>Swap tiled window down</summary>
       <description>Swap the focused tiled window with its neighbor below.</description>
     </key>
+    <key name="focus-left" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;h']</default>
+      <summary>Focus tiled window left</summary>
+      <description>Move keyboard focus to the nearest tiled window to the left.</description>
+    </key>
+    <key name="focus-right" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;l']</default>
+      <summary>Focus tiled window right</summary>
+      <description>Move keyboard focus to the nearest tiled window to the right.</description>
+    </key>
+    <key name="focus-up" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;k']</default>
+      <summary>Focus tiled window up</summary>
+      <description>Move keyboard focus to the nearest tiled window above.</description>
+    </key>
+    <key name="focus-down" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;j']</default>
+      <summary>Focus tiled window down</summary>
+      <description>Move keyboard focus to the nearest tiled window below.</description>
+    </key>
     <key name="resize-grow-width" type="as">
       <default>['&lt;Super&gt;&lt;Control&gt;&lt;Alt&gt;Right']</default>
       <summary>Grow tiled window width</summary>

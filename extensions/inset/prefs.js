@@ -440,7 +440,7 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         // Auto-Tiling Shortcuts group
         const autoTileShortcutsGroup = new Adw.PreferencesGroup({
             title: 'Auto-Tiling Shortcuts',
-            description: 'Control automatic BSP tiling, floating exceptions, split rotation, split resizing, and neighbor swaps.',
+            description: 'Control automatic BSP tiling, floating exceptions, directional focus switching, split rotation, split resizing, and neighbor swaps.',
         });
         page.add(autoTileShortcutsGroup);
 

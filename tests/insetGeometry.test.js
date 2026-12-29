@@ -749,6 +749,25 @@ describe('insetGeometry: HiDPI scaling, dock eligibility, FLIP visual continuity
         assert(!schemaSrc.includes('&lt;Super&gt;&lt;Alt&gt;Left'), 'Schema must not default to conflicting <Super><Alt>Left');
         assert(!schemaSrc.includes('&lt;Super&gt;&lt;Alt&gt;Right'), 'Schema must not default to conflicting <Super><Alt>Right');
         assert(!schemaSrc.includes('micro-capsule'), 'Schema must not inaccurately claim to disable micro-capsule mode');
+        for (const key of ['focus-left', 'focus-right', 'focus-up', 'focus-down'])
+            assert(schemaSrc.includes(`name="${key}"`), `Schema must declare ${key}`);
+
+        const focusBindings = [
+            {key: 'focus-left', label: 'Focus Window Left', accelerators: ['<Super><Control>h']},
+            {key: 'focus-right', label: 'Focus Window Right', accelerators: ['<Super><Control>l']},
+            {key: 'focus-up', label: 'Focus Window Up', accelerators: ['<Super><Control>k']},
+            {key: 'focus-down', label: 'Focus Window Down', accelerators: ['<Super><Control>j']},
+        ];
+        const focusConflicts = findShortcutConflicts(focusBindings, [
+            {source: 'GNOME WM', label: 'Left', accelerators: ['<Super><Control>Left']},
+            {source: 'Nomon Inset', label: 'Bottom Left', accelerators: ['<Super><Alt>j']},
+            {source: 'Nomon Inset', label: 'Bottom Right', accelerators: ['<Super><Alt>k']},
+        ]);
+        assertEqual(focusConflicts.size, 0, 'Directional focus defaults must not conflict');
+
+        assert(autoTileSrc.includes('focusNeighbor('), 'AutoTileService must define focusNeighbor()');
+        assert(autoTileSrc.includes("case 'focus-left':"), 'handleAction must route focus-left');
+        assert(autoTileSrc.includes('targetWindow.activate('), 'focusNeighbor must activate target window without mutating BSP tree');
 
         const prefsSrc = await readTextFile('extensions/inset/prefs.js');
         assert(prefsSrc.includes('findShortcutConflicts'), 'prefs.js must detect shortcut conflicts');
