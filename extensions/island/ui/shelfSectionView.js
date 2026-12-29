@@ -24,6 +24,7 @@ import {
     DEFAULT_SHELF_SLOTS,
     dispatchInternalDndSource,
     MAX_SHELF_SLOTS,
+    resolveShelfBatchActionsState,
     resolveSlotIndexAtX,
     shouldRemoveItemOnDragOut,
     shouldShowExpandedShelf,
@@ -60,6 +61,8 @@ export class ShelfSectionView {
         onTogglePin = null,
         onMoveItem = null,
         onClear = null,
+        onSendToFile = null,
+        onCopyAll = null,
         onRefreshStatus = null,
         onDropFileUri = null,
         onDropText = null,
@@ -75,6 +78,8 @@ export class ShelfSectionView {
         this._onTogglePin = onTogglePin;
         this._onMoveItem = onMoveItem;
         this._onClear = onClear;
+        this._onSendToFile = onSendToFile;
+        this._onCopyAll = onCopyAll;
         this._onRefreshStatus = onRefreshStatus;
         this._onDropFileUri = onDropFileUri;
         this._onDropText = onDropText;
@@ -142,6 +147,36 @@ export class ShelfSectionView {
             y_align: Clutter.ActorAlign.CENTER,
         });
         header.add_child(this._countLabel);
+
+        this._sendToFileBtn = new St.Button({
+            style_class: 'nomon-island-shelf-clear-btn nomon-island-shelf-action-btn',
+            label: 'Send to File',
+            accessible_name: 'Send shelf files to Nomon File',
+            reactive: true,
+            can_focus: true,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._sendToFileBtn, 'clicked', () => {
+            this._onSendToFile?.();
+        });
+        this._tooltip?.attach(this._sendToFileBtn);
+        header.add_child(this._sendToFileBtn);
+
+        this._copyAllBtn = new St.Button({
+            style_class: 'nomon-island-shelf-clear-btn nomon-island-shelf-action-btn',
+            label: 'Copy All',
+            accessible_name: 'Copy all shelf items to clipboard',
+            reactive: true,
+            can_focus: true,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._copyAllBtn, 'clicked', () => {
+            this._onCopyAll?.();
+        });
+        this._tooltip?.attach(this._copyAllBtn);
+        header.add_child(this._copyAllBtn);
 
         this._clearBtn = new St.Button({
             style_class: 'nomon-island-shelf-clear-btn',
@@ -329,6 +364,11 @@ export class ShelfSectionView {
         const nextCountText = `${this._state.items.length}/${this._state.slotCount}`;
         if (!isObjectDisposed(this._countLabel) && this._countLabel.text !== nextCountText)
             this._countLabel.text = nextCountText;
+        const batchState = resolveShelfBatchActionsState(this._state);
+        if (!isObjectDisposed(this._sendToFileBtn) && this._sendToFileBtn.visible !== batchState.showSendToFile)
+            this._sendToFileBtn.visible = batchState.showSendToFile;
+        if (!isObjectDisposed(this._copyAllBtn) && this._copyAllBtn.visible !== batchState.showCopyAll)
+            this._copyAllBtn.visible = batchState.showCopyAll;
         const nextClearVisible = this._state.items.some(item => !item?.pinned);
         if (!isObjectDisposed(this._clearBtn) && this._clearBtn.visible !== nextClearVisible)
             this._clearBtn.visible = nextClearVisible;

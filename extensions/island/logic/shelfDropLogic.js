@@ -764,3 +764,29 @@ export function computeShelfSlotSignature(item, slotIndex) {
         Boolean(item.pinned),
     ]);
 }
+
+/**
+ * Determines visibility of batch Shelf header actions (`Send to File` and
+ * `Copy All`) from the normalized remote shelf state.
+ *
+ * @param {{items?: Array<object>}|null|undefined} shelfState
+ * @returns {{showSendToFile: boolean, showCopyAll: boolean}}
+ */
+export function resolveShelfBatchActionsState(shelfState) {
+    const items = Array.isArray(shelfState?.items) ? shelfState.items : [];
+    let showSendToFile = false;
+    let showCopyAll = false;
+
+    for (const item of items) {
+        if (!item || typeof item !== 'object' || item.missing)
+            continue;
+        showCopyAll = true;
+        const kind = item.kind ?? item.type;
+        if (kind === 'file' || kind === 'image') {
+            showSendToFile = true;
+            break;
+        }
+    }
+
+    return {showSendToFile, showCopyAll};
+}

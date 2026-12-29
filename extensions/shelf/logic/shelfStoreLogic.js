@@ -507,3 +507,92 @@ export function formatDropRejectionMessage(reason, {
         return null;
     }
 }
+
+export const MAX_BATCH_FILE_URIS = 64;
+
+function pathToFileUri(filePath) {
+    if (typeof filePath !== 'string' || !filePath.startsWith('/'))
+        return null;
+    return `file://${filePath.split('/').map(seg => encodeURIComponent(seg)).join('/')}`;
+}
+
+/**
+ * Collects deduplicated `file://` URIs for all non-missing `file` items and
+ * resolved cached `image` items, capped at `maxUris` (matches `org.nomon.File`
+ * `MAX_DBUS_URIS` = 64).
+ *
+ * @param {Array<object>} [items=[]]
+ * @param {((imageFile: string) => string|null)|null} [resolveImagePath=null]
+ * @param {{maxUris?: number}} [options]
+ * @returns {string[]}
+ */
+export function collectBatchFileUris(items = [], resolveImagePath = null, {maxUris = MAX_BATCH_FILE_URIS} = {}) {
+    if (!Array.isArray(items) || items.length === 0)
+        return [];
+
+    const cap = Number.isInteger(maxUris) && maxUris > 0 ? maxUris : MAX_BATCH_FILE_URIS;
+    const seen = new Set();
+    const uris = [];
+
+    for (const item of items) {
+        if (uris.length >= cap)
+            break;
+        if (!item || typeof item !== 'object' || item.missing)
+            continue;
+
+        let uri = null;
+        if (item.kind === ITEM_KINDS.FILE) {
+            if (typeof item.uri === 'string' && item.uri.startsWith('file://'))
+                uri = item.uri;
+            else if (typeof item.path === 'string' && item.path.startsWith('/'))
+                uri = pathToFileUri(item.path);
+        } else if (item.kind === ITEM_KINDS.IMAGE && item.imageFile && typeof resolveImagePath === 'function') {
+            const resolvedPath = resolveImagePath(item.imageFile);
+            if (typeof resolvedPath === 'string' && resolvedPath.startsWith('/'))
+                uri = pathToFileUri(resolvedPath);
+        }
+
+        if (uri && !seen.has(uri)) {
+            seen.add(uri);
+            uris.push(uri);
+        }
+    }
+
+    return uris;
+}
+
+/**
+ * Joins all valid non-missing file paths, resolved cached image paths, and text
+ * item contents with newlines for batch clipboard copying.
+ *
+ * @param {Array<object>} [items=[]]
+ * @param {((imageFile: string) => string|null)|null} [resolveImagePath=null]
+ * @returns {string}
+ */
+export function buildBatchCopyPayload(items = [], resolveImagePath = null) {
+    if (!Array.isArray(items) || items.length === 0)
+        return '';
+
+    const parts = [];
+    for (const item of items) {
+        if (!item || typeof item !== 'object' || item.missing)
+            continue;
+
+        if (item.kind === ITEM_KINDS.FILE) {
+            const value = (typeof item.path === 'string' && item.path)
+                ? item.path
+                : (typeof item.uri === 'string' && item.uri ? item.uri : '');
+            if (value)
+                parts.push(value);
+        } else if (item.kind === ITEM_KINDS.IMAGE && item.imageFile && typeof resolveImagePath === 'function') {
+            const resolvedPath = resolveImagePath(item.imageFile);
+            if (typeof resolvedPath === 'string' && resolvedPath)
+                parts.push(resolvedPath);
+        } else if (item.kind === ITEM_KINDS.TEXT) {
+            if (typeof item.text === 'string' && item.text.length > 0)
+                parts.push(item.text);
+        }
+    }
+
+    return parts.join('\n');
+}

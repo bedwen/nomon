@@ -69,6 +69,12 @@ const DBUS_INTERFACE_XML = `
     <method name="OpenPreferences">
       <arg name="ok" type="b" direction="out"/>
     </method>
+    <method name="SendAllToFile">
+      <arg name="resultJson" type="s" direction="out"/>
+    </method>
+    <method name="CopyAll">
+      <arg name="resultJson" type="s" direction="out"/>
+    </method>
     <signal name="StateChanged">
       <arg name="stateJson" type="s"/>
     </signal>
@@ -89,6 +95,8 @@ export class ShelfDbusService {
         onActivateItem,
         onRefreshFileStatus,
         onOpenPreferences,
+        onSendAllToFile,
+        onCopyAll,
         exported = null,
         autoExport = true,
         maxConcurrentMutations = DEFAULT_MAX_CONCURRENT_MUTATIONS,
@@ -110,6 +118,8 @@ export class ShelfDbusService {
         this._onActivateItem = onActivateItem;
         this._onRefreshFileStatus = onRefreshFileStatus;
         this._onOpenPreferences = onOpenPreferences;
+        this._onSendAllToFile = onSendAllToFile;
+        this._onCopyAll = onCopyAll;
         this._exported = exported;
         this._ownerId = 0;
         this._lastEmittedJson = null;
@@ -171,6 +181,8 @@ export class ShelfDbusService {
             this._onActivateItem = null;
             this._onRefreshFileStatus = null;
             this._onOpenPreferences = null;
+            this._onSendAllToFile = null;
+            this._onCopyAll = null;
         });
     }
 
@@ -362,6 +374,30 @@ export class ShelfDbusService {
                 } catch {
                     this._replyBool(invocation, false);
                 }
+            },
+            SendAllToFileAsync: (_params, invocation) => {
+                if (!this._isLocalShellSender(invocation)) {
+                    this._replyJson(invocation, {ok: false, count: 0, reason: 'unauthorized'});
+                    return;
+                }
+                this._runAsyncMutation(
+                    () => this._onSendAllToFile?.(),
+                    res => this._replyJson(invocation, res ?? {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'rate-limited'})
+                );
+            },
+            CopyAllAsync: (_params, invocation) => {
+                if (!this._isLocalShellSender(invocation)) {
+                    this._replyJson(invocation, {ok: false, count: 0, reason: 'unauthorized'});
+                    return;
+                }
+                this._runAsyncMutation(
+                    () => this._onCopyAll?.(),
+                    res => this._replyJson(invocation, res ?? {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'rate-limited'})
+                );
             },
         };
     }
