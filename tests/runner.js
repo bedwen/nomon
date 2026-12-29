@@ -37,6 +37,7 @@ import './dockAutoHide.test.js';
 import './bspLayout.test.js';
 import './dragSnapAndBspDrop.test.js';
 import './fileExtension.test.js';
+import './fileArchiveExtract.test.js';
 import './clipExtension.test.js';
 import './packageUpdates.test.js';
 import './packageUpdateService.test.js';

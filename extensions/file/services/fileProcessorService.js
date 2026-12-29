@@ -16,9 +16,22 @@ import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {buildActionPlan} from '../logic/commandBuilder.js';
+import {
+    DEFAULT_MAX_EXTRACT_BYTES,
+    MAX_ARCHIVE_ENTRIES,
+    buildActionPlan,
+    buildArchiveExtractCommand,
+    buildArchiveListCommand,
+    validateArchiveEntries,
+} from '../logic/commandBuilder.js';
 import {isCancellationError, sanitizeSubprocessError, sanitizeUserErrorMessage} from '../logic/errorSanitizer.js';
-import {buildOutputPath, buildSplitOutputDir, isSafeOutputPath, joinPath} from '../logic/outputNaming.js';
+import {
+    buildExtractOutputDir,
+    buildOutputPath,
+    buildSplitOutputDir,
+    isSafeOutputPath,
+    joinPath,
+} from '../logic/outputNaming.js';
 import {DOCUMENT_EXTS, hasLibreOffice} from '../logic/toolCapabilities.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
 
@@ -92,6 +105,90 @@ async function createPrivateTempDir(prefix, cancellable = null) {
     if (!res.ok || !dirPath || !isSafeTempCleanupDir(dirPath, tmpRoot))
         throw new Error('Failed to create isolated staging directory.');
     return dirPath;
+}
+
+/**
+ * Recursively walks an extracted staging directory without following symlinks,
+ * rejects symlinks and special files, and enforces entry count and total byte
+ * limits (Zip-bomb guard).
+ *
+ * @param {string} rootDir
+ * @param {object} [options]
+ * @param {number} [options.maxEntries=MAX_ARCHIVE_ENTRIES]
+ * @param {number} [options.maxBytes=DEFAULT_MAX_EXTRACT_BYTES]
+ * @param {Gio.Cancellable|null} [options.cancellable=null]
+ * @returns {Promise<{dirs: string[], files: Array<{relPath: string, size: number}>, totalBytes: number}>}
+ */
+async function auditExtractedTreeAsync(
+    rootDir,
+    {maxEntries = MAX_ARCHIVE_ENTRIES, maxBytes = DEFAULT_MAX_EXTRACT_BYTES, cancellable = null} = {}
+) {
+    const dirs = [];
+    const files = [];
+    let totalBytes = 0;
+    let entryCount = 0;
+
+    const walk = async (absDir, relPrefix) => {
+        const dirFile = Gio.File.new_for_path(absDir);
+        const enumerator = await dirFile.enumerate_children_async(
+            'standard::name,standard::type,standard::size,standard::is-symlink',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+            GLib.PRIORITY_DEFAULT,
+            cancellable
+        );
+        try {
+            for (;;) {
+                if (cancellable?.is_cancelled()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Operation cancelled',
+                    });
+                }
+                const children = await enumerator.next_files_async(
+                    64,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable
+                );
+                if (!children || children.length === 0)
+                    break;
+
+                for (const info of children) {
+                    const name = info.get_name();
+                    if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0'))
+                        throw new Error('Archive extracted an unsafe entry name.');
+
+                    entryCount++;
+                    if (entryCount > maxEntries)
+                        throw new Error(`Archive contains too many extracted entries (${entryCount} > ${maxEntries}).`);
+
+                    const fileType = info.get_file_type();
+                    const isSymlink = info.get_is_symlink?.() || fileType === Gio.FileType.SYMBOLIC_LINK;
+                    if (isSymlink)
+                        throw new Error(`Archive rejected: symbolic link detected (${name}).`);
+
+                    const relPath = relPrefix ? `${relPrefix}/${name}` : name;
+                    if (fileType === Gio.FileType.DIRECTORY) {
+                        dirs.push(relPath);
+                        await walk(joinPath(absDir, name), relPath);
+                    } else if (fileType === Gio.FileType.REGULAR) {
+                        const size = Math.max(0, info.get_size());
+                        totalBytes += size;
+                        if (totalBytes > maxBytes)
+                            throw new Error(`Archive exceeds maximum extracted size limit (${Math.round(maxBytes / BYTES_PER_MIB)} MB).`);
+                        files.push({relPath, size});
+                    } else {
+                        throw new Error(`Archive rejected: unsupported special file detected (${name}).`);
+                    }
+                }
+            }
+        } finally {
+            await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+        }
+    };
+
+    await walk(rootDir, '');
+    dirs.sort((a, b) => a.length - b.length || a.localeCompare(b));
+    return {dirs, files, totalBytes};
 }
 
 /**
@@ -551,9 +648,105 @@ export class FileProcessorService {
         dirTakenCache,
         cancellable,
         helpers,
+        maxExtractBytes = DEFAULT_MAX_EXTRACT_BYTES,
     }) {
         const {ensureDirectoryAsync, execCommand, listDirectory} = helpers;
         const itemMeta = extractFileMetadata(itemPath);
+        const outputDir = itemMeta.dir || GLib.get_home_dir();
+        const getTakenSet = async () => {
+            if (!dirTakenCache.has(outputDir)) {
+                const existing = await listDirectory(outputDir, cancellable).catch(() => []);
+                dirTakenCache.set(outputDir, new Set(existing));
+            }
+            return dirTakenCache.get(outputDir);
+        };
+
+        if (action.action === 'extract-archive') {
+            // Stage 1: Pre-flight member listing & path safety validation
+            const listPlan = buildArchiveListCommand(itemPath, availableTools);
+            const listRes = await execCommand(listPlan.argv, {cancellable, timeoutMs});
+            if (!listRes.ok || listRes.exitStatus !== 0)
+                throw new Error(sanitizeSubprocessError(listPlan.tool, listRes));
+
+            const entries = listRes.stdout
+                .split(/\r?\n/)
+                .filter(line => line.length > 0);
+            const validation = validateArchiveEntries(entries, {maxEntries: MAX_ARCHIVE_ENTRIES});
+            if (!validation.ok)
+                throw new Error(validation.reason);
+
+            // Stage 2: Extract strictly into an isolated staging directory
+            const extractDir = joinPath(itemStageDir, 'extracted');
+            await ensureDirectoryAsync(extractDir, cancellable, 0o700);
+
+            const extractPlan = buildArchiveExtractCommand(itemPath, extractDir, availableTools);
+            const extractRes = await execCommand(extractPlan.argv, {cancellable, timeoutMs});
+            if (!extractRes.ok || extractRes.exitStatus !== 0)
+                throw new Error(sanitizeSubprocessError(extractPlan.tool, extractRes));
+
+            // Audit extracted tree asynchronously without following symlinks
+            const audit = await auditExtractedTreeAsync(extractDir, {
+                maxEntries: MAX_ARCHIVE_ENTRIES,
+                maxBytes: maxExtractBytes,
+                cancellable,
+            });
+
+            const takenSet = await getTakenSet();
+            const targetDir = buildExtractOutputDir({
+                inputPath: itemPath,
+                outputDir,
+                existingNames: takenSet,
+            });
+
+            if (!isSafeOutputPath(targetDir, allInputPaths))
+                throw new Error('Refused unsafe extraction directory to protect original files.');
+
+            await ensureDirectoryAsync(targetDir, cancellable);
+            takenSet.add(extractFileMetadata(targetDir).basename);
+
+            for (const relDir of audit.dirs) {
+                if (cancellable.is_cancelled()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Operation cancelled',
+                    });
+                }
+                const dstDir = joinPath(targetDir, relDir);
+                if (!isSafeOutputPath(dstDir, allInputPaths))
+                    throw new Error('Refused unsafe extracted directory path.');
+                await ensureDirectoryAsync(dstDir, cancellable);
+            }
+
+            for (const fileEntry of audit.files) {
+                if (cancellable.is_cancelled()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Operation cancelled',
+                    });
+                }
+                const srcPath = joinPath(extractDir, fileEntry.relPath);
+                const dstPath = joinPath(targetDir, fileEntry.relPath);
+                if (!isSafeOutputPath(dstPath, allInputPaths))
+                    throw new Error('Refused unsafe extracted file path.');
+                const srcFile = Gio.File.new_for_path(srcPath);
+                const dstFile = Gio.File.new_for_path(dstPath);
+                await srcFile.copy_async(
+                    dstFile,
+                    Gio.FileCopyFlags.NOFOLLOW_SYMLINKS,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable,
+                    null
+                );
+            }
+
+            return {
+                strategy: 'extract-archive',
+                targetDir,
+                outputPaths: [targetDir],
+                fileCount: audit.files.length,
+            };
+        }
+
         const operationType = action.action === 'convert' ? 'convert' : 'same-format';
         const targetExt = action.targetExt ?? itemMeta.ext;
         const stagingOut = joinPath(
@@ -570,15 +763,6 @@ export class FileProcessorService {
             timeoutSec: Math.floor(timeoutMs / 1000),
             availableTools,
         });
-
-        const outputDir = itemMeta.dir || GLib.get_home_dir();
-        const getTakenSet = async () => {
-            if (!dirTakenCache.has(outputDir)) {
-                const existing = await listDirectory(outputDir, cancellable).catch(() => []);
-                dirTakenCache.set(outputDir, new Set(existing));
-            }
-            return dirTakenCache.get(outputDir);
-        };
 
         if (plan.strategy === 'pdf-split') {
             const res = await execCommand(plan.argv, {cancellable, timeoutMs});
@@ -828,6 +1012,9 @@ export class FileProcessorService {
             if (!isMultiOp) {
                 const helpers = {ensureDirectoryAsync, execCommand, listDirectory};
                 const dirTakenCache = new Map();
+                const maxExtractBytes = Number.isFinite(options?.maxExtractBytes) && options.maxExtractBytes > 0
+                    ? options.maxExtractBytes
+                    : DEFAULT_MAX_EXTRACT_BYTES;
 
                 if (inputPaths.length === 1) {
                     await this._validateInputSizes(inputPaths, cancellable);
@@ -844,7 +1031,21 @@ export class FileProcessorService {
                         dirTakenCache,
                         cancellable,
                         helpers,
+                        maxExtractBytes,
                     });
+
+                    if (singleRes.strategy === 'extract-archive') {
+                        const dirName = extractFileMetadata(singleRes.targetDir).basename;
+                        const fileWord = singleRes.fileCount === 1 ? 'file' : 'files';
+                        return {
+                            ok: true,
+                            outputPaths: singleRes.outputPaths,
+                            succeeded: 1,
+                            failed: 0,
+                            errors: [],
+                            message: `Extracted ${singleRes.fileCount} ${fileWord} to ${dirName}`,
+                        };
+                    }
 
                     if (singleRes.strategy === 'pdf-split') {
                         const dirName = extractFileMetadata(singleRes.targetDir).basename;
@@ -907,6 +1108,7 @@ export class FileProcessorService {
                             dirTakenCache,
                             cancellable,
                             helpers,
+                            maxExtractBytes,
                         });
                         outputPaths.push(...itemRes.outputPaths);
                         succeeded++;
@@ -936,6 +1138,8 @@ export class FileProcessorService {
                         message = `Saved ${outputPaths.length} rotated images`;
                     else if (action.action === 'split-pdf')
                         message = `Split ${succeeded} PDFs into ${outputPaths.length} pages`;
+                    else if (action.action === 'extract-archive')
+                        message = `Extracted ${outputPaths.length} archives`;
                     else
                         message = `Saved ${outputPaths.length} files`;
                 } else {

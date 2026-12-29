@@ -22,6 +22,10 @@ const ALLOWED_IMAGE_PRESETS = new Set(['web', 'half', '1920']);
 const ALLOWED_CONVERT_FORMATS = new Set(['pdf', 'docx', 'odt', 'png', 'jpg', 'webp', 'mp4', 'webm', 'mp3', 'gif']);
 const ALLOWED_ROTATE_DEGREES = new Set([90, -90, 180]);
 
+export const MAX_ARCHIVE_ENTRIES = 10000;
+export const DEFAULT_MAX_EXTRACT_BYTES = 512 * 1024 * 1024;
+const ARCHIVE_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
 /**
  * Validates and normalizes rotation degrees to one of `90`, `-90`, or `180`.
  *
@@ -788,6 +792,136 @@ export function buildArchive({inputPaths, stagingOut, targetExt = 'zip', availab
     ], availableTools);
 
     return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'zip'};
+}
+
+/**
+ * Validates archive member paths before extraction to block Zip-Slip traversal,
+ * absolute paths, backslash separators, control/NUL bytes, and excessive member counts.
+ *
+ * @param {string[]} entries
+ * @param {{maxEntries?: number}} [options]
+ * @returns {{ok: true, count: number} | {ok: false, reason: string}}
+ */
+export function validateArchiveEntries(entries, {maxEntries = MAX_ARCHIVE_ENTRIES} = {}) {
+    if (!Array.isArray(entries))
+        return {ok: false, reason: 'Archive listing is invalid.'};
+
+    const limit = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : MAX_ARCHIVE_ENTRIES;
+    const nonEmpty = entries.filter(entry => typeof entry === 'string' && entry.length > 0);
+    if (nonEmpty.length > limit)
+        return {ok: false, reason: `Archive contains too many entries (${nonEmpty.length} > ${limit}).`};
+
+    for (const entry of entries) {
+        if (typeof entry !== 'string')
+            return {ok: false, reason: 'Archive contains a non-string entry path.'};
+        if (entry.length === 0)
+            continue;
+        if (ARCHIVE_CONTROL_CHAR_RE.test(entry))
+            return {ok: false, reason: 'Archive entry contains NUL or control characters.'};
+        if (entry.startsWith('/') || entry.startsWith('\\'))
+            return {ok: false, reason: `Archive entry uses an absolute path: ${entry}`};
+        if (entry.includes('\\'))
+            return {ok: false, reason: `Archive entry uses a backslash path separator: ${entry}`};
+        const segments = entry.split('/');
+        if (segments.includes('..'))
+            return {ok: false, reason: `Archive entry attempts path traversal: ${entry}`};
+    }
+
+    return {ok: true, count: nonEmpty.length};
+}
+
+/**
+ * Builds an argv command to list archive member paths without extracting.
+ *
+ * @param {string} archivePath
+ * @param {Record<string, boolean>} [availableTools={}]
+ * @returns {{argv: string[], tool: 'unzip'|'tar'}}
+ */
+export function buildArchiveListCommand(archivePath, availableTools = {}) {
+    const safePath = assertSafePath(archivePath, 'archivePath');
+    const {ext} = extractFileMetadata(safePath);
+
+    if (ext === 'zip') {
+        if (!availableTools?.unzip)
+            throw new Error('unzip is required to inspect .zip archives.');
+        return {
+            tool: 'unzip',
+            argv: wrapWithNice(['unzip', '-Z1', '--', safePath], availableTools),
+        };
+    }
+
+    if (ext === 'tar.zst') {
+        if (!hasTarZstd(availableTools))
+            throw new Error('tar and zstd are required to inspect .tar.zst archives.');
+        return {
+            tool: 'tar',
+            argv: wrapWithNice(['tar', '--force-local', '--zstd', '-tf', safePath], availableTools),
+        };
+    }
+
+    if (ext === 'tar' || ext === 'tar.gz' || ext === 'tgz' ||
+        ext === 'tar.bz2' || ext === 'tbz2' || ext === 'tar.xz' || ext === 'txz') {
+        if (!availableTools?.tar)
+            throw new Error('tar is required to inspect tar archives.');
+        return {
+            tool: 'tar',
+            argv: wrapWithNice(['tar', '--force-local', '-tf', safePath], availableTools),
+        };
+    }
+
+    throw new Error(`Unsupported archive format: .${ext || '(none)'}`);
+}
+
+/**
+ * Builds an argv command to extract an archive into an isolated staging directory.
+ *
+ * @param {string} archivePath
+ * @param {string} extractDir
+ * @param {Record<string, boolean>} [availableTools={}]
+ * @returns {{argv: string[], tool: 'unzip'|'tar'}}
+ */
+export function buildArchiveExtractCommand(archivePath, extractDir, availableTools = {}) {
+    const safePath = assertSafePath(archivePath, 'archivePath');
+    const safeExtractDir = assertSafePath(extractDir, 'extractDir');
+    const {ext} = extractFileMetadata(safePath);
+
+    if (ext === 'zip') {
+        if (!availableTools?.unzip)
+            throw new Error('unzip is required to extract .zip archives.');
+        return {
+            tool: 'unzip',
+            argv: wrapWithNice(['unzip', '-qq', '-n', '-d', safeExtractDir, '--', safePath], availableTools),
+        };
+    }
+
+    if (ext === 'tar.zst') {
+        if (!hasTarZstd(availableTools))
+            throw new Error('tar and zstd are required to extract .tar.zst archives.');
+        return {
+            tool: 'tar',
+            argv: wrapWithNice([
+                'tar', '--force-local', '--zstd',
+                '--no-same-owner', '--no-same-permissions',
+                '-xf', safePath, '-C', safeExtractDir,
+            ], availableTools),
+        };
+    }
+
+    if (ext === 'tar' || ext === 'tar.gz' || ext === 'tgz' ||
+        ext === 'tar.bz2' || ext === 'tbz2' || ext === 'tar.xz' || ext === 'txz') {
+        if (!availableTools?.tar)
+            throw new Error('tar is required to extract tar archives.');
+        return {
+            tool: 'tar',
+            argv: wrapWithNice([
+                'tar', '--force-local',
+                '--no-same-owner', '--no-same-permissions',
+                '-xf', safePath, '-C', safeExtractDir,
+            ], availableTools),
+        };
+    }
+
+    throw new Error(`Unsupported archive format: .${ext || '(none)'}`);
 }
 
 /**

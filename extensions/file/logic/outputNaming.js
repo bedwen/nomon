@@ -189,6 +189,40 @@ export function buildSplitOutputDir({
     return joinPath(dir, chosenName);
 }
 
+const ARCHIVE_COMPOUND_EXT_RE = /\.(tar\.gz|tar\.bz2|tar\.xz|tar\.zst|zip|tar|tgz|tbz2|txz)$/i;
+
+/**
+ * Builds a collision-free extraction target directory beside the archive:
+ * `<archive_stem>`, `<archive_stem>_2`, etc.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath Source archive path.
+ * @param {string} [params.outputDir] Parent directory (defaults to archive's directory).
+ * @param {Iterable<string>} [params.existingNames=[]] Existing entries in outputDir.
+ * @returns {string} Absolute collision-free extraction directory path.
+ */
+export function buildExtractOutputDir({
+    inputPath,
+    outputDir,
+    existingNames = [],
+}) {
+    const meta = extractFileMetadata(inputPath);
+    const dir = outputDir || meta.dir || '.';
+    const taken = new Set(existingNames ?? []);
+
+    if (meta.basename && dir === meta.dir)
+        taken.add(meta.basename);
+
+    const rawBase = meta.basename || '';
+    const stripped = rawBase.replace(ARCHIVE_COMPOUND_EXT_RE, '');
+    const stem = (stripped && stripped !== rawBase ? stripped : (meta.stem || 'archive'))
+        .replace(/[/\\\x00-\x1f\x7f]/g, '_')
+        .replace(/^\.+/, '') || 'archive';
+
+    const chosenName = pickNumberedName(stem, '', '', taken);
+    return joinPath(dir, chosenName);
+}
+
 /**
  * Verifies a candidate output path is safe: contains no traversal segments,
  * no NUL bytes, and does not match any input path.
