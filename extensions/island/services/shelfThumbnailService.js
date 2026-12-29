@@ -70,13 +70,27 @@ function clampTargetSize(size) {
     return Math.max(MIN_TARGET_SIZE, Math.min(MAX_TARGET_SIZE, Math.round(size)));
 }
 
-function sliceHeaderBytes(bytes, length) {
-    if (typeof GLib.Bytes.new_from_bytes === 'function')
-        return GLib.Bytes.new_from_bytes(bytes, 0, length).get_data();
-    if (typeof bytes.new_from_bytes === 'function')
-        return bytes.new_from_bytes(0, length).get_data();
+function readLeadingBytes(bytes, maxLen) {
+    if (!bytes)
+        return null;
+    const size = bytes.get_size();
+    if (size <= 0)
+        return null;
+    const count = Math.min(size, maxLen);
+    try {
+        if (typeof bytes.new_from_bytes === 'function') {
+            const slice = bytes.new_from_bytes(0, count);
+            return slice.get_data() ?? slice.toArray();
+        }
+        if (typeof GLib.Bytes.new_from_bytes === 'function') {
+            const slice = GLib.Bytes.new_from_bytes(bytes, 0, count);
+            return slice.get_data() ?? slice.toArray();
+        }
+    } catch {
+        // Fall through to get_data() on runtimes with different GBytes introspection
+    }
     const data = bytes.get_data();
-    return data ? data.subarray(0, length) : null;
+    return data ? data.subarray(0, count) : null;
 }
 
 function closeStreamQuietly(stream) {
@@ -407,7 +421,7 @@ export function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
 
                             if (!headerChecked) {
                                 if (headerLen === 0 && size >= MAGIC_HEADER_BYTES) {
-                                    const headerBytes = sliceHeaderBytes(bytes, MAGIC_HEADER_BYTES);
+                                    const headerBytes = readLeadingBytes(bytes, MAGIC_HEADER_BYTES);
                                     headerChecked = true;
                                     if (!hasValidShelfImageMagicBytes(headerBytes)) {
                                         finish(true, new Error('Invalid image header'));
@@ -417,7 +431,7 @@ export function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
                                     if (!headerBuf)
                                         headerBuf = new Uint8Array(MAGIC_HEADER_BYTES);
                                     const needed = Math.min(MAGIC_HEADER_BYTES - headerLen, size);
-                                    const headerBytes = sliceHeaderBytes(bytes, needed);
+                                    const headerBytes = readLeadingBytes(bytes, needed);
                                     if (!headerBytes || headerBytes.length < needed) {
                                         finish(true, new Error('Invalid image header'));
                                         return;
