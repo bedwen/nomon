@@ -32,7 +32,7 @@
   {
     "date": "2026-12-30",
     "title": "Manager",
-    "description": "Shortcut overview and settings backup now open faster without redundant metadata reads, and settings restore applies updates in non-blocking batches.",
+    "description": "Shortcut overview and settings backup now open faster without redundant metadata reads, and settings restore applies updates in non-blocking batches. Settings backup import now detects custom shell commands (cmd:), excludes them by default, and displays every detected command as plain text with an explicit opt-in toggle before restoring.",
     "pr": 142
   },
   {
