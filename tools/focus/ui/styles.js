@@ -346,6 +346,50 @@ button.nomon-focus-duration-apply-btn {
     color: ${colors.inkMuted};
 }
 
+.nomon-focus-goal-compact {
+    background-color: ${colors.surfaceCard};
+    border: ${borderWidth} solid ${colors.borderCard};
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+
+.nomon-focus-goal-count {
+    font-size: 13px;
+    font-weight: 600;
+    color: ${colors.inkHighlight};
+    font-feature-settings: "tnum";
+}
+
+.nomon-focus-goal-status-reached {
+    font-size: 12px;
+    font-weight: 600;
+    color: ${colors.focusAccent};
+}
+
+progressbar.nomon-focus-goal-progress > trough {
+    min-height: 7px;
+    border-radius: 999px;
+    background-color: ${colors.surfaceControl};
+}
+
+progressbar.nomon-focus-goal-progress > trough > progress {
+    min-height: 7px;
+    border-radius: 999px;
+    background-color: ${colors.activeBg};
+}
+
+progressbar.nomon-focus-goal-progress.nomon-focus-goal-reached > trough > progress {
+    background-color: ${colors.focusAccent};
+}
+
+progressbar.nomon-focus-goal-progress-compact > trough {
+    min-height: 5px;
+}
+
+progressbar.nomon-focus-goal-progress-compact > trough > progress {
+    min-height: 5px;
+}
+
 window.nomon-focus-window button:focus-visible,
 window.nomon-focus-window menubutton > button:focus-visible {
     outline: 2px solid ${colors.focusRing};

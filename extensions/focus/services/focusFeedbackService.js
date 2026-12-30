@@ -22,6 +22,24 @@ export class FocusFeedbackService {
             this._showNotification(finishedPhase, nextPhase);
     }
 
+    notifyDailyGoalReached(progress, {locked = false} = {}) {
+        if (locked || !progress?.enabled || !progress?.reached)
+            return;
+
+        if (!this._settings.get_boolean('notifications-enabled'))
+            return;
+
+        const noun = progress.target === 1 ? 'session' : 'sessions';
+        const title = 'Daily focus goal reached';
+        const body = `Completed ${progress.completed} of ${progress.target} focus ${noun} today.`;
+
+        try {
+            Main.notify(title, body);
+        } catch {
+            // Notification daemon unavailable
+        }
+    }
+
     _playCompletionSound() {
         try {
             const player = global.display?.get_sound_player?.();

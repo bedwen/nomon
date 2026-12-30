@@ -23,6 +23,14 @@ import {
     FOCUS_STATUS,
     getPhaseLabel,
 } from '../../../shared/focusTimerLogic.js';
+import {
+    DAILY_GOAL_MAX,
+    DAILY_GOAL_MIN,
+    DEFAULT_DAILY_GOAL_SESSIONS,
+    clampDailyGoalSessions,
+    computeDailyGoalProgress,
+    formatDailyGoalCount,
+} from '../../../extensions/focus/logic/dailyGoalLogic.js';
 import {AMBIENT_PRESETS} from '../logic/ambientPresetsLogic.js';
 import {formatDurationShort} from '../logic/focusChartLogic.js';
 import {
@@ -96,6 +104,16 @@ export class NomonFocusWindow {
         this._tagMenuScope = null;
         this._soundEnabled = false;
         this._setupDialog = null;
+        this._dailyGoalSessions = DEFAULT_DAILY_GOAL_SESSIONS;
+        this._todaySessions = 0;
+        this._syncingDailyGoalSpin = false;
+        this._timerGoalBox = null;
+        this._timerGoalCountLabel = null;
+        this._timerGoalBar = null;
+        this._statsGoalSpin = null;
+        this._statsGoalBar = null;
+        this._statsGoalCountLabel = null;
+        this._statsGoalStatusLabel = null;
 
         this._styleManager = Adw.StyleManager.get_default();
         this._themeConfig = DEFAULT_THEME_CONFIG;
@@ -388,6 +406,44 @@ export class NomonFocusWindow {
         controlsRow.append(this._soundBtn);
 
         root.append(controlsRow);
+
+        // Compact Daily Goal indicator (shown only when daily-goal-sessions > 0)
+        this._timerGoalBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 6,
+            css_classes: ['nomon-focus-goal-compact'],
+            visible: false,
+        });
+        const timerGoalHeader = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            valign: Gtk.Align.CENTER,
+        });
+        timerGoalHeader.append(new Gtk.Label({
+            label: 'Daily Goal',
+            xalign: 0,
+            hexpand: true,
+            css_classes: ['nomon-focus-kpi-label'],
+        }));
+        this._timerGoalCountLabel = new Gtk.Label({
+            label: '0 / 4 sessions',
+            xalign: 1,
+            css_classes: ['nomon-focus-goal-count'],
+        });
+        timerGoalHeader.append(this._timerGoalCountLabel);
+        this._timerGoalBox.append(timerGoalHeader);
+
+        this._timerGoalBar = new Gtk.ProgressBar({
+            hexpand: true,
+            fraction: 0,
+            css_classes: ['nomon-focus-goal-progress', 'nomon-focus-goal-progress-compact'],
+        });
+        this._timerGoalBar.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Daily focus goal progress']
+        );
+        this._timerGoalBox.append(this._timerGoalBar);
+        root.append(this._timerGoalBox);
 
         // Duration Preset section (quick chips + inline Custom popover)
         root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
@@ -751,6 +807,94 @@ export class NomonFocusWindow {
         kpiGrid.attach(this._kpiStreak.box, 0, 1, 1, 1);
         kpiGrid.attach(this._kpiBest.box, 1, 1, 1, 1);
         root.append(kpiGrid);
+
+        // Daily Goal progress card with inline target adjuster
+        const goalCard = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 10,
+            css_classes: ['nomon-focus-card'],
+        });
+        const goalHeader = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            valign: Gtk.Align.CENTER,
+        });
+        goalHeader.append(new Gtk.Label({
+            label: 'Daily Goal',
+            xalign: 0,
+            hexpand: true,
+            css_classes: ['nomon-focus-section-title'],
+        }));
+        const goalTargetBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+            valign: Gtk.Align.CENTER,
+        });
+        goalTargetBox.append(new Gtk.Label({
+            label: 'Target',
+            css_classes: ['nomon-focus-muted'],
+        }));
+        this._statsGoalSpin = new Gtk.SpinButton({
+            numeric: true,
+            snap_to_ticks: true,
+            tooltip_text: 'Daily focus session goal (0 to disable)',
+            adjustment: new Gtk.Adjustment({
+                lower: DAILY_GOAL_MIN,
+                upper: DAILY_GOAL_MAX,
+                step_increment: 1,
+                page_increment: 2,
+                value: this._dailyGoalSessions,
+            }),
+        });
+        this._statsGoalSpin.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Daily focus session goal target']
+        );
+        this._tracker.connect(this._statsGoalSpin, 'value-changed', () => {
+            if (this._syncingDailyGoalSpin)
+                return;
+            const next = clampDailyGoalSessions(this._statsGoalSpin.get_value_as_int());
+            this._dailyGoalSessions = next;
+            this._syncDailyGoalUi();
+            this._callbacks.onSetDailyGoal?.(next);
+        });
+        goalTargetBox.append(this._statsGoalSpin);
+        goalHeader.append(goalTargetBox);
+        goalCard.append(goalHeader);
+
+        this._statsGoalBar = new Gtk.ProgressBar({
+            hexpand: true,
+            fraction: 0,
+            css_classes: ['nomon-focus-goal-progress'],
+        });
+        this._statsGoalBar.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Daily focus goal progress']
+        );
+        goalCard.append(this._statsGoalBar);
+
+        const goalFooter = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            valign: Gtk.Align.CENTER,
+        });
+        this._statsGoalCountLabel = new Gtk.Label({
+            label: '0 / 4 sessions',
+            xalign: 0,
+            hexpand: true,
+            css_classes: ['nomon-focus-goal-count'],
+        });
+        this._statsGoalStatusLabel = new Gtk.Label({
+            label: '',
+            xalign: 1,
+            css_classes: ['nomon-focus-muted'],
+        });
+        goalFooter.append(this._statsGoalCountLabel);
+        goalFooter.append(this._statsGoalStatusLabel);
+        goalCard.append(goalFooter);
+        root.append(goalCard);
+
+        this._syncDailyGoalUi();
 
         // Chart section
         root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
@@ -1136,15 +1280,85 @@ export class NomonFocusWindow {
         }
     }
 
+    setDailyGoalSessions(goalSessions) {
+        const next = clampDailyGoalSessions(goalSessions);
+        this._dailyGoalSessions = next;
+        if (this._statsGoalSpin && this._statsGoalSpin.get_value_as_int() !== next) {
+            this._syncingDailyGoalSpin = true;
+            try {
+                this._statsGoalSpin.set_value(next);
+            } finally {
+                this._syncingDailyGoalSpin = false;
+            }
+        }
+        this._syncDailyGoalUi();
+    }
+
+    _syncDailyGoalUi() {
+        const progress = computeDailyGoalProgress(this._todaySessions, this._dailyGoalSessions);
+        const countText = formatDailyGoalCount(progress);
+
+        if (this._timerGoalBox)
+            this._timerGoalBox.set_visible(progress.enabled);
+
+        if (this._timerGoalCountLabel) {
+            this._timerGoalCountLabel.set_label(
+                progress.reached ? `${countText} · Reached` : countText
+            );
+        }
+
+        if (this._timerGoalBar) {
+            this._timerGoalBar.set_fraction(progress.ratio);
+            if (progress.reached)
+                this._timerGoalBar.add_css_class('nomon-focus-goal-reached');
+            else
+                this._timerGoalBar.remove_css_class('nomon-focus-goal-reached');
+        }
+
+        if (this._statsGoalBar) {
+            this._statsGoalBar.set_visible(progress.enabled);
+            this._statsGoalBar.set_fraction(progress.ratio);
+            if (progress.reached)
+                this._statsGoalBar.add_css_class('nomon-focus-goal-reached');
+            else
+                this._statsGoalBar.remove_css_class('nomon-focus-goal-reached');
+        }
+
+        if (this._statsGoalCountLabel) {
+            this._statsGoalCountLabel.set_label(
+                progress.enabled ? countText : 'Daily goal disabled'
+            );
+        }
+
+        if (this._statsGoalStatusLabel) {
+            if (!progress.enabled) {
+                this._statsGoalStatusLabel.set_label('Set target above 0 to track');
+                this._statsGoalStatusLabel.remove_css_class('nomon-focus-goal-status-reached');
+                this._statsGoalStatusLabel.add_css_class('nomon-focus-muted');
+            } else if (progress.reached) {
+                this._statsGoalStatusLabel.set_label('Goal reached');
+                this._statsGoalStatusLabel.remove_css_class('nomon-focus-muted');
+                this._statsGoalStatusLabel.add_css_class('nomon-focus-goal-status-reached');
+            } else {
+                const remNoun = progress.remaining === 1 ? 'session' : 'sessions';
+                this._statsGoalStatusLabel.set_label(`${progress.remaining} ${remNoun} left`);
+                this._statsGoalStatusLabel.remove_css_class('nomon-focus-goal-status-reached');
+                this._statsGoalStatusLabel.add_css_class('nomon-focus-muted');
+            }
+        }
+    }
+
     updateSessions(sessions) {
         this._sessions = Array.isArray(sessions) ? sessions : [];
         const stats = computeFocusStats(this._sessions);
+        this._todaySessions = stats.todaySessions;
 
         this._kpiToday.value.set_label(formatDurationShort(stats.todayFocusSec));
         this._kpiTotal.value.set_label(String(stats.totalSessions));
         this._kpiStreak.value.set_label(`${stats.currentStreakDays}d`);
         this._kpiBest.value.set_label(`${stats.bestStreakDays}d`);
 
+        this._syncDailyGoalUi();
         this._chart.update(this._sessions, this._chartGranularity);
 
         // Tag breakdown
