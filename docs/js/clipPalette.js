@@ -5,7 +5,7 @@
  * filters, incognito pause, pinning, deletion, and roving-tabindex navigation.
  */
 
-import {replaceWithSvgMarkup} from './domHelpers.js';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=15';
 
 function kindIconSvg(kind) {
     if (kind === 'link')
@@ -94,6 +94,15 @@ export function createClipPaletteController({state, initialEntries, elements, sh
             selectBtn.setAttribute('tabindex', item.id === activeId ? '0' : '-1');
             selectBtn.dataset.clipId = String(item.id);
 
+            if (index < 9) {
+                const badge = document.createElement('span');
+                badge.className = 'clip-num-badge';
+                badge.setAttribute('aria-hidden', 'true');
+                badge.title = `Ctrl+${index + 1} to quick-select`;
+                badge.textContent = String(index + 1);
+                selectBtn.appendChild(badge);
+            }
+
             if (item.kind === 'color') {
                 const swatch = document.createElement('span');
                 swatch.className = 'clip-swatch';
@@ -167,6 +176,17 @@ export function createClipPaletteController({state, initialEntries, elements, sh
                 if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Delete') {
                     event.preventDefault();
                     removeItem(item, index, true);
+                    return;
+                }
+
+                if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[1-9]$/.test(event.key)) {
+                    const targetItem = filtered[Number(event.key) - 1];
+                    if (targetItem) {
+                        event.preventDefault();
+                        state.selectedClipId = targetItem.id;
+                        renderClipList({focusTarget: {kind: 'select', id: targetItem.id}});
+                        showToast(`Copied "${targetItem.text}"`);
+                    }
                 }
             });
             row.appendChild(selectBtn);

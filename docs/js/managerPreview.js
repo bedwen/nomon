@@ -5,7 +5,7 @@
  * app with SVG extension previews, roving tabindex, and switch controls.
  */
 
-import {replaceWithSvgMarkup} from './domHelpers.js';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=15';
 
 export function buildManagerPreviewSvg(kind, isActive) {
     const a = isActive ? '1' : '0.42';
@@ -196,6 +196,8 @@ export function createManagerController({
         mgrDetailSwitch,
         mgrRefreshBtn,
         mgrInstallAllBtn,
+        mgrUpdateAllBtn,
+        mgrShortcutsBtn,
         mgrCloseBtn,
         mgrUpdateBtn,
         mgrUninstallBtn,
@@ -337,6 +339,16 @@ export function createManagerController({
         });
         mgrRefreshBtn.addEventListener('click', () => showToast('Refreshed extensions from GNOME Shell'));
         mgrInstallAllBtn.addEventListener('click', () => showToast(`All ${extensions.length} extensions are up to date`));
+        if (mgrUpdateAllBtn) {
+            mgrUpdateAllBtn.addEventListener('click', () => {
+                showToast('Offline package cache checked: all extensions up to date');
+            });
+        }
+        if (mgrShortcutsBtn) {
+            mgrShortcutsBtn.addEventListener('click', () => {
+                showToast('Keyboard Shortcuts (Ctrl+? / F1): 0 conflicts across 8 extensions');
+            });
+        }
         mgrCloseBtn.addEventListener('click', () => {
             applyScene('focus');
             restoreFocusSafely(getActiveSceneTab(), islandCompactBtn);

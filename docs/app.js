@@ -6,16 +6,16 @@
  * timer & standalone app, Manager split-view, install selector, and changelog.
  */
 
-import {createClipPaletteController} from './js/clipPalette.js';
-import {queryStageElements} from './js/domElements.js';
-import {createFocusRestorer, createToastController, initCopyButtons} from './js/domHelpers.js';
-import {createFocusController} from './js/focusPreview.js';
-import {initInstallSelector as setupInstallSelector} from './js/installSelector.js';
-import {createManagerController} from './js/managerPreview.js';
-import {INITIAL_CLIP_ENTRIES, MANAGER_EXTS, createInitialState} from './js/presets.js';
-import {createRadialWheelController} from './js/radialWheel.js';
-import {createStageController} from './js/stagePreview.js';
-import {loadUpdates} from './js/updatesPanel.js';
+import {createClipPaletteController} from './js/clipPalette.js?v=15';
+import {queryStageElements} from './js/domElements.js?v=15';
+import {createFocusRestorer, createToastController, initCopyButtons} from './js/domHelpers.js?v=15';
+import {createFocusController} from './js/focusPreview.js?v=15';
+import {initInstallSelector as setupInstallSelector} from './js/installSelector.js?v=15';
+import {createManagerController} from './js/managerPreview.js?v=15';
+import {INITIAL_CLIP_ENTRIES, MANAGER_EXTS, createInitialState} from './js/presets.js?v=15';
+import {createRadialWheelController} from './js/radialWheel.js?v=15';
+import {createStageController} from './js/stagePreview.js?v=15';
+import {loadUpdates} from './js/updatesPanel.js?v=15';
 
 const state = createInitialState();
 const elements = queryStageElements();

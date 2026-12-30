@@ -824,8 +824,30 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   min-height: 28px;
+}
+
+.exp-ws-inset-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+}
+
+.exp-bar-divider {
+  width: 1px;
+  height: 18px;
+  background-color: rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.exp-inset-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
 }
 
 .exp-ws-btn {
@@ -964,14 +986,31 @@ summary:focus-visible {
   flex-shrink: 0;
 }
 
+.exp-sliders-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
 .exp-volume-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  font-size: 11px;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.exp-slider-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .exp-volume-mute-btn {
@@ -1000,6 +1039,7 @@ summary:focus-visible {
 
 .exp-volume-row input[type="range"] {
   flex: 1;
+  min-width: 0;
   height: 4px;
   accent-color: #ffffff;
   cursor: pointer;
@@ -1009,8 +1049,36 @@ summary:focus-visible {
   border-radius: var(--radius-compact);
   padding: 8px 10px;
   display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.exp-media-top {
+  display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.exp-media-seek-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.exp-media-time {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 24px;
+}
+
+.exp-media-seek {
+  flex: 1;
+  min-width: 0;
+  height: 3px;
+  accent-color: #ffffff;
+  cursor: pointer;
 }
 
 .exp-art {
@@ -1968,6 +2036,27 @@ summary:focus-visible {
   color: var(--ink-secondary);
 }
 
+.clip-num-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.clip-row.is-selected .clip-num-badge {
+  background-color: rgba(10, 10, 12, 0.12);
+  color: rgba(10, 10, 12, 0.72);
+}
+
 .clip-row.is-selected .clip-lead-icon {
   color: #0a0a0c;
 }
@@ -2090,7 +2179,7 @@ summary:focus-visible {
   width: min(740px, 100%);
   height: min(426px, 100%);
   display: grid;
-  grid-template-columns: 242px 1fr;
+  grid-template-columns: 274px 1fr;
   background-color: #0a0a0c;
   border: 1px solid rgba(255, 255, 255, 0.10);
   border-radius: 20px;
@@ -2110,9 +2199,9 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   height: 44px;
-  padding: 0 8px 0 16px;
+  padding: 0 8px 0 12px;
   flex-shrink: 0;
 }
 
@@ -2120,6 +2209,7 @@ summary:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .mgr-wordmark {
@@ -2139,11 +2229,12 @@ summary:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .mgr-hdr-btn {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: 9px;
   background: transparent;
@@ -3789,7 +3880,22 @@ summary:focus-visible {
     height: 24px;
   }
   .exp-volume-row {
-    padding: 4px 8px;
+    padding: 4px 6px;
+  }
+  .exp-sliders-row {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+  .exp-ws-inset-bar {
+    gap: 4px;
+    padding: 4px 5px;
+  }
+  .overlay-radial {
+    padding: 48px 0 116px;
+  }
+  .radial-wrap {
+    width: min(256px, 74%);
+    max-height: 100%;
   }
   .quick-switcher button {
     padding: 0 10px;
@@ -3851,6 +3957,18 @@ summary:focus-visible {
     width: 100%;
     overflow-x: auto;
   }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -18,8 +18,8 @@ export const ICON_VOLUME = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d=
 export const ICON_VOLUME_MUTED = '<path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M10.8 6l3.4 4M14.2 6l-3.4 4"/>';
 
 export const MEDIA_TRACKS = [
-    {title: 'Still Water', artist: 'Ambient Tapes'},
-    {title: 'North Fog', artist: 'Field Recordings'},
+    {title: 'Still Water', artist: 'Ambient Tapes', durationSec: 246},
+    {title: 'North Fog', artist: 'Field Recordings', durationSec: 218},
 ];
 
 export const DEFAULT_PILL_ITEMS = [
@@ -40,22 +40,23 @@ export const SCENE_HINTS = {
 };
 
 export const MANAGER_EXTS = [
-    {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, category filters, pinned snippets, incognito pause, and color swatches.', preview: 'clip'},
-    {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, Merge PDF, and SHA-256 checksums.', preview: 'file'},
-    {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, automatic DND, and GTK 4 stats app.', preview: 'focus'},
-    {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps and smart dock clearance.', preview: 'inset'},
-    {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, live media controls, notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.', preview: 'island'},
+    {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, category filters, pinned snippets, expandable inline preview/editor, Ctrl+1–9 quick select, incognito pause, and color swatches.', preview: 'clip'},
+    {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, safe two-stage Extract, Merge and Split PDF, 90°/180° Rotate, SHA-256 checksums, and interactive notifications.', preview: 'file'},
+    {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, lockscreen pause/auto-resume, +5m extension, quick mute, break alerts, setup wizard, automatic DND, and GTK 4 app with CSV/JSON export.', preview: 'focus'},
+    {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps, Smart Gaps, three-column and drag-snap layouts, multi-zone overlay, four-way directional focus, and WM_CLASS floating rules.', preview: 'inset'},
+    {id: 'island', name: 'Island', uuid: 'island@nomon.local', enabled: true, desc: 'Floating top capsule with reorderable modules, unified Workspace/Inset bar, volume and brightness sliders, media seek bar, audio switcher, Bluetooth drawer, liquid-droplet OSD, grouped notifications, and Shelf thumbnails.', preview: 'island'},
     {id: 'salah', name: 'Salah', badge: 'Experimental', uuid: 'salah@nomon.local', enabled: false, desc: 'Experimental offline prayer times and Hijri calendar computed locally via the Jean Meeus solar ephemeris with pre-prayer reminders and optional Island card.', preview: 'salah'},
-    {id: 'shelf', name: 'Shelf', badge: 'Beta', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf for local files, text snippets, links, and images with 3–8 slots and optional Island drop-shelf integration.', preview: 'shelf'},
-    {id: 'touchpad', name: 'Touchpad', badge: 'Beta · Experimental', uuid: 'touchpad@nomon.local', enabled: false, desc: 'Experimental hybrid touchpad control surface turning perimeter edges into sliders and the center into a tactile action grid. Runs without root in Gesture mode, or with an optional strict read-only (MODE="0640") nomon-touchpad group rule for physical coordinates.', preview: 'touchpad'},
+    {id: 'shelf', name: 'Shelf', badge: 'Beta', uuid: 'shelf@nomon.local', enabled: true, desc: 'Offline temporary drag-and-drop staging shelf (Super+Alt+S) for local files, text snippets, links, and images with 3–8 slots, thumbnail/text previews, batch Send to File and Copy All, and Island integration.', preview: 'shelf'},
+    {id: 'touchpad', name: 'Touchpad', badge: 'Beta · Experimental', uuid: 'touchpad@nomon.local', enabled: false, desc: 'Experimental hybrid touchpad control surface with perimeter edge sliders, a center action grid, per-app WM_CLASS profiles, and custom shortcut/command actions. Runs without root in Gesture mode, or with an optional read-only (MODE="0640") nomon-touchpad udev rule.', preview: 'touchpad'},
 ];
 
 export const FILE_SLICES = [
     {id: 'convert', label: 'Convert', subs: ['PNG', 'JPG', 'WEBP', 'PDF']},
-    {id: 'clean', label: 'Clean', subs: null},
+    {id: 'rotate', label: 'Rotate', subs: ['90° CW', '90° CCW', '180°']},
     {id: 'compress', label: 'Compress', subs: ['Web', '50%', '1920px']},
-    {id: 'archive', label: 'Archive', subs: ['ZIP', 'TAR.ZST']},
-    {id: 'sha256', label: 'SHA-256', subs: null},
+    {id: 'archive', label: 'Archive', subs: ['ZIP', 'TAR.ZST', 'Extract']},
+    {id: 'split-pdf', label: 'Split PDF', subs: null},
+    {id: 'clean', label: 'Clean', subs: null},
 ];
 
 export const INITIAL_CLIP_ENTRIES = [
@@ -80,11 +81,13 @@ export function createInitialState() {
         inset: false,
         workspace: 1,
         volume: 72,
+        brightness: 82,
         muted: false,
         lastVolume: 72,
         dnd: false,
         nightLight: false,
         mediaPlaying: true,
+        mediaPosition: 42,
         trackIndex: 0,
         editPillOpen: false,
         pillItems: DEFAULT_PILL_ITEMS.map(item => ({...item})),

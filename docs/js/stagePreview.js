@@ -13,13 +13,13 @@ import {
     ICON_VOLUME_MUTED,
     MEDIA_TRACKS,
     SCENE_HINTS,
-} from './presets.js';
+} from './presets.js?v=15';
 import {
     replaceSvgChildren,
     setOverlayInteractivity,
     updateSvgIcon,
-} from './domHelpers.js';
-import {getPhaseLabelText} from './focusPreview.js';
+} from './domHelpers.js?v=15';
+import {getPhaseLabelText} from './focusPreview.js?v=15';
 
 export function createStageController({
     state,
@@ -63,6 +63,8 @@ export function createStageController({
         expMuteBtn,
         expVolumeRange,
         expVolumeText,
+        expBrightnessRange,
+        expBrightnessText,
         expNotifCard,
         expNotifCount,
         expNotifRow,
@@ -73,6 +75,9 @@ export function createStageController({
         expMediaNextBtn,
         expMediaTitle,
         expMediaArtist,
+        expMediaSeekRange,
+        expMediaElapsed,
+        expMediaDuration,
         gnomeMusicTitle,
         gnomeMusicStatus,
         gnomePlayCircle,
@@ -232,6 +237,10 @@ export function createStageController({
         const displayVol = state.muted ? 0 : state.volume;
         expVolumeRange.value = String(displayVol);
         expVolumeText.textContent = `${displayVol}%`;
+        if (expBrightnessRange && expBrightnessText) {
+            expBrightnessRange.value = String(state.brightness);
+            expBrightnessText.textContent = `${state.brightness}%`;
+        }
         expMuteBtn.setAttribute('aria-pressed', String(state.muted));
         expMuteBtn.setAttribute('aria-label', state.muted ? 'Unmute audio' : 'Mute audio');
         expMuteBtn.title = state.muted ? 'Unmute audio' : 'Mute audio';
@@ -263,6 +272,10 @@ export function createStageController({
         // Media play/pause + track sync across Island and GNOME Music
         const mediaIcon = state.mediaPlaying ? ICON_PAUSE : ICON_PLAY;
         const mediaState = state.mediaPlaying ? 'playing' : 'paused';
+        const mediaLabel = state.mediaPlaying ? 'Pause media' : 'Play media';
+        expMediaPlayBtn.setAttribute('aria-pressed', String(state.mediaPlaying));
+        expMediaPlayBtn.setAttribute('aria-label', mediaLabel);
+        expMediaPlayBtn.title = mediaLabel;
         updateSvgIcon(expMediaPlayBtn, mediaState, mediaIcon, {
             width: '12',
             height: '12',
@@ -277,6 +290,15 @@ export function createStageController({
         });
         expMediaTitle.textContent = track.title;
         expMediaArtist.textContent = track.artist;
+        const totalSec = track.durationSec || 246;
+        const elapsedSec = Math.round((totalSec * state.mediaPosition) / 100);
+        const fmtTime = sec => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+        if (expMediaSeekRange && expMediaElapsed && expMediaDuration) {
+            expMediaSeekRange.value = String(state.mediaPosition);
+            expMediaElapsed.textContent = fmtTime(elapsedSec);
+            expMediaDuration.textContent = fmtTime(totalSec);
+            expMediaSeekRange.setAttribute('aria-valuetext', `${fmtTime(elapsedSec)} of ${fmtTime(totalSec)}`);
+        }
         gnomeMusicTitle.textContent = track.title;
         gnomeMusicStatus.textContent = `${track.artist} · ${state.mediaPlaying ? 'Playing' : 'Paused'}`;
 
@@ -472,6 +494,12 @@ export function createStageController({
             }
             render();
         });
+        if (expBrightnessRange) {
+            expBrightnessRange.addEventListener('input', () => {
+                state.brightness = Number(expBrightnessRange.value);
+                render();
+            });
+        }
         expClearNotifBtn.addEventListener('click', () => {
             state.notifCount = 0;
             render();
@@ -482,6 +510,7 @@ export function createStageController({
         });
         expMediaPrevBtn.addEventListener('click', () => {
             state.trackIndex = (state.trackIndex - 1 + MEDIA_TRACKS.length) % MEDIA_TRACKS.length;
+            state.mediaPosition = 0;
             render();
         });
         expMediaPlayBtn.addEventListener('click', () => {
@@ -490,8 +519,15 @@ export function createStageController({
         });
         expMediaNextBtn.addEventListener('click', () => {
             state.trackIndex = (state.trackIndex + 1) % MEDIA_TRACKS.length;
+            state.mediaPosition = 0;
             render();
         });
+        if (expMediaSeekRange) {
+            expMediaSeekRange.addEventListener('input', () => {
+                state.mediaPosition = Number(expMediaSeekRange.value);
+                render();
+            });
+        }
         expEditPillBtn.addEventListener('click', () => {
             state.editPillOpen = !state.editPillOpen;
             render();

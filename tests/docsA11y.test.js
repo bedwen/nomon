@@ -97,6 +97,7 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
     const managerPreviewJs = readRepoFile('docs', 'js', 'managerPreview.js');
     const focusPreviewJs = readRepoFile('docs', 'js', 'focusPreview.js');
     const stagePreviewJs = readRepoFile('docs', 'js', 'stagePreview.js');
+    const updatesPanelJs = readRepoFile('docs', 'js', 'updatesPanel.js');
     const stylesCss = readRepoFile('docs', 'styles.css');
 
     test('docs/index.html uses role="list" for #mgrList and #clipList and bumps cache-busting params', () => {
@@ -461,9 +462,12 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
         );
     });
 
-    test('docs/app.js is a thin native ES module entrypoint composing docs/js/ modules', () => {
+    test('docs/app.js is a thin native ES module entrypoint composing docs/js/ modules with matching ?v= cache-busting', () => {
         const lineCount = appJs.trim().split('\n').length;
         assert(lineCount <= 150, `Expected thin docs/app.js entrypoint (<= 150 lines), got ${lineCount}`);
+        const entryVersionMatch = indexHtml.match(/<script\s+type="module"\s+src="\.\/app\.js\?v=(\d+)"/);
+        assert(Boolean(entryVersionMatch), 'docs/index.html must load ./app.js?v=<N> as a module');
+        const version = entryVersionMatch[1];
         for (const modPath of [
             './js/presets.js',
             './js/domElements.js',
@@ -477,13 +481,13 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             './js/updatesPanel.js',
         ]) {
             assert(
-                appJs.includes(`from '${modPath}'`),
-                `docs/app.js must import ${modPath}`
+                appJs.includes(`from '${modPath}?v=${version}'`),
+                `docs/app.js must import ${modPath}?v=${version}`
             );
         }
     });
 
-    test('scripts/check-docs.mjs validates split docs/js/ modules for DOM IDs, sinks, and missing imports', async () => {
+    test('scripts/check-docs.mjs validates split docs/js/ modules for DOM IDs, sinks, missing imports, and ?v= parity', async () => {
         const checkDocsPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'check-docs.mjs']);
         const baseHtml = [
             '<!doctype html>',
@@ -502,14 +506,14 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
             '',
         ].join('\n');
 
-        async function runSplitFixture(subModuleJs) {
+        async function runSplitFixture(subModuleJs, appImportSpec = './js/sub.js?v=1') {
             const tmpRoot = GLib.dir_make_tmp('nomon-docs-split-XXXXXX');
             try {
                 writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'index.html']), baseHtml);
                 writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'styles.css']), 'body { color: #fff; }\n');
                 writeTmpFile(
                     GLib.build_filenamev([tmpRoot, 'docs', 'app.js']),
-                    "import {run} from './js/sub.js';\nrun();\n"
+                    `import {run} from '${appImportSpec}';\nrun();\n`
                 );
                 writeTmpFile(GLib.build_filenamev([tmpRoot, 'docs', 'js', 'sub.js']), subModuleJs);
                 return await execCommand(['node', checkDocsPath, tmpRoot]);
@@ -521,6 +525,20 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
         const cleanRes = await runSplitFixture("export function run() { return document.getElementById('root'); }\n");
         assertEqual(cleanRes.ok, true, `Expected valid split docs fixture to pass: ${cleanRes.stderr}`);
 
+        const missingVersionRes = await runSplitFixture(
+            "export function run() { return document.getElementById('root'); }\n",
+            './js/sub.js'
+        );
+        assertEqual(missingVersionRes.ok, false, 'check-docs.mjs must reject local imports missing ?v=');
+        assert(missingVersionRes.stderr.includes('?v=1'), missingVersionRes.stderr);
+
+        const mismatchedVersionRes = await runSplitFixture(
+            "export function run() { return document.getElementById('root'); }\n",
+            './js/sub.js?v=2'
+        );
+        assertEqual(mismatchedVersionRes.ok, false, 'check-docs.mjs must reject local imports with mismatched ?v=');
+        assert(mismatchedVersionRes.stderr.includes('?v=1'), mismatchedVersionRes.stderr);
+
         const badDomRes = await runSplitFixture("export function run() { return document.getElementById('missingId'); }\n");
         assertEqual(badDomRes.ok, false, 'check-docs.mjs must catch broken DOM ID inside docs/js/*.js');
         assert(badDomRes.stderr.includes('docs/js/sub.js') && badDomRes.stderr.includes('missingId'), badDomRes.stderr);
@@ -529,8 +547,62 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
         assertEqual(badSinkRes.ok, false, 'check-docs.mjs must catch dangerous innerHTML sink inside docs/js/*.js');
         assert(badSinkRes.stderr.includes('docs/js/sub.js') && badSinkRes.stderr.includes('innerHTML'), badSinkRes.stderr);
 
-        const badImportRes = await runSplitFixture("import {nope} from './doesNotExist.js';\nexport function run() { return nope; }\n");
+        const badImportRes = await runSplitFixture("import {nope} from './doesNotExist.js?v=1';\nexport function run() { return nope; }\n");
         assertEqual(badImportRes.ok, false, 'check-docs.mjs must catch missing local ES module imports inside docs/js/*.js');
         assert(badImportRes.stderr.includes('doesNotExist.js'), badImportRes.stderr);
+    });
+
+    test('mobile radial layout, updates panel focus/ARIA, and #expMediaPlayBtn ARIA stay compliant', () => {
+        const mobileBlockMatch = stylesCss.match(/@media\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/);
+        assert(Boolean(mobileBlockMatch), 'Expected @media (max-width: 560px) block in docs/styles.css');
+        const mobileBlock = mobileBlockMatch[1];
+        assert(
+            /\.overlay-radial\s*\{[\s\S]*?padding:/.test(mobileBlock),
+            '@media (max-width: 560px) must constrain .overlay-radial vertical padding'
+        );
+        assert(
+            /\.radial-wrap\s*\{[\s\S]*?width:\s*min\(/.test(mobileBlock) &&
+            /\.radial-wrap\s*\{[\s\S]*?max-height:\s*100%;/.test(mobileBlock),
+            '@media (max-width: 560px) must cap .radial-wrap width and max-height'
+        );
+        assert(
+            stylesCss.includes('.sr-only {'),
+            'docs/styles.css must define .sr-only utility class'
+        );
+
+        assert(
+            !/<ol[^>]*id="updatesList"[^>]*aria-live="polite"/.test(indexHtml),
+            '#updatesList must not set aria-live="polite" on the entire list container'
+        );
+        assert(
+            /<p[^>]*class="sr-only"[^>]*id="updatesStatus"[^>]*role="status"[^>]*aria-live="polite"/.test(indexHtml),
+            'docs/index.html must include #updatesStatus sr-only live status region'
+        );
+
+        const renderUpdatesBody = extractFunctionBody(updatesPanelJs, 'renderUpdatesList', 'docs/js/updatesPanel.js');
+        assert(
+            renderUpdatesBody.includes("firstNewItem.setAttribute('tabindex', '-1')") &&
+            renderUpdatesBody.includes('firstNewItem.focus()') &&
+            renderUpdatesBody.indexOf('firstNewItem.focus()') < renderUpdatesBody.indexOf('moreRow.remove()'),
+            'updatesPanel.js must focus the first newly appended .update-item before removing moreRow on final batch'
+        );
+        assert(
+            renderUpdatesBody.includes('moveFocusOnFinal: false') &&
+            renderUpdatesBody.includes('#updatesStatus'),
+            'updatesPanel.js must avoid stealing focus on scroll and announce subsequent batch counts via #updatesStatus'
+        );
+
+        assert(
+            /<button[^>]*id="expMediaPlayBtn"[^>]*aria-pressed="true"[^>]*aria-label="Pause media"/.test(indexHtml),
+            '#expMediaPlayBtn must declare initial aria-pressed="true" and aria-label="Pause media"'
+        );
+        const renderStageBody = extractFunctionBody(stagePreviewJs, 'render', 'docs/js/stagePreview.js');
+        assert(
+            renderStageBody.includes("expMediaPlayBtn.setAttribute('aria-pressed'") &&
+            renderStageBody.includes("expMediaPlayBtn.setAttribute('aria-label'") &&
+            renderStageBody.includes("'Pause media'") &&
+            renderStageBody.includes("'Play media'"),
+            'stagePreview.js render() must synchronize aria-pressed, aria-label, and title on #expMediaPlayBtn'
+        );
     });
 });

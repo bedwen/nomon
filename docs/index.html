@@ -19,7 +19,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/nomon-logo.svg">
   <link rel="preload" as="image" type="image/webp" href="./assets/wallpaper.webp" media="(min-width: 561px)" fetchpriority="high">
   <link rel="preload" as="image" type="image/webp" href="./assets/wallpaper-sm.webp" media="(max-width: 560px)" fetchpriority="high">
-  <link rel="stylesheet" href="./styles.css?v=10">
+  <link rel="stylesheet" href="./styles.css?v=11">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -119,13 +119,24 @@ make install</code></pre>
                   </div>
                 </div>
 
-                <!-- Workspaces Row (full-width by default; Mini Quick Actions opt-in) -->
+                <!-- Unified Workspaces & Inset Bar -->
                 <div class="exp-split-row" id="expSplitRow">
-                  <div class="exp-card">
+                  <div class="exp-card exp-ws-inset-bar" id="expInsetBar">
                     <div class="exp-ws-bar">
-                    <button class="exp-ws-btn is-active" type="button" data-ws="1" aria-pressed="true">1</button>
-                    <button class="exp-ws-btn" type="button" data-ws="2" aria-pressed="false">2</button>
-                    <button class="exp-ws-btn" type="button" data-ws="3" aria-pressed="false">3</button>
+                      <button class="exp-ws-btn is-active" type="button" data-ws="1" aria-pressed="true">1</button>
+                      <button class="exp-ws-btn" type="button" data-ws="2" aria-pressed="false">2</button>
+                      <button class="exp-ws-btn" type="button" data-ws="3" aria-pressed="false">3</button>
+                    </div>
+                    <span class="exp-bar-divider" aria-hidden="true"></span>
+                    <div class="exp-inset-chips">
+                      <button class="exp-chip is-active" type="button" id="expInsetBtn" aria-pressed="true">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="3" width="11" height="10" rx="1.8"/><path d="M6 3v10"/></svg>
+                        <span>Inset</span>
+                      </button>
+                      <button class="exp-chip" type="button" id="expAutoTileBtn" aria-pressed="false">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+                        <span>Auto-Tile</span>
+                      </button>
                     </div>
                   </div>
                   <div class="exp-card" id="expQuickActionsCard" hidden>
@@ -155,18 +166,6 @@ make install</code></pre>
                   <div class="exp-editor-chips" id="expEditorChips"></div>
                 </div>
 
-                <!-- Inset Controls Bar -->
-                <div class="exp-card exp-chip-bar" id="expInsetBar">
-                  <button class="exp-chip is-active" type="button" id="expInsetBtn" aria-pressed="true">
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="3" width="11" height="10" rx="1.8"/><path d="M6 3v10"/></svg>
-                    <span>Inset</span>
-                  </button>
-                  <button class="exp-chip" type="button" id="expAutoTileBtn" aria-pressed="false">
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
-                    <span>Auto-Tile</span>
-                  </button>
-                </div>
-
                 <!-- Focus Controls Bar -->
                 <div class="exp-card exp-chip-bar" id="expFocusBar">
                   <button class="exp-chip" type="button" id="expandedFocusToggle">Focus · 25:00</button>
@@ -179,32 +178,48 @@ make install</code></pre>
                   </button>
                 </div>
 
-                <!-- Volume Row -->
-                <div class="exp-card exp-volume-row" id="expVolumeCard">
-                  <button class="exp-volume-mute-btn" type="button" id="expMuteBtn" title="Mute audio" aria-label="Mute audio" aria-pressed="false">
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/></svg>
-                  </button>
-                  <input id="expVolumeRange" type="range" min="0" max="100" value="72" aria-label="Volume">
-                  <span id="expVolumeText">72%</span>
+                <!-- Volume & Brightness Sliders -->
+                <div class="exp-sliders-row">
+                  <div class="exp-card exp-volume-row" id="expVolumeCard">
+                    <button class="exp-volume-mute-btn" type="button" id="expMuteBtn" title="Mute audio" aria-label="Mute audio" aria-pressed="false">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 6.2h2.5L8.5 3v10L5 9.8H2.5z"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5"/></svg>
+                    </button>
+                    <input id="expVolumeRange" type="range" min="0" max="100" value="72" aria-label="Volume">
+                    <span id="expVolumeText">72%</span>
+                  </div>
+                  <div class="exp-card exp-volume-row" id="expBrightnessCard">
+                    <span class="exp-slider-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.6"/><path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9"/></svg>
+                    </span>
+                    <input id="expBrightnessRange" type="range" min="10" max="100" value="82" aria-label="Brightness">
+                    <span id="expBrightnessText">82%</span>
+                  </div>
                 </div>
 
                 <!-- Media Card -->
                 <div class="exp-card exp-media-card" id="expMediaCard">
-                  <div class="exp-art" id="expMediaArt"></div>
-                  <div class="exp-media-meta">
-                    <div class="exp-media-title" id="expMediaTitle">Still Water</div>
-                    <div class="exp-media-artist" id="expMediaArtist">Ambient Tapes</div>
+                  <div class="exp-media-top">
+                    <div class="exp-art" id="expMediaArt"></div>
+                    <div class="exp-media-meta">
+                      <div class="exp-media-title" id="expMediaTitle">Still Water</div>
+                      <div class="exp-media-artist" id="expMediaArtist">Ambient Tapes</div>
+                    </div>
+                    <div class="exp-media-controls">
+                      <button class="exp-mini-btn" type="button" id="expMediaPrevBtn" aria-label="Previous track">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M13 3L6.5 8l6.5 5V3zM4.5 3h2v10h-2V3z"/></svg>
+                      </button>
+                      <button class="exp-mini-btn" type="button" id="expMediaPlayBtn" aria-pressed="true" aria-label="Pause media" title="Pause media">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3" width="2.8" height="10" rx="0.8"/><rect x="9.2" y="3" width="2.8" height="10" rx="0.8"/></svg>
+                      </button>
+                      <button class="exp-mini-btn" type="button" id="expMediaNextBtn" aria-label="Next track">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M3 3l6.5 5L3 13V3zm7 0h2v10h-2V3z"/></svg>
+                      </button>
+                    </div>
                   </div>
-                  <div class="exp-media-controls">
-                    <button class="exp-mini-btn" type="button" id="expMediaPrevBtn" aria-label="Previous track">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M13 3L6.5 8l6.5 5V3zM4.5 3h2v10h-2V3z"/></svg>
-                    </button>
-                    <button class="exp-mini-btn" type="button" id="expMediaPlayBtn" aria-label="Play or pause">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3" width="2.8" height="10" rx="0.8"/><rect x="9.2" y="3" width="2.8" height="10" rx="0.8"/></svg>
-                    </button>
-                    <button class="exp-mini-btn" type="button" id="expMediaNextBtn" aria-label="Next track">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M3 3l6.5 5L3 13V3zm7 0h2v10h-2V3z"/></svg>
-                    </button>
+                  <div class="exp-media-seek-row">
+                    <span class="exp-media-time" id="expMediaElapsed">1:42</span>
+                    <input class="exp-media-seek" id="expMediaSeekRange" type="range" min="0" max="100" value="42" aria-label="Seek media position">
+                    <span class="exp-media-time" id="expMediaDuration">4:06</span>
                   </div>
                 </div>
 
@@ -351,6 +366,8 @@ make install</code></pre>
             </div>
             <div class="clip-list" id="clipList" role="list" aria-label="Clipboard entries"></div>
             <div class="clip-footer">
+              <span>Ctrl+1–9 Quick select</span>
+              <span>Space Preview / Edit</span>
               <span>Enter Copy</span>
               <span>Ctrl+P Pin</span>
               <span>Ctrl+Del Remove</span>
@@ -370,6 +387,12 @@ make install</code></pre>
                   <div class="mgr-header-actions">
                     <button class="mgr-hdr-btn" type="button" id="mgrInstallAllBtn" title="Install all extensions" aria-label="Install all extensions">
                       <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5M5 7.5l3 3 3-3M2.5 12.5h11"/></svg>
+                    </button>
+                    <button class="mgr-hdr-btn" type="button" id="mgrUpdateAllBtn" title="Update all extensions offline" aria-label="Update all extensions offline">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V4.5M5 7.5L8 4.5l3 3M3 2.5h10"/></svg>
+                    </button>
+                    <button class="mgr-hdr-btn" type="button" id="mgrShortcutsBtn" title="Keyboard shortcuts (Ctrl+? / F1)" aria-label="Keyboard shortcuts overview">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3.5" width="12.4" height="9" rx="1.8"/><path d="M4.5 6.5h1M7.5 6.5h1M10.5 6.5h1M5 9.8h6"/></svg>
                     </button>
                     <button class="mgr-hdr-btn" type="button" id="mgrCheckBtn" title="Run quality checks" aria-label="Run quality checks">
                       <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>
@@ -586,7 +609,8 @@ make install</code></pre>
             <div class="updates-header">
               <h2>Updates</h2>
             </div>
-            <ol class="updates-list" id="updatesList" aria-live="polite">
+            <p class="sr-only" id="updatesStatus" role="status" aria-live="polite"></p>
+            <ol class="updates-list" id="updatesList">
               <li class="updates-empty">Loading updates…</li>
             </ol>
           </aside>
@@ -642,7 +666,7 @@ make install</code></pre>
               <h3>Island</h3>
               <kbd class="suite-kbd">Super+Alt+I</kbd>
             </div>
-            <p>Floating top capsule with reorderable modules, live media controls (optional remote HTTPS album art is disabled by default), notifications, quick toggles, micro-capsule mode, and fullscreen edge reveal.</p>
+            <p>Floating top capsule with reorderable modules, unified Workspace and Inset bar, volume and brightness sliders, interactive media seek bar and audio output switcher, Bluetooth power toggle and paired-device drawer, fused liquid-droplet OSD, grouped notifications, Shelf thumbnails, and fullscreen edge reveal (optional remote HTTPS album art is disabled by default).</p>
             <button class="text-link" type="button" data-try="island">Preview →</button>
           </article>
           <article class="suite-row">
@@ -650,7 +674,7 @@ make install</code></pre>
               <h3>Inset</h3>
               <kbd class="suite-kbd">Super+Alt+T</kbd>
             </div>
-            <p>Automatic BSP tiling and maximized window padding with custom gaps, split rotation, directional swapping, and smart dock clearance.</p>
+            <p>Automatic BSP tiling and maximized window padding with custom gaps, Smart Gaps for single windows, three-column and two-thirds layouts, live edge drag-snap and multi-zone overlays, BSP drag-to-tile, four-way directional focus (Super+Ctrl+H/L/K/J), split resizing, per-app WM_CLASS floating rules, and smart dock clearance.</p>
             <button class="text-link" type="button" data-try="workspace">Preview →</button>
           </article>
           <article class="suite-row">
@@ -658,7 +682,7 @@ make install</code></pre>
               <h3>File</h3>
               <kbd class="suite-kbd">Super+Shift+F</kbd>
             </div>
-            <p>Cursor radial wheel for non-destructive Convert, Clean (metadata strip), Compress, Archive (ZIP / TAR.ZST), Merge PDF, and SHA-256 checksums.</p>
+            <p>Cursor radial wheel for non-destructive Convert, Clean (metadata strip), Compress, Archive (ZIP / TAR.ZST), two-stage safe Extract with symlink auditing, Merge and Split PDF, 90°/180° PDF and image rotation, SHA-256 checksums, and interactive completion notifications.</p>
             <button class="text-link" type="button" data-try="file">Preview →</button>
           </article>
           <article class="suite-row">
@@ -666,7 +690,7 @@ make install</code></pre>
               <h3>Clip</h3>
               <kbd class="suite-kbd">Super+V</kbd>
             </div>
-            <p>Local clipboard palette with search, category filters, pinned snippets, incognito pause, color swatches, and password-manager exclusion.</p>
+            <p>Local clipboard palette with search, category filters, pinned snippets, expandable inline preview and multi-line text editor, numbered Ctrl+1–9 quick-select shortcuts, incognito pause, color swatches, and password-manager exclusion.</p>
             <button class="text-link" type="button" data-try="clip">Preview →</button>
           </article>
           <article class="suite-row">
@@ -674,15 +698,15 @@ make install</code></pre>
               <h3>Focus</h3>
               <kbd class="suite-kbd">Super+Alt+F</kbd>
             </div>
-            <p>Pomodoro timer with companion capsule or integrated Island mode, automatic DND, plus a native GTK 4 app with stats charts and GStreamer ambient sound.</p>
+            <p>Pomodoro timer with companion capsule or integrated Island mode, lockscreen pause/auto-resume, +5m session extension, quick mute toggle, configurable break alerts, first-run setup wizard, automatic DND, and a native GTK 4 app with CSV/JSON stats export and GStreamer ambient sound.</p>
             <button class="text-link" type="button" data-try="focus">Preview →</button>
           </article>
           <article class="suite-row">
             <div class="suite-head">
               <h3>Shelf <span class="suite-badge suite-badge--beta">Beta</span></h3>
-              <kbd class="suite-kbd">Drop on Island</kbd>
+              <kbd class="suite-kbd">Super+Alt+S</kbd>
             </div>
-            <p>Offline temporary drag-and-drop shelf for local files, text snippets, links, and images with 3–8 configurable slots, FIFO or reject overflow, and optional Island drop-shelf integration.</p>
+            <p>Offline temporary drag-and-drop shelf for local files, text snippets, links, and images with 3–8 configurable slots, local thumbnails and text preview cards, batch Send to File and Copy All actions, FIFO or reject overflow, and optional Island drop-shelf integration.</p>
             <button class="text-link" type="button" data-try="shelf">Preview →</button>
           </article>
           <article class="suite-row">
@@ -698,7 +722,7 @@ make install</code></pre>
               <h3>Touchpad <span class="suite-badge suite-badge--beta">Beta</span> <span class="suite-badge">Experimental</span></h3>
               <kbd class="suite-kbd">Super+Z</kbd>
             </div>
-            <p>Hybrid touchpad control surface turning perimeter edges into continuous sliders and the center into a tactile action grid. Runs with zero root setup in Gesture mode, or with an optional strict read-only (<code>MODE="0640"</code>) <code>nomon-touchpad</code> group udev rule for physical coordinates.</p>
+            <p>Hybrid touchpad control surface with perimeter edge sliders, a tactile center grid, per-app WM_CLASS profiles, and custom keyboard shortcut or safe direct command actions. Runs without root in Gesture mode, or with an optional strict read-only (<code>MODE="0640"</code>) <code>nomon-touchpad</code> group udev rule for physical coordinates.</p>
             <button class="text-link" type="button" data-try="touchpad">Preview →</button>
           </article>
           <article class="suite-row">
@@ -706,7 +730,7 @@ make install</code></pre>
               <h3>Manager</h3>
               <kbd class="suite-kbd">make ui</kbd>
             </div>
-            <p>Native Libadwaita control center with live extension toggles, centralized Appearance &amp; GNOME theme sync, Cairo desktop previews, quality checks, and offline CLI update checks.</p>
+            <p>Native Libadwaita control center with live extension toggles, centralized Appearance &amp; GNOME theme sync, offline bulk Update All, Keyboard Shortcuts overview (Ctrl+? / F1) with conflict detection, offline JSON settings backup/restore, redacted diagnostics export, Cairo desktop previews, and quality checks.</p>
             <button class="text-link" type="button" data-try="manager">Preview →</button>
           </article>
         </div>
@@ -785,7 +809,7 @@ make install</code></pre>
           <button class="copy-btn" id="installCopyBtn" type="button" data-copy="git clone https://github.com/bedwen/nomon.git && cd nomon && make install">Copy</button>
         </div>
         <ol class="install-steps">
-          <li>Clone the repository and run the command above. Default <code>make install</code> installs the six core extensions and skips experimental modules unless you opt in with <code>EXT=salah</code>, <code>EXT=touchpad</code>, or <code>EXTS=all</code>.</li>
+          <li>Clone the repository and run the command above. Default <code>make install</code> installs the six core extensions (and automatically registers the Nomon Focus desktop launcher) while skipping experimental modules unless you opt in with <code>EXT=salah</code>, <code>EXT=touchpad</code>, or <code>EXTS=all</code>.</li>
           <li>Run <code>make ui</code> to open Nomon Manager and enable the modules you want.</li>
           <li>Log out and back in on Wayland so GNOME Shell loads the installed extensions.</li>
         </ol>
@@ -835,7 +859,7 @@ make install</code></pre>
                   <tr><td>File</td><td>file@nomon.local</td><td>org.nomon.File</td><td>&lt;Super&gt;&lt;Shift&gt;f</td></tr>
                   <tr><td>Clip</td><td>clip@nomon.local</td><td>org.nomon.Clip</td><td>&lt;Super&gt;v</td></tr>
                   <tr><td>Focus</td><td>focus@nomon.local</td><td>org.nomon.Focus</td><td>&lt;Super&gt;&lt;Alt&gt;f</td></tr>
-                  <tr><td>Shelf (Beta)</td><td>shelf@nomon.local</td><td>org.nomon.Shelf</td><td>Drag &amp; drop / Island</td></tr>
+                  <tr><td>Shelf (Beta)</td><td>shelf@nomon.local</td><td>org.nomon.Shelf</td><td>&lt;Super&gt;&lt;Alt&gt;s / Drop on Island</td></tr>
                   <tr><td>Salah (Experimental)</td><td>salah@nomon.local</td><td>org.nomon.Salah</td><td>D-Bus / Island card</td></tr>
                   <tr><td>Touchpad (Beta · Experimental)</td><td>touchpad@nomon.local</td><td>nomon-touchpad</td><td>&lt;Super&gt;z</td></tr>
                   <tr><td>Manager</td><td>local.nomon.Manager</td><td>GTK 4 / Adw</td><td>make ui</td></tr>
@@ -870,7 +894,7 @@ make install</code></pre>
             <pre class="cmd-list"><code>make update                <span class="cmd-dim"># Pull latest changes and update installed extensions</span>
 make ui                    <span class="cmd-dim"># Open Nomon Manager</span>
 make focus                 <span class="cmd-dim"># Open standalone Focus app</span>
-make install-focus-app     <span class="cmd-dim"># Install launcher and .desktop entry</span>
+make install-focus-app     <span class="cmd-dim"># Re-register Focus launcher (automatic on make install)</span>
 make check &amp;&amp; make test    <span class="cmd-dim"># Static checks and unit tests</span>
 make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual test</span></code></pre>
           </div>
@@ -923,6 +947,6 @@ make test-visual EXT=focus <span class="cmd-dim"># Headless GNOME Shell visual t
     </div>
   </footer>
 
-  <script type="module" src="./app.js?v=14"></script>
+  <script type="module" src="./app.js?v=15"></script>
 </body>
 </html>
