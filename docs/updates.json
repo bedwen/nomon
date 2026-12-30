@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "File",
+    "description": "Added 1080p, 720p, and Small video compression presets (with a configurable default in preferences), stream-copy video muting, and lossless WAV audio extraction to the Nomon File radial menu.",
+    "pr": 155
+  },
+  {
+    "date": "2026-12-30",
     "title": "Shelf",
     "description": "Files and images copied from Nomon Shelf now paste directly as real files in file managers and apps. You can also paste copied files, images, or text straight into the Shelf drawer using the new Paste button or Ctrl+V.",
     "pr": 152
