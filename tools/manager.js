@@ -24,6 +24,7 @@ import {
     formatManagerDisplayName,
     getUpdatableRepoExtensions,
     isValidExtensionSlug,
+    isValidNomonSchemaId,
     isValidNomonUuid,
     mergeAndSortExtensions,
     resolveSelection,
@@ -392,6 +393,11 @@ export class NomonManagerApp {
                     const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
                     this._handleOpenPrefs(ext).catch(err =>
                         this._handleActionError(`open preferences for ${label}`, err));
+                },
+                onResetExtensionSettings: ext => {
+                    const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
+                    this._handleResetExtensionSettings(ext).catch(err =>
+                        this._handleActionError(`reset settings for ${label}`, err));
                 },
                 onInstallExtension: ext => {
                     const label = ext.displayName || formatManagerDisplayName(ext.name) || ext.name;
@@ -982,6 +988,86 @@ export class NomonManagerApp {
                 'Uninstalling…',
                 {uuid: ext.uuid}
             );
+        } finally {
+            this._activePackageActions.delete(ext.uuid);
+        }
+    }
+
+    async _handleResetExtensionSettings(ext) {
+        if (
+            !ext?.uuid ||
+            this._tracker.disposed ||
+            !this._window ||
+            this._bulkPackageAction ||
+            this._presetInProgress ||
+            this._activePackageActions.has(ext.uuid) ||
+            this._activeToggleActions.has(ext.uuid)
+        )
+            return;
+
+        const displayName = ext.displayName || formatManagerDisplayName(ext.name) || ext.name || ext.uuid;
+        if (!isValidNomonUuid(ext.uuid) || !isValidNomonSchemaId(ext.settingsSchema)) {
+            this._window?.showToast(`Cannot reset settings for ${displayName}: no local Nomon schema found.`);
+            return;
+        }
+
+        const confirmed = await this._window.confirmResetExtensionSettings(displayName, ext.uuid);
+        if (
+            !confirmed ||
+            this._tracker.disposed ||
+            this._bulkPackageAction ||
+            this._presetInProgress ||
+            this._activePackageActions.has(ext.uuid) ||
+            this._activeToggleActions.has(ext.uuid)
+        )
+            return;
+
+        this._activePackageActions.add(ext.uuid);
+        const executeReset = async () => {
+            const res = this._settingsBackup.resetExtensionSettings(ext.uuid, ext.settingsSchema);
+            if (this._tracker.disposed)
+                return;
+            if (!res?.ok) {
+                this._window?.showToast(
+                    `Failed to reset settings for ${displayName}: ${res?.error || 'Unable to reset settings.'}`,
+                    5
+                );
+                return;
+            }
+
+            this._clearExtensionSettingsCache();
+
+            const resetCount = Number.isInteger(res.resetCount) ? res.resetCount : 0;
+            const failedKeys = Number.isInteger(res.failedKeys) ? res.failedKeys : 0;
+            const keyNoun = resetCount === 1 ? 'setting' : 'settings';
+            if (resetCount === 0 && failedKeys === 0) {
+                this._window?.showToast(`No settings keys found to reset for ${displayName}`);
+            } else if (failedKeys > 0) {
+                this._window?.showToast(
+                    `Reset ${resetCount} ${keyNoun} to defaults for ${displayName} (${failedKeys} locked)`,
+                    5
+                );
+            } else {
+                this._window?.showToast(
+                    `Reset ${resetCount} ${keyNoun} to defaults for ${displayName}`,
+                    4
+                );
+            }
+
+            await this._refresh();
+        };
+
+        try {
+            if (typeof this._window?.withActionLoading === 'function') {
+                await this._window.withActionLoading(
+                    'resetSettings',
+                    executeReset,
+                    'Resetting…',
+                    {uuid: ext.uuid}
+                );
+            } else {
+                await executeReset();
+            }
         } finally {
             this._activePackageActions.delete(ext.uuid);
         }

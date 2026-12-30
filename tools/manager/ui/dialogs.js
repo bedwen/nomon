@@ -105,6 +105,79 @@ export function confirmUninstallDialog(parentWindow, displayName, uuid, {inRepo 
 }
 
 /**
+ * Presents a destructive confirmation dialog before resetting an extension's
+ * local GSettings schema keys back to their defaults.
+ * Supports both Adw.AlertDialog (Libadwaita 1.5+) and Adw.MessageDialog fallback,
+ * cleaning up all signals via ResourceTracker.
+ *
+ * @param {Gtk.Window} parentWindow
+ * @param {string} displayName
+ * @param {string} uuid
+ * @param {object} [options]
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker|null} [options.tracker=null]
+ * @returns {Promise<boolean>}
+ */
+export function confirmResetExtensionSettingsDialog(parentWindow, displayName, uuid, {tracker = null} = {}) {
+    return new Promise(resolve => {
+        const scope = tracker ? tracker.createScope() : new ResourceTracker();
+        const heading = `Reset "${displayName}" Settings?`;
+        const body =
+            `This will restore all local settings for ${uuid} back to their default values. ` +
+            'Custom preferences and shortcuts for this extension will be cleared.';
+
+        let settled = false;
+        const finish = confirmed => {
+            if (settled)
+                return;
+            settled = true;
+            scope.dispose();
+            resolve(Boolean(confirmed));
+        };
+        scope.addCleanup(() => {
+            if (!settled) {
+                settled = true;
+                resolve(false);
+            }
+        });
+
+        if (Adw.AlertDialog) {
+            const dialog = new Adw.AlertDialog({
+                heading,
+                body,
+                body_use_markup: false,
+            });
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('reset', 'Reset');
+            dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.set_default_response('cancel');
+            dialog.set_close_response('cancel');
+            scope.connect(dialog, 'response', (_dlg, response) => {
+                finish(response === 'reset');
+            });
+            dialog.present(parentWindow);
+            return;
+        }
+
+        const dialog = new Adw.MessageDialog({
+            transient_for: parentWindow,
+            modal: true,
+            heading,
+            body,
+            body_use_markup: false,
+        });
+        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('reset', 'Reset');
+        dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+        dialog.set_default_response('cancel');
+        dialog.set_close_response('cancel');
+        scope.connect(dialog, 'response', (_dlg, response) => {
+            finish(response === 'reset');
+        });
+        dialog.present();
+    });
+}
+
+/**
  * Presents a scrollable monospace output dialog when `scripts/check.sh` fails.
  *
  * @param {Gtk.Window} parentWindow

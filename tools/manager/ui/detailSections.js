@@ -15,6 +15,7 @@ import Pango from 'gi://Pango';
 import {
     resolveExtensionSecurityNotice,
     resolvePrefsAvailability,
+    resolveResetSettingsAvailability,
 } from '../logic/extensionModel.js';
 import {
     applyBadgePill,
@@ -277,6 +278,7 @@ export function syncHeroSection(
  * @param {() => boolean} options.isDetailSwitchSuppressed
  * @param {(ext: object, active: boolean) => void} [options.onToggleExtension]
  * @param {(ext: object) => void} [options.onOpenPrefs]
+ * @param {(ext: object) => void} [options.onResetSettings]
  * @returns {object}
  */
 export function buildControlsSection({
@@ -285,6 +287,7 @@ export function buildControlsSection({
     isDetailSwitchSuppressed,
     onToggleExtension,
     onOpenPrefs,
+    onResetSettings,
     enableSwitchRow = null,
 }) {
     const controlsGroup = new Adw.PreferencesGroup();
@@ -320,11 +323,37 @@ export function buildControlsSection({
     prefsRow.set_activatable_widget(openPrefsBtn);
     controlsGroup.add(prefsRow);
 
+    const resetSettingsRow = new Adw.ActionRow({
+        title: 'Reset Settings to Defaults',
+        subtitle: 'Restore all local extension preferences to their default values.',
+        use_markup: false,
+    });
+    const resetSettingsBtn = new Gtk.Button({
+        label: 'Reset',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['destructive-action', 'nomon-manager-action-btn'],
+    });
+    setButtonAccessibleLabel(
+        resetSettingsBtn,
+        'Reset Settings to Defaults',
+        'Restore all local extension preferences to their default values'
+    );
+    tracker.connect(resetSettingsBtn, 'clicked', () => {
+        const ext = getSelectedExtension();
+        if (ext)
+            onResetSettings?.(ext);
+    });
+    resetSettingsRow.add_suffix(resetSettingsBtn);
+    resetSettingsRow.set_activatable_widget(resetSettingsBtn);
+    controlsGroup.add(resetSettingsRow);
+
     return {
         group: controlsGroup,
         enableSwitchRow: switchRow,
         prefsRow,
         openPrefsBtn,
+        resetSettingsRow,
+        resetSettingsBtn,
     };
 }
 
@@ -386,6 +415,26 @@ export function syncControlsSection(widgets, ext, {
         label: 'Open',
         sensitive: prefsSensitive,
     });
+
+    if (widgets.resetSettingsRow && widgets.resetSettingsBtn) {
+        const displayName = getExtensionDisplayName(ext);
+        const isResetting = Boolean(busyActions?.has('resetSettings'));
+        const resetState = resolveResetSettingsAvailability(ext);
+        const resetSensitive = resetState.sensitive && !isPackageBusy && !isResetting;
+        widgets.resetSettingsRow.subtitle = resetState.subtitle;
+        widgets.resetSettingsRow.sensitive = resetSensitive;
+        setButtonAccessibleLabel(
+            widgets.resetSettingsBtn,
+            displayName ? `Reset Settings to Defaults for ${displayName}` : 'Reset Settings to Defaults',
+            resetState.subtitle
+        );
+        syncButtonState(widgets.resetSettingsBtn, {
+            busy: isResetting,
+            loadingLabel: isResetting ? busyActions.get('resetSettings') : null,
+            label: 'Reset',
+            sensitive: resetSensitive,
+        });
+    }
 }
 
 /**

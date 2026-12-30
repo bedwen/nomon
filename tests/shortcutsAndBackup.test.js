@@ -21,7 +21,12 @@ import {
     test,
 } from './harness.js';
 import {execCommand, readTextFile} from '../shared/async.js';
-import {mergeAndSortExtensions} from '../tools/manager/logic/extensionModel.js';
+import {
+    NOMON_SCHEMA_PREFIX,
+    isValidNomonSchemaId,
+    mergeAndSortExtensions,
+    resolveResetSettingsAvailability,
+} from '../tools/manager/logic/extensionModel.js';
 import {
     MANAGER_SHORTCUTS,
     buildShortcutOverview,
@@ -1427,6 +1432,165 @@ describe('Nomon Manager - SettingsBackupService Async & Compiled Schema Integrat
             await execCommand(['rm', '-rf', tmpDir]);
         }
     });
+
+    test('isValidNomonSchemaId() and resolveResetSettingsAvailability() enforce installed @nomon.local + Nomon schema prefix', () => {
+        assertEqual(NOMON_SCHEMA_PREFIX, 'org.gnome.shell.extensions.nomon-');
+        assertEqual(isValidNomonSchemaId('org.gnome.shell.extensions.nomon-clip'), true);
+        assertEqual(isValidNomonSchemaId('org.gnome.shell.extensions.nomon-island'), true);
+        assertEqual(isValidNomonSchemaId('org.gnome.desktop.interface'), false);
+        assertEqual(isValidNomonSchemaId('org.gnome.shell.extensions.other'), false);
+        assertEqual(isValidNomonSchemaId('org.gnome.shell.extensions.nomon-'), false);
+        assertEqual(isValidNomonSchemaId('org.gnome.shell.extensions.nomon-..bad'), false);
+        assertEqual(isValidNomonSchemaId(''), false);
+        assertEqual(isValidNomonSchemaId(null), false);
+
+        // Uninstalled extension is disabled
+        const uninstalled = resolveResetSettingsAvailability({
+            uuid: 'clip@nomon.local',
+            settingsSchema: 'org.gnome.shell.extensions.nomon-clip',
+            installedOnDisk: false,
+        });
+        assertEqual(uninstalled.sensitive, false);
+
+        // Installed extension without schema or with non-Nomon schema is disabled
+        const noSchema = resolveResetSettingsAvailability({
+            uuid: 'clip@nomon.local',
+            settingsSchema: null,
+            installedOnDisk: true,
+        });
+        assertEqual(noSchema.sensitive, false);
+
+        const systemSchema = resolveResetSettingsAvailability({
+            uuid: 'clip@nomon.local',
+            settingsSchema: 'org.gnome.desktop.interface',
+            installedOnDisk: true,
+        });
+        assertEqual(systemSchema.sensitive, false);
+
+        // Installed @nomon.local extension with valid Nomon schema is enabled
+        const valid = resolveResetSettingsAvailability({
+            uuid: 'clip@nomon.local',
+            settingsSchema: 'org.gnome.shell.extensions.nomon-clip',
+            installedOnDisk: true,
+        });
+        assertEqual(valid.sensitive, true);
+    });
+
+    test('SettingsBackupService.resetExtensionSettings() validates UUID/schema, handles missing schemas, and resets keys atomically', () => {
+        const events = [];
+        const resetKeys = [];
+        let writableKeys = new Set(['auto-paste', 'max-history', 'toggle-clip-shortcut']);
+
+        const mockSchema = {
+            list_keys: () => ['auto-paste', 'max-history', 'toggle-clip-shortcut'],
+        };
+        const mockSettings = {
+            delay: () => events.push('delay'),
+            is_writable: key => writableKeys.has(key),
+            reset: key => {
+                events.push(`reset:${key}`);
+                resetKeys.push(key);
+            },
+            apply: () => events.push('apply'),
+            revert: () => events.push('revert'),
+        };
+
+        let loadCalls = 0;
+        const service = new SettingsBackupService({
+            installBase: '/tmp/nomon-reset-ext-test',
+            loadSchemaFn: schemaId => {
+                loadCalls += 1;
+                if (schemaId === 'org.gnome.shell.extensions.nomon-clip')
+                    return {schema: mockSchema, settings: mockSettings};
+                return null;
+            },
+        });
+
+        // 1. Reject invalid UUIDs without attempting schema load
+        assertEqual(service.resetExtensionSettings('foreign@example.org', 'org.gnome.shell.extensions.nomon-clip').ok, false);
+        assertEqual(service.resetExtensionSettings('../escape@nomon.local', 'org.gnome.shell.extensions.nomon-clip').ok, false);
+        assertEqual(service.resetExtensionSettings('', 'org.gnome.shell.extensions.nomon-clip').ok, false);
+        assertEqual(service.resetExtensionSettings(null, 'org.gnome.shell.extensions.nomon-clip').ok, false);
+        assertEqual(loadCalls, 0, 'invalid UUID must fail before loading schema');
+
+        // 2. Reject non-Nomon and system schemas without attempting schema load
+        assertEqual(service.resetExtensionSettings('clip@nomon.local', 'org.gnome.desktop.interface').ok, false);
+        assertEqual(service.resetExtensionSettings('clip@nomon.local', 'org.gnome.shell').ok, false);
+        assertEqual(service.resetExtensionSettings('clip@nomon.local', 'org.gnome.shell.extensions.other').ok, false);
+        assertEqual(service.resetExtensionSettings('clip@nomon.local', 'org.gnome.shell.extensions.nomon-').ok, false);
+        assertEqual(service.resetExtensionSettings('clip@nomon.local', '').ok, false);
+        assertEqual(loadCalls, 0, 'non-Nomon or system schema must fail before loading schema');
+
+        // 3. Missing schema returns safe error
+        const missingRes = service.resetExtensionSettings('missing@nomon.local', 'org.gnome.shell.extensions.nomon-missing');
+        assertEqual(missingRes.ok, false);
+        assert(missingRes.error.includes('Unable to load local extension schema'), `unexpected error: ${missingRes.error}`);
+
+        // 4. Valid schema resets all keys with delay()/apply() and returns resetCount
+        const okRes = service.resetExtensionSettings('clip@nomon.local', 'org.gnome.shell.extensions.nomon-clip');
+        assertEqual(okRes.ok, true);
+        assertEqual(okRes.uuid, 'clip@nomon.local');
+        assertEqual(okRes.schemaId, 'org.gnome.shell.extensions.nomon-clip');
+        assertEqual(okRes.resetCount, 3);
+        assertEqual(okRes.failedKeys, 0);
+        assertDeepEqual(resetKeys, ['auto-paste', 'max-history', 'toggle-clip-shortcut']);
+        assertDeepEqual(events, [
+            'delay',
+            'reset:auto-paste',
+            'reset:max-history',
+            'reset:toggle-clip-shortcut',
+            'apply',
+        ]);
+
+        // 5. Locked/non-writable keys are counted in failedKeys and trigger revert() when 0 keys reset
+        events.length = 0;
+        resetKeys.length = 0;
+        writableKeys = new Set();
+        const lockedRes = service.resetExtensionSettings('clip@nomon.local', 'org.gnome.shell.extensions.nomon-clip');
+        assertEqual(lockedRes.ok, true);
+        assertEqual(lockedRes.resetCount, 0);
+        assertEqual(lockedRes.failedKeys, 3);
+        assertDeepEqual(events, ['delay', 'revert']);
+    });
+
+    test('SettingsBackupService.resetExtensionSettings() resets mutated keys on a real compiled Inset schema', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-reset-real-schema-XXXXXX');
+        const insetInstallDir = GLib.build_filenamev([tmpDir, 'inset@nomon.local']);
+        const insetSchemasDir = GLib.build_filenamev([insetInstallDir, 'schemas']);
+
+        try {
+            await execCommand(['mkdir', '-p', insetSchemasDir]);
+            await execCommand([
+                'cp',
+                GLib.build_filenamev([REPO_ROOT, 'extensions', 'inset', 'metadata.json']),
+                GLib.build_filenamev([insetInstallDir, 'metadata.json']),
+            ]);
+            await execCommand([
+                'cp',
+                GLib.build_filenamev([REPO_ROOT, 'extensions', 'inset', 'schemas', 'org.gnome.shell.extensions.nomon-inset.gschema.xml']),
+                GLib.build_filenamev([insetSchemasDir, 'org.gnome.shell.extensions.nomon-inset.gschema.xml']),
+            ]);
+            const compileRes = await execCommand(['glib-compile-schemas', insetSchemasDir]);
+            assertEqual(compileRes.ok, true, `glib-compile-schemas failed: ${compileRes.stderr}`);
+
+            const service = new SettingsBackupService({installBase: tmpDir});
+            const schemaId = 'org.gnome.shell.extensions.nomon-inset';
+
+            const settings = service.openExtensionSettings('inset@nomon.local', schemaId);
+            assert(settings !== null, 'should open compiled Inset schema');
+            const defaultTileFill = settings.settings_schema.get_key('tile-fill').get_default_value().deepUnpack();
+            settings.set_strv('tile-fill', ['<Super><Alt>k']);
+            assertDeepEqual(settings.get_strv('tile-fill'), ['<Super><Alt>k']);
+
+            const res = service.resetExtensionSettings('inset@nomon.local', schemaId);
+            assertEqual(res.ok, true, `expected resetExtensionSettings to succeed: ${res.error ?? ''}`);
+            assert(res.resetCount > 0, `expected resetCount > 0, got ${res.resetCount}`);
+            assertEqual(res.failedKeys, 0);
+            assertDeepEqual(settings.get_strv('tile-fill'), defaultTileFill);
+        } finally {
+            await execCommand(['rm', '-rf', tmpDir]);
+        }
+    });
 });
 
 describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
@@ -1756,5 +1920,114 @@ describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
         assert(toasts.some(t => t.includes('Failed to update shortcut')), 'failed shortcut write should show toast');
 
         app._onShutdown();
+    });
+
+    test('NomonManagerApp._handleResetExtensionSettings() requires confirmation, resets settings, toasts result, and refreshes', async () => {
+        const toasts = [];
+        const resetCalls = [];
+        let confirmResult = false;
+        let confirmCalls = 0;
+        let refreshed = 0;
+        let cacheCleared = 0;
+        let serviceResult = {ok: true, uuid: 'clip@nomon.local', schemaId: 'org.gnome.shell.extensions.nomon-clip', resetCount: 5, failedKeys: 0};
+
+        const mockSettingsBackup = {
+            resetExtensionSettings: (uuid, schemaId) => {
+                resetCalls.push({uuid, schemaId});
+                return serviceResult;
+            },
+        };
+
+        const app = new NomonManagerApp(REPO_ROOT, {settingsBackup: mockSettingsBackup});
+        app._refresh = async () => {
+            refreshed += 1;
+        };
+        const origClearCache = app._clearExtensionSettingsCache.bind(app);
+        app._clearExtensionSettingsCache = () => {
+            cacheCleared += 1;
+            origClearCache();
+        };
+        app._window = {
+            confirmResetExtensionSettings: async () => {
+                confirmCalls += 1;
+                return confirmResult;
+            },
+            withActionLoading: async (_key, fn) => fn(),
+            showToast: msg => toasts.push(msg),
+        };
+
+        const ext = {
+            uuid: 'clip@nomon.local',
+            displayName: 'Clip',
+            settingsSchema: 'org.gnome.shell.extensions.nomon-clip',
+            installedOnDisk: true,
+        };
+
+        // 1. Cancelled confirmation performs no reset and no refresh
+        confirmResult = false;
+        await app._handleResetExtensionSettings(ext);
+        assertEqual(confirmCalls, 1);
+        assertEqual(resetCalls.length, 0);
+        assertEqual(refreshed, 0);
+
+        // 2. Confirmed reset invokes service, clears cache, toasts count, and refreshes
+        confirmResult = true;
+        await app._handleResetExtensionSettings(ext);
+        assertEqual(confirmCalls, 2);
+        assertEqual(resetCalls.length, 1);
+        assertEqual(resetCalls[0].uuid, 'clip@nomon.local');
+        assertEqual(resetCalls[0].schemaId, 'org.gnome.shell.extensions.nomon-clip');
+        assertEqual(cacheCleared, 1);
+        assertEqual(refreshed, 1);
+        assert(
+            toasts.some(t => t.includes('Reset 5 settings to defaults for Clip')),
+            `expected success toast, got: ${JSON.stringify(toasts)}`
+        );
+
+        // 3. Service failure surfaces error toast without refreshing
+        serviceResult = {ok: false, error: 'Unable to load local extension schema.'};
+        await app._handleResetExtensionSettings(ext);
+        assertEqual(refreshed, 1);
+        assert(
+            toasts.some(t => t.includes('Failed to reset settings for Clip')),
+            `expected failure toast, got: ${JSON.stringify(toasts)}`
+        );
+
+        // 4. Non-Nomon schema rejected before confirmation dialog
+        await app._handleResetExtensionSettings({
+            uuid: 'clip@nomon.local',
+            displayName: 'Clip',
+            settingsSchema: 'org.gnome.desktop.interface',
+            installedOnDisk: true,
+        });
+        assertEqual(confirmCalls, 3, 'invalid schema must not open confirmation dialog');
+        assert(
+            toasts.some(t => t.includes('no local Nomon schema found')),
+            `expected schema rejection toast, got: ${JSON.stringify(toasts)}`
+        );
+
+        app._onShutdown();
+    });
+
+    test('Detail view and dialog source files wire Reset Settings to Defaults with a11y, destructive style, AlertDialog, and ResourceTracker', async () => {
+        const detailSectionsSrc = await readTextFile(
+            GLib.build_filenamev([REPO_ROOT, 'tools', 'manager', 'ui', 'detailSections.js'])
+        );
+        const dialogsSrc = await readTextFile(
+            GLib.build_filenamev([REPO_ROOT, 'tools', 'manager', 'ui', 'dialogs.js'])
+        );
+        const managerWindowSrc = await readTextFile(
+            GLib.build_filenamev([REPO_ROOT, 'tools', 'manager', 'ui', 'managerWindow.js'])
+        );
+
+        assert(detailSectionsSrc.includes("title: 'Reset Settings to Defaults'"), 'detailSections must render Reset Settings to Defaults row');
+        assert(detailSectionsSrc.includes('destructive-action'), 'reset button must use destructive-action class');
+        assert(detailSectionsSrc.includes('resolveResetSettingsAvailability'), 'detailSections must gate reset row on installed + local Nomon schema');
+        assert(detailSectionsSrc.includes('Reset Settings to Defaults for ${displayName}'), 'reset button must update descriptive accessible label via setButtonAccessibleLabel');
+        assert(dialogsSrc.includes('export function confirmResetExtensionSettingsDialog'), 'dialogs must export confirmResetExtensionSettingsDialog');
+        assert(dialogsSrc.includes("dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE)"), 'reset confirmation dialog must style reset response as destructive');
+        assert(dialogsSrc.includes("scope.connect(dialog, 'response'"), 'reset confirmation dialog must connect response signal via ResourceTracker scope');
+        assert(managerWindowSrc.includes('confirmResetExtensionSettings('), 'managerWindow must expose confirmResetExtensionSettings');
+        assert(managerWindowSrc.includes('onResetExtensionSettings'), 'managerWindow must dispatch onResetExtensionSettings callback');
     });
 });
