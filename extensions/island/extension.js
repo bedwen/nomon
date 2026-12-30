@@ -39,6 +39,7 @@ import {NotificationService} from './services/notificationService.js';
 import {OsdInterceptorService} from './services/osdInterceptorService.js';
 import {PanelController} from './services/panelController.js';
 import {PillSettingsCoordinator} from './services/pillSettingsCoordinator.js';
+import {PowerProfileService} from './services/powerProfileService.js';
 import {SalahExtensionService} from './services/salahExtensionService.js';
 import {ScreenRecordingService} from './services/screenRecordingService.js';
 import {ShelfExtensionService} from './services/shelfExtensionService.js';
@@ -49,6 +50,7 @@ import {ThemeService} from './services/themeService.js';
 import {TopEdgeBarrier} from './services/topEdgeBarrier.js';
 import {UnredirectInhibitor} from './services/unredirectInhibitor.js';
 import {VolumeService} from './services/volumeService.js';
+import {WifiService} from './services/wifiService.js';
 import {WorkspaceService} from './services/workspaceService.js';
 
 import {IslandAnimator} from './ui/animator.js';
@@ -88,6 +90,8 @@ export default class DynamicIslandExtension extends Extension {
         let recordingService = null;
         let volumeService = null;
         let bluetoothService = null;
+        let wifiService = null;
+        let powerProfileService = null;
         let brightnessService = null;
         let dndService = null;
         let nightLightService = null;
@@ -120,6 +124,7 @@ export default class DynamicIslandExtension extends Extension {
 
         const tooltip = new HoverTooltipController(this._tracker);
 
+        let quickControlsSection = null;
         const compactView = new CompactView(this._tracker, {
             tooltip,
             bluetoothIconPath: GLib.build_filenamev([
@@ -142,6 +147,11 @@ export default class DynamicIslandExtension extends Extension {
             onToggleDnd: () => {
                 shell?.cancelHoverTimers();
                 dndService?.toggle();
+            },
+            onWifiClick: () => {
+                shell?.cancelHoverTimers();
+                shell?.setExpanded(true);
+                quickControlsSection?.openWifiDrawer({notify: true});
             },
             onOpenQuickSettings: () => {
                 shell?.cancelHoverTimers();
@@ -271,7 +281,7 @@ export default class DynamicIslandExtension extends Extension {
             ? new ExpandedUnifiedBar(this._tracker, workspaceSection, insetView)
             : workspaceSection;
 
-        const quickControlsSection = new QuickControlsSectionView(this._tracker, {
+        quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
             onBrightnessChange: level => brightnessService?.setLevel(level),
@@ -284,6 +294,18 @@ export default class DynamicIslandExtension extends Extension {
                     : bluetoothService?.disconnectDevice(path)
             ),
             onBluetoothDrawerChanged: () => shell?.relayout(true, 'resize'),
+            onToggleWifiPower: enabled => wifiService?.setEnabled(enabled),
+            onRefreshWifi: () => wifiService?.requestScan(),
+            onSelectWifiNetwork: (connectionPath, apPath) =>
+                wifiService?.activateSavedConnection(connectionPath, apPath),
+            onDisconnectWifi: () => wifiService?.disconnectActive(),
+            onOpenWifiSettings: () => {
+                shell?.setExpanded(false);
+                wifiService?.openWifiSettings();
+            },
+            onWifiDrawerChanged: () => shell?.relayout(true, 'resize'),
+            onSelectPowerProfile: profile => powerProfileService?.setProfile(profile),
+            onPowerProfileDrawerChanged: () => shell?.relayout(true, 'resize'),
         });
         const initialFetchRemoteArt = this._settings.get_boolean('fetch-remote-art');
         const artLoader = new ArtLoader(this._tracker, {
@@ -427,6 +449,8 @@ export default class DynamicIslandExtension extends Extension {
                 if (!visible) {
                     quickControlsSection.collapseOutputDrawer({notify: false});
                     quickControlsSection.collapseBluetoothDrawer({notify: false});
+                    quickControlsSection.collapseWifiDrawer({notify: false});
+                    quickControlsSection.collapsePowerProfileDrawer({notify: false});
                 }
             },
             isInteractionActive: () => mediaCardView.isSeeking(),
@@ -622,6 +646,21 @@ export default class DynamicIslandExtension extends Extension {
                 if (quickControlsSection.updateBluetooth(controlState))
                     shell.relayout(true, 'resize');
             },
+        });
+
+        wifiService = new WifiService(this._tracker, wifiState => {
+            if (compactView.updateWifi(wifiState))
+                shell.relayout(true, 'resize');
+        }, {
+            onControlChange: controlState => {
+                if (quickControlsSection.updateWifi(controlState))
+                    shell.relayout(true, 'resize');
+            },
+        });
+
+        powerProfileService = new PowerProfileService(this._tracker, profileState => {
+            if (quickControlsSection.updatePowerProfile(profileState))
+                shell.relayout(true, 'resize');
         });
 
         new ClockService(this._tracker, clockState => {

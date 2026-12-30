@@ -20,6 +20,19 @@ import {
     preparePairedBluetoothDevices,
 } from '../logic/bluetoothLogic.js';
 import {computeQuickControlsLayout} from '../logic/expandedSectionsLogic.js';
+import {
+    DEFAULT_POWER_PROFILE_ICON,
+    buildPowerProfileToggleAccessibleName,
+    formatPerformanceDegradedReason,
+    preparePowerProfiles,
+    resolvePowerProfileIcon,
+} from '../logic/powerProfileLogic.js';
+import {
+    WIFI_OFFLINE_ICON,
+    buildWifiToggleAccessibleName,
+    prepareWifiNetworks,
+    resolveWifiStatusIcon,
+} from '../logic/wifiLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ROW_HEIGHT = 42;
@@ -37,6 +50,14 @@ export class QuickControlsSectionView {
         onToggleBluetoothPower,
         onToggleBluetoothDevice,
         onBluetoothDrawerChanged,
+        onToggleWifiPower,
+        onRefreshWifi,
+        onSelectWifiNetwork,
+        onDisconnectWifi,
+        onOpenWifiSettings,
+        onWifiDrawerChanged,
+        onSelectPowerProfile,
+        onPowerProfileDrawerChanged,
     }) {
         this._tracker = tracker;
         this._onSelectOutput = onSelectOutput;
@@ -44,6 +65,14 @@ export class QuickControlsSectionView {
         this._onToggleBluetoothPower = onToggleBluetoothPower;
         this._onToggleBluetoothDevice = onToggleBluetoothDevice;
         this._onBluetoothDrawerChanged = onBluetoothDrawerChanged;
+        this._onToggleWifiPower = onToggleWifiPower;
+        this._onRefreshWifi = onRefreshWifi;
+        this._onSelectWifiNetwork = onSelectWifiNetwork;
+        this._onDisconnectWifi = onDisconnectWifi;
+        this._onOpenWifiSettings = onOpenWifiSettings;
+        this._onWifiDrawerChanged = onWifiDrawerChanged;
+        this._onSelectPowerProfile = onSelectPowerProfile;
+        this._onPowerProfileDrawerChanged = onPowerProfileDrawerChanged;
         this._syncingVolume = false;
         this._syncingBrightness = false;
         this._volumeEnabled = true;
@@ -71,6 +100,40 @@ export class QuickControlsSectionView {
         this._btDrawerItemsScope = null;
         this._lastBtKey = '';
 
+        this._wifiControlState = {
+            available: false,
+            hardwareEnabled: true,
+            enabled: false,
+            connected: false,
+            powerPending: false,
+            scanning: false,
+            activeApPath: '',
+            activeSsid: '',
+            strength: 0,
+            iconName: WIFI_OFFLINE_ICON,
+            accessPoints: [],
+            savedConnections: [],
+            pendingApPath: '',
+            pendingConnectionPath: '',
+            disconnectPending: false,
+        };
+        this._wifiNetworks = [];
+        this._wifiDrawerExpanded = false;
+        this._wifiDrawerItemsScope = null;
+        this._lastWifiKey = '';
+
+        this._powerProfileState = {
+            available: false,
+            activeProfile: '',
+            profiles: [],
+            performanceDegraded: '',
+            pendingProfile: '',
+        };
+        this._powerProfiles = [];
+        this._powerProfileDrawerExpanded = false;
+        this._powerProfileDrawerItemsScope = null;
+        this._lastPowerProfileKey = '';
+
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-card nomon-island-quick-row',
             orientation: Clutter.Orientation.VERTICAL,
@@ -81,6 +144,8 @@ export class QuickControlsSectionView {
             this._destroyed = true;
             this._disposeDrawerItems();
             this._disposeBluetoothDrawerItems();
+            this._disposeWifiDrawerItems();
+            this._disposePowerProfileDrawerItems();
         });
 
         this._controlsRow = new St.BoxLayout({
@@ -213,6 +278,40 @@ export class QuickControlsSectionView {
         this._tracker.connect(this._bluetoothToggleBtn, 'clicked', () => this._toggleBluetoothDrawer());
         this._controlsRow.add_child(this._bluetoothToggleBtn);
 
+        // Compact Wi-Fi drawer toggle (auto-hidden when NetworkManager/wireless hardware is absent)
+        this._wifiToggleIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-wifi-toggle-icon',
+            icon_name: WIFI_OFFLINE_ICON,
+        });
+        this._wifiToggleBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-wifi-toggle-btn',
+            accessible_name: 'Show Wi-Fi controls',
+            child: this._wifiToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._wifiToggleBtn, 'clicked', () => this._toggleWifiDrawer());
+        this._controlsRow.add_child(this._wifiToggleBtn);
+
+        // Compact Power Profile drawer toggle (auto-hidden when power-profiles-daemon is absent)
+        this._powerProfileToggleIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-power-profile-toggle-icon',
+            icon_name: DEFAULT_POWER_PROFILE_ICON,
+        });
+        this._powerProfileToggleBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-power-profile-toggle-btn',
+            accessible_name: 'Show power profiles',
+            child: this._powerProfileToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._powerProfileToggleBtn, 'clicked', () => this._togglePowerProfileDrawer());
+        this._controlsRow.add_child(this._powerProfileToggleBtn);
+
         this.actor.add_child(this._controlsRow);
 
         // Collapsible inline audio output device list drawer directly beneath the volume row
@@ -232,6 +331,24 @@ export class QuickControlsSectionView {
             visible: false,
         });
         this.actor.add_child(this._bluetoothDrawer);
+
+        // Collapsible inline Wi-Fi power + visible networks drawer
+        this._wifiDrawer = new St.BoxLayout({
+            style_class: 'nomon-island-audio-drawer nomon-island-wifi-drawer',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+        this.actor.add_child(this._wifiDrawer);
+
+        // Collapsible inline Power Profile selector drawer
+        this._powerProfileDrawer = new St.BoxLayout({
+            style_class: 'nomon-island-audio-drawer nomon-island-power-profile-drawer',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+        this.actor.add_child(this._powerProfileDrawer);
 
         this._syncLayout();
     }
@@ -263,8 +380,14 @@ export class QuickControlsSectionView {
         if (!this._btControlState.hasAdapter)
             return;
 
-        if (!this._bluetoothDrawerExpanded && this._outputDrawerExpanded)
-            this.collapseOutputDrawer({notify: false});
+        if (!this._bluetoothDrawerExpanded) {
+            if (this._outputDrawerExpanded)
+                this.collapseOutputDrawer({notify: false});
+            if (this._wifiDrawerExpanded)
+                this.collapseWifiDrawer({notify: false});
+            if (this._powerProfileDrawerExpanded)
+                this.collapsePowerProfileDrawer({notify: false});
+        }
 
         this._bluetoothDrawerExpanded = !this._bluetoothDrawerExpanded;
         this._bluetoothDrawer.visible = this._bluetoothDrawerExpanded;
@@ -293,13 +416,518 @@ export class QuickControlsSectionView {
         return true;
     }
 
+    _disposeWifiDrawerItems() {
+        if (this._wifiDrawerItemsScope) {
+            this._wifiDrawerItemsScope.dispose();
+            this._wifiDrawerItemsScope = null;
+        }
+        if (isActorAlive(this._wifiDrawer))
+            this._wifiDrawer.destroy_all_children();
+    }
+
+    _syncWifiToggleAccessibleName() {
+        if (!isActorAlive(this._wifiToggleBtn))
+            return;
+        this._wifiToggleBtn.accessible_name = buildWifiToggleAccessibleName({
+            enabled: this._wifiControlState.enabled,
+            expanded: this._wifiDrawerExpanded,
+            connected: this._wifiControlState.connected,
+            activeSsid: this._wifiControlState.activeSsid,
+            strength: this._wifiControlState.strength,
+        });
+    }
+
+    openWifiDrawer({notify = true} = {}) {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return false;
+        if (!this._wifiControlState.available)
+            return false;
+        if (this._wifiDrawerExpanded) {
+            if (this._wifiControlState.enabled)
+                this._onRefreshWifi?.();
+            return false;
+        }
+
+        if (this._outputDrawerExpanded)
+            this.collapseOutputDrawer({notify: false});
+        if (this._bluetoothDrawerExpanded)
+            this.collapseBluetoothDrawer({notify: false});
+        if (this._powerProfileDrawerExpanded)
+            this.collapsePowerProfileDrawer({notify: false});
+
+        this._wifiDrawerExpanded = true;
+        this._wifiDrawer.visible = true;
+        this._wifiToggleBtn.add_style_class_name('nomon-island-wifi-toggle-btn-active');
+        this._syncWifiToggleAccessibleName();
+
+        if (this._wifiControlState.enabled)
+            this._onRefreshWifi?.();
+        if (notify)
+            this._onWifiDrawerChanged?.(true);
+        return true;
+    }
+
+    _toggleWifiDrawer() {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return;
+        if (!this._wifiControlState.available)
+            return;
+
+        if (!this._wifiDrawerExpanded) {
+            this.openWifiDrawer({notify: true});
+            return;
+        }
+        this.collapseWifiDrawer({notify: true});
+    }
+
+    collapseWifiDrawer({notify = false} = {}) {
+        if (!this._wifiDrawerExpanded)
+            return false;
+
+        this._wifiDrawerExpanded = false;
+        if (!this._destroyed && isActorAlive(this._wifiDrawer))
+            this._wifiDrawer.visible = false;
+        if (!this._destroyed && isActorAlive(this._wifiToggleBtn)) {
+            this._wifiToggleBtn.remove_style_class_name('nomon-island-wifi-toggle-btn-active');
+            this._syncWifiToggleAccessibleName();
+        }
+        if (notify)
+            this._onWifiDrawerChanged?.(false);
+        return true;
+    }
+
+    _rebuildWifiDrawer() {
+        if (this._destroyed || !isActorAlive(this._wifiDrawer))
+            return;
+
+        this._disposeWifiDrawerItems();
+        if (!this._wifiControlState.available)
+            return;
+
+        this._wifiDrawerItemsScope = this._tracker.createScope();
+        const enabled = Boolean(this._wifiControlState.enabled);
+        const powerPending = Boolean(this._wifiControlState.powerPending);
+        const scanning = Boolean(this._wifiControlState.scanning);
+
+        const headerRow = new St.BoxLayout({
+            style_class: 'nomon-island-wifi-drawer-header',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        headerRow.add_child(new St.Label({
+            style_class: 'nomon-island-wifi-drawer-title',
+            text: 'Wi-Fi',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+
+        const refreshIcon = new St.Icon({
+            style_class: 'nomon-island-wifi-refresh-icon',
+            icon_name: 'view-refresh-symbolic',
+        });
+        const refreshBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-wifi-refresh-btn',
+            accessible_name: scanning ? 'Scanning for Wi-Fi networks' : 'Refresh Wi-Fi networks',
+            child: refreshIcon,
+            reactive: enabled && !scanning && !powerPending,
+            can_focus: enabled && !scanning && !powerPending,
+            visible: enabled,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._wifiDrawerItemsScope.connect(refreshBtn, 'clicked', () => {
+            if (this._wifiControlState.enabled && !this._wifiControlState.scanning)
+                this._onRefreshWifi?.();
+        });
+        headerRow.add_child(refreshBtn);
+
+        const powerBtn = new St.Button({
+            style_class: enabled
+                ? 'nomon-island-wifi-power-btn nomon-island-wifi-power-btn-active'
+                : 'nomon-island-wifi-power-btn',
+            label: powerPending ? '…' : (enabled ? 'On' : 'Off'),
+            accessible_name: powerPending
+                ? 'Wi-Fi power change pending'
+                : (enabled ? 'Turn Wi-Fi off' : 'Turn Wi-Fi on'),
+            reactive: !powerPending,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._wifiDrawerItemsScope.connect(powerBtn, 'clicked', () => {
+            if (!this._wifiControlState.powerPending)
+                this._onToggleWifiPower?.(!this._wifiControlState.enabled);
+        });
+        headerRow.add_child(powerBtn);
+        this._wifiDrawer.add_child(headerRow);
+
+        if (!enabled) {
+            this._wifiDrawer.add_child(new St.Label({
+                style_class: 'nomon-island-wifi-empty-label',
+                text: 'Wi-Fi is off',
+                x_expand: true,
+            }));
+            return;
+        }
+
+        if (this._wifiNetworks.length === 0) {
+            this._wifiDrawer.add_child(new St.Label({
+                style_class: 'nomon-island-wifi-empty-label',
+                text: scanning ? 'Scanning for networks…' : 'No Wi-Fi networks found',
+                x_expand: true,
+            }));
+            return;
+        }
+
+        const visibleNetworks = this._wifiNetworks.slice(0, 8);
+        for (const network of visibleNetworks) {
+            const rowContent = new St.BoxLayout({
+                style_class: 'nomon-island-audio-device-row',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            rowContent.add_child(new St.Icon({
+                style_class: 'nomon-island-audio-device-icon',
+                icon_name: network.iconName,
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+            const nameLabel = new St.Label({
+                style_class: 'nomon-island-audio-device-label',
+                text: network.ssid,
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            rowContent.add_child(nameLabel);
+
+            if (network.protected && !network.active) {
+                rowContent.add_child(new St.Icon({
+                    style_class: 'nomon-island-wifi-lock-icon',
+                    icon_name: 'network-wireless-encrypted-symbolic',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            }
+
+            if (network.pending) {
+                rowContent.add_child(new St.Label({
+                    style_class: 'nomon-island-wifi-pending-label',
+                    text: '…',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            } else if (network.active) {
+                rowContent.add_child(new St.Icon({
+                    style_class: 'nomon-island-audio-device-check',
+                    icon_name: 'object-select-symbolic',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            }
+
+            const btn = new St.Button({
+                style_class: network.active
+                    ? 'nomon-island-audio-device-btn nomon-island-audio-device-btn-active'
+                    : 'nomon-island-audio-device-btn',
+                accessible_name: network.accessibleName,
+                child: rowContent,
+                reactive: !network.pending && enabled,
+                can_focus: true,
+                x_expand: true,
+            });
+            this._wifiDrawerItemsScope.connect(btn, 'clicked', () => {
+                if (network.pending || !this._wifiControlState.enabled)
+                    return;
+                if (network.active) {
+                    this._onDisconnectWifi?.();
+                } else if (network.saved && network.savedConnectionPath) {
+                    this._onSelectWifiNetwork?.(network.savedConnectionPath, network.path);
+                } else {
+                    this._onOpenWifiSettings?.();
+                }
+            });
+            this._wifiDrawer.add_child(btn);
+        }
+    }
+
+    updateWifi(controlState = {}) {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return false;
+
+        const available = Boolean(controlState?.available);
+        const hardwareEnabled = controlState?.hardwareEnabled !== false;
+        const enabled = Boolean(available && controlState?.enabled);
+        const connected = Boolean(enabled && controlState?.connected);
+        const powerPending = Boolean(controlState?.powerPending);
+        const scanning = Boolean(controlState?.scanning);
+        const activeApPath = typeof controlState?.activeApPath === 'string' ? controlState.activeApPath : '';
+        const activeSsid = typeof controlState?.activeSsid === 'string' ? controlState.activeSsid : '';
+        const strength = Number(controlState?.strength) || 0;
+        const pendingApPath = typeof controlState?.pendingApPath === 'string' ? controlState.pendingApPath : '';
+        const pendingConnectionPath = typeof controlState?.pendingConnectionPath === 'string'
+            ? controlState.pendingConnectionPath
+            : '';
+        const disconnectPending = Boolean(controlState?.disconnectPending);
+
+        const networks = enabled
+            ? prepareWifiNetworks(controlState?.accessPoints ?? [], {
+                activeApPath,
+                activeSsid,
+                savedConnections: controlState?.savedConnections ?? [],
+                pendingApPath,
+                pendingConnectionPath,
+            })
+            : [];
+
+        const prevRowCount = Math.min(8, this._wifiNetworks.length);
+        const nextRowCount = Math.min(8, networks.length);
+        this._wifiControlState = {
+            available,
+            hardwareEnabled,
+            enabled,
+            connected,
+            powerPending,
+            scanning,
+            activeApPath,
+            activeSsid,
+            strength,
+            iconName: controlState?.iconName || resolveWifiStatusIcon({
+                available,
+                enabled,
+                connected,
+                strength,
+            }),
+            accessPoints: Array.isArray(controlState?.accessPoints) ? controlState.accessPoints : [],
+            savedConnections: Array.isArray(controlState?.savedConnections) ? controlState.savedConnections : [],
+            pendingApPath,
+            pendingConnectionPath,
+            disconnectPending,
+        };
+        this._wifiNetworks = networks;
+
+        this._wifiToggleBtn.visible = available;
+        this._wifiToggleBtn.reactive = available;
+        this._wifiToggleBtn.can_focus = available;
+        this._wifiToggleIcon.icon_name = this._wifiControlState.iconName;
+        this._syncWifiToggleAccessibleName();
+
+        let layoutChanged = false;
+        if (!available && this._wifiDrawerExpanded)
+            layoutChanged = this.collapseWifiDrawer({notify: false});
+
+        const wifiKey = `${available ? 1 : 0}|${enabled ? 1 : 0}|${powerPending ? 1 : 0}|${scanning ? 1 : 0}|` +
+            networks.slice(0, 8).map(n =>
+                `${n.path}:${n.ssid}:${n.strength}:${n.active ? 1 : 0}:${n.saved ? 1 : 0}:${n.protected ? 1 : 0}:${n.pending ? 1 : 0}`
+            ).join(';');
+        if (wifiKey !== this._lastWifiKey) {
+            this._lastWifiKey = wifiKey;
+            this._rebuildWifiDrawer();
+            if (this._wifiDrawerExpanded && prevRowCount !== nextRowCount)
+                layoutChanged = true;
+        }
+
+        if (this._syncLayout())
+            layoutChanged = true;
+        return layoutChanged;
+    }
+
+    _disposePowerProfileDrawerItems() {
+        if (this._powerProfileDrawerItemsScope) {
+            this._powerProfileDrawerItemsScope.dispose();
+            this._powerProfileDrawerItemsScope = null;
+        }
+        if (isActorAlive(this._powerProfileDrawer))
+            this._powerProfileDrawer.destroy_all_children();
+    }
+
+    _syncPowerProfileToggleAccessibleName() {
+        if (!isActorAlive(this._powerProfileToggleBtn))
+            return;
+        this._powerProfileToggleBtn.accessible_name = buildPowerProfileToggleAccessibleName({
+            activeProfile: this._powerProfileState.activeProfile,
+            expanded: this._powerProfileDrawerExpanded,
+            degradedReason: this._powerProfileState.performanceDegraded,
+        });
+    }
+
+    _togglePowerProfileDrawer() {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return;
+        if (!this._powerProfileState.available || this._powerProfiles.length === 0)
+            return;
+
+        if (!this._powerProfileDrawerExpanded) {
+            if (this._outputDrawerExpanded)
+                this.collapseOutputDrawer({notify: false});
+            if (this._bluetoothDrawerExpanded)
+                this.collapseBluetoothDrawer({notify: false});
+            if (this._wifiDrawerExpanded)
+                this.collapseWifiDrawer({notify: false});
+        }
+
+        this._powerProfileDrawerExpanded = !this._powerProfileDrawerExpanded;
+        this._powerProfileDrawer.visible = this._powerProfileDrawerExpanded;
+        if (this._powerProfileDrawerExpanded)
+            this._powerProfileToggleBtn.add_style_class_name('nomon-island-power-profile-toggle-btn-active');
+        else
+            this._powerProfileToggleBtn.remove_style_class_name('nomon-island-power-profile-toggle-btn-active');
+
+        this._syncPowerProfileToggleAccessibleName();
+        this._onPowerProfileDrawerChanged?.(this._powerProfileDrawerExpanded);
+    }
+
+    collapsePowerProfileDrawer({notify = false} = {}) {
+        if (!this._powerProfileDrawerExpanded)
+            return false;
+
+        this._powerProfileDrawerExpanded = false;
+        if (!this._destroyed && isActorAlive(this._powerProfileDrawer))
+            this._powerProfileDrawer.visible = false;
+        if (!this._destroyed && isActorAlive(this._powerProfileToggleBtn)) {
+            this._powerProfileToggleBtn.remove_style_class_name('nomon-island-power-profile-toggle-btn-active');
+            this._syncPowerProfileToggleAccessibleName();
+        }
+        if (notify)
+            this._onPowerProfileDrawerChanged?.(false);
+        return true;
+    }
+
+    _rebuildPowerProfileDrawer() {
+        if (this._destroyed || !isActorAlive(this._powerProfileDrawer))
+            return;
+
+        this._disposePowerProfileDrawerItems();
+        if (!this._powerProfileState.available || this._powerProfiles.length === 0)
+            return;
+
+        this._powerProfileDrawerItemsScope = this._tracker.createScope();
+        const hasPending = Boolean(this._powerProfileState.pendingProfile);
+
+        for (const profile of this._powerProfiles) {
+            const rowContent = new St.BoxLayout({
+                style_class: 'nomon-island-audio-device-row',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            rowContent.add_child(new St.Icon({
+                style_class: 'nomon-island-audio-device-icon',
+                icon_name: profile.iconName,
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+            const nameLabel = new St.Label({
+                style_class: 'nomon-island-audio-device-label',
+                text: profile.label,
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            rowContent.add_child(nameLabel);
+
+            if (profile.pending) {
+                rowContent.add_child(new St.Label({
+                    style_class: 'nomon-island-power-profile-pending-label',
+                    text: '…',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            } else if (profile.active) {
+                rowContent.add_child(new St.Icon({
+                    style_class: 'nomon-island-audio-device-check',
+                    icon_name: 'object-select-symbolic',
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+            }
+
+            const btn = new St.Button({
+                style_class: profile.active
+                    ? 'nomon-island-audio-device-btn nomon-island-audio-device-btn-active'
+                    : 'nomon-island-audio-device-btn',
+                accessible_name: profile.accessibleName,
+                child: rowContent,
+                reactive: !hasPending,
+                can_focus: true,
+                x_expand: true,
+            });
+            this._powerProfileDrawerItemsScope.connect(btn, 'clicked', () => {
+                if (this._powerProfileState.pendingProfile)
+                    return;
+                if (!profile.active)
+                    this._onSelectPowerProfile?.(profile.id);
+                this.collapsePowerProfileDrawer({notify: true});
+            });
+            this._powerProfileDrawer.add_child(btn);
+        }
+
+        const degradedText = formatPerformanceDegradedReason(
+            this._powerProfileState.performanceDegraded
+        );
+        if (degradedText) {
+            this._powerProfileDrawer.add_child(new St.Label({
+                style_class: 'nomon-island-power-profile-degraded-label',
+                text: degradedText,
+                x_expand: true,
+            }));
+        }
+    }
+
+    updatePowerProfile(state = {}) {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return false;
+
+        const activeProfile = typeof state?.activeProfile === 'string' ? state.activeProfile : '';
+        const pendingProfile = typeof state?.pendingProfile === 'string' ? state.pendingProfile : '';
+        const performanceDegraded = typeof state?.performanceDegraded === 'string'
+            ? state.performanceDegraded
+            : '';
+        const prepared = preparePowerProfiles(state?.profiles ?? [], {
+            activeProfile,
+            pendingProfile,
+        });
+        const available = Boolean(state?.available) && prepared.length > 0;
+
+        const prevRowCount = this._powerProfiles.length +
+            (formatPerformanceDegradedReason(this._powerProfileState.performanceDegraded) ? 1 : 0);
+        const nextRowCount = prepared.length +
+            (formatPerformanceDegradedReason(performanceDegraded) ? 1 : 0);
+
+        this._powerProfileState = {
+            available,
+            activeProfile,
+            profiles: prepared.map(p => p.id),
+            performanceDegraded,
+            pendingProfile,
+        };
+        this._powerProfiles = prepared;
+
+        this._powerProfileToggleBtn.visible = available;
+        this._powerProfileToggleBtn.reactive = available;
+        this._powerProfileToggleBtn.can_focus = available;
+        this._powerProfileToggleIcon.icon_name = resolvePowerProfileIcon(activeProfile);
+        this._syncPowerProfileToggleAccessibleName();
+
+        let layoutChanged = false;
+        if (!available && this._powerProfileDrawerExpanded)
+            layoutChanged = this.collapsePowerProfileDrawer({notify: false});
+
+        const key = `${available ? 1 : 0}|${activeProfile}|${pendingProfile}|${performanceDegraded}|` +
+            prepared.map(p => `${p.id}:${p.active ? 1 : 0}:${p.pending ? 1 : 0}`).join(';');
+        if (key !== this._lastPowerProfileKey) {
+            this._lastPowerProfileKey = key;
+            this._rebuildPowerProfileDrawer();
+            if (this._powerProfileDrawerExpanded && prevRowCount !== nextRowCount)
+                layoutChanged = true;
+        }
+
+        if (this._syncLayout())
+            layoutChanged = true;
+        return layoutChanged;
+    }
+
     collapseDrawers({notify = false} = {}) {
         const audioCollapsed = this.collapseOutputDrawer({notify: false});
         const btCollapsed = this.collapseBluetoothDrawer({notify: false});
-        const changed = audioCollapsed || btCollapsed;
+        const wifiCollapsed = this.collapseWifiDrawer({notify: false});
+        const powerCollapsed = this.collapsePowerProfileDrawer({notify: false});
+        const changed = audioCollapsed || btCollapsed || wifiCollapsed || powerCollapsed;
         if (changed && notify) {
             this._onOutputDrawerChanged?.(false);
             this._onBluetoothDrawerChanged?.(false);
+            this._onWifiDrawerChanged?.(false);
+            this._onPowerProfileDrawerChanged?.(false);
         }
         return changed;
     }
@@ -475,8 +1103,14 @@ export class QuickControlsSectionView {
         if (!this._volumeEnabled || this._outputs.length < 2)
             return;
 
-        if (!this._outputDrawerExpanded && this._bluetoothDrawerExpanded)
-            this.collapseBluetoothDrawer({notify: false});
+        if (!this._outputDrawerExpanded) {
+            if (this._bluetoothDrawerExpanded)
+                this.collapseBluetoothDrawer({notify: false});
+            if (this._wifiDrawerExpanded)
+                this.collapseWifiDrawer({notify: false});
+            if (this._powerProfileDrawerExpanded)
+                this.collapsePowerProfileDrawer({notify: false});
+        }
 
         this._outputDrawerExpanded = !this._outputDrawerExpanded;
         this._outputDrawer.visible = this._outputDrawerExpanded;
@@ -580,7 +1214,10 @@ export class QuickControlsSectionView {
         if (!layout.showVolume && this._outputDrawerExpanded)
             drawerCollapsed = this.collapseOutputDrawer({notify: false});
 
-        const visible = layout.visible || this._btControlState.hasAdapter;
+        const visible = layout.visible ||
+            this._btControlState.hasAdapter ||
+            this._wifiControlState.available ||
+            this._powerProfileState.available;
         const changed =
             this.actor.visible !== visible ||
             this._volumeGroup.visible !== layout.showVolume ||
@@ -701,6 +1338,15 @@ export class QuickControlsSectionView {
         } else if (this._bluetoothDrawerExpanded && this._bluetoothDrawer.visible) {
             const btRows = Math.max(1, this._btPairedDevices.length) + 1;
             fallback += FALLBACK_DRAWER_HEADER_GAP + btRows * FALLBACK_DRAWER_ITEM_HEIGHT;
+        } else if (this._wifiDrawerExpanded && this._wifiDrawer.visible) {
+            const wifiRows = Math.max(1, Math.min(8, this._wifiNetworks.length)) + 1;
+            fallback += FALLBACK_DRAWER_HEADER_GAP + wifiRows * FALLBACK_DRAWER_ITEM_HEIGHT;
+        } else if (this._powerProfileDrawerExpanded && this._powerProfileDrawer.visible) {
+            const degradedExtra = formatPerformanceDegradedReason(
+                this._powerProfileState.performanceDegraded
+            ) ? 1 : 0;
+            const ppRows = Math.max(1, this._powerProfiles.length) + degradedExtra;
+            fallback += FALLBACK_DRAWER_HEADER_GAP + ppRows * FALLBACK_DRAWER_ITEM_HEIGHT;
         }
         return measurePreferredHeight(this.actor, fallback, {forWidth});
     }

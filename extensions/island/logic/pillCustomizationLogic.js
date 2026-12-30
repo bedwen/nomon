@@ -83,6 +83,15 @@ export const PILL_ITEM_DEFINITIONS = Object.freeze([
         approxWidth: 26,
     }),
     Object.freeze({
+        id: 'wifi',
+        label: 'Wi-Fi',
+        shortLabel: 'Wi-Fi',
+        iconName: 'network-wireless-signal-excellent-symbolic',
+        description: 'Live Wi-Fi status icon (click to open Wi-Fi drawer)',
+        interactive: true,
+        approxWidth: 26,
+    }),
+    Object.freeze({
         id: 'settings',
         label: 'Quick Settings',
         shortLabel: 'Settings',
