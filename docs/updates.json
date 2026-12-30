@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Clip",
+    "description": "Improved preview formatting and added per-item preview caching for noticeably faster preview navigation across large clipboard entries.",
+    "pr": 140
+  },
+  {
+    "date": "2026-12-30",
     "title": "Manager",
     "description": "Added centralized Appearance and theme customization (Ctrl+,) with GNOME theme sync for light/dark mode, neutral surfaces, and system accent colors, plus surface presets, accent swatches, custom hex pickers, and live sync across Manager, Focus, Island, and extension overlays."
   },
