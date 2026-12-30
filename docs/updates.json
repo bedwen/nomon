@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Clip",
+    "description": "Press Shift+Enter to invert auto-paste for a single selection, and use the preview panel's quick transform bar to trim, collapse to one line, or change text case on existing clipboard items.",
+    "pr": 164
+  },
+  {
+    "date": "2026-12-30",
     "title": "Touchpad",
     "description": "Touchpad sessions now update HUD indicators only when actions trigger, skip background HUD work when the overlay is hidden, cache custom shortcut metadata, and coalesce high-rate pointer motion for smoother frame pacing.",
     "pr": 161
