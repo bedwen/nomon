@@ -46,6 +46,7 @@ import {
     syncSecurityNoticeSection,
 } from './detailSections.js';
 import {
+    confirmResetExtensionSettingsDialog,
     confirmSettingsImportDialog,
     confirmUninstallDialog,
     copyTextToClipboard,
@@ -244,6 +245,14 @@ export class NomonManagerWindow {
                     detail: 'Opening extension preferences…',
                 };
             }
+            if (actions.has('resetSettings')) {
+                const label = actions.get('resetSettings') || 'Resetting…';
+                return {
+                    action: 'resetSettings',
+                    label,
+                    detail: 'Resetting extension settings to defaults…',
+                };
+            }
         }
 
         if (this._pendingToggles?.has(uuid)) {
@@ -263,7 +272,7 @@ export class NomonManagerWindow {
      * Sets or clears a per-extension async action busy state and refreshes affected widgets.
      *
      * @param {string} uuid
-     * @param {'install'|'uninstall'|'prefs'} actionKey
+     * @param {'install'|'uninstall'|'prefs'|'resetSettings'} actionKey
      * @param {boolean} busy
      * @param {string|null} [loadingLabel=null]
      */
@@ -449,7 +458,10 @@ export class NomonManagerWindow {
 
     async withActionLoading(actionKey, fn, loadingLabel = null, {uuid = null} = {}) {
         const isPerExtensionAction =
-            actionKey === 'install' || actionKey === 'uninstall' || actionKey === 'prefs';
+            actionKey === 'install' ||
+            actionKey === 'uninstall' ||
+            actionKey === 'prefs' ||
+            actionKey === 'resetSettings';
         if (uuid && isPerExtensionAction) {
             this.setExtensionActionBusy(uuid, actionKey, true, loadingLabel);
             try {
@@ -505,6 +517,12 @@ export class NomonManagerWindow {
 
     confirmUninstall(displayName, uuid, {inRepo = true} = {}) {
         return confirmUninstallDialog(this._window, displayName, uuid, {inRepo});
+    }
+
+    confirmResetExtensionSettings(displayName, uuid) {
+        return confirmResetExtensionSettingsDialog(this._window, displayName, uuid, {
+            tracker: this._tracker,
+        });
     }
 
     showCheckFailureDialog(output) {
@@ -844,6 +862,9 @@ export class NomonManagerWindow {
         const candidates = [
             this._enableSwitchRow?.sensitive ? this._enableSwitchRow : null,
             this._openPrefsBtn?.sensitive ? this._openPrefsBtn : null,
+            this._resetSettingsRow?.sensitive && this._resetSettingsBtn?.sensitive
+                ? this._resetSettingsBtn
+                : null,
             this._repoGroup?.visible && this._installRow?.visible !== false && this._installBtn?.sensitive
                 ? this._installBtn
                 : null,
@@ -990,10 +1011,13 @@ export class NomonManagerWindow {
             isDetailSwitchSuppressed: () => this._suppressDetailSwitch,
             onToggleExtension: (ext, active) => this._callbacks.onToggleExtension?.(ext, active),
             onOpenPrefs: ext => this._callbacks.onOpenPrefs?.(ext),
+            onResetSettings: ext => this._callbacks.onResetExtensionSettings?.(ext),
             enableSwitchRow: this._enableSwitchRow,
         });
         this._prefsRow = controls.prefsRow;
         this._openPrefsBtn = controls.openPrefsBtn;
+        this._resetSettingsRow = controls.resetSettingsRow;
+        this._resetSettingsBtn = controls.resetSettingsBtn;
         const logs = buildLogsRow({
             tracker: this._tracker,
             getSelectedExtension,
@@ -1123,7 +1147,7 @@ export class NomonManagerWindow {
         if (!this._extensionBusyActions)
             return false;
         for (const actions of this._extensionBusyActions.values()) {
-            if (actions?.has('install') || actions?.has('uninstall'))
+            if (actions?.has('install') || actions?.has('uninstall') || actions?.has('resetSettings'))
                 return true;
         }
         return false;
@@ -1274,6 +1298,8 @@ export class NomonManagerWindow {
             enableSwitchRow: this._enableSwitchRow,
             prefsRow: this._prefsRow,
             openPrefsBtn: this._openPrefsBtn,
+            resetSettingsRow: this._resetSettingsRow,
+            resetSettingsBtn: this._resetSettingsBtn,
         }, ext, {
             shellConnected: this._shellConnected,
             busyState,
@@ -1397,6 +1423,8 @@ export class NomonManagerWindow {
             return this._errorCopyDiagBtn;
         case 'prefs':
             return this._openPrefsBtn;
+        case 'resetSettings':
+            return this._resetSettingsBtn;
         case 'install':
             return this._installBtn;
         case 'uninstall':

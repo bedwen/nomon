@@ -9,6 +9,8 @@
 
 export const NOMON_UUID_SUFFIX = '@nomon.local';
 export const NOMON_UUID_PATTERN = /^[a-z0-9][a-z0-9._-]*@nomon\.local$/i;
+export const NOMON_SCHEMA_PREFIX = 'org.gnome.shell.extensions.nomon-';
+export const NOMON_SCHEMA_ID_PATTERN = /^org\.gnome\.shell\.extensions\.nomon-[a-z0-9][a-z0-9._-]*$/i;
 export const VALID_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export const SIDEBAR_FILTERS = Object.freeze([
@@ -242,6 +244,24 @@ export function isNomonUuid(uuid) {
         return false;
 
     return isValidNomonUuid(uuid.trim());
+}
+
+/**
+ * Strictly validates a local Nomon extension GSettings schema ID.
+ * Rejects system schemas, non-Nomon extension schemas, empty suffixes, and traversal sequences.
+ *
+ * @param {string|null|undefined} schemaId
+ * @returns {boolean}
+ */
+export function isValidNomonSchemaId(schemaId) {
+    if (typeof schemaId !== 'string')
+        return false;
+
+    const trimmed = schemaId.trim();
+    if (!trimmed.startsWith(NOMON_SCHEMA_PREFIX) || trimmed.includes('..'))
+        return false;
+
+    return NOMON_SCHEMA_ID_PATTERN.test(trimmed);
 }
 
 /**
@@ -566,6 +586,34 @@ export function resolvePrefsAvailability(extension, {shellConnected = false} = {
     return {
         sensitive: true,
         subtitle: 'Open the native GTK 4 preferences window via GNOME Shell.',
+    };
+}
+
+/**
+ * Computes "Reset Settings to Defaults" row sensitivity and helper subtitle for an extension.
+ * Enabled only when the extension is installed on disk and has a valid local Nomon schema.
+ *
+ * @param {object} extension Normalized extension model.
+ * @returns {{sensitive: boolean, subtitle: string}}
+ */
+export function resolveResetSettingsAvailability(extension) {
+    if (!extension?.installedOnDisk) {
+        return {
+            sensitive: false,
+            subtitle: 'Install this extension first to reset its settings.',
+        };
+    }
+
+    if (!isValidNomonUuid(extension.uuid) || !isValidNomonSchemaId(extension.settingsSchema)) {
+        return {
+            sensitive: false,
+            subtitle: 'This extension does not have a local Nomon settings schema.',
+        };
+    }
+
+    return {
+        sensitive: true,
+        subtitle: 'Restore all local extension preferences to their default values.',
     };
 }
 

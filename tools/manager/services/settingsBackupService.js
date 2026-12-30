@@ -13,7 +13,9 @@ import GLib from 'gi://GLib';
 
 import {mapWithConcurrency, readTextFile, writeTextFile} from '../../../shared/async.js';
 import {
+    NOMON_SCHEMA_PREFIX,
     formatManagerDisplayName,
+    isValidNomonSchemaId,
     isValidNomonUuid,
 } from '../logic/extensionModel.js';
 import {
@@ -33,7 +35,7 @@ import {INSTALL_BASE} from './shellDbusService.js';
 
 export const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
 export const DEFAULT_INSPECT_CONCURRENCY = 6;
-const NOMON_SCHEMA_PREFIX = 'org.gnome.shell.extensions.nomon-';
+export {NOMON_SCHEMA_PREFIX};
 
 /**
  * Extracts a normalized range/enum constraint descriptor from a GSettings schema key.
@@ -184,6 +186,71 @@ export class SettingsBackupService {
             return null;
         const loaded = this._loadSchema(schemaId, schemaDir);
         return loaded?.settings ?? null;
+    }
+
+    /**
+     * Resets all writable GSettings keys in a local `@nomon.local` extension schema
+     * back to their schema defaults. Strictly rejects invalid UUIDs and non-Nomon
+     * or system schemas, and batches writes asynchronously via `delay()` / `apply()`.
+     *
+     * @param {string} uuid
+     * @param {string} schemaId
+     * @returns {{ok: true, uuid: string, schemaId: string, resetCount: number, failedKeys: number}|{ok: false, error: string}}
+     */
+    resetExtensionSettings(uuid, schemaId) {
+        if (!isValidNomonUuid(uuid))
+            return {ok: false, error: 'Invalid extension UUID.'};
+
+        const trimmedSchemaId = typeof schemaId === 'string' ? schemaId.trim() : '';
+        if (!isValidNomonSchemaId(trimmedSchemaId))
+            return {ok: false, error: 'Invalid extension schema ID.'};
+
+        const schemaDir = this.getSchemaDir(uuid);
+        if (!schemaDir)
+            return {ok: false, error: 'Unable to locate local extension schema directory.'};
+
+        const loaded = this._loadSchema(trimmedSchemaId, schemaDir);
+        if (!loaded?.schema || !loaded?.settings)
+            return {ok: false, error: 'Unable to load local extension schema.'};
+
+        const {schema, settings} = loaded;
+        if (typeof settings.reset !== 'function')
+            return {ok: false, error: 'Extension settings instance does not support reset.'};
+
+        const keys = typeof schema.list_keys === 'function' ? schema.list_keys() : [];
+        let resetCount = 0;
+        let failedKeys = 0;
+
+        if (typeof settings.delay === 'function')
+            settings.delay();
+
+        for (const key of keys) {
+            try {
+                if (typeof settings.is_writable === 'function' && !settings.is_writable(key)) {
+                    failedKeys += 1;
+                    continue;
+                }
+                settings.reset(key);
+                resetCount += 1;
+            } catch {
+                failedKeys += 1;
+            }
+        }
+
+        if (resetCount > 0) {
+            if (typeof settings.apply === 'function')
+                settings.apply();
+        } else if (typeof settings.revert === 'function') {
+            settings.revert();
+        }
+
+        return {
+            ok: true,
+            uuid,
+            schemaId: trimmedSchemaId,
+            resetCount,
+            failedKeys,
+        };
     }
 
     /**
