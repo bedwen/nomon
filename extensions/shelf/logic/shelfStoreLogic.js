@@ -21,6 +21,7 @@ import {
 } from './shelfItemLogic.js';
 
 const PERSISTENCE_VERSION = 1;
+const MAX_EXPIRY_DELAY_SECONDS = 0x7fffffff;
 
 /**
  * Clamps slot count to the supported [3, 8] range (default 5).
@@ -275,6 +276,100 @@ export function resizeShelfCapacity(currentItems, slotCount) {
     }
 
     return {items, evicted};
+}
+
+/**
+ * Separates expired unpinned shelf items from active items using a wall-clock
+ * TTL threshold. Pinned items are never expired, `ttlMs <= 0` disables
+ * expiration completely, and backwards clock skew (`nowMs < item.createdAt`)
+ * never triggers early expiration.
+ *
+ * @param {Array<object>} items
+ * @param {object} [options]
+ * @param {number} [options.nowMs]
+ * @param {number} [options.ttlMs]
+ * @returns {{items: Array<object>, expired: Array<object>}}
+ */
+export function pruneExpiredShelfItems(items, {nowMs, ttlMs} = {}) {
+    const list = Array.isArray(items) ? items : [];
+    if (
+        typeof ttlMs !== 'number' ||
+        !Number.isFinite(ttlMs) ||
+        ttlMs <= 0 ||
+        typeof nowMs !== 'number' ||
+        !Number.isFinite(nowMs)
+    ) {
+        return {
+            items: list.map(item => (item && typeof item === 'object' ? {...item} : item)),
+            expired: [],
+        };
+    }
+
+    const kept = [];
+    const expired = [];
+    for (const item of list) {
+        if (!item || typeof item !== 'object')
+            continue;
+        if (item.pinned === true) {
+            kept.push({...item});
+            continue;
+        }
+        if (typeof item.createdAt !== 'number' || !Number.isFinite(item.createdAt)) {
+            kept.push({...item});
+            continue;
+        }
+        const ageMs = nowMs - item.createdAt;
+        if (ageMs >= ttlMs)
+            expired.push({...item});
+        else
+            kept.push({...item});
+    }
+
+    return {items: kept, expired};
+}
+
+/**
+ * Computes the positive integer delay in seconds (at least 1s) until the next
+ * unpinned shelf item expires, or `null` when expiration is disabled (`ttlMs <= 0`)
+ * or when no unpinned items with a valid `createdAt` timestamp exist.
+ *
+ * @param {Array<object>} items
+ * @param {object} [options]
+ * @param {number} [options.nowMs]
+ * @param {number} [options.ttlMs]
+ * @returns {number|null}
+ */
+export function computeNextExpiryDelaySeconds(items, {nowMs, ttlMs} = {}) {
+    if (
+        !Array.isArray(items) ||
+        items.length === 0 ||
+        typeof ttlMs !== 'number' ||
+        !Number.isFinite(ttlMs) ||
+        ttlMs <= 0 ||
+        typeof nowMs !== 'number' ||
+        !Number.isFinite(nowMs)
+    ) {
+        return null;
+    }
+
+    let minRemainingMs = Infinity;
+    for (const item of items) {
+        if (!item || typeof item !== 'object' || item.pinned === true)
+            continue;
+        if (typeof item.createdAt !== 'number' || !Number.isFinite(item.createdAt))
+            continue;
+        const remainingMs = ttlMs - (nowMs - item.createdAt);
+        if (remainingMs < minRemainingMs)
+            minRemainingMs = remainingMs;
+    }
+
+    if (!Number.isFinite(minRemainingMs))
+        return null;
+
+    if (minRemainingMs <= 0)
+        return 1;
+
+    return Math.min(MAX_EXPIRY_DELAY_SECONDS, Math.max(1, Math.ceil(minRemainingMs / 1000)));
 }
 
 /**
