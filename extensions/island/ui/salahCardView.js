@@ -48,7 +48,7 @@ export class SalahCardView {
             this._destroyed = true;
         });
 
-        // Header row: Hijri date (left) + countdown (right)
+        // Header row: Hijri date (left) + Qibla badge + countdown (right)
         this._header = new St.BoxLayout({
             style_class: 'nomon-island-salah-header',
             x_expand: true,
@@ -62,6 +62,14 @@ export class SalahCardView {
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._header.add_child(this._hijriLabel);
+
+        this._qiblaLabel = new St.Label({
+            style_class: 'nomon-island-salah-countdown nomon-island-salah-qibla',
+            text: '',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._header.add_child(this._qiblaLabel);
 
         this._countdownLabel = new St.Label({
             style_class: 'nomon-island-salah-countdown',
@@ -187,6 +195,24 @@ export class SalahCardView {
             this._grid.visible = isConfigured;
         if (!isObjectDisposed(this._setupBtn))
             this._setupBtn.visible = !isConfigured;
+
+        const hasQiblaBearing = isConfigured &&
+            typeof state.qiblaBearingDeg === 'number' &&
+            Number.isFinite(state.qiblaBearingDeg);
+        const qiblaCardinal = typeof state.qiblaCardinal === 'string'
+            ? state.qiblaCardinal.trim()
+            : '';
+        const roundedQiblaDeg = hasQiblaBearing
+            ? (((Math.round(state.qiblaBearingDeg) % 360) + 360) % 360)
+            : null;
+        const qiblaText = hasQiblaBearing
+            ? (qiblaCardinal ? `${roundedQiblaDeg}° ${qiblaCardinal}` : `${roundedQiblaDeg}°`)
+            : (isConfigured ? qiblaCardinal : '');
+        if (!isObjectDisposed(this._qiblaLabel)) {
+            this._qiblaLabel.visible = Boolean(qiblaText);
+            if (qiblaText)
+                this._qiblaLabel.text = qiblaText;
+        }
 
         const hasCountdown = isConfigured && Boolean(state.nextPrayerLabel && state.nextPrayerIn);
         if (!isObjectDisposed(this._countdownLabel)) {
