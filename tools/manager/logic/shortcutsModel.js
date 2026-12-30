@@ -136,6 +136,199 @@ const KEY_DISPLAY_LABELS = Object.freeze({
 const STANDALONE_KEY_PATTERN = /^(?:F(?:[1-9]|1[0-9]|2[0-4])|Escape|Print|Pause|Scroll_Lock|Sys_Req|XF86[A-Za-z0-9_]+)$/i;
 const SHORTCUT_KEY_NAME_PATTERN = /(?:^|[-_])(shortcut|keybinding|accel)s?$/i;
 
+const MODIFIER_ONLY_KEY_NAMES = new Set([
+    'control',
+    'control_l',
+    'control_r',
+    'ctrl',
+    'primary',
+    'alt',
+    'alt_l',
+    'alt_r',
+    'super',
+    'super_l',
+    'super_r',
+    'shift',
+    'shift_l',
+    'shift_r',
+    'meta',
+    'meta_l',
+    'meta_r',
+    'hyper',
+    'hyper_l',
+    'hyper_r',
+    'iso_level3_shift',
+    'iso_level5_shift',
+    'caps_lock',
+    'num_lock',
+    'mode_switch',
+]);
+
+/**
+ * Returns true if the given GDK/X11 key name represents a standalone modifier key
+ * that should be ignored while recording a shortcut.
+ *
+ * @param {string|null|undefined} keyName
+ * @returns {boolean}
+ */
+export function isModifierOnlyKeyName(keyName) {
+    if (typeof keyName !== 'string')
+        return false;
+    const trimmed = keyName.trim().toLowerCase();
+    if (!trimmed)
+        return false;
+    return MODIFIER_ONLY_KEY_NAMES.has(trimmed);
+}
+
+/**
+ * Evaluates a captured keyboard event during inline shortcut recording.
+ *
+ * - Standalone modifier keys (`Control`, `Alt`, `Super`, `Shift`, etc.) are ignored
+ *   so listening mode stays active.
+ * - Unmodified `Escape` cancels recording without modifying the binding.
+ * - Unmodified `BackSpace` clears the binding (`[]`).
+ * - Any other combination is validated via `normalizeAccelerator`.
+ *
+ * @param {object} params
+ * @param {string|null|undefined} params.keyName
+ * @param {string[]} [params.modifiers=[]]
+ * @returns {{
+ *   status: 'ignore'|'cancel'|'clear'|'captured'|'invalid',
+ *   action?: 'cancel'|'clear'|'assign',
+ *   reason?: string,
+ *   message?: string,
+ *   accelerator?: string,
+ *   display?: string,
+ *   binding?: ReturnType<typeof normalizeAccelerator>,
+ *   bindings?: string[],
+ * }}
+ */
+export function evaluateCapturedKey({keyName, modifiers = []} = {}) {
+    if (typeof keyName !== 'string' || !keyName.trim()) {
+        return {
+            status: 'ignore',
+            reason: 'empty-key',
+        };
+    }
+
+    const trimmedKey = keyName.trim();
+    if (isModifierOnlyKeyName(trimmedKey)) {
+        return {
+            status: 'ignore',
+            reason: 'modifier-only',
+        };
+    }
+
+    const seenMods = new Set();
+    const cleanModifiers = [];
+    if (Array.isArray(modifiers)) {
+        for (const rawMod of modifiers) {
+            if (typeof rawMod !== 'string')
+                continue;
+            const canonicalMod = MODIFIER_ALIASES[rawMod.trim().toLowerCase()];
+            if (canonicalMod && !seenMods.has(canonicalMod)) {
+                seenMods.add(canonicalMod);
+                cleanModifiers.push(canonicalMod);
+            }
+        }
+    }
+
+    const lowerKey = trimmedKey.toLowerCase();
+    if (cleanModifiers.length === 0) {
+        if (lowerKey === 'escape' || lowerKey === 'esc') {
+            return {
+                status: 'cancel',
+                action: 'cancel',
+            };
+        }
+        if (lowerKey === 'backspace') {
+            return {
+                status: 'clear',
+                action: 'clear',
+                bindings: [],
+            };
+        }
+    }
+
+    const candidate = `${cleanModifiers.map(m => `<${m}>`).join('')}${trimmedKey}`;
+    const normalized = normalizeAccelerator(candidate);
+    if (!normalized) {
+        return {
+            status: 'invalid',
+            reason: 'invalid-accelerator',
+            message: 'Include a modifier key (Super, Ctrl, or Alt) or use a function key.',
+        };
+    }
+
+    return {
+        status: 'captured',
+        action: 'assign',
+        accelerator: normalized.canonical,
+        display: normalized.display,
+        binding: normalized,
+        bindings: [normalized.canonical],
+    };
+}
+
+/**
+ * Computes a live conflict preview for assigning `accelerator` to a specific
+ * extension shortcut (`uuid`, `key`) against an existing shortcut overview model.
+ *
+ * @param {ReturnType<typeof buildShortcutOverview>|null|undefined} overview
+ * @param {object} target
+ * @param {string|null|undefined} target.uuid
+ * @param {string|null|undefined} target.key
+ * @param {string|null|undefined} target.accelerator
+ * @returns {{
+ *   canonical: string|null,
+ *   display: string,
+ *   hasConflict: boolean,
+ *   conflicts: Array<{id: string, uuid: string, ownerTitle: string, key: string, label: string, canonical: string, display: string}>,
+ * }}
+ */
+export function previewShortcutConflicts(overview, {uuid = null, key = null, accelerator = null} = {}) {
+    const normalized = normalizeAccelerator(accelerator);
+    if (!normalized) {
+        return {
+            canonical: null,
+            display: '',
+            hasConflict: false,
+            conflicts: [],
+        };
+    }
+
+    const conflicts = [];
+    const groups = Array.isArray(overview?.groups) ? overview.groups : [];
+    for (const group of groups) {
+        if (!group || group.isManager)
+            continue;
+        const items = Array.isArray(group.items) ? group.items : [];
+        for (const item of items) {
+            if (!item || (item.uuid === uuid && item.key === key))
+                continue;
+            const bindings = Array.isArray(item.normalizedBindings) ? item.normalizedBindings : [];
+            if (bindings.some(b => b?.canonical === normalized.canonical)) {
+                conflicts.push({
+                    id: item.id,
+                    uuid: item.uuid,
+                    ownerTitle: item.ownerTitle,
+                    key: item.key,
+                    label: item.label,
+                    canonical: normalized.canonical,
+                    display: normalized.display,
+                });
+            }
+        }
+    }
+
+    return {
+        canonical: normalized.canonical,
+        display: normalized.display,
+        hasConflict: conflicts.length > 0,
+        conflicts,
+    };
+}
+
 /**
  * Normalizes a single keysym token into a canonical form.
  *
@@ -437,6 +630,14 @@ export function buildShortcutOverview({
                 : humanizeShortcutKey(sc.key);
             const description = typeof sc.description === 'string' ? sc.description.trim() : '';
             const normalizedBindings = normalizeBindingsList(sc.bindings);
+            const hasDefaultBindings = Array.isArray(sc.defaultBindings);
+            const normalizedDefaultBindings = hasDefaultBindings
+                ? normalizeBindingsList(sc.defaultBindings)
+                : null;
+            const isDefault = hasDefaultBindings
+                ? normalizedBindings.length === normalizedDefaultBindings.length &&
+                    normalizedBindings.every((b, idx) => b.canonical === normalizedDefaultBindings[idx]?.canonical)
+                : false;
 
             const entry = {
                 id: `${ext.uuid}:${sc.key}`,
@@ -450,6 +651,8 @@ export function buildShortcutOverview({
                 description,
                 rawBindings: Array.isArray(sc.bindings) ? [...sc.bindings] : [],
                 normalizedBindings,
+                defaultBindings: normalizedDefaultBindings,
+                isDefault,
                 isUnassigned: normalizedBindings.length === 0,
                 hasConflict: false,
                 conflictPeers: [],

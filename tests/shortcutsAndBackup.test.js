@@ -25,11 +25,14 @@ import {mergeAndSortExtensions} from '../tools/manager/logic/extensionModel.js';
 import {
     MANAGER_SHORTCUTS,
     buildShortcutOverview,
+    evaluateCapturedKey,
     formatAcceleratorLabel,
     humanizeShortcutKey,
     isAcceleratorString,
+    isModifierOnlyKeyName,
     isShortcutSchemaKey,
     normalizeAccelerator,
+    previewShortcutConflicts,
 } from '../tools/manager/logic/shortcutsModel.js';
 import {
     BACKUP_APP_ID,
@@ -226,6 +229,156 @@ describe('Nomon Manager - Pure Shortcut Normalization & Conflict Detection', () 
 
         const islandNonConflicting = overview.groups[3].items[0];
         assertEqual(islandNonConflicting.hasConflict, false);
+    });
+
+    test('evaluateCapturedKey() ignores standalone modifiers, distinguishes Escape/BackSpace, and validates canonical accelerators', () => {
+        // Standalone modifier keys must be ignored so recording continues waiting
+        for (const modKey of [
+            'Control',
+            'Control_L',
+            'Control_R',
+            'Alt',
+            'Alt_L',
+            'Alt_R',
+            'Super',
+            'Super_L',
+            'Super_R',
+            'Shift',
+            'Shift_L',
+            'Shift_R',
+            'Meta_L',
+            'Hyper_R',
+            'Caps_Lock',
+            'Num_Lock',
+        ]) {
+            assertEqual(isModifierOnlyKeyName(modKey), true, `${modKey} should be detected as modifier-only`);
+            const res = evaluateCapturedKey({keyName: modKey, modifiers: ['Control']});
+            assertEqual(res.status, 'ignore', `${modKey} should be ignored`);
+            assertEqual(res.reason, 'modifier-only');
+        }
+
+        assertEqual(isModifierOnlyKeyName('f'), false);
+        assertEqual(isModifierOnlyKeyName('Escape'), false);
+        assertEqual(isModifierOnlyKeyName(''), false);
+
+        // Unmodified Escape cancels recording
+        const escCancel = evaluateCapturedKey({keyName: 'Escape', modifiers: []});
+        assertEqual(escCancel.status, 'cancel');
+        assertEqual(escCancel.action, 'cancel');
+
+        // Unmodified BackSpace clears the binding
+        const bsClear = evaluateCapturedKey({keyName: 'BackSpace', modifiers: []});
+        assertEqual(bsClear.status, 'clear');
+        assertEqual(bsClear.action, 'clear');
+        assertDeepEqual(bsClear.bindings, []);
+
+        // Modified BackSpace and Escape are valid shortcuts, not clear/cancel
+        const modBs = evaluateCapturedKey({keyName: 'BackSpace', modifiers: ['Super']});
+        assertEqual(modBs.status, 'captured');
+        assertEqual(modBs.accelerator, '<Super>BackSpace');
+        assertEqual(modBs.display, 'Super+Backspace');
+        assertDeepEqual(modBs.bindings, ['<Super>BackSpace']);
+
+        const modEsc = evaluateCapturedKey({keyName: 'Escape', modifiers: ['Control']});
+        assertEqual(modEsc.status, 'captured');
+        assertEqual(modEsc.accelerator, '<Control>Escape');
+        assertEqual(modEsc.display, 'Ctrl+Esc');
+
+        // Valid combinations canonicalize modifier aliases, ordering, and key casing
+        const combo = evaluateCapturedKey({keyName: 'F', modifiers: ['Alt', 'Mod4', 'Primary']});
+        assertEqual(combo.status, 'captured');
+        assertEqual(combo.accelerator, '<Super><Control><Alt>f');
+        assertEqual(combo.display, 'Super+Ctrl+Alt+F');
+        assertDeepEqual(combo.bindings, ['<Super><Control><Alt>f']);
+
+        // Standalone function key is valid
+        const fnKey = evaluateCapturedKey({keyName: 'F8', modifiers: []});
+        assertEqual(fnKey.status, 'captured');
+        assertEqual(fnKey.accelerator, 'F8');
+
+        // Unmodified regular keys are rejected as invalid accelerators
+        for (const plainKey of ['a', 'space', 'Return', 'Tab']) {
+            const invalid = evaluateCapturedKey({keyName: plainKey, modifiers: []});
+            assertEqual(invalid.status, 'invalid', `plain ${plainKey} should be invalid`);
+            assertEqual(invalid.reason, 'invalid-accelerator');
+        }
+    });
+
+    test('previewShortcutConflicts() and buildShortcutOverview() defaultBindings tracking detect live conflicts accurately', () => {
+        const overview = buildShortcutOverview({
+            managerShortcuts: MANAGER_SHORTCUTS,
+            extensionEntries: [
+                {
+                    uuid: 'focus@nomon.local',
+                    displayName: 'Focus',
+                    schemaId: 'org.gnome.shell.extensions.nomon-focus',
+                    hasPrefs: true,
+                    shortcuts: [
+                        {
+                            key: 'toggle-focus-shortcut',
+                            summary: 'Toggle Focus',
+                            bindings: ['<Super><Alt>f'],
+                            defaultBindings: ['<Super><Alt>f'],
+                        },
+                    ],
+                },
+                {
+                    uuid: 'clip@nomon.local',
+                    displayName: 'Clip',
+                    schemaId: 'org.gnome.shell.extensions.nomon-clip',
+                    hasPrefs: true,
+                    shortcuts: [
+                        {
+                            key: 'toggle-clip-shortcut',
+                            summary: 'Toggle Clip',
+                            bindings: ['<Super><Alt>c'],
+                            defaultBindings: ['<Super>v'],
+                        },
+                    ],
+                },
+            ],
+        });
+
+        const clipItem = overview.groups.find(g => g.uuid === 'clip@nomon.local').items[0];
+        const focusItem = overview.groups.find(g => g.uuid === 'focus@nomon.local').items[0];
+        assertEqual(focusItem.isDefault, true);
+        assertEqual(clipItem.isDefault, false);
+
+        // Previewing Focus's binding on Clip reports a conflict
+        const conflictPreview = previewShortcutConflicts(overview, {
+            uuid: 'clip@nomon.local',
+            key: 'toggle-clip-shortcut',
+            accelerator: '<Alt><Mod4>F',
+        });
+        assertEqual(conflictPreview.canonical, '<Super><Alt>f');
+        assertEqual(conflictPreview.hasConflict, true);
+        assertEqual(conflictPreview.conflicts.length, 1);
+        assertEqual(conflictPreview.conflicts[0].uuid, 'focus@nomon.local');
+
+        // Previewing own current binding does not self-conflict
+        const selfPreview = previewShortcutConflicts(overview, {
+            uuid: 'focus@nomon.local',
+            key: 'toggle-focus-shortcut',
+            accelerator: '<Super><Alt>f',
+        });
+        assertEqual(selfPreview.hasConflict, false);
+
+        // Previewing Manager-only shortcut does not report extension conflict
+        const managerKeyPreview = previewShortcutConflicts(overview, {
+            uuid: 'clip@nomon.local',
+            key: 'toggle-clip-shortcut',
+            accelerator: '<Control>r',
+        });
+        assertEqual(managerKeyPreview.hasConflict, false);
+
+        // Clearing produces no conflict
+        const clearPreview = previewShortcutConflicts(overview, {
+            uuid: 'clip@nomon.local',
+            key: 'toggle-clip-shortcut',
+            accelerator: null,
+        });
+        assertEqual(clearPreview.canonical, null);
+        assertEqual(clearPreview.hasConflict, false);
     });
 });
 
@@ -1100,6 +1253,180 @@ describe('Nomon Manager - SettingsBackupService Async & Compiled Schema Integrat
         assertEqual(allowedResult.updatedKeys, 1);
         assertDeepEqual(written, [{key: 'layer2-swipe-up-action', value: 'cmd:/usr/bin/true direct'}]);
     });
+
+    test('SettingsBackupService.setShortcutBinding() and resetShortcutBinding() enforce UUID, type="as", isShortcutSchemaKey, and writability', async () => {
+        const defaults = {
+            'toggle-clip-shortcut': ['<Super>v'],
+            'floating-app-classes': ['org.example.App'],
+            'auto-paste': false,
+        };
+        const store = {
+            'toggle-clip-shortcut': ['<Super>v'],
+            'floating-app-classes': ['org.example.App'],
+            'auto-paste': false,
+        };
+        let writable = true;
+        let resetCalls = 0;
+
+        const mockSchema = {
+            has_key: name => Object.prototype.hasOwnProperty.call(store, name),
+            list_keys: () => Object.keys(store),
+            get_key: name => ({
+                get_value_type: () => ({
+                    dup_string: () => (name === 'auto-paste' ? 'b' : 'as'),
+                }),
+                get_default_value: () => new GLib.Variant(
+                    name === 'auto-paste' ? 'b' : 'as',
+                    defaults[name]
+                ),
+            }),
+        };
+
+        const mockSettings = {
+            settings_schema: mockSchema,
+            is_writable: () => writable,
+            get_value: name => new GLib.Variant(
+                name === 'auto-paste' ? 'b' : 'as',
+                store[name]
+            ),
+            set_value: (name, variant) => {
+                store[name] = variant.deepUnpack();
+                return true;
+            },
+            reset: name => {
+                resetCalls += 1;
+                store[name] = Array.isArray(defaults[name]) ? [...defaults[name]] : defaults[name];
+            },
+        };
+
+        const service = new SettingsBackupService({
+            installBase: '/tmp/nomon-shortcut-write-test',
+            loadSchemaFn: schemaId => {
+                if (schemaId === 'org.gnome.shell.extensions.nomon-clip')
+                    return {schema: mockSchema, settings: mockSettings};
+                return null;
+            },
+        });
+
+        // 1. Reject invalid UUIDs and schema IDs
+        assertEqual(
+            service.setShortcutBinding('foreign@example.org', 'org.gnome.shell.extensions.nomon-clip', 'toggle-clip-shortcut', ['<Super><Alt>v']).ok,
+            false
+        );
+        assertEqual(
+            service.setShortcutBinding('../escape@nomon.local', 'org.gnome.shell.extensions.nomon-clip', 'toggle-clip-shortcut', ['<Super><Alt>v']).ok,
+            false
+        );
+        assertEqual(
+            service.setShortcutBinding('clip@nomon.local', 'org.gnome.desktop.wm.keybindings', 'toggle-clip-shortcut', ['<Super><Alt>v']).ok,
+            false
+        );
+
+        // 2. Reject non-as keys and non-shortcut as keys
+        assertEqual(
+            service.setShortcutBinding('clip@nomon.local', 'org.gnome.shell.extensions.nomon-clip', 'auto-paste', ['<Super><Alt>v']).ok,
+            false
+        );
+        assertEqual(
+            service.setShortcutBinding('clip@nomon.local', 'org.gnome.shell.extensions.nomon-clip', 'floating-app-classes', ['<Super><Alt>v']).ok,
+            false
+        );
+        assertEqual(
+            service.setShortcutBinding('clip@nomon.local', 'org.gnome.shell.extensions.nomon-clip', 'unknown-key', ['<Super><Alt>v']).ok,
+            false
+        );
+
+        // 3. Reject invalid accelerator syntax
+        assertEqual(
+            service.setShortcutBinding('clip@nomon.local', 'org.gnome.shell.extensions.nomon-clip', 'toggle-clip-shortcut', ['not-an-accel']).ok,
+            false
+        );
+
+        // 4. Reject non-writable key
+        writable = false;
+        assertEqual(
+            service.setShortcutBinding('clip@nomon.local', 'org.gnome.shell.extensions.nomon-clip', 'toggle-clip-shortcut', ['<Super><Alt>v']).ok,
+            false
+        );
+        writable = true;
+
+        // 5. Write canonical accelerator array
+        const writeRes = service.setShortcutBinding(
+            'clip@nomon.local',
+            'org.gnome.shell.extensions.nomon-clip',
+            'toggle-clip-shortcut',
+            ['<Alt><Mod4>V']
+        );
+        assertEqual(writeRes.ok, true);
+        assertDeepEqual(writeRes.bindings, ['<Super><Alt>v']);
+        assertDeepEqual(store['toggle-clip-shortcut'], ['<Super><Alt>v']);
+
+        // 6. Clear binding to []
+        const clearRes = service.setShortcutBinding(
+            'clip@nomon.local',
+            'org.gnome.shell.extensions.nomon-clip',
+            'toggle-clip-shortcut',
+            []
+        );
+        assertEqual(clearRes.ok, true);
+        assertDeepEqual(clearRes.bindings, []);
+        assertDeepEqual(store['toggle-clip-shortcut'], []);
+
+        // 7. Reset binding to schema default
+        const resetRes = service.resetShortcutBinding(
+            'clip@nomon.local',
+            'org.gnome.shell.extensions.nomon-clip',
+            'toggle-clip-shortcut'
+        );
+        assertEqual(resetRes.ok, true);
+        assertEqual(resetCalls, 1);
+        assertDeepEqual(resetRes.bindings, ['<Super>v']);
+        assertDeepEqual(store['toggle-clip-shortcut'], ['<Super>v']);
+    });
+
+    test('SettingsBackupService writes, clears, and resets shortcuts on a real compiled Inset schema while blocking non-shortcut keys', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shortcut-real-schema-XXXXXX');
+        const insetInstallDir = GLib.build_filenamev([tmpDir, 'inset@nomon.local']);
+        const insetSchemasDir = GLib.build_filenamev([insetInstallDir, 'schemas']);
+
+        try {
+            await execCommand(['mkdir', '-p', insetSchemasDir]);
+            await execCommand([
+                'cp',
+                GLib.build_filenamev([REPO_ROOT, 'extensions', 'inset', 'metadata.json']),
+                GLib.build_filenamev([insetInstallDir, 'metadata.json']),
+            ]);
+            await execCommand([
+                'cp',
+                GLib.build_filenamev([REPO_ROOT, 'extensions', 'inset', 'schemas', 'org.gnome.shell.extensions.nomon-inset.gschema.xml']),
+                GLib.build_filenamev([insetSchemasDir, 'org.gnome.shell.extensions.nomon-inset.gschema.xml']),
+            ]);
+            const compileRes = await execCommand(['glib-compile-schemas', insetSchemasDir]);
+            assertEqual(compileRes.ok, true, `glib-compile-schemas failed: ${compileRes.stderr}`);
+
+            const service = new SettingsBackupService({installBase: tmpDir});
+            const schemaId = 'org.gnome.shell.extensions.nomon-inset';
+
+            // Non-shortcut type="as" key must be rejected
+            const blocked = service.setShortcutBinding('inset@nomon.local', schemaId, 'floating-app-classes', ['<Super>k']);
+            assertEqual(blocked.ok, false, 'non-shortcut type="as" key must be rejected');
+
+            // Valid shortcut key write -> clear -> reset
+            const wrote = service.setShortcutBinding('inset@nomon.local', schemaId, 'tile-fill', ['<Super><Alt>k']);
+            assertEqual(wrote.ok, true, `expected setShortcutBinding to succeed: ${wrote.error ?? ''}`);
+            assertDeepEqual(wrote.bindings, ['<Super><Alt>k']);
+
+            const cleared = service.setShortcutBinding('inset@nomon.local', schemaId, 'tile-fill', []);
+            assertEqual(cleared.ok, true);
+            assertDeepEqual(cleared.bindings, []);
+
+            const reset = service.resetShortcutBinding('inset@nomon.local', schemaId, 'tile-fill');
+            assertEqual(reset.ok, true);
+            assert(Array.isArray(reset.bindings) && reset.bindings.length > 0, 'reset should restore schema default');
+        } finally {
+            await execCommand(['rm', '-rf', tmpDir]);
+        }
+    });
 });
 
 describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
@@ -1259,6 +1586,13 @@ describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
         assert(sidebarSrc.includes("label: 'Import Settings…'"), 'overflow menu must include Import Settings');
         assert(shortcutsDialogSrc.includes('use_markup: false'), 'shortcutsDialog rows must disable Pango markup');
         assert(shortcutsDialogSrc.includes('dialogScope.dispose()'), 'shortcutsDialog must clean up ResourceTracker scope');
+        assert(shortcutsDialogSrc.includes('contentScope?.dispose()'), 'shortcutsDialog must clean up row ResourceTracker scope on rebuild');
+        assert(shortcutsDialogSrc.includes('Gtk.EventControllerKey'), 'shortcutsDialog must use Gtk.EventControllerKey for key capture');
+        assert(shortcutsDialogSrc.includes('Press shortcut...'), 'shortcutsDialog must display Press shortcut... while listening');
+        assert(shortcutsDialogSrc.includes('setButtonAccessibleLabel'), 'shortcutsDialog must set accessible labels on buttons');
+        assert(!shortcutsDialogSrc.includes('Gio.Settings'), 'shortcutsDialog must not construct Gio.Settings directly');
+        assert(managerWindowSrc.includes('onSetShortcut'), 'managerWindow must wire onSetShortcut into shortcutsDialog');
+        assert(managerWindowSrc.includes('onResetShortcut'), 'managerWindow must wire onResetShortcut into shortcutsDialog');
         assert(dialogsSrc.includes('new Gtk.FileDialog'), 'dialogs must use native Gtk.FileDialog');
         assert(dialogsSrc.includes('body_use_markup: false'), 'import preview dialog must disable Pango markup');
         assert(dialogsSrc.includes('buildDetectedCommandsSection'), 'dialogs must render detected cmd: commands section');
@@ -1330,6 +1664,97 @@ describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
             appliedPlan.applicableExtensions[0].updates[0].value,
             'cmd:/usr/bin/true opt-in'
         );
+        app._onShutdown();
+    });
+
+    test('NomonManagerApp._handleSetShortcut() and _handleResetShortcut() update GSettings and recompute live conflicts', async () => {
+        const toasts = [];
+        const bindingsByKey = {
+            'focus@nomon.local:toggle-focus-shortcut': ['<Super><Alt>f'],
+            'island@nomon.local:toggle-shelf-shortcut': ['<Super><Alt>f'],
+        };
+        const defaultsByKey = {
+            'focus@nomon.local:toggle-focus-shortcut': ['<Super><Alt>f'],
+            'island@nomon.local:toggle-shelf-shortcut': ['<Super><Alt>f'],
+        };
+
+        const mockSettingsBackup = {
+            setShortcutBinding: (uuid, schemaId, key, bindings) => {
+                if (uuid === 'bad@other.org')
+                    return {ok: false, error: 'Invalid extension UUID.'};
+                bindingsByKey[`${uuid}:${key}`] = [...bindings];
+                return {ok: true, uuid, schemaId, key, bindings: [...bindings]};
+            },
+            resetShortcutBinding: (uuid, schemaId, key) => {
+                const def = [...(defaultsByKey[`${uuid}:${key}`] ?? [])];
+                bindingsByKey[`${uuid}:${key}`] = def;
+                return {ok: true, uuid, schemaId, key, bindings: def};
+            },
+            collectShortcutOverview: async () => buildShortcutOverview({
+                extensionEntries: [
+                    {
+                        uuid: 'focus@nomon.local',
+                        displayName: 'Focus',
+                        schemaId: 'org.gnome.shell.extensions.nomon-focus',
+                        hasPrefs: true,
+                        shortcuts: [{
+                            key: 'toggle-focus-shortcut',
+                            summary: 'Toggle Focus',
+                            bindings: bindingsByKey['focus@nomon.local:toggle-focus-shortcut'],
+                            defaultBindings: defaultsByKey['focus@nomon.local:toggle-focus-shortcut'],
+                        }],
+                    },
+                    {
+                        uuid: 'island@nomon.local',
+                        displayName: 'Island',
+                        schemaId: 'org.gnome.shell.extensions.nomon-island',
+                        hasPrefs: true,
+                        shortcuts: [{
+                            key: 'toggle-shelf-shortcut',
+                            summary: 'Toggle Shelf',
+                            bindings: bindingsByKey['island@nomon.local:toggle-shelf-shortcut'],
+                            defaultBindings: defaultsByKey['island@nomon.local:toggle-shelf-shortcut'],
+                        }],
+                    },
+                ],
+            }),
+        };
+
+        const app = new NomonManagerApp(REPO_ROOT, {settingsBackup: mockSettingsBackup});
+        app._window = {
+            showToast: msg => toasts.push(msg),
+        };
+
+        // Reassigning Focus resolves the conflict live
+        const setRes = await app._handleSetShortcut({
+            uuid: 'focus@nomon.local',
+            schemaId: 'org.gnome.shell.extensions.nomon-focus',
+            key: 'toggle-focus-shortcut',
+            accelerator: '<Super><Alt>t',
+            bindings: ['<Super><Alt>t'],
+        });
+        assertEqual(setRes.ok, true);
+        assertEqual(setRes.overview.conflictCount, 0);
+
+        // Resetting Focus brings the conflict back live
+        const resetRes = await app._handleResetShortcut({
+            uuid: 'focus@nomon.local',
+            schemaId: 'org.gnome.shell.extensions.nomon-focus',
+            key: 'toggle-focus-shortcut',
+        });
+        assertEqual(resetRes.ok, true);
+        assertEqual(resetRes.overview.conflictCount, 1);
+
+        // Failed write surfaces toast without throwing
+        const failRes = await app._handleSetShortcut({
+            uuid: 'bad@other.org',
+            schemaId: 'org.gnome.shell.extensions.other',
+            key: 'toggle-other-shortcut',
+            bindings: ['<Super>x'],
+        });
+        assertEqual(failRes.ok, false);
+        assert(toasts.some(t => t.includes('Failed to update shortcut')), 'failed shortcut write should show toast');
+
         app._onShutdown();
     });
 });

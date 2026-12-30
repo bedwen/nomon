@@ -522,12 +522,15 @@ export class NomonManagerWindow {
         return copyTextToClipboard(text);
     }
 
-    showShortcutsDialog(overview) {
+    showShortcutsDialog(overview, options = {}) {
         return showShortcutsDialog(this._window, overview, {
             tracker: this._tracker,
             onOpenPrefs: ext => this._callbacks?.onOpenPrefs?.(ext),
+            onSetShortcut: req => this._callbacks?.onSetShortcut?.(req),
+            onResetShortcut: req => this._callbacks?.onResetShortcut?.(req),
             extensions: this._extensions,
             shellConnected: this._shellConnected,
+            ...options,
         });
     }
 
