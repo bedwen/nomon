@@ -30,7 +30,8 @@ export class NdjsonChunkFramer {
             ? maxLineBytes
             : MAX_NDJSON_LINE_BYTES;
         this._decoder = new TextDecoder('utf-8');
-        this._pending = [];
+        this._pending = new Uint8Array(this._maxLineBytes);
+        this._pendingLen = 0;
     }
 
     /**
@@ -42,24 +43,52 @@ export class NdjsonChunkFramer {
         if (!bytes || typeof bytes.length !== 'number')
             return {lines: [], overflow: false};
 
-        const lines = [];
-        for (let i = 0; i < bytes.length; i++) {
-            const byte = bytes[i] & 0xff;
-            if (byte === 0x0a) {
-                if (this._pending.length > 0 && this._pending[this._pending.length - 1] === 0x0d)
-                    this._pending.pop();
+        const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const len = view.length;
+        if (len === 0)
+            return {lines: [], overflow: false};
 
-                const line = this._decoder.decode(new Uint8Array(this._pending));
-                this._pending.length = 0;
-                lines.push(line);
-                continue;
+        const lines = [];
+        let start = 0;
+
+        while (start < len) {
+            const nlIndex = view.indexOf(0x0a, start);
+            if (nlIndex === -1) {
+                const remaining = len - start;
+                if (this._pendingLen + remaining > this._maxLineBytes) {
+                    this._pendingLen = 0;
+                    return {lines: [], overflow: true};
+                }
+                this._pending.set(view.subarray(start, len), this._pendingLen);
+                this._pendingLen += remaining;
+                break;
             }
 
-            this._pending.push(byte);
-            if (this._pending.length > this._maxLineBytes) {
-                this._pending.length = 0;
+            const segmentLen = nlIndex - start;
+            const totalLen = this._pendingLen + segmentLen;
+            if (totalLen > this._maxLineBytes) {
+                this._pendingLen = 0;
                 return {lines: [], overflow: true};
             }
+
+            if (this._pendingLen === 0) {
+                let end = nlIndex;
+                if (end > start && view[end - 1] === 0x0d)
+                    end--;
+                lines.push(this._decoder.decode(view.subarray(start, end)));
+            } else {
+                if (segmentLen > 0) {
+                    this._pending.set(view.subarray(start, nlIndex), this._pendingLen);
+                    this._pendingLen = totalLen;
+                }
+                let lineLen = this._pendingLen;
+                if (lineLen > 0 && this._pending[lineLen - 1] === 0x0d)
+                    lineLen--;
+                lines.push(this._decoder.decode(this._pending.subarray(0, lineLen)));
+                this._pendingLen = 0;
+            }
+
+            start = nlIndex + 1;
         }
 
         return {lines, overflow: false};
@@ -69,7 +98,7 @@ export class NdjsonChunkFramer {
      * Clear any partially buffered line bytes.
      */
     reset() {
-        this._pending.length = 0;
+        this._pendingLen = 0;
     }
 }
 
