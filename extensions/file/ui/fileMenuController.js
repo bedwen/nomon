@@ -26,7 +26,7 @@ export class FileMenuController {
      * @param {() => Promise<string[]>} deps.readClipboardFiles
      * @param {(uris: string[]) => Promise<string[]>} deps.resolveUris
      * @param {() => Promise<Record<string, boolean>>} deps.detectTools
-     * @param {() => {imageResizePreset: string, pdfCompressPreset: string}} deps.getPresets
+     * @param {() => {imageResizePreset: string, pdfCompressPreset: string, videoCompressPreset?: string}} deps.getPresets
      * @param {(action: object, filePaths: string[], options?: {cancellable?: import('gi://Gio').Cancellable}) => Promise<void>} deps.executeAction
      * @param {() => void} [deps.cancelAction]
      * @param {(message: string) => void} [deps.onNotify]

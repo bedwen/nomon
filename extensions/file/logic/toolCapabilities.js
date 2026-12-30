@@ -177,7 +177,7 @@ export function getToolStatuses(availableTools = {}) {
  * Classifies an array of file paths into a coarse file category for menu generation.
  *
  * @param {string[]} filePaths
- * @returns {{kind: 'empty'|'image'|'document'|'media'|'video'|'audio'|'pdf'|'archive'|'mixed'|'other', count: number, extensions: string[], allImages: boolean, allPdfs: boolean, allDocuments: boolean, allMedia: boolean, allPdfOrImage: boolean, allArchives: boolean}}
+ * @returns {{kind: 'empty'|'image'|'document'|'media'|'video'|'audio'|'pdf'|'archive'|'mixed'|'other', count: number, extensions: string[], allImages: boolean, allPdfs: boolean, allDocuments: boolean, allMedia: boolean, allVideos: boolean, allPdfOrImage: boolean, allArchives: boolean}}
  */
 export function classifyFiles(filePaths = []) {
     if (!Array.isArray(filePaths) || filePaths.length === 0) {
@@ -189,6 +189,7 @@ export function classifyFiles(filePaths = []) {
             allPdfs: false,
             allDocuments: false,
             allMedia: false,
+            allVideos: false,
             allPdfOrImage: false,
             allArchives: false,
         };
@@ -199,7 +200,7 @@ export function classifyFiles(filePaths = []) {
     let allPdfs = true;
     let allDocuments = true;
     let allMedia = true;
-    let allVideo = true;
+    let allVideos = true;
     let allAudio = true;
     let allArchives = true;
 
@@ -217,7 +218,7 @@ export function classifyFiles(filePaths = []) {
         if (!MEDIA_EXTS.has(ext))
             allMedia = false;
         if (!VIDEO_EXTS.has(ext))
-            allVideo = false;
+            allVideos = false;
         if (!AUDIO_EXTS.has(ext))
             allAudio = false;
         if (!ARCHIVE_EXTS.has(ext))
@@ -236,7 +237,7 @@ export function classifyFiles(filePaths = []) {
         kind = 'image';
     else if (allDocuments)
         kind = 'document';
-    else if (allVideo)
+    else if (allVideos)
         kind = 'video';
     else if (allAudio)
         kind = 'audio';
@@ -255,6 +256,7 @@ export function classifyFiles(filePaths = []) {
         allPdfs,
         allDocuments,
         allMedia,
+        allVideos,
         allPdfOrImage,
         allArchives,
     };
@@ -270,12 +272,13 @@ export function classifyFiles(filePaths = []) {
  * @param {object} [options]
  * @param {string} [options.imageResizePreset='web']
  * @param {string} [options.pdfCompressPreset='ebook']
+ * @param {string} [options.videoCompressPreset='720p']
  * @returns {Array<{id: string, label: string, iconName: string, enabled: boolean, missingPackage: string|null, directAction: object|null, subActions: Array<object>}>}
  */
 export function buildMenuSlices(
     filePaths = [],
     availableTools = {},
-    {imageResizePreset = 'web', pdfCompressPreset = 'ebook'} = {}
+    {imageResizePreset = 'web', pdfCompressPreset = 'ebook', videoCompressPreset = '720p'} = {}
 ) {
     const info = classifyFiles(filePaths);
     const hasFiles = info.count > 0;
@@ -454,18 +457,37 @@ export function buildMenuSlices(
                 tool: 'ffmpeg',
                 enabled: hasFfmpeg,
                 missingPackage: hasFfmpeg ? null : 'ffmpeg',
-            }
-        );
-        if (info.kind === 'video') {
-            convertSubs.push({
-                id: 'convert-gif',
-                label: 'GIF',
+            },
+            {
+                id: 'convert-wav',
+                label: 'WAV',
                 action: 'convert',
-                targetExt: 'gif',
+                targetExt: 'wav',
                 tool: 'ffmpeg',
                 enabled: hasFfmpeg,
                 missingPackage: hasFfmpeg ? null : 'ffmpeg',
-            });
+            }
+        );
+        if (info.kind === 'video') {
+            convertSubs.push(
+                {
+                    id: 'convert-gif',
+                    label: 'GIF',
+                    action: 'convert',
+                    targetExt: 'gif',
+                    tool: 'ffmpeg',
+                    enabled: hasFfmpeg,
+                    missingPackage: hasFfmpeg ? null : 'ffmpeg',
+                },
+                {
+                    id: 'mute-video',
+                    label: 'Mute',
+                    action: 'mute-video',
+                    tool: 'ffmpeg',
+                    enabled: hasFfmpeg,
+                    missingPackage: hasFfmpeg ? null : 'ffmpeg',
+                }
+            );
         }
     }
 
@@ -546,12 +568,45 @@ export function buildMenuSlices(
                 missingPackage: (hasGs || hasQpdf) ? null : 'ghostscript or qpdf',
             }
         );
+    } else if (info.allVideos) {
+        compressSubs.push(
+            {
+                id: 'compress-video-1080p',
+                label: '1080p',
+                action: 'compress-video',
+                preset: '1080p',
+                targetExt: 'mp4',
+                tool: 'ffmpeg',
+                enabled: hasFfmpeg,
+                missingPackage: hasFfmpeg ? null : 'ffmpeg',
+            },
+            {
+                id: 'compress-video-720p',
+                label: '720p',
+                action: 'compress-video',
+                preset: '720p',
+                targetExt: 'mp4',
+                tool: 'ffmpeg',
+                enabled: hasFfmpeg,
+                missingPackage: hasFfmpeg ? null : 'ffmpeg',
+            },
+            {
+                id: 'compress-video-small',
+                label: 'Small',
+                action: 'compress-video',
+                preset: 'small',
+                targetExt: 'mp4',
+                tool: 'ffmpeg',
+                enabled: hasFfmpeg,
+                missingPackage: hasFfmpeg ? null : 'ffmpeg',
+            }
+        );
     }
 
     const compressEnabled = hasFiles && compressSubs.some(s => s.enabled);
     const compressMissing = !hasFiles
         ? null
-        : (compressSubs.length === 0 ? 'Image/PDF only' : (compressEnabled ? null : (compressSubs[0]?.missingPackage ?? null)));
+        : (compressSubs.length === 0 ? 'Image/PDF/Video only' : (compressEnabled ? null : (compressSubs[0]?.missingPackage ?? null)));
 
     const compressDirectAction = info.allImages
         ? {
@@ -571,7 +626,17 @@ export function buildMenuSlices(
                 tool: hasGs ? 'gs' : 'qpdf',
                 enabled: hasGs || hasQpdf,
             }
-            : null);
+            : (info.allVideos
+                ? {
+                    id: `compress-video-${videoCompressPreset}`,
+                    label: 'Compress',
+                    action: 'compress-video',
+                    preset: videoCompressPreset,
+                    targetExt: 'mp4',
+                    tool: 'ffmpeg',
+                    enabled: hasFfmpeg,
+                }
+                : null));
 
     // 4. Archive sub-actions
     const archiveSubs = [

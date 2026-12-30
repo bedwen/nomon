@@ -163,6 +163,7 @@ export default class NomonFileExtension extends Extension {
             getPresets: () => ({
                 imageResizePreset: this._settings.get_string('image-resize-preset'),
                 pdfCompressPreset: this._settings.get_string('pdf-compress-preset'),
+                videoCompressPreset: this._settings.get_string('video-compress-preset'),
             }),
             executeAction: async (action, filePaths, options = {}) => {
                 try {

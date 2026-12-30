@@ -19,7 +19,12 @@ import {extractFileMetadata} from './uriParser.js';
 
 const ALLOWED_PDF_PRESETS = new Set(['ebook', 'screen', 'printer']);
 const ALLOWED_IMAGE_PRESETS = new Set(['web', 'half', '1920']);
-const ALLOWED_CONVERT_FORMATS = new Set(['pdf', 'docx', 'odt', 'png', 'jpg', 'webp', 'mp4', 'webm', 'mp3', 'gif']);
+const VIDEO_COMPRESS_PRESETS = Object.freeze({
+    '1080p': Object.freeze({maxHeight: 1080, crf: '23', audioBitrate: '128k'}),
+    '720p': Object.freeze({maxHeight: 720, crf: '26', audioBitrate: '128k'}),
+    small: Object.freeze({maxHeight: 480, crf: '30', audioBitrate: '96k'}),
+});
+const ALLOWED_CONVERT_FORMATS = new Set(['pdf', 'docx', 'odt', 'png', 'jpg', 'webp', 'mp4', 'webm', 'mp3', 'wav', 'gif']);
 const ALLOWED_ROTATE_DEGREES = new Set([90, -90, 180]);
 
 export const MAX_ARCHIVE_ENTRIES = 10000;
@@ -386,6 +391,9 @@ export function buildMediaConvert({inputPath, stagingOut, targetExt, availableTo
     case 'mp3':
         codecArgs = ['-vn', '-c:a', 'libmp3lame', '-q:a', '2'];
         break;
+    case 'wav':
+        codecArgs = ['-vn', '-c:a', 'pcm_s16le'];
+        break;
     case 'gif':
         codecArgs = ['-vf', 'fps=12,scale=640:-1:flags=lanczos', '-loop', '0'];
         break;
@@ -402,6 +410,87 @@ export function buildMediaConvert({inputPath, stagingOut, targetExt, availableTo
         '-protocol_whitelist', 'file',
         '-i', inputPath,
         ...codecArgs,
+        stagingOut,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'ffmpeg'};
+}
+
+/**
+ * Builds an FFmpeg video compression command using an aspect-ratio-preserving
+ * scale filter that never upscales and ensures even width/height for H.264.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {'1080p'|'720p'|'small'} [params.preset='720p']
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildVideoCompress({inputPath, stagingOut, preset = '720p', availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
+    if (!availableTools?.ffmpeg)
+        throw new Error('FFmpeg is not installed.');
+
+    const normalizedPreset = typeof preset === 'string' ? preset.toLowerCase() : '';
+    const cfg = Object.prototype.hasOwnProperty.call(VIDEO_COMPRESS_PRESETS, normalizedPreset)
+        ? VIDEO_COMPRESS_PRESETS[normalizedPreset]
+        : null;
+    if (!cfg)
+        throw new Error(`Unsupported video compression preset: ${preset}. Allowed values are 1080p, 720p, or small.`);
+
+    const scaleFilter = `scale=-2:'min(${cfg.maxHeight},trunc(ih/2)*2)'`;
+    const argv = wrapWithNice([
+        'ffmpeg',
+        '-nostdin',
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-y',
+        '-protocol_whitelist', 'file',
+        '-i', inputPath,
+        '-vf', scaleFilter,
+        '-c:v', 'libx264',
+        '-preset', 'fast',
+        '-crf', cfg.crf,
+        '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac',
+        '-b:a', cfg.audioBitrate,
+        '-movflags', '+faststart',
+        stagingOut,
+    ], availableTools);
+
+    return {strategy: 'argv', argv, expectedOutput: stagingOut, tool: 'ffmpeg'};
+}
+
+/**
+ * Builds a stream-copy FFmpeg command that removes all audio tracks without
+ * re-encoding the video stream.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingOut
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'argv', argv: string[], expectedOutput: string, tool: string}}
+ */
+export function buildVideoMute({inputPath, stagingOut, availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingOut, 'stagingOut');
+
+    if (!availableTools?.ffmpeg)
+        throw new Error('FFmpeg is not installed.');
+
+    const argv = wrapWithNice([
+        'ffmpeg',
+        '-nostdin',
+        '-hide_banner',
+        '-loglevel', 'error',
+        '-y',
+        '-protocol_whitelist', 'file',
+        '-i', inputPath,
+        '-c:v', 'copy',
+        '-an',
         stagingOut,
     ], availableTools);
 
@@ -1265,6 +1354,10 @@ export function buildActionPlan({
         return buildImageCompress({inputPath: first, stagingOut, preset: action.preset, timeoutSec, availableTools});
     case 'compress-pdf':
         return buildPdfCompress({inputPath: first, stagingOut, preset: action.preset, availableTools});
+    case 'compress-video':
+        return buildVideoCompress({inputPath: first, stagingOut, preset: action.preset, availableTools});
+    case 'mute-video':
+        return buildVideoMute({inputPath: first, stagingOut, availableTools});
     case 'split-pdf':
         return buildPdfSplit({inputPath: first, stagingDir, availableTools});
     case 'rotate-pdf':
