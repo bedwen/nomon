@@ -55,18 +55,21 @@ export function boostScopedSelector(selector, slug) {
 export function boostCssSpecificity(css, slug) {
     if (!css)
         return '';
-    return css.replace(/(\/\*[\s\S]*?\*\/)|([^{}/]+(?=\{))/g, (match, comment, selectorList) => {
-        if (comment)
-            return comment;
-        const parts = selectorList
-            .split(',')
-            .map(part => boostScopedSelector(part, slug))
-            .filter(Boolean);
-        if (parts.length === 0)
-            return selectorList;
-        const leadingNewline = selectorList.startsWith('\n') ? '\n' : '';
-        return `${leadingNewline}${parts.join(',\n')}`;
-    });
+    return css.replace(
+        /(\/\*[\s\S]*?\*\/)|(\{[^{}]*\})|([^{}/]+(?=\{))/g,
+        (match, comment, declarationBlock, selectorList) => {
+            if (comment || declarationBlock)
+                return match;
+            const parts = selectorList
+                .split(',')
+                .map(part => boostScopedSelector(part, slug))
+                .filter(Boolean);
+            if (parts.length === 0)
+                return selectorList;
+            const leadingNewline = selectorList.startsWith('\n') ? '\n' : '';
+            return `${leadingNewline}${parts.join(',\n')}`;
+        }
+    );
 }
 
 function buildIslandOverrideCss(resolvedTheme) {

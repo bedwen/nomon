@@ -108,6 +108,7 @@ export class ThemeConfigService {
      * @param {(() => object|null)|null} [options.getExtraGnomeTheme=null]
      * @param {boolean} [options.autoLoad=true]
      * @param {boolean} [options.watchFile=true]
+     * @param {typeof writeTextFile} [options.writeFile=writeTextFile]
      */
     constructor(tracker, {
         onChange = null,
@@ -117,6 +118,7 @@ export class ThemeConfigService {
         getExtraGnomeTheme = null,
         autoLoad = true,
         watchFile = true,
+        writeFile = writeTextFile,
     } = {}) {
         this._tracker = tracker;
         this._onChange = onChange;
@@ -129,9 +131,11 @@ export class ThemeConfigService {
             ? a11ySettings
             : loadSchemaSettings(A11Y_INTERFACE_SCHEMA);
         this._getExtraGnomeTheme = getExtraGnomeTheme;
+        this._writeFile = typeof writeFile === 'function' ? writeFile : writeTextFile;
 
         this._config = DEFAULT_THEME_CONFIG;
-        this._writeQueue = Promise.resolve();
+        this._pendingWrite = null;
+        this._writeInFlight = false;
         this._cancellable = tracker.createCancellable();
         this._monitor = null;
         this._lastEmittedFingerprint = null;
@@ -143,6 +147,12 @@ export class ThemeConfigService {
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
+            if (this._pendingWrite !== null) {
+                const pending = this._pendingWrite;
+                this._pendingWrite = null;
+                for (const {resolve} of pending.waiters)
+                    resolve();
+            }
             this._onChange = null;
             this._getExtraGnomeTheme = null;
             this._interfaceSettings = null;
@@ -307,6 +317,50 @@ export class ThemeConfigService {
         return this.load();
     }
 
+    async _writePayloadToDisk(payload) {
+        if (this._disposed)
+            return;
+        await ensureDirectoryAsync(this._baseDir, this._cancellable, OWNER_DIR_MODE);
+        const dirSafe = await isRealDirectoryAsync(this._baseDir, this._cancellable);
+        if (!dirSafe) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.PERMISSION_DENIED,
+                message: 'Refusing to write inside symlinked Nomon theme config directory',
+            });
+        }
+        await this._writeFile(this._configPath, payload, {
+            cancellable: this._cancellable,
+            privateOnly: true,
+        });
+    }
+
+    _drainWriteQueue() {
+        if (this._writeInFlight)
+            return;
+        this._writeInFlight = true;
+
+        (async () => {
+            try {
+                while (this._pendingWrite !== null) {
+                    const batch = this._pendingWrite;
+                    this._pendingWrite = null;
+                    try {
+                        await this._writePayloadToDisk(batch.payload);
+                        for (const {resolve} of batch.waiters)
+                            resolve();
+                    } catch (err) {
+                        for (const {reject} of batch.waiters)
+                            reject(err);
+                    }
+                }
+            } finally {
+                this._writeInFlight = false;
+                if (this._pendingWrite !== null && !this._disposed)
+                    this._drainWriteQueue();
+            }
+        })();
+    }
+
     async save(nextConfig) {
         if (this._disposed)
             return this._config;
@@ -316,25 +370,17 @@ export class ThemeConfigService {
         this.notifyIfChanged();
 
         const payload = serializeThemeConfig(normalized);
-        const task = this._writeQueue.then(async () => {
-            if (this._disposed)
-                return;
-            await ensureDirectoryAsync(this._baseDir, this._cancellable, OWNER_DIR_MODE);
-            const dirSafe = await isRealDirectoryAsync(this._baseDir, this._cancellable);
-            if (!dirSafe) {
-                throw new Gio.IOErrorEnum({
-                    code: Gio.IOErrorEnum.PERMISSION_DENIED,
-                    message: 'Refusing to write inside symlinked Nomon theme config directory',
-                });
+        const waitPromise = new Promise((resolve, reject) => {
+            if (this._pendingWrite === null) {
+                this._pendingWrite = {payload, waiters: [{resolve, reject}]};
+            } else {
+                this._pendingWrite.payload = payload;
+                this._pendingWrite.waiters.push({resolve, reject});
             }
-            await writeTextFile(this._configPath, payload, {
-                cancellable: this._cancellable,
-                privateOnly: true,
-            });
         });
 
-        this._writeQueue = task.catch(() => {});
-        await task;
+        this._drainWriteQueue();
+        await waitPromise;
         return normalized;
     }
 
