@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Inset",
+    "description": "Added Toggle Zoom (Monocle) to temporarily expand the focused tiled window to the full padded work area without altering the BSP layout, and Promote to Primary to swap the focused window into the primary slot.",
+    "pr": 163
+  },
+  {
+    "date": "2026-12-30",
     "title": "Island",
     "description": "Added inline microphone mute, input level slider, and an expandable audio input device switcher to the expanded quick controls card. The microphone row automatically hides when no audio input source is available.",
     "pr": 165
