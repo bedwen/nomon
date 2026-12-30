@@ -393,11 +393,19 @@
     font-weight: 600;
 }
 
-.nomon-clip-transform-bar {
+.nomon-clip-detail-feedback-success {
+    background-color: rgba(120, 174, 237, 0.16);
+    border-color: rgba(120, 174, 237, 0.45);
+    color: #96c1f2;
+}
+
+.nomon-clip-transform-bar,
+.nomon-clip-color-action-bar {
     spacing: 6px;
 }
 
-.nomon-clip-transform-btn {
+.nomon-clip-transform-btn,
+.nomon-clip-color-action-btn {
     background-color: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 999px;
@@ -407,17 +415,20 @@
     font-weight: 600;
 }
 
-.nomon-clip-transform-btn:hover {
+.nomon-clip-transform-btn:hover,
+.nomon-clip-color-action-btn:hover {
     background-color: rgba(120, 174, 237, 0.22);
     border-color: rgba(120, 174, 237, 0.55);
     color: #ffffff;
 }
 
-.nomon-clip-transform-btn:active {
+.nomon-clip-transform-btn:active,
+.nomon-clip-color-action-btn:active {
     background-color: rgba(120, 174, 237, 0.34);
 }
 
-.nomon-clip-transform-btn:focus {
+.nomon-clip-transform-btn:focus,
+.nomon-clip-color-action-btn:focus {
     border-color: rgba(120, 174, 237, 0.95);
     box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.45);
 }

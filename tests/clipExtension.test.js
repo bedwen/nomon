@@ -102,6 +102,15 @@ import {
     trimText,
     uppercaseText,
 } from '../extensions/clip/logic/textTransformLogic.js';
+import {
+    COLOR_COPY_ACTIONS,
+    convertCssColor,
+    formatAllColorFormats,
+    formatColorHex,
+    formatColorHsl,
+    formatColorRgb,
+    parseCssColor,
+} from '../extensions/clip/logic/colorFormatLogic.js';
 
 describe('Nomon Clip - privacyFilter', () => {
     test('detects password-manager MIME hints and ignored WM_CLASS entries', () => {
@@ -286,7 +295,7 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
     test('all St.Button instances in clipPaletteView define accessible_name', async () => {
         const src = await readTextFile('extensions/clip/ui/clipPaletteView.js');
         const buttonBlocks = [...src.matchAll(/new\s+St\.Button\(\{[\s\S]*?\}\)/g)];
-        assertEqual(buttonBlocks.length, 13, 'Expected 13 St.Button instances in clipPaletteView.js');
+        assertEqual(buttonBlocks.length, 14, 'Expected 14 St.Button instances in clipPaletteView.js');
         for (const match of buttonBlocks)
             assert(match[0].includes('accessible_name:'), `St.Button missing accessible_name:\n${match[0]}`);
     });
@@ -2546,5 +2555,227 @@ describe('Nomon Clip - Shift+Enter Auto-Paste Inversion & Quick Text Transforms'
             cssSrc.includes('.nomon-clip-footer-row'),
             'stylesheet.css must style the quick transform bar and footer rows with .nomon-clip- prefixes'
         );
+    });
+});
+
+describe('Nomon Clip - Color Format Quick Actions (colorFormatLogic)', () => {
+    test('parses shorthand #rgb/#rgba, #rrggbb/#rrggbbaa, rgb/rgba, and hsl/hsla with whitespace, decimals, and percentages', () => {
+        assertDeepEqual(parseCssColor('#f0a'), {r: 255, g: 0, b: 170, a: 1});
+        assertDeepEqual(parseCssColor('  #78AEED  '), {r: 120, g: 174, b: 237, a: 1});
+        assertDeepEqual(parseCssColor('#0f08'), {r: 0, g: 255, b: 0, a: 136 / 255});
+        assertDeepEqual(parseCssColor('#78aeed80'), {r: 120, g: 174, b: 237, a: 128 / 255});
+
+        assertDeepEqual(parseCssColor('rgb( 255 , 128 , 0 )'), {r: 255, g: 128, b: 0, a: 1});
+        assertDeepEqual(parseCssColor('RGB(100%, 50%, 0%)'), {r: 255, g: 128, b: 0, a: 1});
+        assertDeepEqual(parseCssColor('rgb(120.4, 174.6, 237.0)'), {r: 120, g: 175, b: 237, a: 1});
+        assertDeepEqual(parseCssColor('rgba(120, 174, 237, .5)'), {r: 120, g: 174, b: 237, a: 0.5});
+        assertDeepEqual(parseCssColor('rgba(100%, 0%, 50%, 50%)'), {r: 255, g: 0, b: 128, a: 0.5});
+        assertDeepEqual(parseCssColor('rgb(120 174 237 / 25%)'), {r: 120, g: 174, b: 237, a: 0.25});
+
+        assertDeepEqual(parseCssColor('hsl(0, 100%, 50%)'), {r: 255, g: 0, b: 0, a: 1});
+        assertDeepEqual(parseCssColor('hsl(360, 100%, 50%)'), {r: 255, g: 0, b: 0, a: 1});
+        assertDeepEqual(parseCssColor('hsl(120deg, 100%, 50%)'), {r: 0, g: 255, b: 0, a: 1});
+        assertDeepEqual(parseCssColor('hsl(240, 100%, 50%)'), {r: 0, g: 0, b: 255, a: 1});
+        assertDeepEqual(parseCssColor('hsla( 212 , 76% , 70% , 0.75 )'), {r: 120, g: 175, b: 237, a: 0.75});
+        assertDeepEqual(parseCssColor('hsl(0 0% 0% / 0)'), {r: 0, g: 0, b: 0, a: 0});
+    });
+
+    test('HEX, RGB, and HSL conversions round-trip accurately for primaries, grayscale, and mid-tones', () => {
+        const cases = [
+            {
+                input: '#ff0000',
+                hex: '#ff0000',
+                rgb: 'rgb(255, 0, 0)',
+                hsl: 'hsl(0, 100%, 50%)',
+            },
+            {
+                input: '#0f0',
+                hex: '#00ff00',
+                rgb: 'rgb(0, 255, 0)',
+                hsl: 'hsl(120, 100%, 50%)',
+            },
+            {
+                input: 'rgb(0, 0, 255)',
+                hex: '#0000ff',
+                rgb: 'rgb(0, 0, 255)',
+                hsl: 'hsl(240, 100%, 50%)',
+            },
+            {
+                input: '#000',
+                hex: '#000000',
+                rgb: 'rgb(0, 0, 0)',
+                hsl: 'hsl(0, 0%, 0%)',
+            },
+            {
+                input: '#fff',
+                hex: '#ffffff',
+                rgb: 'rgb(255, 255, 255)',
+                hsl: 'hsl(0, 0%, 100%)',
+            },
+            {
+                input: '#78AEED',
+                hex: '#78aeed',
+                rgb: 'rgb(120, 174, 237)',
+                hsl: 'hsl(212, 76%, 70%)',
+            },
+        ];
+
+        for (const c of cases) {
+            const all = formatAllColorFormats(c.input);
+            assertDeepEqual(all, {hex: c.hex, rgb: c.rgb, hsl: c.hsl});
+
+            // Round-trip from each formatted output back to HEX/RGB/HSL
+            assertEqual(convertCssColor(all.hex, 'rgb').value, c.rgb);
+            assertEqual(convertCssColor(all.rgb, 'hex').value, c.hex);
+            assertEqual(convertCssColor(all.rgb, 'hsl').value, c.hsl);
+            assertEqual(convertCssColor(all.hsl, 'hsl').value, c.hsl);
+        }
+    });
+
+    test('preserves translucent alpha and clamps out-of-range alpha values cleanly', () => {
+        assertDeepEqual(formatAllColorFormats('rgba(255, 0, 0, 0.5)'), {
+            hex: '#ff000080',
+            rgb: 'rgba(255, 0, 0, 0.5)',
+            hsl: 'hsla(0, 100%, 50%, 0.5)',
+        });
+
+        assertDeepEqual(formatAllColorFormats('rgba(255, 0, 0, 0)'), {
+            hex: '#ff000000',
+            rgb: 'rgba(255, 0, 0, 0)',
+            hsl: 'hsla(0, 100%, 50%, 0)',
+        });
+
+        // Alpha clamping below 0 and above 1 (and percentages > 100% or < 0%)
+        assertDeepEqual(formatAllColorFormats('rgba(0, 255, 0, -0.4)'), {
+            hex: '#00ff0000',
+            rgb: 'rgba(0, 255, 0, 0)',
+            hsl: 'hsla(120, 100%, 50%, 0)',
+        });
+        assertDeepEqual(formatAllColorFormats('rgba(0, 255, 0, 1.8)'), {
+            hex: '#00ff00',
+            rgb: 'rgb(0, 255, 0)',
+            hsl: 'hsl(120, 100%, 50%)',
+        });
+        assertDeepEqual(formatAllColorFormats('hsla(240, 100%, 50%, 150%)'), {
+            hex: '#0000ff',
+            rgb: 'rgb(0, 0, 255)',
+            hsl: 'hsl(240, 100%, 50%)',
+        });
+        assertDeepEqual(formatAllColorFormats('hsla(240, 100%, 50%, -25%)'), {
+            hex: '#0000ff00',
+            rgb: 'rgba(0, 0, 255, 0)',
+            hsl: 'hsla(240, 100%, 50%, 0)',
+        });
+
+        // Direct formatter clamping safety
+        assertEqual(formatColorHex({r: 300, g: -5, b: 128, a: 1}), '#ff0080');
+        assertEqual(formatColorRgb({r: 255, g: 0, b: 0, a: 0.25}), 'rgba(255, 0, 0, 0.25)');
+        assertEqual(formatColorHsl({r: 255, g: 0, b: 0, a: 0.25}), 'hsla(0, 100%, 50%, 0.25)');
+    });
+
+    test('rejects invalid color strings and unknown format IDs cleanly', () => {
+        const invalidInputs = [
+            null,
+            undefined,
+            '',
+            '   ',
+            42,
+            '#12',
+            '#12345',
+            '#1234567',
+            '#123456789',
+            '#ggg',
+            '78aeed',
+            'rgb(256, 0, 0)',
+            'rgb(-1, 0, 0)',
+            'rgb(101%, 0%, 0%)',
+            'rgb(10, 20)',
+            'rgb(10, 20, 30, 1, 2)',
+            'rgb(10, 20, 30, )',
+            'rgb(10 20, 30)',
+            'rgb(10, 20, 30, nope)',
+            'hsl(361, 50%, 50%)',
+            'hsl(-10, 50%, 50%)',
+            'hsl(120, 50, 50)',
+            'hsl(120, 101%, 50%)',
+            'hsl(120, 50%, 105%)',
+            'not-a-color',
+            `#${'f'.repeat(200)}`,
+        ];
+
+        for (const bad of invalidInputs) {
+            assertEqual(parseCssColor(bad), null, `Expected null for invalid input: ${String(bad)}`);
+            assertEqual(formatAllColorFormats(bad), null);
+            const res = convertCssColor(bad, 'hex');
+            assertEqual(res.ok, false);
+            assertEqual(res.reason, 'invalid-color');
+        }
+
+        assertDeepEqual(convertCssColor('#78aeed', 'cmyk'), {
+            ok: false,
+            format: null,
+            value: '',
+            reason: 'unknown-format',
+        });
+        assertDeepEqual(convertCssColor('#78aeed', null), {
+            ok: false,
+            format: null,
+            value: '',
+            reason: 'unknown-format',
+        });
+    });
+
+    test('COLOR_COPY_ACTIONS metadata and clipPaletteView/clipController/extension/stylesheet color quick action contracts', async () => {
+        assertEqual(COLOR_COPY_ACTIONS.length, 3);
+        assertDeepEqual(
+            COLOR_COPY_ACTIONS.map(a => ({id: a.id, label: a.label})),
+            [
+                {id: 'hex', label: 'Copy HEX'},
+                {id: 'rgb', label: 'Copy RGB'},
+                {id: 'hsl', label: 'Copy HSL'},
+            ]
+        );
+        for (const action of COLOR_COPY_ACTIONS)
+            assert(typeof action.accessibleName === 'string' && action.accessibleName.length > 0);
+
+        const [viewSrc, ctrlSrc, extSrc, cssSrc, logicFiles] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/ui/clipController.js'),
+            readTextFile('extensions/clip/extension.js'),
+            readTextFile('extensions/clip/stylesheet.css'),
+            listDirectory('extensions/clip/logic'),
+        ]);
+
+        assert(
+            viewSrc.includes("from '../logic/colorFormatLogic.js'") &&
+            viewSrc.includes('COLOR_COPY_ACTIONS') &&
+            viewSrc.includes('convertCssColor(') &&
+            viewSrc.includes('this._detailColorActionBar') &&
+            viewSrc.includes('_copyColorFormat(') &&
+            viewSrc.includes('this._detailColorActionBar = null;') &&
+            viewSrc.includes('this._colorActionButtons = [];') &&
+            viewSrc.includes('nomon-clip-detail-feedback-success'),
+            'clipPaletteView must build, wire via ResourceTracker, show feedback for, and clean up the color quick action bar'
+        );
+
+        assert(
+            ctrlSrc.includes('onCopyText:'),
+            'clipController must forward onCopyText without closing the palette'
+        );
+        assert(
+            extSrc.includes('onCopyText:') && extSrc.includes('monitor.restoreToClipboard('),
+            'extension.js must wire onCopyText via monitor.restoreToClipboard'
+        );
+
+        assert(
+            cssSrc.includes('.nomon-clip-color-action-bar') &&
+            cssSrc.includes('.nomon-clip-color-action-btn') &&
+            cssSrc.includes('.nomon-clip-detail-feedback-success'),
+            'stylesheet.css must define .nomon-clip- scoped color action bar, button, and success feedback styles'
+        );
+
+        // Verify URL quick actions were NOT added (scope isolation)
+        assert(!logicFiles.includes('urlActionLogic.js'), 'urlActionLogic.js must not exist');
+        assert(!viewSrc.includes('launch_default_for_uri'), 'clipPaletteView must not launch URIs');
     });
 });

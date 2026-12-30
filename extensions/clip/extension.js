@@ -99,6 +99,10 @@ export default class NomonClipExtension extends Extension {
                 if (shouldAutoPaste)
                     virtualPaste.schedulePaste();
             },
+            onCopyText: async text => monitor.restoreToClipboard(
+                {kind: 'text', text},
+                {stripTrailingNewline: false}
+            ),
             onTogglePin: item => {
                 this._items = togglePinItem(this._items, item.id);
                 persistDebounced();

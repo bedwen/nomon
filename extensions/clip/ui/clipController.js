@@ -31,6 +31,7 @@ export class ClipController {
      * @param {() => boolean} deps.isAutoPasteEnabled
      * @param {() => number} [deps.getMaxTextBytes]
      * @param {(item: object, options?: {autoPaste?: boolean, invertAutoPaste?: boolean}) => Promise<void>} deps.onSelectItem
+     * @param {(text: string) => Promise<boolean>} [deps.onCopyText]
      * @param {(item: object) => void} deps.onTogglePin
      * @param {(item: object, nextText: string) => object} [deps.onUpdateItemText]
      * @param {(item: object) => void} deps.onDeleteItem
@@ -83,6 +84,7 @@ export class ClipController {
                 }
             },
             getMaxTextBytes: () => this._deps.getMaxTextBytes?.(),
+            onCopyText: text => this._deps.onCopyText?.(text),
             onTogglePin: item => {
                 this._deps.onTogglePin?.(item);
                 this.refresh();
