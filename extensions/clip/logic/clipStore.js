@@ -14,7 +14,7 @@ import {
 
 export const VALID_KINDS = new Set(['text', 'code', 'url', 'color', 'files', 'image']);
 export const EDITABLE_KINDS = new Set(['text', 'code', 'url', 'color']);
-export const VALID_TABS = new Set(['all', 'pinned', 'images', 'links', 'colors']);
+export const VALID_TABS = new Set(['all', 'pinned', 'images', 'links', 'colors', 'files', 'code']);
 export const MAX_DESERIALIZED_ITEMS = 1000;
 export const MAX_DESERIALIZED_RAW_BYTES = 16 * 1024 * 1024;
 export const MAX_DESERIALIZED_TEXT_LENGTH = 1024 * 1024;
@@ -560,7 +560,7 @@ function getSearchHaystack(item) {
  * @param {Array<object>} items
  * @param {object} [options]
  * @param {string} [options.query='']
- * @param {'all'|'pinned'|'images'|'links'|'colors'} [options.tab='all']
+ * @param {'all'|'pinned'|'images'|'links'|'colors'|'files'|'code'} [options.tab='all']
  * @returns {Array<object>}
  */
 export function filterClipItems(items = [], {query = '', tab = 'all'} = {}) {
@@ -580,6 +580,10 @@ export function filterClipItems(items = [], {query = '', tab = 'all'} = {}) {
         if (safeTab === 'links' && item.kind !== 'url')
             return false;
         if (safeTab === 'colors' && item.kind !== 'color')
+            return false;
+        if (safeTab === 'files' && item.kind !== 'files')
+            return false;
+        if (safeTab === 'code' && item.kind !== 'code')
             return false;
 
         if (!q)
@@ -608,7 +612,7 @@ export class ClipSearchCache {
      * @param {Array<object>} items
      * @param {object} [options]
      * @param {string} [options.query='']
-     * @param {'all'|'pinned'|'images'|'links'|'colors'} [options.tab='all']
+     * @param {'all'|'pinned'|'images'|'links'|'colors'|'files'|'code'} [options.tab='all']
      * @returns {Array<object>}
      */
     filter(items = [], {query = '', tab = 'all'} = {}) {
@@ -680,6 +684,14 @@ const EMPTY_STATE_TAB_DETAILS = Object.freeze({
     colors: Object.freeze({
         iconName: 'color-select-symbolic',
         subtitle: 'Copy a hex or RGB color value to see it under Colors.',
+    }),
+    files: Object.freeze({
+        iconName: 'folder-documents-symbolic',
+        subtitle: 'Copy local files from your file manager to see them under Files.',
+    }),
+    code: Object.freeze({
+        iconName: 'utilities-terminal-symbolic',
+        subtitle: 'Copy a code snippet to see it under Code.',
     }),
 });
 

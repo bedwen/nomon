@@ -26,7 +26,9 @@ import {
     extractLocalFileUris,
     extractUrlHost,
     formatFullPreviewText,
+    formatGnomeCopiedFilesPayload,
     formatPreviewText,
+    isValidLocalFileUri,
     parseColorLiteral,
     preparePasteText,
 } from '../extensions/clip/logic/clipClassifier.js';
@@ -34,6 +36,7 @@ import {
     MAX_MEMORY_IMAGE_BYTES,
     MAX_PINNED_IMAGE_BYTES,
     MAX_PINNED_IMAGES,
+    VALID_TABS,
     ClipSearchCache,
     addClipItem,
     clearUnpinnedItems,
@@ -2063,6 +2066,272 @@ describe('Nomon Clip - Inline Preview, Inline Text Editing & Numeric Quick-Selec
             cssSrc.includes('.nomon-clip-detail') &&
             cssSrc.includes('.nomon-clip-detail-editor'),
             'stylesheet.css must style index badges and inline preview/edit panel'
+        );
+    });
+});
+
+describe('Nomon Clip - Native File Clipboard Restore & Files/Code Filter Tabs', () => {
+    test('isValidLocalFileUri and formatGnomeCopiedFilesPayload validate local file URIs and reject unsafe inputs', () => {
+        // Valid local file URIs (single, multiple, localhost, benign double dots in filename)
+        assertEqual(isValidLocalFileUri('file:///tmp/report.pdf'), true);
+        assertEqual(isValidLocalFileUri('file://localhost/tmp/photo%201.png'), true);
+        assertEqual(isValidLocalFileUri('file://LOCALHOST/tmp/archive..2026.tar.gz'), true);
+        assertEqual(isValidLocalFileUri('  file:///tmp/spaced-trim.txt  '), true);
+
+        // Invalid schemes, empty inputs, NUL bytes, line breaks, and parent traversal segments
+        assertEqual(isValidLocalFileUri(''), false);
+        assertEqual(isValidLocalFileUri('   '), false);
+        assertEqual(isValidLocalFileUri(null), false);
+        assertEqual(isValidLocalFileUri(42), false);
+        assertEqual(isValidLocalFileUri('https://example.org/file.txt'), false);
+        assertEqual(isValidLocalFileUri('http://example.org/file.txt'), false);
+        assertEqual(isValidLocalFileUri('smb://server/share/file.txt'), false);
+        assertEqual(isValidLocalFileUri('file://remote-host/share/file.txt'), false);
+        assertEqual(isValidLocalFileUri('/tmp/plain-path.txt'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/bad\0name.txt'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/bad%00name.txt'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/line1\nfile:///tmp/line2'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/line1\rfile:///tmp/line2'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/../etc/passwd'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/sub/..'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/%2e%2e/etc/passwd'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/.%2E/etc/passwd'), false);
+        assertEqual(isValidLocalFileUri('file:///tmp/%2e./etc/passwd'), false);
+
+        // Payload formatting and deduplication
+        assertEqual(
+            formatGnomeCopiedFilesPayload(['file:///tmp/a.pdf']),
+            'copy\nfile:///tmp/a.pdf'
+        );
+        assertEqual(
+            formatGnomeCopiedFilesPayload([
+                'file:///tmp/a.pdf',
+                'file:///tmp/b%202.png',
+                'file:///tmp/a.pdf',
+                'https://example.org/skip',
+                'file:///tmp/../escape',
+                'file:///tmp/nul\0byte',
+            ]),
+            'copy\nfile:///tmp/a.pdf\nfile:///tmp/b%202.png'
+        );
+        assertEqual(
+            formatGnomeCopiedFilesPayload(['file://localhost/tmp/cut-item.txt'], 'cut'),
+            'cut\nfile://localhost/tmp/cut-item.txt'
+        );
+
+        // Reject completely invalid or empty lists
+        assertEqual(formatGnomeCopiedFilesPayload([]), null);
+        assertEqual(formatGnomeCopiedFilesPayload(null), null);
+        assertEqual(formatGnomeCopiedFilesPayload(['', 'https://example.org', 'file:///tmp/../bad']), null);
+    });
+
+    test('ClipboardMonitorService.restoreToClipboard writes x-special/gnome-copied-files via set_content and falls back safely to set_text', async () => {
+        const {ClipboardMonitorService} = await import('../extensions/clip/services/clipboardMonitorService.js');
+        const tracker = new ResourceTracker();
+        const decoder = new TextDecoder('utf-8');
+
+        // 1. Primary path: valid files item writes x-special/gnome-copied-files via set_content
+        const contentCalls = [];
+        const textCalls = [];
+        const mockClipboard = {
+            set_content(type, mime, bytes) {
+                contentCalls.push({type, mime, payload: decoder.decode(bytes.get_data())});
+            },
+            set_text(type, text) {
+                textCalls.push({type, text});
+            },
+        };
+        const service = new ClipboardMonitorService(tracker, null, null, {
+            onItemCaptured: () => {},
+            clipboard: mockClipboard,
+        });
+
+        const fileItem = {
+            id: 'files-1',
+            kind: 'files',
+            text: 'file:///tmp/doc%201.pdf\nfile:///tmp/notes.md',
+            uris: ['file:///tmp/doc%201.pdf', 'file:///tmp/notes.md'],
+        };
+        const restored = await service.restoreToClipboard(fileItem);
+        assertEqual(restored, true);
+        assertEqual(service._ignoreNextOwnerChange, true, 'Must suppress owner-changed capture loop');
+        assertEqual(contentCalls.length, 1);
+        assertEqual(contentCalls[0].mime, 'x-special/gnome-copied-files');
+        assertEqual(
+            contentCalls[0].payload,
+            'copy\nfile:///tmp/doc%201.pdf\nfile:///tmp/notes.md'
+        );
+        assertEqual(textCalls.length, 0);
+
+        // 2. Fallback path: set_content throws -> falls back safely to set_text without crashing
+        const throwFallbackTexts = [];
+        const throwingService = new ClipboardMonitorService(tracker, null, null, {
+            onItemCaptured: () => {},
+            clipboard: {
+                set_content() {
+                    throw new Error('MIME content write unsupported');
+                },
+                set_text(type, text) {
+                    throwFallbackTexts.push({type, text});
+                },
+            },
+        });
+        const restoredAfterThrow = await throwingService.restoreToClipboard(fileItem);
+        assertEqual(restoredAfterThrow, true);
+        assertEqual(throwingService._ignoreNextOwnerChange, true);
+        assertEqual(throwFallbackTexts.length, 1);
+        assertEqual(throwFallbackTexts[0].text, 'file:///tmp/doc%201.pdf\nfile:///tmp/notes.md');
+
+        // 3. Fallback path: set_content unavailable -> uses set_text
+        const textOnlyCalls = [];
+        const textOnlyService = new ClipboardMonitorService(tracker, null, null, {
+            onItemCaptured: () => {},
+            clipboard: {
+                set_text(type, text) {
+                    textOnlyCalls.push({type, text});
+                },
+            },
+        });
+        const restoredTextOnly = await textOnlyService.restoreToClipboard(fileItem);
+        assertEqual(restoredTextOnly, true);
+        assertEqual(textOnlyService._ignoreNextOwnerChange, true);
+        assertEqual(textOnlyCalls.length, 1);
+        assertEqual(textOnlyCalls[0].text, 'file:///tmp/doc%201.pdf\nfile:///tmp/notes.md');
+
+        // 4. Invalid/traversal URIs never call set_content
+        const invalidContentCalls = [];
+        const invalidTextCalls = [];
+        const invalidService = new ClipboardMonitorService(tracker, null, null, {
+            onItemCaptured: () => {},
+            clipboard: {
+                set_content(type, mime, bytes) {
+                    invalidContentCalls.push({type, mime, bytes});
+                },
+                set_text(type, text) {
+                    invalidTextCalls.push({type, text});
+                },
+            },
+        });
+        await invalidService.restoreToClipboard({
+            id: 'bad-files',
+            kind: 'files',
+            text: 'file:///tmp/../etc/passwd',
+            uris: ['file:///tmp/../etc/passwd', 'https://example.org/x'],
+        });
+        assertEqual(invalidContentCalls.length, 0, 'Invalid file URIs must never be written via set_content');
+        assertEqual(invalidTextCalls.length, 1);
+
+        // 5. Neither set_content nor set_text available -> returns false and clears ignore flag
+        const emptyClipboardService = new ClipboardMonitorService(tracker, null, null, {
+            onItemCaptured: () => {},
+            clipboard: {
+                set_content() {
+                    throw new Error('unsupported');
+                },
+            },
+        });
+        assertEqual(await emptyClipboardService.restoreToClipboard(fileItem), false);
+        assertEqual(emptyClipboardService._ignoreNextOwnerChange, false);
+
+        tracker.dispose();
+    });
+
+    test('VALID_TABS, filterClipItems, ClipSearchCache, and resolveEmptyStateDetails support files and code tabs', () => {
+        assertEqual(VALID_TABS.has('files'), true);
+        assertEqual(VALID_TABS.has('code'), true);
+        assertEqual(VALID_TABS.size, 7);
+
+        const items = [
+            {id: 'f1', kind: 'files', text: 'file:///tmp/budget.csv', preview: 'budget.csv', uris: ['file:///tmp/budget.csv'], pinned: false},
+            {id: 'f2', kind: 'files', text: 'file:///tmp/slides.pdf', preview: 'slides.pdf', uris: ['file:///tmp/slides.pdf'], pinned: true},
+            {id: 'c1', kind: 'code', text: 'const sum = (a, b) => a + b;', preview: 'const sum = (a, b) => a + b;', pinned: false},
+            {id: 'c2', kind: 'code', text: 'function greet(name) { return name; }', preview: 'function greet(name) { return name; }', pinned: true},
+            {id: 't1', kind: 'text', text: 'Plain reminder about budget', preview: 'Plain reminder about budget', pinned: false},
+            {id: 'u1', kind: 'url', text: 'https://example.org/code', preview: 'https://example.org/code', host: 'example.org', pinned: false},
+        ];
+
+        // Tab filtering
+        const filesOnly = filterClipItems(items, {tab: 'files'});
+        assertDeepEqual(filesOnly.map(i => i.id), ['f1', 'f2']);
+
+        const codeOnly = filterClipItems(items, {tab: 'code'});
+        assertDeepEqual(codeOnly.map(i => i.id), ['c1', 'c2']);
+
+        // Tab + search query
+        assertDeepEqual(filterClipItems(items, {tab: 'files', query: 'budget'}).map(i => i.id), ['f1']);
+        assertDeepEqual(filterClipItems(items, {tab: 'code', query: 'greet'}).map(i => i.id), ['c2']);
+
+        // ClipSearchCache incremental narrowing, exact-hit reuse, and tab switching
+        const cache = new ClipSearchCache();
+        const filesAll = cache.filter(items, {tab: 'files', query: ''});
+        assertDeepEqual(filesAll.map(i => i.id), ['f1', 'f2']);
+        assertEqual(cache.filter(items, {tab: 'files', query: ''}), filesAll, 'Exact hit must reuse cached reference');
+        const filesNarrow = cache.filter(items, {tab: 'files', query: 'slide'});
+        assertDeepEqual(filesNarrow.map(i => i.id), ['f2']);
+
+        const codeAll = cache.filter(items, {tab: 'code', query: ''});
+        assertDeepEqual(codeAll.map(i => i.id), ['c1', 'c2']);
+        const codeNarrow1 = cache.filter(items, {tab: 'code', query: 'const'});
+        assertDeepEqual(codeNarrow1.map(i => i.id), ['c1']);
+        const codeNarrow2 = cache.filter(items, {tab: 'code', query: 'const sum'});
+        assertDeepEqual(codeNarrow2.map(i => i.id), ['c1']);
+        const codeBackspaced = cache.filter(items, {tab: 'code', query: 'return'});
+        assertDeepEqual(codeBackspaced.map(i => i.id), ['c2']);
+
+        // Empty state messages & details
+        assertEqual(resolveEmptyStateMessage({query: '', tab: 'files'}), 'No matching entries');
+        assertEqual(resolveEmptyStateMessage({query: '', tab: 'code'}), 'No matching entries');
+
+        const emptyFiles = resolveEmptyStateDetails({query: '', tab: 'files'});
+        assertEqual(emptyFiles.title, 'No matching entries');
+        assertEqual(emptyFiles.iconName, KIND_ICONS.files);
+        assert(emptyFiles.subtitle.includes('Files'), 'Files empty state subtitle should mention Files');
+
+        const emptyCode = resolveEmptyStateDetails({query: '', tab: 'code'});
+        assertEqual(emptyCode.title, 'No matching entries');
+        assertEqual(emptyCode.iconName, KIND_ICONS.code);
+        assert(emptyCode.subtitle.includes('Code'), 'Code empty state subtitle should mention Code');
+
+        const emptyFilesQuery = resolveEmptyStateDetails({query: 'missing', tab: 'files'});
+        assertEqual(emptyFilesQuery.iconName, 'edit-find-symbolic');
+        assert(emptyFilesQuery.subtitle.includes('All'));
+
+        // Keyboard tab navigation wrap-around across all 7 tabs
+        assertEqual(resolveNextTabIndex(0, 7, 'prev'), 6);
+        assertEqual(resolveNextTabIndex(5, 7, 'next'), 6);
+        assertEqual(resolveNextTabIndex(6, 7, 'next'), 0);
+        assertEqual(resolveNextTabIndex(3, 7, 'first'), 0);
+        assertEqual(resolveNextTabIndex(1, 7, 'last'), 6);
+    });
+
+    test('clipPaletteView exposes all 7 filter tabs with narrow-screen horizontal scrolling', async () => {
+        const [viewSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/stylesheet.css'),
+        ]);
+
+        for (const tabEntry of [
+            "{id: 'all', label: 'All'}",
+            "{id: 'pinned', label: 'Pinned'}",
+            "{id: 'images', label: 'Images'}",
+            "{id: 'links', label: 'Links'}",
+            "{id: 'colors', label: 'Colors'}",
+            "{id: 'files', label: 'Files'}",
+            "{id: 'code', label: 'Code'}",
+        ]) {
+            assert(viewSrc.includes(tabEntry), `clipPaletteView.js must define filter tab ${tabEntry}`);
+        }
+
+        assert(
+            viewSrc.includes("style_class: 'nomon-clip-chips-scroll'") &&
+            viewSrc.includes('hscrollbar_policy: St.PolicyType.EXTERNAL') &&
+            viewSrc.includes('vscrollbar_policy: St.PolicyType.NEVER') &&
+            viewSrc.includes('_scrollTabIntoView('),
+            'clipPaletteView.js must wrap the 7-tab chip bar in a horizontal St.ScrollView with active-tab scrolling'
+        );
+        assert(
+            cssSrc.includes('.nomon-clip-chips-scroll'),
+            'stylesheet.css must style .nomon-clip-chips-scroll'
         );
     });
 });

@@ -103,15 +103,19 @@
     font-weight: 600;
 }
 
+.nomon-clip-chips-scroll {
+    background-color: transparent;
+}
+
 .nomon-clip-chips {
-    spacing: 6px;
+    spacing: 4px;
 }
 
 .nomon-clip-chip {
     background-color: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: 999px;
-    padding: 4px 12px;
+    padding: 4px 9px;
     color: rgba(245, 245, 247, 0.84);
     font-size: 8.5pt;
     font-weight: 600;
