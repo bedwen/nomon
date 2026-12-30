@@ -38,7 +38,7 @@
   {
     "date": "2026-12-30",
     "title": "Island",
-    "description": "Shelf thumbnails now load only when Nomon Island is expanded and encode PNG previews asynchronously off the main thread for smoother desktop responsiveness.",
+    "description": "Shelf thumbnails now load only when Nomon Island is expanded and encode PNG previews asynchronously off the main thread for smoother desktop responsiveness. Added inline Wi-Fi and Power Profile drawers to Quick Controls, plus an optional live Wi-Fi status icon for the compact pill.",
     "pr": 144
   },
   {
