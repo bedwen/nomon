@@ -334,9 +334,31 @@ export class ShelfSectionView {
         if (!next) {
             this.setHoveredDropSlot(-1);
             this.hideQuickPreview();
+            for (const slot of this._slotPool) {
+                if (slot.thumbScope !== null) {
+                    const inFlightItem = slot.item;
+                    this._cancelSlotThumbnail(slot);
+                    if (inFlightItem)
+                        slot.pendingThumbItem = inFlightItem;
+                }
+            }
+        } else {
+            this._flushPendingThumbnails();
         }
         if (next && this._state.available && this._state.items.length > 0)
             this._onRefreshStatus?.();
+    }
+
+    _flushPendingThumbnails() {
+        if (!this._expandedVisible || this._destroyed || !this._thumbnailService || !this._slotsScope)
+            return;
+        for (const slot of this._slotPool) {
+            if (!slot.pendingThumbItem || !isActorAlive(slot.slotBox) || !slot.slotBox.visible)
+                continue;
+            const pendingItem = slot.pendingThumbItem;
+            slot.pendingThumbItem = null;
+            this._loadSlotThumbnail(slot, pendingItem);
+        }
     }
 
     updateState(state) {
@@ -383,6 +405,7 @@ export class ShelfSectionView {
         if (!slot)
             return;
         slot.thumbRequestToken += 1;
+        slot.pendingThumbItem = null;
         if (slot.thumbScope) {
             slot.thumbScope.dispose();
             slot.thumbScope = null;
@@ -392,6 +415,7 @@ export class ShelfSectionView {
     _disposeSlotPool() {
         for (const slot of this._slotPool) {
             this._cancelSlotThumbnail(slot);
+            slot.pendingThumbItem = null;
             slot.item = null;
             slot.signature = null;
             if (slot.delegate)
@@ -408,6 +432,7 @@ export class ShelfSectionView {
         this.hideQuickPreview();
         for (const slot of this._slotPool) {
             this._cancelSlotThumbnail(slot);
+            slot.pendingThumbItem = null;
             if (isActorAlive(slot.slotBox))
                 slot.slotBox.visible = false;
             slot.item = null;
@@ -446,6 +471,7 @@ export class ShelfSectionView {
             delegate: null,
             thumbScope: null,
             thumbRequestToken: 0,
+            pendingThumbItem: null,
         };
 
         const slotBox = new St.BoxLayout({
@@ -704,6 +730,7 @@ export class ShelfSectionView {
                 if (this._previewPendingSlot === slot || this._previewActiveSlot === slot)
                     this.hideQuickPreview();
                 this._cancelSlotThumbnail(slot);
+                slot.pendingThumbItem = null;
                 if (isActorAlive(slot.slotBox))
                     slot.slotBox.visible = false;
                 if (slot.item !== null || slot.signature !== null) {
@@ -836,6 +863,14 @@ export class ShelfSectionView {
     }
 
     _loadSlotThumbnail(slot, item) {
+        if (!this._expandedVisible) {
+            this._cancelSlotThumbnail(slot);
+            slot.pendingThumbItem = item;
+            return;
+        }
+
+        this._cancelSlotThumbnail(slot);
+        slot.pendingThumbItem = null;
         const token = ++slot.thumbRequestToken;
         const thumbScope = this._slotsScope.createScope();
         slot.thumbScope = thumbScope;
@@ -845,7 +880,8 @@ export class ShelfSectionView {
 
         this._thumbnailService.loadThumbnail(item, {targetSize, cancellable})
             .then(result => {
-                if (this._destroyed || thumbScope.disposed || slot.thumbRequestToken !== token)
+                if (this._destroyed || !this._expandedVisible ||
+                    thumbScope.disposed || slot.thumbRequestToken !== token)
                     return;
                 if (!result?.uri || !isActorAlive(slot.thumbBox) || !isActorAlive(slot.slotBox))
                     return;

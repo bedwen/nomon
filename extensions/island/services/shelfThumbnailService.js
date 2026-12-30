@@ -48,7 +48,8 @@ function ensureDisconnectCancellableHandler() {
     return disconnectLoaderPromise;
 }
 
-const READ_CHUNK_SIZE = 64 * 1024; // 64 KiB
+export const READ_CHUNK_SIZE = 256 * 1024; // 256 KiB
+const MAGIC_HEADER_BYTES = 12;
 const MIN_TARGET_SIZE = 24;
 const MAX_TARGET_SIZE = 512;
 const THUMB_FILE_PREFIX = 'nomon-island-shelf-thumb-';
@@ -67,6 +68,29 @@ function clampTargetSize(size) {
     if (typeof size !== 'number' || !Number.isFinite(size))
         return DEFAULT_SLOT_THUMB_SIZE;
     return Math.max(MIN_TARGET_SIZE, Math.min(MAX_TARGET_SIZE, Math.round(size)));
+}
+
+function readLeadingBytes(bytes, maxLen) {
+    if (!bytes)
+        return null;
+    const size = bytes.get_size();
+    if (size <= 0)
+        return null;
+    const count = Math.min(size, maxLen);
+    try {
+        if (typeof bytes.new_from_bytes === 'function') {
+            const slice = bytes.new_from_bytes(0, count);
+            return slice.get_data() ?? slice.toArray();
+        }
+        if (typeof GLib.Bytes.new_from_bytes === 'function') {
+            const slice = GLib.Bytes.new_from_bytes(bytes, 0, count);
+            return slice.get_data() ?? slice.toArray();
+        }
+    } catch {
+        // Fall through to get_data() on runtimes with different GBytes introspection
+    }
+    const data = bytes.get_data();
+    return data ? data.subarray(0, count) : null;
 }
 
 function closeStreamQuietly(stream) {
@@ -101,26 +125,109 @@ function deleteFileAsync(file) {
     }
 }
 
+function safeDisconnectCancellable(cancellable, handlerId, defer = false) {
+    if (!cancellable || !handlerId)
+        return;
+
+    if (disconnectCancellableHandler) {
+        disconnectCancellableHandler(cancellable, handlerId, defer);
+        return;
+    }
+
+    const disconnect = () => {
+        try {
+            cancellable.disconnect(handlerId);
+        } catch {
+            // Handler already disconnected
+        }
+    };
+
+    if (defer) {
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            disconnect();
+            return GLib.SOURCE_REMOVE;
+        });
+    } else {
+        disconnect();
+    }
+}
+
+function abortOutputStreamQuietly(outStream, targetFile = null) {
+    if (outStream && typeof outStream.close_async === 'function') {
+        const abortCancellable = new Gio.Cancellable();
+        abortCancellable.cancel();
+        try {
+            outStream.close_async(GLib.PRIORITY_DEFAULT, abortCancellable, (stream, res) => {
+                try {
+                    stream.close_finish(res);
+                } catch {
+                    // Expected when aborting output stream
+                }
+                if (targetFile)
+                    deleteFileAsync(targetFile);
+            });
+            return;
+        } catch {
+            // Fall through to delete targetFile
+        }
+    }
+    if (targetFile)
+        deleteFileAsync(targetFile);
+}
+
 function queryInfoNoFollowAsync(file, attributes, cancellable) {
     return new Promise((resolve, reject) => {
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
+            }
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
         if (cancellable?.is_cancelled()) {
-            reject(new Error('Thumbnail file query cancelled'));
+            finish(true, new Error('Thumbnail file query cancelled'));
             return;
         }
 
-        file.query_info_async(
-            attributes,
-            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-            GLib.PRIORITY_DEFAULT,
-            cancellable ?? null,
-            (f, res) => {
-                try {
-                    resolve(f.query_info_finish(res));
-                } catch (err) {
-                    reject(err);
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail file query cancelled'), true);
+            });
+        }
+
+        try {
+            file.query_info_async(
+                attributes,
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                cancellable ?? null,
+                (f, res) => {
+                    let info;
+                    try {
+                        info = f.query_info_finish(res);
+                    } catch (err) {
+                        finish(true, err);
+                        return;
+                    }
+                    if (settled)
+                        return;
+                    finish(false, info);
                 }
-            }
-        );
+            );
+        } catch (err) {
+            finish(true, err);
+        }
     });
 }
 
@@ -150,7 +257,7 @@ function openFileStreamAsync(file, cancellable) {
             if (cancelHandlerId) {
                 const id = cancelHandlerId;
                 cancelHandlerId = 0;
-                disconnectCancellableHandler?.(cancellable, id, inCancelCallback);
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
             }
             if (isError)
                 reject(result);
@@ -169,31 +276,54 @@ function openFileStreamAsync(file, cancellable) {
             });
         }
 
-        file.read_async(
-            GLib.PRIORITY_DEFAULT,
-            cancellable ?? null,
-            (f, res) => {
-                try {
-                    const stream = f.read_finish(res);
-                    if (settled) {
-                        closeStreamQuietly(stream);
-                        return;
+        try {
+            file.read_async(
+                GLib.PRIORITY_DEFAULT,
+                cancellable ?? null,
+                (f, res) => {
+                    try {
+                        const stream = f.read_finish(res);
+                        if (settled) {
+                            closeStreamQuietly(stream);
+                            return;
+                        }
+                        finish(false, stream);
+                    } catch (err) {
+                        finish(true, err);
                     }
-                    finish(false, stream);
-                } catch (err) {
-                    finish(true, err);
                 }
-            }
-        );
+            );
+        } catch (err) {
+            finish(true, err);
+        }
     });
 }
 
-function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
+export function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
     return new Promise((resolve, reject) => {
-        const chunks = [];
+        const memStream = Gio.MemoryInputStream.new();
         let totalBytes = 0;
+        let headerChecked = false;
+        let headerBuf = null;
+        let headerLen = 0;
         let settled = false;
+        let readPending = false;
+        let inputClosed = false;
         let cancelHandlerId = 0;
+
+        const closeInputOnce = (defer = false) => {
+            if (inputClosed)
+                return;
+            inputClosed = true;
+            if (defer) {
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    closeStreamQuietly(inputStream);
+                    return GLib.SOURCE_REMOVE;
+                });
+            } else {
+                closeStreamQuietly(inputStream);
+            }
+        };
 
         const finish = (isError, result, inCancelCallback = false) => {
             if (settled)
@@ -202,13 +332,23 @@ function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
             if (cancelHandlerId) {
                 const id = cancelHandlerId;
                 cancelHandlerId = 0;
-                disconnectCancellableHandler?.(cancellable, id, inCancelCallback);
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
             }
-            closeStreamQuietly(inputStream);
-            if (isError)
+            if (!readPending)
+                closeInputOnce(inCancelCallback);
+            if (isError) {
+                if (inCancelCallback) {
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        closeStreamQuietly(memStream);
+                        return GLib.SOURCE_REMOVE;
+                    });
+                } else {
+                    closeStreamQuietly(memStream);
+                }
                 reject(result);
-            else
+            } else {
                 resolve(result);
+            }
         };
 
         if (cancellable?.is_cancelled()) {
@@ -230,149 +370,478 @@ function readStreamWithLimitAsync(inputStream, maxBytes, cancellable) {
                 return;
             }
 
-            inputStream.read_bytes_async(
-                READ_CHUNK_SIZE,
-                GLib.PRIORITY_DEFAULT,
-                cancellable ?? null,
-                (stream, res) => {
-                    let bytes;
-                    try {
-                        bytes = stream.read_bytes_finish(res);
-                    } catch (err) {
-                        finish(true, err);
-                        return;
-                    }
+            readPending = true;
+            try {
+                inputStream.read_bytes_async(
+                    READ_CHUNK_SIZE,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable ?? null,
+                    (stream, res) => {
+                        readPending = false;
+                        try {
+                            let bytes;
+                            try {
+                                bytes = stream.read_bytes_finish(res);
+                            } catch (err) {
+                                if (settled) {
+                                    closeInputOnce(false);
+                                    return;
+                                }
+                                finish(true, err);
+                                return;
+                            }
 
-                    if (settled)
-                        return;
+                            if (settled) {
+                                closeInputOnce(false);
+                                return;
+                            }
 
-                    const size = bytes ? bytes.get_size() : 0;
-                    if (size === 0) {
-                        if (totalBytes === 0) {
-                            finish(true, new Error('Empty image file'));
-                            return;
+                            const size = bytes ? bytes.get_size() : 0;
+                            if (size === 0) {
+                                if (totalBytes === 0) {
+                                    finish(true, new Error('Empty image file'));
+                                    return;
+                                }
+                                if (!headerChecked) {
+                                    const headerBytes = headerBuf ? headerBuf.subarray(0, headerLen) : null;
+                                    if (!hasValidShelfImageMagicBytes(headerBytes)) {
+                                        finish(true, new Error('Invalid image header'));
+                                        return;
+                                    }
+                                }
+                                finish(false, memStream);
+                                return;
+                            }
+
+                            totalBytes += size;
+                            if (totalBytes > maxBytes) {
+                                finish(true, new Error(`Image exceeds ${maxBytes} byte limit`));
+                                return;
+                            }
+
+                            if (!headerChecked) {
+                                if (headerLen === 0 && size >= MAGIC_HEADER_BYTES) {
+                                    const headerBytes = readLeadingBytes(bytes, MAGIC_HEADER_BYTES);
+                                    headerChecked = true;
+                                    if (!hasValidShelfImageMagicBytes(headerBytes)) {
+                                        finish(true, new Error('Invalid image header'));
+                                        return;
+                                    }
+                                } else {
+                                    if (!headerBuf)
+                                        headerBuf = new Uint8Array(MAGIC_HEADER_BYTES);
+                                    const needed = Math.min(MAGIC_HEADER_BYTES - headerLen, size);
+                                    const headerBytes = readLeadingBytes(bytes, needed);
+                                    if (!headerBytes || headerBytes.length < needed) {
+                                        finish(true, new Error('Invalid image header'));
+                                        return;
+                                    }
+                                    headerBuf.set(headerBytes, headerLen);
+                                    headerLen += needed;
+                                    if (headerLen >= MAGIC_HEADER_BYTES) {
+                                        headerChecked = true;
+                                        if (!hasValidShelfImageMagicBytes(headerBuf)) {
+                                            finish(true, new Error('Invalid image header'));
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+
+                            memStream.add_bytes(bytes);
+                            readNext();
+                        } catch (err) {
+                            if (settled) {
+                                closeInputOnce(false);
+                                return;
+                            }
+                            finish(true, err);
                         }
-                        const merged = new Uint8Array(totalBytes);
-                        let offset = 0;
-                        for (const chunk of chunks) {
-                            merged.set(chunk, offset);
-                            offset += chunk.byteLength;
-                        }
-                        finish(false, merged);
-                        return;
                     }
-
-                    totalBytes += size;
-                    if (totalBytes > maxBytes) {
-                        finish(true, new Error(`Image exceeds ${maxBytes} byte limit`));
-                        return;
-                    }
-
-                    chunks.push(bytes.toArray());
-                    readNext();
-                }
-            );
+                );
+            } catch (err) {
+                readPending = false;
+                finish(true, err);
+            }
         };
 
         readNext();
     });
 }
 
-function decodeScaledPixbufAsync(rawBytes, targetSize, cancellable) {
+function decodeScaledPixbufAsync(memStream, targetSize, cancellable) {
     return new Promise((resolve, reject) => {
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
+            }
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
         if (cancellable?.is_cancelled()) {
-            reject(new Error('Thumbnail decode cancelled'));
+            closeStreamQuietly(memStream);
+            finish(true, new Error('Thumbnail decode cancelled'));
             return;
         }
 
-        const memStream = Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(rawBytes));
-        GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
-            memStream,
-            targetSize,
-            targetSize,
-            true,
-            cancellable ?? null,
-            (_source, res) => {
-                closeStreamQuietly(memStream);
-                try {
-                    const pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res);
-                    resolve(pixbuf);
-                } catch (err) {
-                    reject(err);
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail decode cancelled'), true);
+            });
+        }
+
+        try {
+            GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
+                memStream,
+                targetSize,
+                targetSize,
+                true,
+                cancellable ?? null,
+                (_source, res) => {
+                    let pixbuf = null;
+                    let error = null;
+                    try {
+                        pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res);
+                    } catch (err) {
+                        error = err;
+                    }
+                    closeStreamQuietly(memStream);
+                    if (settled)
+                        return;
+                    if (error)
+                        finish(true, error);
+                    else
+                        finish(false, pixbuf);
                 }
-            }
-        );
+            );
+        } catch (err) {
+            closeStreamQuietly(memStream);
+            finish(true, err);
+        }
     });
 }
 
 function ensureCacheDirAsync(cacheDir, cancellable) {
     return new Promise((resolve, reject) => {
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
+            }
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            finish(true, new Error('Thumbnail cache dir setup cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail cache dir setup cancelled'), true);
+            });
+        }
+
         const dirFile = Gio.File.new_for_path(cacheDir);
 
         const verifyAndApplyPermissions = () => {
+            if (settled)
+                return;
             queryInfoNoFollowAsync(dirFile, 'standard::type,standard::is-symlink', cancellable)
                 .then(info => {
+                    if (settled)
+                        return;
                     if (info.get_is_symlink() || info.get_file_type() !== Gio.FileType.DIRECTORY) {
-                        reject(new Error('Thumbnail cache directory is not a regular directory'));
+                        finish(true, new Error('Thumbnail cache directory is not a regular directory'));
                         return;
                     }
                     const modeInfo = new Gio.FileInfo();
                     modeInfo.set_attribute_uint32('unix::mode', 0o700);
-                    dirFile.set_attributes_async(
-                        modeInfo,
-                        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-                        GLib.PRIORITY_DEFAULT,
-                        cancellable ?? null,
-                        (file, res) => {
-                            try {
-                                file.set_attributes_finish(res);
-                            } catch {
-                                // Ignore on filesystems without unix::mode support
+                    try {
+                        dirFile.set_attributes_async(
+                            modeInfo,
+                            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                            GLib.PRIORITY_DEFAULT,
+                            cancellable ?? null,
+                            (file, res) => {
+                                try {
+                                    file.set_attributes_finish(res);
+                                } catch {
+                                    // Ignore on filesystems without unix::mode support
+                                }
+                                finish(false, dirFile);
                             }
-                            resolve(dirFile);
-                        }
-                    );
+                        );
+                    } catch {
+                        finish(false, dirFile);
+                    }
                 })
-                .catch(reject);
+                .catch(err => {
+                    finish(true, err);
+                });
         };
 
-        dirFile.make_directory_async(
-            GLib.PRIORITY_DEFAULT,
-            cancellable ?? null,
-            (file, res) => {
-                try {
-                    file.make_directory_finish(res);
-                } catch (err) {
-                    if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
-                        reject(err);
-                        return;
+        try {
+            dirFile.make_directory_async(
+                GLib.PRIORITY_DEFAULT,
+                cancellable ?? null,
+                (file, res) => {
+                    try {
+                        try {
+                            file.make_directory_finish(res);
+                        } catch (err) {
+                            if (!err.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
+                                finish(true, err);
+                                return;
+                            }
+                        }
+                        if (settled)
+                            return;
+                        verifyAndApplyPermissions();
+                    } catch (err) {
+                        finish(true, err);
                     }
                 }
-                verifyAndApplyPermissions();
-            }
-        );
+            );
+        } catch (err) {
+            finish(true, err);
+        }
     });
 }
 
-function writeTempPngAsync(targetFile, pngBytes, cancellable) {
+function closeOutputStreamAsync(outStream, cancellable = null, targetFile = null) {
     return new Promise((resolve, reject) => {
-        const bytes = new GLib.Bytes(pngBytes);
-        targetFile.replace_contents_bytes_async(
-            bytes,
-            null,
-            false,
-            Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
-            cancellable ?? null,
-            (file, res) => {
-                try {
-                    file.replace_contents_finish(res);
-                    resolve(file.get_uri());
-                } catch (err) {
-                    reject(err);
-                }
+        if (!outStream || typeof outStream.close_async !== 'function') {
+            resolve();
+            return;
+        }
+
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
             }
-        );
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            finish(true, new Error('Thumbnail close cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail close cancelled'), true);
+            });
+        }
+
+        try {
+            outStream.close_async(GLib.PRIORITY_DEFAULT, cancellable ?? null, (stream, res) => {
+                let error = null;
+                try {
+                    stream.close_finish(res);
+                } catch (err) {
+                    error = err;
+                }
+                if (settled) {
+                    if (targetFile)
+                        deleteFileAsync(targetFile);
+                    return;
+                }
+                if (error)
+                    finish(true, error);
+                else
+                    finish(false, undefined);
+            });
+        } catch (err) {
+            finish(true, err);
+        }
     });
+}
+
+function replaceFileOutputStreamAsync(targetFile, cancellable) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
+            }
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            finish(true, new Error('Thumbnail write cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail write cancelled'), true);
+            });
+        }
+
+        try {
+            targetFile.replace_async(
+                null,
+                false,
+                Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,
+                GLib.PRIORITY_DEFAULT,
+                cancellable ?? null,
+                (file, res) => {
+                    let stream;
+                    try {
+                        stream = file.replace_finish(res);
+                    } catch (err) {
+                        finish(true, err);
+                        return;
+                    }
+                    if (settled) {
+                        abortOutputStreamQuietly(stream, targetFile);
+                        return;
+                    }
+                    finish(false, stream);
+                }
+            );
+        } catch (err) {
+            finish(true, err);
+        }
+    });
+}
+
+function savePixbufToStreamAsync(pixbuf, outStream, cancellable, onCallbackDone = null) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let cancelHandlerId = 0;
+
+        const finish = (isError, result, inCancelCallback = false) => {
+            if (settled)
+                return;
+            settled = true;
+            if (cancelHandlerId) {
+                const id = cancelHandlerId;
+                cancelHandlerId = 0;
+                safeDisconnectCancellable(cancellable, id, inCancelCallback);
+            }
+            if (isError)
+                reject(result);
+            else
+                resolve(result);
+        };
+
+        if (cancellable?.is_cancelled()) {
+            onCallbackDone?.(false);
+            finish(true, new Error('Thumbnail encode cancelled'));
+            return;
+        }
+
+        if (cancellable) {
+            cancelHandlerId = cancellable.connect(() => {
+                finish(true, new Error('Thumbnail encode cancelled'), true);
+            });
+        }
+
+        try {
+            pixbuf.save_to_streamv_async(
+                outStream,
+                'png',
+                [],
+                [],
+                cancellable ?? null,
+                (_source, res) => {
+                    let saved = false;
+                    let error = null;
+                    try {
+                        saved = GdkPixbuf.Pixbuf.save_to_stream_finish(res);
+                    } catch (err) {
+                        error = err;
+                    }
+                    const wasSettled = settled;
+                    try {
+                        onCallbackDone?.(wasSettled);
+                    } catch {
+                        // Ignore cleanup callback errors
+                    }
+                    if (wasSettled)
+                        return;
+                    if (error) {
+                        finish(true, error);
+                        return;
+                    }
+                    if (!saved) {
+                        finish(true, new Error('Failed to encode PNG thumbnail'));
+                        return;
+                    }
+                    finish(false, undefined);
+                }
+            );
+        } catch (err) {
+            onCallbackDone?.(false);
+            finish(true, err);
+        }
+    });
+}
+
+async function savePixbufToTempPngAsync(targetFile, pixbuf, cancellable) {
+    const outStream = await replaceFileOutputStreamAsync(targetFile, cancellable);
+    let savePending = true;
+    try {
+        await savePixbufToStreamAsync(pixbuf, outStream, cancellable, wasSettled => {
+            savePending = false;
+            if (wasSettled)
+                abortOutputStreamQuietly(outStream, targetFile);
+        });
+        if (cancellable?.is_cancelled())
+            throw new Error('Thumbnail encode cancelled');
+        await closeOutputStreamAsync(outStream, cancellable, targetFile);
+        return targetFile.get_uri();
+    } catch (err) {
+        if (!savePending)
+            abortOutputStreamQuietly(outStream, targetFile);
+        else
+            deleteFileAsync(targetFile);
+        throw err;
+    }
 }
 
 function cleanupStaleThumbFilesAsync(cacheDir, activePrefix, cancellable) {
@@ -605,7 +1074,7 @@ export class ShelfThumbnailService {
     }
 
     _awaitFlight(flight, cancellable) {
-        if (this._tracker.disposed || cancellable?.is_cancelled())
+        if (this._tracker.disposed || cancellable?.is_cancelled() || flight.cancellable.is_cancelled())
             return Promise.resolve(null);
 
         flight.waiters += 1;
@@ -613,8 +1082,9 @@ export class ShelfThumbnailService {
         return new Promise(resolve => {
             let done = false;
             let cancelHandlerId = 0;
+            let flightCancelHandlerId = 0;
 
-            const finish = (value, inCancelCallback = false) => {
+            const finish = (value, cancelSource = null) => {
                 if (done)
                     return;
                 done = true;
@@ -622,7 +1092,13 @@ export class ShelfThumbnailService {
                 if (cancelHandlerId) {
                     const id = cancelHandlerId;
                     cancelHandlerId = 0;
-                    disconnectCancellableHandler?.(cancellable, id, inCancelCallback);
+                    safeDisconnectCancellable(cancellable, id, cancelSource === 'caller');
+                }
+
+                if (flightCancelHandlerId) {
+                    const id = flightCancelHandlerId;
+                    flightCancelHandlerId = 0;
+                    safeDisconnectCancellable(flight.cancellable, id, cancelSource === 'flight');
                 }
 
                 flight.waiters = Math.max(0, flight.waiters - 1);
@@ -634,9 +1110,14 @@ export class ShelfThumbnailService {
 
             if (cancellable) {
                 cancelHandlerId = cancellable.connect(() => {
-                    finish(null, true);
+                    finish(null, 'caller');
                 });
             }
+
+            flightCancelHandlerId = flight.cancellable.connect(() => {
+                if (!flight.settled)
+                    finish(null, 'flight');
+            });
 
             flight.promise.then(meta => {
                 if (this._tracker.disposed || cancellable?.is_cancelled())
@@ -674,24 +1155,19 @@ export class ShelfThumbnailService {
             return null;
 
         const stream = await openFileStreamAsync(localFile, cancellable);
-        const rawBytes = await readStreamWithLimitAsync(stream, this._maxBytes, cancellable);
-        if (this._tracker.disposed || cancellable.is_cancelled())
+        const memStream = await readStreamWithLimitAsync(stream, this._maxBytes, cancellable);
+        if (this._tracker.disposed || cancellable.is_cancelled()) {
+            closeStreamQuietly(memStream);
             return null;
+        }
 
-        if (!hasValidShelfImageMagicBytes(rawBytes))
-            return null;
-
-        const pixbuf = await decodeScaledPixbufAsync(rawBytes, targetSize, cancellable);
+        const pixbuf = await decodeScaledPixbufAsync(memStream, targetSize, cancellable);
         if (!pixbuf || this._tracker.disposed || cancellable.is_cancelled())
             return null;
 
         const width = pixbuf.get_width();
         const height = pixbuf.get_height();
         if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
-            return null;
-
-        const [saved, pngBytes] = pixbuf.save_to_bufferv('png', [], []);
-        if (!saved || !pngBytes || pngBytes.length === 0)
             return null;
 
         if (!this._cacheDirReady) {
@@ -709,7 +1185,7 @@ export class ShelfThumbnailService {
 
         let uri;
         try {
-            uri = await writeTempPngAsync(targetFile, pngBytes, cancellable);
+            uri = await savePixbufToTempPngAsync(targetFile, pixbuf, cancellable);
         } catch {
             deleteFileAsync(targetFile);
             return null;
