@@ -594,9 +594,10 @@ export class NomonManagerWindow {
         return pickImportSettingsFile(this._window, options);
     }
 
-    confirmSettingsImport(plan, {fileName = ''} = {}) {
+    confirmSettingsImport(plan, {fileName = '', replan = null} = {}) {
         return confirmSettingsImportDialog(this._window, plan, {
             fileName,
+            replan,
             tracker: this._tracker,
         });
     }

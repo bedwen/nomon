@@ -456,6 +456,114 @@ export function pickImportSettingsFile(parentWindow, {cancellable = null} = {}) 
 }
 
 /**
+ * Builds a plain-text warning and review section for detected `cmd:` custom commands,
+ * with Pango markup strictly disabled (`use_markup: false`) and an explicit opt-in
+ * switch (off by default).
+ *
+ * @param {Array<{uuid: string, key: string, location: string, command: string, rawValue: string}>} detectedCommands
+ * @param {object} [options]
+ * @param {boolean} [options.includeCustomCommands=false]
+ * @param {((enabled: boolean) => void)|null} [options.onToggle=null]
+ * @param {import('../../../shared/lifecycle.js').ResourceTracker|null} [options.scope=null]
+ * @returns {Gtk.Box|null}
+ */
+function buildDetectedCommandsSection(
+    detectedCommands,
+    {includeCustomCommands = false, onToggle = null, scope = null} = {}
+) {
+    if (!Array.isArray(detectedCommands) || detectedCommands.length === 0)
+        return null;
+
+    const section = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+    });
+
+    const warningLabel = new Gtk.Label({
+        label:
+            'Custom shell commands (cmd:) were found in this backup and are excluded by default. ' +
+            'Review each command below before enabling them:',
+        use_markup: false,
+        wrap: true,
+        xalign: 0,
+        css_classes: ['warning'],
+    });
+    section.append(warningLabel);
+
+    const commandList = new Gtk.ListBox({
+        selection_mode: Gtk.SelectionMode.NONE,
+        css_classes: ['boxed-list'],
+    });
+
+    for (const entry of detectedCommands) {
+        const displayCommand = typeof entry?.rawValue === 'string' && entry.rawValue
+            ? entry.rawValue
+            : `cmd:${entry?.command ?? ''}`;
+        const locationText = [entry?.uuid, entry?.location || entry?.key]
+            .filter(Boolean)
+            .join(' · ');
+
+        commandList.append(new Adw.ActionRow({
+            title: displayCommand,
+            subtitle: locationText,
+            use_markup: false,
+            title_lines: 0,
+            subtitle_lines: 0,
+        }));
+    }
+
+    section.append(new Gtk.ScrolledWindow({
+        min_content_width: 380,
+        max_content_height: 160,
+        propagate_natural_height: true,
+        hscrollbar_policy: Gtk.PolicyType.NEVER,
+        child: commandList,
+    }));
+
+    const toggleList = new Gtk.ListBox({
+        selection_mode: Gtk.SelectionMode.NONE,
+        css_classes: ['boxed-list'],
+    });
+
+    let toggleRow;
+    let toggleTarget;
+    if (typeof Adw.SwitchRow === 'function') {
+        toggleRow = new Adw.SwitchRow({
+            title: 'Include custom commands',
+            subtitle: 'Allow importing the detected cmd: actions listed above',
+            use_markup: false,
+            active: includeCustomCommands === true,
+        });
+        toggleTarget = toggleRow;
+    } else {
+        const toggleSwitch = new Gtk.Switch({
+            active: includeCustomCommands === true,
+            valign: Gtk.Align.CENTER,
+        });
+        toggleRow = new Adw.ActionRow({
+            title: 'Include custom commands',
+            subtitle: 'Allow importing the detected cmd: actions listed above',
+            use_markup: false,
+            activatable_widget: toggleSwitch,
+        });
+        toggleRow.add_suffix(toggleSwitch);
+        toggleTarget = toggleSwitch;
+    }
+
+    if (typeof onToggle === 'function') {
+        const handleToggle = () => onToggle(Boolean(toggleTarget.active));
+        if (scope)
+            scope.connect(toggleTarget, 'notify::active', handleToggle);
+        else
+            toggleTarget.connect('notify::active', handleToggle);
+    }
+
+    toggleList.append(toggleRow);
+    section.append(toggleList);
+    return section;
+}
+
+/**
  * Builds a plain-text scrollable breakdown widget for the settings import preview dialog.
  *
  * @param {ReturnType<import('../logic/settingsBackupModel.js').planSettingsRestore>} plan
@@ -509,24 +617,103 @@ function buildImportPreviewList(plan) {
  * Presents a Pango-safe confirmation/preview dialog summarizing a validated settings
  * import plan before applying values to installed @nomon.local schemas.
  *
+ * When custom shell commands (`cmd:`) are detected, they are listed as plain text
+ * (`use_markup: false`) and excluded by default unless the user explicitly toggles
+ * opt-in inclusion.
+ *
  * @param {Gtk.Window} parentWindow
  * @param {ReturnType<import('../logic/settingsBackupModel.js').planSettingsRestore>} plan
  * @param {object} [options]
  * @param {string} [options.fileName='']
+ * @param {((includeCustomCommands: boolean) => ReturnType<import('../logic/settingsBackupModel.js').planSettingsRestore>)|null} [options.replan=null]
  * @param {import('../../../shared/lifecycle.js').ResourceTracker|null} [options.tracker=null]
- * @returns {Promise<boolean>}
+ * @returns {Promise<{confirmed: boolean, includeCustomCommands: boolean, plan: ReturnType<import('../logic/settingsBackupModel.js').planSettingsRestore>}>}
  */
 export function confirmSettingsImportDialog(
     parentWindow,
     plan,
-    {fileName = '', tracker = null} = {}
+    {fileName = '', replan = null, tracker = null} = {}
 ) {
     return new Promise(resolve => {
         const scope = tracker ? tracker.createScope() : new ResourceTracker();
-        const canApply = (plan?.summary?.keysToUpdate ?? 0) > 0;
+        let currentPlan = plan;
+        let includeCustomCommands = currentPlan?.includeCustomCommands === true;
+        const detectedCommands = Array.isArray(currentPlan?.detectedCommands)
+            ? currentPlan.detectedCommands
+            : [];
+        const hasDetectedCommands = detectedCommands.length > 0;
+        let canApply = (currentPlan?.summary?.keysToUpdate ?? 0) > 0;
+
         const heading = fileName ? `Import "${fileName}"?` : 'Import Nomon Settings?';
-        const body = formatRestorePreviewSummary(plan);
-        const extraChild = buildImportPreviewList(plan);
+        const initialBody = formatRestorePreviewSummary(currentPlan);
+
+        let dialog = null;
+        let previewSlot = null;
+        let previewWidget = buildImportPreviewList(currentPlan);
+
+        const refreshPreviewList = nextPlan => {
+            if (!previewSlot)
+                return;
+            if (previewWidget) {
+                previewSlot.remove(previewWidget);
+                previewWidget = null;
+            }
+            previewWidget = buildImportPreviewList(nextPlan);
+            if (previewWidget)
+                previewSlot.append(previewWidget);
+        };
+
+        const syncDialogState = () => {
+            canApply = (currentPlan?.summary?.keysToUpdate ?? 0) > 0;
+            if (!dialog)
+                return;
+            dialog.body = formatRestorePreviewSummary(currentPlan);
+            if (hasDetectedCommands && typeof dialog.set_response_enabled === 'function') {
+                dialog.set_response_enabled('import', canApply);
+                dialog.set_response_appearance(
+                    'import',
+                    includeCustomCommands
+                        ? Adw.ResponseAppearance.DESTRUCTIVE
+                        : Adw.ResponseAppearance.SUGGESTED
+                );
+                dialog.set_default_response(canApply && !includeCustomCommands ? 'import' : 'cancel');
+            }
+        };
+
+        const handleToggleCustomCommands = enabled => {
+            includeCustomCommands = Boolean(enabled);
+            if (typeof replan === 'function') {
+                const nextPlan = replan(includeCustomCommands);
+                if (nextPlan)
+                    currentPlan = nextPlan;
+            }
+            refreshPreviewList(currentPlan);
+            syncDialogState();
+        };
+
+        let extraChild = previewWidget;
+        if (hasDetectedCommands) {
+            const container = new Gtk.Box({
+                orientation: Gtk.Orientation.VERTICAL,
+                spacing: 12,
+            });
+            const commandsSection = buildDetectedCommandsSection(detectedCommands, {
+                includeCustomCommands,
+                onToggle: handleToggleCustomCommands,
+                scope,
+            });
+            if (commandsSection)
+                container.append(commandsSection);
+
+            previewSlot = new Gtk.Box({
+                orientation: Gtk.Orientation.VERTICAL,
+                spacing: 0,
+            });
+            if (previewWidget)
+                previewSlot.append(previewWidget);
+            container.append(previewSlot);
+            extraChild = container;
+        }
 
         let settled = false;
         const finish = confirmed => {
@@ -534,27 +721,42 @@ export function confirmSettingsImportDialog(
                 return;
             settled = true;
             scope.dispose();
-            resolve(Boolean(confirmed));
+            resolve({
+                confirmed: Boolean(confirmed),
+                includeCustomCommands,
+                plan: currentPlan,
+            });
+        };
+
+        const configureResponses = dlg => {
+            if (canApply || hasDetectedCommands) {
+                dlg.add_response('cancel', 'Cancel');
+                dlg.add_response('import', 'Import Settings');
+                dlg.set_response_appearance(
+                    'import',
+                    includeCustomCommands
+                        ? Adw.ResponseAppearance.DESTRUCTIVE
+                        : Adw.ResponseAppearance.SUGGESTED
+                );
+                if (typeof dlg.set_response_enabled === 'function')
+                    dlg.set_response_enabled('import', canApply);
+                dlg.set_default_response(canApply ? 'import' : 'cancel');
+                dlg.set_close_response('cancel');
+            } else {
+                dlg.add_response('close', 'Close');
+                dlg.set_default_response('close');
+                dlg.set_close_response('close');
+            }
         };
 
         if (Adw.AlertDialog) {
-            const dialog = new Adw.AlertDialog({
+            dialog = new Adw.AlertDialog({
                 heading,
-                body,
+                body: initialBody,
                 body_use_markup: false,
                 extra_child: extraChild,
             });
-            if (canApply) {
-                dialog.add_response('cancel', 'Cancel');
-                dialog.add_response('import', 'Import Settings');
-                dialog.set_response_appearance('import', Adw.ResponseAppearance.SUGGESTED);
-                dialog.set_default_response('import');
-                dialog.set_close_response('cancel');
-            } else {
-                dialog.add_response('close', 'Close');
-                dialog.set_default_response('close');
-                dialog.set_close_response('close');
-            }
+            configureResponses(dialog);
             scope.connect(dialog, 'response', (_dlg, response) => {
                 finish(canApply && response === 'import');
             });
@@ -562,25 +764,15 @@ export function confirmSettingsImportDialog(
             return;
         }
 
-        const dialog = new Adw.MessageDialog({
+        dialog = new Adw.MessageDialog({
             transient_for: parentWindow,
             modal: true,
             heading,
-            body,
+            body: initialBody,
             body_use_markup: false,
             extra_child: extraChild,
         });
-        if (canApply) {
-            dialog.add_response('cancel', 'Cancel');
-            dialog.add_response('import', 'Import Settings');
-            dialog.set_response_appearance('import', Adw.ResponseAppearance.SUGGESTED);
-            dialog.set_default_response('import');
-            dialog.set_close_response('cancel');
-        } else {
-            dialog.add_response('close', 'Close');
-            dialog.set_default_response('close');
-            dialog.set_close_response('close');
-        }
+        configureResponses(dialog);
         scope.connect(dialog, 'response', (_dlg, response) => {
             finish(canApply && response === 'import');
         });

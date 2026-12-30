@@ -22,6 +22,7 @@ import {
     parseBackupJson,
     planSettingsRestore,
     serializeBackupPayload,
+    updateContainsCustomCommand,
 } from '../logic/settingsBackupModel.js';
 import {
     buildShortcutOverview,
@@ -410,9 +411,16 @@ export class SettingsBackupService {
      * @param {string} filePath
      * @param {Array<object>} extensions
      * @param {Gio.Cancellable|null} [cancellable=null]
-     * @returns {Promise<{ok: true, filePath: string, payload: object, plan: object}|{ok: false, filePath: string, error: string}>}
+     * @param {object} [options]
+     * @param {boolean} [options.includeCustomCommands=false]
+     * @returns {Promise<{ok: true, filePath: string, payload: object, installedSchemas: Map<string, object>, plan: object}|{ok: false, filePath: string, error: string}>}
      */
-    async previewImportFromFile(filePath, extensions = [], cancellable = null) {
+    async previewImportFromFile(
+        filePath,
+        extensions = [],
+        cancellable = null,
+        {includeCustomCommands = false} = {}
+    ) {
         if (typeof filePath !== 'string' || !filePath.trim())
             return {ok: false, filePath: '', error: 'Import file path is missing.'};
 
@@ -437,33 +445,43 @@ export class SettingsBackupService {
             return {ok: false, filePath, error: parsed.error};
 
         const installedSchemas = await this.inspectInstalledSchemas(extensions, cancellable);
-        const plan = planSettingsRestore(parsed.payload, installedSchemas);
+        const plan = planSettingsRestore(parsed.payload, installedSchemas, {includeCustomCommands});
 
         return {
             ok: true,
             filePath,
             payload: parsed.payload,
+            installedSchemas,
             plan,
         };
     }
 
     /**
      * Applies a validated restore plan to installed @nomon.local GSettings schemas.
+     * Enforces a defense-in-depth guard blocking any `cmd:` action update unless
+     * `includeCustomCommands: true` is explicitly set.
      *
      * @param {ReturnType<typeof planSettingsRestore>} plan
      * @param {Gio.Cancellable|null} [cancellable=null]
+     * @param {object} [options]
+     * @param {boolean} [options.includeCustomCommands]
      * @returns {Promise<{
      *   updatedExtensions: number,
      *   updatedKeys: number,
      *   failedKeys: number,
+     *   blockedCommandKeys: number,
      *   skippedExtensionsCount: number,
      *   skippedKeysCount: number,
      * }>}
      */
-    async applyRestorePlan(plan, cancellable = null) {
+    async applyRestorePlan(plan, cancellable = null, options = {}) {
         let updatedExtensions = 0;
         let updatedKeys = 0;
         let failedKeys = 0;
+        let blockedCommandKeys = 0;
+
+        const allowCustomCommands = options?.includeCustomCommands === true ||
+            (options?.includeCustomCommands === undefined && plan?.includeCustomCommands === true);
 
         const applicable = Array.isArray(plan?.applicableExtensions)
             ? plan.applicableExtensions
@@ -500,6 +518,10 @@ export class SettingsBackupService {
                 settings.delay();
 
             for (const update of changedUpdates) {
+                if (!allowCustomCommands && updateContainsCustomCommand(extPlan.uuid, update.key, update.value)) {
+                    blockedCommandKeys += 1;
+                    continue;
+                }
                 try {
                     if (typeof settings.is_writable === 'function' && !settings.is_writable(update.key)) {
                         failedKeys += 1;
@@ -530,8 +552,9 @@ export class SettingsBackupService {
             updatedExtensions,
             updatedKeys,
             failedKeys,
+            blockedCommandKeys,
             skippedExtensionsCount: plan?.summary?.skippedExtensionsCount ?? 0,
-            skippedKeysCount: plan?.summary?.skippedKeysCount ?? 0,
+            skippedKeysCount: (plan?.summary?.skippedKeysCount ?? 0) + blockedCommandKeys,
         };
     }
 }

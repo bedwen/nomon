@@ -32,6 +32,282 @@ const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
 const UINT32_MAX = 4294967295;
 
+export const TOUCHPAD_EXTENSION_UUID = 'touchpad@nomon.local';
+export const TOUCHPAD_CUSTOM_COMMAND_PREFIX = 'cmd:';
+export const TOUCHPAD_DIRECT_COMMAND_KEYS = Object.freeze(new Set([
+    'layer2-swipe-up-action',
+    'left-edge-click-action',
+    'right-edge-click-action',
+    'top-edge-click-action',
+    'bottom-edge-click-action',
+]));
+export const TOUCHPAD_ARRAY_COMMAND_KEYS = Object.freeze(new Set([
+    'grid-actions',
+    'secondary-grid-actions',
+]));
+export const TOUCHPAD_APP_PROFILES_KEY = 'app-profiles';
+const SAFE_FALLBACK_GRID_ACTION = 'none';
+
+/**
+ * Returns true if a setting value is a `cmd:` custom shell command action.
+ *
+ * @param {any} value
+ * @returns {boolean}
+ */
+export function isCustomCommandAction(value) {
+    return typeof value === 'string' && value.startsWith(TOUCHPAD_CUSTOM_COMMAND_PREFIX);
+}
+
+/**
+ * Extracts the trimmed command string following the `cmd:` prefix.
+ *
+ * @param {string} actionValue
+ * @returns {string}
+ */
+function extractCommandString(actionValue) {
+    if (!isCustomCommandAction(actionValue))
+        return '';
+    return actionValue.slice(TOUCHPAD_CUSTOM_COMMAND_PREFIX.length).trim();
+}
+
+/**
+ * Recursively scans a parsed `app-profiles` JSON value for `cmd:` actions,
+ * recording detected entries and optionally stripping them when
+ * `includeCustomCommands` is false.
+ *
+ * @param {any} value
+ * @param {string} pathPrefix
+ * @param {Array<{uuid: string, key: string, location: string, command: string, rawValue: string}>} detected
+ * @param {{includeCustomCommands: boolean, uuid: string, key: string}} context
+ * @returns {any}
+ */
+function scanAndSanitizeAppProfilesValue(value, pathPrefix, detected, context) {
+    if (Array.isArray(value)) {
+        const out = [];
+        for (let i = 0; i < value.length; i++) {
+            const item = value[i];
+            if (isCustomCommandAction(item)) {
+                detected.push({
+                    uuid: context.uuid,
+                    key: context.key,
+                    location: `${pathPrefix}[${i}]`,
+                    command: extractCommandString(item),
+                    rawValue: item,
+                });
+                if (context.includeCustomCommands)
+                    out.push(item);
+                continue;
+            }
+
+            let itemPath = `${pathPrefix}[${i}]`;
+            if (pathPrefix === TOUCHPAD_APP_PROFILES_KEY && isPlainObject(item)) {
+                const label = (typeof item.name === 'string' && item.name.trim())
+                    ? item.name.trim()
+                    : ((typeof item.id === 'string' && item.id.trim()) ? item.id.trim() : String(i));
+                itemPath = `${pathPrefix}[${label}]`;
+            }
+            out.push(scanAndSanitizeAppProfilesValue(item, itemPath, detected, context));
+        }
+        return out;
+    }
+
+    if (isPlainObject(value)) {
+        const out = {};
+        for (const prop of Object.keys(value)) {
+            if (FORBIDDEN_OBJECT_KEYS.has(prop))
+                continue;
+            const propVal = value[prop];
+            const propPath = `${pathPrefix}.${prop}`;
+            if (isCustomCommandAction(propVal)) {
+                detected.push({
+                    uuid: context.uuid,
+                    key: context.key,
+                    location: propPath,
+                    command: extractCommandString(propVal),
+                    rawValue: propVal,
+                });
+                if (context.includeCustomCommands)
+                    out[prop] = propVal;
+            } else {
+                out[prop] = scanAndSanitizeAppProfilesValue(propVal, propPath, detected, context);
+            }
+        }
+        return out;
+    }
+
+    return value;
+}
+
+/**
+ * Inspects a single validated `touchpad@nomon.local` setting for `cmd:` actions
+ * and optionally sanitizes or excludes them when `includeCustomCommands` is false.
+ *
+ * @param {string} key
+ * @param {any} incomingValue
+ * @param {{type: string, currentValue?: any, defaultValue?: any}} keySpec
+ * @param {{includeCustomCommands?: boolean, uuid?: string}} [options]
+ * @returns {{
+ *   detected: Array<{uuid: string, key: string, location: string, command: string, rawValue: string}>,
+ *   skip: boolean,
+ *   skipReason?: string,
+ *   invalidType?: boolean,
+ *   blockedCustomCommand?: boolean,
+ *   value: any,
+ * }}
+ */
+export function inspectTouchpadSettingForCommands(
+    key,
+    incomingValue,
+    keySpec,
+    {includeCustomCommands = false, uuid = TOUCHPAD_EXTENSION_UUID} = {}
+) {
+    const detected = [];
+
+    if (TOUCHPAD_DIRECT_COMMAND_KEYS.has(key)) {
+        if (isCustomCommandAction(incomingValue)) {
+            detected.push({
+                uuid,
+                key,
+                location: key,
+                command: extractCommandString(incomingValue),
+                rawValue: incomingValue,
+            });
+            if (!includeCustomCommands) {
+                return {
+                    detected,
+                    skip: true,
+                    skipReason: 'Custom command (cmd:) excluded by default.',
+                    invalidType: false,
+                    blockedCustomCommand: true,
+                    value: incomingValue,
+                };
+            }
+        }
+        return {detected, skip: false, value: incomingValue};
+    }
+
+    if (TOUCHPAD_ARRAY_COMMAND_KEYS.has(key) && Array.isArray(incomingValue)) {
+        const sanitized = [];
+        const currentArr = Array.isArray(keySpec?.currentValue) ? keySpec.currentValue : null;
+        const defaultArr = Array.isArray(keySpec?.defaultValue) ? keySpec.defaultValue : null;
+
+        for (let i = 0; i < incomingValue.length; i++) {
+            const item = incomingValue[i];
+            if (isCustomCommandAction(item)) {
+                detected.push({
+                    uuid,
+                    key,
+                    location: `${key}[${i}]`,
+                    command: extractCommandString(item),
+                    rawValue: item,
+                });
+                if (includeCustomCommands) {
+                    sanitized.push(item);
+                } else if (currentArr && typeof currentArr[i] === 'string' && !isCustomCommandAction(currentArr[i])) {
+                    sanitized.push(currentArr[i]);
+                } else if (defaultArr && typeof defaultArr[i] === 'string' && !isCustomCommandAction(defaultArr[i])) {
+                    sanitized.push(defaultArr[i]);
+                } else {
+                    sanitized.push(SAFE_FALLBACK_GRID_ACTION);
+                }
+            } else {
+                sanitized.push(item);
+            }
+        }
+
+        return {
+            detected,
+            skip: false,
+            value: detected.length > 0 && !includeCustomCommands ? sanitized : incomingValue,
+        };
+    }
+
+    if (key === TOUCHPAD_APP_PROFILES_KEY && typeof incomingValue === 'string') {
+        const trimmed = incomingValue.trim();
+        if (trimmed.length === 0)
+            return {detected, skip: false, value: incomingValue};
+
+        let parsed;
+        try {
+            parsed = JSON.parse(trimmed);
+        } catch {
+            const hasCmd = trimmed.includes(TOUCHPAD_CUSTOM_COMMAND_PREFIX);
+            return {
+                detected,
+                skip: true,
+                skipReason: hasCmd
+                    ? 'Malformed app-profiles JSON containing custom command syntax.'
+                    : 'Malformed JSON in app-profiles.',
+                invalidType: true,
+                blockedCustomCommand: hasCmd,
+                value: incomingValue,
+            };
+        }
+
+        const sanitized = scanAndSanitizeAppProfilesValue(parsed, TOUCHPAD_APP_PROFILES_KEY, detected, {
+            includeCustomCommands,
+            uuid,
+            key,
+        });
+
+        if (detected.length > 0 && !includeCustomCommands) {
+            return {
+                detected,
+                skip: false,
+                value: JSON.stringify(sanitized),
+            };
+        }
+
+        return {detected, skip: false, value: incomingValue};
+    }
+
+    return {detected, skip: false, value: incomingValue};
+}
+
+/**
+ * Defense-in-depth check returning true if a planned update for a given extension
+ * contains any `cmd:` custom command value (direct string, array element, or
+ * `app-profiles` JSON entry).
+ *
+ * @param {string} uuid
+ * @param {string} key
+ * @param {any} value
+ * @returns {boolean}
+ */
+export function updateContainsCustomCommand(uuid, key, value) {
+    if (uuid !== TOUCHPAD_EXTENSION_UUID)
+        return false;
+
+    if (typeof value === 'string') {
+        if (isCustomCommandAction(value))
+            return true;
+
+        if (key === TOUCHPAD_APP_PROFILES_KEY) {
+            const trimmed = value.trim();
+            if (!trimmed)
+                return false;
+            try {
+                const parsed = JSON.parse(trimmed);
+                const detected = [];
+                scanAndSanitizeAppProfilesValue(parsed, TOUCHPAD_APP_PROFILES_KEY, detected, {
+                    includeCustomCommands: true,
+                    uuid,
+                    key,
+                });
+                return detected.length > 0;
+            } catch {
+                return trimmed.includes(TOUCHPAD_CUSTOM_COMMAND_PREFIX);
+            }
+        }
+        return false;
+    }
+
+    if (Array.isArray(value))
+        return value.some(item => isCustomCommandAction(item));
+
+    return false;
+}
+
 /**
  * Returns true if value is a plain non-array object.
  *
@@ -303,8 +579,12 @@ function toSchemaMap(installedSchemas) {
  * are recorded in skipped lists without throwing.
  *
  * @param {object} payload Parsed backup payload from {@link parseBackupJson}.
- * @param {Map<string, {uuid: string, displayName?: string, schemaId: string, keys: Record<string, {type: string, range?: object|null, currentValue?: any}>}>|Record<string, object>} installedSchemas
+ * @param {Map<string, {uuid: string, displayName?: string, schemaId: string, keys: Record<string, {type: string, range?: object|null, currentValue?: any, defaultValue?: any}>}>|Record<string, object>} installedSchemas
+ * @param {object} [options]
+ * @param {boolean} [options.includeCustomCommands=false]
  * @returns {{
+ *   includeCustomCommands: boolean,
+ *   detectedCommands: Array<{uuid: string, key: string, location: string, command: string, rawValue: string}>,
  *   applicableExtensions: Array<{
  *     uuid: string,
  *     displayName: string,
@@ -312,7 +592,7 @@ function toSchemaMap(installedSchemas) {
  *     updates: Array<{key: string, type: string, value: any, previousValue: any, changed: boolean}>,
  *     changedCount: number,
  *     unchangedCount: number,
- *     skippedKeys: Array<{key: string, reason: string, invalidType: boolean}>,
+ *     skippedKeys: Array<{key: string, reason: string, invalidType: boolean, blockedCustomCommand?: boolean}>,
  *   }>,
  *   skippedExtensions: Array<{uuid: string, reason: string}>,
  *   summary: {
@@ -324,20 +604,28 @@ function toSchemaMap(installedSchemas) {
  *     skippedExtensionsCount: number,
  *     skippedKeysCount: number,
  *     invalidValueCount: number,
+ *     detectedCommandsCount: number,
  *   },
  * }}
  */
-export function planSettingsRestore(payload, installedSchemas) {
+export function planSettingsRestore(
+    payload,
+    installedSchemas,
+    {includeCustomCommands = false} = {}
+) {
+    const allowCustomCommands = includeCustomCommands === true;
     const schemaMap = toSchemaMap(installedSchemas);
     const backupExtensions = isPlainObject(payload?.extensions) ? payload.extensions : {};
     const uuids = Object.keys(backupExtensions).sort((a, b) => a.localeCompare(b, 'en'));
 
     const applicableExtensions = [];
     const skippedExtensions = [];
+    const detectedCommands = [];
 
     let keysToUpdate = 0;
     let unchangedKeys = 0;
     let skippedKeysCount = 0;
+    let blockedCommandKeysCount = 0;
     let invalidValueCount = 0;
     let extensionsWithChanges = 0;
 
@@ -401,9 +689,35 @@ export function planSettingsRestore(payload, installedSchemas) {
                 continue;
             }
 
+            let effectiveValue = incomingValue;
+            if (uuid === TOUCHPAD_EXTENSION_UUID) {
+                const inspection = inspectTouchpadSettingForCommands(key, incomingValue, keySpec, {
+                    includeCustomCommands: allowCustomCommands,
+                    uuid,
+                });
+                if (inspection.detected.length > 0)
+                    detectedCommands.push(...inspection.detected);
+
+                if (inspection.skip) {
+                    skippedKeys.push({
+                        key,
+                        reason: inspection.skipReason || 'Custom command (cmd:) excluded by default.',
+                        invalidType: Boolean(inspection.invalidType),
+                        blockedCustomCommand: Boolean(inspection.blockedCustomCommand),
+                    });
+                    skippedKeysCount += 1;
+                    if (inspection.blockedCustomCommand && !inspection.invalidType)
+                        blockedCommandKeysCount += 1;
+                    if (inspection.invalidType)
+                        invalidValueCount += 1;
+                    continue;
+                }
+                effectiveValue = inspection.value;
+            }
+
             const hasCurrent = Object.prototype.hasOwnProperty.call(keySpec, 'currentValue');
             const previousValue = hasCurrent ? keySpec.currentValue : undefined;
-            const changed = !hasCurrent || !areSettingValuesEqual(previousValue, incomingValue);
+            const changed = !hasCurrent || !areSettingValuesEqual(previousValue, effectiveValue);
 
             if (changed) {
                 extChanged += 1;
@@ -416,7 +730,7 @@ export function planSettingsRestore(payload, installedSchemas) {
             updates.push({
                 key,
                 type: keySpec.type,
-                value: cloneSettingValue(incomingValue),
+                value: cloneSettingValue(effectiveValue),
                 previousValue: cloneSettingValue(previousValue),
                 changed,
             });
@@ -439,6 +753,8 @@ export function planSettingsRestore(payload, installedSchemas) {
     }
 
     return {
+        includeCustomCommands: allowCustomCommands,
+        detectedCommands,
         applicableExtensions,
         skippedExtensions,
         summary: {
@@ -449,7 +765,9 @@ export function planSettingsRestore(payload, installedSchemas) {
             unchangedKeys,
             skippedExtensionsCount: skippedExtensions.length,
             skippedKeysCount,
+            blockedCommandKeysCount,
             invalidValueCount,
+            detectedCommandsCount: detectedCommands.length,
         },
     };
 }
@@ -467,6 +785,12 @@ export function formatRestorePreviewSummary(plan) {
     const unchanged = s.unchangedKeys ?? 0;
     const skippedExts = s.skippedExtensionsCount ?? 0;
     const skippedKeys = s.skippedKeysCount ?? 0;
+    const blockedCommandKeys = s.blockedCommandKeysCount ?? 0;
+    const otherSkippedKeys = Math.max(0, skippedKeys - blockedCommandKeys);
+    const detectedCommandsCount = s.detectedCommandsCount ?? (
+        Array.isArray(plan?.detectedCommands) ? plan.detectedCommands.length : 0
+    );
+    const includeCustomCommands = plan?.includeCustomCommands === true;
 
     const lines = [];
     if (keyCount > 0) {
@@ -474,9 +798,25 @@ export function formatRestorePreviewSummary(plan) {
         const keyNoun = keyCount === 1 ? 'setting' : 'settings';
         lines.push(`Ready to update ${keyCount} ${keyNoun} across ${extCount} installed ${extNoun}.`);
     } else if ((s.matchingExtensions ?? 0) > 0) {
-        lines.push('All matching installed extension settings already match this backup.');
+        if (detectedCommandsCount > 0 && !includeCustomCommands)
+            lines.push('No non-command settings need to be updated.');
+        else
+            lines.push('All matching installed extension settings already match this backup.');
     } else {
         lines.push('No installed @nomon.local extensions match this backup file.');
+    }
+
+    if (detectedCommandsCount > 0) {
+        const cmdNoun = detectedCommandsCount === 1 ? 'command' : 'commands';
+        if (includeCustomCommands) {
+            lines.push(
+                `Warning: ${detectedCommandsCount} custom ${cmdNoun} (cmd:) will be imported and can run on your system.`
+            );
+        } else {
+            lines.push(
+                `Security notice: ${detectedCommandsCount} custom ${cmdNoun} (cmd:) detected and skipped by default.`
+            );
+        }
     }
 
     const notes = [];
@@ -484,8 +824,8 @@ export function formatRestorePreviewSummary(plan) {
         notes.push(`${unchanged} already up to date`);
     if (skippedExts > 0)
         notes.push(`${skippedExts} uninstalled or mismatched ${skippedExts === 1 ? 'extension' : 'extensions'} skipped`);
-    if (skippedKeys > 0)
-        notes.push(`${skippedKeys} unknown or incompatible ${skippedKeys === 1 ? 'key' : 'keys'} skipped`);
+    if (otherSkippedKeys > 0)
+        notes.push(`${otherSkippedKeys} unknown or incompatible ${otherSkippedKeys === 1 ? 'key' : 'keys'} skipped`);
 
     if (notes.length > 0)
         lines.push(`Skipped / unchanged: ${notes.join(', ')}.`);
