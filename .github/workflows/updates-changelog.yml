@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: updates-changelog-main
+  group: updates-changelog-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
@@ -66,7 +66,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          MAX_ATTEMPTS=5
+          MAX_ATTEMPTS=8
           for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
             echo "Changelog update attempt ${attempt}/${MAX_ATTEMPTS}..."
             git fetch --depth=1 origin main
@@ -98,7 +98,8 @@ jobs:
             fi
 
             if [[ "${attempt}" -lt "${MAX_ATTEMPTS}" ]]; then
-              backoff=$((attempt * 2))
+              jitter=$((RANDOM % 4))
+              backoff=$((attempt * 2 + jitter))
               echo "Push rejected on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${backoff}s..." >&2
               sleep "${backoff}"
             fi

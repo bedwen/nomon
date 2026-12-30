@@ -13,9 +13,33 @@
   },
   {
     "date": "2026-12-30",
+    "title": "Inset",
+    "description": "Smoother window dragging with drag-session layout caching and reduced preview overlay redraws.",
+    "pr": 145
+  },
+  {
+    "date": "2026-12-30",
+    "title": "Island",
+    "description": "Shelf thumbnails now load only when Nomon Island is expanded and encode PNG previews asynchronously off the main thread for smoother desktop responsiveness.",
+    "pr": 144
+  },
+  {
+    "date": "2026-12-30",
     "title": "File",
     "description": "Sped up batch image rotation and multi-page PDF splitting with bounded parallel processing and single-pass page validation.",
     "pr": 143
+  },
+  {
+    "date": "2026-12-30",
+    "title": "Manager",
+    "description": "Shortcut overview and settings backup now open faster without redundant metadata reads, and settings restore applies updates in non-blocking batches.",
+    "pr": 142
+  },
+  {
+    "date": "2026-12-30",
+    "title": "Touchpad",
+    "description": "Reduced main-thread CPU and memory overhead during high-frequency touchpad gesture framing by using a reusable fixed buffer and zero-copy chunk slicing.",
+    "pr": 141
   },
   {
     "date": "2026-12-30",
