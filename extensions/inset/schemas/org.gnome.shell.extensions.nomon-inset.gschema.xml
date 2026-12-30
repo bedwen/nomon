@@ -47,6 +47,27 @@
       <summary>Multi-zone overlay modifier key</summary>
       <description>Modifier key held during a window drag to show the multi-zone snap overlay.</description>
     </key>
+    <key name="focus-border-enabled" type="b">
+      <default>true</default>
+      <summary>Show active window focus border</summary>
+      <description>Draw a lightweight non-interactive border around the currently focused window without reserving workspace struts.</description>
+    </key>
+    <key name="focus-border-auto-tile-only" type="b">
+      <default>true</default>
+      <summary>Show focus border only during auto-tiling</summary>
+      <description>Restrict the active window focus border overlay to when automatic BSP tiling is enabled.</description>
+    </key>
+    <key name="focus-border-width" type="i">
+      <default>2</default>
+      <range min="1" max="8"/>
+      <summary>Focus border width</summary>
+      <description>Thickness in logical pixels of the active window focus border (1 to 8 px).</description>
+    </key>
+    <key name="focus-border-color" type="s">
+      <default>'#78aeed'</default>
+      <summary>Focus border color</summary>
+      <description>Hex accent color used for the active window focus border overlay.</description>
+    </key>
     <key name="top-gap" type="i">
       <default>8</default>
       <range min="0" max="128"/>

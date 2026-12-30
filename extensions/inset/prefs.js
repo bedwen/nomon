@@ -16,6 +16,13 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 import {AUTO_TILE_KEYBINDING_KEYS} from './logic/bspLayout.js';
 import {INTERNAL_INSET_STATE_KEYS} from './logic/dockAutoHideLogic.js';
 import {
+    DEFAULT_FOCUS_BORDER_COLOR,
+    MAX_FOCUS_BORDER_WIDTH,
+    MIN_FOCUS_BORDER_WIDTH,
+    normalizeFocusBorderColor,
+    rgbToHex,
+} from './logic/focusBorderLogic.js';
+import {
     TILE_KEYBINDING_KEYS,
     addFloatingAppClass,
     findShortcutConflicts,
@@ -305,6 +312,53 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         signalIds.push(settings.connect('changed::auto-tile', syncDragSnapRows));
         syncDragSnapRows();
 
+        // Focus Border group
+        const focusBorderGroup = new Adw.PreferencesGroup({
+            title: 'Focus Border',
+            description: 'Highlight the active focused window with a lightweight non-interactive border overlay.',
+        });
+        page.add(focusBorderGroup);
+
+        this._addSwitch(
+            focusBorderGroup,
+            settings,
+            'focus-border-enabled',
+            'Show active window focus border',
+            'Draw a border around the currently focused window without reserving workspace struts.'
+        );
+        const focusBorderAutoTileOnlyRow = this._addSwitch(
+            focusBorderGroup,
+            settings,
+            'focus-border-auto-tile-only',
+            'Only show when auto-tiling is active',
+            'Display the focus border only while automatic BSP window tiling is enabled.'
+        );
+        const focusBorderWidthRow = this._addIntSpin(
+            focusBorderGroup,
+            settings,
+            'focus-border-width',
+            'Border width (px)',
+            'Thickness of the active window focus border (1 to 8 px).',
+            MIN_FOCUS_BORDER_WIDTH,
+            MAX_FOCUS_BORDER_WIDTH,
+            1,
+            2
+        );
+        const focusBorderColorRow = this._addFocusBorderColorRow(
+            focusBorderGroup,
+            settings,
+            signalIds
+        );
+
+        const syncFocusBorderRows = () => {
+            const enabled = settings.get_boolean('focus-border-enabled');
+            focusBorderAutoTileOnlyRow.sensitive = enabled;
+            focusBorderWidthRow.sensitive = enabled;
+            focusBorderColorRow.sensitive = enabled;
+        };
+        signalIds.push(settings.connect('changed::focus-border-enabled', syncFocusBorderRows));
+        syncFocusBorderRows();
+
         // Gaps group
         const gapsGroup = new Adw.PreferencesGroup({
             title: 'Gaps',
@@ -555,6 +609,84 @@ export default class NomonInsetPreferences extends ExtensionPreferences {
         });
         group.add(row);
         settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+        return row;
+    }
+
+    _addFocusBorderColorRow(group, settings, signalIds) {
+        let syncing = false;
+        const row = new Adw.ActionRow({
+            title: 'Border color',
+            subtitle: 'Accent color used for the active window focus border.',
+            use_markup: false,
+        });
+
+        const dialog = new Gtk.ColorDialog({
+            with_alpha: false,
+            title: 'Choose Focus Border Color',
+        });
+        const colorBtn = new Gtk.ColorDialogButton({
+            dialog,
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Choose active window focus border color',
+        });
+        const resetBtn = new Gtk.Button({
+            icon_name: 'edit-undo-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: 'Reset border color to default',
+        });
+        if (typeof resetBtn.update_property === 'function' && Gtk.AccessibleProperty?.LABEL !== undefined) {
+            resetBtn.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                ['Reset border color to default']
+            );
+        }
+
+        const syncFromSettings = () => {
+            if (syncing)
+                return;
+            syncing = true;
+            try {
+                const hex = normalizeFocusBorderColor(settings.get_string('focus-border-color'));
+                const rgba = new Gdk.RGBA();
+                rgba.parse(hex);
+                colorBtn.rgba = rgba;
+                resetBtn.sensitive = hex !== DEFAULT_FOCUS_BORDER_COLOR;
+            } finally {
+                syncing = false;
+            }
+        };
+
+        colorBtn.connect('notify::rgba', () => {
+            if (syncing)
+                return;
+            syncing = true;
+            try {
+                const rgba = colorBtn.rgba;
+                const hex = rgbToHex(
+                    Math.round(rgba.red * 255),
+                    Math.round(rgba.green * 255),
+                    Math.round(rgba.blue * 255)
+                );
+                if (settings.get_string('focus-border-color').toLowerCase() !== hex)
+                    settings.set_string('focus-border-color', hex);
+                resetBtn.sensitive = hex !== DEFAULT_FOCUS_BORDER_COLOR;
+            } finally {
+                syncing = false;
+            }
+        });
+
+        resetBtn.connect('clicked', () => {
+            settings.reset('focus-border-color');
+        });
+
+        row.add_suffix(colorBtn);
+        row.add_suffix(resetBtn);
+        row.set_activatable_widget(colorBtn);
+        group.add(row);
+
+        signalIds.push(settings.connect('changed::focus-border-color', syncFromSettings));
+        syncFromSettings();
         return row;
     }
 

@@ -47,3 +47,11 @@
     font-weight: 600;
     padding: 4px 10px;
 }
+
+.nomon-inset-focus-border {
+    background-color: transparent;
+    border-style: solid;
+    border-width: 2px;
+    border-color: #78aeed;
+    border-radius: 14px;
+}
