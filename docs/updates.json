@@ -14,7 +14,7 @@
   {
     "date": "2026-12-30",
     "title": "File",
-    "description": "Added 1080p, 720p, and Small video compression presets (with a configurable default in preferences), stream-copy video muting, and lossless WAV audio extraction to the Nomon File radial menu.",
+    "description": "Added 1080p, 720p, and Small video compression presets (with a configurable default in preferences), stream-copy video muting, and lossless WAV audio extraction to the Nomon File radial menu. Archive extraction now completes much faster and closes the radial menu immediately so you can keep working while files extract in the background.",
     "pr": 155
   },
   {
