@@ -13,9 +13,11 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {formatGregorianDate, gregorianToHijri} from './lib/shared/salah/hijriCalendar.js';
+import {calculateQibla} from './lib/shared/salah/qiblaCalculator.js';
 import {SALAH_NAMES, calculateSalahTimes} from './lib/shared/salah/salahCalculator.js';
 import {CALCULATION_METHODS} from './lib/shared/salah/salahMethods.js';
 import {SALAH_LABELS} from './lib/shared/salah/salahReminderLogic.js';
+import {toRadians} from './lib/shared/salah/solarAstronomy.js';
 import {
     CLOCK_FORMAT_24H,
     UNCONFIGURED_TIME_LABEL,
@@ -162,11 +164,162 @@ function readClockFormat(interfaceSettings) {
     }
 }
 
+function drawQiblaCompass(cr, width, height, qibla, {dark = true, highContrast = false} = {}) {
+    const cx = width / 2;
+    const cy = height / 2;
+    const radius = Math.max(40, Math.min(width, height) / 2 - 12);
+
+    const dialFill = dark
+        ? [1, 1, 1, highContrast ? 0.08 : 0.04]
+        : [0, 0, 0, highContrast ? 0.06 : 0.03];
+    const ringStroke = dark
+        ? [1, 1, 1, highContrast ? 0.85 : 0.18]
+        : [0, 0, 0, highContrast ? 0.85 : 0.18];
+    const innerRingStroke = dark
+        ? [1, 1, 1, highContrast ? 0.32 : 0.08]
+        : [0, 0, 0, highContrast ? 0.32 : 0.08];
+    const majorTick = dark
+        ? [0.96, 0.96, 0.97, highContrast ? 0.85 : 0.45]
+        : [0.11, 0.11, 0.12, highContrast ? 0.85 : 0.45];
+    const minorTick = dark
+        ? [0.96, 0.96, 0.97, highContrast ? 0.45 : 0.18]
+        : [0.11, 0.11, 0.12, highContrast ? 0.45 : 0.18];
+    const labelColor = dark
+        ? [0.96, 0.96, 0.97, highContrast ? 0.95 : 0.74]
+        : [0.11, 0.11, 0.12, highContrast ? 0.95 : 0.74];
+    const northColor = dark
+        ? [1, 0.39, 0.35, 1]
+        : [0.75, 0.11, 0.16, 1];
+    const needleAccent = dark
+        ? (highContrast ? [0.60, 0.76, 0.95, 1] : [0.47, 0.68, 0.93, 1])
+        : (highContrast ? [0.04, 0.31, 0.64, 1] : [0.11, 0.44, 0.85, 1]);
+    const needleTail = dark
+        ? [0.96, 0.96, 0.97, highContrast ? 0.55 : 0.28]
+        : [0.11, 0.11, 0.12, highContrast ? 0.55 : 0.26];
+    const centerDot = dark
+        ? [0.96, 0.96, 0.97, 1]
+        : [0.11, 0.11, 0.12, 1];
+
+    // Outer compass dial
+    cr.newPath();
+    cr.arc(cx, cy, radius, 0, Math.PI * 2);
+    cr.setSourceRGBA(...dialFill);
+    cr.fillPreserve();
+    cr.setSourceRGBA(...ringStroke);
+    cr.setLineWidth(highContrast ? 2 : 1.5);
+    cr.stroke();
+
+    // Subtle inner reference ring
+    cr.newPath();
+    cr.arc(cx, cy, radius * 0.56, 0, Math.PI * 2);
+    cr.setSourceRGBA(...innerRingStroke);
+    cr.setLineWidth(1);
+    cr.stroke();
+
+    // Degree tick marks (every 15 degrees)
+    for (let deg = 0; deg < 360; deg += 15) {
+        const angle = toRadians(deg) - Math.PI / 2;
+        const isCardinal = deg % 90 === 0;
+        const isIntercardinal = deg % 45 === 0 && !isCardinal;
+        const tickLen = isCardinal ? 8 : (isIntercardinal ? 5.5 : 3.5);
+        const outerR = radius - 2;
+        const innerR = outerR - tickLen;
+
+        cr.setSourceRGBA(...(isCardinal || isIntercardinal ? majorTick : minorTick));
+        cr.setLineWidth(isCardinal ? 1.6 : (isIntercardinal ? 1.2 : 1));
+        cr.moveTo(cx + Math.cos(angle) * innerR, cy + Math.sin(angle) * innerR);
+        cr.lineTo(cx + Math.cos(angle) * outerR, cy + Math.sin(angle) * outerR);
+        cr.stroke();
+    }
+
+    // Small true-north indicator pip at top rim
+    cr.setSourceRGBA(...northColor);
+    cr.moveTo(cx, cy - radius - 1);
+    cr.lineTo(cx - 4, cy - radius + 5);
+    cr.lineTo(cx + 4, cy - radius + 5);
+    cr.closePath();
+    cr.fill();
+
+    // Cardinal markings (N, E, S, W)
+    const labelRadius = radius - 19;
+    const cardinals = [
+        {text: 'N', angleDeg: 0, color: northColor},
+        {text: 'E', angleDeg: 90, color: labelColor},
+        {text: 'S', angleDeg: 180, color: labelColor},
+        {text: 'W', angleDeg: 270, color: labelColor},
+    ];
+    cr.selectFontFace('Sans', 0, 1);
+    cr.setFontSize(11);
+    for (const item of cardinals) {
+        const rad = toRadians(item.angleDeg) - Math.PI / 2;
+        const lx = cx + Math.cos(rad) * labelRadius;
+        const ly = cy + Math.sin(rad) * labelRadius;
+        const ext = cr.textExtents(item.text);
+        const xBearing = ext.xBearing ?? ext.x_bearing ?? 0;
+        const yBearing = ext.yBearing ?? ext.y_bearing ?? -ext.height;
+        cr.setSourceRGBA(...item.color);
+        cr.moveTo(lx - ext.width / 2 - xBearing, ly - ext.height / 2 - yBearing);
+        cr.showText(item.text);
+    }
+
+    // Qibla needle or At-Kaaba centered marker
+    if (qibla?.atKaaba) {
+        cr.newPath();
+        cr.setSourceRGBA(...needleAccent);
+        cr.setLineWidth(2.2);
+        cr.arc(cx, cy, radius * 0.24, 0, Math.PI * 2);
+        cr.stroke();
+
+        cr.newPath();
+        cr.arc(cx, cy, 5, 0, Math.PI * 2);
+        cr.fill();
+        return;
+    }
+
+    if (qibla && typeof qibla.bearingDeg === 'number' && Number.isFinite(qibla.bearingDeg)) {
+        const tipLength = radius - 31;
+        const tailLength = radius * 0.34;
+
+        cr.save();
+        cr.translate(cx, cy);
+        cr.rotate(toRadians(qibla.bearingDeg));
+
+        // Counterweight tail
+        cr.newPath();
+        cr.setSourceRGBA(...needleTail);
+        cr.moveTo(-3.5, 0);
+        cr.lineTo(0, tailLength);
+        cr.lineTo(3.5, 0);
+        cr.closePath();
+        cr.fill();
+
+        // Primary Qibla pointer
+        cr.newPath();
+        cr.setSourceRGBA(...needleAccent);
+        cr.moveTo(-5.5, 0);
+        cr.lineTo(0, -tipLength);
+        cr.lineTo(5.5, 0);
+        cr.lineTo(0, -6);
+        cr.closePath();
+        cr.fill();
+
+        cr.restore();
+
+        // Center hub
+        cr.newPath();
+        cr.setSourceRGBA(...centerDot);
+        cr.arc(cx, cy, 3.5, 0, Math.PI * 2);
+        cr.fill();
+    }
+}
+
 export default class NomonSalahPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
         const interfaceSettings = loadInterfaceSettings();
+        const styleManager = Adw.StyleManager.get_default();
         const signalIds = [];
+        const styleSignalIds = [];
         let interfaceSignalId = 0;
 
         window.set_default_size(580, 740);
@@ -366,6 +519,48 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
         });
         previewGroup.add(previewDateRow);
 
+        const qiblaRow = new Adw.ActionRow({
+            title: 'Qibla Direction',
+            subtitle: 'Clockwise from true north',
+            visible: false,
+        });
+        const qiblaValueLabel = new Gtk.Label({
+            label: UNCONFIGURED_TIME_LABEL,
+            valign: Gtk.Align.CENTER,
+            css_classes: ['numeric'],
+        });
+        qiblaRow.add_suffix(qiblaValueLabel);
+        previewGroup.add(qiblaRow);
+
+        let currentQibla = null;
+        const qiblaCompass = new Gtk.DrawingArea({
+            content_width: 180,
+            content_height: 180,
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.CENTER,
+            margin_top: 10,
+            margin_bottom: 10,
+        });
+        qiblaCompass.set_draw_func((_area, cr, width, height) => {
+            drawQiblaCompass(cr, width, height, currentQibla, {
+                dark: Boolean(styleManager?.dark ?? true),
+                highContrast: Boolean(styleManager?.high_contrast ?? false),
+            });
+        });
+        const qiblaCompassRow = new Adw.PreferencesRow({
+            activatable: false,
+            selectable: false,
+            child: qiblaCompass,
+            visible: false,
+        });
+        previewGroup.add(qiblaCompassRow);
+
+        if (styleManager) {
+            const redrawCompass = () => qiblaCompass.queue_draw();
+            styleSignalIds.push(styleManager.connect('notify::dark', redrawCompass));
+            styleSignalIds.push(styleManager.connect('notify::high-contrast', redrawCompass));
+        }
+
         const previewPrayerRows = new Map();
         for (const id of SALAH_NAMES) {
             const row = new Adw.ActionRow({
@@ -389,12 +584,17 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
             const active = hasConfiguredCoordinates(configured, latitude, longitude);
 
             if (!active) {
+                currentQibla = null;
                 previewStatusRow.visible = true;
                 previewDateRow.visible = false;
+                qiblaRow.visible = false;
+                qiblaCompassRow.visible = false;
+                qiblaValueLabel.label = UNCONFIGURED_TIME_LABEL;
                 for (const {row, timeLabel} of previewPrayerRows.values()) {
                     row.visible = false;
                     timeLabel.label = UNCONFIGURED_TIME_LABEL;
                 }
+                qiblaCompass.queue_draw();
                 return;
             }
 
@@ -415,6 +615,41 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
             } catch {
                 times = null;
             }
+
+            currentQibla = calculateQibla(latitude, longitude);
+            const distRounded = Math.round(currentQibla.distanceKm);
+            if (currentQibla.atKaaba) {
+                qiblaRow.subtitle = 'At the Kaaba — all directions face the Qibla.';
+                qiblaValueLabel.label = 'At Kaaba';
+                try {
+                    qiblaCompass.update_property(
+                        [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
+                        ['Qibla compass', 'At the Kaaba. All directions face the Qibla.']
+                    );
+                } catch {
+                    // Accessible property update unavailable in this environment
+                }
+            } else if (Number.isFinite(currentQibla.bearingDeg)) {
+                const roundedTenth = Math.round(currentQibla.bearingDeg * 10) / 10;
+                const displayDeg = roundedTenth >= 360 ? 0 : roundedTenth;
+                const degText = `${displayDeg.toFixed(1)}° ${currentQibla.cardinal}`;
+                qiblaRow.subtitle = `True north reference · ${distRounded.toLocaleString('en-US')} km`;
+                qiblaValueLabel.label = degText;
+                try {
+                    qiblaCompass.update_property(
+                        [Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
+                        [
+                            'Qibla compass',
+                            `Qibla bearing ${displayDeg.toFixed(1)} degrees ${currentQibla.cardinal} clockwise from true north, ${distRounded} km to the Kaaba.`,
+                        ]
+                    );
+                } catch {
+                    // Accessible property update unavailable in this environment
+                }
+            }
+            qiblaRow.visible = true;
+            qiblaCompassRow.visible = true;
+            qiblaCompass.queue_draw();
 
             previewStatusRow.visible = false;
             previewDateRow.title = formatGregorianDate(year, month, day);
@@ -584,9 +819,15 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
         window.add(page);
 
         window.connect('destroy', () => {
+            qiblaCompass.set_draw_func(null);
             for (const id of signalIds)
                 settings.disconnect(id);
             signalIds.length = 0;
+            if (styleManager) {
+                for (const id of styleSignalIds)
+                    styleManager.disconnect(id);
+                styleSignalIds.length = 0;
+            }
             if (interfaceSettings && interfaceSignalId) {
                 interfaceSettings.disconnect(interfaceSignalId);
                 interfaceSignalId = 0;

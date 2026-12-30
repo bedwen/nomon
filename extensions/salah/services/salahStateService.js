@@ -13,6 +13,8 @@ const {watchSettings} = await import('../lib/shared/settings.js')
     .catch(() => import('../../../shared/settings.js'));
 const {calculateSalahTimes} = await import('../lib/shared/salah/salahCalculator.js')
     .catch(() => import('../../../shared/salah/salahCalculator.js'));
+const {calculateQibla} = await import('../lib/shared/salah/qiblaCalculator.js')
+    .catch(() => import('../../../shared/salah/qiblaCalculator.js'));
 const {formatGregorianDate, gregorianToHijri} = await import('../lib/shared/salah/hijriCalendar.js')
     .catch(() => import('../../../shared/salah/hijriCalendar.js'));
 const {FIVE_SALAH, SALAH_LABELS} = await import('../lib/shared/salah/salahReminderLogic.js')
@@ -460,6 +462,8 @@ export class SalahStateService {
                 nextPrayer: null,
                 nextPrayerLabel: '',
                 nextPrayerIn: '',
+                qiblaBearingDeg: null,
+                qiblaCardinal: '',
                 prayers: FIVE_SALAH.map(id => ({
                     id,
                     label: SALAH_LABELS[id],
@@ -526,6 +530,22 @@ export class SalahStateService {
         });
         this._syncPeriodicTimer(true, delaySec);
 
+        let qibla = null;
+        try {
+            qibla = calculateQibla(cfg.latitude, cfg.longitude);
+        } catch {
+            qibla = null;
+        }
+        const rawQiblaDeg = qibla && !qibla.atKaaba && Number.isFinite(qibla.bearingDeg)
+            ? Math.round(qibla.bearingDeg * 10) / 10
+            : null;
+        const qiblaBearingDeg = rawQiblaDeg === null
+            ? null
+            : (rawQiblaDeg >= 360 ? 0 : rawQiblaDeg);
+        const qiblaCardinal = qibla
+            ? (qibla.atKaaba ? 'At Kaaba' : qibla.cardinal)
+            : '';
+
         const activeId = next?.name ?? null;
         this._state = {
             available: true,
@@ -537,6 +557,8 @@ export class SalahStateService {
             nextPrayer: activeId,
             nextPrayerLabel: activeId ? (SALAH_LABELS[activeId] ?? activeId) : '',
             nextPrayerIn: next ? formatCountdownShort(next.remainingMs) : '',
+            qiblaBearingDeg,
+            qiblaCardinal,
             prayers: FIVE_SALAH.map(id => ({
                 id,
                 label: SALAH_LABELS[id],
