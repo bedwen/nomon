@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Island",
+    "description": "Added inline microphone mute, input level slider, and an expandable audio input device switcher to the expanded quick controls card. The microphone row automatically hides when no audio input source is available.",
+    "pr": 165
+  },
+  {
+    "date": "2026-12-30",
     "title": "Clip",
     "description": "Press Shift+Enter to invert auto-paste for a single selection, and use the preview panel's quick transform bar to trim, collapse to one line, or change text case on existing clipboard items.",
     "pr": 164
