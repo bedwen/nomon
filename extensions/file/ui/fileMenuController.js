@@ -186,18 +186,28 @@ export class FileMenuController {
             return;
 
         const token = ++this._operationToken;
+        const files = [...this._currentFiles];
         const cancellable = this._tracker.createCancellable();
         this._activeCancellable = cancellable;
         this._running = true;
-        this._radialView.setBusy(true, 'Processing…');
+
+        const releaseModalEarly = action?.action === 'extract-archive';
+        if (releaseModalEarly) {
+            this._modal.release();
+            this._radialView.close();
+        } else {
+            this._radialView.setBusy(true, 'Processing…');
+        }
+
         try {
-            await this._deps.executeAction(action, this._currentFiles, {cancellable});
+            await this._deps.executeAction(action, files, {cancellable});
         } finally {
             this._tracker?.releaseCancellable?.(cancellable);
             if (this._operationToken === token) {
                 this._running = false;
                 this._activeCancellable = null;
-                this.close();
+                if (!releaseModalEarly)
+                    this.close();
             }
         }
     }
