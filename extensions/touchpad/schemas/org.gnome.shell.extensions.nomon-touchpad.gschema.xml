@@ -218,8 +218,38 @@
 
     <key name="layer2-swipe-up-action" type="s">
       <default>'media-play-pause'</default>
-      <summary>Gesture mode vertical swipe action</summary>
-      <description>Tile action triggered by a three-finger vertical swipe in zero-root Gesture mode.</description>
+      <summary>Gesture mode three-finger swipe up action</summary>
+      <description>Tile action triggered by a three-finger upward swipe in zero-root Gesture mode.</description>
+    </key>
+
+    <key name="layer2-swipe-down-action" type="s">
+      <default>'none'</default>
+      <summary>Gesture mode three-finger swipe down action</summary>
+      <description>Tile action triggered by a three-finger downward swipe in zero-root Gesture mode.</description>
+    </key>
+
+    <key name="layer2-four-finger-swipe-up-action" type="s">
+      <default>'none'</default>
+      <summary>Gesture mode four-finger swipe up action</summary>
+      <description>Tile action triggered by a four-finger upward swipe in zero-root Gesture mode.</description>
+    </key>
+
+    <key name="layer2-four-finger-swipe-down-action" type="s">
+      <default>'none'</default>
+      <summary>Gesture mode four-finger swipe down action</summary>
+      <description>Tile action triggered by a four-finger downward swipe in zero-root Gesture mode.</description>
+    </key>
+
+    <key name="layer2-pinch-in-action" type="s">
+      <default>'none'</default>
+      <summary>Gesture mode pinch-in action</summary>
+      <description>Tile action triggered by pinching fingers inward in zero-root Gesture mode.</description>
+    </key>
+
+    <key name="layer2-pinch-out-action" type="s">
+      <default>'none'</default>
+      <summary>Gesture mode pinch-out action</summary>
+      <description>Tile action triggered by pinching fingers outward in zero-root Gesture mode.</description>
     </key>
   </schema>
 </schemalist>

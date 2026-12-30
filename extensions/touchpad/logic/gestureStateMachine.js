@@ -17,6 +17,8 @@ const GESTURE_MOTION_SCALE = 1 / 280;
 const GESTURE_MOTION_DEADZONE = 8;
 const GESTURE_SWIPE_STEP_PX = 42;
 const GESTURE_SWIPE_VERTICAL_PX = 55;
+const GESTURE_PINCH_IN_THRESHOLD = 0.78;
+const GESTURE_PINCH_OUT_THRESHOLD = 1.25;
 const GESTURE_SCROLL_AXIS_RESET_MS = 180;
 const LAYER2_BROWSE_SCALE_X = 240;
 const LAYER2_BROWSE_SCALE_Y = 170;
@@ -38,6 +40,11 @@ export class GestureStateMachine {
      *   edgeClickActions?: {left?: string, right?: string, top?: string, bottom?: string},
      *   twoFingerAction?: 'none'|'media-seek'|'close',
      *   layer2SwipeUpAction?: string,
+     *   layer2SwipeDownAction?: string,
+     *   layer2FourFingerSwipeUpAction?: string,
+     *   layer2FourFingerSwipeDownAction?: string,
+     *   layer2PinchInAction?: string,
+     *   layer2PinchOutAction?: string,
      * }} [options]
      */
     constructor(layout, options = {}) {
@@ -50,6 +57,11 @@ export class GestureStateMachine {
         this._edgeClickActions = {left: 'none', right: 'none', top: 'none', bottom: 'none'};
         this._twoFingerAction = 'none';
         this._layer2SwipeUpAction = 'media-play-pause';
+        this._layer2SwipeDownAction = 'none';
+        this._layer2FourFingerSwipeUpAction = 'none';
+        this._layer2FourFingerSwipeDownAction = 'none';
+        this._layer2PinchInAction = 'none';
+        this._layer2PinchOutAction = 'none';
         this._applyOptions(options);
         this.reset();
     }
@@ -87,6 +99,16 @@ export class GestureStateMachine {
             this._twoFingerAction = options.twoFingerAction;
         if (typeof options.layer2SwipeUpAction === 'string')
             this._layer2SwipeUpAction = options.layer2SwipeUpAction;
+        if (typeof options.layer2SwipeDownAction === 'string')
+            this._layer2SwipeDownAction = options.layer2SwipeDownAction;
+        if (typeof options.layer2FourFingerSwipeUpAction === 'string')
+            this._layer2FourFingerSwipeUpAction = options.layer2FourFingerSwipeUpAction;
+        if (typeof options.layer2FourFingerSwipeDownAction === 'string')
+            this._layer2FourFingerSwipeDownAction = options.layer2FourFingerSwipeDownAction;
+        if (typeof options.layer2PinchInAction === 'string')
+            this._layer2PinchInAction = options.layer2PinchInAction;
+        if (typeof options.layer2PinchOutAction === 'string')
+            this._layer2PinchOutAction = options.layer2PinchOutAction;
     }
 
     /**
@@ -149,6 +171,8 @@ export class GestureStateMachine {
         this._gestureSwipeAccumX = 0;
         this._gestureSwipeAccumY = 0;
         this._gestureSwipeTriggered = false;
+        this._gestureSwipeFingers = 3;
+        this._gesturePinchTriggered = false;
         this._gestureScrollAxis = null;
         this._gestureLastScrollMs = 0;
         this._layer2TileBrowse = false;
@@ -764,15 +788,15 @@ export class GestureStateMachine {
     /**
      * Process 3/4-finger touchpad swipe events in zero-root Gesture mode.
      * Horizontal swipe triggers top-edge stepped action (default media-track).
-     * Vertical swipe on end triggers media play/pause.
+     * Vertical swipe on end dispatches 3- or 4-finger up/down actions.
      * @param {'begin'|'update'|'end'|'cancel'} phase
-     * @param {number} _fingers
+     * @param {number} fingers
      * @param {number} dx
      * @param {number} dy
      * @param {number} [_timeMs=0]
      * @returns {{events: Array<object>, snapshot: object}}
      */
-    processGestureSwipe(phase, _fingers, dx, dy, _timeMs = 0) {
+    processGestureSwipe(phase, fingers, dx, dy, _timeMs = 0) {
         const events = [];
         this._pointerVisible = false;
         this._hoveredTileIndex = null;
@@ -781,8 +805,12 @@ export class GestureStateMachine {
             this._gestureSwipeAccumX = 0;
             this._gestureSwipeAccumY = 0;
             this._gestureSwipeTriggered = false;
+            this._gestureSwipeFingers = phase === 'begin' && Number.isFinite(fingers) && fingers >= 4 ? 4 : 3;
             return {events, snapshot: this.getSnapshot()};
         }
+
+        if (Number.isFinite(fingers) && fingers > 0)
+            this._gestureSwipeFingers = fingers >= 4 ? 4 : 3;
 
         const safeDx = Number.isFinite(dx) ? dx : 0;
         const safeDy = Number.isFinite(dy) ? dy : 0;
@@ -839,7 +867,18 @@ export class GestureStateMachine {
             if (!this._gestureSwipeTriggered &&
                 Math.abs(this._gestureSwipeAccumY) >= GESTURE_SWIPE_VERTICAL_PX &&
                 Math.abs(this._gestureSwipeAccumY) > Math.abs(this._gestureSwipeAccumX)) {
-                const swipeAction = this._layer2SwipeUpAction;
+                const fingerCount = this._gestureSwipeFingers >= 4 ? 4 : 3;
+                const isSwipeUp = this._gestureSwipeAccumY < 0;
+                let swipeAction;
+                if (fingerCount >= 4) {
+                    swipeAction = isSwipeUp
+                        ? this._layer2FourFingerSwipeUpAction
+                        : this._layer2FourFingerSwipeDownAction;
+                } else {
+                    swipeAction = isSwipeUp
+                        ? this._layer2SwipeUpAction
+                        : this._layer2SwipeDownAction;
+                }
                 if (swipeAction && swipeAction !== 'none') {
                     events.push({
                         type: 'grid-activate',
@@ -852,6 +891,50 @@ export class GestureStateMachine {
             this._gestureSwipeAccumX = 0;
             this._gestureSwipeAccumY = 0;
             this._gestureSwipeTriggered = false;
+            this._gestureSwipeFingers = 3;
+        }
+
+        return {events, snapshot: this.getSnapshot()};
+    }
+
+    /**
+     * Process touchpad pinch events in zero-root Gesture mode.
+     * Triggers pinch-in (scale <= 0.78) or pinch-out (scale >= 1.25) at most once per gesture.
+     * @param {'begin'|'update'|'end'|'cancel'} phase
+     * @param {number} _fingers
+     * @param {number} scale
+     * @param {number} [_timeMs=0]
+     * @returns {{events: Array<object>, snapshot: object}}
+     */
+    processGesturePinch(phase, _fingers, scale, _timeMs = 0) {
+        const events = [];
+        this._pointerVisible = false;
+        this._hoveredTileIndex = null;
+
+        if (phase === 'begin' || phase === 'end' || phase === 'cancel') {
+            this._gesturePinchTriggered = false;
+            return {events, snapshot: this.getSnapshot()};
+        }
+
+        if (phase === 'update' && !this._gesturePinchTriggered) {
+            const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1.0;
+            let pinchAction = null;
+            if (safeScale <= GESTURE_PINCH_IN_THRESHOLD)
+                pinchAction = this._layer2PinchInAction;
+            else if (safeScale >= GESTURE_PINCH_OUT_THRESHOLD)
+                pinchAction = this._layer2PinchOutAction;
+
+            if (pinchAction !== null) {
+                this._gesturePinchTriggered = true;
+                if (pinchAction && pinchAction !== 'none') {
+                    events.push({
+                        type: 'grid-activate',
+                        tileIndex: -1,
+                        action: pinchAction,
+                    });
+                    events.push({type: 'interaction'});
+                }
+            }
         }
 
         return {events, snapshot: this.getSnapshot()};

@@ -58,6 +58,11 @@ const RESET_KEYS = [
     'context-browser-top-edge',
     'app-profiles',
     'layer2-swipe-up-action',
+    'layer2-swipe-down-action',
+    'layer2-four-finger-swipe-up-action',
+    'layer2-four-finger-swipe-down-action',
+    'layer2-pinch-in-action',
+    'layer2-pinch-out-action',
     'edge-width-percent',
     'deadzone-percent',
     'slider-sensitivity',
@@ -114,6 +119,39 @@ const TWO_FINGER_ACTION_OPTIONS = [
     {id: 'media-seek', label: 'Media Seek (Horizontal Drag)'},
     {id: 'close', label: 'Close Overlay (Tap or Swipe Down)'},
     {id: 'none', label: 'Disabled'},
+];
+
+const LAYER2_GESTURE_ROWS = [
+    {
+        key: 'layer2-swipe-up-action',
+        title: 'Three-finger swipe up',
+        subtitle: 'Action triggered by a three-finger upward swipe in zero-root Gesture mode.',
+    },
+    {
+        key: 'layer2-swipe-down-action',
+        title: 'Three-finger swipe down',
+        subtitle: 'Action triggered by a three-finger downward swipe in zero-root Gesture mode.',
+    },
+    {
+        key: 'layer2-four-finger-swipe-up-action',
+        title: 'Four-finger swipe up',
+        subtitle: 'Action triggered by a four-finger upward swipe in zero-root Gesture mode.',
+    },
+    {
+        key: 'layer2-four-finger-swipe-down-action',
+        title: 'Four-finger swipe down',
+        subtitle: 'Action triggered by a four-finger downward swipe in zero-root Gesture mode.',
+    },
+    {
+        key: 'layer2-pinch-in-action',
+        title: 'Pinch in',
+        subtitle: 'Action triggered by pinching fingers inward in zero-root Gesture mode.',
+    },
+    {
+        key: 'layer2-pinch-out-action',
+        title: 'Pinch out',
+        subtitle: 'Action triggered by pinching fingers outward in zero-root Gesture mode.',
+    },
 ];
 
 /**
@@ -435,15 +473,22 @@ export default class NomonTouchpadPreferences extends ExtensionPreferences {
         settings.bind('context-browser-top-edge', browserContextRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         activationGroup.add(browserContextRow);
 
-        const layer2SwipeRow = this._createComboRow(
-            settings,
-            signalIds,
-            'layer2-swipe-up-action',
-            'Gesture mode vertical swipe',
-            'Action triggered by a three-finger vertical swipe in zero-root Gesture mode.',
-            gridSpecs
-        );
-        activationGroup.add(layer2SwipeRow);
+        const layer2GestureExpander = new Adw.ExpanderRow({
+            title: 'Zero-Root Gesture Matrix',
+            subtitle: 'Assign actions to 3/4-finger vertical swipes and pinch gestures in Gesture mode.',
+        });
+        for (const gestureRow of LAYER2_GESTURE_ROWS) {
+            const row = this._createComboRow(
+                settings,
+                signalIds,
+                gestureRow.key,
+                gestureRow.title,
+                gestureRow.subtitle,
+                gridSpecs
+            );
+            layer2GestureExpander.add_row(row);
+        }
+        activationGroup.add(layer2GestureExpander);
 
         // ------------------------------------------------------------------
         // 2. Touchpad Surface & Live Test

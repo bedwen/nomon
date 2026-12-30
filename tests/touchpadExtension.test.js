@@ -1078,4 +1078,221 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
         assertEqual(data.up_touching, false, 'Touch-up transition must emit immediately without waiting for move throttle');
         assertEqual(data.total, 6);
     });
+
+    test('gestureStateMachine differentiates 3/4-finger vertical swipes and resets on cancel', () => {
+        const layout = computeSurfaceLayout({
+            edgeWidthPercent: 14,
+            deadzonePercent: 3,
+            leftEdgeAction: 'brightness',
+            rightEdgeAction: 'volume',
+            topEdgeAction: 'media-track',
+            bottomEdgeAction: 'workspace',
+            gridLayout: '2x3',
+            gridActions: ['mic-mute', 'screenshot', 'night-light', 'media-play-pause', 'dnd-toggle', 'dark-style'],
+        });
+
+        const sm = new GestureStateMachine(layout, {
+            layer2SwipeUpAction: 'media-play-pause',
+            layer2SwipeDownAction: 'volume-mute',
+            layer2FourFingerSwipeUpAction: 'overview',
+            layer2FourFingerSwipeDownAction: 'lock-screen',
+        });
+
+        // 3-finger swipe up -> layer2SwipeUpAction
+        sm.processGestureSwipe('begin', 3, 0, 0, 100);
+        sm.processGestureSwipe('update', 3, 0, -70, 120);
+        const res3Up = sm.processGestureSwipe('end', 3, 0, 0, 140);
+        assert(res3Up.events.some(e => e.type === 'grid-activate' && e.tileIndex === -1 && e.action === 'media-play-pause'),
+            'Expected 3F swipe up to dispatch layer2SwipeUpAction');
+        assert(res3Up.events.some(e => e.type === 'interaction'));
+
+        // 3-finger swipe down -> layer2SwipeDownAction
+        sm.processGestureSwipe('begin', 3, 0, 0, 200);
+        sm.processGestureSwipe('update', 3, 0, 65, 220);
+        const res3Down = sm.processGestureSwipe('end', 3, 0, 0, 240);
+        assert(res3Down.events.some(e => e.type === 'grid-activate' && e.tileIndex === -1 && e.action === 'volume-mute'),
+            'Expected 3F swipe down to dispatch layer2SwipeDownAction');
+        assert(res3Down.events.some(e => e.type === 'interaction'));
+
+        // 4-finger swipe up -> layer2FourFingerSwipeUpAction
+        sm.processGestureSwipe('begin', 4, 0, 0, 300);
+        sm.processGestureSwipe('update', 4, 0, -80, 320);
+        const res4Up = sm.processGestureSwipe('end', 4, 0, 0, 340);
+        assert(res4Up.events.some(e => e.type === 'grid-activate' && e.tileIndex === -1 && e.action === 'overview'),
+            'Expected 4F swipe up to dispatch layer2FourFingerSwipeUpAction');
+        assert(res4Up.events.some(e => e.type === 'interaction'));
+
+        // 4-finger swipe down -> layer2FourFingerSwipeDownAction
+        sm.processGestureSwipe('begin', 4, 0, 0, 400);
+        sm.processGestureSwipe('update', 4, 0, 75, 420);
+        const res4Down = sm.processGestureSwipe('end', 4, 0, 0, 440);
+        assert(res4Down.events.some(e => e.type === 'grid-activate' && e.tileIndex === -1 && e.action === 'lock-screen'),
+            'Expected 4F swipe down to dispatch layer2FourFingerSwipeDownAction');
+        assert(res4Down.events.some(e => e.type === 'interaction'));
+
+        // Below vertical threshold emits nothing
+        sm.processGestureSwipe('begin', 3, 0, 0, 500);
+        sm.processGestureSwipe('update', 3, 0, -30, 520);
+        const resShort = sm.processGestureSwipe('end', 3, 0, 0, 540);
+        assertEqual(resShort.events.length, 0, 'Short swipe below threshold must not emit events');
+
+        // Cancel clears accumulated vertical delta
+        sm.processGestureSwipe('begin', 4, 0, 0, 600);
+        sm.processGestureSwipe('update', 4, 0, -90, 620);
+        const resCancel = sm.processGestureSwipe('cancel', 4, 0, 0, 640);
+        assertEqual(resCancel.events.length, 0);
+        const resAfterCancel = sm.processGestureSwipe('end', 4, 0, 0, 660);
+        assertEqual(resAfterCancel.events.length, 0, 'End after cancel must not fire stale swipe');
+
+        // Unbound ('none') action emits nothing
+        sm.updateConfig(layout, {layer2SwipeDownAction: 'none'});
+        sm.processGestureSwipe('begin', 3, 0, 0, 700);
+        sm.processGestureSwipe('update', 3, 0, 80, 720);
+        const resNone = sm.processGestureSwipe('end', 3, 0, 0, 740);
+        assertEqual(resNone.events.length, 0, 'Unbound swipe direction must not emit events');
+    });
+
+    test('gestureStateMachine processGesturePinch enforces thresholds, single-trigger hysteresis, and end/cancel resets', () => {
+        const layout = computeSurfaceLayout({
+            edgeWidthPercent: 14,
+            deadzonePercent: 3,
+            leftEdgeAction: 'brightness',
+            rightEdgeAction: 'volume',
+            topEdgeAction: 'media-track',
+            bottomEdgeAction: 'workspace',
+            gridLayout: '2x3',
+            gridActions: ['mic-mute', 'screenshot', 'night-light', 'media-play-pause', 'dnd-toggle', 'dark-style'],
+        });
+
+        const sm = new GestureStateMachine(layout, {
+            layer2PinchInAction: 'overview',
+            layer2PinchOutAction: 'screenshot',
+        });
+
+        // Begin + sub-threshold updates emit nothing
+        assertEqual(sm.processGesturePinch('begin', 2, 1.0, 100).events.length, 0);
+        assertEqual(sm.processGesturePinch('update', 2, 0.85, 110).events.length, 0);
+        assertEqual(sm.processGesturePinch('update', 2, 1.20, 120).events.length, 0);
+        assertEqual(sm.processGesturePinch('update', 2, 0, 125).events.length, 0, 'Non-positive scale must not trigger pinch-in');
+        assertEqual(sm.processGesturePinch('update', 2, NaN, 126).events.length, 0, 'NaN scale must not trigger pinch');
+
+        // Crossing pinch-in threshold (<= 0.78) triggers exactly once per gesture
+        const pinchIn = sm.processGesturePinch('update', 2, 0.78, 130);
+        assert(pinchIn.events.some(e => e.type === 'grid-activate' && e.tileIndex === -1 && e.action === 'overview'),
+            'Expected pinch-in at scale <= 0.78 to dispatch layer2PinchInAction');
+        assert(pinchIn.events.some(e => e.type === 'interaction'));
+
+        // Further updates within the same gesture are suppressed by single-trigger guard
+        assertEqual(sm.processGesturePinch('update', 2, 0.60, 140).events.length, 0,
+            'Subsequent pinch-in update in same gesture must not re-trigger');
+        assertEqual(sm.processGesturePinch('update', 2, 1.40, 150).events.length, 0,
+            'Opposite threshold in same already-triggered gesture must not re-trigger');
+
+        // End resets state so a new gesture can trigger pinch-out (>= 1.25)
+        assertEqual(sm.processGesturePinch('end', 2, 0.60, 160).events.length, 0);
+        assertEqual(sm.processGesturePinch('begin', 2, 1.0, 200).events.length, 0);
+        const pinchOut = sm.processGesturePinch('update', 2, 1.25, 220);
+        assert(pinchOut.events.some(e => e.type === 'grid-activate' && e.tileIndex === -1 && e.action === 'screenshot'),
+            'Expected pinch-out at scale >= 1.25 to dispatch layer2PinchOutAction');
+        assert(pinchOut.events.some(e => e.type === 'interaction'));
+        assertEqual(sm.processGesturePinch('update', 2, 1.50, 240).events.length, 0,
+            'Subsequent pinch-out update in same gesture must not re-trigger');
+
+        // Cancel resets state cleanly for the next gesture
+        assertEqual(sm.processGesturePinch('cancel', 2, 1.50, 260).events.length, 0);
+        const afterCancel = sm.processGesturePinch('update', 2, 0.72, 300);
+        assert(afterCancel.events.some(e => e.type === 'grid-activate' && e.action === 'overview'),
+            'Pinch after cancel reset must trigger cleanly');
+        sm.processGesturePinch('end', 2, 0.72, 320);
+
+        // Unbound ('none') pinch action emits no events
+        sm.updateConfig(layout, {layer2PinchInAction: 'none', layer2PinchOutAction: 'none'});
+        sm.processGesturePinch('begin', 2, 1.0, 400);
+        assertEqual(sm.processGesturePinch('update', 2, 0.65, 420).events.length, 0);
+        sm.processGesturePinch('end', 2, 0.65, 440);
+    });
+
+    test('ModalSessionService captures TOUCHPAD_PINCH and schema, extension, and prefs wire all 6 gesture actions', async () => {
+        const [modalSrc, schemaSrc, extSrc, prefsSrc] = await Promise.all([
+            readTextFile('extensions/touchpad/services/modalSessionService.js'),
+            readTextFile('extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml'),
+            readTextFile('extensions/touchpad/extension.js'),
+            readTextFile('extensions/touchpad/prefs.js'),
+        ]);
+
+        // 1. ModalSessionService TOUCHPAD_PINCH forwarding and ResourceTracker cleanup
+        assert(
+            modalSrc.includes('onLayer2Pinch = null') &&
+            modalSrc.includes('this._onLayer2Pinch = onLayer2Pinch;') &&
+            modalSrc.includes('this._onLayer2Pinch = null;'),
+            'ModalSessionService must accept onLayer2Pinch and clear it in ResourceTracker cleanup'
+        );
+        assert(
+            modalSrc.includes('case Clutter.EventType.TOUCHPAD_PINCH:') &&
+            modalSrc.includes('return handlePinch(event);') &&
+            modalSrc.includes('event.get_touchpad_gesture_finger_count?.() ?? 2') &&
+            modalSrc.includes('event.get_gesture_pinch_scale?.()') &&
+            modalSrc.includes('this._onLayer2Pinch?.(phase, fingers, scale, event.get_time?.() ?? 0)'),
+            'ModalSessionService must handle Clutter.EventType.TOUCHPAD_PINCH and forward phase, fingers, scale, and time'
+        );
+
+        // Behavioral verification mirroring ModalSessionService handlePinch dispatch
+        const pinchCalls = [];
+        let idleResets = 0;
+        const mapPhase = p => ({0: 'begin', 1: 'update', 2: 'end', 3: 'cancel'}[p] ?? 'update');
+        const dispatchPinchEvent = (event, onLayer2Pinch) => {
+            if (event.type?.() !== 'TOUCHPAD_PINCH')
+                return 'PROPAGATE';
+            const phase = mapPhase(event.get_gesture_phase?.());
+            const fingers = event.get_touchpad_gesture_finger_count?.() ?? 2;
+            const rawScale = event.get_gesture_pinch_scale?.();
+            const scale = Number.isFinite(rawScale) ? rawScale : 1.0;
+            idleResets++;
+            onLayer2Pinch?.(phase, fingers, scale, event.get_time?.() ?? 0);
+            return 'STOP';
+        };
+        const stopResult = dispatchPinchEvent({
+            type: () => 'TOUCHPAD_PINCH',
+            get_gesture_phase: () => 1,
+            get_touchpad_gesture_finger_count: () => 2,
+            get_gesture_pinch_scale: () => 0.74,
+            get_time: () => 9001,
+        }, (phase, fingers, scale, time) => pinchCalls.push({phase, fingers, scale, time}));
+        assertEqual(stopResult, 'STOP');
+        assertEqual(idleResets, 1);
+        assertDeepEqual(pinchCalls, [{phase: 'update', fingers: 2, scale: 0.74, time: 9001}]);
+
+        // 2. GSettings schema preserves layer2-swipe-up-action default and defines 5 new keys with default 'none'
+        assert(
+            /<key name="layer2-swipe-up-action" type="s">\s*<default>'media-play-pause'<\/default>/.test(schemaSrc),
+            'Schema must preserve layer2-swipe-up-action default media-play-pause'
+        );
+        const newKeys = [
+            'layer2-swipe-down-action',
+            'layer2-four-finger-swipe-up-action',
+            'layer2-four-finger-swipe-down-action',
+            'layer2-pinch-in-action',
+            'layer2-pinch-out-action',
+        ];
+        for (const key of newKeys) {
+            const keyPattern = new RegExp(`<key name="${key}" type="s">\\s*<default>'none'</default>`);
+            assert(keyPattern.test(schemaSrc), `Schema missing key ${key} with default 'none'`);
+            assert(extSrc.includes(`'${key}'`), `extension.js must reference ${key}`);
+            assert(prefsSrc.includes(`'${key}'`), `prefs.js must reference ${key}`);
+        }
+
+        // 3. extension.js wires onLayer2Pinch into processGesturePinch -> dispatchEvents
+        assert(
+            extSrc.includes('onLayer2Pinch: (phase, fingers, scale, timeMs) =>') &&
+            extSrc.includes('this._gesture.processGesturePinch(phase, fingers, scale, timeMs)'),
+            'extension.js must wire onLayer2Pinch to processGesturePinch()'
+        );
+
+        // 4. prefs.js exposes all 6 gesture rows using gridSpecs
+        assert(
+            prefsSrc.includes('LAYER2_GESTURE_ROWS') &&
+            prefsSrc.includes('gridSpecs'),
+            'prefs.js must expose all gesture matrix controls using gridSpecs'
+        );
+    });
 });

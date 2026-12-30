@@ -105,6 +105,7 @@ export class ModalSessionService {
      * @param {(pressed: boolean, time: number) => void} [callbacks.onLayer2Click]
      * @param {(dx: number, dy: number, time: number) => void} [callbacks.onLayer2Scroll]
      * @param {(phase: string, fingers: number, dx: number, dy: number, time: number) => void} [callbacks.onLayer2Swipe]
+     * @param {(phase: string, fingers: number, scale: number, time: number) => void} [callbacks.onLayer2Pinch]
      * @param {(held: boolean) => void} [callbacks.onShiftChanged]
      */
     constructor(
@@ -119,6 +120,7 @@ export class ModalSessionService {
             onLayer2Click = null,
             onLayer2Scroll = null,
             onLayer2Swipe = null,
+            onLayer2Pinch = null,
             onShiftChanged = null,
         } = {}
     ) {
@@ -132,6 +134,7 @@ export class ModalSessionService {
         this._onLayer2Click = onLayer2Click;
         this._onLayer2Scroll = onLayer2Scroll;
         this._onLayer2Swipe = onLayer2Swipe;
+        this._onLayer2Pinch = onLayer2Pinch;
         this._onShiftChanged = onShiftChanged;
         this._touchpadSettings = this._openTouchpadSettings();
 
@@ -178,6 +181,7 @@ export class ModalSessionService {
             this._onLayer2Click = null;
             this._onLayer2Scroll = null;
             this._onLayer2Swipe = null;
+            this._onLayer2Pinch = null;
             this._onShiftChanged = null;
             this._virtualKeyboard = null;
             this._touchpadSettings = null;
@@ -380,6 +384,17 @@ export class ModalSessionService {
             return Clutter.EVENT_STOP;
         };
 
+        const handlePinch = event => {
+            const phase = this._mapSwipePhase(event.get_gesture_phase?.());
+            const fingers = event.get_touchpad_gesture_finger_count?.() ?? 2;
+            const rawScale = event.get_gesture_pinch_scale?.();
+            const scale = Number.isFinite(rawScale) ? rawScale : 1.0;
+
+            this.resetIdleTimer();
+            this._onLayer2Pinch?.(phase, fingers, scale, event.get_time?.() ?? 0);
+            return Clutter.EVENT_STOP;
+        };
+
         // In Clutter 18, Main.pushModal(hudActor) (global.stage.grab) roots capture
         // at hudActor and bypasses global.stage's captured-event signal.
         scope.connect(hudActor, 'captured-event', (_actor, event) => {
@@ -401,6 +416,8 @@ export class ModalSessionService {
                 return handleScroll(event);
             case Clutter.EventType.TOUCHPAD_SWIPE:
                 return handleSwipe(event);
+            case Clutter.EventType.TOUCHPAD_PINCH:
+                return handlePinch(event);
             default:
                 return Clutter.EVENT_PROPAGATE;
             }
