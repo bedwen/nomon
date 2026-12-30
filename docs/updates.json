@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Shelf",
+    "description": "Files and images copied from Nomon Shelf now paste directly as real files in file managers and apps. You can also paste copied files, images, or text straight into the Shelf drawer using the new Paste button or Ctrl+V.",
+    "pr": 152
+  },
+  {
+    "date": "2026-12-30",
     "title": "Website",
     "description": "Synced the interactive previews, feature cards, and Updates changelog with recent extension releases, fixed mobile radial spacing and keyboard accessibility in the Updates panel and media toggle, hardened changelog validation, and enforced consistent module cache-busting.",
     "pr": 147
