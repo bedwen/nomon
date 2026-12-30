@@ -63,6 +63,11 @@ const LAYOUT_SETTINGS_KEYS = [
     'app-profiles',
     'island-feedback',
     'layer2-swipe-up-action',
+    'layer2-swipe-down-action',
+    'layer2-four-finger-swipe-up-action',
+    'layer2-four-finger-swipe-down-action',
+    'layer2-pinch-in-action',
+    'layer2-pinch-out-action',
 ];
 
 const PHYSICAL_HANDSHAKE_TIMEOUT_MS = 200;
@@ -162,6 +167,11 @@ export default class NomonTouchpadExtension extends Extension {
             },
             twoFingerAction: this._settings.get_string('two-finger-action'),
             layer2SwipeUpAction: this._settings.get_string('layer2-swipe-up-action'),
+            layer2SwipeDownAction: this._settings.get_string('layer2-swipe-down-action'),
+            layer2FourFingerSwipeUpAction: this._settings.get_string('layer2-four-finger-swipe-up-action'),
+            layer2FourFingerSwipeDownAction: this._settings.get_string('layer2-four-finger-swipe-down-action'),
+            layer2PinchInAction: this._settings.get_string('layer2-pinch-in-action'),
+            layer2PinchOutAction: this._settings.get_string('layer2-pinch-out-action'),
         });
 
         const clearHandshakeTimer = () => {
@@ -416,6 +426,12 @@ export default class NomonTouchpadExtension extends Extension {
                 if (!canProcessLayer2())
                     return;
                 const result = this._gesture.processGestureSwipe(phase, fingers, dx, dy, timeMs);
+                dispatchEvents(result.events, result.snapshot, false);
+            },
+            onLayer2Pinch: (phase, fingers, scale, timeMs) => {
+                if (!canProcessLayer2())
+                    return;
+                const result = this._gesture.processGesturePinch(phase, fingers, scale, timeMs);
                 dispatchEvents(result.events, result.snapshot, false);
             },
         });
