@@ -26,8 +26,6 @@ const UNAVAILABLE_STATE = Object.freeze({
     nextPrayer: null,
     nextPrayerLabel: '',
     nextPrayerIn: '',
-    qiblaBearingDeg: null,
-    qiblaCardinal: '',
     prayers: Object.freeze([]),
 });
 
@@ -89,14 +87,6 @@ export class SalahExtensionService {
         if (!parsed || typeof parsed !== 'object')
             return;
 
-        const rawBearing = parsed.qiblaBearingDeg;
-        const qiblaBearingDeg = typeof rawBearing === 'number' && Number.isFinite(rawBearing)
-            ? rawBearing
-            : null;
-        const qiblaCardinal = typeof parsed.qiblaCardinal === 'string'
-            ? parsed.qiblaCardinal
-            : '';
-
         this._state = {
             available: Boolean(parsed.available ?? true),
             experimental: Boolean(parsed.experimental ?? true),
@@ -107,8 +97,6 @@ export class SalahExtensionService {
             nextPrayer: parsed.nextPrayer ?? null,
             nextPrayerLabel: String(parsed.nextPrayerLabel ?? ''),
             nextPrayerIn: String(parsed.nextPrayerIn ?? ''),
-            qiblaBearingDeg,
-            qiblaCardinal,
             prayers: Array.isArray(parsed.prayers) ? parsed.prayers : [],
         };
         this._emit();
