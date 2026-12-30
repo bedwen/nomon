@@ -343,63 +343,110 @@ export function formatFullPreviewText(
         ? Math.floor(maxLines)
         : DEFAULT_FULL_PREVIEW_MAX_LINES;
 
-    const normalized = rawText.replace(/\r\n?/g, '\n');
-    const totalChars = normalized.length;
-
-    let totalLines = 1;
+    const rawLen = rawText.length;
+    const parts = [];
+    let chunkStart = 0;
+    let i = 0;
+    let shownChars = 0;
     let shownLines = 1;
-    let cutIndex = totalChars;
+    let skippedCrInPrefix = 0;
     let truncatedByLines = false;
     let truncatedByChars = false;
 
-    for (let i = 0; i < totalChars; i++) {
-        if (normalized.charCodeAt(i) === 0x0a /* '\n' */) {
-            totalLines++;
-            if (cutIndex === totalChars) {
-                if (shownLines >= lineLimit) {
-                    cutIndex = i;
-                    truncatedByLines = true;
-                } else {
-                    shownLines++;
-                }
-            }
-        }
-        if (cutIndex === totalChars && i + 1 >= charLimit && i + 1 < totalChars) {
-            cutIndex = charLimit;
+    while (i < rawLen) {
+        if (shownChars >= charLimit) {
             truncatedByChars = true;
+            break;
         }
+
+        const code = rawText.charCodeAt(i);
+        const isCr = code === 0x0d; // '\r'
+        const isLf = code === 0x0a; // '\n'
+
+        if (isCr || isLf) {
+            if (shownLines >= lineLimit) {
+                truncatedByLines = true;
+                break;
+            }
+
+            if (isCr) {
+                const isCrLf = i + 1 < rawLen && rawText.charCodeAt(i + 1) === 0x0a;
+                if (i > chunkStart)
+                    parts.push(rawText.slice(chunkStart, i));
+                parts.push('\n');
+                if (isCrLf) {
+                    skippedCrInPrefix++;
+                    i += 2;
+                } else {
+                    i++;
+                }
+                chunkStart = i;
+            } else {
+                i++;
+            }
+
+            shownLines++;
+            shownChars++;
+            continue;
+        }
+
+        shownChars++;
+        i++;
     }
 
-    if (cutIndex > charLimit) {
-        cutIndex = charLimit;
-        truncatedByChars = true;
+    let body;
+    if (parts.length === 0) {
+        body = i === rawLen && chunkStart === 0
+            ? rawText
+            : rawText.slice(chunkStart, i);
+    } else {
+        if (i > chunkStart)
+            parts.push(rawText.slice(chunkStart, i));
+        body = parts.join('');
     }
 
-    const truncated = truncatedByChars || truncatedByLines || cutIndex < totalChars;
-    const body = truncated ? normalized.slice(0, cutIndex) : normalized;
-    const shownChars = body.length;
-
+    const truncated = truncatedByChars || truncatedByLines;
     if (!truncated) {
+        const totalChars = rawLen - skippedCrInPrefix;
         return {
             text: body,
             truncated: false,
             totalChars,
-            totalLines,
+            totalLines: shownLines,
             shownChars,
-            shownLines: totalLines,
+            shownLines,
             notice: null,
         };
     }
 
-    let actualShownLines = 1;
-    for (let i = 0; i < body.length; i++) {
-        if (body.charCodeAt(i) === 0x0a)
-            actualShownLines++;
-    }
+    let totalLines = shownLines;
+    let totalChars = rawLen - skippedCrInPrefix;
+    let notice;
 
-    const notice = truncatedByLines && !truncatedByChars
-        ? `[Truncated — showing ${actualShownLines} of ${totalLines} lines]`
-        : `[Truncated — showing ${shownChars} of ${totalChars} characters]`;
+    if (truncatedByLines && !truncatedByChars) {
+        if (rawLen <= charLimit) {
+            let skippedCrInTail = 0;
+            for (let j = i; j < rawLen; j++) {
+                const tailCode = rawText.charCodeAt(j);
+                if (tailCode === 0x0d) {
+                    totalLines++;
+                    if (j + 1 < rawLen && rawText.charCodeAt(j + 1) === 0x0a) {
+                        skippedCrInTail++;
+                        j++;
+                    }
+                } else if (tailCode === 0x0a) {
+                    totalLines++;
+                }
+            }
+            totalChars = rawLen - skippedCrInPrefix - skippedCrInTail;
+            notice = `[Truncated — showing ${shownLines} of ${totalLines} lines]`;
+        } else {
+            totalLines = shownLines + 1;
+            notice = `[Truncated — showing first ${shownLines} lines]`;
+        }
+    } else {
+        notice = `[Truncated — showing ${shownChars} of ${totalChars} characters]`;
+    }
 
     return {
         text: `${body}\n\n${notice}`,
@@ -407,7 +454,7 @@ export function formatFullPreviewText(
         totalChars,
         totalLines,
         shownChars,
-        shownLines: actualShownLines,
+        shownLines,
         notice,
     };
 }
