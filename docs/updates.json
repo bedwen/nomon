@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Touchpad",
+    "description": "Touchpad sessions now update HUD indicators only when actions trigger, skip background HUD work when the overlay is hidden, cache custom shortcut metadata, and coalesce high-rate pointer motion for smoother frame pacing.",
+    "pr": 161
+  },
+  {
+    "date": "2026-12-30",
     "title": "Appearance",
     "description": "Theme and accent color changes across Nomon extensions now apply smoothly without desktop stutter or unstyled flashes by coalescing rapid updates into a single shared stylesheet swap.",
     "pr": 162
