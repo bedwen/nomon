@@ -32,11 +32,15 @@ import {
     listLeafIds,
     reconcileTree,
     removeLeaf,
+    resolveBspDropTarget,
     rotateSplitForLeaf,
     shouldScheduleAutoTileRelayout,
     swapLeaves,
 } from '../logic/bspLayout.js';
-import {findMonitorIndexAtPoint} from '../logic/dragSnapLogic.js';
+import {
+    BspDragSessionCache,
+    findMonitorIndexAtPoint,
+} from '../logic/dragSnapLogic.js';
 import {
     DEFAULT_RECT_TOLERANCE_PX,
     computeNextWindowFloatState,
@@ -109,6 +113,7 @@ export class AutoTileService {
         this._windowScopes = new Map();
         this._enabledScope = null;
         this._dragScope = null;
+        this._dragSession = null;
         this._draggedWindow = null;
         this._draggedWindowId = null;
         this._activeBspDrop = null;
@@ -258,11 +263,13 @@ export class AutoTileService {
         });
 
         scope.connect(this._display, 'workareas-changed', () => {
+            this._dragSession?.invalidate();
             if (this.isEnabled())
                 this.scheduleRelayout();
         });
 
         scope.connect(this._layoutManager, 'monitors-changed', () => {
+            this._dragSession?.invalidate();
             if (this.isEnabled())
                 this.scheduleRelayout();
         });
@@ -273,6 +280,7 @@ export class AutoTileService {
                     this.scheduleRelayout();
             });
             scope.connect(this._workspaceManager, 'workspace-removed', () => {
+                this._dragSession?.invalidate();
                 this._trees.clear();
                 if (this.isEnabled())
                     this.scheduleRelayout();
@@ -527,6 +535,15 @@ export class AutoTileService {
         }
     }
 
+    _emitBspDropPreview(rect, opts = null) {
+        if (this._dragSession && !this._dragSession.shouldEmitPreview(rect, opts))
+            return;
+        if (rect)
+            this._onBspDropPreviewChange?.(rect, opts);
+        else
+            this._onBspDropPreviewChange?.(null);
+    }
+
     _startBspDrag(metaWindow, windowId) {
         this._cancelBspDrag();
         if (this._tracker.disposed || isObjectDisposed(metaWindow))
@@ -534,6 +551,7 @@ export class AutoTileService {
 
         this._draggedWindow = metaWindow;
         this._draggedWindowId = windowId;
+        this._dragSession = new BspDragSessionCache();
         this._dragScope = this._tracker.createScope();
         this._pollBspDrag();
         this._dragScope.timeout(BSP_DRAG_POLL_INTERVAL_MS, () => {
@@ -545,15 +563,21 @@ export class AutoTileService {
     }
 
     _cancelBspDrag() {
+        const hadPreview = Boolean(this._dragSession?.hasVisiblePreview());
         this._draggedWindow = null;
         this._draggedWindowId = null;
         this._activeBspDrop = null;
+        if (this._dragSession) {
+            this._dragSession.reset();
+            this._dragSession = null;
+        }
         if (this._dragScope) {
             const scope = this._dragScope;
             this._dragScope = null;
             scope.dispose();
         }
-        this._onBspDropPreviewChange?.(null);
+        if (hadPreview)
+            this._onBspDropPreviewChange?.(null);
     }
 
     _pollBspDrag() {
@@ -569,10 +593,12 @@ export class AutoTileService {
             return;
         }
 
+        const session = this._dragSession ?? (this._dragSession = new BspDragSessionCache());
         const workspace = this._getActiveWorkspace();
         if (!workspace) {
+            session.clearLastPoll();
             this._activeBspDrop = null;
-            this._onBspDropPreviewChange?.(null);
+            this._emitBspDropPreview(null);
             return;
         }
 
@@ -588,22 +614,32 @@ export class AutoTileService {
         }
 
         if (monitorIndex < 0) {
+            session.clearLastPoll();
             this._activeBspDrop = null;
-            this._onBspDropPreviewChange?.(null);
+            this._emitBspDropPreview(null);
             return;
         }
 
         const wsIndex = workspace.index?.() ?? 0;
         const key = `${wsIndex}:${monitorIndex}`;
-        const gaps = this._readGapSettings();
         const tree = this._trees.get(key) ?? null;
-        const effectiveGaps = !tree
-            ? resolveEffectiveGaps(gaps, {tiledWindowCount: 1})
-            : gaps;
-        const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, effectiveGaps);
+        const {gaps, envClearances} = session.syncContext(
+            this._readGapSettings(),
+            this._getEnvironmentClearances
+        );
+
+        if (session.shouldSkipPoll(pointerX, pointerY, wsIndex, monitorIndex, tree))
+            return;
+
+        const layoutInfo = session.getOrComputeLayoutInfo(monitorIndex, Boolean(tree), () => {
+            const effectiveGaps = !tree
+                ? resolveEffectiveGaps(gaps, {tiledWindowCount: 1})
+                : gaps;
+            return this._getMonitorLayoutInfo(monitorIndex, effectiveGaps, envClearances);
+        });
         if (!layoutInfo) {
             this._activeBspDrop = null;
-            this._onBspDropPreviewChange?.(null);
+            this._emitBspDropPreview(null);
             return;
         }
 
@@ -615,14 +651,16 @@ export class AutoTileService {
                 dropTarget: null,
                 emptyMonitor: true,
             };
-            this._onBspDropPreviewChange?.(layoutInfo.innerRect, {
+            this._emitBspDropPreview(layoutInfo.innerRect, {
                 label: 'Tile Here',
                 variant: 'default',
             });
             return;
         }
 
-        const rects = computeBspRects(tree, layoutInfo.innerRect, layoutInfo.innerGap);
+        const rects = session.getOrComputeBspRects(key, tree, layoutInfo, () =>
+            computeBspRects(tree, layoutInfo.innerRect, layoutInfo.innerGap)
+        );
         const dropTarget = resolveBspDropTarget(
             pointerX,
             pointerY,
@@ -633,7 +671,7 @@ export class AutoTileService {
 
         if (!dropTarget) {
             this._activeBspDrop = null;
-            this._onBspDropPreviewChange?.(null);
+            this._emitBspDropPreview(null);
             return;
         }
 
@@ -644,7 +682,7 @@ export class AutoTileService {
             dropTarget,
             emptyMonitor: false,
         };
-        this._onBspDropPreviewChange?.(dropTarget.previewRect, {
+        this._emitBspDropPreview(dropTarget.previewRect, {
             label: dropTarget.label,
             variant: dropTarget.action === BSP_DROP_ACTIONS.SWAP ? 'swap' : 'default',
         });
@@ -952,6 +990,8 @@ export class AutoTileService {
     relayoutActiveWorkspace() {
         if (this._tracker.disposed || !this.isEnabled() || this._applyingLayout)
             return;
+
+        this._dragSession?.invalidate();
 
         const workspace = this._getActiveWorkspace();
         if (!workspace)

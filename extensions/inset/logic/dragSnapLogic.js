@@ -174,6 +174,7 @@ export function resolveManualDragTarget({
     overlayActive = false,
     gaps = {},
     geometryOptions = {},
+    zones = null,
     edgeThresholdPx = DEFAULT_EDGE_THRESHOLD_PX,
     cornerSizePx = DEFAULT_CORNER_SIZE_PX,
 } = {}) {
@@ -181,14 +182,16 @@ export function resolveManualDragTarget({
         return {mode: 'none', slot: null, label: '', targetRect: null, zones: [], activeZone: null};
 
     if (overlayActive) {
-        const zones = computePresetZones(workArea, presetId, gaps, geometryOptions);
-        const activeZone = hitTestPresetZone(pointerX, pointerY, zones);
+        const resolvedZones = Array.isArray(zones)
+            ? zones
+            : computePresetZones(workArea, presetId, gaps, geometryOptions);
+        const activeZone = hitTestPresetZone(pointerX, pointerY, resolvedZones);
         return {
             mode: 'overlay',
             slot: activeZone?.slot ?? null,
             label: activeZone?.label ?? '',
             targetRect: activeZone?.rect ?? null,
-            zones,
+            zones: resolvedZones,
             activeZone,
         };
     }
@@ -216,4 +219,244 @@ export function resolveManualDragTarget({
         zones: [],
         activeZone: null,
     };
+}
+
+function previewTargetsMatch(prev, nextRect, nextOpts) {
+    if (!nextRect)
+        return prev === null;
+    if (!prev)
+        return false;
+
+    const nextLabel = typeof nextOpts?.label === 'string' ? nextOpts.label : '';
+    const nextVariant = nextOpts?.variant === 'swap' ? 'swap' : 'default';
+
+    return (
+        prev.x === Math.round(nextRect.x) &&
+        prev.y === Math.round(nextRect.y) &&
+        prev.width === Math.round(nextRect.width) &&
+        prev.height === Math.round(nextRect.height) &&
+        prev.label === nextLabel &&
+        prev.variant === nextVariant
+    );
+}
+
+function snapshotPreviewTarget(rect, opts) {
+    if (!rect)
+        return null;
+    return {
+        x: Math.round(rect.x),
+        y: Math.round(rect.y),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        label: typeof opts?.label === 'string' ? opts.label : '',
+        variant: opts?.variant === 'swap' ? 'swap' : 'default',
+    };
+}
+
+/**
+ * Pure per-drag-session cache and equality guard for BSP drag-to-tile polling.
+ * Avoids redundant layout, BSP rect, and preview callback work across 30 Hz ticks.
+ */
+export class BspDragSessionCache {
+    constructor() {
+        this._gaps = null;
+        this._envClearances = null;
+        this._lastPoll = null;
+        this._layoutInfoByKey = new Map();
+        this._rectsByKey = new Map();
+        this._lastPreview = null;
+    }
+
+    syncContext(gaps, readEnvClearances) {
+        if (this._gaps !== gaps) {
+            this.invalidate();
+            this._gaps = gaps;
+            this._envClearances = typeof readEnvClearances === 'function'
+                ? (readEnvClearances() ?? {})
+                : {};
+        }
+        return {
+            gaps: this._gaps,
+            envClearances: this._envClearances,
+        };
+    }
+
+    shouldSkipPoll(pointerX, pointerY, wsIndex, monitorIndex, tree) {
+        if (
+            this._lastPoll &&
+            this._lastPoll.pointerX === pointerX &&
+            this._lastPoll.pointerY === pointerY &&
+            this._lastPoll.wsIndex === wsIndex &&
+            this._lastPoll.monitorIndex === monitorIndex &&
+            this._lastPoll.tree === tree
+        )
+            return true;
+
+        this._lastPoll = {pointerX, pointerY, wsIndex, monitorIndex, tree};
+        return false;
+    }
+
+    clearLastPoll() {
+        this._lastPoll = null;
+    }
+
+    getOrComputeLayoutInfo(monitorIndex, hasTree, computeFn) {
+        const cacheKey = `${monitorIndex}:${hasTree ? 'tiled' : 'empty'}`;
+        if (this._layoutInfoByKey.has(cacheKey))
+            return this._layoutInfoByKey.get(cacheKey);
+        const layoutInfo = computeFn();
+        this._layoutInfoByKey.set(cacheKey, layoutInfo);
+        return layoutInfo;
+    }
+
+    getOrComputeBspRects(key, tree, layoutInfo, computeFn) {
+        const cached = this._rectsByKey.get(key);
+        if (cached && cached.tree === tree && cached.layoutInfo === layoutInfo)
+            return cached.rects;
+        const rects = computeFn();
+        this._rectsByKey.set(key, {tree, layoutInfo, rects});
+        return rects;
+    }
+
+    shouldEmitPreview(rect, opts = null) {
+        if (previewTargetsMatch(this._lastPreview, rect, opts))
+            return false;
+        this._lastPreview = snapshotPreviewTarget(rect, opts);
+        return true;
+    }
+
+    hasVisiblePreview() {
+        return this._lastPreview !== null;
+    }
+
+    invalidate() {
+        this._gaps = null;
+        this._envClearances = null;
+        this._lastPoll = null;
+        this._layoutInfoByKey.clear();
+        this._rectsByKey.clear();
+    }
+
+    reset() {
+        this.invalidate();
+        this._lastPreview = null;
+    }
+}
+
+/**
+ * Pure per-drag-session cache and equality guard for manual drag-snap polling.
+ * Avoids redundant monitor context, preset zone, and overlay callback work across 30 Hz ticks.
+ */
+export class ManualDragSessionCache {
+    constructor() {
+        this._gaps = null;
+        this._envClearances = null;
+        this._presetId = null;
+        this._overlayModifier = null;
+        this._lastPoll = null;
+        this._monitorDataByIndex = new Map();
+        this._lastSnapPreview = null;
+        this._lastZoneOverlay = null;
+    }
+
+    syncContext(gaps, presetId, overlayModifier, readEnvClearances) {
+        if (
+            this._gaps !== gaps ||
+            this._presetId !== presetId ||
+            this._overlayModifier !== overlayModifier
+        ) {
+            this.invalidate();
+            this._gaps = gaps;
+            this._presetId = presetId;
+            this._overlayModifier = overlayModifier;
+            this._envClearances = typeof readEnvClearances === 'function'
+                ? (readEnvClearances() ?? {})
+                : {};
+        }
+        return {
+            gaps: this._gaps,
+            envClearances: this._envClearances,
+        };
+    }
+
+    shouldSkipPoll(pointerX, pointerY, modifierState) {
+        if (
+            this._lastPoll &&
+            this._lastPoll.pointerX === pointerX &&
+            this._lastPoll.pointerY === pointerY &&
+            this._lastPoll.modifierState === modifierState
+        )
+            return true;
+
+        this._lastPoll = {pointerX, pointerY, modifierState};
+        return false;
+    }
+
+    clearLastPoll() {
+        this._lastPoll = null;
+    }
+
+    getOrComputeMonitorData(monitorIndex, computeFn) {
+        if (this._monitorDataByIndex.has(monitorIndex))
+            return this._monitorDataByIndex.get(monitorIndex);
+        const data = computeFn();
+        const entry = data ? {...data, zones: null} : null;
+        this._monitorDataByIndex.set(monitorIndex, entry);
+        return entry;
+    }
+
+    getOrComputePresetZones(monitorData, computeFn) {
+        if (!monitorData)
+            return [];
+        if (!monitorData.zones)
+            monitorData.zones = computeFn();
+        return monitorData.zones;
+    }
+
+    shouldEmitSnapPreview(rect, opts = null) {
+        if (previewTargetsMatch(this._lastSnapPreview, rect, opts))
+            return false;
+        this._lastSnapPreview = snapshotPreviewTarget(rect, opts);
+        return true;
+    }
+
+    shouldEmitZoneOverlay(zones, activeZoneId = null) {
+        if (!Array.isArray(zones) || zones.length === 0) {
+            if (this._lastZoneOverlay === null)
+                return false;
+            this._lastZoneOverlay = null;
+            return true;
+        }
+        if (
+            this._lastZoneOverlay &&
+            this._lastZoneOverlay.zones === zones &&
+            this._lastZoneOverlay.activeZoneId === activeZoneId
+        )
+            return false;
+        this._lastZoneOverlay = {zones, activeZoneId};
+        return true;
+    }
+
+    hasVisibleSnapPreview() {
+        return this._lastSnapPreview !== null;
+    }
+
+    hasVisibleZoneOverlay() {
+        return this._lastZoneOverlay !== null;
+    }
+
+    invalidate() {
+        this._gaps = null;
+        this._envClearances = null;
+        this._presetId = null;
+        this._overlayModifier = null;
+        this._lastPoll = null;
+        this._monitorDataByIndex.clear();
+    }
+
+    reset() {
+        this.invalidate();
+        this._lastSnapPreview = null;
+        this._lastZoneOverlay = null;
+    }
 }

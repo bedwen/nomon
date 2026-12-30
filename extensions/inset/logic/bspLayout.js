@@ -742,7 +742,7 @@ export function resolveBspDropTarget(
         return null;
 
     const entries = tileRects instanceof Map
-        ? Array.from(tileRects.entries())
+        ? tileRects
         : Object.entries(tileRects);
 
     let targetId = null;

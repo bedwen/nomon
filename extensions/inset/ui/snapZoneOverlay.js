@@ -155,7 +155,12 @@ export class SnapZoneOverlay {
         }
 
         const uiGroup = this._getUiGroup();
-        if (uiGroup && !isObjectDisposed(uiGroup) && typeof uiGroup.set_child_above_sibling === 'function')
+        if (
+            uiGroup &&
+            !isObjectDisposed(uiGroup) &&
+            typeof uiGroup.set_child_above_sibling === 'function' &&
+            (!this._visible || uiGroup.get_last_child?.() !== container)
+        )
             uiGroup.set_child_above_sibling(container, null);
 
         if (!this._visible) {
