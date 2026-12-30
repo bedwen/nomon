@@ -238,6 +238,7 @@ export default class DynamicIslandExtension extends Extension {
                     }).catch(() => {});
                 },
                 onCopyAll: () => getService()?.copyAll?.().catch(() => {}),
+                onAddFromClipboard: (slotIndex = -1) => getService()?.addFromClipboard?.(slotIndex).catch(() => {}),
                 onRefreshStatus: () => getService()?.refreshFileStatus(),
                 onDropFileUri: (uri, slotIndex) => getService()?.addFileUri(uri, slotIndex),
                 onDropText: (text, slotIndex) => getService()?.addText(text, slotIndex),

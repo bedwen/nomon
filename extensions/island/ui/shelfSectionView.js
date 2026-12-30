@@ -63,6 +63,7 @@ export class ShelfSectionView {
         onClear = null,
         onSendToFile = null,
         onCopyAll = null,
+        onAddFromClipboard = null,
         onRefreshStatus = null,
         onDropFileUri = null,
         onDropText = null,
@@ -80,6 +81,7 @@ export class ShelfSectionView {
         this._onClear = onClear;
         this._onSendToFile = onSendToFile;
         this._onCopyAll = onCopyAll;
+        this._onAddFromClipboard = onAddFromClipboard;
         this._onRefreshStatus = onRefreshStatus;
         this._onDropFileUri = onDropFileUri;
         this._onDropText = onDropText;
@@ -119,8 +121,10 @@ export class ShelfSectionView {
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
             reactive: true,
+            can_focus: true,
             visible: false,
         });
+        this._tracker.connect(this.actor, 'key-press-event', (_actor, event) => this._onKeyPress(event));
         this._tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
             this._disposePreviewPopover();
@@ -147,6 +151,23 @@ export class ShelfSectionView {
             y_align: Clutter.ActorAlign.CENTER,
         });
         header.add_child(this._countLabel);
+
+        this._pasteBtn = new St.Button({
+            style_class: 'nomon-island-shelf-clear-btn nomon-island-shelf-action-btn',
+            label: 'Paste',
+            accessible_name: 'Paste clipboard content into shelf',
+            reactive: true,
+            can_focus: true,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._pasteBtn, 'clicked', () => {
+            if (!this._state.available)
+                return;
+            this._onAddFromClipboard?.(-1);
+        });
+        this._tooltip?.attach(this._pasteBtn);
+        header.add_child(this._pasteBtn);
 
         this._sendToFileBtn = new St.Button({
             style_class: 'nomon-island-shelf-clear-btn nomon-island-shelf-action-btn',
@@ -210,6 +231,7 @@ export class ShelfSectionView {
 
         this._tracker.addCleanup(() => {
             this._destroyed = true;
+            this._onAddFromClipboard = null;
             if (this.actor)
                 this.actor._delegate = null;
             if (this._slotsRow)
@@ -229,6 +251,21 @@ export class ShelfSectionView {
 
     _isAlive() {
         return !this._destroyed && isActorAlive(this.actor);
+    }
+
+    _onKeyPress(event) {
+        if (!this._isAlive() || !this._state.available || !this.actor.visible)
+            return Clutter.EVENT_PROPAGATE;
+
+        const symbol = event.get_key_symbol();
+        const state = event.get_state();
+        const ctrlPressed = Boolean(state & Clutter.ModifierType.CONTROL_MASK);
+        const altOrSuper = Boolean(state & (Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK));
+        if (ctrlPressed && !altOrSuper && (symbol === Clutter.KEY_v || symbol === Clutter.KEY_V)) {
+            this._onAddFromClipboard?.(-1);
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
     }
 
     _createDropDelegate(defaultSlotIndex = -1) {
@@ -379,6 +416,8 @@ export class ShelfSectionView {
 
         if (!shouldShow) {
             this.hideQuickPreview();
+            if (!isObjectDisposed(this._pasteBtn))
+                this._pasteBtn.visible = false;
             this._hideAllSlots();
             return visibilityChanged;
         }
@@ -386,6 +425,9 @@ export class ShelfSectionView {
         const nextCountText = `${this._state.items.length}/${this._state.slotCount}`;
         if (!isObjectDisposed(this._countLabel) && this._countLabel.text !== nextCountText)
             this._countLabel.text = nextCountText;
+        const nextPasteVisible = Boolean(this._state.available);
+        if (!isObjectDisposed(this._pasteBtn) && this._pasteBtn.visible !== nextPasteVisible)
+            this._pasteBtn.visible = nextPasteVisible;
         const batchState = resolveShelfBatchActionsState(this._state);
         if (!isObjectDisposed(this._sendToFileBtn) && this._sendToFileBtn.visible !== batchState.showSendToFile)
             this._sendToFileBtn.visible = batchState.showSendToFile;

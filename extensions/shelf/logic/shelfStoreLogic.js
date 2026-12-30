@@ -17,6 +17,7 @@ import {
     OVERFLOW_POLICIES,
     createShelfItem,
     formatByteSize,
+    validateFileUri,
 } from './shelfItemLogic.js';
 
 const PERSISTENCE_VERSION = 1;
@@ -595,4 +596,82 @@ export function buildBatchCopyPayload(items = [], resolveImagePath = null) {
     }
 
     return parts.join('\n');
+}
+
+/**
+ * Formats validated local `file://` URIs into an `x-special/gnome-copied-files`
+ * clipboard payload (`copy\n<uri>...`). Invalid, remote, or duplicate URIs are
+ * filtered out and the list is capped at `maxUris`.
+ *
+ * @param {string[]} [uris=[]]
+ * @param {object} [options]
+ * @param {'copy'|'cut'} [options.action='copy']
+ * @param {number} [options.maxUris=MAX_BATCH_FILE_URIS]
+ * @returns {string}
+ */
+export function formatGnomeCopiedFilesPayload(uris = [], {
+    action = 'copy',
+    maxUris = MAX_BATCH_FILE_URIS,
+} = {}) {
+    if (!Array.isArray(uris) || uris.length === 0)
+        return '';
+
+    const cap = Number.isInteger(maxUris) && maxUris > 0 ? maxUris : MAX_BATCH_FILE_URIS;
+    const seen = new Set();
+    const validUris = [];
+
+    for (const rawUri of uris) {
+        if (validUris.length >= cap)
+            break;
+        const parsed = validateFileUri(rawUri);
+        if (!parsed.valid || seen.has(parsed.uri))
+            continue;
+        seen.add(parsed.uri);
+        validUris.push(parsed.uri);
+    }
+
+    if (validUris.length === 0)
+        return '';
+
+    const normalizedAction = action === 'cut' ? 'cut' : 'copy';
+    return `${normalizedAction}\n${validUris.join('\n')}`;
+}
+
+/**
+ * Determines the batch clipboard copy strategy for the current shelf items.
+ * Returns `{mode: 'files', uris, text}` when the shelf contains only non-missing
+ * files or resolvable cached images, `{mode: 'text', uris: [], text}` when any
+ * text item is present (preserving newline-separated text fallback), and
+ * `{mode: 'empty', uris: [], text: ''}` when nothing is copyable.
+ *
+ * @param {Array<object>} [items=[]]
+ * @param {((imageFile: string) => string|null)|null} [resolveImagePath=null]
+ * @param {{maxUris?: number}} [options]
+ * @returns {{mode: 'files'|'text'|'empty', uris: string[], text: string}}
+ */
+export function buildBatchCopyPlan(items = [], resolveImagePath = null, {maxUris = MAX_BATCH_FILE_URIS} = {}) {
+    if (!Array.isArray(items) || items.length === 0)
+        return {mode: 'empty', uris: [], text: ''};
+
+    let hasText = false;
+    for (const item of items) {
+        if (!item || typeof item !== 'object' || item.missing)
+            continue;
+        if (item.kind === ITEM_KINDS.TEXT && typeof item.text === 'string' && item.text.length > 0) {
+            hasText = true;
+            break;
+        }
+    }
+
+    const text = buildBatchCopyPayload(items, resolveImagePath);
+    if (!hasText) {
+        const uris = collectBatchFileUris(items, resolveImagePath, {maxUris});
+        if (uris.length > 0)
+            return {mode: 'files', uris, text};
+    }
+
+    if (!text)
+        return {mode: 'empty', uris: [], text: ''};
+
+    return {mode: 'text', uris: [], text};
 }

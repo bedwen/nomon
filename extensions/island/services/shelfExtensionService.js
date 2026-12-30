@@ -214,6 +214,27 @@ export class ShelfExtensionService {
         }
     }
 
+    async addFromClipboard(slotIndex = -1) {
+        if (this._disposed || !this.isAvailable())
+            return {ok: false, count: 0, reason: this._disposed ? 'disposed' : 'unavailable'};
+        try {
+            const reply = await this._bridge.call('AddFromClipboard', {
+                parameters: new GLib.Variant('(i)', [Number.isInteger(slotIndex) ? slotIndex : -1]),
+                replyType: '(s)',
+                timeoutMs: 4000,
+            });
+            const [raw] = reply?.deepUnpack?.() ?? ['{}'];
+            const parsed = JSON.parse(raw || '{}');
+            return {
+                ok: Boolean(parsed?.ok),
+                count: Number.isInteger(parsed?.count) ? parsed.count : 0,
+                reason: typeof parsed?.reason === 'string' ? parsed.reason : '',
+            };
+        } catch {
+            return {ok: false, count: 0, reason: 'unavailable'};
+        }
+    }
+
     async copyAll() {
         if (this._disposed)
             return {ok: false, count: 0, reason: 'disposed'};

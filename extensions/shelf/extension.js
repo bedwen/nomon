@@ -15,9 +15,32 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dbusCall} from './lib/shared/async.js';
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
+import {
+    DEFAULT_MAX_IMAGE_BYTES,
+    MAX_TEXT_BYTES,
+    parseUriList,
+} from './logic/shelfItemLogic.js';
+import {formatGnomeCopiedFilesPayload} from './logic/shelfStoreLogic.js';
 import {ShelfDbusService} from './services/shelfDbusService.js';
 import {ShelfManagerService} from './services/shelfManagerService.js';
 import {ShelfStorageService} from './services/shelfStorageService.js';
+
+const CLIPBOARD_READ_TIMEOUT_MS = 2000;
+const FILE_CLIPBOARD_MIMES = Object.freeze([
+    'x-special/gnome-copied-files',
+    'text/uri-list',
+]);
+const IMAGE_CLIPBOARD_MIMES = Object.freeze([
+    'image/png',
+    'image/jpeg',
+]);
+const TEXT_CLIPBOARD_MIMES = Object.freeze([
+    'text/plain;charset=utf-8',
+    'UTF8_STRING',
+    'text/plain',
+]);
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('utf-8');
 
 export default class NomonShelfExtension extends Extension {
     enable() {
@@ -38,6 +61,42 @@ export default class NomonShelfExtension extends Extension {
             }
         };
 
+        const setClipboardFiles = uris => {
+            if (isObjectDisposed(clipboard))
+                return false;
+            const payload = formatGnomeCopiedFilesPayload(uris);
+            if (!payload)
+                return false;
+
+            if (typeof clipboard.set_content === 'function') {
+                try {
+                    const bytes = new GLib.Bytes(textEncoder.encode(payload));
+                    clipboard.set_content(
+                        St.ClipboardType.CLIPBOARD,
+                        'x-special/gnome-copied-files',
+                        bytes
+                    );
+                    return true;
+                } catch {
+                    // Fall back to plain-text URI list below
+                }
+            }
+
+            if (typeof clipboard.set_text === 'function') {
+                try {
+                    const fallbackText = payload.split('\n').slice(1).join('\n');
+                    if (!fallbackText)
+                        return false;
+                    clipboard.set_text(St.ClipboardType.CLIPBOARD, fallbackText);
+                    return true;
+                } catch {
+                    // Ignore clipboard errors during session teardown
+                }
+            }
+
+            return false;
+        };
+
         const setClipboardImage = (mimeType, bytes) => {
             if (!mimeType || !bytes || isObjectDisposed(clipboard))
                 return;
@@ -46,6 +105,212 @@ export default class NomonShelfExtension extends Extension {
             } catch {
                 // Ignore clipboard errors during session teardown
             }
+        };
+
+        const getClipboardContentAsync = (mimeType, maxBytes, cancellable = null) => new Promise(resolve => {
+            if (
+                !this._tracker ||
+                this._tracker.disposed ||
+                isObjectDisposed(clipboard) ||
+                cancellable?.is_cancelled?.() ||
+                typeof clipboard.get_content !== 'function'
+            ) {
+                resolve({bytes: null, exceeded: false});
+                return;
+            }
+
+            let settled = false;
+            let timeoutId = 0;
+            let cancelId = 0;
+
+            const settle = result => {
+                if (settled)
+                    return;
+                settled = true;
+                if (timeoutId) {
+                    this._tracker?.removeSource(timeoutId);
+                    timeoutId = 0;
+                }
+                if (cancelId && cancellable) {
+                    try {
+                        cancellable.disconnect(cancelId);
+                    } catch {
+                        // Already disconnected
+                    }
+                    cancelId = 0;
+                }
+                resolve(result);
+            };
+
+            if (cancellable && typeof cancellable.connect === 'function')
+                cancelId = cancellable.connect('cancelled', () => settle({bytes: null, exceeded: false}));
+
+            timeoutId = this._tracker.timeout(CLIPBOARD_READ_TIMEOUT_MS, () => {
+                timeoutId = 0;
+                settle({bytes: null, exceeded: false});
+                return false;
+            });
+
+            try {
+                clipboard.get_content(St.ClipboardType.CLIPBOARD, mimeType, (_cb, bytes) => {
+                    if (!bytes || this._tracker?.disposed || cancellable?.is_cancelled?.()) {
+                        settle({bytes: null, exceeded: false});
+                        return;
+                    }
+                    try {
+                        const size = bytes.get_size?.() ?? 0;
+                        if (size <= 0) {
+                            settle({bytes: null, exceeded: false});
+                            return;
+                        }
+                        if (Number.isFinite(maxBytes) && maxBytes > 0 && size > maxBytes) {
+                            settle({bytes: null, exceeded: true});
+                            return;
+                        }
+                        const raw = bytes.get_data();
+                        settle({
+                            bytes: raw ? new Uint8Array(raw) : null,
+                            exceeded: false,
+                        });
+                    } catch {
+                        settle({bytes: null, exceeded: false});
+                    }
+                });
+            } catch {
+                settle({bytes: null, exceeded: false});
+            }
+        });
+
+        const getClipboardTextAsync = (cancellable = null) => new Promise(resolve => {
+            if (
+                !this._tracker ||
+                this._tracker.disposed ||
+                isObjectDisposed(clipboard) ||
+                cancellable?.is_cancelled?.() ||
+                typeof clipboard.get_text !== 'function'
+            ) {
+                resolve(null);
+                return;
+            }
+
+            let settled = false;
+            let timeoutId = 0;
+            let cancelId = 0;
+
+            const settle = value => {
+                if (settled)
+                    return;
+                settled = true;
+                if (timeoutId) {
+                    this._tracker?.removeSource(timeoutId);
+                    timeoutId = 0;
+                }
+                if (cancelId && cancellable) {
+                    try {
+                        cancellable.disconnect(cancelId);
+                    } catch {
+                        // Already disconnected
+                    }
+                    cancelId = 0;
+                }
+                resolve(value);
+            };
+
+            if (cancellable && typeof cancellable.connect === 'function')
+                cancelId = cancellable.connect('cancelled', () => settle(null));
+
+            timeoutId = this._tracker.timeout(CLIPBOARD_READ_TIMEOUT_MS, () => {
+                timeoutId = 0;
+                settle(null);
+                return false;
+            });
+
+            try {
+                clipboard.get_text(St.ClipboardType.CLIPBOARD, (_cb, text) => {
+                    if (this._tracker?.disposed || cancellable?.is_cancelled?.()) {
+                        settle(null);
+                        return;
+                    }
+                    settle(typeof text === 'string' ? text : null);
+                });
+            } catch {
+                settle(null);
+            }
+        });
+
+        const readClipboardPayloadAsync = async (
+            cancellable = null,
+            {maxImageBytes = DEFAULT_MAX_IMAGE_BYTES, maxTextBytes = MAX_TEXT_BYTES} = {}
+        ) => {
+            if (this._tracker?.disposed || isObjectDisposed(clipboard) || cancellable?.is_cancelled?.())
+                return {kind: 'empty'};
+
+            let mimeTypes = [];
+            try {
+                if (typeof clipboard.get_mimetypes === 'function')
+                    mimeTypes = clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD) ?? [];
+            } catch {
+                mimeTypes = [];
+            }
+            const hasMimeList = Array.isArray(mimeTypes) && mimeTypes.length > 0;
+
+            // 1. Native copied file URIs (`x-special/gnome-copied-files`, `text/uri-list`)
+            for (const mime of FILE_CLIPBOARD_MIMES) {
+                if (cancellable?.is_cancelled?.() || this._tracker?.disposed)
+                    return {kind: 'empty'};
+                if (hasMimeList && !mimeTypes.includes(mime))
+                    continue;
+                const {bytes} = await getClipboardContentAsync(mime, maxTextBytes, cancellable);
+                if (!bytes || bytes.length === 0)
+                    continue;
+                const parsed = parseUriList(textDecoder.decode(bytes));
+                if (parsed.length > 0)
+                    return {kind: 'files', uris: parsed.map(entry => entry.uri)};
+            }
+
+            // 2. Clipboard images (`image/png`, `image/jpeg`)
+            for (const mime of IMAGE_CLIPBOARD_MIMES) {
+                if (cancellable?.is_cancelled?.() || this._tracker?.disposed)
+                    return {kind: 'empty'};
+                if (hasMimeList && !mimeTypes.includes(mime))
+                    continue;
+                const {bytes, exceeded} = await getClipboardContentAsync(mime, maxImageBytes, cancellable);
+                if (exceeded)
+                    return {kind: 'image-too-large'};
+                if (bytes && bytes.length > 0)
+                    return {kind: 'image', mimeType: mime, bytes};
+            }
+
+            // 3. Bounded UTF-8 plain text
+            for (const mime of TEXT_CLIPBOARD_MIMES) {
+                if (cancellable?.is_cancelled?.() || this._tracker?.disposed)
+                    return {kind: 'empty'};
+                if (hasMimeList && !mimeTypes.includes(mime))
+                    continue;
+                const {bytes, exceeded} = await getClipboardContentAsync(mime, maxTextBytes, cancellable);
+                if (exceeded)
+                    return {kind: 'text-too-large'};
+                if (!bytes || bytes.length === 0)
+                    continue;
+                const decoded = textDecoder.decode(bytes);
+                if (decoded.trim())
+                    return {kind: 'text', text: decoded};
+            }
+
+            if (cancellable?.is_cancelled?.() || this._tracker?.disposed)
+                return {kind: 'empty'};
+
+            const fallbackText = await getClipboardTextAsync(cancellable);
+            if (typeof fallbackText === 'string' && fallbackText.trim()) {
+                if (
+                    fallbackText.length > maxTextBytes ||
+                    textEncoder.encode(fallbackText).length > maxTextBytes
+                )
+                    return {kind: 'text-too-large'};
+                return {kind: 'text', text: fallbackText};
+            }
+
+            return {kind: 'empty'};
         };
 
         const openLocalUri = uri => {
@@ -101,7 +366,9 @@ export default class NomonShelfExtension extends Extension {
             onStateChanged: state => dbusService?.emitStateChanged(state),
             onDropRejected,
             setClipboardText,
+            setClipboardFiles,
             setClipboardImage,
+            readClipboardPayload: readClipboardPayloadAsync,
             openLocalUri,
             openInNomonFile,
         });
@@ -112,6 +379,7 @@ export default class NomonShelfExtension extends Extension {
             onAddText: (text, slotIndex) => this._manager?.addText(text, slotIndex),
             onAddImageBase64: (mimeType, base64Data, label, slotIndex) =>
                 this._manager?.addImageBase64(mimeType, base64Data, label, slotIndex),
+            onAddFromClipboard: slotIndex => this._manager?.stageFromClipboard(slotIndex),
             onRemoveItem: id => this._manager?.removeItem(id),
             onTogglePin: id => this._manager?.togglePin(id),
             onMoveItem: (id, slotIndex) => this._manager?.moveItem(id, slotIndex),

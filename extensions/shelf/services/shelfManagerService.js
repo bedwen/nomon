@@ -11,6 +11,8 @@ import GLib from 'gi://GLib';
 import {
     DEFAULT_MAX_IMAGE_BYTES,
     ITEM_KINDS,
+    MAX_SLOTS,
+    MAX_TEXT_BYTES,
     MAX_TOTAL_IMAGE_CACHE_BYTES,
     OVERFLOW_POLICIES,
     createShelfItem,
@@ -22,7 +24,7 @@ import {
 import {
     MAX_BATCH_FILE_URIS,
     addItemToShelf,
-    buildBatchCopyPayload,
+    buildBatchCopyPlan,
     clampSlotCount,
     clearShelfItems,
     collectBatchFileUris,
@@ -67,7 +69,9 @@ export class ShelfManagerService {
         onStateChanged = null,
         onDropRejected = null,
         setClipboardText = null,
+        setClipboardFiles = null,
         setClipboardImage = null,
+        readClipboardPayload = null,
         openLocalUri = null,
         openInNomonFile = null,
         nowMs = () => GLib.get_monotonic_time() / 1000,
@@ -79,7 +83,9 @@ export class ShelfManagerService {
         this._onStateChanged = onStateChanged;
         this._onDropRejected = onDropRejected;
         this._setClipboardText = setClipboardText;
+        this._setClipboardFiles = setClipboardFiles;
         this._setClipboardImage = setClipboardImage;
+        this._readClipboardPayload = readClipboardPayload;
         this._openLocalUri = openLocalUri;
         this._openInNomonFile = openInNomonFile;
         this._nowMs = typeof nowMs === 'function' ? nowMs : () => GLib.get_monotonic_time() / 1000;
@@ -119,7 +125,9 @@ export class ShelfManagerService {
             this._onStateChanged = null;
             this._onDropRejected = null;
             this._setClipboardText = null;
+            this._setClipboardFiles = null;
             this._setClipboardImage = null;
+            this._readClipboardPayload = null;
             this._openLocalUri = null;
             this._openInNomonFile = null;
         });
@@ -458,8 +466,24 @@ export class ShelfManagerService {
             return {ok: false, reason: 'invalid-base64'};
         }
 
+        return this._addImageBytes(precheck.mimeType, bytes, label, slotIndex);
+    }
+
+    async _addImageBytes(mimeType, rawBytes, label = '', slotIndex = -1) {
+        if (this._disposed)
+            return {ok: false, reason: 'disposed'};
+
+        if (this._overflowPolicy === OVERFLOW_POLICIES.REJECT && this._items.length >= this._slotCount) {
+            this._notifyDropRejected('full');
+            return {ok: false, reason: 'full'};
+        }
+
+        const bytes = rawBytes instanceof Uint8Array
+            ? rawBytes
+            : (rawBytes?.get_data?.() ?? null);
+
         const validation = validateImagePayload({
-            mimeType: precheck.mimeType,
+            mimeType,
             byteLength: bytes?.length ?? 0,
             maxBytes: this._maxImageBytes,
         });
@@ -539,6 +563,88 @@ export class ShelfManagerService {
         this._persistAsync();
         this._emit();
         return {ok: true, item: added.item};
+    }
+
+    async stageFromClipboard(slotIndex = -1, externalCancellable = null) {
+        if (this._disposed)
+            return {ok: false, count: 0, reason: 'disposed'};
+        if (typeof this._readClipboardPayload !== 'function')
+            return {ok: false, count: 0, reason: 'clipboard-unavailable'};
+
+        const ownsCancellable = !externalCancellable;
+        const cancellable = externalCancellable ?? this._tracker.createCancellable();
+        try {
+            const payload = await this._readClipboardPayload(cancellable, {
+                maxImageBytes: this._maxImageBytes,
+                maxTextBytes: MAX_TEXT_BYTES,
+            });
+            if (this._disposed || cancellable?.is_cancelled?.())
+                return {ok: false, count: 0, reason: 'cancelled'};
+            if (!payload || typeof payload !== 'object' || payload.kind === 'empty')
+                return {ok: false, count: 0, reason: 'empty'};
+
+            if (payload.kind === 'files') {
+                const rawUris = Array.isArray(payload.uris) ? payload.uris : [];
+                const seen = new Set();
+                const boundedUris = [];
+                for (const uri of rawUris) {
+                    if (boundedUris.length >= MAX_SLOTS)
+                        break;
+                    if (typeof uri !== 'string' || !uri || seen.has(uri))
+                        continue;
+                    seen.add(uri);
+                    boundedUris.push(uri);
+                }
+                if (boundedUris.length === 0)
+                    return {ok: false, count: 0, reason: 'empty'};
+                const res = await this.addFileUris(boundedUris, slotIndex);
+                return {
+                    ok: Boolean(res.ok),
+                    count: Array.isArray(res.items) ? res.items.length : 0,
+                    reason: res.ok ? '' : (res.rejected?.[0]?.reason || res.reason || 'empty'),
+                };
+            }
+
+            if (payload.kind === 'image-too-large') {
+                this._notifyDropRejected('image-too-large');
+                return {ok: false, count: 0, reason: 'image-too-large'};
+            }
+
+            if (payload.kind === 'image') {
+                const res = await this._addImageBytes(
+                    payload.mimeType || 'image/png',
+                    payload.bytes,
+                    payload.label || '',
+                    slotIndex
+                );
+                return {
+                    ok: Boolean(res.ok),
+                    count: res.ok ? 1 : 0,
+                    reason: res.ok ? '' : (res.reason || 'empty-image'),
+                };
+            }
+
+            if (payload.kind === 'text-too-large') {
+                this._notifyDropRejected('text-too-large');
+                return {ok: false, count: 0, reason: 'text-too-large'};
+            }
+
+            if (payload.kind === 'text') {
+                const res = this.addText(payload.text, slotIndex);
+                return {
+                    ok: Boolean(res.ok),
+                    count: res.ok ? 1 : 0,
+                    reason: res.ok ? '' : (res.reason || 'empty-text'),
+                };
+            }
+
+            return {ok: false, count: 0, reason: 'unsupported'};
+        } catch {
+            return {ok: false, count: 0, reason: 'error'};
+        } finally {
+            if (ownsCancellable)
+                this._tracker.releaseCancellable(cancellable);
+        }
     }
 
     removeItem(id) {
@@ -666,7 +772,11 @@ export class ShelfManagerService {
                 return false;
             }
 
-            this._setClipboardText?.(item.path || item.uri);
+            let copiedNative = false;
+            if (typeof this._setClipboardFiles === 'function' && item.uri)
+                copiedNative = this._setClipboardFiles([item.uri]) !== false;
+            if (!copiedNative)
+                this._setClipboardText?.(item.path || item.uri);
             this._openLocalUri?.(item.uri);
             return true;
         }
@@ -758,14 +868,26 @@ export class ShelfManagerService {
                 return {ok: false, count: 0, reason: 'cancelled'};
 
             const resolveImagePath = imageFile => this._storage?.getImagePath?.(imageFile) ?? null;
-            const payload = buildBatchCopyPayload(this._items, resolveImagePath);
-            if (!payload)
+            const plan = buildBatchCopyPlan(this._items, resolveImagePath);
+            if (plan.mode === 'empty')
                 return {ok: false, count: 0, reason: 'empty'};
+
+            if (plan.mode === 'files') {
+                let copiedNative = false;
+                if (typeof this._setClipboardFiles === 'function')
+                    copiedNative = this._setClipboardFiles(plan.uris) !== false;
+                if (copiedNative)
+                    return {ok: true, count: plan.uris.length, reason: ''};
+                if (typeof this._setClipboardText !== 'function')
+                    return {ok: false, count: 0, reason: 'clipboard-unavailable'};
+                this._setClipboardText(plan.text);
+                return {ok: true, count: plan.uris.length, reason: ''};
+            }
 
             if (typeof this._setClipboardText !== 'function')
                 return {ok: false, count: 0, reason: 'clipboard-unavailable'};
 
-            this._setClipboardText(payload);
+            this._setClipboardText(plan.text);
             const count = this._items.filter(item => {
                 if (!item || item.missing)
                     return false;
