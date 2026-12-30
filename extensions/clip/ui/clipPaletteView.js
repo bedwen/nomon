@@ -70,6 +70,8 @@ const FILTER_TABS = [
     {id: 'images', label: 'Images'},
     {id: 'links', label: 'Links'},
     {id: 'colors', label: 'Colors'},
+    {id: 'files', label: 'Files'},
+    {id: 'code', label: 'Code'},
 ];
 
 function safePathToFileUri(imagePath) {
@@ -266,7 +268,16 @@ export class ClipPaletteView {
         }));
         this._root.add_child(this._incognitoBanner);
 
-        // Filter chip bar
+        // Filter chip bar (horizontally scrollable on narrow screens without overflow)
+        this._chipsScroll = new St.ScrollView({
+            style_class: 'nomon-clip-chips-scroll',
+            hscrollbar_policy: St.PolicyType.EXTERNAL,
+            vscrollbar_policy: St.PolicyType.NEVER,
+            overlay_scrollbars: true,
+            enable_mouse_scrolling: true,
+            x_expand: true,
+            y_expand: false,
+        });
         const chipsRow = new St.BoxLayout({
             style_class: 'nomon-clip-chips',
             orientation: Clutter.Orientation.HORIZONTAL,
@@ -293,7 +304,8 @@ export class ClipPaletteView {
             this._chipButtons.set(tab.id, btn);
             this._tabButtons.push(btn);
         }
-        this._root.add_child(chipsRow);
+        this._chipsScroll.set_child(chipsRow);
+        this._root.add_child(this._chipsScroll);
 
         // Scrollable list container
         this._scrollView = new St.ScrollView({
@@ -896,12 +908,35 @@ export class ClipPaletteView {
         this._primaryHint.set_text(this._autoPaste ? 'Enter Paste' : 'Enter Copy');
     }
 
+    _scrollTabIntoView(btn) {
+        if (!btn || !this._chipsScroll)
+            return;
+        try {
+            const adj = this._chipsScroll.hadjustment;
+            if (!adj)
+                return;
+            const box = btn.get_allocation_box();
+            const cur = adj.value;
+            const page = adj.page_size;
+            if (page <= 0)
+                return;
+            if (box.x1 < cur)
+                adj.set_value(Math.max(0, box.x1));
+            else if (box.x2 > cur + page)
+                adj.set_value(Math.max(0, box.x2 - page));
+        } catch {
+            // Headless safety
+        }
+    }
+
     setActiveTab(tabId) {
         this._activeTab = tabId;
+        let activeBtn = null;
         for (const [id, btn] of this._chipButtons.entries()) {
             const isActive = id === tabId;
             btn.checked = isActive;
             if (isActive) {
+                activeBtn = btn;
                 btn.add_style_class_name('nomon-clip-chip-active');
                 try {
                     btn.add_accessible_state(Atk.StateType.SELECTED);
@@ -917,6 +952,8 @@ export class ClipPaletteView {
                 }
             }
         }
+        if (activeBtn)
+            this._scrollTabIntoView(activeBtn);
     }
 
     renderItems(items = [], {query = null, tab = null} = {}) {
@@ -1462,6 +1499,7 @@ export class ClipPaletteView {
         this._clearIcon = null;
         this._clearConfirmLabel = null;
         this._incognitoBanner = null;
+        this._chipsScroll = null;
         this._scrollView = null;
         this._listBox = null;
         this._detailPanel = null;

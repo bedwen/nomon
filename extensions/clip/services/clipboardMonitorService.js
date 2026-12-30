@@ -10,17 +10,28 @@
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
-import Meta from 'gi://Meta';
-import St from 'gi://St';
 
-import {dbusCall} from '../lib/shared/async.js';
+const Meta = await import('gi://Meta').then(m => m.default).catch(() => null);
+const St = await import('gi://St').then(m => m.default).catch(() => null);
+
 import {
     classifyTextContent,
+    formatGnomeCopiedFilesPayload,
     formatPreviewText,
     preparePasteText,
 } from '../logic/clipClassifier.js';
 import {computeSimpleHash, MAX_MEMORY_IMAGE_BYTES} from '../logic/clipStore.js';
 import {selectTextMimeCandidates, shouldIgnoreCapture} from '../logic/privacyFilter.js';
+
+let sharedAsyncPromise = null;
+
+function loadSharedAsync() {
+    if (!sharedAsyncPromise) {
+        sharedAsyncPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'));
+    }
+    return sharedAsyncPromise;
+}
 
 const textDecoder = new TextDecoder('utf-8');
 const textEncoder = new TextEncoder();
@@ -134,12 +145,12 @@ export class ClipboardMonitorService {
      * @param {object} callbacks
      * @param {(item: object) => void} callbacks.onItemCaptured
      */
-    constructor(tracker, settings, storage, {onItemCaptured}) {
+    constructor(tracker, settings, storage, {onItemCaptured, clipboard = null} = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._storage = storage;
         this._onItemCaptured = onItemCaptured;
-        this._clipboard = St.Clipboard.get_default();
+        this._clipboard = clipboard ?? St?.Clipboard?.get_default?.() ?? null;
         this._cancellable = this._tracker.createCancellable();
         this._transferCancellable = null;
         this._debounceTimerId = 0;
@@ -220,8 +231,10 @@ export class ClipboardMonitorService {
     }
 
     _connectSelectionListener() {
+        if (typeof global === 'undefined')
+            return;
         const selection = global.display?.get_selection?.();
-        if (!selection)
+        if (!selection || !Meta)
             return;
 
         this._tracker.connect(selection, 'owner-changed', (_sel, selectionType) => {
@@ -662,6 +675,8 @@ export class ClipboardMonitorService {
         if (!item || !this._clipboard)
             return false;
 
+        const clipboardType = St?.ClipboardType?.CLIPBOARD ?? 1;
+
         if (item.kind === 'image') {
             let bytes = item.imageBytes ?? null;
             if (bytes && typeof bytes.get_size === 'function' && bytes.get_size() <= 0)
@@ -682,16 +697,50 @@ export class ClipboardMonitorService {
             if (this._tracker.disposed || !bytes)
                 return false;
             this._ignoreNextOwnerChange = true;
-            this._clipboard.set_content(St.ClipboardType.CLIPBOARD, 'image/png', bytes);
+            this._clipboard.set_content(clipboardType, 'image/png', bytes);
             return true;
         }
 
-        const prepared = item.kind === 'files' && Array.isArray(item.uris) && item.uris.length > 0
-            ? item.uris.join('\n')
-            : preparePasteText(item.text ?? '', {stripTrailingNewline});
+        if (item.kind === 'files') {
+            const payload = formatGnomeCopiedFilesPayload(item.uris, 'copy');
+            if (payload && typeof this._clipboard.set_content === 'function') {
+                try {
+                    const bytes = new GLib.Bytes(textEncoder.encode(payload));
+                    this._ignoreNextOwnerChange = true;
+                    this._clipboard.set_content(
+                        clipboardType,
+                        'x-special/gnome-copied-files',
+                        bytes
+                    );
+                    return true;
+                } catch {
+                    // Fall back safely to plain-text URI list below
+                }
+            }
+
+            const fallbackText = payload
+                ? payload.slice(payload.indexOf('\n') + 1)
+                : (Array.isArray(item.uris) && item.uris.length > 0
+                    ? item.uris.join('\n')
+                    : preparePasteText(item.text ?? '', {stripTrailingNewline}));
+
+            if (typeof this._clipboard.set_text === 'function') {
+                this._ignoreNextOwnerChange = true;
+                this._clipboard.set_text(clipboardType, fallbackText);
+                return true;
+            }
+
+            this._ignoreNextOwnerChange = false;
+            return false;
+        }
+
+        const prepared = preparePasteText(item.text ?? '', {stripTrailingNewline});
+
+        if (typeof this._clipboard.set_text !== 'function')
+            return false;
 
         this._ignoreNextOwnerChange = true;
-        this._clipboard.set_text(St.ClipboardType.CLIPBOARD, prepared);
+        this._clipboard.set_text(clipboardType, prepared);
         return true;
     }
 
@@ -721,6 +770,7 @@ export class ClipboardMonitorService {
             return false;
 
         try {
+            const {dbusCall} = await loadSharedAsync();
             await dbusCall(
                 'org.nomon.File',
                 '/org/nomon/File',

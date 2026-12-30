@@ -78,6 +78,74 @@ function isLocalFileUri(line) {
     return line.length >= 17 && line.slice(0, 17).toLowerCase() === 'file://localhost/';
 }
 
+const PARENT_TRAVERSAL_SEGMENT_RE = /(?:^|[\\/]|%2f|%5c)(?:\.|%2e){2}(?:[\\/]|%2f|%5c|$)/i;
+const CONTROL_OR_NUL_RE = /[\0\r\n]|%00/i;
+
+/**
+ * Validates that a candidate string is a safe local `file:///` (or
+ * `file://localhost/`) URI without NUL bytes, line breaks, or `..` parent
+ * directory traversal segments.
+ *
+ * @param {unknown} uri
+ * @returns {boolean}
+ */
+export function isValidLocalFileUri(uri) {
+    if (typeof uri !== 'string')
+        return false;
+
+    const trimmed = uri.trim();
+    if (!trimmed || CONTROL_OR_NUL_RE.test(trimmed))
+        return false;
+
+    if (!isLocalFileUri(trimmed))
+        return false;
+
+    const pathPart = trimmed.startsWith('file:///')
+        ? trimmed.slice(7)
+        : trimmed.slice(16);
+
+    if (!pathPart.startsWith('/'))
+        return false;
+
+    if (PARENT_TRAVERSAL_SEGMENT_RE.test(pathPart))
+        return false;
+
+    return true;
+}
+
+/**
+ * Validates and deduplicates local `file://` URIs and formats them into an
+ * `x-special/gnome-copied-files` payload (`copy\n<uri>...` or `cut\n<uri>...`).
+ * Rejects invalid schemes, empty inputs, NUL bytes, line breaks, and `..`
+ * parent directory traversal segments. Returns null if no valid URIs remain.
+ *
+ * @param {unknown} uris
+ * @param {'copy'|'cut'} [operation='copy']
+ * @returns {string|null}
+ */
+export function formatGnomeCopiedFilesPayload(uris, operation = 'copy') {
+    if (!Array.isArray(uris) || uris.length === 0)
+        return null;
+
+    const validUris = [];
+    const seen = new Set();
+    for (const candidate of uris) {
+        if (!isValidLocalFileUri(candidate))
+            continue;
+        const normalized = candidate.trim();
+        if (seen.has(normalized))
+            continue;
+        seen.add(normalized);
+        validUris.push(normalized);
+    }
+
+    if (validUris.length === 0)
+        return null;
+
+    const op = operation === 'cut' ? 'cut' : 'copy';
+    return `${op}\n${validUris.join('\n')}`;
+}
+
 /**
  * Parses a local `file://` URI list or `x-special/gnome-copied-files` text
  * payload into deduplicated URIs in a single pass.
