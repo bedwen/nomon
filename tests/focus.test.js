@@ -1762,3 +1762,633 @@ describe('Focus companion capsule height matching', () => {
         assert(viewSrc.includes('this._container.set_height(desiredActorHeight)'), 'FocusCapsuleView must sync explicit actor height');
     });
 });
+
+async function loadBreakAlertRuntimeModules() {
+    const [testFile] = GLib.filename_from_uri(import.meta.url);
+    const testDir = GLib.path_get_dirname(testFile);
+    const repoRoot = GLib.path_get_dirname(testDir);
+    const tmpDir = GLib.dir_make_tmp('nomon-focus-break-alert-XXXXXX');
+
+    const mocksSource = `
+export class MockSignalSource {
+    constructor() {
+        this._nextId = 1;
+        this._handlers = new Map();
+        this._finalized = false;
+    }
+
+    connect(signal, callback) {
+        const id = this._nextId++;
+        this._handlers.set(id, {signal, callback});
+        return id;
+    }
+
+    disconnect(id) {
+        this._handlers.delete(id);
+    }
+
+    emit(signal, ...args) {
+        let last;
+        for (const entry of [...this._handlers.values()]) {
+            if (entry.signal === signal)
+                last = entry.callback(this, ...args);
+        }
+        return last;
+    }
+
+    is_finalized() {
+        return this._finalized;
+    }
+}
+
+export class MockActor extends MockSignalSource {
+    constructor(props = {}) {
+        super();
+        this._children = [];
+        this.visible = props.visible ?? true;
+        this.opacity = props.opacity ?? 255;
+        this.translation_y = 0;
+        this.scale_x = 1.0;
+        this.scale_y = 1.0;
+        this.x = props.x ?? 0;
+        this.y = props.y ?? 0;
+        this.width = props.width ?? 0;
+        this.height = props.height ?? 0;
+        this.reactive = props.reactive ?? false;
+        this.can_focus = props.can_focus ?? false;
+        this.style_class = props.style_class ?? '';
+        this.preferredWidthCalls = 0;
+        this.preferredHeightCalls = 0;
+        this.setPositionCalls = 0;
+        this.removeAllTransitionsCalls = 0;
+        this.easeCalls = 0;
+        this.destroyCalls = 0;
+        this.grabKeyFocusCalls = 0;
+        this._natWidth = 420;
+        this._natHeight = 44;
+    }
+
+    set_pivot_point(_x, _y) {}
+
+    add_child(child) {
+        this._children.push(child);
+    }
+
+    set_child(child) {
+        this._child = child;
+    }
+
+    remove_all_transitions() {
+        this.removeAllTransitionsCalls += 1;
+    }
+
+    ease(params) {
+        this.easeCalls += 1;
+        params?.onComplete?.();
+    }
+
+    get_preferred_width(_forHeight) {
+        this.preferredWidthCalls += 1;
+        return [this._natWidth, this._natWidth];
+    }
+
+    get_preferred_height(_forWidth) {
+        this.preferredHeightCalls += 1;
+        return [this._natHeight, this._natHeight];
+    }
+
+    set_position(x, y) {
+        this.setPositionCalls += 1;
+        this.x = x;
+        this.y = y;
+    }
+
+    grab_key_focus() {
+        this.grabKeyFocusCalls += 1;
+    }
+
+    destroy() {
+        this.destroyCalls += 1;
+        this._finalized = true;
+    }
+}
+
+export class MockLabel extends MockActor {
+    constructor(props = {}) {
+        super(props);
+        this.clutter_text = {ellipsize: 0};
+        this._text = props.text ?? '';
+        this.textWriteCount = 0;
+    }
+
+    get text() {
+        return this._text;
+    }
+
+    set text(value) {
+        this.textWriteCount += 1;
+        this._text = value;
+    }
+}
+
+export class MockButton extends MockActor {
+    constructor(props = {}) {
+        super(props);
+        this._label = props.label ?? '';
+        this._accessibleName = props.accessible_name ?? '';
+        this.labelWriteCount = 0;
+        this.accessibleNameWriteCount = 0;
+    }
+
+    get label() {
+        return this._label;
+    }
+
+    set label(value) {
+        this.labelWriteCount += 1;
+        this._label = value;
+    }
+
+    get accessible_name() {
+        return this._accessibleName;
+    }
+
+    set accessible_name(value) {
+        this.accessibleNameWriteCount += 1;
+        this._accessibleName = value;
+    }
+}
+
+export const mockEnv = {
+    enableAnimations: false,
+    themeContext: null,
+    layoutManager: null,
+    panel: {visible: true, height: 32},
+    modalGrabs: [],
+    popModalCalls: 0,
+    reset() {
+        this.enableAnimations = false;
+        this.themeContext = new MockSignalSource();
+        this.themeContext.scale_factor = 1;
+        const lm = new MockSignalSource();
+        lm.monitors = [{x: 0, y: 0, width: 1920, height: 1080}];
+        lm.primaryIndex = 0;
+        Object.defineProperty(lm, 'primaryMonitor', {
+            get() {
+                return this.monitors[this.primaryIndex] ?? null;
+            },
+        });
+        lm.chromeActors = [];
+        lm.addChrome = actor => lm.chromeActors.push(actor);
+        lm.removeChrome = actor => {
+            const idx = lm.chromeActors.indexOf(actor);
+            if (idx >= 0)
+                lm.chromeActors.splice(idx, 1);
+        };
+        this.layoutManager = lm;
+        this.panel = {visible: true, height: 32};
+        this.modalGrabs = [];
+        this.popModalCalls = 0;
+    },
+};
+mockEnv.reset();
+
+export const Clutter = {
+    ActorAlign: {CENTER: 1},
+    Orientation: {VERTICAL: 1},
+    AnimationMode: {EASE_OUT_EXPO: 1},
+    EventType: {KEY_PRESS: 1},
+    KEY_Escape: 65307,
+    EVENT_PROPAGATE: false,
+    EVENT_STOP: true,
+};
+
+export const Pango = {
+    EllipsizeMode: {NONE: 0},
+};
+
+export const Shell = {
+    ActionMode: {POPUP: 1},
+};
+
+export const St = {
+    BoxLayout: MockActor,
+    Widget: MockActor,
+    Bin: MockActor,
+    Label: MockLabel,
+    Button: MockButton,
+    Settings: {
+        get: () => ({enable_animations: mockEnv.enableAnimations}),
+    },
+    ThemeContext: {
+        get_for_stage: () => mockEnv.themeContext,
+    },
+};
+
+export const Main = {
+    get layoutManager() {
+        return mockEnv.layoutManager;
+    },
+    get panel() {
+        return mockEnv.panel;
+    },
+    pushModal(actor, opts) {
+        const grab = {actor, opts};
+        mockEnv.modalGrabs.push(grab);
+        return grab;
+    },
+    popModal(_grab) {
+        mockEnv.popModalCalls += 1;
+    },
+};
+`;
+
+    const rewriteImports = src => src
+        .replace(/'\.\.\/lib\/shared\/([^']+)'/g, `'file://${repoRoot}/shared/$1'`)
+        .replace(/'\.\.\/logic\/([^']+)'/g, `'file://${repoRoot}/extensions/focus/logic/$1'`)
+        .replace(/import Clutter from 'gi:\/\/Clutter';/g, "import {Clutter} from './mocks.js';")
+        .replace(/import Pango from 'gi:\/\/Pango';/g, "import {Pango} from './mocks.js';")
+        .replace(/import St from 'gi:\/\/St';/g, "import {St} from './mocks.js';")
+        .replace(/import Shell from 'gi:\/\/Shell';/g, "import {Shell} from './mocks.js';")
+        .replace(/import \* as Main from 'resource:\/\/\/org\/gnome\/shell\/ui\/main\.js';/g, "import {Main} from './mocks.js';");
+
+    const [serviceSrc, bannerSrc, overlaySrc] = await Promise.all([
+        readTextFile('extensions/focus/services/focusBreakAlertService.js'),
+        readTextFile('extensions/focus/ui/focusBreakBannerView.js'),
+        readTextFile('extensions/focus/ui/focusBreakOverlayView.js'),
+    ]);
+
+    const files = [
+        ['mocks.js', mocksSource],
+        ['focusBreakAlertService.js', rewriteImports(serviceSrc)],
+        ['focusBreakBannerView.js', rewriteImports(bannerSrc)],
+        ['focusBreakOverlayView.js', rewriteImports(overlaySrc)],
+    ];
+
+    for (const [name, content] of files)
+        GLib.file_set_contents(GLib.build_filenamev([tmpDir, name]), content);
+
+    const [mocksMod, serviceMod, bannerMod, overlayMod] = await Promise.all([
+        import(`file://${tmpDir}/mocks.js`),
+        import(`file://${tmpDir}/focusBreakAlertService.js`),
+        import(`file://${tmpDir}/focusBreakBannerView.js`),
+        import(`file://${tmpDir}/focusBreakOverlayView.js`),
+    ]);
+
+    const cleanup = () => {
+        try {
+            for (const [name] of files) {
+                const f = Gio.File.new_for_path(GLib.build_filenamev([tmpDir, name]));
+                if (f.query_exists(null))
+                    f.delete(null);
+            }
+            Gio.File.new_for_path(tmpDir).delete(null);
+        } catch {
+            // Best-effort temp cleanup
+        }
+    };
+
+    return {
+        mockEnv: mocksMod.mockEnv,
+        MockSignalSource: mocksMod.MockSignalSource,
+        FocusBreakAlertService: serviceMod.FocusBreakAlertService,
+        FocusBreakBannerView: bannerMod.FocusBreakBannerView,
+        FocusBreakOverlayView: overlayMod.FocusBreakOverlayView,
+        cleanup,
+    };
+}
+
+describe('Focus break alert 1 Hz update efficiency & caching', () => {
+    test('avoids redundant GSettings reads, layout measurements, label writes, and hidden hide() work across 60 steady-state 1 Hz ticks', async () => {
+        const runtime = await loadBreakAlertRuntimeModules();
+        const hadGlobal = Object.prototype.hasOwnProperty.call(globalThis, 'global');
+        const prevGlobal = globalThis.global;
+
+        try {
+            const {
+                mockEnv,
+                MockSignalSource,
+                FocusBreakAlertService,
+                FocusBreakBannerView,
+                FocusBreakOverlayView,
+            } = runtime;
+            mockEnv.reset();
+
+            const mockStage = new MockSignalSource();
+            mockStage.get_key_focus = () => null;
+            globalThis.global = {stage: mockStage};
+
+            class CountingMockSettings extends MockSignalSource {
+                constructor(initial = {}) {
+                    super();
+                    this._values = {...initial};
+                    this.getStringCalls = {};
+                    this.getIntCalls = {};
+                }
+
+                get_string(key) {
+                    this.getStringCalls[key] = (this.getStringCalls[key] ?? 0) + 1;
+                    return this._values[key];
+                }
+
+                get_int(key) {
+                    this.getIntCalls[key] = (this.getIntCalls[key] ?? 0) + 1;
+                    return this._values[key];
+                }
+
+                setValue(key, value) {
+                    this._values[key] = value;
+                    this.emit(`changed::${key}`);
+                }
+            }
+
+            const tracker = new ResourceTracker();
+            const settings = new CountingMockSettings({
+                'break-alert-mode': 'banner',
+                'top-margin': 10,
+            });
+
+            const overlayView = new FocusBreakOverlayView(tracker);
+            const bannerView = new FocusBreakBannerView(tracker, settings);
+
+            let overlayReleaseCalls = 0;
+            let overlayDestroyCalls = 0;
+            const origRelease = overlayView._releaseModalAndFocus.bind(overlayView);
+            const origDestroy = overlayView._destroyActors.bind(overlayView);
+            overlayView._releaseModalAndFocus = () => {
+                overlayReleaseCalls += 1;
+                return origRelease();
+            };
+            overlayView._destroyActors = () => {
+                overlayDestroyCalls += 1;
+                return origDestroy();
+            };
+
+            const alertService = new FocusBreakAlertService(tracker, settings, {
+                onPresentationChanged: presentation => {
+                    if (presentation.visible && presentation.mode === BREAK_ALERT_MODES.OVERLAY) {
+                        bannerView.hide({immediate: true});
+                        overlayView.show({
+                            breakPhase: presentation.breakPhase,
+                            timerState: presentation.timerState,
+                        });
+                    } else if (presentation.visible && presentation.mode === BREAK_ALERT_MODES.BANNER) {
+                        overlayView.hide();
+                        bannerView.show({
+                            breakPhase: presentation.breakPhase,
+                            timerState: presentation.timerState,
+                        });
+                    } else {
+                        const immediate = presentation.suppressedReason === 'lockscreen';
+                        overlayView.hide();
+                        bannerView.hide({immediate});
+                    }
+                },
+            });
+
+            // Constructor reads each GSettings key exactly once
+            assertEqual(settings.getStringCalls['break-alert-mode'], 1);
+            assertEqual(settings.getIntCalls['top-margin'], 1);
+
+            // Trigger break alert in banner mode (first show)
+            alertService.onPhaseFinished({
+                finishedPhase: FOCUS_PHASES.FOCUS,
+                nextPhase: FOCUS_PHASES.SHORT_BREAK,
+                state: {phase: FOCUS_PHASES.SHORT_BREAK, status: FOCUS_STATUS.IDLE, remainingSec: 300},
+            });
+
+            assertEqual(bannerView._visible, true);
+            assertEqual(bannerView._container.preferredWidthCalls, 1, 'First show measures preferred width once');
+            assertEqual(bannerView._container.preferredHeightCalls, 1, 'First show measures preferred height once');
+            assertEqual(bannerView._container.setPositionCalls, 1, 'First show sets position once');
+            assertEqual(bannerView._titleLabel.textWriteCount, 1);
+            assertEqual(bannerView._timeLabel.textWriteCount, 1);
+            assertEqual(bannerView._startBtn.labelWriteCount, 1);
+            assertEqual(bannerView._startBtn.accessibleNameWriteCount, 1);
+            assertEqual(overlayReleaseCalls, 0, 'Hidden overlay hide() must not release modal/focus');
+            assertEqual(overlayDestroyCalls, 0, 'Hidden overlay hide() must not destroy actors');
+
+            // Simulate 60 seconds of steady-state 1 Hz ticks in banner mode (04:59 -> 04:00)
+            for (let sec = 299; sec >= 240; sec--) {
+                alertService.updateTimerState({
+                    phase: FOCUS_PHASES.SHORT_BREAK,
+                    status: FOCUS_STATUS.IDLE,
+                    remainingSec: sec,
+                });
+            }
+
+            assertEqual(settings.getStringCalls['break-alert-mode'], 1, '0 redundant break-alert-mode reads across 60 ticks');
+            assertEqual(settings.getIntCalls['top-margin'], 1, '0 redundant top-margin reads across 60 ticks');
+            assertEqual(bannerView._container.preferredWidthCalls, 1, '0 redundant get_preferred_width calls across 60 ticks');
+            assertEqual(bannerView._container.preferredHeightCalls, 1, '0 redundant get_preferred_height calls across 60 ticks');
+            assertEqual(bannerView._container.setPositionCalls, 1, '0 redundant set_position calls across 60 ticks');
+            assertEqual(bannerView._titleLabel.textWriteCount, 1, '0 redundant title writes across 60 ticks');
+            assertEqual(bannerView._startBtn.labelWriteCount, 1, '0 redundant start button label writes across 60 ticks');
+            assertEqual(bannerView._startBtn.accessibleNameWriteCount, 1, '0 redundant accessible_name writes across 60 ticks');
+            assertEqual(bannerView._timeLabel.textWriteCount, 61, 'Countdown label updates once per tick');
+            assertEqual(bannerView._timeLabel.text, '04:00');
+            assertEqual(overlayReleaseCalls, 0, '0 redundant overlay _releaseModalAndFocus calls across 60 ticks');
+            assertEqual(overlayDestroyCalls, 0, '0 redundant overlay _destroyActors calls across 60 ticks');
+
+            // Switch to overlay mode via changed::break-alert-mode signal
+            settings.setValue('break-alert-mode', 'overlay');
+            assertEqual(settings.getStringCalls['break-alert-mode'], 2, 'Mode change updates cache once');
+            assertEqual(bannerView._visible, false);
+            assertEqual(overlayView._visible, true);
+
+            const bannerHideTransitionsAfterHide = bannerView._container.removeAllTransitionsCalls;
+            const titleLabelRef = overlayView._titleLabel;
+            const subtitleLabelRef = overlayView._subtitleLabel;
+            const countdownLabelRef = overlayView._countdownLabel;
+            const startBtnRef = overlayView._startBtn;
+            assertEqual(titleLabelRef.textWriteCount, 1);
+            assertEqual(subtitleLabelRef.textWriteCount, 1);
+            assertEqual(countdownLabelRef.textWriteCount, 1);
+            assertEqual(startBtnRef.labelWriteCount, 1);
+            assertEqual(startBtnRef.accessibleNameWriteCount, 1);
+
+            // Simulate 60 seconds of steady-state 1 Hz ticks in overlay mode (03:59 -> 03:00)
+            for (let sec = 239; sec >= 180; sec--) {
+                alertService.updateTimerState({
+                    phase: FOCUS_PHASES.SHORT_BREAK,
+                    status: FOCUS_STATUS.IDLE,
+                    remainingSec: sec,
+                });
+            }
+
+            assertEqual(settings.getStringCalls['break-alert-mode'], 2, '0 redundant break-alert-mode reads in overlay mode');
+            assertEqual(bannerView._container.removeAllTransitionsCalls, bannerHideTransitionsAfterHide,
+                'Hidden banner hide() must early-return without touching transitions');
+            assertEqual(titleLabelRef.textWriteCount, 1, '0 redundant overlay title writes across 60 ticks');
+            assertEqual(subtitleLabelRef.textWriteCount, 1, '0 redundant overlay subtitle writes across 60 ticks');
+            assertEqual(startBtnRef.labelWriteCount, 1, '0 redundant overlay start label writes across 60 ticks');
+            assertEqual(startBtnRef.accessibleNameWriteCount, 1, '0 redundant overlay accessible_name writes across 60 ticks');
+            assertEqual(countdownLabelRef.textWriteCount, 61, 'Overlay countdown updates once per tick');
+            assertEqual(countdownLabelRef.text, '03:00');
+
+            // Start Break -> Continue Break updates overlay button label & accessible_name
+            alertService.updateTimerState({
+                phase: FOCUS_PHASES.SHORT_BREAK,
+                status: FOCUS_STATUS.RUNNING,
+                remainingSec: 179,
+            });
+            assertEqual(startBtnRef.label, 'Continue Break');
+            assertEqual(startBtnRef.accessible_name, 'Continue Break');
+            assertEqual(startBtnRef.labelWriteCount, 2);
+            assertEqual(startBtnRef.accessibleNameWriteCount, 2);
+
+            // Overlay monitors-changed rebuilds actors and resets content cache so rebuilt labels are populated
+            mockEnv.layoutManager.emit('monitors-changed');
+            assertEqual(overlayView._titleLabel.text, 'Short Break');
+            assertEqual(overlayView._subtitleLabel.text, 'Focus session complete. Step away and rest your eyes.');
+            assertEqual(overlayView._countdownLabel.text, '02:59');
+            assertEqual(overlayView._startBtn.label, 'Continue Break');
+            assertEqual(overlayView._titleLabel.textWriteCount, 1);
+
+            // Switching break-alert-mode to 'none' dismisses alert and hides both views cleanly
+            settings.setValue('break-alert-mode', 'none');
+            assertEqual(overlayView._visible, false);
+            assertEqual(bannerView._visible, false);
+            const releaseAfterDismiss = overlayReleaseCalls;
+            const destroyAfterDismiss = overlayDestroyCalls;
+            for (let i = 0; i < 10; i++) {
+                overlayView.hide();
+                bannerView.hide({immediate: true});
+            }
+            assertEqual(overlayReleaseCalls, releaseAfterDismiss, 'Repeated hidden overlay hide() is a no-op');
+            assertEqual(overlayDestroyCalls, destroyAfterDismiss, 'Repeated hidden overlay hide() does not destroy actors');
+
+            tracker.dispose();
+        } finally {
+            if (hadGlobal)
+                globalThis.global = prevGlobal;
+            else
+                delete globalThis.global;
+            runtime.cleanup();
+        }
+    });
+
+    test('updates banner position and labels on layout-affecting changes, monitor/scale/margin signals, and first show after hidden changes', async () => {
+        const runtime = await loadBreakAlertRuntimeModules();
+        const hadGlobal = Object.prototype.hasOwnProperty.call(globalThis, 'global');
+        const prevGlobal = globalThis.global;
+
+        try {
+            const {
+                mockEnv,
+                MockSignalSource,
+                FocusBreakBannerView,
+            } = runtime;
+            mockEnv.reset();
+
+            const mockStage = new MockSignalSource();
+            mockStage.get_key_focus = () => null;
+            globalThis.global = {stage: mockStage};
+
+            class MockBannerSettings extends MockSignalSource {
+                constructor(topMargin) {
+                    super();
+                    this._topMargin = topMargin;
+                    this.getIntCalls = 0;
+                }
+
+                get_int(key) {
+                    if (key === 'top-margin') {
+                        this.getIntCalls += 1;
+                        return this._topMargin;
+                    }
+                    return 0;
+                }
+
+                setTopMargin(value) {
+                    this._topMargin = value;
+                    this.emit('changed::top-margin');
+                }
+            }
+
+            const tracker = new ResourceTracker();
+            const settings = new MockBannerSettings(8);
+            const bannerView = new FocusBreakBannerView(tracker, settings);
+
+            // While hidden, monitor/scale/top-margin signals skip _syncPosition()
+            settings.setTopMargin(20);
+            mockEnv.layoutManager.emit('monitors-changed');
+            mockEnv.themeContext.scale_factor = 2;
+            mockEnv.themeContext.emit('notify::scale-factor');
+            assertEqual(settings.getIntCalls, 2, 'top-margin cache updated on signal while hidden');
+            assertEqual(bannerView._container.preferredWidthCalls, 0, 'Skipped layout measurement while hidden');
+            assertEqual(bannerView._container.setPositionCalls, 0, 'Skipped set_position while hidden');
+
+            // First show computes position using updated top-margin (20) and scale-factor (2)
+            bannerView.show({
+                breakPhase: FOCUS_PHASES.SHORT_BREAK,
+                timerState: {phase: FOCUS_PHASES.SHORT_BREAK, status: FOCUS_STATUS.IDLE, remainingSec: 6000},
+            });
+            assertEqual(bannerView._container.preferredWidthCalls, 1);
+            assertEqual(bannerView._container.setPositionCalls, 1);
+            assertEqual(bannerView._timeLabel.text, '100:00');
+            // y = monitor.y(0) + panelHeight(32) + Math.round((20 + 48) * 2) = 168
+            assertEqual(bannerView._container.y, 168);
+
+            // Same-length countdown tick does not reposition (100:00 -> 100:00 no-op, 6000 -> 6001 still length 6)
+            bannerView.show({
+                breakPhase: FOCUS_PHASES.SHORT_BREAK,
+                timerState: {phase: FOCUS_PHASES.SHORT_BREAK, status: FOCUS_STATUS.IDLE, remainingSec: 6001},
+            });
+            assertEqual(bannerView._timeLabel.text, '100:01');
+            assertEqual(bannerView._container.setPositionCalls, 1);
+
+            // Countdown text length change (100:01 -> 99:59, length 6 -> 5) triggers reposition
+            bannerView.show({
+                breakPhase: FOCUS_PHASES.SHORT_BREAK,
+                timerState: {phase: FOCUS_PHASES.SHORT_BREAK, status: FOCUS_STATUS.IDLE, remainingSec: 5999},
+            });
+            assertEqual(bannerView._timeLabel.text, '99:59');
+            assertEqual(bannerView._container.preferredWidthCalls, 2);
+            assertEqual(bannerView._container.setPositionCalls, 2);
+
+            // Start Break -> Continue Break transition updates button and triggers reposition
+            bannerView.update({
+                breakPhase: FOCUS_PHASES.SHORT_BREAK,
+                timerState: {phase: FOCUS_PHASES.SHORT_BREAK, status: FOCUS_STATUS.RUNNING, remainingSec: 5998},
+            });
+            assertEqual(bannerView._startBtn.label, 'Continue Break');
+            assertEqual(bannerView._startBtn.accessible_name, 'Continue Break');
+            assertEqual(bannerView._container.setPositionCalls, 3);
+
+            // top-margin change while visible updates cached value and repositions
+            settings.setTopMargin(30);
+            assertEqual(bannerView._container.setPositionCalls, 4);
+            // y = 32 + Math.round((30 + 48) * 2) = 188
+            assertEqual(bannerView._container.y, 188);
+
+            // monitors-changed while visible repositions
+            mockEnv.layoutManager.monitors = [{x: 100, y: 0, width: 2560, height: 1440}];
+            mockEnv.layoutManager.emit('monitors-changed');
+            assertEqual(bannerView._container.setPositionCalls, 5);
+
+            // notify::scale-factor while visible repositions
+            mockEnv.themeContext.scale_factor = 1;
+            mockEnv.themeContext.emit('notify::scale-factor');
+            assertEqual(bannerView._container.setPositionCalls, 6);
+            // y = 32 + Math.round((30 + 48) * 1) = 110
+            assertEqual(bannerView._container.y, 110);
+
+            // Short Break -> Long Break title change repositions
+            bannerView.show({
+                breakPhase: FOCUS_PHASES.LONG_BREAK,
+                timerState: {phase: FOCUS_PHASES.LONG_BREAK, status: FOCUS_STATUS.RUNNING, remainingSec: 900},
+            });
+            assertEqual(bannerView._titleLabel.text, 'Long Break');
+            assertEqual(bannerView._container.setPositionCalls, 7);
+
+            tracker.dispose();
+        } finally {
+            if (hadGlobal)
+                globalThis.global = prevGlobal;
+            else
+                delete globalThis.global;
+            runtime.cleanup();
+        }
+    });
+});
