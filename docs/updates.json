@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Salah & Island",
+    "description": "Added an offline true-north Qibla calculator with a live Cairo compass dial in Salah preferences and a compact Qibla direction badge in the Island prayer times card.",
+    "pr": 159
+  },
+  {
+    "date": "2026-12-30",
     "title": "Manager",
     "description": "Record, clear, and reset extension keyboard shortcuts directly inside the Nomon Manager Keyboard Shortcuts dialog with live conflict detection and instant updates.",
     "pr": 158
