@@ -88,6 +88,20 @@ import {
     formatAutoPasteStatus,
     normalizeVirtualPasteError,
 } from '../extensions/clip/logic/virtualPaste.js';
+import {
+    DEFAULT_MAX_TEXT_BYTES,
+    QUICK_TEXT_TRANSFORMS,
+    TRANSFORMABLE_CLIP_KINDS,
+    applyTextTransform,
+    computeTextByteLength,
+    formatSelectFooterHint,
+    isTransformableClipKind,
+    lowercaseText,
+    resolveSelectBehavior,
+    singleLineText,
+    trimText,
+    uppercaseText,
+} from '../extensions/clip/logic/textTransformLogic.js';
 
 describe('Nomon Clip - privacyFilter', () => {
     test('detects password-manager MIME hints and ignored WM_CLASS entries', () => {
@@ -272,7 +286,7 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
     test('all St.Button instances in clipPaletteView define accessible_name', async () => {
         const src = await readTextFile('extensions/clip/ui/clipPaletteView.js');
         const buttonBlocks = [...src.matchAll(/new\s+St\.Button\(\{[\s\S]*?\}\)/g)];
-        assertEqual(buttonBlocks.length, 12, 'Expected 12 St.Button instances in clipPaletteView.js');
+        assertEqual(buttonBlocks.length, 13, 'Expected 13 St.Button instances in clipPaletteView.js');
         for (const match of buttonBlocks)
             assert(match[0].includes('accessible_name:'), `St.Button missing accessible_name:\n${match[0]}`);
     });
@@ -2332,6 +2346,205 @@ describe('Nomon Clip - Native File Clipboard Restore & Files/Code Filter Tabs', 
         assert(
             cssSrc.includes('.nomon-clip-chips-scroll'),
             'stylesheet.css must style .nomon-clip-chips-scroll'
+        );
+    });
+});
+
+describe('Nomon Clip - Shift+Enter Auto-Paste Inversion & Quick Text Transforms', () => {
+    test('pure text transform functions handle whitespace, multiline CRLF, Unicode, empty, and non-string inputs', () => {
+        // trimText
+        assertEqual(trimText('  hello world  \n\t'), 'hello world');
+        assertEqual(trimText('\r\n  line 1\n  line 2  \r\n'), 'line 1\n  line 2');
+        assertEqual(trimText('   \t\r\n  '), '');
+        assertEqual(trimText(''), '');
+        assertEqual(trimText(null), '');
+        assertEqual(trimText(undefined), '');
+
+        // singleLineText
+        assertEqual(singleLineText('  hello\r\n\t  world\n\n  again  '), 'hello world again');
+        assertEqual(singleLineText('single'), 'single');
+        assertEqual(singleLineText('   \n\t\r  '), '');
+        assertEqual(singleLineText(''), '');
+        assertEqual(singleLineText(42), '');
+
+        // uppercaseText & lowercaseText
+        assertEqual(uppercaseText('Hello Café 123'), 'HELLO CAFÉ 123');
+        assertEqual(lowercaseText('HELLO CAFÉ 123'), 'hello café 123');
+        assertEqual(uppercaseText(''), '');
+        assertEqual(lowercaseText(''), '');
+        assertEqual(uppercaseText(null), '');
+        assertEqual(lowercaseText(undefined), '');
+    });
+
+    test('applyTextTransform validates transforms, rejects empty/whitespace results, and enforces maxBytes limits', () => {
+        assertDeepEqual(applyTextTransform('  hello\n  world  ', 'trim'), {
+            ok: true,
+            text: 'hello\n  world',
+            byteSize: 13,
+            reason: null,
+        });
+        assertDeepEqual(applyTextTransform('  hello\r\n\t  world  ', 'single-line'), {
+            ok: true,
+            text: 'hello world',
+            byteSize: 11,
+            reason: null,
+        });
+        assertDeepEqual(applyTextTransform('hello café', 'uppercase'), {
+            ok: true,
+            text: 'HELLO CAFÉ',
+            byteSize: computeTextByteLength('HELLO CAFÉ'),
+            reason: null,
+        });
+        assertDeepEqual(applyTextTransform('HTTPS://EXAMPLE.ORG/Path', 'lowercase'), {
+            ok: true,
+            text: 'https://example.org/path',
+            byteSize: 24,
+            reason: null,
+        });
+
+        // Empty and whitespace-only inputs are rejected cleanly
+        for (const id of ['trim', 'single-line', 'uppercase', 'lowercase']) {
+            const emptyRes = applyTextTransform('', id);
+            assertEqual(emptyRes.ok, false);
+            assertEqual(emptyRes.reason, 'empty');
+
+            const wsRes = applyTextTransform('   \t\r\n  ', id);
+            assertEqual(wsRes.ok, false);
+            assertEqual(wsRes.reason, 'empty');
+
+            const nullRes = applyTextTransform(null, id);
+            assertEqual(nullRes.ok, false);
+            assertEqual(nullRes.reason, 'empty');
+        }
+
+        // Unknown transform ID is rejected
+        assertDeepEqual(applyTextTransform('hello', 'reverse'), {
+            ok: false,
+            text: '',
+            byteSize: 0,
+            reason: 'unknown-transform',
+        });
+
+        // Exact maxBytes fit succeeds; exceeding maxBytes on input is rejected
+        assertEqual(DEFAULT_MAX_TEXT_BYTES, 262144);
+        assertEqual(applyTextTransform('abcd', 'uppercase', {maxBytes: 4}).ok, true);
+        const oversizedInput = applyTextTransform('abcde', 'uppercase', {maxBytes: 4});
+        assertEqual(oversizedInput.ok, false);
+        assertEqual(oversizedInput.reason, 'too-large');
+
+        // Output byte expansion beyond maxBytes (U+0390 is 2 UTF-8 bytes, uppercases to 6 UTF-8 bytes)
+        const expanded = applyTextTransform('\u0390', 'uppercase', {maxBytes: 3});
+        assertEqual(expanded.ok, false);
+        assertEqual(expanded.reason, 'too-large');
+    });
+
+    test('isTransformableClipKind and QUICK_TEXT_TRANSFORMS cover text, code, and URL items only', () => {
+        assertEqual(TRANSFORMABLE_CLIP_KINDS.size, 3);
+        assertEqual(isTransformableClipKind('text'), true);
+        assertEqual(isTransformableClipKind('code'), true);
+        assertEqual(isTransformableClipKind('url'), true);
+        assertEqual(isTransformableClipKind('color'), false);
+        assertEqual(isTransformableClipKind('image'), false);
+        assertEqual(isTransformableClipKind('files'), false);
+        assertEqual(isTransformableClipKind(null), false);
+
+        assertEqual(QUICK_TEXT_TRANSFORMS.length, 4);
+        assertDeepEqual(
+            QUICK_TEXT_TRANSFORMS.map(t => ({id: t.id, label: t.label})),
+            [
+                {id: 'trim', label: 'Trim'},
+                {id: 'single-line', label: '1-Line'},
+                {id: 'uppercase', label: 'UPPER'},
+                {id: 'lowercase', label: 'lower'},
+            ]
+        );
+        for (const entry of QUICK_TEXT_TRANSFORMS)
+            assert(typeof entry.accessibleName === 'string' && entry.accessibleName.length > 0);
+    });
+
+    test('resolveSelectBehavior and formatSelectFooterHint handle Shift+Enter auto-paste inversion', () => {
+        assertDeepEqual(resolveSelectBehavior(), {
+            autoPaste: false,
+            mode: 'copy',
+            inverted: false,
+        });
+        assertDeepEqual(resolveSelectBehavior({autoPaste: false, shiftPressed: false}), {
+            autoPaste: false,
+            mode: 'copy',
+            inverted: false,
+        });
+        assertDeepEqual(resolveSelectBehavior({autoPaste: false, shiftPressed: true}), {
+            autoPaste: true,
+            mode: 'paste',
+            inverted: true,
+        });
+        assertDeepEqual(resolveSelectBehavior({autoPaste: true, shiftPressed: false}), {
+            autoPaste: true,
+            mode: 'paste',
+            inverted: false,
+        });
+        assertDeepEqual(resolveSelectBehavior({autoPaste: true, shiftPressed: true}), {
+            autoPaste: false,
+            mode: 'copy',
+            inverted: true,
+        });
+
+        assertEqual(formatSelectFooterHint(false), 'Enter Copy · Shift+Enter Paste');
+        assertEqual(formatSelectFooterHint(true), 'Enter Paste · Shift+Enter Copy');
+    });
+
+    test('clipPaletteView, clipController, extension, and stylesheet satisfy Shift+Enter and quick transform bar contracts', async () => {
+        const [viewSrc, ctrlSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/ui/clipController.js'),
+            readTextFile('extensions/clip/extension.js'),
+            readTextFile('extensions/clip/stylesheet.css'),
+        ]);
+
+        // Shift+Enter modifier forwarding and dynamic footer hint
+        assert(
+            viewSrc.includes('Clutter.ModifierType.SHIFT_MASK') &&
+            viewSrc.includes('onSelectItem?.(item, {invertAutoPaste: shift})') &&
+            viewSrc.includes('formatSelectFooterHint('),
+            'clipPaletteView must forward Shift modifier as invertAutoPaste and format dynamic footer hint'
+        );
+
+        // Quick transform bar in detail preview panel with ResourceTracker signal cleanup
+        assert(
+            viewSrc.includes('QUICK_TEXT_TRANSFORMS') &&
+            viewSrc.includes('isTransformableClipKind(') &&
+            viewSrc.includes('applyTextTransform(') &&
+            viewSrc.includes('this._detailTransformBar') &&
+            viewSrc.includes('_applyQuickTransform(') &&
+            viewSrc.includes("this._tracker.connect(btn, 'clicked'") &&
+            viewSrc.includes('this._detailTransformBar = null;') &&
+            viewSrc.includes('this._transformButtons = [];'),
+            'clipPaletteView must build, wire via ResourceTracker, and clean up the quick transform bar'
+        );
+
+        // Controller and extension one-shot inversion + strip-trailing-newline preservation
+        assert(
+            ctrlSrc.includes("from '../logic/textTransformLogic.js'") &&
+            ctrlSrc.includes('resolveSelectBehavior(') &&
+            ctrlSrc.includes('invertAutoPaste:') &&
+            ctrlSrc.includes('getMaxTextBytes:'),
+            'clipController must resolve one-shot auto-paste inversion and forward getMaxTextBytes'
+        );
+        assert(
+            extSrc.includes("from './logic/textTransformLogic.js'") &&
+            extSrc.includes('resolveSelectBehavior(') &&
+            extSrc.includes("get_int('max-text-bytes')") &&
+            extSrc.includes('monitor.restoreToClipboard(item, {stripTrailingNewline})') &&
+            extSrc.includes('virtualPaste.schedulePaste()'),
+            'extension.js must preserve strip-trailing-newline and honor one-shot auto-paste inversion'
+        );
+
+        // Stylesheet classes strictly prefixed with .nomon-clip-
+        assert(
+            cssSrc.includes('.nomon-clip-transform-bar') &&
+            cssSrc.includes('.nomon-clip-transform-btn') &&
+            cssSrc.includes('.nomon-clip-footer-row'),
+            'stylesheet.css must style the quick transform bar and footer rows with .nomon-clip- prefixes'
         );
     });
 });

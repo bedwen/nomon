@@ -15,6 +15,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {NOMON_MOTION} from '../lib/shared/designTokens.js';
 import {PopupModalSession, getWorkAreaAtPointer} from '../lib/shared/popupModal.js';
 import {ClipSearchCache} from '../logic/clipStore.js';
+import {resolveSelectBehavior} from '../logic/textTransformLogic.js';
 import {ClipPaletteView} from './clipPaletteView.js';
 
 // Wait past the palette close animation (NOMON_MOTION.microMs = 120 ms) before
@@ -28,7 +29,8 @@ export class ClipController {
      * @param {() => Array<object>} deps.getItems
      * @param {() => boolean} deps.isIncognito
      * @param {() => boolean} deps.isAutoPasteEnabled
-     * @param {(item: object) => Promise<void>} deps.onSelectItem
+     * @param {() => number} [deps.getMaxTextBytes]
+     * @param {(item: object, options?: {autoPaste?: boolean, invertAutoPaste?: boolean}) => Promise<void>} deps.onSelectItem
      * @param {(item: object) => void} deps.onTogglePin
      * @param {(item: object, nextText: string) => object} [deps.onUpdateItemText]
      * @param {(item: object) => void} deps.onDeleteItem
@@ -55,23 +57,32 @@ export class ClipController {
                 this._view.setActiveTab(tab);
                 this.refresh();
             },
-            onSelectItem: item => {
+            onSelectItem: (item, options = {}) => {
                 this.close();
                 this._clearPendingSelectTimer();
-                if (this._deps.isAutoPasteEnabled?.()) {
+                const behavior = resolveSelectBehavior({
+                    autoPaste: this._deps.isAutoPasteEnabled?.(),
+                    shiftPressed: Boolean(options?.invertAutoPaste),
+                });
+                const selectOptions = {
+                    autoPaste: behavior.autoPaste,
+                    invertAutoPaste: behavior.inverted,
+                };
+                if (behavior.autoPaste) {
                     this._pendingSelectTimerId = this._tracker.timeout(
                         AUTO_PASTE_CLOSE_DELAY_MS,
                         () => {
                             this._pendingSelectTimerId = 0;
                             if (!this._tracker.disposed)
-                                this._deps.onSelectItem?.(item)?.catch?.(() => {});
+                                this._deps.onSelectItem?.(item, selectOptions)?.catch?.(() => {});
                             return false;
                         }
                     );
                 } else {
-                    this._deps.onSelectItem?.(item)?.catch?.(() => {});
+                    this._deps.onSelectItem?.(item, selectOptions)?.catch?.(() => {});
                 }
             },
+            getMaxTextBytes: () => this._deps.getMaxTextBytes?.(),
             onTogglePin: item => {
                 this._deps.onTogglePin?.(item);
                 this.refresh();
