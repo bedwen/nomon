@@ -26,7 +26,7 @@
   {
     "date": "2026-12-30",
     "title": "Inset",
-    "description": "Smoother window dragging with drag-session layout caching and reduced preview overlay redraws.",
+    "description": "Smoother window dragging with drag-session layout caching and reduced preview overlay redraws. Added a configurable active window focus border overlay with customizable thickness, accent color, and auto-tiling visibility controls.",
     "pr": 145
   },
   {
