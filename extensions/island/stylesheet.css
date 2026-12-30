@@ -1755,6 +1755,7 @@
 }
 
 .nomon-island-output-toggle-btn,
+.nomon-island-input-toggle-btn,
 .nomon-island-bluetooth-toggle-btn,
 .nomon-island-wifi-toggle-btn,
 .nomon-island-power-profile-toggle-btn {
@@ -1764,6 +1765,7 @@
 }
 
 .nomon-island-output-toggle-btn-active,
+.nomon-island-input-toggle-btn-active,
 .nomon-island-bluetooth-toggle-btn-active,
 .nomon-island-wifi-toggle-btn-active,
 .nomon-island-power-profile-toggle-btn-active {
@@ -1772,6 +1774,7 @@
 }
 
 .nomon-island-output-toggle-btn-active:hover,
+.nomon-island-input-toggle-btn-active:hover,
 .nomon-island-bluetooth-toggle-btn-active:hover,
 .nomon-island-wifi-toggle-btn-active:hover,
 .nomon-island-power-profile-toggle-btn-active:hover {
@@ -1780,10 +1783,24 @@
 }
 
 .nomon-island-output-toggle-icon,
+.nomon-island-input-toggle-icon,
 .nomon-island-bluetooth-toggle-icon,
 .nomon-island-wifi-toggle-icon,
 .nomon-island-power-profile-toggle-icon {
     icon-size: 14px;
+}
+
+.nomon-island-mic-row {
+    padding-top: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nomon-island-mic-mute-btn-muted {
+    background-color: rgba(255, 92, 92, 0.18);
+}
+
+.nomon-island-mic-mute-btn-muted:hover {
+    background-color: rgba(255, 92, 92, 0.26);
 }
 
 .nomon-island-bluetooth-drawer-header,
@@ -2278,11 +2295,24 @@
 }
 
 .nomon-island-theme-light .nomon-island-output-toggle-btn-active,
+.nomon-island-theme-light .nomon-island-input-toggle-btn-active,
 .nomon-island-theme-light .nomon-island-bluetooth-toggle-btn-active,
 .nomon-island-theme-light .nomon-island-wifi-toggle-btn-active,
 .nomon-island-theme-light .nomon-island-power-profile-toggle-btn-active {
     background-color: rgba(0, 0, 0, 0.14);
     color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-mic-row {
+    border-top-color: rgba(0, 0, 0, 0.10);
+}
+
+.nomon-island-theme-light .nomon-island-mic-mute-btn-muted {
+    background-color: rgba(224, 27, 36, 0.14);
+}
+
+.nomon-island-theme-light .nomon-island-mic-mute-btn-muted:hover {
+    background-color: rgba(224, 27, 36, 0.22);
 }
 
 .nomon-island-theme-light .nomon-island-bluetooth-drawer-title,

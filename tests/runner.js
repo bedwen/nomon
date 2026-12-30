@@ -63,6 +63,7 @@ import './docsA11y.test.js';
 import './solidSecondaryCleanup.test.js';
 import './solidCoreCleanup.test.js';
 import './mediaSeekAndAudioOutput.test.js';
+import './islandAudioInput.test.js';
 import './shelfPreview.test.js';
 import './shortcutsAndBackup.test.js';
 import './managerDiagnosticsLogic.test.js';

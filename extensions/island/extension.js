@@ -285,9 +285,13 @@ export default class DynamicIslandExtension extends Extension {
         quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
+            onMicLevelChange: level => volumeService?.setMicLevel(level),
+            onToggleMicMute: () => volumeService?.toggleMicMute(),
             onBrightnessChange: level => brightnessService?.setLevel(level),
             onSelectOutput: deviceId => volumeService?.setOutputDevice(deviceId),
             onOutputDrawerChanged: () => shell?.relayout(true, 'resize'),
+            onSelectInput: deviceId => volumeService?.setInputDevice(deviceId),
+            onInputDrawerChanged: () => shell?.relayout(true, 'resize'),
             onToggleBluetoothPower: powered => bluetoothService?.setPowered(powered),
             onToggleBluetoothDevice: (path, connect) => (
                 connect
@@ -449,6 +453,7 @@ export default class DynamicIslandExtension extends Extension {
                 mprisService?.setExpanded?.(visible);
                 if (!visible) {
                     quickControlsSection.collapseOutputDrawer({notify: false});
+                    quickControlsSection.collapseInputDrawer({notify: false});
                     quickControlsSection.collapseBluetoothDrawer({notify: false});
                     quickControlsSection.collapseWifiDrawer({notify: false});
                     quickControlsSection.collapsePowerProfileDrawer({notify: false});
