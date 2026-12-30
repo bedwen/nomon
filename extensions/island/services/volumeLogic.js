@@ -17,6 +17,11 @@
  */
 
 import {
+    DEFAULT_INPUT_ICON,
+    buildInputDeviceList,
+    resolveActiveInputSummary,
+} from '../logic/audioInputLogic.js';
+import {
     DEFAULT_OUTPUT_ICON,
     buildOutputDeviceList,
     resolveActiveOutputSummary,
@@ -364,6 +369,193 @@ export class VolumeOutputTracker {
                 return false;
 
             this._control.change_output(device);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+}
+
+/**
+ * Tracks Gvc.MixerControl audio input devices and active input selection
+ * via a scoped ResourceTracker (zero polling, directly unit-testable in GJS).
+ */
+export class VolumeInputTracker {
+    constructor(control, controlScope, onChange, {isDisposed = () => false} = {}) {
+        this._control = control;
+        this._scope = controlScope;
+        this._onChange = onChange;
+        this._isDisposed = isDisposed;
+        this._devices = new Map();
+        this._activeInputId = null;
+
+        if (!this._control || this._isDisposed(this._control) || !this._scope)
+            return;
+
+        this._scope.connect(this._control, 'input-added', (_ctrl, id) => {
+            this._handleInputAdded(id);
+        });
+        this._scope.connect(this._control, 'input-removed', (_ctrl, id) => {
+            this._handleInputRemoved(id);
+        });
+        this._scope.connect(this._control, 'active-input-update', (_ctrl, id) => {
+            this._handleActiveInputUpdate(id);
+        });
+
+        this._seedExistingInputs();
+    }
+
+    _isControlAlive() {
+        return Boolean(this._control) && !this._isDisposed(this._control) && !this._scope?.disposed;
+    }
+
+    _seedExistingInputs() {
+        if (!this._isControlAlive())
+            return;
+
+        try {
+            const sources = typeof this._control.get_sources === 'function'
+                ? this._control.get_sources()
+                : [];
+            if (Array.isArray(sources)) {
+                for (const source of sources) {
+                    if (!source || this._isDisposed(source))
+                        continue;
+                    const device = typeof this._control.lookup_device_from_stream === 'function'
+                        ? this._control.lookup_device_from_stream(source)
+                        : null;
+                    const descriptor = readDeviceDescriptor(device);
+                    if (descriptor)
+                        this._devices.set(descriptor.id, descriptor);
+                }
+            }
+
+            const defaultSource = typeof this._control.get_default_source === 'function'
+                ? this._control.get_default_source()
+                : null;
+            if (defaultSource && !this._isDisposed(defaultSource)) {
+                const activeDevice = typeof this._control.lookup_device_from_stream === 'function'
+                    ? this._control.lookup_device_from_stream(defaultSource)
+                    : null;
+                const descriptor = readDeviceDescriptor(activeDevice);
+                if (descriptor) {
+                    this._devices.set(descriptor.id, descriptor);
+                    this._activeInputId = descriptor.id;
+                }
+            }
+        } catch {
+            // Ignore transient mixer errors during startup
+        }
+    }
+
+    _handleInputAdded(id) {
+        if (!this._isControlAlive())
+            return;
+
+        let device = null;
+        try {
+            device = typeof this._control.lookup_input_id === 'function'
+                ? this._control.lookup_input_id(id)
+                : null;
+        } catch {
+            return;
+        }
+
+        const descriptor = readDeviceDescriptor(device, id);
+        if (!descriptor)
+            return;
+
+        this._devices.set(descriptor.id, descriptor);
+        this._onChange?.();
+    }
+
+    _handleInputRemoved(id) {
+        if (!this._isControlAlive())
+            return;
+
+        if (!this._devices.delete(id))
+            return;
+
+        if (this._activeInputId === id)
+            this._activeInputId = null;
+
+        this._onChange?.();
+    }
+
+    _handleActiveInputUpdate(id) {
+        if (!this._isControlAlive())
+            return;
+
+        const nextId = typeof id === 'number' && Number.isFinite(id) ? id : null;
+        if (nextId !== null && !this._devices.has(nextId)) {
+            try {
+                const device = typeof this._control.lookup_input_id === 'function'
+                    ? this._control.lookup_input_id(nextId)
+                    : null;
+                const descriptor = readDeviceDescriptor(device, nextId);
+                if (descriptor)
+                    this._devices.set(descriptor.id, descriptor);
+            } catch {
+                // Device unavailable
+            }
+        }
+
+        this._activeInputId = nextId;
+        this._onChange?.();
+    }
+
+    syncFromDefaultSource() {
+        if (!this._isControlAlive())
+            return;
+
+        try {
+            const defaultSource = typeof this._control.get_default_source === 'function'
+                ? this._control.get_default_source()
+                : null;
+            if (!defaultSource || this._isDisposed(defaultSource))
+                return;
+
+            const activeDevice = typeof this._control.lookup_device_from_stream === 'function'
+                ? this._control.lookup_device_from_stream(defaultSource)
+                : null;
+            const descriptor = readDeviceDescriptor(activeDevice);
+            if (descriptor) {
+                this._devices.set(descriptor.id, descriptor);
+                this._activeInputId = descriptor.id;
+            }
+        } catch {
+            // Ignore transient lookup errors
+        }
+    }
+
+    getSnapshot() {
+        const inputs = buildInputDeviceList(this._devices.values(), this._activeInputId);
+        const summary = resolveActiveInputSummary(inputs, this._activeInputId);
+        return {
+            activeInputId: summary.activeInputId,
+            activeInputName: summary.activeInputName,
+            activeInputIcon: summary.activeInputIcon || DEFAULT_INPUT_ICON,
+            inputs,
+        };
+    }
+
+    setInputDevice(deviceId) {
+        if (!this._isControlAlive())
+            return false;
+        if (typeof deviceId !== 'number' || !Number.isFinite(deviceId))
+            return false;
+
+        try {
+            const device = typeof this._control.lookup_input_id === 'function'
+                ? this._control.lookup_input_id(deviceId)
+                : null;
+            if (!device || this._isDisposed(device))
+                return false;
+
+            if (typeof this._control.change_input !== 'function')
+                return false;
+
+            this._control.change_input(device);
             return true;
         } catch {
             return false;

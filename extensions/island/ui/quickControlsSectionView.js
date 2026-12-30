@@ -13,6 +13,12 @@ import St from 'gi://St';
 
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
+import {
+    DEFAULT_INPUT_ICON,
+    MIC_MUTED_ICON,
+    buildInputToggleAccessibleName,
+    buildMicMuteAccessibleName,
+} from '../logic/audioInputLogic.js';
 import {DEFAULT_OUTPUT_ICON} from '../logic/audioOutputLogic.js';
 import {
     DEFAULT_BLUETOOTH_ICON,
@@ -36,6 +42,7 @@ import {
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const FALLBACK_ROW_HEIGHT = 42;
+const FALLBACK_MIC_ROW_HEIGHT = 38;
 const FALLBACK_DRAWER_HEADER_GAP = 10;
 const FALLBACK_DRAWER_ITEM_HEIGHT = 32;
 const DEFAULT_BRIGHTNESS_ICON = 'display-brightness-symbolic';
@@ -44,9 +51,13 @@ export class QuickControlsSectionView {
     constructor(tracker, {
         onVolumeChange,
         onToggleMute,
+        onMicLevelChange,
+        onToggleMicMute,
         onBrightnessChange,
         onSelectOutput,
         onOutputDrawerChanged,
+        onSelectInput,
+        onInputDrawerChanged,
         onToggleBluetoothPower,
         onToggleBluetoothDevice,
         onBluetoothDrawerChanged,
@@ -62,6 +73,8 @@ export class QuickControlsSectionView {
         this._tracker = tracker;
         this._onSelectOutput = onSelectOutput;
         this._onOutputDrawerChanged = onOutputDrawerChanged;
+        this._onSelectInput = onSelectInput;
+        this._onInputDrawerChanged = onInputDrawerChanged;
         this._onToggleBluetoothPower = onToggleBluetoothPower;
         this._onToggleBluetoothDevice = onToggleBluetoothDevice;
         this._onBluetoothDrawerChanged = onBluetoothDrawerChanged;
@@ -74,10 +87,13 @@ export class QuickControlsSectionView {
         this._onSelectPowerProfile = onSelectPowerProfile;
         this._onPowerProfileDrawerChanged = onPowerProfileDrawerChanged;
         this._syncingVolume = false;
+        this._syncingMic = false;
         this._syncingBrightness = false;
         this._volumeEnabled = true;
         this._brightnessEnabled = false;
         this._brightnessAvailable = false;
+        this._micAvailable = false;
+        this._micMuted = true;
         this._splitMode = false;
         this._destroyed = false;
 
@@ -88,6 +104,14 @@ export class QuickControlsSectionView {
         this._outputDrawerExpanded = false;
         this._drawerItemsScope = null;
         this._lastOutputsKey = '';
+
+        this._inputs = [];
+        this._activeInputId = null;
+        this._activeInputName = '';
+        this._activeInputIcon = DEFAULT_INPUT_ICON;
+        this._inputDrawerExpanded = false;
+        this._inputDrawerItemsScope = null;
+        this._lastInputsKey = '';
 
         this._btControlState = {
             hasAdapter: false,
@@ -143,6 +167,7 @@ export class QuickControlsSectionView {
         this._tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
             this._disposeDrawerItems();
+            this._disposeInputDrawerItems();
             this._disposeBluetoothDrawerItems();
             this._disposeWifiDrawerItems();
             this._disposePowerProfileDrawerItems();
@@ -323,6 +348,74 @@ export class QuickControlsSectionView {
         });
         this.actor.add_child(this._outputDrawer);
 
+        // Compact microphone input row (auto-hidden when no valid audio input source exists)
+        this._micRow = new St.BoxLayout({
+            style_class: 'nomon-island-quick-controls-row nomon-island-mic-row',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+
+        this._micMuteIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon',
+            icon_name: MIC_MUTED_ICON,
+        });
+        this._micMuteBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-mic-mute-btn',
+            accessible_name: buildMicMuteAccessibleName({available: false, muted: true}),
+            child: this._micMuteIcon,
+            reactive: false,
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._micMuteBtn, 'clicked', () => onToggleMicMute?.());
+        this._micRow.add_child(this._micMuteBtn);
+
+        this._micSlider = new Slider(0);
+        this._micSlider.x_expand = true;
+        this._micSlider.y_align = Clutter.ActorAlign.CENTER;
+        this._micSlider.accessible_name = 'Microphone input level';
+        this._micSlider.add_style_class_name('nomon-island-slider');
+        this._tracker.connect(this._micSlider, 'notify::value', () => {
+            if (this._syncingMic)
+                return;
+            onMicLevelChange?.(this._micSlider.value);
+        });
+        this._micRow.add_child(this._micSlider);
+
+        this._micPctLabel = new St.Label({
+            style_class: 'nomon-island-quick-pct',
+            text: '0%',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._micRow.add_child(this._micPctLabel);
+
+        this._inputToggleIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-input-toggle-icon',
+            icon_name: DEFAULT_INPUT_ICON,
+        });
+        this._inputToggleBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-input-toggle-btn',
+            accessible_name: buildInputToggleAccessibleName({expanded: false}),
+            child: this._inputToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._inputToggleBtn, 'clicked', () => this._toggleInputDrawer());
+        this._micRow.add_child(this._inputToggleBtn);
+        this.actor.add_child(this._micRow);
+
+        // Collapsible inline audio input device list drawer directly beneath the microphone row
+        this._inputDrawer = new St.BoxLayout({
+            style_class: 'nomon-island-audio-drawer nomon-island-input-drawer',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+        this.actor.add_child(this._inputDrawer);
+
         // Collapsible inline Bluetooth power + paired-device drawer
         this._bluetoothDrawer = new St.BoxLayout({
             style_class: 'nomon-island-audio-drawer nomon-island-bluetooth-drawer',
@@ -383,6 +476,8 @@ export class QuickControlsSectionView {
         if (!this._bluetoothDrawerExpanded) {
             if (this._outputDrawerExpanded)
                 this.collapseOutputDrawer({notify: false});
+            if (this._inputDrawerExpanded)
+                this.collapseInputDrawer({notify: false});
             if (this._wifiDrawerExpanded)
                 this.collapseWifiDrawer({notify: false});
             if (this._powerProfileDrawerExpanded)
@@ -450,6 +545,8 @@ export class QuickControlsSectionView {
 
         if (this._outputDrawerExpanded)
             this.collapseOutputDrawer({notify: false});
+        if (this._inputDrawerExpanded)
+            this.collapseInputDrawer({notify: false});
         if (this._bluetoothDrawerExpanded)
             this.collapseBluetoothDrawer({notify: false});
         if (this._powerProfileDrawerExpanded)
@@ -754,6 +851,8 @@ export class QuickControlsSectionView {
         if (!this._powerProfileDrawerExpanded) {
             if (this._outputDrawerExpanded)
                 this.collapseOutputDrawer({notify: false});
+            if (this._inputDrawerExpanded)
+                this.collapseInputDrawer({notify: false});
             if (this._bluetoothDrawerExpanded)
                 this.collapseBluetoothDrawer({notify: false});
             if (this._wifiDrawerExpanded)
@@ -919,12 +1018,14 @@ export class QuickControlsSectionView {
 
     collapseDrawers({notify = false} = {}) {
         const audioCollapsed = this.collapseOutputDrawer({notify: false});
+        const inputCollapsed = this.collapseInputDrawer({notify: false});
         const btCollapsed = this.collapseBluetoothDrawer({notify: false});
         const wifiCollapsed = this.collapseWifiDrawer({notify: false});
         const powerCollapsed = this.collapsePowerProfileDrawer({notify: false});
-        const changed = audioCollapsed || btCollapsed || wifiCollapsed || powerCollapsed;
+        const changed = audioCollapsed || inputCollapsed || btCollapsed || wifiCollapsed || powerCollapsed;
         if (changed && notify) {
             this._onOutputDrawerChanged?.(false);
+            this._onInputDrawerChanged?.(false);
             this._onBluetoothDrawerChanged?.(false);
             this._onWifiDrawerChanged?.(false);
             this._onPowerProfileDrawerChanged?.(false);
@@ -1104,6 +1205,8 @@ export class QuickControlsSectionView {
             return;
 
         if (!this._outputDrawerExpanded) {
+            if (this._inputDrawerExpanded)
+                this.collapseInputDrawer({notify: false});
             if (this._bluetoothDrawerExpanded)
                 this.collapseBluetoothDrawer({notify: false});
             if (this._wifiDrawerExpanded)
@@ -1200,6 +1303,124 @@ export class QuickControlsSectionView {
         }
     }
 
+    _disposeInputDrawerItems() {
+        if (this._inputDrawerItemsScope) {
+            this._inputDrawerItemsScope.dispose();
+            this._inputDrawerItemsScope = null;
+        }
+        if (isActorAlive(this._inputDrawer))
+            this._inputDrawer.destroy_all_children();
+    }
+
+    _syncInputToggleAccessibleName() {
+        if (!isActorAlive(this._inputToggleBtn))
+            return;
+        this._inputToggleBtn.accessible_name = buildInputToggleAccessibleName({
+            expanded: this._inputDrawerExpanded,
+            activeInputName: this._activeInputName,
+        });
+    }
+
+    _toggleInputDrawer() {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return;
+        if (!this._volumeEnabled || !this._micAvailable || this._inputs.length < 2)
+            return;
+
+        if (!this._inputDrawerExpanded) {
+            if (this._outputDrawerExpanded)
+                this.collapseOutputDrawer({notify: false});
+            if (this._bluetoothDrawerExpanded)
+                this.collapseBluetoothDrawer({notify: false});
+            if (this._wifiDrawerExpanded)
+                this.collapseWifiDrawer({notify: false});
+            if (this._powerProfileDrawerExpanded)
+                this.collapsePowerProfileDrawer({notify: false});
+        }
+
+        this._inputDrawerExpanded = !this._inputDrawerExpanded;
+        this._inputDrawer.visible = this._inputDrawerExpanded;
+        if (this._inputDrawerExpanded)
+            this._inputToggleBtn.add_style_class_name('nomon-island-input-toggle-btn-active');
+        else
+            this._inputToggleBtn.remove_style_class_name('nomon-island-input-toggle-btn-active');
+
+        this._syncInputToggleAccessibleName();
+        this._onInputDrawerChanged?.(this._inputDrawerExpanded);
+    }
+
+    collapseInputDrawer({notify = false} = {}) {
+        if (!this._inputDrawerExpanded)
+            return false;
+
+        this._inputDrawerExpanded = false;
+        if (!this._destroyed && isActorAlive(this._inputDrawer))
+            this._inputDrawer.visible = false;
+        if (!this._destroyed && isActorAlive(this._inputToggleBtn)) {
+            this._inputToggleBtn.remove_style_class_name('nomon-island-input-toggle-btn-active');
+            this._syncInputToggleAccessibleName();
+        }
+        if (notify)
+            this._onInputDrawerChanged?.(false);
+        return true;
+    }
+
+    _rebuildInputDrawer() {
+        if (this._destroyed || !isActorAlive(this._inputDrawer))
+            return;
+
+        this._disposeInputDrawerItems();
+        if (this._inputs.length < 2)
+            return;
+
+        this._inputDrawerItemsScope = this._tracker.createScope();
+        for (const device of this._inputs) {
+            const isActive = Boolean(device.active);
+            const rowContent = new St.BoxLayout({
+                style_class: 'nomon-island-audio-device-row',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            rowContent.add_child(new St.Icon({
+                style_class: 'nomon-island-audio-device-icon',
+                icon_name: device.iconName || DEFAULT_INPUT_ICON,
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+            const nameLabel = new St.Label({
+                style_class: 'nomon-island-audio-device-label',
+                text: device.name,
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            rowContent.add_child(nameLabel);
+            rowContent.add_child(new St.Icon({
+                style_class: 'nomon-island-audio-device-check',
+                icon_name: 'object-select-symbolic',
+                y_align: Clutter.ActorAlign.CENTER,
+                visible: isActive,
+            }));
+
+            const btn = new St.Button({
+                style_class: isActive
+                    ? 'nomon-island-audio-device-btn nomon-island-audio-device-btn-active'
+                    : 'nomon-island-audio-device-btn',
+                accessible_name: isActive
+                    ? `${device.name} (active audio input)`
+                    : `Switch audio input to ${device.name}`,
+                child: rowContent,
+                reactive: true,
+                can_focus: true,
+                x_expand: true,
+            });
+            this._inputDrawerItemsScope.connect(btn, 'clicked', () => {
+                this._onSelectInput?.(device.id);
+                this.collapseInputDrawer({notify: true});
+            });
+            this._inputDrawer.add_child(btn);
+        }
+    }
+
     _syncLayout() {
         if (this._destroyed || !isActorAlive(this.actor))
             return false;
@@ -1210,9 +1431,13 @@ export class QuickControlsSectionView {
             brightnessAvailable: this._brightnessAvailable,
         });
 
+        const showMic = Boolean(layout.showVolume && this._micAvailable);
+
         let drawerCollapsed = false;
         if (!layout.showVolume && this._outputDrawerExpanded)
             drawerCollapsed = this.collapseOutputDrawer({notify: false});
+        if (!showMic && this._inputDrawerExpanded)
+            drawerCollapsed = this.collapseInputDrawer({notify: false}) || drawerCollapsed;
 
         const visible = layout.visible ||
             this._btControlState.hasAdapter ||
@@ -1222,11 +1447,13 @@ export class QuickControlsSectionView {
             this.actor.visible !== visible ||
             this._volumeGroup.visible !== layout.showVolume ||
             this._brightnessGroup.visible !== layout.showBrightness ||
+            this._micRow.visible !== showMic ||
             this._splitMode !== layout.split ||
             drawerCollapsed;
 
         this._volumeGroup.visible = layout.showVolume;
         this._brightnessGroup.visible = layout.showBrightness;
+        this._micRow.visible = showMic;
         this._divider.visible = layout.split;
         this.actor.visible = visible;
         this._splitMode = layout.split;
@@ -1248,6 +1475,15 @@ export class QuickControlsSectionView {
         activeOutputName = '',
         activeOutputIcon = DEFAULT_OUTPUT_ICON,
         outputs = [],
+        micAvailable = false,
+        micLevel = 0,
+        micPercentage = 0,
+        micMuted = true,
+        micIconName = MIC_MUTED_ICON,
+        activeInputId = null,
+        activeInputName = '',
+        activeInputIcon = DEFAULT_INPUT_ICON,
+        inputs = [],
     }) {
         if (this._destroyed || !isActorAlive(this.actor))
             return false;
@@ -1294,6 +1530,61 @@ export class QuickControlsSectionView {
                 layoutChanged = true;
         }
 
+        // Synchronize microphone input row & input device switcher drawer
+        const isMicAvailable = Boolean(micAvailable);
+        const isMicMuted = Boolean(micMuted);
+        this._micAvailable = isMicAvailable;
+        this._micMuted = isMicMuted;
+
+        this._micMuteBtn.reactive = isMicAvailable;
+        this._micSlider.reactive = isMicAvailable;
+        this._micMuteIcon.icon_name = micIconName || MIC_MUTED_ICON;
+        if (isMicMuted)
+            this._micMuteBtn.add_style_class_name('nomon-island-mic-mute-btn-muted');
+        else
+            this._micMuteBtn.remove_style_class_name('nomon-island-mic-mute-btn-muted');
+
+        this._micPctLabel.text = `${micPercentage}%`;
+
+        this._syncingMic = true;
+        this._micSlider.value = micLevel;
+        this._syncingMic = false;
+
+        const prevInputCount = this._inputs.length;
+        const nextInputs = Array.isArray(inputs) ? inputs : [];
+        const hasMultipleInputs = isMicAvailable && nextInputs.length >= 2;
+        this._inputs = nextInputs;
+        this._activeInputId = activeInputId;
+        this._activeInputName = activeInputName || '';
+        this._activeInputIcon = activeInputIcon || DEFAULT_INPUT_ICON;
+
+        this._micMuteBtn.accessible_name = buildMicMuteAccessibleName({
+            available: isMicAvailable,
+            muted: isMicMuted,
+            activeInputName: this._activeInputName,
+        });
+        this._inputToggleIcon.icon_name = this._activeInputIcon;
+        this._inputToggleBtn.visible = hasMultipleInputs;
+        this._inputToggleBtn.reactive = hasMultipleInputs;
+        this._inputToggleBtn.can_focus = hasMultipleInputs;
+        this._syncInputToggleAccessibleName();
+
+        if (!hasMultipleInputs && this._inputDrawerExpanded)
+            layoutChanged = this.collapseInputDrawer({notify: false}) || layoutChanged;
+
+        const inputsKey = nextInputs
+            .map(d => `${d.id}:${d.name}:${d.iconName}:${d.active ? 1 : 0}`)
+            .join('|');
+        if (inputsKey !== this._lastInputsKey) {
+            this._lastInputsKey = inputsKey;
+            this._rebuildInputDrawer();
+            if (this._inputDrawerExpanded && prevInputCount !== nextInputs.length)
+                layoutChanged = true;
+        }
+
+        if (this._syncLayout())
+            layoutChanged = true;
+
         return layoutChanged;
     }
 
@@ -1332,9 +1623,15 @@ export class QuickControlsSectionView {
             return 0;
 
         let fallback = FALLBACK_ROW_HEIGHT;
+        if (this._micRow.visible)
+            fallback += FALLBACK_MIC_ROW_HEIGHT;
+
         if (this._outputDrawerExpanded && this._outputDrawer.visible) {
             fallback += FALLBACK_DRAWER_HEADER_GAP +
                 this._outputs.length * FALLBACK_DRAWER_ITEM_HEIGHT;
+        } else if (this._inputDrawerExpanded && this._inputDrawer.visible) {
+            fallback += FALLBACK_DRAWER_HEADER_GAP +
+                this._inputs.length * FALLBACK_DRAWER_ITEM_HEIGHT;
         } else if (this._bluetoothDrawerExpanded && this._bluetoothDrawer.visible) {
             const btRows = Math.max(1, this._btPairedDevices.length) + 1;
             fallback += FALLBACK_DRAWER_HEADER_GAP + btRows * FALLBACK_DRAWER_ITEM_HEIGHT;
