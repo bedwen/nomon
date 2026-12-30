@@ -9,7 +9,7 @@ import GLib from 'gi://GLib';
 
 import {TOOL_DEFINITIONS, getToolStatuses} from '../logic/toolCapabilities.js';
 
-const EXTRA_BINARIES = ['zstd', 'nice'];
+const EXTRA_BINARIES = ['zstd', 'nice', 'prlimit'];
 
 function collectBinaryNames() {
     const names = new Set(EXTRA_BINARIES);

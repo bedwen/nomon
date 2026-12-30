@@ -858,9 +858,10 @@ export async function writeTextFile(path, content, cancellableOrOptions = null, 
  * @param {Gio.Cancellable|null} [options.cancellable=null] Optional cancellable.
  * @param {string|null} [options.cwd=null] Optional working directory.
  * @param {number} [options.timeoutMs=0] Optional timeout in milliseconds (0 = no timeout).
+ * @param {Record<string, string>|null} [options.env=null] Optional environment overrides.
  * @returns {Promise<{ok: boolean, exitStatus: number, termSignal: number|null, stdout: string, stderr: string}>}
  */
-export async function execCommand(argv, {cancellable = null, cwd = null, timeoutMs = 0} = {}) {
+export async function execCommand(argv, {cancellable = null, cwd = null, timeoutMs = 0, env = null} = {}) {
     const normalizedTimeout = validateTimeoutMs(timeoutMs);
 
     if (cancellable?.is_cancelled())
@@ -872,6 +873,13 @@ export async function execCommand(argv, {cancellable = null, cwd = null, timeout
 
     if (cwd)
         launcher.set_cwd(cwd);
+
+    if (env && typeof env === 'object') {
+        for (const [key, value] of Object.entries(env)) {
+            if (typeof key === 'string' && key.length > 0 && value !== undefined && value !== null)
+                launcher.setenv(key, String(value), true);
+        }
+    }
 
     const proc = launcher.spawnv(argv);
     const cmdLabel = argv?.[0] ?? 'command';
