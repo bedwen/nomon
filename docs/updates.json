@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Website",
+    "description": "Synced the interactive previews, feature cards, and Updates changelog with recent extension releases, fixed mobile radial spacing and keyboard accessibility in the Updates panel and media toggle, hardened changelog validation, and enforced consistent module cache-busting.",
+    "pr": 147
+  },
+  {
+    "date": "2026-12-30",
     "title": "Focus",
     "description": "Reduced GNOME Shell main-thread overhead during active break alerts by caching alert settings, avoiding redundant layout measurements and label writes on every countdown tick, and skipping cleanup on already hidden break views.",
     "pr": 146
