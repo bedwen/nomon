@@ -26,7 +26,7 @@
   {
     "date": "2026-12-30",
     "title": "File",
-    "description": "Sped up batch image rotation and multi-page PDF splitting with bounded parallel processing and single-pass page validation.",
+    "description": "Sped up batch image rotation and multi-page PDF splitting with bounded parallel processing and single-pass page validation. Hardened archive extraction to validate uncompressed archive size and block unsafe link or special-file entries before extracting, while enforcing extraction size limits at runtime to prevent temporary disk exhaustion.",
     "pr": 143
   },
   {
