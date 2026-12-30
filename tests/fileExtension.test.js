@@ -2712,4 +2712,332 @@ describe('Nomon File - Batch Processing, Cancellation, Drop Coords/HiDPI & Error
         assert(extSrc.includes('sanitizeUserErrorMessage('), 'extension.js must sanitize error messages before Main.notifyError');
         assert(extSrc.includes('isCancellationError('), 'extension.js must suppress error notifications for user cancellations');
     });
+
+    test('FileProcessorService multi-file rotate-image runs concurrently with deterministic collision-free naming, input order, and failFast cancellation', async () => {
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-rotate-conc-XXXXXX');
+        const dirA = GLib.build_filenamev([baseTmp, 'dirA']);
+        const dirB = GLib.build_filenamev([baseTmp, 'dirB']);
+        GLib.mkdir_with_parents(dirA, 0o700);
+        GLib.mkdir_with_parents(dirB, 0o700);
+
+        const tracker = new ResourceTracker();
+        try {
+            const img0 = GLib.build_filenamev([dirA, 'photo.png']);
+            const img1 = GLib.build_filenamev([dirA, 'photo.PNG']);
+            const img2 = GLib.build_filenamev([dirA, '-leading.png']);
+            const img3 = GLib.build_filenamev([dirB, 'photo.png']);
+            const img4 = GLib.build_filenamev([dirB, 'second.png']);
+            const existingEdited = GLib.build_filenamev([dirA, 'photo_edited.png']);
+
+            for (const [p, payload] of [
+                [img0, 'IMG0'],
+                [img1, 'IMG1'],
+                [img2, 'IMG2'],
+                [img3, 'IMG3'],
+                [img4, 'IMG4'],
+                [existingEdited, 'PREEXISTING'],
+            ])
+                GLib.file_set_contents(p, payload);
+
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {
+                detectAsync: async () => ({magick: true}),
+            };
+
+            // 1. Concurrent execution + out-of-order completion -> deterministic naming & input order
+            const delaysMs = [45, 5, 30, 10, 20];
+            let inFlight = 0;
+            let maxInFlight = 0;
+
+            const fakeExec = async (argv, {cancellable}) => {
+                const outPath = argv.at(-1);
+                const itemMatch = outPath.match(/\/item-(\d+)\//);
+                const idx = itemMatch ? Number(itemMatch[1]) : 0;
+                const delay = delaysMs[idx % delaysMs.length];
+                inFlight++;
+                if (inFlight > maxInFlight)
+                    maxInFlight = inFlight;
+
+                try {
+                    await new Promise((resolve, reject) => {
+                        if (cancellable?.is_cancelled()) {
+                            reject(new Gio.IOErrorEnum({
+                                code: Gio.IOErrorEnum.CANCELLED,
+                                message: 'Operation cancelled',
+                            }));
+                            return;
+                        }
+                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+                            resolve();
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    });
+                    GLib.file_set_contents(outPath, `ROTATED-${idx}`);
+                    return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                } finally {
+                    inFlight--;
+                }
+            };
+
+            const processor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: fakeExec,
+            });
+
+            const inputs = [img0, img1, img2, img3, img4];
+            const res = await processor.executeAction(
+                {action: 'rotate-image', degrees: 90, tool: 'magick'},
+                inputs
+            );
+
+            const expectedCeiling = Math.min(4, Math.max(2, GLib.get_num_processors()));
+            assertEqual(res.ok, true);
+            assertEqual(res.succeeded, 5);
+            assertEqual(res.failed, 0);
+            assert(maxInFlight >= 2, `Expected concurrent rotate-image execution (maxInFlight=${maxInFlight})`);
+            assert(
+                maxInFlight <= expectedCeiling,
+                `Expected maxInFlight (${maxInFlight}) <= concurrency ceiling (${expectedCeiling})`
+            );
+            assertDeepEqual(res.outputPaths, [
+                GLib.build_filenamev([dirA, 'photo_edited_2.png']),
+                GLib.build_filenamev([dirA, 'photo_edited_3.png']),
+                GLib.build_filenamev([dirA, '-leading_edited.png']),
+                GLib.build_filenamev([dirB, 'photo_edited.png']),
+                GLib.build_filenamev([dirB, 'second_edited.png']),
+            ]);
+
+            // Verify every output exists and matches its deterministic staged payload
+            for (let i = 0; i < res.outputPaths.length; i++) {
+                assertEqual(Gio.File.new_for_path(res.outputPaths[i]).query_exists(null), true);
+                const text = await readTextFile(res.outputPaths[i]);
+                assertEqual(text, `ROTATED-${i}`);
+            }
+            // Pre-existing file and originals remain untouched
+            assertEqual(await readTextFile(existingEdited), 'PREEXISTING');
+            assertEqual(await readTextFile(img0), 'IMG0');
+
+            // 2. failFast cancellation: first failure cancels sibling workers and stops queued items
+            let startedCount = 0;
+            let siblingSawCancel = false;
+            const failFastExec = async (argv, {cancellable}) => {
+                const idx = startedCount++;
+                if (idx === 0) {
+                    await new Promise(resolve => {
+                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10, () => {
+                            resolve();
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    });
+                    return {ok: false, exitStatus: 1, stdout: '', stderr: 'corrupt image header'};
+                }
+
+                await new Promise(resolve => {
+                    let done = false;
+                    let timerId = 0;
+                    let cancelId = 0;
+                    const finish = () => {
+                        if (done)
+                            return;
+                        done = true;
+                        if (timerId) {
+                            GLib.Source.remove(timerId);
+                            timerId = 0;
+                        }
+                        if (cancelId && cancellable) {
+                            const id = cancelId;
+                            cancelId = 0;
+                            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                                try {
+                                    cancellable.disconnect(id);
+                                } catch {
+                                    // Already disconnected
+                                }
+                                return GLib.SOURCE_REMOVE;
+                            });
+                        }
+                        resolve();
+                    };
+                    if (cancellable) {
+                        if (cancellable.is_cancelled()) {
+                            siblingSawCancel = true;
+                            finish();
+                            return;
+                        }
+                        cancelId = cancellable.connect(() => {
+                            siblingSawCancel = true;
+                            finish();
+                        });
+                    }
+                    timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+                        timerId = 0;
+                        finish();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                });
+
+                if (cancellable?.is_cancelled()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Operation cancelled',
+                    });
+                }
+                GLib.file_set_contents(argv.at(-1), `ROTATED-FF-${idx}`);
+                return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+            };
+
+            const failFastInputs = [];
+            for (let i = 0; i < 8; i++) {
+                const p = GLib.build_filenamev([baseTmp, `ff_${i}.png`]);
+                GLib.file_set_contents(p, `FF-${i}`);
+                failFastInputs.push(p);
+            }
+
+            const ffProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: failFastExec,
+            });
+
+            let ffErr = null;
+            try {
+                await ffProcessor.executeAction(
+                    {action: 'rotate-image', degrees: 180, tool: 'magick'},
+                    failFastInputs
+                );
+            } catch (err) {
+                ffErr = err;
+            }
+            assert(ffErr !== null, 'failFast rotate-image must reject on worker error');
+            assert(ffErr.message.includes('corrupt image header'), `Expected worker error, got: ${ffErr.message}`);
+            assertEqual(siblingSawCancel, true, 'failFast must cancel active sibling workers');
+            assert(
+                startedCount < failFastInputs.length,
+                `failFast must prevent queued items from starting (started ${startedCount}/${failFastInputs.length})`
+            );
+            assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released after failFast');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('FileProcessorService pdf-split preserves natural page order, rejects empty pages, and avoids per-page query_info_async calls', async () => {
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-split-opt-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const pdfPath = GLib.build_filenamev([baseTmp, 'manual.pdf']);
+            GLib.file_set_contents(pdfPath, '%PDF-1.4\n% 12 pages\n');
+
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {
+                detectAsync: async () => ({qpdf: true}),
+            };
+
+            // 1. Natural page ordering + zero per-page query_info_async calls
+            let capturedStageDir = '';
+            const splitExecOk = async argv => {
+                const templatePath = argv.at(-1);
+                const stageDir = GLib.path_get_dirname(templatePath);
+                capturedStageDir = stageDir;
+                const stem = GLib.path_get_basename(templatePath).replace(/\.pdf$/i, '');
+                // Create pages out of numeric order (1..12) plus a non-PDF file to verify filtering
+                for (const pageNum of [10, 2, 12, 1, 11, 3, 9, 4, 8, 5, 7, 6]) {
+                    const outFile = GLib.build_filenamev([stageDir, `${stem}-${pageNum}.pdf`]);
+                    GLib.file_set_contents(outFile, `%PDF-1.4\n% page ${pageNum}\n`);
+                }
+                GLib.file_set_contents(GLib.build_filenamev([stageDir, 'notes.txt']), 'ignore');
+                return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+            };
+
+            const processorOk = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: splitExecOk,
+            });
+
+            let perPageQueryInfoCalls = 0;
+            const origQueryInfo = Gio.File.prototype.query_info_async;
+            Gio.File.prototype.query_info_async = function (attrs, ...rest) {
+                const p = this.get_path?.() ?? '';
+                if (capturedStageDir && p.startsWith(`${capturedStageDir}/`) && p.endsWith('.pdf'))
+                    perPageQueryInfoCalls++;
+                return origQueryInfo.call(this, attrs, ...rest);
+            };
+
+            let splitRes;
+            try {
+                splitRes = await processorOk.executeAction(
+                    {action: 'split-pdf', tool: 'qpdf'},
+                    [pdfPath]
+                );
+            } finally {
+                Gio.File.prototype.query_info_async = origQueryInfo;
+            }
+
+            assertEqual(splitRes.ok, true);
+            assertEqual(perPageQueryInfoCalls, 0, 'pdf-split must not call query_info_async per split page');
+            const expectedDir = GLib.build_filenamev([baseTmp, 'manual_pages']);
+            const expectedOutputs = [];
+            for (let pageNum = 1; pageNum <= 12; pageNum++)
+                expectedOutputs.push(GLib.build_filenamev([expectedDir, `manual_page-${pageNum}.pdf`]));
+            assertDeepEqual(splitRes.outputPaths, expectedOutputs);
+            for (let pageNum = 1; pageNum <= 12; pageNum++) {
+                const content = await readTextFile(splitRes.outputPaths[pageNum - 1]);
+                assert(content.includes(`% page ${pageNum}`), `Page ${pageNum} content mismatch`);
+            }
+
+            // 2. Empty-page rejection: 0-byte generated page rejects before copying or creating target dir
+            const splitExecEmpty = async argv => {
+                const templatePath = argv.at(-1);
+                const stageDir = GLib.path_get_dirname(templatePath);
+                const stem = GLib.path_get_basename(templatePath).replace(/\.pdf$/i, '');
+                GLib.file_set_contents(GLib.build_filenamev([stageDir, `${stem}-1.pdf`]), '%PDF-1.4\n% ok\n');
+                GLib.file_set_contents(GLib.build_filenamev([stageDir, `${stem}-2.pdf`]), '');
+                return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+            };
+
+            const processorEmpty = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: splitExecEmpty,
+            });
+
+            let emptyErr = null;
+            try {
+                await processorEmpty.executeAction(
+                    {action: 'split-pdf', tool: 'qpdf'},
+                    [pdfPath]
+                );
+            } catch (err) {
+                emptyErr = err;
+            }
+            assert(emptyErr !== null, 'pdf-split must reject when any generated page is empty');
+            assert(
+                emptyErr.message.includes('Generated page file is empty') &&
+                emptyErr.message.includes('manual_page-2.pdf'),
+                `Expected empty page error, got: ${emptyErr.message}`
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([baseTmp, 'manual_pages_2'])).query_exists(null),
+                false,
+                'Empty-page failure must not create destination directory or partial outputs'
+            );
+            assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released after pdf-split tests');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
 });
