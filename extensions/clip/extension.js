@@ -17,6 +17,7 @@ import {
     togglePinItem,
     updateClipItemText,
 } from './logic/clipStore.js';
+import {resolveSelectBehavior} from './logic/textTransformLogic.js';
 import {ClipDbusService} from './services/clipDbusService.js';
 import {ClipKeybindingService} from './services/clipKeybindingService.js';
 import {ClipStorageService} from './services/clipStorageService.js';
@@ -81,14 +82,21 @@ export default class NomonClipExtension extends Extension {
             getItems: () => this._items,
             isIncognito: () => this._settings.get_boolean('incognito-mode'),
             isAutoPasteEnabled: () => this._settings.get_boolean('auto-paste'),
-            onSelectItem: async item => {
+            getMaxTextBytes: () => this._settings.get_int('max-text-bytes'),
+            onSelectItem: async (item, options = {}) => {
                 const stripTrailingNewline = this._settings.get_boolean('strip-trailing-newline');
                 const restored = await monitor.restoreToClipboard(item, {stripTrailingNewline});
                 if (!restored) {
                     Main.notifyError('Nomon Clip', 'Failed to restore clipboard entry.');
                     return;
                 }
-                if (this._settings.get_boolean('auto-paste'))
+                const shouldAutoPaste = typeof options?.autoPaste === 'boolean'
+                    ? options.autoPaste
+                    : resolveSelectBehavior({
+                        autoPaste: this._settings.get_boolean('auto-paste'),
+                        shiftPressed: Boolean(options?.invertAutoPaste),
+                    }).autoPaste;
+                if (shouldAutoPaste)
                     virtualPaste.schedulePaste();
             },
             onTogglePin: item => {

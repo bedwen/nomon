@@ -35,6 +35,12 @@ import {
 } from '../logic/clipStore.js';
 import {KIND_ICONS, resolveItemPreviewModel} from '../logic/imagePreview.js';
 import {computePaletteRect} from '../logic/paletteGeometry.js';
+import {
+    QUICK_TEXT_TRANSFORMS,
+    applyTextTransform,
+    formatSelectFooterHint,
+    isTransformableClipKind,
+} from '../logic/textTransformLogic.js';
 
 const CLEAR_CONFIRM_TIMEOUT_MS = 4000;
 const SEARCH_DEBOUNCE_MS = 50;
@@ -141,7 +147,8 @@ export class ClipPaletteView {
      * @param {object} callbacks
      * @param {(query: string) => void} callbacks.onQueryChanged
      * @param {(tab: string) => void} callbacks.onTabChanged
-     * @param {(item: object) => void} callbacks.onSelectItem
+     * @param {(item: object, options?: {invertAutoPaste?: boolean}) => void} callbacks.onSelectItem
+     * @param {() => number} [callbacks.getMaxTextBytes]
      * @param {(item: object) => void} callbacks.onTogglePin
      * @param {(item: object, nextText: string) => object} [callbacks.onUpdateItemText]
      * @param {(item: object) => void} callbacks.onDeleteItem
@@ -176,6 +183,7 @@ export class ClipPaletteView {
         this._lastWorkArea = null;
         this._chipButtons = new Map();
         this._tabButtons = [];
+        this._transformButtons = [];
 
         this._buildActors();
         this._tracker.addCleanup(() => this._destroy());
@@ -415,6 +423,30 @@ export class ClipPaletteView {
         this._detailFeedback.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
         this._detailPanel.add_child(this._detailFeedback);
 
+        // Quick text transform bar (shown in preview mode for text/code/URL items)
+        this._detailTransformBar = new St.BoxLayout({
+            style_class: 'nomon-clip-transform-bar',
+            orientation: Clutter.Orientation.HORIZONTAL,
+            visible: false,
+            x_expand: true,
+        });
+        for (const transform of QUICK_TEXT_TRANSFORMS) {
+            const btn = new St.Button({
+                style_class: 'nomon-clip-transform-btn',
+                accessible_name: transform.accessibleName,
+                label: transform.label,
+                can_focus: true,
+                reactive: true,
+                track_hover: true,
+            });
+            this._tracker.connect(btn, 'clicked', () => {
+                this._applyQuickTransform(transform.id);
+            });
+            this._detailTransformBar.add_child(btn);
+            this._transformButtons.push(btn);
+        }
+        this._detailPanel.add_child(this._detailTransformBar);
+
         // Preview body: scrollable plain-text label (never Pango markup)
         this._detailPreviewScroll = new St.ScrollView({
             style_class: 'nomon-clip-detail-scroll',
@@ -503,37 +535,48 @@ export class ClipPaletteView {
         // Footer hint bar
         const footer = new St.BoxLayout({
             style_class: 'nomon-clip-footer',
+            orientation: Clutter.Orientation.VERTICAL,
+        });
+        const footerPrimaryRow = new St.BoxLayout({
+            style_class: 'nomon-clip-footer-row',
             orientation: Clutter.Orientation.HORIZONTAL,
         });
         this._primaryHint = new St.Label({
             style_class: 'nomon-clip-hint',
-            text: 'Enter Copy',
+            text: formatSelectFooterHint(false),
         });
-        footer.add_child(this._primaryHint);
-        footer.add_child(new St.Label({
+        footerPrimaryRow.add_child(this._primaryHint);
+        footerPrimaryRow.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
             text: 'Ctrl+1-9 Quick',
         }));
-        footer.add_child(new St.Label({
+        footerPrimaryRow.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
             text: 'Ctrl+Space Preview',
         }));
-        footer.add_child(new St.Label({
+        footer.add_child(footerPrimaryRow);
+
+        const footerSecondaryRow = new St.BoxLayout({
+            style_class: 'nomon-clip-footer-row',
+            orientation: Clutter.Orientation.HORIZONTAL,
+        });
+        footerSecondaryRow.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
             text: 'F2 Edit',
         }));
-        footer.add_child(new St.Label({
+        footerSecondaryRow.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
             text: 'Ctrl+P Pin',
         }));
-        footer.add_child(new St.Label({
+        footerSecondaryRow.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
             text: 'Ctrl+Del Del',
         }));
-        footer.add_child(new St.Label({
+        footerSecondaryRow.add_child(new St.Label({
             style_class: 'nomon-clip-hint',
             text: 'Esc Close',
         }));
+        footer.add_child(footerSecondaryRow);
         this._root.add_child(footer);
 
         // Wire signals
@@ -711,6 +754,8 @@ export class ClipPaletteView {
         this._detailCancelBtn.visible = false;
         this._detailSaveBtn.visible = false;
         this._detailEditScroll.visible = false;
+        if (this._detailTransformBar)
+            this._detailTransformBar.visible = isTransformableClipKind(item.kind);
 
         if (item.kind === 'image') {
             this._detailPreviewScroll.visible = false;
@@ -776,6 +821,8 @@ export class ClipPaletteView {
         this._detailEditBtn.visible = false;
         this._detailCancelBtn.visible = true;
         this._detailSaveBtn.visible = true;
+        if (this._detailTransformBar)
+            this._detailTransformBar.visible = false;
         this._detailPreviewScroll.visible = false;
         this._detailImageBox.visible = false;
         this._detailImage.set_style(null);
@@ -806,8 +853,39 @@ export class ClipPaletteView {
         }
         if (this._detailEditScroll)
             this._detailEditScroll.visible = false;
+        if (this._detailTransformBar)
+            this._detailTransformBar.visible = false;
         if (refocusSearch)
             this._focusSearchEntry();
+    }
+
+    _applyQuickTransform(transformId) {
+        if (this._panelMode !== 'preview')
+            return;
+        const item = this._getPanelItem();
+        if (!item || !isTransformableClipKind(item.kind))
+            return;
+
+        this._setClearArmed(false);
+        const maxBytes = this._callbacks.getMaxTextBytes?.();
+        const result = applyTextTransform(item.text ?? '', transformId, {maxBytes});
+        if (!result.ok) {
+            if (result.reason === 'too-large')
+                this._setDetailFeedback('Entry exceeds the maximum text size limit for quick transform.');
+            else if (result.reason === 'empty')
+                this._setDetailFeedback('Transformed text is empty.');
+            else
+                this._setDetailFeedback('Could not transform this clipboard entry.');
+            return;
+        }
+
+        this._setDetailFeedback('');
+        const transformedItem = {
+            ...item,
+            text: result.text,
+            byteSize: result.byteSize,
+        };
+        this._callbacks.onSelectItem?.(transformedItem, {invertAutoPaste: false});
     }
 
     _saveInlineEdit() {
@@ -905,7 +983,7 @@ export class ClipPaletteView {
 
     setAutoPasteLabel(autoPaste) {
         this._autoPaste = Boolean(autoPaste);
-        this._primaryHint.set_text(this._autoPaste ? 'Enter Paste' : 'Enter Copy');
+        this._primaryHint.set_text(formatSelectFooterHint(this._autoPaste));
     }
 
     _scrollTabIntoView(btn) {
@@ -1374,6 +1452,7 @@ export class ClipPaletteView {
         const sym = event.get_key_symbol();
         const state = event.get_state();
         const ctrl = Boolean(state & Clutter.ModifierType.CONTROL_MASK);
+        const shift = Boolean(state & Clutter.ModifierType.SHIFT_MASK);
         const alt = Boolean(state & Clutter.ModifierType.MOD1_MASK);
         const superMod = Boolean(state & Clutter.ModifierType.SUPER_MASK);
 
@@ -1456,7 +1535,7 @@ export class ClipPaletteView {
         if ((sym === Clutter.KEY_Return || sym === Clutter.KEY_KP_Enter) && this._items.length > 0) {
             const item = this._items[this._selectedIndex];
             if (item)
-                this._callbacks.onSelectItem?.(item);
+                this._callbacks.onSelectItem?.(item, {invertAutoPaste: shift});
             return Clutter.EVENT_STOP;
         }
 
@@ -1509,6 +1588,7 @@ export class ClipPaletteView {
         this._detailSaveBtn = null;
         this._detailCloseBtn = null;
         this._detailFeedback = null;
+        this._detailTransformBar = null;
         this._detailPreviewScroll = null;
         this._detailPreviewText = null;
         this._detailImageBox = null;
@@ -1521,6 +1601,7 @@ export class ClipPaletteView {
         this._lastWorkArea = null;
         this._rowActors = [];
         this._tabButtons = [];
+        this._transformButtons = [];
         this._chipButtons.clear();
     }
 }
