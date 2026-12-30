@@ -38,7 +38,7 @@
   {
     "date": "2026-12-30",
     "title": "Touchpad",
-    "description": "Reduced main-thread CPU and memory overhead during high-frequency touchpad gesture framing by using a reusable fixed buffer and zero-copy chunk slicing.",
+    "description": "Reduced main-thread CPU and memory overhead during high-frequency touchpad gesture framing by using a reusable fixed buffer and zero-copy chunk slicing. Added independent 3-finger and 4-finger upward/downward swipe actions alongside pinch-in and pinch-out gesture bindings in zero-root Gesture mode.",
     "pr": 141
   },
   {
