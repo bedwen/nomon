@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Focus",
+    "description": "Reduced GNOME Shell main-thread overhead during active break alerts by caching alert settings, avoiding redundant layout measurements and label writes on every countdown tick, and skipping cleanup on already hidden break views.",
+    "pr": 146
+  },
+  {
+    "date": "2026-12-30",
     "title": "File",
     "description": "Sped up batch image rotation and multi-page PDF splitting with bounded parallel processing and single-pass page validation.",
     "pr": 143
