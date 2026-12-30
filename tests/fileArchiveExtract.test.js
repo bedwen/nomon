@@ -5,6 +5,7 @@
  * in Nomon File.
  */
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
@@ -16,8 +17,10 @@ import {
 } from './harness.js';
 
 import {
+    ensureDirectoryAsync,
     execCommand,
     listDirectory,
+    mapWithConcurrency,
     readTextFile,
     writeTextFile,
 } from '../shared/async.js';
@@ -26,8 +29,11 @@ import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     MAX_ARCHIVE_ENTRIES,
     buildArchiveExtractCommand,
+    buildArchiveInspectCommand,
     buildArchiveListCommand,
+    parseArchiveInspection,
     validateArchiveEntries,
+    validateArchiveInspection,
 } from '../extensions/file/logic/commandBuilder.js';
 import {
     buildExtractOutputDir,
@@ -131,6 +137,127 @@ describe('Nomon File - archive extraction logic', () => {
         );
         const withNice = buildArchiveListCommand('/tmp/a.tar.gz', {tar: true, nice: true});
         assertDeepEqual(withNice.argv, ['nice', '-n', '10', 'tar', '--force-local', '-tf', '/tmp/a.tar.gz']);
+
+        assertDeepEqual(buildArchiveInspectCommand('/tmp/a.zip', tools).argv, ['unzip', '-Z', '--', '/tmp/a.zip']);
+        assertDeepEqual(
+            buildArchiveInspectCommand('/tmp/a.tar.zst', tools).argv,
+            ['tar', '--force-local', '--zstd', '-tvf', '/tmp/a.tar.zst']
+        );
+        assertDeepEqual(
+            buildArchiveInspectCommand('/tmp/a.tar.gz', {tar: true, nice: true}).argv,
+            ['nice', '-n', '10', 'tar', '--force-local', '-tvf', '/tmp/a.tar.gz']
+        );
+        assertDeepEqual(
+            buildArchiveExtractCommand('/tmp/a.zip', '/tmp/out', {...tools, prlimit: true}, {maxExtractBytes: 1048576}).argv,
+            ['prlimit', '--fsize=1048576', '--', 'unzip', '-qq', '-n', '-d', '/tmp/out', '--', '/tmp/a.zip']
+        );
+        assertDeepEqual(
+            buildArchiveExtractCommand('/tmp/a.tar.gz', '/tmp/out', {tar: true, nice: true, prlimit: true}, {maxExtractBytes: 2048}).argv,
+            [
+                'nice', '-n', '10',
+                'prlimit', '--fsize=2048', '--',
+                'tar', '--force-local', '--no-same-owner', '--no-same-permissions', '-xf', '/tmp/a.tar.gz', '-C', '/tmp/out',
+            ]
+        );
+    });
+
+    test('parseArchiveInspection and validateArchiveInspection enforce sizes, entry types, and parseability', () => {
+        const oneMib = 1024 * 1024;
+
+        // unzip -Zt summary-only output
+        const zipSummaryOk = validateArchiveInspection(
+            'unzip',
+            '2 files, 500 bytes uncompressed, 14 bytes compressed:  97.2%\n',
+            {maxExtractBytes: oneMib}
+        );
+        assertEqual(zipSummaryOk.ok, true);
+        assertEqual(zipSummaryOk.totalBytes, 500);
+        assertEqual(zipSummaryOk.entryCount, 2);
+
+        const zipSummaryBomb = validateArchiveInspection(
+            'unzip',
+            '1 file, 16777216 bytes uncompressed, 16310 bytes compressed:  99.9%\n',
+            {maxExtractBytes: oneMib}
+        );
+        assertEqual(zipSummaryBomb.ok, false);
+        assert(zipSummaryBomb.reason.includes('limit'));
+
+        // unzip -Z full listing with regular, directory, unknown-mode regular, and DOS attributes
+        const zipFull = [
+            'Archive:  /tmp/sample.zip',
+            'Zip file size: 441 bytes, number of entries: 3',
+            'drwxr-xr-x  3.0 unx        0 bx stor 26-Dec-30 15:20 dir/',
+            '?rw-------  2.0 unx      500 b- defN 26-Dec-30 15:20 dir/hello world.txt',
+            '-rw-a--     2.0 fat       12 b- stor 80-Jan-01 00:00 dos.txt',
+            '3 files, 512 bytes uncompressed, 40 bytes compressed:  92.2%',
+        ].join('\n');
+        const zipFullOk = validateArchiveInspection('unzip', zipFull, {maxExtractBytes: oneMib});
+        assertEqual(zipFullOk.ok, true);
+        assertEqual(zipFullOk.totalBytes, 512);
+        assertEqual(zipFullOk.entryCount, 3);
+
+        // unzip -Z rejects symlink and FIFO entries before extraction
+        const zipSymlink = [
+            'Archive:  /tmp/sym.zip',
+            'Zip file size: 127 bytes, number of entries: 1',
+            'lrwxrwxrwx  2.0 unx       11 b- stor 80-Jan-01 00:00 evil_link',
+            '1 file, 11 bytes uncompressed, 11 bytes compressed:  0.0%',
+        ].join('\n');
+        const zipSymRes = validateArchiveInspection('unzip', zipSymlink, {maxExtractBytes: oneMib});
+        assertEqual(zipSymRes.ok, false);
+        assert(zipSymRes.reason.includes('symbolic link'));
+
+        const zipFifo = [
+            'Archive:  /tmp/fifo.zip',
+            'Zip file size: 127 bytes, number of entries: 1',
+            'prw-r--r--  2.0 unx        0 b- stor 80-Jan-01 00:00 named_pipe',
+            '1 file, 0 bytes uncompressed, 0 bytes compressed:  0.0%',
+        ].join('\n');
+        const zipFifoRes = validateArchiveInspection('unzip', zipFifo, {maxExtractBytes: oneMib});
+        assertEqual(zipFifoRes.ok, false);
+        assert(zipFifoRes.reason.includes('special file'));
+
+        // tar -tvf output
+        const tarOkOut = [
+            'drwxr-xr-x 0/0               0 2026-12-30 15:19 dir/',
+            '-rw-r--r-- 0/0            1024 2026-12-30 15:19 dir/hello world.txt',
+        ].join('\n');
+        const tarOk = validateArchiveInspection('tar', tarOkOut, {maxExtractBytes: oneMib});
+        assertEqual(tarOk.ok, true);
+        assertEqual(tarOk.totalBytes, 1024);
+        assertEqual(tarOk.entryCount, 2);
+
+        const tarBombOut = '-rw-r--r-- 0/0        16777216 2026-12-30 15:19 zeros.bin\n';
+        const tarBomb = validateArchiveInspection('tar', tarBombOut, {maxExtractBytes: oneMib});
+        assertEqual(tarBomb.ok, false);
+        assert(tarBomb.reason.includes('limit'));
+
+        // tar -tvf rejects symlinks, hardlinks, FIFOs, devices, sockets
+        const tarSym = validateArchiveInspection('tar', 'lrwxrwxrwx 0/0 0 2026-12-30 15:19 evil -> /etc/hosts\n');
+        assertEqual(tarSym.ok, false);
+        assert(tarSym.reason.includes('symbolic link'));
+
+        const tarHard = validateArchiveInspection('tar', 'hrw-r--r-- 0/0 0 2026-12-30 15:19 hard link to a.txt\n');
+        assertEqual(tarHard.ok, false);
+        assert(tarHard.reason.includes('hard link'));
+
+        const tarCharDev = validateArchiveInspection('tar', 'crw-r--r-- 0/0 1,3 2026-12-30 15:19 dev_null\n');
+        assertEqual(tarCharDev.ok, false);
+        assert(tarCharDev.reason.includes('special file'));
+
+        const tarBlkDev = validateArchiveInspection('tar', 'brw-r--r-- 0/0 8,0 2026-12-30 15:19 blk_dev\n');
+        assertEqual(tarBlkDev.ok, false);
+        assert(tarBlkDev.reason.includes('special file'));
+
+        const tarFifo = validateArchiveInspection('tar', 'prw-r--r-- 0/0 0 2026-12-30 15:19 my_fifo\n');
+        assertEqual(tarFifo.ok, false);
+        assert(tarFifo.reason.includes('special file'));
+
+        // Unparseable or empty unzip output must be rejected
+        assertEqual(parseArchiveInspection('unzip', '').ok, false);
+        assertEqual(parseArchiveInspection('unzip', 'garbled output without totals').ok, false);
+        assertEqual(parseArchiveInspection('tar', 'not a valid tar listing line').ok, false);
+        assertEqual(parseArchiveInspection('unknown', '').ok, false);
     });
 });
 
@@ -215,6 +342,270 @@ describe('Nomon File - live safe archive extraction', () => {
             const remaining = await listDirectory(baseTmp);
             assert(!remaining.includes('sym'), 'Failed symlink extraction must not create output directory');
             assertEqual(tracker._cancellables.size, 0);
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('rejects 16 MiB .zip and .tar.gz archive bombs before writing >1 MiB to disk', async () => {
+        const hasPython = (await execCommand(['which', 'python3'])).ok;
+        const hasUnzip = (await execCommand(['which', 'unzip'])).ok;
+        const hasTar = (await execCommand(['which', 'tar'])).ok;
+        if (!hasPython || !hasUnzip || !hasTar)
+            return;
+
+        const {FileProcessorService, cleanupTempDirs} = await import('../extensions/file/services/fileProcessorService.js');
+        const baseTmp = GLib.dir_make_tmp('nomon-file-bomb-test-XXXXXX');
+        const tracker = new ResourceTracker();
+
+        const measureDirBytes = async dirPath => {
+            let total = 0;
+            const walk = async absDir => {
+                let enumerator;
+                try {
+                    enumerator = await Gio.File.new_for_path(absDir).enumerate_children_async(
+                        'standard::name,standard::type,standard::size,standard::is-symlink',
+                        Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                        GLib.PRIORITY_DEFAULT,
+                        null
+                    );
+                } catch {
+                    return;
+                }
+                try {
+                    for (;;) {
+                        const infos = await enumerator.next_files_async(64, GLib.PRIORITY_DEFAULT, null);
+                        if (!infos || infos.length === 0)
+                            break;
+                        for (const info of infos) {
+                            const name = info.get_name();
+                            if (!name || name === '.' || name === '..')
+                                continue;
+                            if (info.get_is_symlink?.())
+                                continue;
+                            const type = info.get_file_type();
+                            if (type === Gio.FileType.DIRECTORY)
+                                await walk(joinPath(absDir, name));
+                            else if (type === Gio.FileType.REGULAR)
+                                total += Math.max(0, info.get_size());
+                        }
+                    }
+                } finally {
+                    await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
+                }
+            };
+            await walk(dirPath);
+            return total;
+        };
+
+        try {
+            const bombZip = joinPath(baseTmp, 'bomb.zip');
+            const bombTarGz = joinPath(baseTmp, 'bomb.tar.gz');
+            const symZip = joinPath(baseTmp, 'sym.zip');
+            const fifoTar = joinPath(baseTmp, 'fifo.tar');
+
+            // Generate small compressed 16 MiB zero-byte bombs and special-entry archives
+            const genScript = [
+                'import io, os, sys, tarfile, zipfile',
+                'bomb_zip, bomb_tgz, sym_zip, fifo_tar = sys.argv[1:5]',
+                'payload = b"\\x00" * (16 * 1024 * 1024)',
+                'with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:',
+                '    zf.writestr("zeros.bin", payload)',
+                'with tarfile.open(bomb_tgz, "w:gz") as tf:',
+                '    ti = tarfile.TarInfo("zeros.bin")',
+                '    ti.size = len(payload)',
+                '    tf.addfile(ti, io.BytesIO(payload))',
+                'with zipfile.ZipFile(sym_zip, "w") as zf:',
+                '    zi = zipfile.ZipInfo("evil_link")',
+                '    zi.create_system = 3',
+                '    zi.external_attr = 0o120777 << 16',
+                '    zf.writestr(zi, "/etc/hosts")',
+                'with tarfile.open(fifo_tar, "w") as tf:',
+                '    ti = tarfile.TarInfo("evil_fifo")',
+                '    ti.type = tarfile.FIFOTYPE',
+                '    tf.addfile(ti)',
+            ].join('\n');
+            const genRes = await execCommand(['python3', '-I', '-c', genScript, bombZip, bombTarGz, symZip, fifoTar]);
+            assert(genRes.ok, `Fixture generation failed: ${genRes.stderr}`);
+
+            const maxExtractBytes = 1 * 1024 * 1024;
+            const fakeDetector = {
+                detectAsync: async () => ({unzip: true, tar: true, zstd: false, nice: false, prlimit: false}),
+            };
+            const processor = new FileProcessorService(tracker, createMockSettings(), fakeDetector);
+
+            // 1. Pre-extraction rejection for both .zip and .tar.gz bombs
+            for (const tc of [
+                {label: 'zip', file: bombZip},
+                {label: 'tar.gz', file: bombTarGz},
+            ]) {
+                const stageDir = joinPath(baseTmp, `stage-${tc.label}`);
+                await ensureDirectoryAsync(stageDir, null, 0o700);
+                const extractDir = joinPath(stageDir, 'extracted');
+                let peakExtractedBytes = 0;
+                const observedEnvs = [];
+                const observedArgvs = [];
+
+                const helpers = {
+                    ensureDirectoryAsync,
+                    listDirectory,
+                    mapWithConcurrency,
+                    execCommand: async (argv, opts = {}) => {
+                        observedArgvs.push(argv);
+                        observedEnvs.push(opts?.env ?? null);
+                        const res = await execCommand(argv, opts);
+                        const bytes = await measureDirBytes(extractDir);
+                        if (bytes > peakExtractedBytes)
+                            peakExtractedBytes = bytes;
+                        return res;
+                    },
+                };
+
+                const cancellable = new Gio.Cancellable();
+                let err = null;
+                try {
+                    await processor._executeSingleInputItem({
+                        action: {action: 'extract-archive'},
+                        itemPath: tc.file,
+                        allInputPaths: [tc.file],
+                        itemStageDir: stageDir,
+                        profileDir: '',
+                        timeoutMs: 30000,
+                        suffix: '_edited',
+                        preferDirect: true,
+                        availableTools: {unzip: true, tar: true, zstd: false, nice: false, prlimit: false},
+                        dirTakenCache: new Map(),
+                        cancellable,
+                        helpers,
+                        maxExtractBytes,
+                    });
+                } catch (e) {
+                    err = e;
+                }
+
+                assert(err && String(err.message).includes('limit'), `Expected size limit error for ${tc.label}, got: ${err}`);
+                assert(
+                    peakExtractedBytes <= maxExtractBytes,
+                    `Expected peak extracted bytes <= ${maxExtractBytes} for ${tc.label}, got ${peakExtractedBytes}`
+                );
+                assertEqual(peakExtractedBytes, 0, `Expected Stage 1 to block ${tc.label} before writing to disk`);
+                assert(
+                    observedEnvs.every(env => env && env.LC_ALL === 'C'),
+                    `Expected LC_ALL=C on Stage 1 inspection for ${tc.label}`
+                );
+                assert(
+                    !observedArgvs.some(argv => argv.includes('-d') || argv.includes('-xf')),
+                    `Expected Stage 2 extraction not to launch for ${tc.label}`
+                );
+            }
+
+            // 2. Stage 1 symlink (.zip) and FIFO (.tar) rejection before Stage 2
+            for (const tc of [
+                {label: 'sym-zip', file: symZip, expectMsg: 'symbolic link'},
+                {label: 'fifo-tar', file: fifoTar, expectMsg: 'special file'},
+            ]) {
+                const stageDir = joinPath(baseTmp, `stage-${tc.label}`);
+                await ensureDirectoryAsync(stageDir, null, 0o700);
+                let stage2Called = false;
+                const helpers = {
+                    ensureDirectoryAsync,
+                    listDirectory,
+                    mapWithConcurrency,
+                    execCommand: async (argv, opts = {}) => {
+                        if (argv.includes('-d') || argv.includes('-xf'))
+                            stage2Called = true;
+                        return execCommand(argv, opts);
+                    },
+                };
+
+                let err = null;
+                try {
+                    await processor._executeSingleInputItem({
+                        action: {action: 'extract-archive'},
+                        itemPath: tc.file,
+                        allInputPaths: [tc.file],
+                        itemStageDir: stageDir,
+                        profileDir: '',
+                        timeoutMs: 30000,
+                        suffix: '_edited',
+                        preferDirect: true,
+                        availableTools: {unzip: true, tar: true, zstd: false, nice: false, prlimit: false},
+                        dirTakenCache: new Map(),
+                        cancellable: new Gio.Cancellable(),
+                        helpers,
+                        maxExtractBytes,
+                    });
+                } catch (e) {
+                    err = e;
+                }
+                assert(
+                    err && String(err.message).includes(tc.expectMsg),
+                    `Expected "${tc.expectMsg}" rejection for ${tc.label}, got: ${err}`
+                );
+                assertEqual(stage2Called, false, `Stage 2 must not run for ${tc.label}`);
+            }
+
+            // 3. Stage 2 runtime enforcement (prlimit --fsize) against spoofed Stage 1 metadata
+            const hasPrlimit = (await execCommand(['which', 'prlimit'])).ok;
+            if (hasPrlimit) {
+                const stageDir = joinPath(baseTmp, 'stage-spoofed-prlimit');
+                await ensureDirectoryAsync(stageDir, null, 0o700);
+                const extractDir = joinPath(stageDir, 'extracted');
+                let peakExtractedBytes = 0;
+
+                const helpers = {
+                    ensureDirectoryAsync,
+                    listDirectory,
+                    mapWithConcurrency,
+                    execCommand: async (argv, opts = {}) => {
+                        // Spoof Stage 1 zip inspection to report 16 bytes so Stage 2 executes
+                        if (argv.includes('-Z')) {
+                            return {
+                                ok: true,
+                                exitStatus: 0,
+                                termSignal: null,
+                                stdout: '1 file, 16 bytes uncompressed, 16 bytes compressed:  0.0%\n',
+                                stderr: '',
+                            };
+                        }
+                        const res = await execCommand(argv, opts);
+                        const bytes = await measureDirBytes(extractDir);
+                        if (bytes > peakExtractedBytes)
+                            peakExtractedBytes = bytes;
+                        return res;
+                    },
+                };
+
+                let err = null;
+                try {
+                    await processor._executeSingleInputItem({
+                        action: {action: 'extract-archive'},
+                        itemPath: bombZip,
+                        allInputPaths: [bombZip],
+                        itemStageDir: stageDir,
+                        profileDir: '',
+                        timeoutMs: 30000,
+                        suffix: '_edited',
+                        preferDirect: true,
+                        availableTools: {unzip: true, tar: true, zstd: false, nice: false, prlimit: true},
+                        dirTakenCache: new Map(),
+                        cancellable: new Gio.Cancellable(),
+                        helpers,
+                        maxExtractBytes,
+                    });
+                } catch (e) {
+                    err = e;
+                }
+
+                assert(err && String(err.message).includes('limit'), `Expected runtime limit error, got: ${err}`);
+                assert(
+                    peakExtractedBytes <= maxExtractBytes,
+                    `Expected prlimit to cap extracted bytes <= ${maxExtractBytes}, got ${peakExtractedBytes}`
+                );
+                const leftover = await listDirectory(stageDir);
+                assert(!leftover.includes('extracted'), 'Expected extractDir cleanup in finally after runtime rejection');
+            }
         } finally {
             tracker.dispose();
             await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());

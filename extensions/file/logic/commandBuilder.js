@@ -830,6 +830,275 @@ export function validateArchiveEntries(entries, {maxEntries = MAX_ARCHIVE_ENTRIE
     return {ok: true, count: nonEmpty.length};
 }
 
+const ZIP_HEADER_ARCHIVE_RE = /^Archive:\s+/;
+const ZIP_HEADER_SUMMARY_RE = /^Zip file size:\s+\d+\s+bytes,\s+number of entries:\s+(\d+)$/;
+const ZIP_TOTALS_RE = /^(\d+)\s+files?,\s+(\d+)\s+bytes\s+uncompressed,\s+\d+\s+bytes\s+compressed:/;
+const ZIP_ENTRY_RE = /^([\-dlhbcps?][rwxstST\-a-zA-Z]{6,9})\s+\d+\.\d+\s+[A-Za-z0-9]{2,4}\s+(\d+)\s+\S+\s+\S+\s+\d{2}-[A-Z][a-z]{2}-\d{2}\s+\d{2}:\d{2}\s(.+)$/;
+const TAR_ENTRY_RE = /^([\-dlhbcps?][rwxstST\-]{9}[+.@]?)\s+.+?\s+(\d+|\d+,\s*\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s(.+)$/;
+
+/**
+ * Formats a byte limit into a readable label for user-facing error messages.
+ *
+ * @param {number} maxBytes
+ * @returns {string}
+ */
+function formatByteLimit(maxBytes) {
+    const mib = 1024 * 1024;
+    if (maxBytes >= mib)
+        return `${Math.round(maxBytes / mib)} MB`;
+    return `${maxBytes} bytes`;
+}
+
+/**
+ * Classifies a POSIX/zipinfo mode prefix character and returns a rejection
+ * reason if the entry type is unsafe (symlink, hardlink, device, FIFO, socket).
+ *
+ * @param {string} modeChar
+ * @param {string} entryName
+ * @param {boolean} allowUnknownRegular
+ * @returns {string|null}
+ */
+function rejectUnsafeEntryMode(modeChar, entryName, allowUnknownRegular) {
+    if (modeChar === '-' || modeChar === 'd' || (allowUnknownRegular && modeChar === '?'))
+        return null;
+    if (modeChar === 'l')
+        return `Archive rejected: symbolic link detected (${entryName}).`;
+    if (modeChar === 'h')
+        return `Archive rejected: hard link detected (${entryName}).`;
+    if (modeChar === 'b' || modeChar === 'c' || modeChar === 'p' || modeChar === 's')
+        return `Archive rejected: special file detected (${entryName}).`;
+    return `Archive rejected: unsupported entry type detected (${entryName}).`;
+}
+
+/**
+ * Parses locale-independent (`LC_ALL=C`) archive inspection output from
+ * `unzip -Zt` / `unzip -Z` or `tar --force-local [--zstd] -tvf` into entry
+ * paths, total uncompressed byte size, and entry-type safety validation.
+ *
+ * @param {'unzip'|'tar'} tool
+ * @param {string} stdout
+ * @returns {{ok: true, totalBytes: number, entryCount: number, entries: string[]|null} | {ok: false, reason: string}}
+ */
+export function parseArchiveInspection(tool, stdout) {
+    if (typeof stdout !== 'string')
+        return {ok: false, reason: 'Unable to parse archive inspection output.'};
+
+    const lines = stdout
+        .split(/\r?\n/)
+        .filter(line => line.length > 0);
+
+    if (tool === 'unzip') {
+        if (lines.length === 0)
+            return {ok: false, reason: 'Unable to determine archive uncompressed size.'};
+
+        let headerEntryCount = null;
+        let sawTotals = false;
+        let totalsCount = 0;
+        let totalsBytes = 0;
+        let entryBytesSum = 0;
+        let sawEntryLines = false;
+        const entries = [];
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+
+            if (line === 'Empty zipfile.') {
+                if (i !== lines.length - 1 || sawEntryLines)
+                    return {ok: false, reason: 'Unable to parse zip archive inspection output.'};
+                return {ok: true, totalBytes: 0, entryCount: 0, entries: []};
+            }
+
+            if (!sawEntryLines && ZIP_HEADER_ARCHIVE_RE.test(line))
+                continue;
+
+            if (!sawEntryLines) {
+                const headerMatch = line.match(ZIP_HEADER_SUMMARY_RE);
+                if (headerMatch) {
+                    headerEntryCount = Number(headerMatch[1]);
+                    if (!Number.isSafeInteger(headerEntryCount) || headerEntryCount < 0)
+                        return {ok: false, reason: 'Unable to parse zip archive entry count.'};
+                    continue;
+                }
+            }
+
+            const totalsMatch = line.match(ZIP_TOTALS_RE);
+            if (totalsMatch) {
+                if (i !== lines.length - 1)
+                    return {ok: false, reason: 'Unexpected trailing output in zip archive inspection.'};
+                totalsCount = Number(totalsMatch[1]);
+                totalsBytes = Number(totalsMatch[2]);
+                if (!Number.isSafeInteger(totalsCount) || totalsCount < 0 ||
+                    !Number.isSafeInteger(totalsBytes) || totalsBytes < 0)
+                    return {ok: false, reason: 'Unable to determine archive uncompressed size.'};
+                sawTotals = true;
+                continue;
+            }
+
+            const entryMatch = line.match(ZIP_ENTRY_RE);
+            if (entryMatch) {
+                sawEntryLines = true;
+                const mode = entryMatch[1];
+                const size = Number(entryMatch[2]);
+                const entryPath = entryMatch[3];
+                const unsafeReason = rejectUnsafeEntryMode(mode[0], entryPath, true);
+                if (unsafeReason)
+                    return {ok: false, reason: unsafeReason};
+                if (!Number.isSafeInteger(size) || size < 0 ||
+                    !Number.isSafeInteger(entryBytesSum + size))
+                    return {ok: false, reason: 'Unable to determine archive uncompressed size.'};
+                entryBytesSum += size;
+                entries.push(entryPath);
+                continue;
+            }
+
+            return {ok: false, reason: 'Unable to parse zip archive inspection output.'};
+        }
+
+        if (!sawTotals)
+            return {ok: false, reason: 'Unable to determine archive uncompressed size.'};
+
+        if (headerEntryCount !== null && headerEntryCount !== totalsCount)
+            return {ok: false, reason: 'Archive inspection entry count mismatch.'};
+
+        if (sawEntryLines && entries.length !== totalsCount)
+            return {ok: false, reason: 'Archive inspection entry count mismatch.'};
+
+        const totalBytes = sawEntryLines ? Math.max(entryBytesSum, totalsBytes) : totalsBytes;
+        return {
+            ok: true,
+            totalBytes,
+            entryCount: totalsCount,
+            entries: sawEntryLines ? entries : null,
+        };
+    }
+
+    if (tool === 'tar') {
+        let totalBytes = 0;
+        const entries = [];
+
+        for (const line of lines) {
+            const match = line.match(TAR_ENTRY_RE);
+            if (!match)
+                return {ok: false, reason: 'Unable to parse tar archive inspection output.'};
+
+            const mode = match[1];
+            const rawSize = match[2];
+            const entryPath = match[3];
+            const unsafeReason = rejectUnsafeEntryMode(mode[0], entryPath, false);
+            if (unsafeReason)
+                return {ok: false, reason: unsafeReason};
+
+            if (!/^\d+$/.test(rawSize))
+                return {ok: false, reason: 'Unable to determine tar archive member size.'};
+
+            const size = Number(rawSize);
+            if (!Number.isSafeInteger(size) || size < 0 ||
+                !Number.isSafeInteger(totalBytes + size))
+                return {ok: false, reason: 'Unable to determine archive uncompressed size.'};
+
+            totalBytes += size;
+            entries.push(entryPath);
+        }
+
+        return {
+            ok: true,
+            totalBytes,
+            entryCount: entries.length,
+            entries,
+        };
+    }
+
+    return {ok: false, reason: `Unsupported archive inspection tool: ${tool}`};
+}
+
+/**
+ * Validates archive inspection output before Stage 2 extraction, enforcing
+ * parseability, entry-type safety, entry count, entry path safety (when
+ * available), and maximum uncompressed byte budget.
+ *
+ * @param {'unzip'|'tar'} tool
+ * @param {string} stdout
+ * @param {object} [options]
+ * @param {number} [options.maxEntries=MAX_ARCHIVE_ENTRIES]
+ * @param {number} [options.maxExtractBytes=DEFAULT_MAX_EXTRACT_BYTES]
+ * @returns {{ok: true, totalBytes: number, entryCount: number, entries: string[]|null} | {ok: false, reason: string}}
+ */
+export function validateArchiveInspection(
+    tool,
+    stdout,
+    {maxEntries = MAX_ARCHIVE_ENTRIES, maxExtractBytes = DEFAULT_MAX_EXTRACT_BYTES} = {}
+) {
+    const entryLimit = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : MAX_ARCHIVE_ENTRIES;
+    const byteLimit = Number.isFinite(maxExtractBytes) && maxExtractBytes > 0
+        ? Math.floor(maxExtractBytes)
+        : DEFAULT_MAX_EXTRACT_BYTES;
+
+    const parsed = parseArchiveInspection(tool, stdout);
+    if (!parsed.ok)
+        return parsed;
+
+    if (parsed.entryCount > entryLimit)
+        return {ok: false, reason: `Archive contains too many entries (${parsed.entryCount} > ${entryLimit}).`};
+
+    if (Array.isArray(parsed.entries)) {
+        const pathCheck = validateArchiveEntries(parsed.entries, {maxEntries: entryLimit});
+        if (!pathCheck.ok)
+            return pathCheck;
+    }
+
+    if (parsed.totalBytes > byteLimit) {
+        return {
+            ok: false,
+            reason: `Archive exceeds maximum extracted size limit (${formatByteLimit(byteLimit)}).`,
+        };
+    }
+
+    return parsed;
+}
+
+/**
+ * Builds an argv command to inspect archive member metadata (modes, sizes,
+ * and totals) without extracting. Intended to run with `LC_ALL=C`.
+ *
+ * @param {string} archivePath
+ * @param {Record<string, boolean>} [availableTools={}]
+ * @returns {{argv: string[], tool: 'unzip'|'tar'}}
+ */
+export function buildArchiveInspectCommand(archivePath, availableTools = {}) {
+    const safePath = assertSafePath(archivePath, 'archivePath');
+    const {ext} = extractFileMetadata(safePath);
+
+    if (ext === 'zip') {
+        if (!availableTools?.unzip)
+            throw new Error('unzip is required to inspect .zip archives.');
+        return {
+            tool: 'unzip',
+            argv: wrapWithNice(['unzip', '-Z', '--', safePath], availableTools),
+        };
+    }
+
+    if (ext === 'tar.zst') {
+        if (!hasTarZstd(availableTools))
+            throw new Error('tar and zstd are required to inspect .tar.zst archives.');
+        return {
+            tool: 'tar',
+            argv: wrapWithNice(['tar', '--force-local', '--zstd', '-tvf', safePath], availableTools),
+        };
+    }
+
+    if (ext === 'tar' || ext === 'tar.gz' || ext === 'tgz' ||
+        ext === 'tar.bz2' || ext === 'tbz2' || ext === 'tar.xz' || ext === 'txz') {
+        if (!availableTools?.tar)
+            throw new Error('tar is required to inspect tar archives.');
+        return {
+            tool: 'tar',
+            argv: wrapWithNice(['tar', '--force-local', '-tvf', safePath], availableTools),
+        };
+    }
+
+    throw new Error(`Unsupported archive format: .${ext || '(none)'}`);
+}
+
 /**
  * Builds an argv command to list archive member paths without extracting.
  *
@@ -873,14 +1142,35 @@ export function buildArchiveListCommand(archivePath, availableTools = {}) {
 }
 
 /**
+ * Wraps an extraction argv with `prlimit --fsize=<bytes> --` when `prlimit`
+ * is available and a positive byte limit is provided.
+ *
+ * @param {string[]} argv
+ * @param {Record<string, boolean>} availableTools
+ * @param {number|null|undefined} maxExtractBytes
+ * @returns {string[]}
+ */
+function wrapWithPrlimitFsize(argv, availableTools, maxExtractBytes) {
+    if (!availableTools?.prlimit)
+        return argv;
+    if (typeof maxExtractBytes !== 'number' || !Number.isFinite(maxExtractBytes) || maxExtractBytes <= 0)
+        return argv;
+    const limitBytes = Math.floor(maxExtractBytes);
+    if (limitBytes <= 0)
+        return argv;
+    return ['prlimit', `--fsize=${limitBytes}`, '--', ...argv];
+}
+
+/**
  * Builds an argv command to extract an archive into an isolated staging directory.
  *
  * @param {string} archivePath
  * @param {string} extractDir
  * @param {Record<string, boolean>} [availableTools={}]
+ * @param {{maxExtractBytes?: number|null}} [options]
  * @returns {{argv: string[], tool: 'unzip'|'tar'}}
  */
-export function buildArchiveExtractCommand(archivePath, extractDir, availableTools = {}) {
+export function buildArchiveExtractCommand(archivePath, extractDir, availableTools = {}, {maxExtractBytes = null} = {}) {
     const safePath = assertSafePath(archivePath, 'archivePath');
     const safeExtractDir = assertSafePath(extractDir, 'extractDir');
     const {ext} = extractFileMetadata(safePath);
@@ -888,22 +1178,28 @@ export function buildArchiveExtractCommand(archivePath, extractDir, availableToo
     if (ext === 'zip') {
         if (!availableTools?.unzip)
             throw new Error('unzip is required to extract .zip archives.');
+        const base = wrapWithPrlimitFsize(
+            ['unzip', '-qq', '-n', '-d', safeExtractDir, '--', safePath],
+            availableTools,
+            maxExtractBytes
+        );
         return {
             tool: 'unzip',
-            argv: wrapWithNice(['unzip', '-qq', '-n', '-d', safeExtractDir, '--', safePath], availableTools),
+            argv: wrapWithNice(base, availableTools),
         };
     }
 
     if (ext === 'tar.zst') {
         if (!hasTarZstd(availableTools))
             throw new Error('tar and zstd are required to extract .tar.zst archives.');
+        const base = wrapWithPrlimitFsize([
+            'tar', '--force-local', '--zstd',
+            '--no-same-owner', '--no-same-permissions',
+            '-xf', safePath, '-C', safeExtractDir,
+        ], availableTools, maxExtractBytes);
         return {
             tool: 'tar',
-            argv: wrapWithNice([
-                'tar', '--force-local', '--zstd',
-                '--no-same-owner', '--no-same-permissions',
-                '-xf', safePath, '-C', safeExtractDir,
-            ], availableTools),
+            argv: wrapWithNice(base, availableTools),
         };
     }
 
@@ -911,13 +1207,14 @@ export function buildArchiveExtractCommand(archivePath, extractDir, availableToo
         ext === 'tar.bz2' || ext === 'tbz2' || ext === 'tar.xz' || ext === 'txz') {
         if (!availableTools?.tar)
             throw new Error('tar is required to extract tar archives.');
+        const base = wrapWithPrlimitFsize([
+            'tar', '--force-local',
+            '--no-same-owner', '--no-same-permissions',
+            '-xf', safePath, '-C', safeExtractDir,
+        ], availableTools, maxExtractBytes);
         return {
             tool: 'tar',
-            argv: wrapWithNice([
-                'tar', '--force-local',
-                '--no-same-owner', '--no-same-permissions',
-                '-xf', safePath, '-C', safeExtractDir,
-            ], availableTools),
+            argv: wrapWithNice(base, availableTools),
         };
     }
 
