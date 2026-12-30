@@ -38,12 +38,14 @@ import {
     MAX_BATCH_FILE_URIS,
     addItemToShelf,
     buildBatchCopyPayload,
+    buildBatchCopyPlan,
     clampSlotCount,
     clearShelfItems,
     collectBatchFileUris,
     deserializeShelfState,
     findOrphanImageFiles,
     formatDropRejectionMessage,
+    formatGnomeCopiedFilesPayload,
     markMissingFiles,
     moveItemToSlot,
     normalizeOverflowPolicy,
@@ -2177,5 +2179,349 @@ describe('Nomon Shelf - batch Send to File and Copy All', () => {
             'extensions/island/extension.js must wire batch shelf callbacks');
         assert(cssSrc.includes('.nomon-island-shelf-action-btn'),
             'Island stylesheet.css must style shelf header batch action buttons');
+    });
+});
+
+describe('Nomon Shelf - Native File Clipboard Copy & AddFromClipboard', () => {
+    test('formatGnomeCopiedFilesPayload formats validated local file:// URIs and filters invalid entries', () => {
+        assertEqual(formatGnomeCopiedFilesPayload([]), '');
+        assertEqual(formatGnomeCopiedFilesPayload(['https://example.com/a.txt', 'file://remote/a.txt']), '');
+
+        const payload = formatGnomeCopiedFilesPayload([
+            'file:///tmp/alpha.txt',
+            'file:///tmp/alpha.txt',
+            'https://example.com/ignored.txt',
+            'file:///tmp/beta%20file.pdf',
+        ]);
+        assertEqual(payload, 'copy\nfile:///tmp/alpha.txt\nfile:///tmp/beta%20file.pdf');
+
+        const cutPayload = formatGnomeCopiedFilesPayload(['file:///tmp/move.txt'], {action: 'cut'});
+        assertEqual(cutPayload, 'cut\nfile:///tmp/move.txt');
+    });
+
+    test('buildBatchCopyPlan selects native file mode for file/image shelves and text fallback for mixed shelves', () => {
+        const resolveImg = name => `/cache/${name}`;
+
+        const fileAndImage = [
+            {id: 'f1', kind: ITEM_KINDS.FILE, uri: 'file:///tmp/doc.pdf', path: '/tmp/doc.pdf', missing: false},
+            {id: 'f2', kind: ITEM_KINDS.FILE, uri: 'file:///tmp/gone.pdf', path: '/tmp/gone.pdf', missing: true},
+            {id: 'i1', kind: ITEM_KINDS.IMAGE, imageFile: 'shot.png', missing: false},
+        ];
+        assertDeepEqual(buildBatchCopyPlan(fileAndImage, resolveImg), {
+            mode: 'files',
+            uris: ['file:///tmp/doc.pdf', 'file:///cache/shot.png'],
+            text: '/tmp/doc.pdf\n/cache/shot.png',
+        });
+
+        const mixed = [
+            ...fileAndImage,
+            {id: 't1', kind: ITEM_KINDS.TEXT, text: 'release notes'},
+        ];
+        assertDeepEqual(buildBatchCopyPlan(mixed, resolveImg), {
+            mode: 'text',
+            uris: [],
+            text: '/tmp/doc.pdf\n/cache/shot.png\nrelease notes',
+        });
+
+        const textOnly = [{id: 't1', kind: ITEM_KINDS.TEXT, text: 'plain note'}];
+        assertDeepEqual(buildBatchCopyPlan(textOnly, resolveImg), {
+            mode: 'text',
+            uris: [],
+            text: 'plain note',
+        });
+
+        const allMissing = [
+            {id: 'f2', kind: ITEM_KINDS.FILE, uri: 'file:///tmp/gone.pdf', path: '/tmp/gone.pdf', missing: true},
+        ];
+        assertDeepEqual(buildBatchCopyPlan(allMissing, resolveImg), {
+            mode: 'empty',
+            uris: [],
+            text: '',
+        });
+        assertDeepEqual(buildBatchCopyPlan([], resolveImg), {
+            mode: 'empty',
+            uris: [],
+            text: '',
+        });
+    });
+
+    test('ShelfManagerService.activateItem and copyAll use setClipboardFiles with safe text fallback', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-native-copy-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            storage.checkFileExistsAsync = async path => ({
+                exists: path !== '/tmp/missing.pdf',
+                isDirectory: false,
+            });
+            const settings = {
+                get_int: key => (key === 'slot-count' ? 6 : 5),
+                get_string: () => 'fifo',
+                get_boolean: key => key !== 'persist-items',
+            };
+
+            let allowNativeFileCopy = true;
+            const copiedFiles = [];
+            const copiedTexts = [];
+            const openedUris = [];
+
+            const manager = new ShelfManagerService(tracker, settings, storage, {
+                setClipboardFiles: uris => {
+                    copiedFiles.push([...uris]);
+                    return allowNativeFileCopy;
+                },
+                setClipboardText: text => copiedTexts.push(text),
+                openLocalUri: uri => openedUris.push(uri),
+            });
+
+            const existingFile = (await manager.addFileUri('file:///tmp/report.pdf')).item;
+            const missingFile = (await manager.addFileUri('file:///tmp/missing.pdf')).item;
+            const validPng = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+            const cachedImg = (await manager.addImageBase64('image/png', GLib.base64_encode(validPng), 'Clip.png')).item;
+
+            // Existing file activation uses native file clipboard copy
+            assertEqual(await manager.activateItem(existingFile.id), true);
+            assertDeepEqual(copiedFiles[0], ['file:///tmp/report.pdf']);
+            assertEqual(copiedTexts.length, 0);
+            assertDeepEqual(openedUris, ['file:///tmp/report.pdf']);
+
+            // Missing file activation preserves plain-text fallback
+            assertEqual(await manager.activateItem(missingFile.id), false);
+            assertEqual(copiedFiles.length, 1);
+            assertEqual(copiedTexts[0], '/tmp/missing.pdf');
+
+            // copyAll on file + cached image shelf uses native file clipboard copy
+            const batchNative = await manager.copyAll();
+            assertDeepEqual(batchNative, {ok: true, count: 2, reason: ''});
+            assertEqual(copiedFiles.length, 2);
+            assertEqual(copiedFiles[1][0], 'file:///tmp/report.pdf');
+            assert(copiedFiles[1][1].startsWith('file://') && copiedFiles[1][1].endsWith(cachedImg.imageFile),
+                'cached image should be included as local file:// URI');
+
+            // When setClipboardFiles fails (returns false), activateItem and copyAll fall back to text
+            allowNativeFileCopy = false;
+            assertEqual(await manager.activateItem(existingFile.id), true);
+            assertEqual(copiedTexts[copiedTexts.length - 1], '/tmp/report.pdf');
+
+            const batchFallback = await manager.copyAll();
+            assertDeepEqual(batchFallback, {ok: true, count: 2, reason: ''});
+            assert(copiedTexts[copiedTexts.length - 1].includes('/tmp/report.pdf'),
+                'copyAll fallback should write newline-separated paths');
+
+            // Adding a text item switches copyAll back to mixed text fallback without calling setClipboardFiles
+            allowNativeFileCopy = true;
+            const fileCallsBeforeMixed = copiedFiles.length;
+            manager.addText('summary note');
+            const batchMixed = await manager.copyAll();
+            assertDeepEqual(batchMixed, {ok: true, count: 3, reason: ''});
+            assertEqual(copiedFiles.length, fileCallsBeforeMixed);
+            assert(copiedTexts[copiedTexts.length - 1].endsWith('\nsummary note'),
+                'mixed shelf copyAll must preserve newline-separated text fallback');
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ShelfManagerService.stageFromClipboard stages file URIs, PNG images, and text with limit enforcement', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-stage-clip-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            storage.checkFileExistsAsync = async () => ({exists: true, isDirectory: false});
+
+            let policy = 'fifo';
+            let slotCount = 4;
+            const notifications = [];
+            let nextPayload = {kind: 'empty'};
+
+            const settings = {
+                get_int: key => (key === 'slot-count' ? slotCount : 1),
+                get_string: () => policy,
+                get_boolean: key => key !== 'persist-items',
+            };
+
+            const manager = new ShelfManagerService(tracker, settings, storage, {
+                onDropRejected: info => notifications.push(info),
+                readClipboardPayload: async () => nextPayload,
+            });
+
+            // 1. Empty clipboard
+            assertDeepEqual(await manager.stageFromClipboard(), {ok: false, count: 0, reason: 'empty'});
+
+            // 2. File URIs (deduplicated)
+            nextPayload = {
+                kind: 'files',
+                uris: ['file:///tmp/one.txt', 'file:///tmp/one.txt', 'file:///tmp/two.txt'],
+            };
+            const fileRes = await manager.stageFromClipboard(0);
+            assertDeepEqual(fileRes, {ok: true, count: 2, reason: ''});
+            assertEqual(manager.getState().items.length, 2);
+            assertEqual(manager.getState().items[0].uri, 'file:///tmp/one.txt');
+            assertEqual(manager.getState().items[1].uri, 'file:///tmp/two.txt');
+
+            // 3. PNG image payload
+            const validPng = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 4, 5, 6, 7]);
+            nextPayload = {kind: 'image', mimeType: 'image/png', bytes: validPng, label: 'Screenshot.png'};
+            const imgRes = await manager.stageFromClipboard(-1);
+            assertDeepEqual(imgRes, {ok: true, count: 1, reason: ''});
+            const imgItem = manager.getState().items.find(i => i.kind === ITEM_KINDS.IMAGE);
+            assert(imgItem !== undefined, 'PNG clipboard payload should create an image shelf item');
+            assertEqual(Gio.File.new_for_path(storage.getImagePath(imgItem.imageFile)).query_exists(null), true);
+
+            // 4. Plain UTF-8 text payload
+            nextPayload = {kind: 'text', text: 'staged from clipboard'};
+            const textRes = await manager.stageFromClipboard(-1);
+            assertDeepEqual(textRes, {ok: true, count: 1, reason: ''});
+            assertEqual(manager.getState().items.length, 4);
+
+            // 5. Oversized image/text clipboard payloads trigger rejection notification
+            nextPayload = {kind: 'image-too-large'};
+            assertDeepEqual(await manager.stageFromClipboard(), {ok: false, count: 0, reason: 'image-too-large'});
+            nextPayload = {kind: 'text-too-large'};
+            assertDeepEqual(await manager.stageFromClipboard(), {ok: false, count: 0, reason: 'text-too-large'});
+            assert(notifications.some(n => n.reason === 'image-too-large'), 'should notify on oversized image');
+            assert(notifications.some(n => n.reason === 'text-too-large'), 'should notify on oversized text');
+
+            // 6. Reject policy enforced when shelf is full
+            policy = 'reject';
+            slotCount = 3;
+            const rejectManager = new ShelfManagerService(tracker, settings, storage, {
+                readClipboardPayload: async () => ({kind: 'text', text: 'overflow'}),
+            });
+            rejectManager.addText('a');
+            rejectManager.addText('b');
+            rejectManager.addText('c');
+            assertDeepEqual(await rejectManager.stageFromClipboard(), {ok: false, count: 0, reason: 'full'});
+
+            // 7. Unavailable clipboard callback and cancelled cancellable
+            const noClipManager = new ShelfManagerService(tracker, settings, storage);
+            assertDeepEqual(await noClipManager.stageFromClipboard(), {
+                ok: false,
+                count: 0,
+                reason: 'clipboard-unavailable',
+            });
+            const cancelled = new Gio.Cancellable();
+            cancelled.cancel();
+            assertDeepEqual(await manager.stageFromClipboard(-1, cancelled), {
+                ok: false,
+                count: 0,
+                reason: 'cancelled',
+            });
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ShelfDbusService enforces local-sender gate and rate limiting on AddFromClipboardAsync', async () => {
+        const tracker = new ResourceTracker();
+        try {
+            let fakeNow = 1000;
+            const receivedSlots = [];
+            const pendingResolvers = [];
+
+            const dbus = new ShelfDbusService(tracker, {
+                autoExport: false,
+                maxConcurrentMutations: 1,
+                maxMutationsPerWindow: 2,
+                rateWindowMs: 500,
+                nowMs: () => fakeNow,
+                getLocalUniqueName: () => ':1.100',
+                onAddFromClipboard: slotIndex => {
+                    receivedSlots.push(slotIndex);
+                    return new Promise(resolve => {
+                        pendingResolvers.push(() => resolve({ok: true, count: 1, reason: ''}));
+                    });
+                },
+            });
+
+            const invoke = (slotIndex, sender) => new Promise(resolve => {
+                dbus._impl.AddFromClipboardAsync([slotIndex], {
+                    get_sender: () => sender,
+                    return_value: variant => resolve(JSON.parse(variant.deepUnpack()[0])),
+                });
+            });
+
+            // Remote or null sender is rejected
+            assertDeepEqual(await invoke(-1, ':1.999'), {ok: false, count: 0, reason: 'unauthorized'});
+            assertDeepEqual(await invoke(0, null), {ok: false, count: 0, reason: 'unauthorized'});
+            assertEqual(receivedSlots.length, 0);
+
+            // Local sender enters async mutation; concurrent second call is rate-limited
+            const firstPromise = invoke(2, ':1.100');
+            const secondPromise = invoke(-1, ':1.100');
+            assertDeepEqual(await secondPromise, {ok: false, count: 0, reason: 'rate-limited'});
+
+            await Promise.resolve();
+            assertEqual(pendingResolvers.length, 1);
+            pendingResolvers.shift()();
+            assertDeepEqual(await firstPromise, {ok: true, count: 1, reason: ''});
+            assertDeepEqual(receivedSlots, [2]);
+            await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+
+            // 2nd call in window succeeds; 3rd is rate-limited until window advances
+            const thirdPromise = invoke(-1, ':1.100');
+            await Promise.resolve();
+            pendingResolvers.shift()();
+            assertDeepEqual(await thirdPromise, {ok: true, count: 1, reason: ''});
+            await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+
+            assertDeepEqual(await invoke(-1, ':1.100'), {ok: false, count: 0, reason: 'rate-limited'});
+
+            fakeNow += 600;
+            const afterWindowPromise = invoke(1, ':1.100');
+            await Promise.resolve();
+            pendingResolvers.shift()();
+            assertDeepEqual(await afterWindowPromise, {ok: true, count: 1, reason: ''});
+            assertDeepEqual(receivedSlots, [2, -1, 1]);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('Shelf and Island source contracts wire native file copy, async clipboard read, Paste button, and Ctrl+V', () => {
+        const shelfExtSrc = readRepoFile('extensions', 'shelf', 'extension.js');
+        const islandSvcSrc = readRepoFile('extensions', 'island', 'services', 'shelfExtensionService.js');
+        const sectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        const islandExtSrc = readRepoFile('extensions', 'island', 'extension.js');
+
+        assert(
+            shelfExtSrc.includes('setClipboardFiles') &&
+            shelfExtSrc.includes("'x-special/gnome-copied-files'") &&
+            shelfExtSrc.includes('clipboard.set_content(') &&
+            shelfExtSrc.includes('clipboard.set_text('),
+            'extensions/shelf/extension.js must define setClipboardFiles with set_content and set_text fallback'
+        );
+        assert(
+            shelfExtSrc.includes('readClipboardPayloadAsync') &&
+            shelfExtSrc.includes('text/uri-list') &&
+            shelfExtSrc.includes('image/png'),
+            'extensions/shelf/extension.js must define async readClipboardPayloadAsync for files, PNG images, and text'
+        );
+        assert(
+            islandSvcSrc.includes('addFromClipboard(') &&
+            islandSvcSrc.includes("'AddFromClipboard'") &&
+            !/^\s*import\b.*extensions\/shelf/m.test(islandSvcSrc),
+            'ShelfExtensionService must call AddFromClipboard over D-Bus without importing from extensions/shelf/'
+        );
+        assert(
+            sectionSrc.includes('_pasteBtn') &&
+            sectionSrc.includes("label: 'Paste'") &&
+            sectionSrc.includes('accessible_name:') &&
+            sectionSrc.includes('Clutter.KEY_v') &&
+            sectionSrc.includes('key-press-event'),
+            'ShelfSectionView must render accessible Paste button and handle Ctrl+V'
+        );
+        assert(
+            islandExtSrc.includes('onAddFromClipboard'),
+            'extensions/island/extension.js must wire onAddFromClipboard'
+        );
     });
 });

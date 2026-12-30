@@ -43,6 +43,10 @@ const DBUS_INTERFACE_XML = `
       <arg name="slotIndex" type="i" direction="in"/>
       <arg name="resultJson" type="s" direction="out"/>
     </method>
+    <method name="AddFromClipboard">
+      <arg name="slotIndex" type="i" direction="in"/>
+      <arg name="resultJson" type="s" direction="out"/>
+    </method>
     <method name="RemoveItem">
       <arg name="id" type="s" direction="in"/>
       <arg name="ok" type="b" direction="out"/>
@@ -88,6 +92,7 @@ export class ShelfDbusService {
         onAddFileUri,
         onAddText,
         onAddImageBase64,
+        onAddFromClipboard,
         onRemoveItem,
         onTogglePin,
         onMoveItem,
@@ -111,6 +116,7 @@ export class ShelfDbusService {
         this._onAddFileUri = onAddFileUri;
         this._onAddText = onAddText;
         this._onAddImageBase64 = onAddImageBase64;
+        this._onAddFromClipboard = onAddFromClipboard;
         this._onRemoveItem = onRemoveItem;
         this._onTogglePin = onTogglePin;
         this._onMoveItem = onMoveItem;
@@ -174,6 +180,7 @@ export class ShelfDbusService {
             this._onAddFileUri = null;
             this._onAddText = null;
             this._onAddImageBase64 = null;
+            this._onAddFromClipboard = null;
             this._onRemoveItem = null;
             this._onTogglePin = null;
             this._onMoveItem = null;
@@ -292,6 +299,18 @@ export class ShelfDbusService {
                     res => this._replyJson(invocation, res),
                     () => this._replyJson(invocation, {ok: false, reason: 'error'}),
                     () => this._replyJson(invocation, {ok: false, reason: 'rate-limited'})
+                );
+            },
+            AddFromClipboardAsync: ([slotIndex], invocation) => {
+                if (!this._isLocalShellSender(invocation)) {
+                    this._replyJson(invocation, {ok: false, count: 0, reason: 'unauthorized'});
+                    return;
+                }
+                this._runAsyncMutation(
+                    () => this._onAddFromClipboard?.(slotIndex),
+                    res => this._replyJson(invocation, res ?? {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'rate-limited'})
                 );
             },
             RemoveItem: id => {
