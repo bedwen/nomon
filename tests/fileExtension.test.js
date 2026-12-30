@@ -50,6 +50,8 @@ import {
     buildPdfRotate,
     buildPdfSplit,
     buildStripMetadata,
+    buildVideoCompress,
+    buildVideoMute,
 } from '../extensions/file/logic/commandBuilder.js';
 import {
     buildOutputPath,
@@ -3035,6 +3037,384 @@ describe('Nomon File - Batch Processing, Cancellation, Drop Coords/HiDPI & Error
                 'Empty-page failure must not create destination directory or partial outputs'
             );
             assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released after pdf-split tests');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('video compression presets, stream-copy mute, and WAV extraction capabilities and argv builders', () => {
+        const ALL_TOOLS = {
+            ffmpeg: true,
+            nice: true,
+        };
+
+        // 1. classifyFiles exposes allVideos accurately
+        assertEqual(classifyFiles([]).allVideos, false);
+        assertEqual(classifyFiles(['/media/clip.mp4', '/media/demo.mkv']).allVideos, true);
+        assertEqual(classifyFiles(['/media/clip.mp4', '/media/song.mp3']).allVideos, false);
+        assertEqual(classifyFiles(['/media/song.flac']).allVideos, false);
+
+        // 2. buildMenuSlices for video selection with ffmpeg available
+        const videoSlices = buildMenuSlices(['/media/capture.mkv'], ALL_TOOLS, {
+            videoCompressPreset: '1080p',
+        });
+        const compressSlice = videoSlices.find(s => s.id === 'compress');
+        assertEqual(compressSlice.enabled, true);
+        assertEqual(compressSlice.missingPackage, null);
+        assertDeepEqual(
+            compressSlice.subActions.map(s => ({
+                label: s.label,
+                action: s.action,
+                preset: s.preset,
+                targetExt: s.targetExt,
+                tool: s.tool,
+                enabled: s.enabled,
+            })),
+            [
+                {label: '1080p', action: 'compress-video', preset: '1080p', targetExt: 'mp4', tool: 'ffmpeg', enabled: true},
+                {label: '720p', action: 'compress-video', preset: '720p', targetExt: 'mp4', tool: 'ffmpeg', enabled: true},
+                {label: 'Small', action: 'compress-video', preset: 'small', targetExt: 'mp4', tool: 'ffmpeg', enabled: true},
+            ]
+        );
+        assertDeepEqual(compressSlice.directAction, {
+            id: 'compress-video-1080p',
+            label: 'Compress',
+            action: 'compress-video',
+            preset: '1080p',
+            targetExt: 'mp4',
+            tool: 'ffmpeg',
+            enabled: true,
+        });
+
+        // Default videoCompressPreset falls back to 720p
+        const defaultVideoCompress = buildMenuSlices(['/media/capture.mp4'], ALL_TOOLS).find(s => s.id === 'compress');
+        assertEqual(defaultVideoCompress.directAction.preset, '720p');
+        assertEqual(defaultVideoCompress.directAction.targetExt, 'mp4');
+
+        // Convert slice for video includes WAV and Mute
+        const videoConvert = videoSlices.find(s => s.id === 'convert');
+        assertEqual(videoConvert.enabled, true);
+        const wavSub = videoConvert.subActions.find(s => s.targetExt === 'wav');
+        assert(Boolean(wavSub), 'Convert slice must include WAV for video files');
+        assertEqual(wavSub.label, 'WAV');
+        assertEqual(wavSub.action, 'convert');
+        assertEqual(wavSub.tool, 'ffmpeg');
+        assertEqual(wavSub.enabled, true);
+
+        const muteSub = videoConvert.subActions.find(s => s.action === 'mute-video');
+        assert(Boolean(muteSub), 'Convert slice must include Mute for video files');
+        assertEqual(muteSub.label, 'Mute');
+        assertEqual(muteSub.tool, 'ffmpeg');
+        assertEqual(muteSub.enabled, true);
+
+        // 3. Audio selection includes WAV, omits Mute, and disables Compress with Image/PDF/Video only
+        const audioSlices = buildMenuSlices(['/media/track.flac'], ALL_TOOLS);
+        const audioConvert = audioSlices.find(s => s.id === 'convert');
+        assert(audioConvert.subActions.some(s => s.action === 'convert' && s.targetExt === 'wav'));
+        assert(!audioConvert.subActions.some(s => s.action === 'mute-video'));
+
+        const audioCompress = audioSlices.find(s => s.id === 'compress');
+        assertEqual(audioCompress.enabled, false);
+        assertEqual(audioCompress.missingPackage, 'Image/PDF/Video only');
+        assertEqual(audioCompress.directAction, null);
+        assert(
+            formatMissingToolMessage({label: 'Compress', missingPackage: 'Image/PDF/Video only'})
+                .includes('image, PDF, and video'),
+            'Image/PDF/Video only message must be clear and user-friendly'
+        );
+
+        // 4. Missing ffmpeg disables Compress, WAV, and Mute with missingPackage: 'ffmpeg'
+        const noFfmpegSlices = buildMenuSlices(['/media/capture.mp4'], {});
+        const noFfmpegCompress = noFfmpegSlices.find(s => s.id === 'compress');
+        assertEqual(noFfmpegCompress.enabled, false);
+        assertEqual(noFfmpegCompress.missingPackage, 'ffmpeg');
+        assertEqual(noFfmpegCompress.directAction, null);
+        assert(noFfmpegCompress.subActions.every(s => !s.enabled && s.missingPackage === 'ffmpeg'));
+
+        const noFfmpegConvert = noFfmpegSlices.find(s => s.id === 'convert');
+        assertEqual(noFfmpegConvert.enabled, false);
+        assertEqual(noFfmpegConvert.missingPackage, 'ffmpeg');
+        assertEqual(noFfmpegConvert.subActions.find(s => s.targetExt === 'wav').missingPackage, 'ffmpeg');
+        assertEqual(noFfmpegConvert.subActions.find(s => s.action === 'mute-video').missingPackage, 'ffmpeg');
+
+        // 5. buildVideoCompress argv verification across all presets
+        for (const [preset, expectedHeight, expectedCrf] of [
+            ['1080p', '1080', '23'],
+            ['720p', '720', '26'],
+            ['small', '480', '30'],
+        ]) {
+            const plan = buildVideoCompress({
+                inputPath: '/tmp/recording.mkv',
+                stagingOut: '/tmp/stage/output.mp4',
+                preset,
+                availableTools: ALL_TOOLS,
+            });
+            assertEqual(plan.strategy, 'argv');
+            assertEqual(plan.tool, 'ffmpeg');
+            assertEqual(plan.expectedOutput, '/tmp/stage/output.mp4');
+            assertEqual(plan.argv[0], 'nice');
+            assert(plan.argv.includes('-nostdin'));
+            assert(plan.argv.includes('-hide_banner'));
+            assert(plan.argv.includes('-loglevel') && plan.argv.includes('error'));
+            assert(plan.argv.includes('-y'));
+            const protoIdx = plan.argv.indexOf('-protocol_whitelist');
+            const inputIdx = plan.argv.indexOf('-i');
+            assert(protoIdx !== -1 && plan.argv[protoIdx + 1] === 'file');
+            assert(protoIdx < inputIdx, '-protocol_whitelist file must precede -i in buildVideoCompress');
+            const vfIdx = plan.argv.indexOf('-vf');
+            assert(vfIdx !== -1, 'buildVideoCompress must specify a -vf scale filter');
+            const vf = plan.argv[vfIdx + 1];
+            assert(vf.includes('scale=-2:'), 'scale filter must preserve aspect ratio with even width (-2)');
+            assert(vf.includes(`min(${expectedHeight},trunc(ih/2)*2)`), `scale filter must cap height at ${expectedHeight} without upscaling and keep even height`);
+            assert(plan.argv.includes('libx264'));
+            assert(plan.argv.includes('-preset') && plan.argv.includes('fast'));
+            assertEqual(plan.argv[plan.argv.indexOf('-crf') + 1], expectedCrf);
+            assert(plan.argv.includes('aac'));
+            assert(plan.argv.includes('-movflags') && plan.argv.includes('+faststart'));
+            assertEqual(plan.argv.at(-1), '/tmp/stage/output.mp4');
+        }
+
+        // Default preset when omitted is 720p
+        const defaultComp = buildVideoCompress({
+            inputPath: '/tmp/recording.mp4',
+            stagingOut: '/tmp/stage/output.mp4',
+            availableTools: {ffmpeg: true},
+        });
+        assertEqual(defaultComp.argv[0], 'ffmpeg');
+        assert(defaultComp.argv[defaultComp.argv.indexOf('-vf') + 1].includes('min(720,trunc(ih/2)*2)'));
+
+        // Invalid preset and missing ffmpeg errors
+        assertThrows(() => buildVideoCompress({
+            inputPath: '/tmp/recording.mp4',
+            stagingOut: '/tmp/stage/output.mp4',
+            preset: '4k',
+            availableTools: ALL_TOOLS,
+        }), 'Unsupported video compression preset');
+        assertThrows(() => buildVideoCompress({
+            inputPath: '/tmp/recording.mp4',
+            stagingOut: '/tmp/stage/output.mp4',
+            preset: '',
+            availableTools: ALL_TOOLS,
+        }), 'Unsupported video compression preset');
+        assertThrows(() => buildVideoCompress({
+            inputPath: '/tmp/recording.mp4',
+            stagingOut: '/tmp/stage/output.mp4',
+            preset: '720p',
+            availableTools: {},
+        }), 'FFmpeg is not installed');
+        assertThrows(() => buildVideoCompress({
+            inputPath: '/tmp/../escape.mp4',
+            stagingOut: '/tmp/stage/output.mp4',
+            preset: '720p',
+            availableTools: ALL_TOOLS,
+        }), 'parent directory traversal');
+
+        // 6. buildVideoMute argv verification & error handling
+        const mutePlan = buildVideoMute({
+            inputPath: '/tmp/clip.mkv',
+            stagingOut: '/tmp/stage/output.mkv',
+            availableTools: ALL_TOOLS,
+        });
+        assertEqual(mutePlan.strategy, 'argv');
+        assertEqual(mutePlan.tool, 'ffmpeg');
+        assertEqual(mutePlan.argv[0], 'nice');
+        const muteProtoIdx = mutePlan.argv.indexOf('-protocol_whitelist');
+        const muteInputIdx = mutePlan.argv.indexOf('-i');
+        assert(muteProtoIdx !== -1 && mutePlan.argv[muteProtoIdx + 1] === 'file');
+        assert(muteProtoIdx < muteInputIdx, '-protocol_whitelist file must precede -i in buildVideoMute');
+        assertEqual(mutePlan.argv[mutePlan.argv.indexOf('-c:v') + 1], 'copy');
+        assert(mutePlan.argv.includes('-an'));
+        assertEqual(mutePlan.argv.at(-1), '/tmp/stage/output.mkv');
+
+        assertThrows(() => buildVideoMute({
+            inputPath: '/tmp/clip.mkv',
+            stagingOut: '/tmp/stage/output.mkv',
+            availableTools: {},
+        }), 'FFmpeg is not installed');
+
+        // 7. buildMediaConvert WAV argv verification & missing ffmpeg
+        const wavPlan = buildMediaConvert({
+            inputPath: '/tmp/clip.mp4',
+            stagingOut: '/tmp/stage/output.wav',
+            targetExt: 'wav',
+            availableTools: ALL_TOOLS,
+        });
+        assertEqual(wavPlan.strategy, 'argv');
+        assertEqual(wavPlan.tool, 'ffmpeg');
+        const wavProtoIdx = wavPlan.argv.indexOf('-protocol_whitelist');
+        const wavInputIdx = wavPlan.argv.indexOf('-i');
+        assert(wavProtoIdx !== -1 && wavPlan.argv[wavProtoIdx + 1] === 'file');
+        assert(wavProtoIdx < wavInputIdx, '-protocol_whitelist file must precede -i in WAV convert');
+        assert(wavPlan.argv.includes('-vn'));
+        assertEqual(wavPlan.argv[wavPlan.argv.indexOf('-c:a') + 1], 'pcm_s16le');
+        assertEqual(wavPlan.argv.at(-1), '/tmp/stage/output.wav');
+
+        assertThrows(() => buildMediaConvert({
+            inputPath: '/tmp/clip.mp4',
+            stagingOut: '/tmp/stage/output.wav',
+            targetExt: 'wav',
+            availableTools: {},
+        }), 'FFmpeg is not installed');
+
+        // 8. buildActionPlan dispatches compress-video, mute-video, and wav convert cleanly
+        const dispatchedCompress = buildActionPlan({
+            action: {action: 'compress-video', preset: 'small', targetExt: 'mp4'},
+            inputPaths: ['/tmp/clip.mov'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.mp4',
+            availableTools: ALL_TOOLS,
+        });
+        assert(dispatchedCompress.argv.includes('libx264'));
+        assert(dispatchedCompress.argv[dispatchedCompress.argv.indexOf('-vf') + 1].includes('min(480,trunc(ih/2)*2)'));
+
+        const dispatchedMute = buildActionPlan({
+            action: {action: 'mute-video'},
+            inputPaths: ['/tmp/clip.mov'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.mov',
+            availableTools: ALL_TOOLS,
+        });
+        assert(dispatchedMute.argv.includes('-an') && dispatchedMute.argv.includes('copy'));
+
+        const dispatchedWav = buildActionPlan({
+            action: {action: 'convert', targetExt: 'wav'},
+            inputPaths: ['/tmp/clip.mov'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.wav',
+            availableTools: ALL_TOOLS,
+        });
+        assert(dispatchedWav.argv.includes('pcm_s16le'));
+
+        assertThrows(() => buildActionPlan({
+            action: {action: 'compress-video', preset: 'invalid'},
+            inputPaths: ['/tmp/clip.mov'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.mp4',
+            availableTools: ALL_TOOLS,
+        }), 'Unsupported video compression preset');
+    });
+
+    test('FileProcessorService runs compress-video, mute-video, and wav convert safely with staging cleanup', async () => {
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-video-proc-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const mkvPath = GLib.build_filenamev([baseTmp, 'capture.mkv']);
+            GLib.file_set_contents(mkvPath, 'ORIGINAL-MKV-BYTES');
+
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {
+                detectAsync: async () => ({ffmpeg: true}),
+            };
+
+            const seenStageDirs = [];
+            const mockExec = async argv => {
+                const outPath = argv.at(-1);
+                seenStageDirs.push(GLib.path_get_dirname(outPath));
+                GLib.file_set_contents(outPath, `PROCESSED:${argv.join(' ')}`);
+                return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+            };
+
+            const processor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: mockExec,
+            });
+
+            // 1. compress-video produces .mp4 without modifying original .mkv
+            const compRes = await processor.executeAction(
+                {action: 'compress-video', preset: '720p', targetExt: 'mp4', tool: 'ffmpeg'},
+                [mkvPath]
+            );
+            assertEqual(compRes.ok, true);
+            assertDeepEqual(compRes.outputPaths, [GLib.build_filenamev([baseTmp, 'capture_edited.mp4'])]);
+            assertEqual(isSafeOutputPath(compRes.outputPaths[0], [mkvPath]), true);
+            assertEqual(await readTextFile(mkvPath), 'ORIGINAL-MKV-BYTES');
+            assert((await readTextFile(compRes.outputPaths[0])).includes('libx264'));
+
+            // 2. mute-video preserves source .mkv extension without modifying original
+            const muteRes = await processor.executeAction(
+                {action: 'mute-video', tool: 'ffmpeg'},
+                [mkvPath]
+            );
+            assertEqual(muteRes.ok, true);
+            assertDeepEqual(muteRes.outputPaths, [GLib.build_filenamev([baseTmp, 'capture_edited.mkv'])]);
+            assertEqual(isSafeOutputPath(muteRes.outputPaths[0], [mkvPath]), true);
+            assertEqual(await readTextFile(mkvPath), 'ORIGINAL-MKV-BYTES');
+            assert((await readTextFile(muteRes.outputPaths[0])).includes('-c:v copy -an'));
+
+            // 3. convert to WAV produces .wav without modifying original
+            const wavRes = await processor.executeAction(
+                {action: 'convert', targetExt: 'wav', tool: 'ffmpeg'},
+                [mkvPath]
+            );
+            assertEqual(wavRes.ok, true);
+            assertDeepEqual(wavRes.outputPaths, [GLib.build_filenamev([baseTmp, 'capture.wav'])]);
+            assertEqual(isSafeOutputPath(wavRes.outputPaths[0], [mkvPath]), true);
+            assert((await readTextFile(wavRes.outputPaths[0])).includes('pcm_s16le'));
+
+            // All staging directories were cleaned up
+            for (const stageDir of seenStageDirs) {
+                assertEqual(
+                    Gio.File.new_for_path(stageDir).query_exists(null),
+                    false,
+                    `Staging directory must be cleaned up: ${stageDir}`
+                );
+            }
+
+            // 4. Cancellation during compress-video cleans up /tmp staging dir and leaves no partial output
+            let cancelledStageDir = '';
+            const cancelCancellable = new Gio.Cancellable();
+            const cancelProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: async (argv, {cancellable}) => {
+                    cancelledStageDir = GLib.path_get_dirname(argv.at(-1));
+                    GLib.file_set_contents(argv.at(-1), 'PARTIAL');
+                    cancelCancellable.cancel();
+                    if (cancellable?.is_cancelled()) {
+                        throw new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Operation cancelled',
+                        });
+                    }
+                    return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                },
+            });
+
+            let cancelErr = null;
+            try {
+                await cancelProcessor.executeAction(
+                    {action: 'compress-video', preset: 'small', targetExt: 'mp4', tool: 'ffmpeg'},
+                    [mkvPath],
+                    {cancellable: cancelCancellable}
+                );
+            } catch (err) {
+                cancelErr = err;
+            }
+            assert(cancelErr !== null, 'Cancelled compress-video must reject');
+            assert(Boolean(cancelledStageDir), 'Expected staging dir to be created before cancellation');
+            assertEqual(
+                Gio.File.new_for_path(cancelledStageDir).query_exists(null),
+                false,
+                'Cancelled compress-video must clean up staging directory'
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([baseTmp, 'capture_edited_2.mp4'])).query_exists(null),
+                false,
+                'Cancelled compress-video must not copy partial output'
+            );
+            assertEqual(await readTextFile(mkvPath), 'ORIGINAL-MKV-BYTES');
+            assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released');
         } finally {
             tracker.dispose();
             await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());

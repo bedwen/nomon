@@ -64,6 +64,16 @@
       <summary>Default PDF compression preset</summary>
       <description>Ghostscript PDFSETTINGS preset used when compressing PDF documents.</description>
     </key>
+    <key name="video-compress-preset" type="s">
+      <choices>
+        <choice value="1080p"/>
+        <choice value="720p"/>
+        <choice value="small"/>
+      </choices>
+      <default>'720p'</default>
+      <summary>Default video compression preset</summary>
+      <description>FFmpeg video compression preset used when clicking the Compress slice on video files (1080p, 720p, or small).</description>
+    </key>
     <key name="nautilus-integration-enabled" type="b">
       <default>false</default>
       <summary>Enable Files script integration</summary>

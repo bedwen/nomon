@@ -33,6 +33,12 @@ const PDF_PRESETS = [
     {id: 'printer', label: 'Printer (high quality 300 dpi)'},
 ];
 
+const VIDEO_PRESETS = [
+    {id: '1080p', label: '1080p (high quality)'},
+    {id: '720p', label: '720p (balanced)'},
+    {id: 'small', label: 'Small (480p compact)'},
+];
+
 const TOGGLE_SHORTCUT_KEY = 'toggle-file-shortcut';
 
 const RESET_KEYS = [
@@ -45,6 +51,7 @@ const RESET_KEYS = [
     'max-file-size-mb',
     'image-resize-preset',
     'pdf-compress-preset',
+    'video-compress-preset',
     'nautilus-integration-enabled',
     'notify-tool-updates',
 ];
@@ -202,6 +209,16 @@ export default class NomonFilePreferences extends ExtensionPreferences {
             'Default PDF compress preset',
             'Ghostscript PDFSETTINGS quality preset (executed with -dSAFER).',
             PDF_PRESETS
+        );
+
+        this._addComboRow(
+            namingGroup,
+            settings,
+            signalIds,
+            'video-compress-preset',
+            'Default video compress preset',
+            'Preset invoked when clicking the Compress slice on video files.',
+            VIDEO_PRESETS
         );
 
         // 3. Detected CLI Tools & Offline Security Updates

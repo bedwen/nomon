@@ -231,5 +231,8 @@ export function formatMissingToolMessage({label = '', sliceLabel = '', missingPa
     if (missing === 'Image/PDF only')
         return `${actionName} is only available for image and PDF files.`;
 
+    if (missing === 'Image/PDF/Video only')
+        return `${actionName} is only available for image, PDF, and video files.`;
+
     return `${actionName} requires ${missing}. Install ${missing} to use this action.`;
 }
