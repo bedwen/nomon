@@ -25,6 +25,14 @@ import {
 } from '../../../shared/focusTimerLogic.js';
 import {AMBIENT_PRESETS} from '../logic/ambientPresetsLogic.js';
 import {formatDurationShort} from '../logic/focusChartLogic.js';
+import {
+    CUSTOM_DURATION_PRESET_ID,
+    DEFAULT_DURATION_PRESET_VALUES,
+    DURATION_PRESET_BOUNDS,
+    DURATION_PRESETS,
+    matchDurationPreset,
+    normalizeDurationPresetValues,
+} from '../logic/focusDurationPresetLogic.js';
 import {FocusSetupDialog} from './focusSetupDialog.js';
 import {StatsChartWidget} from './statsChartWidget.js';
 import {buildFocusAppCss, installFocusAppStyles} from './styles.js';
@@ -77,6 +85,13 @@ export class NomonFocusWindow {
         this._selectedTag = QUICK_TAGS[0];
         this._presetButtons = new Map();
         this._presetSelectionSeq = 0;
+        this._durationPresetButtons = new Map();
+        this._durationConfig = {...DEFAULT_DURATION_PRESET_VALUES};
+        this._customDurationBtn = null;
+        this._customDurationPopover = null;
+        this._customFocusSpin = null;
+        this._customShortBreakSpin = null;
+        this._customLongBreakSpin = null;
         this._lastState = null;
         this._tagMenuScope = null;
         this._soundEnabled = false;
@@ -231,6 +246,14 @@ export class NomonFocusWindow {
         this._tagPopover?.popdown();
     }
 
+    isDurationPopoverOpen() {
+        return Boolean(this._customDurationPopover?.get_visible());
+    }
+
+    dismissDurationPopover() {
+        this._customDurationPopover?.popdown();
+    }
+
     isSetupDialogOpen() {
         return Boolean(this._setupDialog?.isOpen);
     }
@@ -240,6 +263,7 @@ export class NomonFocusWindow {
             return;
 
         this._tagPopover?.popdown();
+        this._customDurationPopover?.popdown();
         this._setupDialog = new FocusSetupDialog({
             tracker: this._tracker,
             initialValues,
@@ -258,6 +282,7 @@ export class NomonFocusWindow {
             return false;
         return focus instanceof Gtk.Entry ||
             focus instanceof Gtk.Text ||
+            focus instanceof Gtk.SpinButton ||
             typeof focus.get_editable === 'function';
     }
 
@@ -363,6 +388,152 @@ export class NomonFocusWindow {
         controlsRow.append(this._soundBtn);
 
         root.append(controlsRow);
+
+        // Duration Preset section (quick chips + inline Custom popover)
+        root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
+        const durationCard = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 10,
+        });
+        durationCard.append(new Gtk.Label({
+            label: 'Duration Preset',
+            xalign: 0,
+            css_classes: ['nomon-focus-section-title'],
+        }));
+
+        const durationRow = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+            halign: Gtk.Align.START,
+        });
+
+        for (const preset of DURATION_PRESETS) {
+            const btn = new Gtk.Button({
+                label: preset.label,
+                tooltip_text: `${preset.focusDurationMin}m focus, ${preset.shortBreakMin}m short break, ${preset.longBreakMin}m long break`,
+                css_classes: ['nomon-focus-tag-chip'],
+            });
+            btn.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                [
+                    `${preset.focusDurationMin} minute focus, ${preset.shortBreakMin} minute short break, ${preset.longBreakMin} minute long break preset`,
+                ]
+            );
+            this._tracker.connect(btn, 'clicked', () => {
+                this._customDurationPopover?.popdown();
+                this._callbacks.onApplyDurations?.({
+                    focusDurationMin: preset.focusDurationMin,
+                    shortBreakMin: preset.shortBreakMin,
+                    longBreakMin: preset.longBreakMin,
+                });
+            });
+            this._durationPresetButtons.set(preset.id, btn);
+            durationRow.append(btn);
+        }
+
+        this._customDurationPopover = new Gtk.Popover({
+            has_arrow: false,
+            position: Gtk.PositionType.BOTTOM,
+            css_classes: ['nomon-focus-popover'],
+        });
+        const customBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 10,
+            margin_top: 12,
+            margin_bottom: 12,
+            margin_start: 12,
+            margin_end: 12,
+            width_request: 250,
+        });
+        customBox.append(new Gtk.Label({
+            label: 'Custom Durations',
+            xalign: 0,
+            css_classes: ['nomon-focus-section-title'],
+        }));
+
+        const buildSpinRow = (labelText, accessibleLabel, lower, upper, initialValue) => {
+            const row = new Gtk.Box({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                spacing: 10,
+            });
+            row.append(new Gtk.Label({
+                label: labelText,
+                xalign: 0,
+                hexpand: true,
+                css_classes: ['nomon-focus-duration-field-label'],
+            }));
+            const spin = new Gtk.SpinButton({
+                numeric: true,
+                snap_to_ticks: true,
+                adjustment: new Gtk.Adjustment({
+                    lower,
+                    upper,
+                    step_increment: 1,
+                    page_increment: 5,
+                    value: initialValue,
+                }),
+            });
+            spin.update_property([Gtk.AccessibleProperty.LABEL], [accessibleLabel]);
+            row.append(spin);
+            customBox.append(row);
+            return spin;
+        };
+
+        this._customFocusSpin = buildSpinRow(
+            'Focus (min)',
+            'Focus duration in minutes',
+            DURATION_PRESET_BOUNDS.focusMin,
+            DURATION_PRESET_BOUNDS.focusMax,
+            this._durationConfig.focusDurationMin
+        );
+        this._customShortBreakSpin = buildSpinRow(
+            'Short Break (min)',
+            'Short break duration in minutes',
+            DURATION_PRESET_BOUNDS.shortBreakMin,
+            DURATION_PRESET_BOUNDS.shortBreakMax,
+            this._durationConfig.shortBreakMin
+        );
+        this._customLongBreakSpin = buildSpinRow(
+            'Long Break (min)',
+            'Long break duration in minutes',
+            DURATION_PRESET_BOUNDS.longBreakMin,
+            DURATION_PRESET_BOUNDS.longBreakMax,
+            this._durationConfig.longBreakMin
+        );
+
+        const applyDurationBtn = new Gtk.Button({
+            label: 'Apply',
+            halign: Gtk.Align.END,
+            css_classes: ['nomon-focus-primary-btn', 'nomon-focus-duration-apply-btn'],
+        });
+        applyDurationBtn.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Apply custom timer durations']
+        );
+        this._tracker.connect(applyDurationBtn, 'clicked', () => this._applyCustomDurations());
+        customBox.append(applyDurationBtn);
+
+        this._customDurationPopover.set_child(customBox);
+        this._tracker.connect(this._customDurationPopover, 'notify::visible', () => {
+            if (this._customDurationPopover?.get_visible())
+                this._syncCustomDurationSpins();
+        });
+
+        this._customDurationBtn = new Gtk.MenuButton({
+            label: 'Custom…',
+            popover: this._customDurationPopover,
+            tooltip_text: 'Set custom focus and break durations',
+            css_classes: ['nomon-focus-duration-custom-btn'],
+        });
+        this._customDurationBtn.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Custom timer durations']
+        );
+        durationRow.append(this._customDurationBtn);
+
+        durationCard.append(durationRow);
+        this.setDurationConfig(this._durationConfig);
+        root.append(durationCard);
 
         // Session Tag section (dropdown showing only the selected tag, with optional custom tag add)
         root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
@@ -693,7 +864,69 @@ export class NomonFocusWindow {
             this._statsNavBtn.add_css_class('nomon-focus-nav-btn-active');
             this._timerNavBtn.remove_css_class('nomon-focus-nav-btn-active');
             this._tagPopover?.popdown();
+            this._customDurationPopover?.popdown();
         }
+    }
+
+    _syncCustomDurationSpins() {
+        const cfg = this._durationConfig;
+        if (this._customFocusSpin && this._customFocusSpin.get_value_as_int() !== cfg.focusDurationMin)
+            this._customFocusSpin.set_value(cfg.focusDurationMin);
+        if (this._customShortBreakSpin && this._customShortBreakSpin.get_value_as_int() !== cfg.shortBreakMin)
+            this._customShortBreakSpin.set_value(cfg.shortBreakMin);
+        if (this._customLongBreakSpin && this._customLongBreakSpin.get_value_as_int() !== cfg.longBreakMin)
+            this._customLongBreakSpin.set_value(cfg.longBreakMin);
+    }
+
+    _applyCustomDurations() {
+        this._customFocusSpin?.update?.();
+        this._customShortBreakSpin?.update?.();
+        this._customLongBreakSpin?.update?.();
+        const next = normalizeDurationPresetValues({
+            focusDurationMin: this._customFocusSpin?.get_value_as_int(),
+            shortBreakMin: this._customShortBreakSpin?.get_value_as_int(),
+            longBreakMin: this._customLongBreakSpin?.get_value_as_int(),
+        });
+        this._customDurationPopover?.popdown();
+        this._callbacks.onApplyDurations?.(next);
+    }
+
+    setDurationConfig(config = {}) {
+        const normalized = normalizeDurationPresetValues(config);
+        this._durationConfig = normalized;
+        const activeId = matchDurationPreset(normalized);
+
+        for (const [id, btn] of this._durationPresetButtons.entries()) {
+            if (id === activeId)
+                btn.add_css_class('nomon-focus-tag-chip-active');
+            else
+                btn.remove_css_class('nomon-focus-tag-chip-active');
+        }
+
+        if (this._customDurationBtn) {
+            const isCustom = activeId === CUSTOM_DURATION_PRESET_ID;
+            if (isCustom) {
+                this._customDurationBtn.add_css_class('nomon-focus-tag-chip-active');
+                this._customDurationBtn.set_tooltip_text(
+                    `Custom durations (${normalized.focusDurationMin}m / ${normalized.shortBreakMin}m / ${normalized.longBreakMin}m)`
+                );
+                this._customDurationBtn.update_property(
+                    [Gtk.AccessibleProperty.LABEL],
+                    [
+                        `Custom timer durations active: ${normalized.focusDurationMin} minute focus, ${normalized.shortBreakMin} minute short break, ${normalized.longBreakMin} minute long break`,
+                    ]
+                );
+            } else {
+                this._customDurationBtn.remove_css_class('nomon-focus-tag-chip-active');
+                this._customDurationBtn.set_tooltip_text('Set custom focus and break durations');
+                this._customDurationBtn.update_property(
+                    [Gtk.AccessibleProperty.LABEL],
+                    ['Custom timer durations']
+                );
+            }
+        }
+
+        this._syncCustomDurationSpins();
     }
 
     _findExistingTag(tag) {

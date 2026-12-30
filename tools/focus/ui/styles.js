@@ -284,6 +284,44 @@ button.nomon-focus-tag-chip-active {
     border-color: ${colors.activeBg};
 }
 
+menubutton.nomon-focus-duration-custom-btn > button {
+    background-color: ${colors.surfaceControl};
+    color: ${colors.inkSecondary};
+    border-radius: 999px;
+    border: ${borderWidth} solid ${highContrast ? colors.borderCard : colors.borderSubtle};
+    padding: 4px 10px;
+    min-height: 0;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+menubutton.nomon-focus-duration-custom-btn > button:hover {
+    background-color: ${colors.surfaceControlHover};
+    color: ${colors.inkHighlight};
+}
+
+menubutton.nomon-focus-duration-custom-btn.nomon-focus-tag-chip-active > button {
+    background-color: ${colors.activeBg};
+    color: ${colors.inkOnActive};
+    border-color: ${colors.activeBg};
+}
+
+menubutton.nomon-focus-duration-custom-btn.nomon-focus-tag-chip-active > button:hover {
+    background-color: ${colors.activeBgHover};
+    color: ${colors.inkOnActive};
+}
+
+button.nomon-focus-duration-apply-btn {
+    padding: 6px 14px;
+    font-size: 12px;
+}
+
+.nomon-focus-duration-field-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: ${colors.inkSecondary};
+}
+
 .nomon-focus-kpi-value {
     font-size: 22px;
     font-weight: 700;
