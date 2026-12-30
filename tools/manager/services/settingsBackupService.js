@@ -11,7 +11,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {readTextFile, writeTextFile} from '../../../shared/async.js';
+import {mapWithConcurrency, readTextFile, writeTextFile} from '../../../shared/async.js';
 import {
     formatManagerDisplayName,
     isValidNomonUuid,
@@ -30,6 +30,7 @@ import {
 import {INSTALL_BASE} from './shellDbusService.js';
 
 export const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
+export const DEFAULT_INSPECT_CONCURRENCY = 6;
 const NOMON_SCHEMA_PREFIX = 'org.gnome.shell.extensions.nomon-';
 
 /**
@@ -134,6 +135,7 @@ export class SettingsBackupService {
      * @param {typeof writeTextFile} [options.writeTextFileFn=writeTextFile]
      * @param {typeof loadLocalExtensionSchema} [options.loadSchemaFn=loadLocalExtensionSchema]
      * @param {number} [options.maxImportBytes=MAX_BACKUP_FILE_BYTES]
+     * @param {number} [options.inspectConcurrency=DEFAULT_INSPECT_CONCURRENCY]
      */
     constructor({
         installBase = INSTALL_BASE,
@@ -141,12 +143,16 @@ export class SettingsBackupService {
         writeTextFileFn = writeTextFile,
         loadSchemaFn = loadLocalExtensionSchema,
         maxImportBytes = MAX_BACKUP_FILE_BYTES,
+        inspectConcurrency = DEFAULT_INSPECT_CONCURRENCY,
     } = {}) {
         this._installBase = installBase;
         this._readTextFile = readTextFileFn;
         this._writeTextFile = writeTextFileFn;
         this._loadSchema = loadSchemaFn;
         this._maxImportBytes = maxImportBytes;
+        this._inspectConcurrency = Number.isInteger(inspectConcurrency) && inspectConcurrency > 0
+            ? inspectConcurrency
+            : DEFAULT_INSPECT_CONCURRENCY;
     }
 
     /**
@@ -297,14 +303,14 @@ export class SettingsBackupService {
         if (!Array.isArray(extensions))
             return map;
 
-        for (const ext of extensions) {
-            if (cancellable?.is_cancelled()) {
-                throw new Gio.IOErrorEnum({
-                    code: Gio.IOErrorEnum.CANCELLED,
-                    message: 'Schema inspection cancelled',
-                });
-            }
-            const inspected = await this._inspectExtension(ext, cancellable);
+        const results = await mapWithConcurrency(
+            extensions,
+            this._inspectConcurrency,
+            (ext, _idx, workerCancellable) => this._inspectExtension(ext, workerCancellable),
+            {cancellable}
+        );
+
+        for (const inspected of results) {
             if (inspected)
                 map.set(inspected.uuid, inspected);
         }
@@ -490,6 +496,9 @@ export class SettingsBackupService {
             const {settings} = loaded;
             let appliedForExt = 0;
 
+            if (typeof settings.delay === 'function')
+                settings.delay();
+
             for (const update of changedUpdates) {
                 try {
                     if (typeof settings.is_writable === 'function' && !settings.is_writable(update.key)) {
@@ -508,16 +517,12 @@ export class SettingsBackupService {
             }
 
             if (appliedForExt > 0) {
+                if (typeof settings.apply === 'function')
+                    settings.apply();
                 updatedExtensions += 1;
                 updatedKeys += appliedForExt;
-            }
-        }
-
-        if (updatedKeys > 0 && typeof Gio.Settings.sync === 'function') {
-            try {
-                Gio.Settings.sync();
-            } catch {
-                // Best-effort flush
+            } else if (typeof settings.revert === 'function') {
+                settings.revert();
             }
         }
 
