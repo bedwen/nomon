@@ -32,6 +32,10 @@ import {
     arePillItemListsEqual,
     sanitizePillItems,
 } from '../logic/pillCustomizationLogic.js';
+import {
+    WIFI_OFFLINE_ICON,
+    resolveWifiStatusIcon,
+} from '../logic/wifiLogic.js';
 import {CompactLiveActivityView} from './compactLiveActivityView.js';
 import {isActorAlive} from './viewUtils.js';
 import {WorkspaceIndicatorWidget} from './workspaceIndicatorWidget.js';
@@ -56,6 +60,7 @@ const LEADING_CAPSULE_ITEMS = new Set([
     'media',
     'volume',
     'dnd',
+    'wifi',
     'settings',
     'screenshot',
 ]);
@@ -66,6 +71,7 @@ export class CompactView {
         onWorkspaceClick,
         onToggleMute,
         onToggleDnd,
+        onWifiClick,
         onOpenQuickSettings,
         onScreenshot,
         onFocusToggle,
@@ -108,6 +114,9 @@ export class CompactView {
         this._volumeMuted = false;
         this._dndAvailable = true;
         this._dndEnabled = false;
+        this._wifiAvailable = false;
+        this._wifiEnabled = false;
+        this._wifiConnected = false;
         this._interactiveButtons = [];
         this._itemActors = new Map();
         this._volumeFeedbackTimer = 0;
@@ -143,6 +152,7 @@ export class CompactView {
             onWorkspaceClick,
             onToggleMute,
             onToggleDnd,
+            onWifiClick,
             onOpenQuickSettings,
             onScreenshot,
         });
@@ -246,6 +256,8 @@ export class CompactView {
             if (this._pillItemSet.has(id))
                 quickIconsExtra += QUICK_ICON_EXTRA_WIDTH;
         }
+        if (this._pillItemSet.has('wifi') && this._wifiAvailable)
+            quickIconsExtra += QUICK_ICON_EXTRA_WIDTH;
 
         const logicalExtra =
             (this._pillItemSet.has('stats') ? this._statsExtraWidth : 0) +
@@ -419,6 +431,7 @@ export class CompactView {
         onWorkspaceClick,
         onToggleMute,
         onToggleDnd,
+        onWifiClick,
         onOpenQuickSettings,
         onScreenshot,
     }) {
@@ -587,6 +600,17 @@ export class CompactView {
         this._dndIcon = dndQuick.icon;
         this._itemActors.set('dnd', this._dndBtn);
 
+        // 8b. Wi-Fi status shortcut button (expands Island to Wi-Fi drawer)
+        const wifiQuick = this._buildQuickIconButton(
+            tracker,
+            WIFI_OFFLINE_ICON,
+            'Open Wi-Fi controls',
+            onWifiClick
+        );
+        this._wifiBtn = wifiQuick.btn;
+        this._wifiIcon = wifiQuick.icon;
+        this._itemActors.set('wifi', this._wifiBtn);
+
         // 9. Quick Settings shortcut button
         const settingsQuick = this._buildQuickIconButton(
             tracker,
@@ -708,6 +732,7 @@ export class CompactView {
         setVisible(this._statsGroup, this._pillItemSet.has('stats') && this._statsEnabled);
         setVisible(this._volumeBtn, this._pillItemSet.has('volume'));
         setVisible(this._dndBtn, this._pillItemSet.has('dnd') && this._dndAvailable);
+        setVisible(this._wifiBtn, this._pillItemSet.has('wifi') && this._wifiAvailable);
         setVisible(this._settingsBtn, this._pillItemSet.has('settings'));
         setVisible(this._screenshotBtn, this._pillItemSet.has('screenshot'));
         if (this._syncBluetoothBadgeVisibility())
@@ -1010,6 +1035,63 @@ export class CompactView {
 
         const nextVisible = nextAvailable && this._pillItemSet.has('dnd');
         this._dndBtn.visible = nextVisible;
+        return prevVisible !== nextVisible;
+    }
+
+    updateWifi({
+        available = false,
+        enabled = false,
+        connected = false,
+        activeSsid = '',
+        strength = 0,
+        iconName = null,
+    } = {}) {
+        if (!this._isAlive() || isObjectDisposed(this._wifiBtn))
+            return false;
+
+        const nextAvailable = Boolean(available);
+        const nextEnabled = Boolean(nextAvailable && enabled);
+        const nextConnected = Boolean(nextEnabled && connected);
+        const prevVisible = this._wifiBtn.visible;
+
+        this._wifiAvailable = nextAvailable;
+        this._wifiEnabled = nextEnabled;
+        this._wifiConnected = nextConnected;
+
+        const resolvedIcon = iconName || resolveWifiStatusIcon({
+            available: nextAvailable,
+            enabled: nextEnabled,
+            connected: nextConnected,
+            strength,
+        });
+        if (!isObjectDisposed(this._wifiIcon))
+            this._wifiIcon.icon_name = resolvedIcon;
+
+        let accessibleName = 'Open Wi-Fi controls (off)';
+        if (nextEnabled) {
+            if (nextConnected && activeSsid)
+                accessibleName = `Open Wi-Fi controls (connected to ${activeSsid})`;
+            else if (nextConnected)
+                accessibleName = 'Open Wi-Fi controls (connected)';
+            else
+                accessibleName = 'Open Wi-Fi controls (disconnected)';
+        }
+        this._wifiBtn.accessible_name = accessibleName;
+        this._wifiBtn.reactive = nextAvailable;
+        this._wifiBtn.can_focus = nextAvailable;
+
+        if (nextConnected)
+            this._wifiBtn.add_style_class_name('nomon-island-pill-quick-btn-active');
+        else
+            this._wifiBtn.remove_style_class_name('nomon-island-pill-quick-btn-active');
+
+        if (!nextEnabled)
+            this._wifiBtn.add_style_class_name('nomon-island-pill-quick-btn-muted');
+        else
+            this._wifiBtn.remove_style_class_name('nomon-island-pill-quick-btn-muted');
+
+        const nextVisible = nextAvailable && this._pillItemSet.has('wifi');
+        this._wifiBtn.visible = nextVisible;
         return prevVisible !== nextVisible;
     }
 

@@ -1755,41 +1755,64 @@
 }
 
 .nomon-island-output-toggle-btn,
-.nomon-island-bluetooth-toggle-btn {
+.nomon-island-bluetooth-toggle-btn,
+.nomon-island-wifi-toggle-btn,
+.nomon-island-power-profile-toggle-btn {
     min-width: 26px;
     min-height: 26px;
     padding: 4px;
 }
 
 .nomon-island-output-toggle-btn-active,
-.nomon-island-bluetooth-toggle-btn-active {
+.nomon-island-bluetooth-toggle-btn-active,
+.nomon-island-wifi-toggle-btn-active,
+.nomon-island-power-profile-toggle-btn-active {
     background-color: rgba(255, 255, 255, 0.18);
     color: #ffffff;
 }
 
 .nomon-island-output-toggle-btn-active:hover,
-.nomon-island-bluetooth-toggle-btn-active:hover {
+.nomon-island-bluetooth-toggle-btn-active:hover,
+.nomon-island-wifi-toggle-btn-active:hover,
+.nomon-island-power-profile-toggle-btn-active:hover {
     background-color: rgba(255, 255, 255, 0.24);
     color: #ffffff;
 }
 
 .nomon-island-output-toggle-icon,
-.nomon-island-bluetooth-toggle-icon {
+.nomon-island-bluetooth-toggle-icon,
+.nomon-island-wifi-toggle-icon,
+.nomon-island-power-profile-toggle-icon {
     icon-size: 14px;
 }
 
-.nomon-island-bluetooth-drawer-header {
+.nomon-island-bluetooth-drawer-header,
+.nomon-island-wifi-drawer-header {
     spacing: 8px;
     padding: 0 4px 4px 4px;
 }
 
-.nomon-island-bluetooth-drawer-title {
+.nomon-island-bluetooth-drawer-title,
+.nomon-island-wifi-drawer-title {
     font-size: 8.5pt;
     font-weight: 700;
     color: rgba(245, 245, 247, 0.90);
 }
 
-.nomon-island-bluetooth-power-btn {
+.nomon-island-wifi-refresh-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 3px;
+}
+
+.nomon-island-wifi-refresh-icon,
+.nomon-island-wifi-lock-icon {
+    icon-size: 12px;
+    color: rgba(245, 245, 247, 0.65);
+}
+
+.nomon-island-bluetooth-power-btn,
+.nomon-island-wifi-power-btn {
     border-radius: 999px;
     padding: 2px 10px;
     font-size: 7.5pt;
@@ -1799,22 +1822,29 @@
     transition-duration: 120ms;
 }
 
-.nomon-island-bluetooth-power-btn:hover {
+.nomon-island-bluetooth-power-btn:hover,
+.nomon-island-wifi-power-btn:hover {
     background-color: rgba(255, 255, 255, 0.18);
     color: #ffffff;
 }
 
-.nomon-island-bluetooth-power-btn:focus {
+.nomon-island-bluetooth-power-btn:focus,
+.nomon-island-wifi-power-btn:focus {
     box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.95);
 }
 
-.nomon-island-bluetooth-power-btn-active {
+.nomon-island-bluetooth-power-btn-active,
+.nomon-island-wifi-power-btn-active {
     background-color: rgba(120, 174, 237, 0.28);
     color: #ffffff;
 }
 
 .nomon-island-bluetooth-empty-label,
-.nomon-island-bluetooth-pending-label {
+.nomon-island-bluetooth-pending-label,
+.nomon-island-wifi-empty-label,
+.nomon-island-wifi-pending-label,
+.nomon-island-power-profile-pending-label,
+.nomon-island-power-profile-degraded-label {
     font-size: 8pt;
     color: rgba(245, 245, 247, 0.60);
     padding: 2px 8px;
@@ -2248,27 +2278,41 @@
 }
 
 .nomon-island-theme-light .nomon-island-output-toggle-btn-active,
-.nomon-island-theme-light .nomon-island-bluetooth-toggle-btn-active {
+.nomon-island-theme-light .nomon-island-bluetooth-toggle-btn-active,
+.nomon-island-theme-light .nomon-island-wifi-toggle-btn-active,
+.nomon-island-theme-light .nomon-island-power-profile-toggle-btn-active {
     background-color: rgba(0, 0, 0, 0.14);
     color: #1d1d1f;
 }
 
-.nomon-island-theme-light .nomon-island-bluetooth-drawer-title {
+.nomon-island-theme-light .nomon-island-bluetooth-drawer-title,
+.nomon-island-theme-light .nomon-island-wifi-drawer-title {
     color: #1d1d1f;
 }
 
-.nomon-island-theme-light .nomon-island-bluetooth-power-btn {
+.nomon-island-theme-light .nomon-island-wifi-refresh-icon,
+.nomon-island-theme-light .nomon-island-wifi-lock-icon {
+    color: rgba(29, 29, 31, 0.62);
+}
+
+.nomon-island-theme-light .nomon-island-bluetooth-power-btn,
+.nomon-island-theme-light .nomon-island-wifi-power-btn {
     background-color: rgba(0, 0, 0, 0.08);
     color: #1d1d1f;
 }
 
-.nomon-island-theme-light .nomon-island-bluetooth-power-btn-active {
+.nomon-island-theme-light .nomon-island-bluetooth-power-btn-active,
+.nomon-island-theme-light .nomon-island-wifi-power-btn-active {
     background-color: rgba(28, 113, 216, 0.18);
     color: #1c71d8;
 }
 
 .nomon-island-theme-light .nomon-island-bluetooth-empty-label,
-.nomon-island-theme-light .nomon-island-bluetooth-pending-label {
+.nomon-island-theme-light .nomon-island-bluetooth-pending-label,
+.nomon-island-theme-light .nomon-island-wifi-empty-label,
+.nomon-island-theme-light .nomon-island-wifi-pending-label,
+.nomon-island-theme-light .nomon-island-power-profile-pending-label,
+.nomon-island-theme-light .nomon-island-power-profile-degraded-label {
     color: rgba(29, 29, 31, 0.62);
 }
 
@@ -2344,7 +2388,8 @@
 }
 
 .nomon-island-theme-high-contrast .nomon-island-audio-device-btn-active,
-.nomon-island-theme-high-contrast .nomon-island-bluetooth-power-btn-active {
+.nomon-island-theme-high-contrast .nomon-island-bluetooth-power-btn-active,
+.nomon-island-theme-high-contrast .nomon-island-wifi-power-btn-active {
     border: 1px solid #ffffff;
 }
 
@@ -2390,7 +2435,8 @@
 }
 
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-audio-device-btn-active,
-.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-bluetooth-power-btn-active {
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-bluetooth-power-btn-active,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-wifi-power-btn-active {
     border: 1px solid #000000;
 }
 

@@ -23,6 +23,8 @@ import './fullscreen.test.js';
 import './gnome50Fixes.test.js';
 import './islandPolish.test.js';
 import './islandBluetooth.test.js';
+import './islandWifi.test.js';
+import './powerProfile.test.js';
 import './pillCustomization.test.js';
 import './audioSwitcherAndQuickActions.test.js';
 import './microCapsule.test.js';
