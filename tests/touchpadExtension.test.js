@@ -36,6 +36,16 @@ import {
     QUICK_TAP_MAX_MS,
 } from '../extensions/touchpad/logic/gestureStateMachine.js';
 import {
+    dispatchGestureEvents,
+    expandRelatedActionIds,
+    syncEdgeMetaState,
+    syncFingerDotState,
+    syncHeaderDisplayState,
+    syncTileMetaState,
+} from '../extensions/touchpad/logic/hudSyncLogic.js';
+import {MotionCoalescer} from '../extensions/touchpad/logic/motionCoalescerLogic.js';
+import {createDesktopToggleActions} from '../extensions/touchpad/services/actions/desktopToggleActions.js';
+import {
     MAX_NDJSON_LINE_BYTES,
     NdjsonChunkFramer,
     parseHelperMessage,
@@ -1294,5 +1304,401 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
             prefsSrc.includes('gridSpecs'),
             'prefs.js must expose all gesture matrix controls using gridSpecs'
         );
+    });
+
+    test('event-driven dispatchGestureEvents skips syncActionStates on empty motion frames and short-circuits when showHud is false', () => {
+        let lastFeedback = null;
+        let lastHoveredZoneKey = null;
+        let showHud = true;
+        let modalOpen = true;
+        let interactionCount = 0;
+        let idleResetCount = 0;
+        const islandFeedbacks = [];
+        const snapshotCalls = [];
+        const syncActionCalls = [];
+        const getStateCalls = [];
+        const executed = [];
+
+        const context = {
+            actions: {
+                executeContinuous: (action, delta) => {
+                    executed.push({type: 'continuous', action, delta});
+                    return {label: 'Volume', valueText: '60%', level: 0.6, iconName: 'audio-volume-medium-symbolic'};
+                },
+                executeStep: (action, step) => {
+                    executed.push({type: 'step', action, step});
+                    return {label: 'Workspace', valueText: '2 / 4', level: 0.33, iconName: 'preferences-desktop-workspaces-symbolic'};
+                },
+                executeTile: action => {
+                    executed.push({type: 'grid-activate', action});
+                    return {label: 'Do Not Disturb', valueText: 'On', iconName: 'notifications-disabled-symbolic'};
+                },
+                getActionState: action => {
+                    getStateCalls.push(action);
+                    return {label: action, valueText: 'Live', level: 0.5, active: true, iconName: 'test-symbolic'};
+                },
+            },
+            getLastFeedback: () => lastFeedback,
+            setLastFeedback: value => {
+                lastFeedback = value;
+            },
+            getLastHoveredZoneKey: () => lastHoveredZoneKey,
+            setLastHoveredZoneKey: value => {
+                lastHoveredZoneKey = value;
+            },
+            isModalOpen: () => modalOpen,
+            isShowHudEnabled: () => showHud,
+            onTouchInteraction: () => {
+                interactionCount++;
+            },
+            resetIdleTimer: () => {
+                idleResetCount++;
+            },
+            forwardFeedbackToIsland: fb => {
+                islandFeedbacks.push(fb);
+            },
+            updateHudSnapshot: (snap, fb) => {
+                snapshotCalls.push({snap, fb});
+            },
+            syncHudActionStates: ids => {
+                syncActionCalls.push([...ids]);
+            },
+            closeSession: () => {
+                modalOpen = false;
+            },
+        };
+
+        // 1. Empty-event motion frames with no active zone never call getActionState or syncHudActionStates
+        dispatchGestureEvents([], {activeZoneKind: null, activeAction: null}, context, false);
+        dispatchGestureEvents([], {activeZoneKind: null, activeAction: null}, context, false);
+        assertEqual(getStateCalls.length, 0, 'Empty motion frames without active zone must not call getActionState');
+        assertEqual(syncActionCalls.length, 0, 'Empty motion frames must not call syncHudActionStates');
+        assertEqual(snapshotCalls.length, 2);
+
+        // 2. Hovering into a zone queries getActionState once on entry, then 0 times on subsequent empty motion frames
+        const tileSnap = {activeZoneKind: 'grid', hoveredTileIndex: 2, activeAction: 'dnd-toggle'};
+        dispatchGestureEvents([], tileSnap, context, false);
+        dispatchGestureEvents([], tileSnap, context, false);
+        dispatchGestureEvents([], tileSnap, context, false);
+        assertEqual(getStateCalls.length, 1, 'Staying hovered in the same zone must not re-query getActionState per frame');
+        assertEqual(syncActionCalls.length, 0, 'Hover-only motion frames must never call syncHudActionStates');
+
+        // 3. Triggering continuous, step, and grid-activate events invokes targeted syncHudActionStates
+        dispatchGestureEvents(
+            [{type: 'continuous', action: 'volume', delta: 0.05}],
+            {activeZoneKind: 'edge', activeEdge: 'right', activeAction: 'volume'},
+            context,
+            false
+        );
+        dispatchGestureEvents(
+            [{type: 'step', action: 'workspace', step: 1}],
+            {activeZoneKind: 'edge', activeEdge: 'bottom', activeAction: 'workspace'},
+            context,
+            false
+        );
+        dispatchGestureEvents(
+            [{type: 'grid-activate', action: 'dnd-toggle'}],
+            tileSnap,
+            context,
+            false
+        );
+        assertDeepEqual(syncActionCalls, [['volume'], ['workspace'], ['dnd-toggle']]);
+        assertDeepEqual(expandRelatedActionIds(['volume']), ['volume', 'volume-mute']);
+        assertDeepEqual(expandRelatedActionIds(['mic-mute']), ['mic-mute', 'mic-volume']);
+        assertEqual(interactionCount, 3);
+        assertEqual(idleResetCount, 3);
+
+        // 4. With showHud: false, actions execute and forward to Island, while HUD snapshot/state sync short-circuit
+        showHud = false;
+        const prevGetState = getStateCalls.length;
+        const prevSnapshots = snapshotCalls.length;
+        const prevSyncs = syncActionCalls.length;
+        const prevIsland = islandFeedbacks.length;
+
+        dispatchGestureEvents(
+            [{type: 'continuous', action: 'volume', delta: 0.05}],
+            {activeZoneKind: 'edge', activeEdge: 'right', activeAction: 'volume'},
+            context,
+            false
+        );
+        dispatchGestureEvents([], {activeZoneKind: 'grid', hoveredTileIndex: 1, activeAction: 'night-light'}, context, false);
+
+        assertEqual(getStateCalls.length, prevGetState, 'showHud: false must skip getActionState()');
+        assertEqual(snapshotCalls.length, prevSnapshots, 'showHud: false must skip updateSnapshot()');
+        assertEqual(syncActionCalls.length, prevSyncs, 'showHud: false must skip syncActionStates()');
+        assertEqual(islandFeedbacks.length, prevIsland + 1, 'showHud: false must still forward action feedback to Island');
+    });
+
+    test('diff-checked HUD helpers avoid redundant St mutations on repeated identical states', () => {
+        const counts = {
+            addClass: 0,
+            removeClass: 0,
+            setIcon: 0,
+            setText: 0,
+            show: 0,
+            hide: 0,
+            setTranslation: 0,
+            edgeVisibleSets: 0,
+            edgeScaleSets: 0,
+        };
+
+        let edgeVis = false;
+        let edgeScaleY = 0;
+        const fillActor = {
+            get visible() {
+                return edgeVis;
+            },
+            set visible(v) {
+                counts.edgeVisibleSets++;
+                edgeVis = v;
+            },
+            get scale_y() {
+                return edgeScaleY;
+            },
+            set scale_y(v) {
+                counts.edgeScaleSets++;
+                edgeScaleY = v;
+            },
+        };
+        const edgeMeta = {
+            id: 'right',
+            axis: 'vertical',
+            actionId: 'volume',
+            fillActor,
+            lastVisible: false,
+            lastLevel: 0,
+        };
+
+        syncEdgeMetaState(edgeMeta, {level: 0.5});
+        assertEqual(counts.edgeVisibleSets, 1);
+        assertEqual(counts.edgeScaleSets, 1);
+        // Repeated identical state performs zero mutations
+        syncEdgeMetaState(edgeMeta, {level: 0.5});
+        syncEdgeMetaState(edgeMeta, {level: 0.5});
+        assertEqual(counts.edgeVisibleSets, 1, 'Identical edge level must not re-set fill.visible');
+        assertEqual(counts.edgeScaleSets, 1, 'Identical edge level must not re-set fill.scale_y');
+
+        const tileMeta = {
+            actionId: 'dnd-toggle',
+            box: {
+                add_style_class_name() {
+                    counts.addClass++;
+                },
+                remove_style_class_name() {
+                    counts.removeClass++;
+                },
+            },
+            iconActor: {
+                set_icon_name() {
+                    counts.setIcon++;
+                },
+            },
+            statusDot: {visible: false},
+            lastActive: false,
+            lastIconName: 'preferences-system-notifications-symbolic',
+        };
+
+        // First call with inactive + same icon -> zero St mutations
+        syncTileMetaState(tileMeta, {active: false, iconName: 'preferences-system-notifications-symbolic'});
+        assertEqual(counts.addClass, 0);
+        assertEqual(counts.removeClass, 0);
+        assertEqual(counts.setIcon, 0);
+
+        // Toggle on -> 1 add_style_class_name + 1 set_icon_name
+        syncTileMetaState(tileMeta, {active: true, iconName: 'notifications-disabled-symbolic'});
+        assertEqual(counts.addClass, 1);
+        assertEqual(counts.setIcon, 1);
+        assertEqual(tileMeta.statusDot.visible, true);
+
+        // Repeated identical active state -> zero additional mutations
+        syncTileMetaState(tileMeta, {active: true, iconName: 'notifications-disabled-symbolic'});
+        syncTileMetaState(tileMeta, {active: true, iconName: 'notifications-disabled-symbolic'});
+        assertEqual(counts.addClass, 1, 'Identical tile state must not repeat add_style_class_name');
+        assertEqual(counts.removeClass, 0, 'Identical tile state must not repeat remove_style_class_name');
+        assertEqual(counts.setIcon, 1, 'Identical tile icon must not repeat set_icon_name');
+
+        // Header display diff-checking
+        const headerActors = {
+            headerIcon: {set_icon_name: () => counts.setIcon++},
+            titleLabel: {set_text: () => counts.setText++},
+            valuePill: {
+                set_text: () => counts.setText++,
+                show: () => counts.show++,
+                hide: () => counts.hide++,
+            },
+            levelTrack: {
+                show: () => counts.show++,
+                hide: () => counts.hide++,
+            },
+            levelFill: {scale_x: 0},
+        };
+        const headerCache = {
+            iconName: 'input-touchpad-symbolic',
+            titleText: 'Touchpad',
+            valueText: '',
+            valueVisible: false,
+            levelVisible: false,
+            levelScale: 0,
+        };
+
+        const display = {iconName: 'audio-volume-high-symbolic', titleText: 'Volume', valueText: '75%', level: 0.75};
+        syncHeaderDisplayState(headerActors, headerCache, display);
+        const snapCounts = {...counts};
+        syncHeaderDisplayState(headerActors, headerCache, display);
+        syncHeaderDisplayState(headerActors, headerCache, display);
+        assertDeepEqual(counts, snapCounts, 'Repeated identical updateSnapshot header display must perform zero St mutations');
+
+        // Finger dot diff-checking
+        const fingerDot = {
+            set_translation: () => counts.setTranslation++,
+            show: () => counts.show++,
+            hide: () => counts.hide++,
+        };
+        const fingerCache = {visible: false, x: null, y: null};
+        syncFingerDotState(fingerDot, fingerCache, {visible: true, x: 40, y: 80});
+        const afterFinger = {...counts};
+        syncFingerDotState(fingerDot, fingerCache, {visible: true, x: 40, y: 80});
+        assertDeepEqual(counts, afterFinger, 'Unchanged finger dot coordinates must not repeat set_translation/show');
+    });
+
+    test('MotionCoalescer accumulates consecutive Layer 2 deltas without loss and cancels pending source on close', () => {
+        let nextId = 1;
+        const timers = new Map();
+        const removedIds = [];
+        const flushed = [];
+
+        const coalescer = new MotionCoalescer({
+            intervalMs: 16,
+            scheduleTimeout: (ms, cb) => {
+                const id = nextId++;
+                timers.set(id, {ms, cb});
+                return id;
+            },
+            removeSource: id => {
+                removedIds.push(id);
+                timers.delete(id);
+            },
+            onFlush: (dx, dy, time) => {
+                flushed.push({dx, dy, time});
+            },
+        });
+
+        // Burst of 5 consecutive motion events coalesces into 1 pending timer
+        coalescer.push(3, -2, 100);
+        coalescer.push(4.5, -1.5, 104);
+        coalescer.push(-1.5, 0.5, 108);
+        coalescer.push(2, -4, 112);
+        coalescer.push(2, -3, 116);
+
+        assertEqual(timers.size, 1, 'Consecutive motion deltas must share a single coalescing timer');
+        assertEqual(flushed.length, 0, 'Motion deltas must wait for coalescing flush');
+        assertEqual(coalescer.hasPending, true);
+
+        // Fire timer -> exact sum delivered in one call
+        const [[firstId, firstEntry]] = [...timers.entries()];
+        timers.delete(firstId);
+        firstEntry.cb();
+
+        assertEqual(flushed.length, 1);
+        assertDeepEqual(flushed[0], {dx: 10, dy: -10, time: 116});
+        assertEqual(coalescer.hasPending, false);
+
+        // Explicit flush (e.g. before click) cancels timer and delivers immediately
+        coalescer.push(6, 4, 200);
+        coalescer.push(-1, 2, 204);
+        assertEqual(timers.size, 1);
+        coalescer.flush();
+        assertEqual(timers.size, 0, 'flush() must remove pending timer');
+        assertEqual(flushed.length, 2);
+        assertDeepEqual(flushed[1], {dx: 5, dy: 6, time: 204});
+
+        // Cancel on session close removes pending timer and never invokes onFlush
+        coalescer.push(12, -8, 300);
+        assertEqual(timers.size, 1);
+        coalescer.cancel();
+        assertEqual(timers.size, 0, 'cancel() must clean up pending timer source on session close');
+        assertEqual(coalescer.hasPending, false);
+        assertEqual(flushed.length, 2, 'cancel() must discard pending deltas without calling onFlush');
+        assert(removedIds.length >= 2);
+    });
+
+    test('desktopToggleActions keeps GSettings reads accurate on session open and after toggles', () => {
+        const backing = {
+            'org.gnome.desktop.notifications': {'show-banners': true},
+            'org.gnome.settings-daemon.plugins.color': {'night-light-enabled': false},
+            'org.gnome.desktop.interface': {'color-scheme': 'default'},
+        };
+        const makeMockSettings = schemaId => ({
+            get_boolean: key => backing[schemaId][key],
+            set_boolean: (key, val) => {
+                backing[schemaId][key] = Boolean(val);
+            },
+            get_string: key => backing[schemaId][key],
+            set_string: (key, val) => {
+                backing[schemaId][key] = String(val);
+            },
+        });
+
+        const handler = createDesktopToggleActions({loadSchemaSettings: makeMockSettings});
+        assertEqual(handler.getState('dnd-toggle').active, false);
+        assertEqual(handler.getState('night-light').active, false);
+        assertEqual(handler.getState('dark-style').active, false);
+
+        handler.executeTile('dnd-toggle');
+        handler.executeTile('night-light');
+        handler.executeTile('dark-style');
+
+        assertEqual(handler.getState('dnd-toggle').active, true);
+        assertEqual(handler.getState('night-light').active, true);
+        assertEqual(handler.getState('dark-style').active, true);
+        handler.dispose();
+    });
+
+    test('HUD sync, hidden-HUD short-circuit, app cache, and motion coalescing wiring contracts', async () => {
+        const [extSrc, hudSrc, modalSrc, winSrc] = await Promise.all([
+            readTextFile('extensions/touchpad/extension.js'),
+            readTextFile('extensions/touchpad/ui/touchpadHud.js'),
+            readTextFile('extensions/touchpad/services/modalSessionService.js'),
+            readTextFile('extensions/touchpad/services/actions/windowShellActions.js'),
+        ]);
+
+        // 1. extension.js uses dispatchGestureEvents, short-circuits syncHudStates when showHud is false
+        assert(extSrc.includes('dispatchGestureEvents('), 'extension.js must delegate dispatchEvents to dispatchGestureEvents()');
+        assert(extSrc.includes('!this._cachedSettings?.showHud'), 'extension.js must short-circuit HUD sync when showHud is false');
+        assert(extSrc.includes('syncActionState('), 'extension.js must use targeted syncActionState() for triggered actions');
+
+        // 2. touchpadHud.js precomputes _uniqueTiles, has no new Set() in syncActionStates, short-circuits when !this._visualVisible
+        const syncStart = hudSrc.indexOf('syncActionStates(getActionState)');
+        const syncEnd = hudSrc.indexOf('syncActionState(actionId', syncStart);
+        assert(syncStart >= 0 && syncEnd > syncStart, 'TouchpadHud must define syncActionStates() and syncActionState()');
+        const syncBody = hudSrc.slice(syncStart, syncEnd);
+        assert(!syncBody.includes('new Set()'), 'syncActionStates() must use precomputed _uniqueTiles instead of allocating new Set()');
+        assert(syncBody.includes('!this._visualVisible'), 'syncActionStates() must short-circuit when HUD is visually hidden');
+        assert(hudSrc.includes('this._uniqueTiles = []') && hudSrc.includes('this._uniqueTiles.push(meta)'),
+            'TouchpadHud must precompute _uniqueTiles in rebuildLayout()');
+
+        const updateStart = hudSrc.indexOf('updateSnapshot(snapshot, feedback = null)');
+        const updateSlice = hudSrc.slice(updateStart, updateStart + 200);
+        assert(updateSlice.includes('!this._visualVisible'), 'updateSnapshot() must short-circuit when HUD is visually hidden');
+
+        // Preserves zero-opacity actor visibility for Main.pushModal when visualVisible is false
+        const showStart = hudSrc.indexOf('show(layer = 1');
+        const hideStart = hudSrc.indexOf('hide() {', showStart);
+        const showSlice = hudSrc.slice(showStart, hideStart);
+        assert(showSlice.includes('if (!this._visualVisible)') && showSlice.includes('this.actor.opacity = 0;') && showSlice.includes('this.actor.show();'),
+            'TouchpadHud.show() must keep actor visible with opacity 0 when visualVisible is false');
+
+        // 3. modalSessionService.js wires MotionCoalescer with session scope cleanup
+        assert(modalSrc.includes('new MotionCoalescer(') &&
+            modalSrc.includes('this._motionCoalescer?.push(dx, dy,') &&
+            modalSrc.includes('this._motionCoalescer?.flush()') &&
+            modalSrc.includes('motionCoalescer?.cancel()'),
+            'ModalSessionService must coalesce Layer 2 motion deltas, flush before discrete events, and cancel on close()');
+
+        // 4. windowShellActions.js caches app: name lookups and clears cache on dispose
+        assert(winSrc.includes('const appNameCache = new Map()') &&
+            winSrc.includes('resolveAppLabel(desktopId)') &&
+            winSrc.includes('appNameCache.clear()'),
+            'windowShellActions.js must cache app: name lookups and clear the cache on dispose()');
     });
 });

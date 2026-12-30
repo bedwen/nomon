@@ -19,6 +19,7 @@ const EVDEV_KEY_TAB = 15;
 const EVDEV_KEY_LEFTCTRL = 29;
 const EVDEV_KEY_LEFTSHIFT = 42;
 const KEY_STEP_INTERVAL_US = 5000;
+const MAX_APP_NAME_CACHE_SIZE = 128;
 
 function buildBrowserTabKeySequence(startTimeUs, backward) {
     const t = Number.isFinite(startTimeUs) ? startTimeUs : 0;
@@ -162,6 +163,23 @@ function executeWindowAction(actionId) {
 export function createWindowShellActions({onRequestCloseModal = null, onDispatchKeyChord = null} = {}) {
     let requestCloseModal = onRequestCloseModal ?? null;
     let dispatchKeyChord = onDispatchKeyChord ?? null;
+    const appNameCache = new Map();
+
+    const resolveAppLabel = desktopId => {
+        if (!desktopId)
+            return 'Application';
+        if (appNameCache.has(desktopId))
+            return appNameCache.get(desktopId);
+        const app = lookupApp(desktopId);
+        const label = app?.get_name?.() || desktopId;
+        if (appNameCache.size >= MAX_APP_NAME_CACHE_SIZE) {
+            const oldestKey = appNameCache.keys().next().value;
+            if (oldestKey !== undefined)
+                appNameCache.delete(oldestKey);
+        }
+        appNameCache.set(desktopId, label);
+        return label;
+    };
 
     const launchApp = desktopId => {
         const app = lookupApp(desktopId);
@@ -266,9 +284,8 @@ export function createWindowShellActions({onRequestCloseModal = null, onDispatch
         getState(actionId) {
             if (actionId.startsWith('app:')) {
                 const desktopId = actionId.slice(4).trim();
-                const app = lookupApp(desktopId);
                 return {
-                    label: app?.get_name?.() || desktopId || 'Application',
+                    label: resolveAppLabel(desktopId),
                     valueText: '',
                     level: 0,
                     active: false,
@@ -391,6 +408,7 @@ export function createWindowShellActions({onRequestCloseModal = null, onDispatch
         },
 
         dispose() {
+            appNameCache.clear();
             requestCloseModal = null;
             dispatchKeyChord = null;
         },

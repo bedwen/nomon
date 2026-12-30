@@ -199,4 +199,47 @@ describe('touchpad customActionLogic', () => {
         assertEqual(registry.executeTile('cmd:   '), null);
         registry.dispose();
     });
+
+    test('createCustomActions.getState caches resolveActionMetadata once per key:/cmd: actionId, bounds cache, and clears on dispose', () => {
+        const parseCounts = new Map();
+        const countingResolve = actionId => {
+            parseCounts.set(actionId, (parseCounts.get(actionId) ?? 0) + 1);
+            return resolveActionMetadata(actionId);
+        };
+
+        const handler = createCustomActions({
+            resolveMetadata: countingResolve,
+            maxCacheEntries: 3,
+        });
+
+        const keyId = 'key:<Ctrl+Shift+T>';
+        const cmdId = 'cmd:/usr/bin/true';
+
+        // Repeated calls for the same key: and cmd: IDs only parse metadata once
+        const firstKey = handler.getState(keyId);
+        const secondKey = handler.getState(keyId);
+        const thirdKey = handler.getState(keyId);
+        assertEqual(firstKey, secondKey);
+        assertEqual(secondKey, thirdKey);
+        assertEqual(firstKey.label, 'Ctrl+Shift+T');
+        assertEqual(firstKey.iconName, 'input-keyboard-symbolic');
+        assertEqual(parseCounts.get(keyId), 1, 'key: metadata must be parsed only on first getState() call');
+
+        const firstCmd = handler.getState(cmdId);
+        const secondCmd = handler.getState(cmdId);
+        assertEqual(firstCmd, secondCmd);
+        assertEqual(firstCmd.iconName, 'utilities-terminal-symbolic');
+        assertEqual(parseCounts.get(cmdId), 1, 'cmd: metadata must be parsed only on first getState() call');
+
+        // Filling beyond maxCacheEntries (3) evicts the oldest entry (keyId)
+        handler.getState('key:<Alt+F4>');
+        handler.getState('cmd:echo hello');
+        assertEqual(parseCounts.get(keyId), 1);
+        handler.getState(keyId);
+        assertEqual(parseCounts.get(keyId), 2, 'Evicted entry must re-parse after exceeding bounded cache limit');
+
+        // dispose() clears caches and releases resolver safely
+        handler.dispose();
+        assertEqual(handler.getState(cmdId), null);
+    });
 });

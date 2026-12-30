@@ -19,6 +19,10 @@ import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {ActivationController} from './logic/activationLogic.js';
 import {GestureStateMachine} from './logic/gestureStateMachine.js';
 import {
+    dispatchGestureEvents,
+    expandRelatedActionIds,
+} from './logic/hudSyncLogic.js';
+import {
     isBrowserWmClass,
     parseAppProfiles,
     resolveEffectiveProfile,
@@ -99,6 +103,7 @@ export default class NomonTouchpadExtension extends Extension {
         this._browserContextActive = false;
         this._activeProfileId = null;
         this._lastFeedback = null;
+        this._lastHoveredZoneKey = null;
         this._autoProbeCache = new AutoModeProbeCache();
         this._cachedSettings = {
             inputMode: this._settings.get_string('input-mode'),
@@ -206,18 +211,28 @@ export default class NomonTouchpadExtension extends Extension {
         this._hud.rebuildLayout(layout);
 
         const syncHudStates = () => {
-            if (!this._hud || !this._actions)
+            if (!this._hud || !this._actions || !this._cachedSettings?.showHud)
                 return;
             this._hud.syncActionStates(actionId => this._actions.getActionState(actionId));
         };
 
-        const applyActiveLayout = () => {
+        const syncHudActionStates = actionIds => {
+            if (!this._hud || !this._actions || !this._cachedSettings?.showHud)
+                return;
+            const expanded = expandRelatedActionIds(actionIds);
+            for (const actionId of expanded)
+                this._hud.syncActionState(actionId, id => this._actions.getActionState(id));
+        };
+
+        const applyActiveLayout = ({syncStates = true} = {}) => {
             const next = resolveLayout();
             layout = next.layout;
+            this._lastHoveredZoneKey = null;
             this._gesture?.updateConfig(layout, readGestureOptions());
             this._hud?.setContextTag(next.contextTag);
             this._hud?.rebuildLayout(layout);
-            syncHudStates();
+            if (syncStates)
+                syncHudStates();
         };
 
         const closeSession = () => {
@@ -230,6 +245,7 @@ export default class NomonTouchpadExtension extends Extension {
             this._hud?.hide();
             this._gesture?.reset();
             this._lastFeedback = null;
+            this._lastHoveredZoneKey = null;
         };
 
         const forwardFeedbackToIsland = feedback => {
@@ -248,79 +264,28 @@ export default class NomonTouchpadExtension extends Extension {
             onDispatchKeyChord: sequence => this._modal?.dispatchKeyChord?.(sequence),
         });
 
+        const dispatchContext = {
+            actions: this._actions,
+            getLastFeedback: () => this._lastFeedback,
+            setLastFeedback: value => {
+                this._lastFeedback = value;
+            },
+            getLastHoveredZoneKey: () => this._lastHoveredZoneKey,
+            setLastHoveredZoneKey: value => {
+                this._lastHoveredZoneKey = value;
+            },
+            isModalOpen: () => Boolean(this._modal?.isOpen),
+            isShowHudEnabled: () => Boolean(this._cachedSettings?.showHud),
+            onTouchInteraction: () => this._activation.onTouchInteraction(),
+            resetIdleTimer: () => this._modal.resetIdleTimer(),
+            forwardFeedbackToIsland: feedback => forwardFeedbackToIsland(feedback),
+            updateHudSnapshot: (snapshot, feedback) => this._hud.updateSnapshot(snapshot, feedback),
+            syncHudActionStates: actionIds => syncHudActionStates(actionIds),
+            closeSession: () => closeSession(),
+        };
+
         const dispatchEvents = (events, snapshot, shouldAutoClose = false) => {
-            let feedback = this._lastFeedback;
-            let closedByAction = false;
-            let feedbackChanged = false;
-            let hadInteraction = false;
-
-            for (const event of events) {
-                if (event.type === 'interaction') {
-                    hadInteraction = true;
-                    continue;
-                }
-                if (event.type === 'continuous') {
-                    hadInteraction = true;
-                    const res = this._actions.executeContinuous(event.action, event.delta);
-                    if (res) {
-                        feedback = res;
-                        feedbackChanged = true;
-                    }
-                    continue;
-                }
-                if (event.type === 'step') {
-                    hadInteraction = true;
-                    const res = this._actions.executeStep(event.action, event.step);
-                    if (res) {
-                        feedback = res;
-                        feedbackChanged = true;
-                    }
-                    continue;
-                }
-                if (event.type === 'grid-activate') {
-                    hadInteraction = true;
-                    const res = this._actions.executeTile(event.action);
-                    if (res) {
-                        feedback = res;
-                        feedbackChanged = true;
-                    }
-                    if (!this._modal.isOpen) {
-                        closedByAction = true;
-                        break;
-                    }
-                }
-            }
-
-            if (hadInteraction) {
-                this._activation.onTouchInteraction();
-                if (!closedByAction)
-                    this._modal.resetIdleTimer();
-            }
-
-            if (feedbackChanged)
-                forwardFeedbackToIsland(feedback);
-
-            if (closedByAction)
-                return;
-
-            if (snapshot.activeZoneKind === 'grid' && snapshot.activeAction &&
-                !events.some(e => e.type === 'continuous' || e.type === 'step' || e.type === 'grid-activate')) {
-                const liveState = this._actions.getActionState(snapshot.activeAction);
-                if (liveState)
-                    feedback = liveState;
-            } else if (snapshot.activeZoneKind === 'edge' && snapshot.activeAction &&
-                !events.some(e => e.type === 'continuous' || e.type === 'step')) {
-                const liveState = this._actions.getActionState(snapshot.activeAction);
-                if (liveState)
-                    feedback = liveState;
-            }
-
-            this._lastFeedback = feedback;
-            this._hud.updateSnapshot(snapshot, feedback);
-            syncHudStates();
-
-            if (shouldAutoClose)
-                closeSession();
+            dispatchGestureEvents(events, snapshot, dispatchContext, shouldAutoClose);
         };
 
         const canProcessLayer2 = () => {
@@ -343,8 +308,11 @@ export default class NomonTouchpadExtension extends Extension {
             },
             onReset: () => {
                 this._gesture.reset();
-                this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
-                syncHudStates();
+                this._lastHoveredZoneKey = null;
+                if (this._cachedSettings.showHud) {
+                    this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
+                    syncHudStates();
+                }
             },
             onStatus: status => {
                 clearHandshakeTimer();
@@ -397,8 +365,10 @@ export default class NomonTouchpadExtension extends Extension {
                     forwardFeedbackToIsland(res);
                     if (this._modal.isOpen) {
                         this._lastFeedback = res;
-                        this._hud.updateSnapshot(this._gesture.getSnapshot(), res);
-                        syncHudStates();
+                        if (this._cachedSettings.showHud) {
+                            this._hud.updateSnapshot(this._gesture.getSnapshot(), res);
+                            syncHudActionStates([tile.action]);
+                        }
                         if (this._cachedSettings.autoCloseOnTile)
                             closeSession();
                     }
@@ -455,10 +425,12 @@ export default class NomonTouchpadExtension extends Extension {
             this._awaitingPhysicalStatus = shouldUseEvdev;
 
             this._hud.setLayer(this._layer);
-            applyActiveLayout();
+            applyActiveLayout({syncStates: false});
             this._hud.show(this._layer, {visualVisible: this._cachedSettings.showHud});
-            this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
-            syncHudStates();
+            if (this._cachedSettings.showHud) {
+                this._hud.updateSnapshot(this._gesture.getSnapshot(), null);
+                syncHudStates();
+            }
 
             const opened = this._modal.open(this._hud.actor, {
                 triggerKeyCode: triggerInfo?.keyCode ?? 0,
@@ -559,6 +531,7 @@ export default class NomonTouchpadExtension extends Extension {
             this._autoProbeCache = null;
             this._cachedSettings = null;
             this._lastFeedback = null;
+            this._lastHoveredZoneKey = null;
             this._awaitingPhysicalStatus = false;
             this._shiftActive = false;
             this._browserContextActive = false;
