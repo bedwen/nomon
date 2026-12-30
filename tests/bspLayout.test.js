@@ -35,11 +35,14 @@ import {
     createSplit,
     equalizeSplitRatios,
     findNeighborLeaf,
+    getPrimaryLeafId,
     insertLeaf,
     listLeafIds,
+    promoteLeafToPrimary,
     reconcileTree,
     removeLeaf,
     resolveBspDropTarget,
+    resolveNextZoomedLeafId,
     rotateSplitForLeaf,
     shouldScheduleAutoTileRelayout,
     swapLeaves,
@@ -288,7 +291,7 @@ describe('bspLayout: reconciliation & edge cases', () => {
     });
 
     test('AUTO_TILE_KEYBINDING_KEYS exports all expected auto-tiling actions', () => {
-        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 17);
+        assertEqual(AUTO_TILE_KEYBINDING_KEYS.length, 19);
         const keys = AUTO_TILE_KEYBINDING_KEYS.map(entry => entry.key);
         assert(keys.includes('toggle-auto-tile'));
         assert(keys.includes('toggle-floating'));
@@ -303,6 +306,8 @@ describe('bspLayout: reconciliation & edge cases', () => {
         assert(keys.includes('resize-grow-height'));
         assert(keys.includes('resize-shrink-height'));
         assert(keys.includes('equalize-splits'));
+        assert(keys.includes('toggle-zoom'));
+        assert(keys.includes('promote-primary'));
         assert(keys.includes('focus-left'));
         assert(keys.includes('focus-right'));
         assert(keys.includes('focus-up'));
@@ -652,5 +657,187 @@ describe('bspLayout: split ratio resizing and equalization', () => {
         assertDeepEqual(splitFromMap.previewRect, splitFromObj.previewRect);
 
         assertEqual(entriesCalls, 0, 'resolveBspDropTarget must iterate Map via Symbol.iterator without calling entries()');
+    });
+});
+
+describe('bspLayout: promote to primary and temporary zoom (monocle)', () => {
+    test('getPrimaryLeafId returns the leftmost leaf across nested trees', () => {
+        assertEqual(getPrimaryLeafId(null), null);
+        assertEqual(getPrimaryLeafId(createLeaf(42)), 42);
+
+        const nested = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(10), createLeaf(20), 0.6),
+            createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(30), createLeaf(40), 0.4),
+            0.55
+        );
+        assertEqual(getPrimaryLeafId(nested), 10);
+    });
+
+    test('promoteLeafToPrimary swaps target leaf with primary leaf immutably while preserving ratios and geometry', () => {
+        const tree = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createSplit(SPLIT_ORIENTATIONS.VERTICAL, createLeaf(2), createLeaf(3), 0.65),
+            0.4
+        );
+
+        const before = computeBspRects(tree, AREA, 10);
+        const promoted = promoteLeafToPrimary(tree, 3);
+
+        assert(promoted !== tree, 'promoteLeafToPrimary must return a new tree when swapping');
+        assertEqual(getPrimaryLeafId(promoted), 3);
+        assertDeepEqual(listLeafIds(promoted), [3, 2, 1]);
+
+        // Split ratios and orientations remain intact
+        assertEqual(promoted.ratio, 0.4);
+        assertEqual(promoted.second.ratio, 0.65);
+        assertEqual(promoted.orientation, SPLIT_ORIENTATIONS.HORIZONTAL);
+        assertEqual(promoted.second.orientation, SPLIT_ORIENTATIONS.VERTICAL);
+
+        // Original tree is not mutated
+        assertEqual(getPrimaryLeafId(tree), 1);
+        assertDeepEqual(listLeafIds(tree), [1, 2, 3]);
+
+        // Geometry swaps cleanly between leaf 3 and leaf 1 while leaf 2 stays put
+        const after = computeBspRects(promoted, AREA, 10);
+        assertDeepEqual(after.get(3), before.get(1));
+        assertDeepEqual(after.get(1), before.get(3));
+        assertDeepEqual(after.get(2), before.get(2));
+    });
+
+    test('promoteLeafToPrimary returns root unchanged on no-op and edge cases', () => {
+        assertEqual(promoteLeafToPrimary(null, 1), null);
+
+        const single = createLeaf(1);
+        assertEqual(promoteLeafToPrimary(single, 1), single);
+
+        const tree = createSplit(
+            SPLIT_ORIENTATIONS.HORIZONTAL,
+            createLeaf(1),
+            createLeaf(2),
+            0.5
+        );
+        // Already primary leaf -> idempotent no-op
+        assertEqual(promoteLeafToPrimary(tree, 1), tree);
+        // Missing leaf or null/undefined ID -> unchanged
+        assertEqual(promoteLeafToPrimary(tree, 99), tree);
+        assertEqual(promoteLeafToPrimary(tree, null), tree);
+        assertEqual(promoteLeafToPrimary(tree, undefined), tree);
+    });
+
+    test('computeBspRects expands zoomedLeafId to full padded innerRect without mutating the BSP tree', () => {
+        let tree = insertLeaf(null, 1, {innerRect: AREA, innerGap: 10});
+        tree = insertLeaf(tree, 2, {targetId: 1, innerRect: AREA, innerGap: 10});
+        tree = insertLeaf(tree, 3, {targetId: 2, innerRect: AREA, innerGap: 10});
+
+        const normalRects = computeBspRects(tree, AREA, 10);
+        const zoomedRects = computeBspRects(tree, AREA, 10, {zoomedLeafId: 3});
+
+        // Zoomed leaf gets exact full padded work area
+        assertDeepEqual(zoomedRects.get(3), AREA);
+        // Underlying other leaves keep their BSP slots
+        assertDeepEqual(zoomedRects.get(1), normalRects.get(1));
+        assertDeepEqual(zoomedRects.get(2), normalRects.get(2));
+        // Underlying tree structure is completely preserved
+        assertDeepEqual(listLeafIds(tree), [1, 2, 3]);
+
+        // Unzooming restores exact original BSP geometry
+        const restoredRects = computeBspRects(tree, AREA, 10, {zoomedLeafId: null});
+        assertDeepEqual(restoredRects.get(1), normalRects.get(1));
+        assertDeepEqual(restoredRects.get(2), normalRects.get(2));
+        assertDeepEqual(restoredRects.get(3), normalRects.get(3));
+
+        // Missing zoomedLeafId is ignored cleanly
+        const missingZoomRects = computeBspRects(tree, AREA, 10, {zoomedLeafId: 999});
+        assertDeepEqual(missingZoomRects.get(1), normalRects.get(1));
+        assertDeepEqual(missingZoomRects.get(2), normalRects.get(2));
+        assertDeepEqual(missingZoomRects.get(3), normalRects.get(3));
+
+        // Single-leaf tree with zoomedLeafId still fills AREA
+        const single = createLeaf(7);
+        assertDeepEqual(computeBspRects(single, AREA, 10, {zoomedLeafId: 7}).get(7), AREA);
+    });
+
+    test('resolveNextZoomedLeafId enforces all zoom auto-clear state transitions', () => {
+        // No active zoom stays null
+        assertEqual(resolveNextZoomedLeafId({
+            currentZoomedId: null,
+            prevLeafIds: [1, 2],
+            nextLeafIds: [1, 2],
+        }), null);
+
+        // Unchanged leaf set keeps zoom active
+        assertEqual(resolveNextZoomedLeafId({
+            currentZoomedId: 2,
+            prevLeafIds: [1, 2, 3],
+            nextLeafIds: [1, 2, 3],
+        }), 2);
+
+        // Zoomed window closed, floated, or moved away clears zoom
+        assertEqual(resolveNextZoomedLeafId({
+            currentZoomedId: 2,
+            prevLeafIds: [1, 2, 3],
+            nextLeafIds: [1, 3],
+        }), null);
+
+        // New tiled window added to workspace/monitor clears zoom
+        assertEqual(resolveNextZoomedLeafId({
+            currentZoomedId: 2,
+            prevLeafIds: [1, 2],
+            nextLeafIds: [1, 2, 4],
+        }), null);
+
+        // Non-zoomed window closed while >= 2 windows remain keeps zoom
+        assertEqual(resolveNextZoomedLeafId({
+            currentZoomedId: 2,
+            prevLeafIds: [1, 2, 3],
+            nextLeafIds: [2, 3],
+        }), 2);
+
+        // Non-zoomed window closed leaving only 1 window clears zoom
+        assertEqual(resolveNextZoomedLeafId({
+            currentZoomedId: 2,
+            prevLeafIds: [1, 2],
+            nextLeafIds: [2],
+        }), null);
+
+        // Workspace emptied clears zoom
+        assertEqual(resolveNextZoomedLeafId({
+            currentZoomedId: 2,
+            prevLeafIds: [1, 2],
+            nextLeafIds: [],
+        }), null);
+    });
+
+    test('schema, AutoTileService, InsetKeybindingService, and prefs wire toggle-zoom and promote-primary', async () => {
+        const [schemaSrc, autoTileSrc, keybindingSrc, prefsSrc] = await Promise.all([
+            readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
+            readTextFile('extensions/inset/services/autoTileService.js'),
+            readTextFile('extensions/inset/services/insetKeybindingService.js'),
+            readTextFile('extensions/inset/prefs.js'),
+        ]);
+
+        const expectedDefaults = [
+            ['toggle-zoom', '&lt;Super&gt;&lt;Alt&gt;z'],
+            ['promote-primary', '&lt;Super&gt;&lt;Alt&gt;p'],
+        ];
+
+        for (const [key, accel] of expectedDefaults) {
+            assert(schemaSrc.includes(`<key name="${key}" type="as">`), `Schema must define key ${key}`);
+            assert(schemaSrc.includes(`<default>['${accel}']</default>`), `Schema must define default ${accel} for ${key}`);
+            assert(autoTileSrc.includes(`case '${key}':`), `AutoTileService.handleAction must handle ${key}`);
+        }
+
+        assert(autoTileSrc.includes('this._zoomedWindowIds = new Map()'), 'AutoTileService must track _zoomedWindowIds per ws:monitor');
+        assert(autoTileSrc.includes('this._zoomedWindowIds.clear()'), 'AutoTileService must clear _zoomedWindowIds on cleanup/disable');
+        assert(autoTileSrc.includes('toggleZoom()'), 'AutoTileService must implement toggleZoom()');
+        assert(autoTileSrc.includes('promotePrimary()'), 'AutoTileService must implement promotePrimary()');
+        assert(autoTileSrc.includes('promoteLeafToPrimary('), 'AutoTileService must call promoteLeafToPrimary()');
+        assert(autoTileSrc.includes('resolveNextZoomedLeafId('), 'AutoTileService must reconcile zoom via resolveNextZoomedLeafId()');
+        assert(autoTileSrc.includes('zoomedLeafId: nextZoomedId'), 'AutoTileService must pass zoomedLeafId to computeBspRects()');
+        assert(autoTileSrc.includes('_clearZoomForWindowId('), 'AutoTileService must clear zoom when zoomed window closes or floats');
+        assert(keybindingSrc.includes('AUTO_TILE_KEYBINDING_KEYS'), 'InsetKeybindingService must register AUTO_TILE_KEYBINDING_KEYS');
+        assert(prefsSrc.includes('AUTO_TILE_KEYBINDING_KEYS'), 'prefs.js must render shortcut rows for AUTO_TILE_KEYBINDING_KEYS');
     });
 });

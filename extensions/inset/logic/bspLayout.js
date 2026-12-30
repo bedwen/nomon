@@ -52,6 +52,8 @@ export const AUTO_TILE_KEYBINDING_KEYS = Object.freeze([
     Object.freeze({action: 'resize-grow-height', key: 'resize-grow-height', label: 'Grow Tiled Window Height'}),
     Object.freeze({action: 'resize-shrink-height', key: 'resize-shrink-height', label: 'Shrink Tiled Window Height'}),
     Object.freeze({action: 'equalize-splits', key: 'equalize-splits', label: 'Equalize Split Ratios'}),
+    Object.freeze({action: 'toggle-zoom', key: 'toggle-zoom', label: 'Toggle Zoom (Monocle)'}),
+    Object.freeze({action: 'promote-primary', key: 'promote-primary', label: 'Promote Window to Primary'}),
     Object.freeze({action: 'focus-left', key: 'focus-left', label: 'Focus Window Left'}),
     Object.freeze({action: 'focus-right', key: 'focus-right', label: 'Focus Window Right'}),
     Object.freeze({action: 'focus-up', key: 'focus-up', label: 'Focus Window Up'}),
@@ -165,6 +167,10 @@ function splitDimension(start, totalSpan, gap, ratio, minSegment) {
  * Computes exact integer frame rectangles for every leaf in `root` within
  * `innerRect`, separating sibling panes by `innerGap`.
  *
+ * When `zoomedLeafId` is provided and present in `root`, that leaf receives
+ * the full `innerRect` (preserving outer inset gaps) without mutating or
+ * destroying the underlying BSP tree.
+ *
  * Returns a Map<id, {x, y, width, height}>.
  */
 export function computeBspRects(
@@ -174,6 +180,7 @@ export function computeBspRects(
     {
         minWidth = MIN_WINDOW_WIDTH,
         minHeight = MIN_WINDOW_HEIGHT,
+        zoomedLeafId = null,
     } = {}
 ) {
     const rects = new Map();
@@ -228,6 +235,16 @@ export function computeBspRects(
     };
 
     visit(root, safeRootRect);
+
+    if (zoomedLeafId !== null && zoomedLeafId !== undefined && rects.has(zoomedLeafId)) {
+        rects.set(zoomedLeafId, {
+            x: safeRootRect.x,
+            y: safeRootRect.y,
+            width: safeRootRect.width,
+            height: safeRootRect.height,
+        });
+    }
+
     return rects;
 }
 
@@ -420,6 +437,73 @@ export function swapLeaves(root, idA, idB) {
     };
 
     return visit(root);
+}
+
+/**
+ * Returns the leftmost (primary/first) leaf ID in `root`, or `null` if empty.
+ */
+export function getPrimaryLeafId(root) {
+    let node = root;
+    while (node && node.type !== 'leaf')
+        node = node.first;
+    return node ? node.id : null;
+}
+
+/**
+ * Immutably promotes `leafId` to the primary (leftmost/first) leaf slot in
+ * `root` by swapping it with the current primary leaf while preserving tree
+ * structure and split ratios.
+ *
+ * Returns `root` unchanged if `root` is empty, `leafId` is missing, or
+ * `leafId` is already the primary leaf.
+ */
+export function promoteLeafToPrimary(root, leafId) {
+    if (!root || leafId === null || leafId === undefined)
+        return root;
+
+    const primaryId = getPrimaryLeafId(root);
+    if (primaryId === null || primaryId === leafId)
+        return root;
+
+    if (!containsLeaf(root, leafId))
+        return root;
+
+    return swapLeaves(root, leafId, primaryId);
+}
+
+/**
+ * Reconciles the temporary zoom (monocle) leaf ID for a workspace/monitor
+ * across a BSP tree update.
+ *
+ * Automatically clears zoom (returns `null`) when:
+ * - No leaf is currently zoomed.
+ * - The zoomed leaf is no longer in `nextLeafIds` (closed, floated,
+ *   minimized/fullscreened, or moved to another workspace/monitor).
+ * - Fewer than 2 tiled leaves remain on the monitor.
+ * - Any new tiled leaf not present in `prevLeafIds` arrived on the monitor.
+ */
+export function resolveNextZoomedLeafId({
+    currentZoomedId = null,
+    prevLeafIds = [],
+    nextLeafIds = [],
+} = {}) {
+    if (currentZoomedId === null || currentZoomedId === undefined)
+        return null;
+
+    if (!Array.isArray(nextLeafIds) || nextLeafIds.length < 2)
+        return null;
+
+    const nextSet = new Set(nextLeafIds);
+    if (!nextSet.has(currentZoomedId))
+        return null;
+
+    const prevSet = new Set(Array.isArray(prevLeafIds) ? prevLeafIds : []);
+    for (const id of nextSet) {
+        if (!prevSet.has(id))
+            return null;
+    }
+
+    return currentZoomedId;
 }
 
 /**
