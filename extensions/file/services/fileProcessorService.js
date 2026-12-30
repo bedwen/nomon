@@ -52,6 +52,7 @@ function loadSharedAsync() {
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'enumerate_children_async', 'enumerate_children_finish');
 Gio._promisify(Gio.File.prototype, 'copy_async', 'copy_finish');
+Gio._promisify(Gio.File.prototype, 'move_async', 'move_finish');
 Gio._promisify(Gio.File.prototype, 'read_async', 'read_finish');
 Gio._promisify(Gio.File.prototype, 'replace_async', 'replace_finish');
 Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
@@ -69,6 +70,8 @@ const SIZE_VALIDATE_CONCURRENCY = 8;
 const SHA256_CONCURRENCY = 4;
 const CLEANUP_CONCURRENCY = 8;
 const COPY_CONCURRENCY = 8;
+const AUDIT_CONCURRENCY = 8;
+const EXTRACTED_DIR_MODE = 0o755;
 
 function formatExtractLimit(maxBytes) {
     if (maxBytes >= BYTES_PER_MIB)
@@ -204,10 +207,114 @@ async function createPrivateTempDir(prefix, cancellable = null) {
     return dirPath;
 }
 
+function isCrossFilesystemMoveError(err) {
+    if (!err)
+        return false;
+    if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_SUPPORTED))
+        return true;
+    if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.WOULD_RECURSE))
+        return true;
+    const msg = String(err?.message ?? err);
+    return /\bEXDEV\b|cross-device|invalid cross-device link/i.test(msg);
+}
+
+/**
+ * Atomically moves `srcPath` to `dstPath` on the same filesystem without
+ * following symlinks or falling back to GIO's internal recursive copy.
+ *
+ * @param {string} srcPath
+ * @param {string} dstPath
+ * @param {Gio.Cancellable|null} [cancellable=null]
+ * @returns {Promise<void>}
+ */
+async function moveDirectoryAtomicAsync(srcPath, dstPath, cancellable = null) {
+    const srcFile = Gio.File.new_for_path(srcPath);
+    const dstFile = Gio.File.new_for_path(dstPath);
+    await srcFile.move_async(
+        dstFile,
+        Gio.FileCopyFlags.NOFOLLOW_SYMLINKS | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE,
+        GLib.PRIORITY_DEFAULT,
+        cancellable,
+        null
+    );
+}
+
+/**
+ * Cross-filesystem fallback that creates audited subdirectories grouped by
+ * depth using a cached `ensureDirectoryAsync` pass and copies regular files
+ * in parallel with a bounded worker pool without following symlinks.
+ *
+ * @param {object} params
+ * @param {string} params.extractDir
+ * @param {string} params.targetDir
+ * @param {{dirs: string[], files: Array<{relPath: string, size: number}>}} params.audit
+ * @param {Function} params.ensureDirectoryAsync
+ * @param {Function} params.mapWithConcurrency
+ * @param {Gio.Cancellable|null} [params.cancellable=null]
+ * @returns {Promise<void>}
+ */
+async function copyExtractedTreeParallelAsync({
+    extractDir,
+    targetDir,
+    audit,
+    ensureDirectoryAsync,
+    mapWithConcurrency,
+    cancellable = null,
+}) {
+    const createdDirs = new Set([targetDir]);
+    const dirsByDepth = new Map();
+    for (const relDir of audit.dirs) {
+        const depth = relDir.split('/').length;
+        let bucket = dirsByDepth.get(depth);
+        if (!bucket) {
+            bucket = [];
+            dirsByDepth.set(depth, bucket);
+        }
+        bucket.push(relDir);
+    }
+
+    const sortedDepths = Array.from(dirsByDepth.keys()).sort((a, b) => a - b);
+    for (const depth of sortedDepths) {
+        const levelDirs = dirsByDepth.get(depth);
+        await mapWithConcurrency(
+            levelDirs,
+            COPY_CONCURRENCY,
+            async (relDir, _idx, workerCancellable) => {
+                const dstDir = joinPath(targetDir, relDir);
+                if (createdDirs.has(dstDir))
+                    return;
+                await ensureDirectoryAsync(dstDir, workerCancellable);
+                createdDirs.add(dstDir);
+            },
+            {cancellable, failFast: true}
+        );
+    }
+
+    await mapWithConcurrency(
+        audit.files,
+        COPY_CONCURRENCY,
+        async (fileEntry, _idx, workerCancellable) => {
+            const srcPath = joinPath(extractDir, fileEntry.relPath);
+            const dstPath = joinPath(targetDir, fileEntry.relPath);
+            const srcFile = Gio.File.new_for_path(srcPath);
+            const dstFile = Gio.File.new_for_path(dstPath);
+            await srcFile.copy_async(
+                dstFile,
+                Gio.FileCopyFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                workerCancellable,
+                null
+            );
+        },
+        {cancellable, failFast: true}
+    );
+}
+
 /**
  * Recursively walks an extracted staging directory without following symlinks,
- * rejects symlinks and special files, and enforces entry count and total byte
- * limits (Zip-bomb guard).
+ * closes each directory's Gio.FileEnumerator before traversing its children
+ * across a bounded concurrency pool, rejects symlinks and special files, and
+ * enforces entry count and total byte limits (Zip-bomb guard).
  *
  * @param {string} rootDir
  * @param {object} [options]
@@ -216,26 +323,35 @@ async function createPrivateTempDir(prefix, cancellable = null) {
  * @param {Gio.Cancellable|null} [options.cancellable=null]
  * @returns {Promise<{dirs: string[], files: Array<{relPath: string, size: number}>, totalBytes: number}>}
  */
-async function auditExtractedTreeAsync(
+export async function auditExtractedTreeAsync(
     rootDir,
     {maxEntries = MAX_ARCHIVE_ENTRIES, maxBytes = DEFAULT_MAX_EXTRACT_BYTES, cancellable = null} = {}
 ) {
+    const {mapWithConcurrency} = await loadSharedAsync();
     const dirs = [];
     const files = [];
     let totalBytes = 0;
     let entryCount = 0;
 
-    const walk = async (absDir, relPrefix) => {
+    const scanDirectory = async ({absDir, relPrefix}, _idx, workerCancellable) => {
+        if (workerCancellable?.is_cancelled()) {
+            throw new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Operation cancelled',
+            });
+        }
+
         const dirFile = Gio.File.new_for_path(absDir);
         const enumerator = await dirFile.enumerate_children_async(
             'standard::name,standard::type,standard::size,standard::is-symlink',
             Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
             GLib.PRIORITY_DEFAULT,
-            cancellable
+            workerCancellable
         );
+        const subdirs = [];
         try {
             for (;;) {
-                if (cancellable?.is_cancelled()) {
+                if (workerCancellable?.is_cancelled()) {
                     throw new Gio.IOErrorEnum({
                         code: Gio.IOErrorEnum.CANCELLED,
                         message: 'Operation cancelled',
@@ -244,12 +360,19 @@ async function auditExtractedTreeAsync(
                 const children = await enumerator.next_files_async(
                     64,
                     GLib.PRIORITY_DEFAULT,
-                    cancellable
+                    workerCancellable
                 );
                 if (!children || children.length === 0)
                     break;
 
                 for (const info of children) {
+                    if (workerCancellable?.is_cancelled()) {
+                        throw new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Operation cancelled',
+                        });
+                    }
+
                     const name = info.get_name();
                     if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0'))
                         throw new Error('Archive extracted an unsafe entry name.');
@@ -266,12 +389,15 @@ async function auditExtractedTreeAsync(
                     const relPath = relPrefix ? `${relPrefix}/${name}` : name;
                     if (fileType === Gio.FileType.DIRECTORY) {
                         dirs.push(relPath);
-                        await walk(joinPath(absDir, name), relPath);
+                        subdirs.push({absDir: joinPath(absDir, name), relPrefix: relPath});
                     } else if (fileType === Gio.FileType.REGULAR) {
                         const size = Math.max(0, info.get_size());
                         totalBytes += size;
-                        if (totalBytes > maxBytes)
-                            throw new Error(`Archive exceeds maximum extracted size limit (${Math.round(maxBytes / BYTES_PER_MIB)} MB).`);
+                        if (totalBytes > maxBytes) {
+                            throw new Error(
+                                `Archive exceeds maximum extracted size limit (${formatExtractLimit(maxBytes)}).`
+                            );
+                        }
                         files.push({relPath, size});
                     } else {
                         throw new Error(`Archive rejected: unsupported special file detected (${name}).`);
@@ -281,10 +407,29 @@ async function auditExtractedTreeAsync(
         } finally {
             await enumerator.close_async(GLib.PRIORITY_DEFAULT, null).catch(() => {});
         }
+
+        subdirs.sort((a, b) => a.relPrefix.localeCompare(b.relPrefix));
+        return subdirs;
     };
 
-    await walk(rootDir, '');
+    let currentLevel = [{absDir: rootDir, relPrefix: ''}];
+    while (currentLevel.length > 0) {
+        const nestedLevels = await mapWithConcurrency(
+            currentLevel,
+            AUDIT_CONCURRENCY,
+            scanDirectory,
+            {cancellable, failFast: true}
+        );
+        const nextLevel = [];
+        for (const childList of nestedLevels) {
+            if (Array.isArray(childList) && childList.length > 0)
+                nextLevel.push(...childList);
+        }
+        currentLevel = nextLevel;
+    }
+
     dirs.sort((a, b) => a.length - b.length || a.localeCompare(b));
+    files.sort((a, b) => a.relPath.localeCompare(b.relPath));
     return {dirs, files, totalBytes};
 }
 
@@ -978,42 +1123,51 @@ export class FileProcessorService {
                 if (!isSafeOutputPath(targetDir, allInputPaths))
                     throw new Error('Refused unsafe extraction directory to protect original files.');
 
-                await ensureDirectoryAsync(targetDir, cancellable);
-                takenSet.add(extractFileMetadata(targetDir).basename);
-
                 for (const relDir of audit.dirs) {
-                    if (cancellable?.is_cancelled?.()) {
-                        throw new Gio.IOErrorEnum({
-                            code: Gio.IOErrorEnum.CANCELLED,
-                            message: 'Operation cancelled',
-                        });
-                    }
                     const dstDir = joinPath(targetDir, relDir);
                     if (!isSafeOutputPath(dstDir, allInputPaths))
                         throw new Error('Refused unsafe extracted directory path.');
-                    await ensureDirectoryAsync(dstDir, cancellable);
                 }
 
                 for (const fileEntry of audit.files) {
-                    if (cancellable?.is_cancelled?.()) {
-                        throw new Gio.IOErrorEnum({
-                            code: Gio.IOErrorEnum.CANCELLED,
-                            message: 'Operation cancelled',
-                        });
-                    }
-                    const srcPath = joinPath(extractDir, fileEntry.relPath);
                     const dstPath = joinPath(targetDir, fileEntry.relPath);
                     if (!isSafeOutputPath(dstPath, allInputPaths))
                         throw new Error('Refused unsafe extracted file path.');
-                    const srcFile = Gio.File.new_for_path(srcPath);
-                    const dstFile = Gio.File.new_for_path(dstPath);
-                    await srcFile.copy_async(
-                        dstFile,
-                        Gio.FileCopyFlags.NOFOLLOW_SYMLINKS,
-                        GLib.PRIORITY_DEFAULT,
+                }
+
+                if (cancellable?.is_cancelled?.()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Operation cancelled',
+                    });
+                }
+
+                const moveDirectoryAsync = helpers.moveDirectoryAsync ?? moveDirectoryAtomicAsync;
+                const setModeNoFollowAsync = helpers.setModeNoFollowAsync ?? sharedAsync.setModeNoFollowAsync;
+
+                let movedAtomically = false;
+                try {
+                    await moveDirectoryAsync(extractDir, targetDir, cancellable);
+                    movedAtomically = true;
+                } catch (err) {
+                    if (this._isCancelled(err, cancellable) || !isCrossFilesystemMoveError(err))
+                        throw err;
+                }
+
+                if (movedAtomically) {
+                    takenSet.add(extractFileMetadata(targetDir).basename);
+                    await setModeNoFollowAsync(targetDir, EXTRACTED_DIR_MODE, cancellable);
+                } else {
+                    await ensureDirectoryAsync(targetDir, cancellable);
+                    takenSet.add(extractFileMetadata(targetDir).basename);
+                    await copyExtractedTreeParallelAsync({
+                        extractDir,
+                        targetDir,
+                        audit,
+                        ensureDirectoryAsync,
+                        mapWithConcurrency,
                         cancellable,
-                        null
-                    );
+                    });
                 }
 
                 return {
@@ -1245,6 +1399,7 @@ export class FileProcessorService {
                 ensureDirectoryAsync,
                 listDirectory,
                 mapWithConcurrency,
+                setModeNoFollowAsync,
             } = sharedAsync;
             const execCommand = this._execCommandOverride ?? sharedAsync.execCommand;
             const timeoutMs = Math.max(10, this._settings.get_int('command-timeout-seconds')) * 1000;
@@ -1294,7 +1449,13 @@ export class FileProcessorService {
             }
 
             if (!isMultiOp) {
-                const helpers = {ensureDirectoryAsync, execCommand, listDirectory, mapWithConcurrency};
+                const helpers = {
+                    ensureDirectoryAsync,
+                    execCommand,
+                    listDirectory,
+                    mapWithConcurrency,
+                    setModeNoFollowAsync,
+                };
                 const dirTakenCache = new Map();
                 const maxExtractBytes = Number.isFinite(options?.maxExtractBytes) && options.maxExtractBytes > 0
                     ? options.maxExtractBytes

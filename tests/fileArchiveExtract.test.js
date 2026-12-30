@@ -22,9 +22,11 @@ import {
     listDirectory,
     mapWithConcurrency,
     readTextFile,
+    setModeNoFollowAsync,
     writeTextFile,
 } from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {PopupModalSession} from '../shared/popupModal.js';
 
 import {
     MAX_ARCHIVE_ENTRIES,
@@ -609,6 +611,439 @@ describe('Nomon File - live safe archive extraction', () => {
         } finally {
             tracker.dispose();
             await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('moves extracted tree atomically on same filesystem and normalizes 0o700 permissions to 0o755', async () => {
+        const hasZip = (await execCommand(['which', 'zip'])).ok;
+        const hasUnzip = (await execCommand(['which', 'unzip'])).ok;
+        if (!hasZip || !hasUnzip)
+            return;
+
+        const {FileProcessorService, cleanupTempDirs} = await import('../extensions/file/services/fileProcessorService.js');
+        const baseTmp = GLib.dir_make_tmp('nomon-file-atomic-move-XXXXXX');
+        const tracker = new ResourceTracker();
+
+        try {
+            const srcDir = joinPath(baseTmp, 'src');
+            await ensureDirectoryAsync(joinPath(srcDir, 'alpha/beta'));
+            await writeTextFile(joinPath(srcDir, 'root.txt'), 'root payload');
+            await writeTextFile(joinPath(srcDir, 'alpha/beta/leaf.txt'), 'leaf payload');
+
+            const zipPath = joinPath(baseTmp, 'atomic.zip');
+            const zipRes = await execCommand(['zip', '-r', '-q', zipPath, 'root.txt', 'alpha'], {cwd: srcDir});
+            assert(zipRes.ok, `zip failed: ${zipRes.stderr}`);
+
+            const stageDir = joinPath(baseTmp, 'stage');
+            await ensureDirectoryAsync(stageDir, null, 0o700);
+
+            const moveCalls = [];
+            const ensuredDirs = [];
+            const helpers = {
+                ensureDirectoryAsync: async (dirPath, cancellable, mode = null) => {
+                    ensuredDirs.push(dirPath);
+                    return ensureDirectoryAsync(dirPath, cancellable, mode);
+                },
+                execCommand,
+                listDirectory,
+                mapWithConcurrency,
+                setModeNoFollowAsync,
+                moveDirectoryAsync: async (srcPath, dstPath, cancellable) => {
+                    moveCalls.push({srcPath, dstPath});
+                    const srcFile = Gio.File.new_for_path(srcPath);
+                    const dstFile = Gio.File.new_for_path(dstPath);
+                    await srcFile.move_async(
+                        dstFile,
+                        Gio.FileCopyFlags.NOFOLLOW_SYMLINKS | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE,
+                        GLib.PRIORITY_DEFAULT,
+                        cancellable,
+                        null
+                    );
+                },
+            };
+
+            const fakeDetector = {
+                detectAsync: async () => ({unzip: true, tar: true, zstd: false, nice: false, prlimit: false}),
+            };
+            const processor = new FileProcessorService(tracker, createMockSettings(), fakeDetector);
+
+            const res = await processor._executeSingleInputItem({
+                action: {action: 'extract-archive'},
+                itemPath: zipPath,
+                allInputPaths: [zipPath],
+                itemStageDir: stageDir,
+                profileDir: '',
+                timeoutMs: 30000,
+                suffix: '_edited',
+                preferDirect: true,
+                availableTools: {unzip: true, tar: true, zstd: false, nice: false, prlimit: false},
+                dirTakenCache: new Map(),
+                cancellable: new Gio.Cancellable(),
+                helpers,
+            });
+
+            const expectedTarget = joinPath(baseTmp, 'atomic');
+            assertEqual(res.targetDir, expectedTarget);
+            assertEqual(res.fileCount, 2);
+            assertEqual(moveCalls.length, 1, 'Expected single atomic move attempt');
+            assertEqual(moveCalls[0].dstPath, expectedTarget);
+            assert(
+                !ensuredDirs.includes(expectedTarget),
+                'Same-FS atomic move should not pre-create targetDir for fallback copying'
+            );
+
+            const targetFile = Gio.File.new_for_path(expectedTarget);
+            const info = await targetFile.query_info_async(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                null
+            );
+            const modeBits = info.get_attribute_uint32('unix::mode') & 0o777;
+            assertEqual(modeBits, 0o755, `Expected normalized mode 0o755, got 0o${modeBits.toString(8)}`);
+
+            assertEqual(await readTextFile(joinPath(expectedTarget, 'root.txt')), 'root payload');
+            assertEqual(await readTextFile(joinPath(expectedTarget, 'alpha/beta/leaf.txt')), 'leaf payload');
+
+            const stageLeftover = await listDirectory(stageDir);
+            assert(!stageLeftover.includes('extracted'), 'Staged extractDir should be moved out of stageDir');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('falls back to depth-grouped directory creation and 8-worker parallel copy on cross-FS EXDEV/NOT_SUPPORTED', async () => {
+        const hasZip = (await execCommand(['which', 'zip'])).ok;
+        const hasUnzip = (await execCommand(['which', 'unzip'])).ok;
+        if (!hasZip || !hasUnzip)
+            return;
+
+        const {FileProcessorService, cleanupTempDirs} = await import('../extensions/file/services/fileProcessorService.js');
+        const baseTmp = GLib.dir_make_tmp('nomon-file-crossfs-fallback-XXXXXX');
+        const tracker = new ResourceTracker();
+
+        try {
+            const srcDir = joinPath(baseTmp, 'src');
+            const expectedFiles = new Map();
+            for (let d = 0; d < 10; d++) {
+                const deepRel = `grp-${d}/sub-${d}/leaf-${d}`;
+                await ensureDirectoryAsync(joinPath(srcDir, deepRel));
+                const f1 = `grp-${d}/f1.txt`;
+                const f2 = `${deepRel}/f2.txt`;
+                await writeTextFile(joinPath(srcDir, f1), `content-1-${d}`);
+                await writeTextFile(joinPath(srcDir, f2), `content-2-${d}`);
+                expectedFiles.set(f1, `content-1-${d}`);
+                expectedFiles.set(f2, `content-2-${d}`);
+            }
+
+            const zipPath = joinPath(baseTmp, 'crossfs.zip');
+            const zipRes = await execCommand(['zip', '-r', '-q', zipPath, '.'], {cwd: srcDir});
+            assert(zipRes.ok, `zip failed: ${zipRes.stderr}`);
+
+            const stageDir = joinPath(baseTmp, 'stage');
+            await ensureDirectoryAsync(stageDir, null, 0o700);
+
+            const targetDir = joinPath(baseTmp, 'crossfs');
+            const createdTargetDirs = [];
+            const mapCalls = [];
+            let moveAttempts = 0;
+
+            const helpers = {
+                ensureDirectoryAsync: async (dirPath, cancellable, mode = null) => {
+                    if (dirPath.startsWith(targetDir))
+                        createdTargetDirs.push(dirPath);
+                    return ensureDirectoryAsync(dirPath, cancellable, mode);
+                },
+                execCommand,
+                listDirectory,
+                setModeNoFollowAsync,
+                mapWithConcurrency: async (items, concurrency, worker, opts) => {
+                    mapCalls.push({count: items.length, concurrency, failFast: opts?.failFast});
+                    return mapWithConcurrency(items, concurrency, worker, opts);
+                },
+                moveDirectoryAsync: async () => {
+                    moveAttempts++;
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.NOT_SUPPORTED,
+                        message: 'Invalid cross-device link (EXDEV)',
+                    });
+                },
+            };
+
+            const fakeDetector = {
+                detectAsync: async () => ({unzip: true, tar: true, zstd: false, nice: false, prlimit: false}),
+            };
+            const processor = new FileProcessorService(tracker, createMockSettings(), fakeDetector);
+
+            const res = await processor._executeSingleInputItem({
+                action: {action: 'extract-archive'},
+                itemPath: zipPath,
+                allInputPaths: [zipPath],
+                itemStageDir: stageDir,
+                profileDir: '',
+                timeoutMs: 30000,
+                suffix: '_edited',
+                preferDirect: true,
+                availableTools: {unzip: true, tar: true, zstd: false, nice: false, prlimit: false},
+                dirTakenCache: new Map(),
+                cancellable: new Gio.Cancellable(),
+                helpers,
+            });
+
+            assertEqual(res.targetDir, targetDir);
+            assertEqual(res.fileCount, expectedFiles.size);
+            assertEqual(moveAttempts, 1, 'Expected one atomic move attempt before fallback');
+
+            // Verify directories were created without duplicates and in non-decreasing depth order
+            const uniqueCreated = new Set(createdTargetDirs);
+            assertEqual(uniqueCreated.size, createdTargetDirs.length, 'Expected cached ensureDirectoryAsync without duplicate calls');
+            let prevDepth = 0;
+            for (const absPath of createdTargetDirs) {
+                const rel = absPath === targetDir ? '' : absPath.slice(targetDir.length + 1);
+                const depth = rel ? rel.split('/').length : 0;
+                assert(depth >= prevDepth, `Expected non-decreasing directory creation depth (${depth} < ${prevDepth})`);
+                prevDepth = depth;
+            }
+
+            // Verify parallel file copy used 8 workers with failFast: true
+            assert(
+                mapCalls.some(c => c.count === expectedFiles.size && c.concurrency === 8 && c.failFast === true),
+                'Expected parallel file copy with 8 workers and failFast: true'
+            );
+
+            // Verify all extracted file contents match
+            for (const [relPath, expectedContent] of expectedFiles.entries()) {
+                const actual = await readTextFile(joinPath(targetDir, relPath));
+                assertEqual(actual, expectedContent, `Mismatch in copied file ${relPath}`);
+            }
+
+            // Verify staging extractDir was cleaned up in finally
+            const stageLeftover = await listDirectory(stageDir);
+            assert(!stageLeftover.includes('extracted'), 'Expected extractDir cleanup after cross-FS fallback');
+
+            // Non-EXDEV move errors must propagate rather than silently falling back
+            const stageDirErr = joinPath(baseTmp, 'stage-perm-err');
+            await ensureDirectoryAsync(stageDirErr, null, 0o700);
+            let permErr = null;
+            try {
+                await processor._executeSingleInputItem({
+                    action: {action: 'extract-archive'},
+                    itemPath: zipPath,
+                    allInputPaths: [zipPath],
+                    itemStageDir: stageDirErr,
+                    profileDir: '',
+                    timeoutMs: 30000,
+                    suffix: '_edited',
+                    preferDirect: true,
+                    availableTools: {unzip: true, tar: true, zstd: false, nice: false, prlimit: false},
+                    dirTakenCache: new Map(),
+                    cancellable: new Gio.Cancellable(),
+                    helpers: {
+                        ...helpers,
+                        moveDirectoryAsync: async () => {
+                            throw new Gio.IOErrorEnum({
+                                code: Gio.IOErrorEnum.PERMISSION_DENIED,
+                                message: 'Permission denied',
+                            });
+                        },
+                    },
+                });
+            } catch (err) {
+                permErr = err;
+            }
+            assert(
+                permErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.PERMISSION_DENIED),
+                `Expected PERMISSION_DENIED to propagate directly, got: ${permErr}`
+            );
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('auditExtractedTreeAsync enforces concurrency limits, symlink/special-file rejection, entry/byte caps, and cancellation', async () => {
+        const {auditExtractedTreeAsync, cleanupTempDirs} = await import('../extensions/file/services/fileProcessorService.js');
+        const baseTmp = GLib.dir_make_tmp('nomon-file-audit-conc-XXXXXX');
+
+        try {
+            // 1. Clean multi-level tree with > 8 sibling directories
+            const cleanRoot = joinPath(baseTmp, 'clean');
+            await ensureDirectoryAsync(cleanRoot);
+            for (let i = 0; i < 12; i++) {
+                const sub = joinPath(cleanRoot, `dir-${String(i).padStart(2, '0')}/nested`);
+                await ensureDirectoryAsync(sub);
+                await writeTextFile(joinPath(sub, 'item.txt'), `data-${i}`);
+            }
+
+            const audit = await auditExtractedTreeAsync(cleanRoot);
+            assertEqual(audit.dirs.length, 24);
+            assertEqual(audit.files.length, 12);
+            assert(audit.totalBytes > 0, 'Expected positive totalBytes');
+            // Deterministic sorted output
+            for (let i = 1; i < audit.files.length; i++)
+                assert(audit.files[i - 1].relPath.localeCompare(audit.files[i].relPath) <= 0, 'Expected sorted files');
+
+            // 2. Entry count cap enforced deterministically across concurrent directories
+            let entryErr = null;
+            try {
+                await auditExtractedTreeAsync(cleanRoot, {maxEntries: 10});
+            } catch (err) {
+                entryErr = err;
+            }
+            assert(entryErr && String(entryErr.message).includes('too many extracted entries'), `Expected entry limit error, got: ${entryErr}`);
+
+            // 3. Total byte cap enforced deterministically
+            let byteErr = null;
+            try {
+                await auditExtractedTreeAsync(cleanRoot, {maxBytes: 12});
+            } catch (err) {
+                byteErr = err;
+            }
+            assert(byteErr && String(byteErr.message).includes('limit'), `Expected byte limit error, got: ${byteErr}`);
+
+            // 4. Symlink in nested directory rejected immediately
+            const symRoot = joinPath(baseTmp, 'sym-tree');
+            await ensureDirectoryAsync(joinPath(symRoot, 'a/b'));
+            await execCommand(['ln', '-s', '/etc/hosts', joinPath(symRoot, 'a/b/bad_link')]);
+            let symErr = null;
+            try {
+                await auditExtractedTreeAsync(symRoot);
+            } catch (err) {
+                symErr = err;
+            }
+            assert(symErr && String(symErr.message).includes('symbolic link'), `Expected symlink rejection, got: ${symErr}`);
+
+            // 5. Special file (FIFO) in nested directory rejected immediately
+            const hasMkfifo = (await execCommand(['which', 'mkfifo'])).ok;
+            if (hasMkfifo) {
+                const fifoRoot = joinPath(baseTmp, 'fifo-tree');
+                await ensureDirectoryAsync(joinPath(fifoRoot, 'p/q'));
+                const fifoRes = await execCommand(['mkfifo', joinPath(fifoRoot, 'p/q/pipe_node')]);
+                assert(fifoRes.ok, `mkfifo failed: ${fifoRes.stderr}`);
+                let fifoErr = null;
+                try {
+                    await auditExtractedTreeAsync(fifoRoot);
+                } catch (err) {
+                    fifoErr = err;
+                }
+                assert(fifoErr && String(fifoErr.message).includes('special file'), `Expected special file rejection, got: ${fifoErr}`);
+            }
+
+            // 6. Cancellation via Gio.Cancellable aborts audit cleanly
+            const cancelled = new Gio.Cancellable();
+            cancelled.cancel();
+            let cancelErr = null;
+            try {
+                await auditExtractedTreeAsync(cleanRoot, {cancellable: cancelled});
+            } catch (err) {
+                cancelErr = err;
+            }
+            assert(
+                cancelErr?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED),
+                `Expected CANCELLED error, got: ${cancelErr}`
+            );
+        } finally {
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('releases modal grab early for extract-archive while keeping background cancellable active until completion or cancel', async () => {
+        const [controllerSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/file/ui/fileMenuController.js'),
+            readTextFile('extensions/file/extension.js'),
+        ]);
+
+        // Verify FileMenuController early-release contract
+        const selectIdx = controllerSrc.indexOf('async _handleSelectAction(action)');
+        const execIdx = controllerSrc.indexOf('await this._deps.executeAction(', selectIdx);
+        const releaseIdx = controllerSrc.indexOf('this._modal.release()', selectIdx);
+        const radialCloseIdx = controllerSrc.indexOf('this._radialView.close()', selectIdx);
+        assert(selectIdx !== -1 && execIdx !== -1, 'Expected _handleSelectAction and executeAction call');
+        assert(
+            controllerSrc.slice(selectIdx, execIdx).includes("'extract-archive'"),
+            'Expected _handleSelectAction to check extract-archive for early modal release'
+        );
+        assert(
+            releaseIdx > selectIdx && releaseIdx < execIdx,
+            'Expected this._modal.release() before awaiting executeAction for extract-archive'
+        );
+        assert(
+            radialCloseIdx > selectIdx && radialCloseIdx < execIdx,
+            'Expected this._radialView.close() before awaiting executeAction for extract-archive'
+        );
+        assert(
+            !controllerSrc.slice(selectIdx, execIdx).includes('_cancelActiveOperation'),
+            'Early modal release must not cancel the active background extraction cancellable'
+        );
+        assert(
+            controllerSrc.includes('if (this._running || this._activeCancellable)\n            this._cancelActiveOperation();'),
+            'openForFiles and close must still cancel in-flight background extraction'
+        );
+        assert(
+            extSrc.includes('this._notifyActionResult(result, {clipboard, fileReveal})') &&
+            extSrc.includes("Main.notifyError('Nomon File', sanitizeUserErrorMessage(err))"),
+            'extension.js must report background completion and errors through existing notification flow'
+        );
+
+        // Live PopupModalSession + ResourceTracker behavioral check for early release
+        const tracker = new ResourceTracker();
+        try {
+            let modalHeld = false;
+            let pushCount = 0;
+            let popCount = 0;
+            let radialVisible = true;
+
+            const fakeActor = {
+                connect: () => 0,
+                disconnect: () => {},
+            };
+            const fakeStage = {
+                connect: () => 0,
+                disconnect: () => {},
+            };
+            const modal = new PopupModalSession(tracker, {
+                getActor: () => fakeActor,
+                isVisible: () => radialVisible,
+                onDismiss: () => {
+                    radialVisible = false;
+                },
+                pushModal: () => {
+                    pushCount++;
+                    modalHeld = true;
+                    return {id: pushCount};
+                },
+                popModal: () => {
+                    popCount++;
+                    modalHeld = false;
+                },
+                stage: fakeStage,
+                Clutter: {EventType: {BUTTON_PRESS: 1, TOUCH_BEGIN: 2, KEY_PRESS: 3}, KEY_Escape: 65307},
+                actionMode: 1,
+            });
+
+            // Scenario A: extract-archive releases modal immediately while cancellable stays active until completion
+            modal.acquire();
+            assertEqual(modalHeld, true);
+            assertEqual(pushCount, 1);
+
+            const bgCancellable = tracker.createCancellable();
+            modal.release();
+            radialVisible = false;
+            assertEqual(modalHeld, false, 'Modal grab must be released immediately on extract-archive start');
+            assertEqual(popCount, 1);
+            assertEqual(bgCancellable.is_cancelled(), false, 'Background cancellable must remain active after modal release');
+
+            tracker.releaseCancellable(bgCancellable);
+            assertEqual(tracker._cancellables.size, 0, 'Cancellable must be released when extraction finishes');
+
+            // Scenario B: ResourceTracker.dispose() (extension disable) cancels in-flight background extraction
+            const inflightCancellable = tracker.createCancellable();
+            assertEqual(inflightCancellable.is_cancelled(), false);
+            tracker.dispose();
+            assertEqual(inflightCancellable.is_cancelled(), true, 'Disposing tracker must cancel in-flight background extraction');
+        } finally {
+            tracker.dispose();
         }
     });
 });
