@@ -8,7 +8,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {deleteFileNoFollowAsync, ensureDirectoryAsync, readTextFile} from '../shared/async.js';
+import {deleteFileNoFollowAsync, ensureDirectoryAsync, readTextFile, writeTextFile} from '../shared/async.js';
 import {
     NOMON_COLORS,
     NOMON_HIGH_CONTRAST_DARK_COLORS,
@@ -19,7 +19,12 @@ import {
     resolveThemeState,
 } from '../shared/designTokens.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
-import {buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
+import {boostCssSpecificity, buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
+import {
+    SHARED_COORDINATOR_SYMBOL,
+    SharedStylesheetCoordinator,
+    ShellThemeService,
+} from '../shared/shellThemeService.js';
 import {ThemeConfigService, getThemeConfigPath} from '../shared/themeConfigService.js';
 import {
     ACCENT_PRESETS,
@@ -388,6 +393,113 @@ describe('shared/shellThemeCssLogic.js - Scoped St CSS override generation', () 
             assert(css.includes('2px'), `${slug} HC CSS must strengthen borders to 2px`);
         }
     });
+
+    test('boostCssSpecificity handles comments, empty input, multi-selector rules, and matches reference output across all 6 extensions', () => {
+        assertEqual(boostCssSpecificity('', 'island'), '');
+        assertEqual(boostCssSpecificity(null, 'island'), '');
+        assertEqual(
+            boostCssSpecificity('/* comment only */\n', 'island'),
+            '/* comment only */\n'
+        );
+
+        const sample = [
+            '/* Header comment */',
+            '.nomon-island-pill,',
+            '.nomon-island-pill-expanded {',
+            '    background-color: #112233;',
+            '    border-color: rgba(1, 2, 3, 0.5);',
+            '}',
+        ].join('\n');
+        const boosted = boostCssSpecificity(sample, 'island');
+        assert(boosted.startsWith('/* Header comment */\n'));
+        assert(boosted.includes('.nomon-island-pill.nomon-island-pill.nomon-island-pill.nomon-island-pill,\n'));
+        assert(boosted.includes('.nomon-island-pill-expanded.nomon-island-pill-expanded.nomon-island-pill-expanded.nomon-island-pill-expanded{'));
+        assert(boosted.includes('    background-color: #112233;\n    border-color: rgba(1, 2, 3, 0.5);'));
+
+        // Verify byte-identical output compared to the pre-optimization regex across all 6 extensions
+        const legacyBoost = (css, slug) => {
+            if (!css)
+                return '';
+            return css.replace(/(\/\*[\s\S]*?\*\/)|([^{}/]+(?=\{))/g, (match, comment, selectorList) => {
+                if (comment)
+                    return comment;
+                const prefix = `.nomon-${slug}-`;
+                const parts = selectorList
+                    .split(',')
+                    .map(part => {
+                        const trimmed = part.trim();
+                        if (!trimmed || !trimmed.startsWith(prefix))
+                            return trimmed;
+                        const m = trimmed.match(/^(\.[A-Za-z0-9_-]+)/);
+                        if (!m)
+                            return trimmed;
+                        return m[1].repeat(4) + trimmed.slice(m[1].length);
+                    })
+                    .filter(Boolean);
+                if (parts.length === 0)
+                    return selectorList;
+                const leadingNewline = selectorList.startsWith('\n') ? '\n' : '';
+                return `${leadingNewline}${parts.join(',\n')}`;
+            });
+        };
+
+        const customTheme = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                accentMode: THEME_ACCENT_MODES.PRESET,
+                accentPreset: 'orange',
+                accentActiveControls: true,
+            },
+        });
+        for (const slug of ALL_SLUGS) {
+            const actual = buildExtensionThemeOverrideCss(slug, customTheme);
+            // Re-running boostCssSpecificity on an already-boosted or raw input must match legacy byte-for-byte
+            const syntheticRaw = actual.replace(/(\.nomon-[a-z]+-[a-z0-9-]+)\1\1\1/g, '$1');
+            assertEqual(
+                boostCssSpecificity(syntheticRaw, slug),
+                legacyBoost(syntheticRaw, slug),
+                `boostCssSpecificity must produce byte-identical output for ${slug}`
+            );
+        }
+    });
+
+    test('boostCssSpecificity scales linearly on long declaration bodies without quadratic backtracking', () => {
+        const buildSyntheticCss = bodyLen => {
+            const decl = 'color: #ffffff; '.repeat(Math.ceil(bodyLen / 16)).slice(0, bodyLen);
+            return Array.from({length: 10}, (_, i) => `.nomon-island-rule-${i} {\n${decl}\n}`).join('\n');
+        };
+
+        const smallCss = buildSyntheticCss(400);
+        const largeCss = buildSyntheticCss(6400); // 16x longer declaration bodies
+
+        // Warm up JIT
+        for (let i = 0; i < 5; i++) {
+            boostCssSpecificity(smallCss, 'island');
+            boostCssSpecificity(largeCss, 'island');
+        }
+
+        const t0 = GLib.get_monotonic_time();
+        for (let i = 0; i < 10; i++)
+            boostCssSpecificity(smallCss, 'island');
+        const smallUs = Math.max(1, GLib.get_monotonic_time() - t0);
+
+        const t1 = GLib.get_monotonic_time();
+        for (let i = 0; i < 10; i++)
+            boostCssSpecificity(largeCss, 'island');
+        const largeUs = GLib.get_monotonic_time() - t1;
+
+        // 16x input length under O(N) should be well below 80x (O(N^2) would be ~256x)
+        // and total elapsed time for 10 runs of 64 KB CSS should stay under 100 ms.
+        assert(
+            largeUs < 100_000,
+            `Expected linear-time boostCssSpecificity on large CSS (<100ms), got ${(largeUs / 1000).toFixed(2)}ms`
+        );
+        assert(
+            largeUs / smallUs < 80,
+            `Expected near-linear scaling ratio (<80x for 16x body length), got ${(largeUs / smallUs).toFixed(1)}x`
+        );
+    });
 });
 
 describe('shared/themeConfigService.js - Async persistence & GNOME signals', () => {
@@ -473,6 +585,385 @@ describe('shared/themeConfigService.js - Async persistence & GNOME signals', () 
             } catch {
                 // Already removed
             }
+        }
+    });
+
+    test('coalesces 5 rapid save() calls into at most 2 disk writes with latest config and resolves all promises', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-theme-coalesce-XXXXXX');
+        const configDir = GLib.build_filenamev([tmpRoot, 'nomon']);
+        const tracker = new ResourceTracker();
+        const writtenPayloads = [];
+
+        const countingWriteFile = async (path, text, options) => {
+            writtenPayloads.push(text);
+            return writeTextFile(path, text, options);
+        };
+
+        try {
+            const svc = new ThemeConfigService(tracker, {
+                baseDir: configDir,
+                interfaceSettings: makeFakeGSettings({'color-scheme': 'prefer-dark', 'accent-color': 'blue'}),
+                a11ySettings: makeFakeGSettings({'high-contrast': false}),
+                autoLoad: false,
+                watchFile: false,
+                writeFile: countingWriteFile,
+            });
+
+            const presets = ['blue', 'teal', 'green', 'orange', 'purple'];
+            const promises = presets.map(preset =>
+                svc.save({
+                    ...DEFAULT_THEME_CONFIG,
+                    accentMode: THEME_ACCENT_MODES.PRESET,
+                    accentPreset: preset,
+                })
+            );
+
+            const results = await Promise.all(promises);
+            assertEqual(results.length, 5);
+            for (let i = 0; i < presets.length; i++)
+                assertEqual(results[i].accentPreset, presets[i]);
+
+            assert(
+                writtenPayloads.length <= 2,
+                `Expected at most 2 disk writes for 5 rapid save() calls, got ${writtenPayloads.length}`
+            );
+
+            const onDisk = parseThemeConfigJson(await readTextFile(svc.path));
+            assertEqual(onDisk.accentPreset, 'purple');
+            assertEqual(svc.getConfig().accentPreset, 'purple');
+        } finally {
+            tracker.dispose();
+            await deleteFileNoFollowAsync(getThemeConfigPath(configDir)).catch(() => {});
+            try {
+                await Gio.File.new_for_path(configDir).delete_async(GLib.PRIORITY_DEFAULT, null);
+            } catch {
+                // Already removed
+            }
+            try {
+                await Gio.File.new_for_path(tmpRoot).delete_async(GLib.PRIORITY_DEFAULT, null);
+            } catch {
+                // Already removed
+            }
+        }
+    });
+});
+
+function makeFakeTheme() {
+    const loaded = [];
+    const ops = [];
+    return {
+        ops,
+        loaded,
+        get_custom_stylesheets() {
+            return loaded.slice();
+        },
+        load_stylesheet(file) {
+            const path = file.get_path();
+            ops.push({op: 'load', path});
+            loaded.push(file);
+        },
+        unload_stylesheet(file) {
+            const path = file.get_path();
+            ops.push({op: 'unload', path});
+            const idx = loaded.findIndex(f => f.get_path() === path);
+            if (idx >= 0)
+                loaded.splice(idx, 1);
+        },
+    };
+}
+
+function makeFakeThemeContext(initialTheme) {
+    let theme = initialTheme;
+    const handlers = new Map();
+    let nextId = 1;
+    return {
+        get_theme: () => theme,
+        setTheme(nextTheme, {emitChanged = true} = {}) {
+            theme = nextTheme;
+            if (emitChanged) {
+                for (const entry of handlers.values()) {
+                    if (entry.signal === 'changed')
+                        entry.cb();
+                }
+            }
+        },
+        connect(signal, cb) {
+            const id = nextId++;
+            handlers.set(id, {signal, cb});
+            return id;
+        },
+        disconnect(id) {
+            handlers.delete(id);
+        },
+        listenerCount: () => handlers.size,
+    };
+}
+
+async function removeDirFilesAsync(dirPath, fileNames) {
+    for (const name of fileNames)
+        await deleteFileNoFollowAsync(GLib.build_filenamev([dirPath, name])).catch(() => {});
+    try {
+        await Gio.File.new_for_path(dirPath).delete_async(GLib.PRIORITY_DEFAULT, null);
+    } catch {
+        // Already removed
+    }
+}
+
+describe('shared/shellThemeService.js - Shared coordinator, load-before-unload, stale skip & isolation', () => {
+    const ALL_SLUGS = ['island', 'clip', 'focus', 'file', 'inset', 'touchpad'];
+
+    test('coalesces 6 extensions into 1 combined CSS file with load-before-unload and ref-counted teardown', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-coord-test-XXXXXX');
+        const configDir = GLib.build_filenamev([tmpRoot, 'config']);
+        const cacheDir = GLib.build_filenamev([tmpRoot, 'cache']);
+        const theme = makeFakeTheme();
+        const themeContext = makeFakeThemeContext(theme);
+        const writes = [];
+        const trackers = [];
+        const services = [];
+
+        const countingWriteFile = async (path, text, options) => {
+            writes.push({path, text});
+            return writeTextFile(path, text, options);
+        };
+
+        const coordinator = new SharedStylesheetCoordinator({
+            cacheDir,
+            getThemeContext: () => themeContext,
+            writeFile: countingWriteFile,
+        });
+
+        try {
+            const iface = makeFakeGSettings({'color-scheme': 'prefer-dark', 'accent-color': 'blue'});
+            const a11y = makeFakeGSettings({'high-contrast': false});
+
+            for (const slug of ALL_SLUGS) {
+                const tracker = new ResourceTracker();
+                trackers.push(tracker);
+                const svc = new ShellThemeService(tracker, slug, {
+                    configBaseDir: configDir,
+                    cacheBaseDir: cacheDir,
+                    interfaceSettings: iface,
+                    a11ySettings: a11y,
+                    stSettings: null,
+                    getThemeContext: () => themeContext,
+                    coordinator,
+                    autoLoad: false,
+                    watchFile: false,
+                });
+                services.push(svc);
+            }
+
+            // Coordinator connects to themeContext once for all 6 extensions
+            assertEqual(themeContext.listenerCount(), 1);
+            assertEqual(coordinator.clientCount, 6);
+
+            // Theme update 1 across all 6 extensions in the same event-loop turn
+            const theme1 = resolveEffectiveTheme({
+                systemTheme: {dark: true, highContrast: false},
+                themeConfig: {
+                    surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                    accentMode: THEME_ACCENT_MODES.PRESET,
+                    accentPreset: 'orange',
+                    accentActiveControls: true,
+                },
+            });
+            for (const svc of services)
+                svc._handleThemeUpdate(theme1);
+            await coordinator.whenIdle();
+
+            assertEqual(writes.length, 1, 'Expected 1 combined CSS disk write for 6 extensions');
+            assert(writes[0].path.endsWith('theme-combined-a.css'));
+            for (const slug of ALL_SLUGS) {
+                assert(
+                    writes[0].text.includes(`.nomon-${slug}-`),
+                    `Combined stylesheet must contain scoped rules for ${slug}`
+                );
+            }
+
+            // Initial load must perform only 1 load_stylesheet and 0 unload_stylesheet calls
+            assertEqual(theme.ops.length, 1);
+            assertEqual(theme.ops[0].op, 'load');
+            assert(theme.ops[0].path.endsWith('theme-combined-a.css'));
+            assertEqual(theme.loaded.length, 1);
+
+            // Theme update 2 across all 6 extensions -> alternates to slot b with load-before-unload
+            theme.ops.length = 0;
+            const theme2 = resolveEffectiveTheme({
+                systemTheme: {dark: true, highContrast: false},
+                themeConfig: {
+                    surfacePreset: THEME_SURFACE_PRESETS.SLATE,
+                    accentMode: THEME_ACCENT_MODES.PRESET,
+                    accentPreset: 'teal',
+                    accentActiveControls: true,
+                },
+            });
+            for (const svc of services)
+                svc._handleThemeUpdate(theme2);
+            await coordinator.whenIdle();
+
+            assertEqual(writes.length, 2, 'Expected 1 additional combined CSS disk write for second theme');
+            assert(writes[1].path.endsWith('theme-combined-b.css'));
+            assertEqual(theme.ops.length, 2, 'Swap must perform at most 2 St.Theme operations');
+            assertEqual(theme.ops[0].op, 'load', 'Must call load_stylesheet before unload_stylesheet');
+            assert(theme.ops[0].path.endsWith('theme-combined-b.css'));
+            assertEqual(theme.ops[1].op, 'unload', 'Must unload previous slot after loading next slot');
+            assert(theme.ops[1].path.endsWith('theme-combined-a.css'));
+            assertEqual(theme.loaded.length, 1);
+
+            // Main.loadTheme() replacement with copied custom stylesheet must not duplicate GFile
+            const replacementTheme = makeFakeTheme();
+            replacementTheme.loaded.push(Gio.File.new_for_path(writes[1].path));
+            themeContext.setTheme(replacementTheme);
+            assertEqual(replacementTheme.ops.length, 0, 'Must not re-load already copied GFile on Main.loadTheme()');
+            assertEqual(replacementTheme.loaded.length, 1);
+
+            // Main.loadTheme() replacement without copied stylesheet must reattach once
+            const cleanReplacementTheme = makeFakeTheme();
+            themeContext.setTheme(cleanReplacementTheme);
+            assertEqual(cleanReplacementTheme.ops.length, 1);
+            assertEqual(cleanReplacementTheme.ops[0].op, 'load');
+            assertEqual(cleanReplacementTheme.loaded.length, 1);
+
+            // Partial teardown: disable 'island' (index 0) -> removes island rules, keeps other 5
+            trackers[0].dispose();
+            await coordinator.whenIdle();
+            assertEqual(coordinator.clientCount, 5);
+            assertEqual(writes.length, 3);
+            assert(!writes[2].text.includes('.nomon-island-'), 'Disabled extension rules must be removed');
+            for (const slug of ALL_SLUGS.slice(1)) {
+                assert(
+                    writes[2].text.includes(`.nomon-${slug}-`),
+                    `Remaining active extension ${slug} rules must be preserved`
+                );
+            }
+            assertEqual(cleanReplacementTheme.loaded.length, 1);
+
+            // Full teardown: disable remaining 5 extensions -> unloads stylesheet and removes cache files
+            for (let i = 1; i < trackers.length; i++)
+                trackers[i].dispose();
+            await coordinator.whenIdle();
+            // Allow async deleteFileNoFollowAsync calls to settle
+            await new Promise(resolve => {
+                GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                    resolve();
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
+
+            assertEqual(coordinator.clientCount, 0);
+            assertEqual(themeContext.listenerCount(), 0);
+            assertEqual(cleanReplacementTheme.loaded.length, 0);
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([cacheDir, 'theme-combined-a.css'])).query_exists(null),
+                false
+            );
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([cacheDir, 'theme-combined-b.css'])).query_exists(null),
+                false
+            );
+        } finally {
+            for (const tracker of trackers)
+                tracker.dispose();
+            await removeDirFilesAsync(cacheDir, ['theme-combined-a.css', 'theme-combined-b.css']);
+            await removeDirFilesAsync(configDir, ['theme.json']);
+            await removeDirFilesAsync(tmpRoot, []);
+        }
+    });
+
+    test('skips stale CSS jobs that finish async I/O after a newer CSS update and keeps isolated instances off globalThis', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-stale-test-XXXXXX');
+        const configDir = GLib.build_filenamev([tmpRoot, 'config']);
+        const cacheDir = GLib.build_filenamev([tmpRoot, 'cache']);
+        const tracker = new ResourceTracker();
+        const theme = makeFakeTheme();
+        const themeContext = makeFakeThemeContext(theme);
+        const hadGlobalBefore = Object.prototype.hasOwnProperty.call(globalThis, SHARED_COORDINATOR_SYMBOL);
+
+        let releaseFirstWrite = null;
+        let firstWriteStarted = null;
+        const firstWriteReady = new Promise(resolve => {
+            firstWriteStarted = resolve;
+        });
+        let writeCount = 0;
+
+        const gatedWriteFile = async (path, text, options) => {
+            writeCount += 1;
+            const callNum = writeCount;
+            await writeTextFile(path, text, options);
+            if (callNum === 1) {
+                firstWriteStarted();
+                await new Promise(resolve => {
+                    releaseFirstWrite = resolve;
+                });
+            }
+        };
+
+        try {
+            const svc = new ShellThemeService(tracker, 'clip', {
+                configBaseDir: configDir,
+                cacheBaseDir: cacheDir,
+                interfaceSettings: makeFakeGSettings({'color-scheme': 'prefer-dark', 'accent-color': 'blue'}),
+                a11ySettings: makeFakeGSettings({'high-contrast': false}),
+                stSettings: null,
+                getThemeContext: () => themeContext,
+                writeFile: gatedWriteFile,
+                autoLoad: false,
+                watchFile: false,
+            });
+
+            // Isolated instance with custom dirs/context must not register on globalThis
+            assertEqual(
+                Object.prototype.hasOwnProperty.call(globalThis, SHARED_COORDINATOR_SYMBOL),
+                hadGlobalBefore,
+                'Custom cacheBaseDir/configBaseDir/getThemeContext must stay isolated from globalThis coordinator'
+            );
+
+            const staleTheme = resolveEffectiveTheme({
+                systemTheme: {dark: true, highContrast: false},
+                themeConfig: {
+                    surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                    accentMode: THEME_ACCENT_MODES.PRESET,
+                    accentPreset: 'orange',
+                },
+            });
+            const latestTheme = resolveEffectiveTheme({
+                systemTheme: {dark: true, highContrast: false},
+                themeConfig: {
+                    surfacePreset: THEME_SURFACE_PRESETS.SLATE,
+                    accentMode: THEME_ACCENT_MODES.PRESET,
+                    accentPreset: 'purple',
+                },
+            });
+
+            svc._handleThemeUpdate(staleTheme);
+            await firstWriteReady;
+
+            // Queue newer CSS while first write is still paused in async I/O
+            svc._handleThemeUpdate(latestTheme);
+            releaseFirstWrite();
+            await svc.whenIdle();
+            await new Promise(resolve => {
+                GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                    resolve();
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
+
+            // Only the latest theme must be loaded on St.Theme (stale job skipped after I/O)
+            assertEqual(theme.ops.length, 1, 'Stale CSS job must not apply to St.Theme');
+            assertEqual(theme.ops[0].op, 'load');
+            assert(theme.ops[0].path.endsWith('theme-clip-b.css'));
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([cacheDir, 'theme-clip-a.css'])).query_exists(null),
+                false,
+                'Stale slot file must be deleted without leaving cache residue'
+            );
+        } finally {
+            tracker.dispose();
+            await removeDirFilesAsync(cacheDir, ['theme-clip-a.css', 'theme-clip-b.css']);
+            await removeDirFilesAsync(configDir, ['theme.json']);
+            await removeDirFilesAsync(tmpRoot, []);
         }
     });
 });
