@@ -48,6 +48,15 @@ import {
     shouldShowFirstRunSetup,
 } from '../tools/focus/logic/focusSetupLogic.js';
 import {
+    CUSTOM_DURATION_PRESET_ID,
+    DEFAULT_DURATION_PRESET_VALUES,
+    DURATION_PRESET_BOUNDS,
+    DURATION_PRESETS,
+    getDurationPresetById,
+    matchDurationPreset,
+    normalizeDurationPresetValues,
+} from '../tools/focus/logic/focusDurationPresetLogic.js';
+import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
     resolveCapsulePresentation,
@@ -2390,5 +2399,193 @@ describe('Focus break alert 1 Hz update efficiency & caching', () => {
                 delete globalThis.global;
             runtime.cleanup();
         }
+    });
+});
+
+describe('tools/focus/logic/focusDurationPresetLogic', () => {
+    test('defines immutable built-in duration presets (25/5/15, 50/10/20, 90/20/30)', () => {
+        assert(Object.isFrozen(DURATION_PRESETS), 'DURATION_PRESETS must be frozen');
+        assertEqual(DURATION_PRESETS.length, 3);
+        assertDeepEqual(
+            DURATION_PRESETS.map(p => [p.id, p.label, p.focusDurationMin, p.shortBreakMin, p.longBreakMin]),
+            [
+                ['25-5', '25 / 5', 25, 5, 15],
+                ['50-10', '50 / 10', 50, 10, 20],
+                ['90-20', '90 / 20', 90, 20, 30],
+            ]
+        );
+        for (const preset of DURATION_PRESETS)
+            assert(Object.isFrozen(preset), `Preset ${preset.id} must be frozen`);
+
+        assertDeepEqual(getDurationPresetById('50-10'), DURATION_PRESETS[1]);
+        assertEqual(getDurationPresetById(CUSTOM_DURATION_PRESET_ID), null);
+        assertEqual(getDurationPresetById('unknown'), null);
+        assertEqual(getDurationPresetById(null), null);
+    });
+
+    test('normalizeDurationPresetValues enforces schema bounds and safe fallbacks', () => {
+        assertDeepEqual(normalizeDurationPresetValues(), DEFAULT_DURATION_PRESET_VALUES);
+        assertDeepEqual(normalizeDurationPresetValues(null), DEFAULT_DURATION_PRESET_VALUES);
+
+        // Lower and upper boundary clamping
+        assertDeepEqual(
+            normalizeDurationPresetValues({focusDurationMin: 0, shortBreakMin: -5, longBreakMin: 0}),
+            {
+                focusDurationMin: DURATION_PRESET_BOUNDS.focusMin,
+                shortBreakMin: DURATION_PRESET_BOUNDS.shortBreakMin,
+                longBreakMin: DURATION_PRESET_BOUNDS.longBreakMin,
+            }
+        );
+        assertDeepEqual(
+            normalizeDurationPresetValues({focusDurationMin: 500, shortBreakMin: 99, longBreakMin: 120}),
+            {
+                focusDurationMin: DURATION_PRESET_BOUNDS.focusMax,
+                shortBreakMin: DURATION_PRESET_BOUNDS.shortBreakMax,
+                longBreakMin: DURATION_PRESET_BOUNDS.longBreakMax,
+            }
+        );
+
+        // Rounding and numeric strings
+        assertDeepEqual(
+            normalizeDurationPresetValues({focusDurationMin: 39.6, shortBreakMin: '8', longBreakMin: 17.4}),
+            {focusDurationMin: 40, shortBreakMin: 8, longBreakMin: 17}
+        );
+
+        // Invalid / non-finite / empty / boolean values fall back to defaults
+        assertDeepEqual(
+            normalizeDurationPresetValues({focusDurationMin: NaN, shortBreakMin: '', longBreakMin: null}),
+            DEFAULT_DURATION_PRESET_VALUES
+        );
+        assertDeepEqual(
+            normalizeDurationPresetValues({focusDurationMin: Infinity, shortBreakMin: true, longBreakMin: false}),
+            DEFAULT_DURATION_PRESET_VALUES
+        );
+    });
+
+    test('matchDurationPreset distinguishes built-in presets from custom durations', () => {
+        assertEqual(matchDurationPreset({focusDurationMin: 25, shortBreakMin: 5, longBreakMin: 15}), '25-5');
+        assertEqual(matchDurationPreset({focusDurationMin: 50, shortBreakMin: 10, longBreakMin: 20}), '50-10');
+        assertEqual(matchDurationPreset({focusDurationMin: 90, shortBreakMin: 20, longBreakMin: 30}), '90-20');
+
+        // Any mismatch in focus, short break, or long break yields custom
+        assertEqual(
+            matchDurationPreset({focusDurationMin: 40, shortBreakMin: 8, longBreakMin: 15}),
+            CUSTOM_DURATION_PRESET_ID
+        );
+        assertEqual(
+            matchDurationPreset({focusDurationMin: 25, shortBreakMin: 5, longBreakMin: 20}),
+            CUSTOM_DURATION_PRESET_ID
+        );
+        assertEqual(
+            matchDurationPreset({focusDurationMin: 50, shortBreakMin: 15, longBreakMin: 20}),
+            CUSTOM_DURATION_PRESET_ID
+        );
+
+        // Normalizes fractional values before matching
+        assertEqual(
+            matchDurationPreset({focusDurationMin: 50.2, shortBreakMin: 9.8, longBreakMin: 20.1}),
+            '50-10'
+        );
+    });
+
+    test('duration preset wiring writes only changed GSettings and toasts without resetting active runs', () => {
+        const stored = {
+            'focus-duration-min': 25,
+            'short-break-min': 5,
+            'long-break-min': 15,
+        };
+        const writes = [];
+        const toasts = [];
+        const windowConfigs = [];
+        let stopCalls = 0;
+
+        const fakeApp = {
+            _settings: {
+                get_int: key => stored[key],
+                set_int: (key, val) => {
+                    stored[key] = val;
+                    writes.push({key, val});
+                },
+            },
+            _localTimer: {
+                stop: () => {
+                    stopCalls += 1;
+                },
+            },
+            _window: {
+                setDurationConfig: cfg => windowConfigs.push(cfg),
+                showToast: msg => toasts.push(msg),
+            },
+            _currentTimerStatus: FOCUS_STATUS.IDLE,
+        };
+
+        // Idle preset switch writes changed keys and shows no active-session toast
+        NomonFocusApp.prototype._applyDurationPreset.call(fakeApp, {
+            focusDurationMin: 50,
+            shortBreakMin: 10,
+            longBreakMin: 20,
+        });
+        assertDeepEqual(writes, [
+            {key: 'focus-duration-min', val: 50},
+            {key: 'short-break-min', val: 10},
+            {key: 'long-break-min', val: 20},
+        ]);
+        assertEqual(toasts.length, 0);
+        assertEqual(stopCalls, 0);
+        assertDeepEqual(windowConfigs[0], {focusDurationMin: 50, shortBreakMin: 10, longBreakMin: 20});
+
+        // Running session: only changed keys are written, countdown is not reset, toast is shown
+        writes.length = 0;
+        fakeApp._currentTimerStatus = FOCUS_STATUS.RUNNING;
+        NomonFocusApp.prototype._applyDurationPreset.call(fakeApp, {
+            focusDurationMin: 40,
+            shortBreakMin: 10,
+            longBreakMin: 20,
+        });
+        assertDeepEqual(writes, [{key: 'focus-duration-min', val: 40}]);
+        assertEqual(stopCalls, 0);
+        assertEqual(toasts.length, 1);
+
+        // Paused session with unchanged values: no writes, no toast
+        writes.length = 0;
+        toasts.length = 0;
+        fakeApp._currentTimerStatus = FOCUS_STATUS.PAUSED;
+        NomonFocusApp.prototype._applyDurationPreset.call(fakeApp, {
+            focusDurationMin: 40,
+            shortBreakMin: 10,
+            longBreakMin: 20,
+        });
+        assertEqual(writes.length, 0);
+        assertEqual(toasts.length, 0);
+
+        // Paused session with changed values: writes and shows toast without resetting
+        NomonFocusApp.prototype._applyDurationPreset.call(fakeApp, {
+            focusDurationMin: 90,
+            shortBreakMin: 20,
+            longBreakMin: 30,
+        });
+        assertEqual(writes.length, 3);
+        assertEqual(stopCalls, 0);
+        assertEqual(toasts.length, 1);
+    });
+
+    test('duration preset architecture, accessibility, keyboard guard, and prefs contracts hold', async () => {
+        const logicSrc = await readTextFile('tools/focus/logic/focusDurationPresetLogic.js');
+        assert(!logicSrc.includes('gi://'), 'focusDurationPresetLogic.js must have zero gi:// imports');
+
+        const winSrc = await readTextFile('tools/focus/ui/focusWindow.js');
+        assert(winSrc.includes('DURATION_PRESETS'), 'focusWindow.js must render built-in duration presets');
+        assert(winSrc.includes('new Gtk.SpinButton'), 'focusWindow.js must use Gtk.SpinButton in Custom popover');
+        assert(winSrc.includes('focus instanceof Gtk.SpinButton'), 'isTextInputFocused must guard Gtk.SpinButton');
+        assert(winSrc.includes('setDurationConfig('), 'focusWindow.js must expose setDurationConfig');
+
+        const appSrc = await readTextFile('tools/focus.js');
+        assert(appSrc.includes('onApplyDurations:'), 'tools/focus.js must wire onApplyDurations');
+        assert(appSrc.includes('setDurationConfig('), 'tools/focus.js must sync duration config to window');
+        assert(appSrc.includes('window.isDurationPopoverOpen()'), 'tools/focus.js must guard shortcuts for duration popover');
+
+        const prefsSrc = await readTextFile('extensions/focus/prefs.js');
+        assert(prefsSrc.includes('Quick Presets'), 'extensions/focus/prefs.js must add Quick Presets row');
+        assert(prefsSrc.includes('syncDurationPresets'), 'extensions/focus/prefs.js must sync active preset state');
     });
 });

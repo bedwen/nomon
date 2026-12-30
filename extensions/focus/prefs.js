@@ -27,6 +27,12 @@ const BREAK_ALERT_MODES = [
     {id: 'none', label: 'Off'},
 ];
 
+const DURATION_PRESETS = [
+    {id: '25-5', label: '25 / 5', focusDurationMin: 25, shortBreakMin: 5, longBreakMin: 15},
+    {id: '50-10', label: '50 / 10', focusDurationMin: 50, shortBreakMin: 10, longBreakMin: 20},
+    {id: '90-20', label: '90 / 20', focusDurationMin: 90, shortBreakMin: 20, longBreakMin: 30},
+];
+
 const RESET_KEYS = [
     'display-mode',
     'focus-duration-min',
@@ -113,6 +119,65 @@ export default class NomonFocusPreferences extends ExtensionPreferences {
             title: 'Timer Durations',
             description: 'Customize your Pomodoro intervals and long-break cadence.',
         });
+
+        const presetRow = new Adw.ActionRow({
+            title: 'Quick Presets',
+            subtitle: 'Apply a focus and break cadence in one click.',
+        });
+        const presetBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+            valign: Gtk.Align.CENTER,
+        });
+        const presetButtons = new Map();
+        for (const preset of DURATION_PRESETS) {
+            const btn = new Gtk.Button({
+                label: preset.label,
+                valign: Gtk.Align.CENTER,
+                tooltip_text: `${preset.focusDurationMin}m focus, ${preset.shortBreakMin}m short break, ${preset.longBreakMin}m long break`,
+            });
+            btn.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                [
+                    `Apply ${preset.focusDurationMin} minute focus, ${preset.shortBreakMin} minute short break, ${preset.longBreakMin} minute long break preset`,
+                ]
+            );
+            btn.connect('clicked', () => {
+                if (settings.get_int('focus-duration-min') !== preset.focusDurationMin)
+                    settings.set_int('focus-duration-min', preset.focusDurationMin);
+                if (settings.get_int('short-break-min') !== preset.shortBreakMin)
+                    settings.set_int('short-break-min', preset.shortBreakMin);
+                if (settings.get_int('long-break-min') !== preset.longBreakMin)
+                    settings.set_int('long-break-min', preset.longBreakMin);
+            });
+            presetButtons.set(preset.id, btn);
+            presetBox.append(btn);
+        }
+
+        const syncDurationPresets = () => {
+            const focusMin = settings.get_int('focus-duration-min');
+            const shortMin = settings.get_int('short-break-min');
+            const longMin = settings.get_int('long-break-min');
+            for (const preset of DURATION_PRESETS) {
+                const btn = presetButtons.get(preset.id);
+                if (!btn)
+                    continue;
+                const matches =
+                    preset.focusDurationMin === focusMin &&
+                    preset.shortBreakMin === shortMin &&
+                    preset.longBreakMin === longMin;
+                if (matches)
+                    btn.add_css_class('suggested-action');
+                else
+                    btn.remove_css_class('suggested-action');
+            }
+        };
+        syncDurationPresets();
+        for (const key of ['focus-duration-min', 'short-break-min', 'long-break-min'])
+            signalIds.push(settings.connect(`changed::${key}`, syncDurationPresets));
+
+        presetRow.add_suffix(presetBox);
+        durationsGroup.add(presetRow);
 
         const addSpinRow = (key, title, subtitle, lower, upper) => {
             const row = new Adw.SpinRow({

@@ -18,6 +18,7 @@ import System from 'system';
 import {FOCUS_STATUS, getPhaseLabel} from '../shared/focusTimerLogic.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {ThemeConfigService} from '../shared/themeConfigService.js';
+import {normalizeDurationPresetValues} from './focus/logic/focusDurationPresetLogic.js';
 import {
     DEFAULT_SETUP_VALUES,
     normalizeSetupValues,
@@ -91,6 +92,7 @@ export class NomonFocusApp {
         this._audio = null;
         this._settings = null;
         this._soundEnabled = false;
+        this._currentTimerStatus = FOCUS_STATUS.IDLE;
         this._reloadCancellable = null;
         this._reloadCoalesceId = 0;
 
@@ -148,6 +150,10 @@ export class NomonFocusApp {
                 return false;
 
             if (keyval === Gdk.KEY_Escape) {
+                if (window.isDurationPopoverOpen()) {
+                    window.dismissDurationPopover();
+                    return true;
+                }
                 if (window.isTagPopoverOpen()) {
                     window.dismissTagPopover();
                     return true;
@@ -157,8 +163,13 @@ export class NomonFocusApp {
             }
 
             if (keyval === Gdk.KEY_space) {
-                if (window.isTagPopoverOpen() || window.isTextInputFocused())
+                if (
+                    window.isDurationPopoverOpen() ||
+                    window.isTagPopoverOpen() ||
+                    window.isTextInputFocused()
+                ) {
                     return false;
+                }
                 this._toggleTimer(window.selectedTag);
                 return true;
             }
@@ -249,7 +260,9 @@ export class NomonFocusApp {
             });
             for (const key of ['focus-duration-min', 'short-break-min', 'long-break-min']) {
                 this._tracker.connect(this._settings, `changed::${key}`, () => {
-                    this._localTimer?.updateConfig(this._readLocalTimerConfig());
+                    const config = this._readLocalTimerConfig();
+                    this._localTimer?.updateConfig(config);
+                    this._window?.setDurationConfig(config);
                 });
             }
         }
@@ -261,8 +274,10 @@ export class NomonFocusApp {
         this._localTimer = new LocalFocusTimerService(this._tracker, {
             config: this._readLocalTimerConfig(),
             onStateChanged: state => {
-                if (!this._dbus?.isConnected)
+                if (!this._dbus?.isConnected) {
+                    this._currentTimerStatus = state?.status ?? FOCUS_STATUS.IDLE;
                     this._window?.updateTimerState(state);
+                }
             },
             onSessionCompleted: session => {
                 this._sessionStore?.recordSession(session).then(updated => {
@@ -288,12 +303,15 @@ export class NomonFocusApp {
                     if (this._localTimer?.getState().status !== FOCUS_STATUS.IDLE)
                         this._localTimer?.stop();
                 } else {
-                    this._window?.updateTimerState(this._localTimer?.getState());
+                    const localState = this._localTimer?.getState();
+                    this._currentTimerStatus = localState?.status ?? FOCUS_STATUS.IDLE;
+                    this._window?.updateTimerState(localState);
                 }
             },
             onStateChanged: state => {
                 if (typeof state?.soundEnabled === 'boolean')
                     this._soundEnabled = state.soundEnabled;
+                this._currentTimerStatus = state?.status ?? FOCUS_STATUS.IDLE;
                 this._window?.updateTimerState(state);
             },
             onSessionCompleted: () => {
@@ -311,6 +329,7 @@ export class NomonFocusApp {
                 onExtend: (deltaSec = 300) => this._activeTimer?.extend?.(deltaSec),
                 onSetPhase: phase => this._activeTimer?.setPhase(phase),
                 onSetTag: tag => this._activeTimer?.setTag(tag),
+                onApplyDurations: durations => this._applyDurationPreset(durations),
                 onExportHistory: (targetPath, format, sessions, cancellable) =>
                     this._sessionStore?.exportSessionsToFile(targetPath, format, sessions, {cancellable}),
                 onToggleSound: enabled => {
@@ -336,7 +355,10 @@ export class NomonFocusApp {
 
         this._attachWindowShortcuts(this._window);
         this._window.setSoundEnabled(this._soundEnabled);
-        this._window.updateTimerState(this._localTimer.getState());
+        this._window.setDurationConfig(this._readLocalTimerConfig());
+        const initialState = this._localTimer.getState();
+        this._currentTimerStatus = initialState?.status ?? FOCUS_STATUS.IDLE;
+        this._window.updateTimerState(initialState);
         this._reloadSessions({immediate: true});
         this._window.present();
 
@@ -349,6 +371,41 @@ export class NomonFocusApp {
                 return false;
             });
         }
+    }
+
+    _applyDurationPreset(rawDurations) {
+        const next = normalizeDurationPresetValues(rawDurations);
+        let changed = false;
+
+        if (this._settings) {
+            if (this._settings.get_int('focus-duration-min') !== next.focusDurationMin) {
+                this._settings.set_int('focus-duration-min', next.focusDurationMin);
+                changed = true;
+            }
+            if (this._settings.get_int('short-break-min') !== next.shortBreakMin) {
+                this._settings.set_int('short-break-min', next.shortBreakMin);
+                changed = true;
+            }
+            if (this._settings.get_int('long-break-min') !== next.longBreakMin) {
+                this._settings.set_int('long-break-min', next.longBreakMin);
+                changed = true;
+            }
+        } else {
+            const current = this._localTimer?._config;
+            changed = !current ||
+                current.focusDurationMin !== next.focusDurationMin ||
+                current.shortBreakMin !== next.shortBreakMin ||
+                current.longBreakMin !== next.longBreakMin;
+            this._localTimer?.updateConfig(next);
+        }
+
+        this._window?.setDurationConfig(next);
+
+        const isActive =
+            this._currentTimerStatus === FOCUS_STATUS.RUNNING ||
+            this._currentTimerStatus === FOCUS_STATUS.PAUSED;
+        if (changed && isActive)
+            this._window?.showToast('Durations saved — applies on next phase or reset');
     }
 
     _readLocalTimerConfig() {
@@ -410,6 +467,11 @@ export class NomonFocusApp {
             this._dbus.setSoundEnabled(values.soundEnabled);
 
         this._localTimer?.updateConfig({
+            focusDurationMin: values.focusDurationMin,
+            shortBreakMin: values.shortBreakMin,
+            longBreakMin: values.longBreakMin,
+        });
+        this._window?.setDurationConfig({
             focusDurationMin: values.focusDurationMin,
             shortBreakMin: values.shortBreakMin,
             longBreakMin: values.longBreakMin,
