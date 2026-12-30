@@ -28,7 +28,10 @@ import {
     mergeAndSortExtensions,
     resolveSelection,
 } from './manager/logic/extensionModel.js';
-import {formatRestoreResultToast} from './manager/logic/settingsBackupModel.js';
+import {
+    formatRestoreResultToast,
+    planSettingsRestore,
+} from './manager/logic/settingsBackupModel.js';
 import {createNomonPreviewRegistry} from './manager/previews/desktopPreviews.js';
 import {ExtensionInstallService} from './manager/services/extensionInstallService.js';
 import {SettingsBackupService} from './manager/services/settingsBackupService.js';
@@ -1401,12 +1404,28 @@ export class NomonManagerApp {
             }
 
             const fileName = GLib.path_get_basename(filePath);
-            const confirmed = await this._window.confirmSettingsImport(preview.plan, {fileName});
+            const replan = preview.installedSchemas
+                ? includeCustomCommands =>
+                    planSettingsRestore(preview.payload, preview.installedSchemas, {includeCustomCommands})
+                : null;
+            const confirmation = await this._window.confirmSettingsImport(preview.plan, {
+                fileName,
+                replan,
+            });
+            const confirmed = typeof confirmation === 'object' && confirmation !== null
+                ? Boolean(confirmation.confirmed)
+                : Boolean(confirmation);
             if (!confirmed || this._tracker.disposed || scope.disposed)
                 return;
 
+            const selectedPlan = (typeof confirmation === 'object' && confirmation !== null && confirmation.plan)
+                ? confirmation.plan
+                : (typeof confirmation === 'object' && confirmation !== null && confirmation.includeCustomCommands && replan
+                    ? replan(true)
+                    : preview.plan);
+
             await this._window.withActionLoading('importSettings', async () => {
-                const result = await this._settingsBackup.applyRestorePlan(preview.plan, cancellable);
+                const result = await this._settingsBackup.applyRestorePlan(selectedPlan, cancellable);
                 if (this._tracker.disposed || scope.disposed)
                     return;
                 this._window?.showToast(formatRestoreResultToast(result), 5);
