@@ -32,7 +32,7 @@
   {
     "date": "2026-12-30",
     "title": "Manager",
-    "description": "Record, clear, and reset extension keyboard shortcuts directly inside the Nomon Manager Keyboard Shortcuts dialog with live conflict detection and instant updates.",
+    "description": "Record, clear, and reset extension keyboard shortcuts directly inside the Nomon Manager Keyboard Shortcuts dialog with live conflict detection and instant updates. Added a confirmed \"Reset Settings to Defaults\" action in the extension detail view so you can restore an individual Nomon extension's local settings and shortcuts back to their default values.",
     "pr": 158
   },
   {
