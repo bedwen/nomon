@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Appearance",
+    "description": "Theme and accent color changes across Nomon extensions now apply smoothly without desktop stutter or unstyled flashes by coalescing rapid updates into a single shared stylesheet swap.",
+    "pr": 162
+  },
+  {
+    "date": "2026-12-30",
     "title": "Manager",
     "description": "Record, clear, and reset extension keyboard shortcuts directly inside the Nomon Manager Keyboard Shortcuts dialog with live conflict detection and instant updates.",
     "pr": 158
