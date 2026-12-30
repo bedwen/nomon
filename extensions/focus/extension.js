@@ -9,10 +9,13 @@
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {computeFocusStats, toLocalDateKey} from './lib/shared/focusSessionsLogic.js';
+import {FOCUS_PHASES} from './lib/shared/focusTimerLogic.js';
 import {ShellThemeService} from './lib/shared/shellThemeService.js';
 
 import {FocusAppLauncherService} from './services/focusAppLauncherService.js';
 import {FocusBreakAlertService} from './services/focusBreakAlertService.js';
+import {FocusDailyGoalService} from './services/focusDailyGoalService.js';
 import {FocusDbusService} from './services/focusDbusService.js';
 import {FocusDndService} from './services/focusDndService.js';
 import {FocusFeedbackService} from './services/focusFeedbackService.js';
@@ -36,6 +39,11 @@ export default class NomonFocusExtension extends Extension {
         const storageService = new FocusStorageService(this._tracker);
         const dndService = new FocusDndService(this._tracker, this._settings);
         const feedbackService = new FocusFeedbackService(this._settings);
+        const dailyGoalService = new FocusDailyGoalService(this._tracker, this._settings, {
+            onGoalReached: ({progress, locked}) => {
+                feedbackService.notifyDailyGoalReached(progress, {locked});
+            },
+        });
         const appLauncher = new FocusAppLauncherService();
 
         let dbusService = null;
@@ -54,7 +62,24 @@ export default class NomonFocusExtension extends Extension {
                 dbusService?.emitStateChanged(state);
             },
             onSessionCompleted: session => {
-                storageService.recordSession(session);
+                storageService.recordSession(session).then(updatedSessions => {
+                    if (
+                        this._tracker?.disposed ||
+                        !Array.isArray(updatedSessions) ||
+                        session?.phase !== FOCUS_PHASES.FOCUS
+                    ) {
+                        return;
+                    }
+                    const nowDate = session?.endedAt ? new Date(session.endedAt) : new Date();
+                    const stats = computeFocusStats(updatedSessions, nowDate);
+                    const locked = lockscreenService?.isLocked() ?? false;
+                    dailyGoalService.handleFocusSessionCompleted({
+                        todaySessions: stats.todaySessions,
+                        todayDateKey: toLocalDateKey(nowDate),
+                        previousTodaySessions: Math.max(0, stats.todaySessions - 1),
+                        locked,
+                    });
+                }).catch(() => {});
                 dbusService?.emitSessionCompleted(session);
             },
             onPhaseFinished: info => {

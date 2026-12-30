@@ -71,21 +71,24 @@ export class FocusStorageService {
 
     recordSession(sessionRecord) {
         if (!sessionRecord || this._disposed)
-            return Promise.resolve();
+            return Promise.resolve(null);
 
-        this._queue = this._queue.then(async () => {
+        const task = this._queue.then(async () => {
             if (this._disposed)
-                return;
+                return null;
             try {
                 await this._ensureDir();
                 const current = await this.loadSessions();
                 const updated = appendSession(current, sessionRecord);
                 await writeTextFile(this._sessionsPath, serializeSessions(updated), {privateOnly: true});
+                return updated;
             } catch (err) {
                 console.error('[Nomon Focus] Failed to save session:', err);
+                return null;
             }
         });
 
-        return this._queue;
+        this._queue = task.then(() => undefined, () => undefined);
+        return task;
     }
 }

@@ -90,7 +90,17 @@ import {
     validateHostAnchor,
     validateShortcutAccelerator,
 } from '../extensions/focus/logic/focusValidationLogic.js';
+import {
+    DAILY_GOAL_MAX,
+    DAILY_GOAL_MIN,
+    DEFAULT_DAILY_GOAL_SESSIONS,
+    clampDailyGoalSessions,
+    computeDailyGoalProgress,
+    formatDailyGoalCount,
+    shouldNotifyDailyGoalReached,
+} from '../extensions/focus/logic/dailyGoalLogic.js';
 import {FocusAppLauncherService} from '../extensions/focus/services/focusAppLauncherService.js';
+import {FocusDailyGoalService} from '../extensions/focus/services/focusDailyGoalService.js';
 import {FocusDbusService} from '../extensions/focus/services/focusDbusService.js';
 import {
     AMBIENT_PRESETS,
@@ -2587,5 +2597,332 @@ describe('tools/focus/logic/focusDurationPresetLogic', () => {
         const prefsSrc = await readTextFile('extensions/focus/prefs.js');
         assert(prefsSrc.includes('Quick Presets'), 'extensions/focus/prefs.js must add Quick Presets row');
         assert(prefsSrc.includes('syncDurationPresets'), 'extensions/focus/prefs.js must sync active preset state');
+    });
+});
+
+describe('extensions/focus/logic/dailyGoalLogic & FocusDailyGoalService', () => {
+    test('computeDailyGoalProgress handles disabled, partial, exact, exceeded, and invalid inputs', () => {
+        // Disabled (goal = 0)
+        assertDeepEqual(computeDailyGoalProgress(0, 0), {
+            completed: 0,
+            target: 0,
+            ratio: 0,
+            reached: false,
+            remaining: 0,
+            enabled: false,
+        });
+        assertDeepEqual(computeDailyGoalProgress(5, 0), {
+            completed: 5,
+            target: 0,
+            ratio: 0,
+            reached: false,
+            remaining: 0,
+            enabled: false,
+        });
+
+        // Partial progress
+        assertDeepEqual(computeDailyGoalProgress(0, 4), {
+            completed: 0,
+            target: 4,
+            ratio: 0,
+            reached: false,
+            remaining: 4,
+            enabled: true,
+        });
+        assertDeepEqual(computeDailyGoalProgress(2, 4), {
+            completed: 2,
+            target: 4,
+            ratio: 0.5,
+            reached: false,
+            remaining: 2,
+            enabled: true,
+        });
+
+        // Exact completion
+        assertDeepEqual(computeDailyGoalProgress(4, 4), {
+            completed: 4,
+            target: 4,
+            ratio: 1,
+            reached: true,
+            remaining: 0,
+            enabled: true,
+        });
+
+        // Exceeded goal (ratio capped at 1, remaining at 0)
+        assertDeepEqual(computeDailyGoalProgress(7, 4), {
+            completed: 7,
+            target: 4,
+            ratio: 1,
+            reached: true,
+            remaining: 0,
+            enabled: true,
+        });
+
+        // Negative, NaN, Infinity, null, undefined, and fractional inputs
+        assertDeepEqual(computeDailyGoalProgress(-3, 4), {
+            completed: 0,
+            target: 4,
+            ratio: 0,
+            reached: false,
+            remaining: 4,
+            enabled: true,
+        });
+        assertDeepEqual(computeDailyGoalProgress(2, -4), {
+            completed: 2,
+            target: 0,
+            ratio: 0,
+            reached: false,
+            remaining: 0,
+            enabled: false,
+        });
+        assertDeepEqual(computeDailyGoalProgress(NaN, NaN), {
+            completed: 0,
+            target: 0,
+            ratio: 0,
+            reached: false,
+            remaining: 0,
+            enabled: false,
+        });
+        assertDeepEqual(computeDailyGoalProgress(Infinity, -Infinity), {
+            completed: 0,
+            target: 0,
+            ratio: 0,
+            reached: false,
+            remaining: 0,
+            enabled: false,
+        });
+        assertDeepEqual(computeDailyGoalProgress(null, undefined), {
+            completed: 0,
+            target: 0,
+            ratio: 0,
+            reached: false,
+            remaining: 0,
+            enabled: false,
+        });
+        assertDeepEqual(computeDailyGoalProgress(2.9, 4.7), {
+            completed: 2,
+            target: 4,
+            ratio: 0.5,
+            reached: false,
+            remaining: 2,
+            enabled: true,
+        });
+    });
+
+    test('clampDailyGoalSessions and formatDailyGoalCount enforce bounds and labels', () => {
+        assertEqual(DAILY_GOAL_MIN, 0);
+        assertEqual(DAILY_GOAL_MAX, 24);
+        assertEqual(DEFAULT_DAILY_GOAL_SESSIONS, 4);
+
+        assertEqual(clampDailyGoalSessions(0), 0);
+        assertEqual(clampDailyGoalSessions(24), 24);
+        assertEqual(clampDailyGoalSessions(-5), 0);
+        assertEqual(clampDailyGoalSessions(99), 24);
+        assertEqual(clampDailyGoalSessions(5.6), 6);
+        assertEqual(clampDailyGoalSessions(NaN), 4);
+        assertEqual(clampDailyGoalSessions('4'), 4);
+        assertEqual(clampDailyGoalSessions(null, 0), 0);
+
+        assertEqual(formatDailyGoalCount(computeDailyGoalProgress(0, 0)), 'Off');
+        assertEqual(formatDailyGoalCount(computeDailyGoalProgress(1, 1)), '1 / 1 session');
+        assertEqual(formatDailyGoalCount(computeDailyGoalProgress(3, 4)), '3 / 4 sessions');
+        assertEqual(formatDailyGoalCount(computeDailyGoalProgress(6, 4)), '6 / 4 sessions');
+    });
+
+    test('shouldNotifyDailyGoalReached enforces once-per-day and threshold-crossing rules', () => {
+        const day1 = '2026-12-30';
+        const day2 = '2026-12-31';
+
+        // Below goal -> false
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 3,
+            previousTodaySessions: 2,
+            goalSessions: 4,
+            todayDateKey: day1,
+            lastNotifiedDateKey: null,
+        }), false);
+
+        // Exact goal reached -> true
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 4,
+            previousTodaySessions: 3,
+            goalSessions: 4,
+            todayDateKey: day1,
+            lastNotifiedDateKey: null,
+        }), true);
+
+        // Additional session on same day -> false
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 5,
+            previousTodaySessions: 4,
+            goalSessions: 4,
+            todayDateKey: day1,
+            lastNotifiedDateKey: day1,
+        }), false);
+
+        // Goal raised on same day after already notified -> still false
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 6,
+            previousTodaySessions: 5,
+            goalSessions: 6,
+            todayDateKey: day1,
+            lastNotifiedDateKey: day1,
+        }), false);
+
+        // Threshold already crossed before this session (e.g. after restart) -> false
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 5,
+            previousTodaySessions: 4,
+            goalSessions: 4,
+            todayDateKey: day1,
+            lastNotifiedDateKey: null,
+        }), false);
+
+        // Disabled goal -> false
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 4,
+            previousTodaySessions: 3,
+            goalSessions: 0,
+            todayDateKey: day1,
+            lastNotifiedDateKey: null,
+        }), false);
+
+        // Missing date key -> false
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 4,
+            previousTodaySessions: 3,
+            goalSessions: 4,
+            todayDateKey: '',
+            lastNotifiedDateKey: null,
+        }), false);
+
+        // Next calendar day rollover -> true
+        assertEqual(shouldNotifyDailyGoalReached({
+            todaySessions: 4,
+            previousTodaySessions: 3,
+            goalSessions: 4,
+            todayDateKey: day2,
+            lastNotifiedDateKey: day1,
+        }), true);
+    });
+
+    test('FocusDailyGoalService notifies once per day, ignores setting toggles, and cleans up signals', () => {
+        const tracker = new ResourceTracker();
+        const handlers = new Map();
+        let nextId = 1;
+        let goalValue = 2;
+
+        const mockSettings = {
+            get_int: key => (key === 'daily-goal-sessions' ? goalValue : 0),
+            connect: (sig, cb) => {
+                const id = nextId++;
+                handlers.set(id, {sig, cb});
+                return id;
+            },
+            disconnect: id => {
+                handlers.delete(id);
+            },
+            emit: sig => {
+                for (const entry of [...handlers.values()]) {
+                    if (entry.sig === sig)
+                        entry.cb();
+                }
+            },
+        };
+
+        const alerts = [];
+        const service = new FocusDailyGoalService(tracker, mockSettings, {
+            onGoalReached: payload => alerts.push(payload),
+        });
+
+        assertEqual(handlers.size, 1);
+        assertEqual(service.getGoalSessions(), 2);
+
+        // First session (1/2) -> no alert
+        assertEqual(service.handleFocusSessionCompleted({
+            todaySessions: 1,
+            todayDateKey: '2026-12-30',
+        }), false);
+        assertEqual(alerts.length, 0);
+
+        // Second session (2/2) -> triggers once
+        assertEqual(service.handleFocusSessionCompleted({
+            todaySessions: 2,
+            todayDateKey: '2026-12-30',
+        }), true);
+        assertEqual(alerts.length, 1);
+        assertEqual(alerts[0].progress.completed, 2);
+        assertEqual(alerts[0].progress.target, 2);
+        assertEqual(service.getLastNotifiedDateKey(), '2026-12-30');
+
+        // Third session (3/2) -> no duplicate
+        assertEqual(service.handleFocusSessionCompleted({
+            todaySessions: 3,
+            todayDateKey: '2026-12-30',
+        }), false);
+        assertEqual(alerts.length, 1);
+
+        // Toggling setting on same day does not trigger notification
+        goalValue = 0;
+        mockSettings.emit('changed::daily-goal-sessions');
+        assertEqual(service.getGoalSessions(), 0);
+        assertEqual(alerts.length, 1);
+
+        goalValue = 4;
+        mockSettings.emit('changed::daily-goal-sessions');
+        assertEqual(service.getGoalSessions(), 4);
+        assertEqual(alerts.length, 1);
+
+        // Reaching new higher goal on the same day still does not duplicate
+        assertEqual(service.handleFocusSessionCompleted({
+            todaySessions: 4,
+            todayDateKey: '2026-12-30',
+        }), false);
+        assertEqual(alerts.length, 1);
+
+        // Next day triggers once again
+        assertEqual(service.handleFocusSessionCompleted({
+            todaySessions: 4,
+            previousTodaySessions: 3,
+            todayDateKey: '2026-12-31',
+        }), true);
+        assertEqual(alerts.length, 2);
+
+        // Disposal disconnects all settings signals and blocks subsequent calls
+        tracker.dispose();
+        assertEqual(handlers.size, 0);
+        assertEqual(service.handleFocusSessionCompleted({
+            todaySessions: 4,
+            previousTodaySessions: 3,
+            todayDateKey: '2027-01-01',
+        }), false);
+        assertEqual(alerts.length, 2);
+    });
+
+    test('daily goal schema, prefs, UI, and extension wiring contracts hold', async () => {
+        const [schemaSrc, logicSrc, prefsSrc, winSrc, appSrc, extSrc, feedbackSrc] = await Promise.all([
+            readTextFile('extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml'),
+            readTextFile('extensions/focus/logic/dailyGoalLogic.js'),
+            readTextFile('extensions/focus/prefs.js'),
+            readTextFile('tools/focus/ui/focusWindow.js'),
+            readTextFile('tools/focus.js'),
+            readTextFile('extensions/focus/extension.js'),
+            readTextFile('extensions/focus/services/focusFeedbackService.js'),
+        ]);
+
+        assert(schemaSrc.includes('name="daily-goal-sessions" type="i"'), 'Schema must define daily-goal-sessions int key');
+        assert(schemaSrc.includes('<range min="0" max="24"/>'), 'Schema must clamp daily-goal-sessions to 0..24');
+        assert(!logicSrc.includes('gi://'), 'dailyGoalLogic.js must have zero gi:// imports');
+
+        assert(prefsSrc.includes("'daily-goal-sessions'"), 'prefs.js must bind and reset daily-goal-sessions');
+        assert(winSrc.includes('new Gtk.ProgressBar'), 'focusWindow.js must render Gtk.ProgressBar for daily goal');
+        assert(winSrc.includes('setDailyGoalSessions('), 'focusWindow.js must expose setDailyGoalSessions');
+        assert(winSrc.includes('onSetDailyGoal'), 'focusWindow.js must emit onSetDailyGoal callback');
+
+        assert(appSrc.includes('changed::daily-goal-sessions'), 'tools/focus.js must watch daily-goal-sessions');
+        assert(appSrc.includes('onSetDailyGoal:'), 'tools/focus.js must wire onSetDailyGoal');
+
+        assert(extSrc.includes('FocusDailyGoalService'), 'extension.js must wire FocusDailyGoalService');
+        assert(feedbackSrc.includes('notifyDailyGoalReached('), 'focusFeedbackService.js must expose notifyDailyGoalReached');
     });
 });

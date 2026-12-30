@@ -15,9 +15,16 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
-import {FOCUS_STATUS, getPhaseLabel} from '../shared/focusTimerLogic.js';
+import {computeFocusStats, toLocalDateKey} from '../shared/focusSessionsLogic.js';
+import {FOCUS_PHASES, FOCUS_STATUS, getPhaseLabel} from '../shared/focusTimerLogic.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {ThemeConfigService} from '../shared/themeConfigService.js';
+import {
+    DEFAULT_DAILY_GOAL_SESSIONS,
+    clampDailyGoalSessions,
+    computeDailyGoalProgress,
+    shouldNotifyDailyGoalReached,
+} from '../extensions/focus/logic/dailyGoalLogic.js';
 import {normalizeDurationPresetValues} from './focus/logic/focusDurationPresetLogic.js';
 import {
     DEFAULT_SETUP_VALUES,
@@ -92,6 +99,8 @@ export class NomonFocusApp {
         this._audio = null;
         this._settings = null;
         this._soundEnabled = false;
+        this._dailyGoalSessions = DEFAULT_DAILY_GOAL_SESSIONS;
+        this._lastGoalNotifiedDateKey = null;
         this._currentTimerStatus = FOCUS_STATUS.IDLE;
         this._reloadCancellable = null;
         this._reloadCoalesceId = 0;
@@ -252,11 +261,20 @@ export class NomonFocusApp {
         this._soundEnabled = this._settings
             ? Boolean(this._settings.get_boolean('sound-enabled'))
             : false;
+        this._dailyGoalSessions = this._settings
+            ? clampDailyGoalSessions(this._settings.get_int('daily-goal-sessions'))
+            : DEFAULT_DAILY_GOAL_SESSIONS;
 
         if (this._settings) {
             this._tracker.connect(this._settings, 'changed::sound-enabled', () => {
                 this._soundEnabled = Boolean(this._settings.get_boolean('sound-enabled'));
                 this._window?.setSoundEnabled(this._soundEnabled);
+            });
+            this._tracker.connect(this._settings, 'changed::daily-goal-sessions', () => {
+                this._dailyGoalSessions = clampDailyGoalSessions(
+                    this._settings.get_int('daily-goal-sessions')
+                );
+                this._window?.setDailyGoalSessions(this._dailyGoalSessions);
             });
             for (const key of ['focus-duration-min', 'short-break-min', 'long-break-min']) {
                 this._tracker.connect(this._settings, `changed::${key}`, () => {
@@ -281,10 +299,34 @@ export class NomonFocusApp {
             },
             onSessionCompleted: session => {
                 this._sessionStore?.recordSession(session).then(updated => {
-                    if (Array.isArray(updated) && updated.length > 0)
+                    if (Array.isArray(updated) && updated.length > 0) {
                         this._window?.updateSessions(updated);
-                    else
+                        if (!this._dbus?.isConnected && session?.phase === FOCUS_PHASES.FOCUS) {
+                            const nowDate = session?.endedAt ? new Date(session.endedAt) : new Date();
+                            const todayDateKey = toLocalDateKey(nowDate);
+                            const todaySessions = computeFocusStats(updated, nowDate).todaySessions;
+                            const shouldNotify = shouldNotifyDailyGoalReached({
+                                todaySessions,
+                                goalSessions: this._dailyGoalSessions,
+                                todayDateKey,
+                                lastNotifiedDateKey: this._lastGoalNotifiedDateKey,
+                                previousTodaySessions: Math.max(0, todaySessions - 1),
+                            });
+                            if (shouldNotify) {
+                                this._lastGoalNotifiedDateKey = todayDateKey;
+                                const progress = computeDailyGoalProgress(
+                                    todaySessions,
+                                    this._dailyGoalSessions
+                                );
+                                const noun = progress.target === 1 ? 'session' : 'sessions';
+                                this._window?.showToast(
+                                    `Daily goal reached (${progress.completed} / ${progress.target} ${noun})`
+                                );
+                            }
+                        }
+                    } else {
                         this._reloadSessions();
+                    }
                 });
             },
             onPhaseFinished: ({finishedPhase}) => {
@@ -330,6 +372,7 @@ export class NomonFocusApp {
                 onSetPhase: phase => this._activeTimer?.setPhase(phase),
                 onSetTag: tag => this._activeTimer?.setTag(tag),
                 onApplyDurations: durations => this._applyDurationPreset(durations),
+                onSetDailyGoal: goal => this._setDailyGoalSessions(goal),
                 onExportHistory: (targetPath, format, sessions, cancellable) =>
                     this._sessionStore?.exportSessionsToFile(targetPath, format, sessions, {cancellable}),
                 onToggleSound: enabled => {
@@ -355,6 +398,7 @@ export class NomonFocusApp {
 
         this._attachWindowShortcuts(this._window);
         this._window.setSoundEnabled(this._soundEnabled);
+        this._window.setDailyGoalSessions(this._dailyGoalSessions);
         this._window.setDurationConfig(this._readLocalTimerConfig());
         const initialState = this._localTimer.getState();
         this._currentTimerStatus = initialState?.status ?? FOCUS_STATUS.IDLE;
@@ -371,6 +415,14 @@ export class NomonFocusApp {
                 return false;
             });
         }
+    }
+
+    _setDailyGoalSessions(rawGoal) {
+        const next = clampDailyGoalSessions(rawGoal);
+        this._dailyGoalSessions = next;
+        if (this._settings && this._settings.get_int('daily-goal-sessions') !== next)
+            this._settings.set_int('daily-goal-sessions', next);
+        this._window?.setDailyGoalSessions(next);
     }
 
     _applyDurationPreset(rawDurations) {

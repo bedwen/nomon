@@ -47,6 +47,13 @@
       <description>Number of completed focus sessions before switching to a long break.</description>
     </key>
 
+    <key name="daily-goal-sessions" type="i">
+      <range min="0" max="24"/>
+      <default>4</default>
+      <summary>Daily Focus Goal (sessions)</summary>
+      <description>Target number of completed focus sessions per day. Set to 0 to disable daily goal tracking.</description>
+    </key>
+
     <key name="auto-dnd" type="b">
       <default>true</default>
       <summary>Automatic Do Not Disturb</summary>

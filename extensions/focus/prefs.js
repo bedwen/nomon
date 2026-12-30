@@ -39,6 +39,7 @@ const RESET_KEYS = [
     'short-break-min',
     'long-break-min',
     'sessions-before-long-break',
+    'daily-goal-sessions',
     'auto-dnd',
     'auto-start-breaks',
     'auto-start-focus',
@@ -203,6 +204,13 @@ export default class NomonFocusPreferences extends ExtensionPreferences {
             'Completed focus sessions required before a long break.',
             1,
             12
+        );
+        addSpinRow(
+            'daily-goal-sessions',
+            'Daily Goal (Sessions)',
+            'Target completed focus sessions per day (0 to disable).',
+            0,
+            24
         );
 
         page.add(durationsGroup);
