@@ -14,10 +14,16 @@ import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {
+    DEFAULT_MOTION_COALESCE_MS,
+    MotionCoalescer,
+} from '../logic/motionCoalescerLogic.js';
+
 const IDLE_TIMEOUT_KEY = 'idle-timeout-seconds';
 const TOUCHPAD_SETTINGS_SCHEMA = 'org.gnome.desktop.peripherals.touchpad';
 const POINTER_RECENTER_MARGIN_PX = 48;
 const IDLE_DEADLINE_EPSILON_MS = 250;
+const MOTION_COALESCE_INTERVAL_MS = DEFAULT_MOTION_COALESCE_MS;
 
 function primaryModifier(mask) {
     if (!mask)
@@ -143,6 +149,7 @@ export class ModalSessionService {
         this._idleTimerId = 0;
         this._lastActivityMs = 0;
         this._reacquireTimerId = 0;
+        this._motionCoalescer = null;
         this._cursorInhibited = false;
         this._hasSavedPointer = false;
         this._savedX = 0;
@@ -252,6 +259,18 @@ export class ModalSessionService {
 
         const scope = this._tracker.createScope();
         this._sessionScope = scope;
+        this._motionCoalescer = new MotionCoalescer({
+            intervalMs: MOTION_COALESCE_INTERVAL_MS,
+            scheduleTimeout: (ms, cb) => scope.timeout(ms, () => {
+                cb();
+                return false;
+            }),
+            removeSource: id => scope.removeSource(id),
+            onFlush: (dx, dy, time) => {
+                if (this.isOpen)
+                    this._onLayer2Motion?.(dx, dy, time);
+            },
+        });
 
         const primaryMod = primaryModifier(bindingMask);
         this._hudActor = hudActor;
@@ -316,7 +335,7 @@ export class ModalSessionService {
                 const dy = y - this._lastPointerY;
                 if (dx !== 0 || dy !== 0) {
                     this.resetIdleTimer();
-                    this._onLayer2Motion?.(dx, dy, event.get_time?.() ?? 0);
+                    this._motionCoalescer?.push(dx, dy, event.get_time?.() ?? 0);
                 }
             }
             this._lastPointerX = x;
@@ -348,6 +367,7 @@ export class ModalSessionService {
 
         const handleButtonPress = event => {
             this.resetIdleTimer();
+            this._motionCoalescer?.flush();
             const button = event?.get_button?.() ?? 0;
             const time = event?.get_time?.() ?? 0;
             if (button === 3)
@@ -358,6 +378,7 @@ export class ModalSessionService {
         };
 
         const handleButtonRelease = event => {
+            this._motionCoalescer?.flush();
             const button = event?.get_button?.() ?? 0;
             if (button === 1)
                 this._onLayer2Click?.(false, event?.get_time?.() ?? 0);
@@ -366,6 +387,7 @@ export class ModalSessionService {
 
         const handleScroll = event => {
             this.resetIdleTimer();
+            this._motionCoalescer?.flush();
             const {dx, dy} = this._extractScrollDelta(event);
             if (dx !== 0 || dy !== 0)
                 this._onLayer2Scroll?.(dx, dy, event?.get_time?.() ?? 0);
@@ -373,6 +395,7 @@ export class ModalSessionService {
         };
 
         const handleSwipe = event => {
+            this._motionCoalescer?.flush();
             const phase = this._mapSwipePhase(event.get_gesture_phase?.());
             const fingers = event.get_touchpad_gesture_finger_count?.() ?? 3;
             const delta = event.get_gesture_motion_delta?.();
@@ -385,6 +408,7 @@ export class ModalSessionService {
         };
 
         const handlePinch = event => {
+            this._motionCoalescer?.flush();
             const phase = this._mapSwipePhase(event.get_gesture_phase?.());
             const fingers = event.get_touchpad_gesture_finger_count?.() ?? 2;
             const rawScale = event.get_gesture_pinch_scale?.();
@@ -593,6 +617,7 @@ export class ModalSessionService {
     close() {
         const grab = this._grab;
         const sessionScope = this._sessionScope;
+        const motionCoalescer = this._motionCoalescer;
         const cursorInhibited = this._cursorInhibited;
         const hasSavedPointer = this._hasSavedPointer;
         const savedX = this._savedX;
@@ -600,6 +625,7 @@ export class ModalSessionService {
 
         this._grab = null;
         this._sessionScope = null;
+        this._motionCoalescer = null;
         this._idleTimerId = 0;
         this._reacquireTimerId = 0;
         this._cursorInhibited = false;
@@ -609,6 +635,8 @@ export class ModalSessionService {
         this._shiftHeld = false;
         this._hudActor = null;
         this._primaryMod = 0;
+
+        motionCoalescer?.cancel();
 
         if (sessionScope)
             sessionScope.dispose();

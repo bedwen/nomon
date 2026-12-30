@@ -15,6 +15,8 @@ import {
     parseKeyAction,
 } from '../../logic/customActionLogic.js';
 
+const DEFAULT_METADATA_CACHE_LIMIT = 128;
+
 function defaultSpawnCommand(argv) {
     Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
 }
@@ -27,6 +29,8 @@ function defaultSpawnCommand(argv) {
  * @param {((argv: string[]) => void)|null} [options.spawnCommand=null]
  * @param {((rawCmd: string) => [boolean, string[]])|null} [options.parseArgv=null]
  * @param {(() => number)|null} [options.nowUs=null]
+ * @param {((actionId: string) => {label: string, shortLabel: string, iconName: string, category: string}|null)|null} [options.resolveMetadata=null]
+ * @param {number} [options.maxCacheEntries=128]
  * @returns {object}
  */
 export function createCustomActions({
@@ -34,6 +38,8 @@ export function createCustomActions({
     spawnCommand = null,
     parseArgv = null,
     nowUs = null,
+    resolveMetadata = null,
+    maxCacheEntries = DEFAULT_METADATA_CACHE_LIMIT,
 } = {}) {
     let dispatchKeyChord = onDispatchKeyChord ?? null;
     let spawn = typeof spawnCommand === 'function' ? spawnCommand : defaultSpawnCommand;
@@ -41,6 +47,29 @@ export function createCustomActions({
         ? parseArgv
         : rawCmd => GLib.shell_parse_argv(rawCmd);
     let getNowUs = typeof nowUs === 'function' ? nowUs : () => GLib.get_monotonic_time();
+    let resolveMeta = typeof resolveMetadata === 'function' ? resolveMetadata : resolveActionMetadata;
+    const cacheLimit = Number.isFinite(maxCacheEntries) && maxCacheEntries > 0
+        ? Math.floor(maxCacheEntries)
+        : DEFAULT_METADATA_CACHE_LIMIT;
+    const metadataCache = new Map();
+    const stateCache = new Map();
+
+    const getCachedMetadata = actionId => {
+        if (typeof actionId !== 'string' || actionId.length === 0)
+            return null;
+        if (metadataCache.has(actionId))
+            return metadataCache.get(actionId);
+        const meta = resolveMeta ? resolveMeta(actionId) : null;
+        if (metadataCache.size >= cacheLimit) {
+            const oldestKey = metadataCache.keys().next().value;
+            if (oldestKey !== undefined) {
+                metadataCache.delete(oldestKey);
+                stateCache.delete(oldestKey);
+            }
+        }
+        metadataCache.set(actionId, meta ?? null);
+        return meta ?? null;
+    };
 
     const executeKeyAction = actionId => {
         const parsed = parseKeyAction(actionId);
@@ -59,7 +88,7 @@ export function createCustomActions({
         if (dispatched === false)
             return null;
 
-        const meta = resolveActionMetadata(parsed.normalized);
+        const meta = getCachedMetadata(parsed.normalized);
         return {
             label: meta?.label ?? parsed.key,
             valueText: 'Shortcut',
@@ -94,7 +123,7 @@ export function createCustomActions({
             return null;
         }
 
-        const meta = resolveActionMetadata(actionId);
+        const meta = getCachedMetadata(actionId);
         return {
             label: meta?.label ?? argv[0],
             valueText: 'Run',
@@ -117,23 +146,35 @@ export function createCustomActions({
         },
 
         getState(actionId) {
-            const meta = resolveActionMetadata(actionId);
-            if (!meta)
+            if (typeof actionId !== 'string' || actionId.length === 0)
                 return null;
-            return {
+            if (stateCache.has(actionId))
+                return stateCache.get(actionId);
+
+            const meta = getCachedMetadata(actionId);
+            if (!meta) {
+                stateCache.set(actionId, null);
+                return null;
+            }
+            const state = Object.freeze({
                 label: meta.label,
                 valueText: '',
                 level: 0,
                 active: false,
                 iconName: meta.iconName,
-            };
+            });
+            stateCache.set(actionId, state);
+            return state;
         },
 
         dispose() {
+            metadataCache.clear();
+            stateCache.clear();
             dispatchKeyChord = null;
             spawn = null;
             splitArgv = null;
             getNowUs = null;
+            resolveMeta = null;
         },
     };
 }
