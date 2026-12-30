@@ -1,17 +1,21 @@
 /**
  * tools/manager/ui/shortcutsDialog.js
  *
- * Native Libadwaita Keyboard Shortcuts overview dialog for Nomon Manager.
- * Displays Nomon Manager shortcuts and all installed @nomon.local extensions'
- * current GSettings shortcuts grouped by extension, highlighting conflicts and
- * providing direct "Open Preferences" buttons to resolve them.
+ * Native Libadwaita Keyboard Shortcuts dialog for Nomon Manager.
+ * Displays Nomon Manager built-in shortcuts (read-only) and all installed
+ * @nomon.local extensions' current GSettings shortcuts with inline keybinding
+ * recording, Clear and Reset-to-default controls, and live conflict resolution.
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {ResourceTracker} from '../../../shared/lifecycle.js';
+import {evaluateCapturedKey} from '../logic/shortcutsModel.js';
 import {setButtonAccessibleLabel} from './uiHelpers.js';
+
+const RECORDING_PROMPT_LABEL = 'Press shortcut...';
 
 /**
  * Escapes dynamic text for Libadwaita widgets whose properties parse Pango markup
@@ -30,7 +34,44 @@ export function escapePangoMarkup(text) {
 }
 
 /**
- * Builds a horizontal box of styled keycap pills for a shortcut item.
+ * Extracts canonical modifier names from a GDK modifier bitmask.
+ *
+ * @param {number} state
+ * @returns {string[]}
+ */
+function extractModifiersFromGdkState(state) {
+    const defaultMask = typeof Gtk.accelerator_get_default_mod_mask === 'function'
+        ? Gtk.accelerator_get_default_mod_mask()
+        : (
+            (Gdk.ModifierType?.SUPER_MASK ?? 0) |
+            (Gdk.ModifierType?.CONTROL_MASK ?? 0) |
+            (Gdk.ModifierType?.ALT_MASK ?? 0) |
+            (Gdk.ModifierType?.SHIFT_MASK ?? 0) |
+            (Gdk.ModifierType?.META_MASK ?? 0) |
+            (Gdk.ModifierType?.HYPER_MASK ?? 0)
+        );
+    const masked = (Number(state) || 0) & defaultMask;
+    const modifiers = [];
+
+    if (Gdk.ModifierType?.SUPER_MASK && (masked & Gdk.ModifierType.SUPER_MASK))
+        modifiers.push('Super');
+    if (Gdk.ModifierType?.CONTROL_MASK && (masked & Gdk.ModifierType.CONTROL_MASK))
+        modifiers.push('Control');
+    if (Gdk.ModifierType?.ALT_MASK && (masked & Gdk.ModifierType.ALT_MASK))
+        modifiers.push('Alt');
+    if (Gdk.ModifierType?.SHIFT_MASK && (masked & Gdk.ModifierType.SHIFT_MASK))
+        modifiers.push('Shift');
+    if (Gdk.ModifierType?.META_MASK && (masked & Gdk.ModifierType.META_MASK))
+        modifiers.push('Meta');
+    if (Gdk.ModifierType?.HYPER_MASK && (masked & Gdk.ModifierType.HYPER_MASK))
+        modifiers.push('Hyper');
+
+    return modifiers;
+}
+
+/**
+ * Builds a horizontal box of static styled keycap pills for read-only shortcuts
+ * (Nomon Manager built-in window shortcuts).
  *
  * @param {Array<{display: string}>} normalizedBindings
  * @param {boolean} hasConflict
@@ -64,6 +105,33 @@ function buildKeycapBox(normalizedBindings, hasConflict) {
     }
 
     return box;
+}
+
+/**
+ * Formats the idle label for an interactive extension shortcut trigger button.
+ *
+ * @param {object} item
+ * @returns {string}
+ */
+function formatRecordButtonLabel(item) {
+    if (!Array.isArray(item?.normalizedBindings) || item.normalizedBindings.length === 0)
+        return 'Unassigned';
+    return item.normalizedBindings.map(b => b.display).join(', ');
+}
+
+/**
+ * Resolves the idle CSS classes for an interactive extension shortcut trigger button.
+ *
+ * @param {object} item
+ * @returns {string[]}
+ */
+function getRecordButtonIdleClasses(item) {
+    const classes = ['nomon-manager-keycap', 'nomon-manager-keycap-btn'];
+    if (item?.hasConflict)
+        classes.push('nomon-manager-keycap-conflict');
+    else if (item?.isUnassigned)
+        classes.push('dimmed');
+    return classes;
 }
 
 /**
@@ -136,7 +204,7 @@ function buildConflictsGroup({
     const group = new Adw.PreferencesGroup({
         title: escapePangoMarkup('Shortcut Conflicts'),
         description: escapePangoMarkup(
-            'Multiple extensions share the same keybinding. Open preferences to reassign one of them.'
+            'Multiple extensions share the same keybinding. Record a new shortcut below or open preferences to resolve conflicts.'
         ),
     });
 
@@ -183,13 +251,16 @@ function buildConflictsGroup({
 }
 
 /**
- * Presents the native Libadwaita Keyboard Shortcuts overview dialog.
+ * Presents the native Libadwaita Keyboard Shortcuts dialog with inline keybinding
+ * recording, Clear/Reset controls, and live in-place conflict resolution.
  *
  * @param {Gtk.Window} parentWindow
  * @param {ReturnType<import('../logic/shortcutsModel.js').buildShortcutOverview>} overview
  * @param {object} [options]
  * @param {import('../../../shared/lifecycle.js').ResourceTracker|null} [options.tracker=null]
  * @param {(ext: object) => void} [options.onOpenPrefs=null]
+ * @param {(req: {uuid: string, schemaId: string, key: string, accelerator: string|null, bindings: string[]}) => Promise<{ok: boolean, overview?: object, error?: string}>} [options.onSetShortcut=null]
+ * @param {(req: {uuid: string, schemaId: string, key: string}) => Promise<{ok: boolean, overview?: object, error?: string}>} [options.onResetShortcut=null]
  * @param {Array<object>} [options.extensions=[]]
  * @param {boolean} [options.shellConnected=false]
  * @returns {Adw.Dialog|Adw.Window}
@@ -200,11 +271,18 @@ export function showShortcutsDialog(
     {
         tracker = null,
         onOpenPrefs = null,
+        onSetShortcut = null,
+        onResetShortcut = null,
         extensions = [],
         shellConnected = false,
     } = {}
 ) {
     const dialogScope = tracker ? tracker.createScope() : new ResourceTracker();
+    let contentScope = null;
+    let activeRecording = null;
+    let mutationInFlight = false;
+    let currentOverview = overview;
+
     const extensionsByUuid = new Map();
     if (Array.isArray(extensions)) {
         for (const ext of extensions) {
@@ -216,100 +294,343 @@ export function showShortcutsDialog(
     const toolbarView = new Adw.ToolbarView();
     toolbarView.add_top_bar(new Adw.HeaderBar());
 
-    const conflicts = Array.isArray(overview?.conflicts) ? overview.conflicts : [];
-    const conflictCount = overview?.conflictCount ?? conflicts.length;
+    const conflictBanner = new Adw.Banner({
+        title: '',
+        revealed: false,
+        css_classes: ['nomon-manager-conflict-banner'],
+    });
+    toolbarView.add_top_bar(conflictBanner);
 
-    if (conflictCount > 0) {
-        const bannerTitle = conflictCount === 1
-            ? '1 shortcut conflict detected across installed extensions.'
-            : `${conflictCount} shortcut conflicts detected across installed extensions.`;
-        const conflictBanner = new Adw.Banner({
-            title: escapePangoMarkup(bannerTitle),
-            revealed: true,
-            css_classes: ['nomon-manager-conflict-banner'],
+    const stopRecording = () => {
+        if (!activeRecording)
+            return;
+        const {item, recordBtn} = activeRecording;
+        activeRecording = null;
+
+        try {
+            if (recordBtn) {
+                recordBtn.set_label(formatRecordButtonLabel(item));
+                recordBtn.set_css_classes(getRecordButtonIdleClasses(item));
+                const idleTooltip = 'Click to record a new shortcut (Esc to cancel, Backspace to clear)';
+                setButtonAccessibleLabel(
+                    recordBtn,
+                    `Record shortcut for ${item.label || item.key || 'action'}`,
+                    idleTooltip
+                );
+            }
+        } catch {
+            // Widget already disposed
+        }
+    };
+
+    const startRecording = (item, recordBtn) => {
+        if (dialogScope.disposed || mutationInFlight)
+            return;
+
+        if (activeRecording?.item?.id === item.id) {
+            stopRecording();
+            return;
+        }
+
+        stopRecording();
+        activeRecording = {item, recordBtn};
+        recordBtn.set_label(RECORDING_PROMPT_LABEL);
+        recordBtn.set_css_classes([
+            'nomon-manager-keycap',
+            'nomon-manager-keycap-btn',
+            'nomon-manager-keycap-recording',
+        ]);
+        const recordingTooltip = 'Press a key combination, Esc to cancel, or Backspace to clear';
+        setButtonAccessibleLabel(
+            recordBtn,
+            `Recording shortcut for ${item.label || item.key || 'action'}`,
+            recordingTooltip
+        );
+        recordBtn.grab_focus?.();
+    };
+
+    const applyShortcutMutation = async mutateFn => {
+        if (dialogScope.disposed || mutationInFlight || typeof mutateFn !== 'function')
+            return;
+        stopRecording();
+        mutationInFlight = true;
+        try {
+            const result = await mutateFn();
+            if (dialogScope.disposed)
+                return;
+            if (result?.ok && result.overview)
+                renderOverview(result.overview);
+        } catch (err) {
+            console.error('[Nomon Manager] Shortcut update failed:', err);
+        } finally {
+            mutationInFlight = false;
+        }
+    };
+
+    const buildInteractiveControls = (item, scope) => {
+        const box = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 6,
+            valign: Gtk.Align.CENTER,
         });
-        toolbarView.add_top_bar(conflictBanner);
-    }
 
-    const prefsPage = new Adw.PreferencesPage();
+        const itemName = item.label || item.key || 'shortcut';
+        const canEdit = Boolean(item.uuid && item.schemaId && item.key && typeof onSetShortcut === 'function');
+        const idleTooltip = canEdit
+            ? 'Click to record a new shortcut (Esc to cancel, Backspace to clear)'
+            : 'Shortcut editing is unavailable.';
 
-    if (conflictCount > 0) {
-        prefsPage.add(buildConflictsGroup({
-            conflicts,
-            scope: dialogScope,
-            extensionsByUuid,
-            shellConnected,
-            onOpenPrefs,
-        }));
-    }
-
-    const groups = Array.isArray(overview?.groups) ? overview.groups : [];
-    for (const groupData of groups) {
-        const group = new Adw.PreferencesGroup({
-            title: escapePangoMarkup(groupData.title || 'Shortcuts'),
+        const recordBtn = new Gtk.Button({
+            label: formatRecordButtonLabel(item),
+            valign: Gtk.Align.CENTER,
+            sensitive: canEdit,
+            css_classes: getRecordButtonIdleClasses(item),
         });
+        setButtonAccessibleLabel(recordBtn, `Record shortcut for ${itemName}`, idleTooltip);
 
-        if (!groupData.isManager && groupData.uuid) {
-            const ext = extensionsByUuid.get(groupData.uuid) ?? {
-                uuid: groupData.uuid,
-                displayName: groupData.title,
-                hasPrefs: groupData.hasPrefs,
-            };
-            const headerPrefsBtn = createOpenPrefsButton({
-                scope: dialogScope,
-                ext,
-                ownerTitle: groupData.title || groupData.uuid,
+        if (canEdit) {
+            scope.connect(recordBtn, 'clicked', () => {
+                startRecording(item, recordBtn);
+            });
+        }
+        box.append(recordBtn);
+
+        const canClear = Boolean(canEdit && !item.isUnassigned);
+        const clearTooltip = canClear
+            ? `Clear shortcut for ${itemName}`
+            : `${itemName} is already unassigned`;
+        const clearBtn = new Gtk.Button({
+            icon_name: 'edit-clear-symbolic',
+            valign: Gtk.Align.CENTER,
+            sensitive: canClear,
+            css_classes: ['flat', 'circular'],
+        });
+        setButtonAccessibleLabel(clearBtn, `Clear shortcut for ${itemName}`, clearTooltip);
+
+        if (canClear) {
+            scope.connect(clearBtn, 'clicked', () => {
+                applyShortcutMutation(() => onSetShortcut({
+                    uuid: item.uuid,
+                    schemaId: item.schemaId,
+                    key: item.key,
+                    accelerator: null,
+                    bindings: [],
+                }));
+            });
+        }
+        box.append(clearBtn);
+
+        const canReset = Boolean(
+            item.uuid &&
+            item.schemaId &&
+            item.key &&
+            typeof onResetShortcut === 'function' &&
+            item.isDefault !== true
+        );
+        const resetTooltip = item.isDefault === true
+            ? `${itemName} is already using its default shortcut`
+            : `Reset shortcut for ${itemName} to default`;
+        const resetBtn = new Gtk.Button({
+            icon_name: 'view-refresh-symbolic',
+            valign: Gtk.Align.CENTER,
+            sensitive: canReset,
+            css_classes: ['flat', 'circular'],
+        });
+        setButtonAccessibleLabel(resetBtn, `Reset shortcut for ${itemName} to default`, resetTooltip);
+
+        if (canReset) {
+            scope.connect(resetBtn, 'clicked', () => {
+                applyShortcutMutation(() => onResetShortcut({
+                    uuid: item.uuid,
+                    schemaId: item.schemaId,
+                    key: item.key,
+                }));
+            });
+        }
+        box.append(resetBtn);
+
+        return box;
+    };
+
+    const renderOverview = nextOverview => {
+        if (dialogScope.disposed)
+            return;
+
+        stopRecording();
+        contentScope?.dispose();
+        contentScope = dialogScope.createScope();
+        currentOverview = nextOverview;
+
+        const conflicts = Array.isArray(currentOverview?.conflicts) ? currentOverview.conflicts : [];
+        const conflictCount = currentOverview?.conflictCount ?? conflicts.length;
+
+        if (conflictCount > 0) {
+            const bannerTitle = conflictCount === 1
+                ? '1 shortcut conflict detected across installed extensions.'
+                : `${conflictCount} shortcut conflicts detected across installed extensions.`;
+            conflictBanner.title = escapePangoMarkup(bannerTitle);
+            conflictBanner.revealed = true;
+        } else {
+            conflictBanner.revealed = false;
+            conflictBanner.title = '';
+        }
+
+        const prefsPage = new Adw.PreferencesPage();
+
+        if (conflictCount > 0) {
+            prefsPage.add(buildConflictsGroup({
+                conflicts,
+                scope: contentScope,
+                extensionsByUuid,
                 shellConnected,
                 onOpenPrefs,
-                label: 'Open Preferences',
-            });
-            group.set_header_suffix(headerPrefsBtn);
+            }));
         }
 
-        const items = Array.isArray(groupData.items) ? groupData.items : [];
-        for (const item of items) {
-            let subtitle = item.description || '';
-            if (item.hasConflict && Array.isArray(item.conflictPeers) && item.conflictPeers.length > 0) {
-                const peerSummary = item.conflictPeers
-                    .map(p => `${p.ownerTitle} (${p.label})`)
-                    .join(', ');
-                subtitle = `Conflicts with ${peerSummary}`;
+        const groups = Array.isArray(currentOverview?.groups) ? currentOverview.groups : [];
+        for (const groupData of groups) {
+            const group = new Adw.PreferencesGroup({
+                title: escapePangoMarkup(groupData.title || 'Shortcuts'),
+            });
+
+            if (!groupData.isManager && groupData.uuid) {
+                const ext = extensionsByUuid.get(groupData.uuid) ?? {
+                    uuid: groupData.uuid,
+                    displayName: groupData.title,
+                    hasPrefs: groupData.hasPrefs,
+                };
+                const headerPrefsBtn = createOpenPrefsButton({
+                    scope: contentScope,
+                    ext,
+                    ownerTitle: groupData.title || groupData.uuid,
+                    shellConnected,
+                    onOpenPrefs,
+                    label: 'Open Preferences',
+                });
+                group.set_header_suffix(headerPrefsBtn);
             }
 
-            const row = new Adw.ActionRow({
-                title: item.label || item.key || '',
-                subtitle,
-                use_markup: false,
-            });
-            row.add_suffix(buildKeycapBox(item.normalizedBindings, Boolean(item.hasConflict)));
-            group.add(row);
+            const items = Array.isArray(groupData.items) ? groupData.items : [];
+            for (const item of items) {
+                let subtitle = item.description || '';
+                if (item.hasConflict && Array.isArray(item.conflictPeers) && item.conflictPeers.length > 0) {
+                    const peerSummary = item.conflictPeers
+                        .map(p => `${p.ownerTitle} (${p.label})`)
+                        .join(', ');
+                    subtitle = `Conflicts with ${peerSummary}`;
+                }
+
+                const row = new Adw.ActionRow({
+                    title: item.label || item.key || '',
+                    subtitle,
+                    use_markup: false,
+                });
+
+                if (groupData.isManager)
+                    row.add_suffix(buildKeycapBox(item.normalizedBindings, Boolean(item.hasConflict)));
+                else
+                    row.add_suffix(buildInteractiveControls(item, contentScope));
+
+                group.add(row);
+            }
+
+            prefsPage.add(group);
         }
 
-        prefsPage.add(group);
-    }
+        if (groups.length <= 1) {
+            const emptyGroup = new Adw.PreferencesGroup({
+                title: escapePangoMarkup('Installed Extensions'),
+            });
+            emptyGroup.add(new Adw.ActionRow({
+                title: 'No extension keyboard shortcuts found',
+                subtitle: 'Install a Nomon extension with keyboard shortcuts to inspect bindings here.',
+                use_markup: false,
+            }));
+            prefsPage.add(emptyGroup);
+        }
 
-    if (groups.length <= 1) {
-        const emptyGroup = new Adw.PreferencesGroup({
-            title: escapePangoMarkup('Installed Extensions'),
+        toolbarView.set_content(prefsPage);
+    };
+
+    const attachKeyCaptureController = targetWidget => {
+        if (!targetWidget || typeof Gtk.EventControllerKey !== 'function')
+            return;
+
+        const keyController = new Gtk.EventControllerKey({
+            propagation_phase: Gtk.PropagationPhase.CAPTURE,
         });
-        emptyGroup.add(new Adw.ActionRow({
-            title: 'No extension keyboard shortcuts found',
-            subtitle: 'Install a Nomon extension with keyboard shortcuts to inspect bindings here.',
-            use_markup: false,
-        }));
-        prefsPage.add(emptyGroup);
-    }
 
-    toolbarView.set_content(prefsPage);
+        dialogScope.connect(keyController, 'key-pressed', (_ctrl, keyval, _keycode, state) => {
+            if (!activeRecording || dialogScope.disposed)
+                return false;
+
+            const keyName = typeof Gdk.keyval_name === 'function' ? Gdk.keyval_name(keyval) : '';
+            const modifiers = extractModifiersFromGdkState(state);
+            const evaluated = evaluateCapturedKey({keyName, modifiers});
+
+            if (evaluated.status === 'ignore')
+                return true;
+
+            if (evaluated.status === 'cancel') {
+                stopRecording();
+                return true;
+            }
+
+            if (evaluated.status === 'clear') {
+                const target = activeRecording.item;
+                applyShortcutMutation(() => onSetShortcut?.({
+                    uuid: target.uuid,
+                    schemaId: target.schemaId,
+                    key: target.key,
+                    accelerator: null,
+                    bindings: [],
+                }));
+                return true;
+            }
+
+            if (evaluated.status === 'invalid') {
+                if (evaluated.message && activeRecording?.recordBtn)
+                    activeRecording.recordBtn.set_tooltip_text?.(evaluated.message);
+                return true;
+            }
+
+            if (evaluated.status === 'captured') {
+                const target = activeRecording.item;
+                applyShortcutMutation(() => onSetShortcut?.({
+                    uuid: target.uuid,
+                    schemaId: target.schemaId,
+                    key: target.key,
+                    accelerator: evaluated.accelerator,
+                    bindings: evaluated.bindings,
+                }));
+                return true;
+            }
+
+            return true;
+        });
+
+        targetWidget.add_controller(keyController);
+        dialogScope.addCleanup(() => {
+            stopRecording();
+            try {
+                targetWidget.remove_controller(keyController);
+            } catch {
+                // Widget already finalized
+            }
+        });
+    };
+
+    renderOverview(currentOverview);
 
     if (Adw.Dialog) {
         const dialog = new Adw.Dialog({
             title: 'Keyboard Shortcuts',
-            content_width: 640,
-            content_height: 540,
+            content_width: 680,
+            content_height: 560,
             can_close: true,
             child: toolbarView,
         });
+        attachKeyCaptureController(dialog);
         dialogScope.connect(dialog, 'closed', () => {
             dialogScope.dispose();
         });
@@ -321,10 +642,11 @@ export function showShortcutsDialog(
         transient_for: parentWindow,
         modal: true,
         title: 'Keyboard Shortcuts',
-        default_width: 640,
-        default_height: 540,
+        default_width: 680,
+        default_height: 560,
         content: toolbarView,
     });
+    attachKeyCaptureController(dialog);
     dialogScope.connect(dialog, 'close-request', () => {
         dialogScope.dispose();
         return false;

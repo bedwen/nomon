@@ -443,6 +443,8 @@ export class NomonManagerApp {
                     this._handleShowShortcuts().catch(err =>
                         this._handleActionError('load keyboard shortcuts', err));
                 },
+                onSetShortcut: req => this._handleSetShortcut(req),
+                onResetShortcut: req => this._handleResetShortcut(req),
                 onShowAppearance: () => {
                     this._handleShowAppearance();
                 },
@@ -1335,6 +1337,75 @@ export class NomonManagerApp {
             this._window?.showShortcutsDialog?.(overview);
         } finally {
             this._shortcutsLoading = false;
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
+    }
+
+    async _handleSetShortcut({uuid, schemaId, key, accelerator = null, bindings = undefined} = {}) {
+        if (this._tracker.disposed || !uuid || !schemaId || !key)
+            return {ok: false, error: 'Invalid shortcut target.'};
+
+        const targetBindings = bindings !== undefined
+            ? bindings
+            : (accelerator ? [accelerator] : []);
+        const writeRes = this._settingsBackup.setShortcutBinding(uuid, schemaId, key, targetBindings);
+        if (!writeRes?.ok) {
+            const message = writeRes?.error || 'Could not update keyboard shortcut.';
+            this._window?.showToast?.(`Failed to update shortcut: ${message}`);
+            return {ok: false, error: message};
+        }
+
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            const overview = await this._settingsBackup.collectShortcutOverview(
+                this._extensions,
+                cancellable
+            );
+            if (this._tracker.disposed || scope.disposed)
+                return {ok: false, error: 'Cancelled'};
+            return {ok: true, overview, bindings: writeRes.bindings};
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                return {ok: false, error: 'Cancelled'};
+            this._handleActionError('refresh keyboard shortcuts', err);
+            return {ok: false, error: this._formatErrorMessage(err)};
+        } finally {
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
+    }
+
+    async _handleResetShortcut({uuid, schemaId, key} = {}) {
+        if (this._tracker.disposed || !uuid || !schemaId || !key)
+            return {ok: false, error: 'Invalid shortcut target.'};
+
+        const resetRes = this._settingsBackup.resetShortcutBinding(uuid, schemaId, key);
+        if (!resetRes?.ok) {
+            const message = resetRes?.error || 'Could not reset keyboard shortcut.';
+            this._window?.showToast?.(`Failed to reset shortcut: ${message}`);
+            return {ok: false, error: message};
+        }
+
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            const overview = await this._settingsBackup.collectShortcutOverview(
+                this._extensions,
+                cancellable
+            );
+            if (this._tracker.disposed || scope.disposed)
+                return {ok: false, error: 'Cancelled'};
+            return {ok: true, overview, bindings: resetRes.bindings};
+        } catch (err) {
+            if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                return {ok: false, error: 'Cancelled'};
+            this._handleActionError('refresh keyboard shortcuts', err);
+            return {ok: false, error: this._formatErrorMessage(err)};
+        } finally {
             this._commandScopes.delete(scope);
             scope.dispose();
         }

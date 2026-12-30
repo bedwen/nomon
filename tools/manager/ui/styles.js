@@ -360,6 +360,32 @@ window.nomon-manager-window .nomon-manager-error-body {
     border: ${borderWidth} solid ${warningPillBorder};
 }
 
+button.nomon-manager-keycap-btn {
+    min-height: 26px;
+    min-width: 96px;
+    padding: 3px 10px;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color ${motion.microMs}ms ease, border-color ${motion.microMs}ms ease;
+}
+
+button.nomon-manager-keycap-btn:hover {
+    background-color: ${colors.surfaceControl};
+    border-color: ${colors.borderExpanded};
+}
+
+button.nomon-manager-keycap-btn:focus-visible {
+    outline: 2px solid ${colors.focusRing};
+    outline-offset: 1px;
+}
+
+button.nomon-manager-keycap-recording,
+button.nomon-manager-keycap-recording:hover {
+    background-color: ${badgePillBg};
+    color: ${colors.focusAccent};
+    border-color: ${colors.focusAccent};
+}
+
 .nomon-manager-appearance-preview {
     background-color: ${colors.surfaceBase};
     border: ${borderWidth} solid ${colors.borderExpanded};

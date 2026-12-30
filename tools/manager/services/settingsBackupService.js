@@ -27,6 +27,7 @@ import {
 import {
     buildShortcutOverview,
     isShortcutSchemaKey,
+    normalizeAccelerator,
 } from '../logic/shortcutsModel.js';
 import {INSTALL_BASE} from './shellDbusService.js';
 
@@ -348,6 +349,7 @@ export class SettingsBackupService {
                     summary: spec.summary,
                     description: spec.description,
                     bindings: Array.isArray(spec.currentValue) ? spec.currentValue : [],
+                    defaultBindings: Array.isArray(spec.defaultValue) ? spec.defaultValue : [],
                 });
             }
 
@@ -363,6 +365,197 @@ export class SettingsBackupService {
         }
 
         return buildShortcutOverview({extensionEntries});
+    }
+
+    /**
+     * Opens and strictly validates a local @nomon.local extension GSettings key
+     * before any shortcut write or reset operation.
+     *
+     * Verifies:
+     * 1. Valid `@nomon.local` UUID format
+     * 2. Valid `org.gnome.shell.extensions.*` schema ID and non-empty key
+     * 3. Accessible settings via `openExtensionSettings`
+     * 4. Schema key exists, has GSettings type `as`, and satisfies `isShortcutSchemaKey`
+     * 5. Key is writable
+     *
+     * @param {string} uuid
+     * @param {string} schemaId
+     * @param {string} key
+     * @returns {{ok: true, settings: Gio.Settings, schema: Gio.SettingsSchema, defaultValue: any, currentValue: any}|{ok: false, error: string}}
+     */
+    _openValidatedShortcutSettings(uuid, schemaId, key) {
+        if (!isValidNomonUuid(uuid))
+            return {ok: false, error: 'Invalid extension UUID.'};
+
+        const trimmedSchemaId = typeof schemaId === 'string' ? schemaId.trim() : '';
+        if (!trimmedSchemaId || !trimmedSchemaId.startsWith('org.gnome.shell.extensions.'))
+            return {ok: false, error: 'Invalid extension schema ID.'};
+
+        const trimmedKey = typeof key === 'string' ? key.trim() : '';
+        if (!trimmedKey)
+            return {ok: false, error: 'Invalid shortcut key.'};
+
+        const settings = this.openExtensionSettings(uuid, trimmedSchemaId);
+        if (!settings)
+            return {ok: false, error: 'Unable to open local extension settings.'};
+
+        const schemaDir = this.getSchemaDir(uuid);
+        const schema = settings.settings_schema ??
+            (schemaDir ? this._loadSchema(trimmedSchemaId, schemaDir)?.schema : null) ??
+            null;
+        if (!schema)
+            return {ok: false, error: 'Unable to load extension GSettings schema.'};
+
+        if (typeof schema.has_key === 'function') {
+            if (!schema.has_key(trimmedKey))
+                return {ok: false, error: `Unknown schema key: ${trimmedKey}`};
+        } else if (typeof schema.list_keys === 'function') {
+            if (!schema.list_keys().includes(trimmedKey))
+                return {ok: false, error: `Unknown schema key: ${trimmedKey}`};
+        }
+
+        let schemaKey;
+        let valueType;
+        let defaultValue;
+        let currentValue;
+        try {
+            schemaKey = schema.get_key(trimmedKey);
+            valueType = schemaKey?.get_value_type?.()?.dup_string?.() ?? '';
+            if (valueType !== 'as')
+                return {ok: false, error: `Schema key "${trimmedKey}" is not a string-array ("as") key.`};
+            defaultValue = unpackVariantValue(schemaKey.get_default_value());
+            currentValue = unpackVariantValue(settings.get_value(trimmedKey));
+        } catch {
+            return {ok: false, error: `Unable to inspect schema key: ${trimmedKey}`};
+        }
+
+        if (!isShortcutSchemaKey(trimmedKey, {valueType, defaultValue, currentValue}))
+            return {ok: false, error: `Schema key "${trimmedKey}" is not a keyboard shortcut key.`};
+
+        if (typeof settings.is_writable === 'function' && !settings.is_writable(trimmedKey))
+            return {ok: false, error: `Shortcut key "${trimmedKey}" is not writable.`};
+
+        return {
+            ok: true,
+            settings,
+            schema,
+            defaultValue,
+            currentValue,
+        };
+    }
+
+    /**
+     * Writes a validated shortcut accelerator array (`[accelerator]` or `[]`) to
+     * an installed `@nomon.local` extension's local GSettings key.
+     *
+     * @param {string} uuid
+     * @param {string} schemaId
+     * @param {string} key
+     * @param {string|string[]|null|undefined} bindings
+     * @returns {{ok: true, uuid: string, schemaId: string, key: string, bindings: string[]}|{ok: false, error: string}}
+     */
+    setShortcutBinding(uuid, schemaId, key, bindings) {
+        let targetBindings = [];
+        if (bindings === null || bindings === undefined || bindings === '') {
+            targetBindings = [];
+        } else if (typeof bindings === 'string') {
+            const normalized = normalizeAccelerator(bindings);
+            if (!normalized)
+                return {ok: false, error: 'Invalid keyboard shortcut accelerator.'};
+            targetBindings = [normalized.canonical];
+        } else if (Array.isArray(bindings)) {
+            const seen = new Set();
+            for (const raw of bindings) {
+                const normalized = normalizeAccelerator(raw);
+                if (!normalized)
+                    return {ok: false, error: 'Invalid keyboard shortcut accelerator.'};
+                if (!seen.has(normalized.canonical)) {
+                    seen.add(normalized.canonical);
+                    targetBindings.push(normalized.canonical);
+                }
+            }
+        } else {
+            return {ok: false, error: 'Shortcut bindings must be an accelerator string, array, or empty.'};
+        }
+
+        const validated = this._openValidatedShortcutSettings(uuid, schemaId, key);
+        if (!validated.ok)
+            return validated;
+
+        try {
+            const trimmedKey = key.trim();
+            const variant = new GLib.Variant('as', targetBindings);
+            const wrote = validated.settings.set_value(trimmedKey, variant);
+            if (wrote === false)
+                return {ok: false, error: `Failed to write shortcut key "${trimmedKey}".`};
+            return {
+                ok: true,
+                uuid,
+                schemaId: schemaId.trim(),
+                key: trimmedKey,
+                bindings: targetBindings,
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                error: err?.message ? String(err.message) : 'Failed to write shortcut binding.',
+            };
+        }
+    }
+
+    /**
+     * Resets a validated `@nomon.local` extension shortcut key to its schema default.
+     *
+     * @param {string} uuid
+     * @param {string} schemaId
+     * @param {string} key
+     * @returns {{ok: true, uuid: string, schemaId: string, key: string, bindings: string[]}|{ok: false, error: string}}
+     */
+    resetShortcutBinding(uuid, schemaId, key) {
+        const validated = this._openValidatedShortcutSettings(uuid, schemaId, key);
+        if (!validated.ok)
+            return validated;
+
+        try {
+            const trimmedKey = key.trim();
+            if (typeof validated.settings.reset === 'function') {
+                validated.settings.reset(trimmedKey);
+            } else {
+                const fallbackDefault = Array.isArray(validated.defaultValue)
+                    ? validated.defaultValue.filter(v => typeof v === 'string')
+                    : [];
+                const wrote = validated.settings.set_value(
+                    trimmedKey,
+                    new GLib.Variant('as', fallbackDefault)
+                );
+                if (wrote === false)
+                    return {ok: false, error: `Failed to reset shortcut key "${trimmedKey}".`};
+            }
+
+            let restoredBindings = Array.isArray(validated.defaultValue)
+                ? [...validated.defaultValue]
+                : [];
+            try {
+                const current = unpackVariantValue(validated.settings.get_value(trimmedKey));
+                if (Array.isArray(current))
+                    restoredBindings = current;
+            } catch {
+                // Keep defaultValue fallback
+            }
+
+            return {
+                ok: true,
+                uuid,
+                schemaId: schemaId.trim(),
+                key: trimmedKey,
+                bindings: restoredBindings,
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                error: err?.message ? String(err.message) : 'Failed to reset shortcut binding.',
+            };
+        }
     }
 
     /**
