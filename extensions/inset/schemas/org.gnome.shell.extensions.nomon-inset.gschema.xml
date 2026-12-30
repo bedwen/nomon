@@ -274,6 +274,16 @@
       <summary>Equalize split ratios</summary>
       <description>Reset all BSP split ratios on the focused monitor to equal halves.</description>
     </key>
+    <key name="toggle-zoom" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;z']</default>
+      <summary>Toggle zoom (monocle)</summary>
+      <description>Temporarily expand the focused tiled window to fill the padded work area without altering the BSP layout tree.</description>
+    </key>
+    <key name="promote-primary" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;p']</default>
+      <summary>Promote window to primary</summary>
+      <description>Swap the focused tiled window into the primary (leftmost) BSP layout slot.</description>
+    </key>
     <key name="dock-autohide-saved" type="b">
       <default>false</default>
       <summary>Internal: dock auto-hide state saved</summary>

@@ -30,9 +30,11 @@ import {
     equalizeSplitRatios,
     findNeighborLeaf,
     listLeafIds,
+    promoteLeafToPrimary,
     reconcileTree,
     removeLeaf,
     resolveBspDropTarget,
+    resolveNextZoomedLeafId,
     rotateSplitForLeaf,
     shouldScheduleAutoTileRelayout,
     swapLeaves,
@@ -108,6 +110,7 @@ export class AutoTileService {
         this._getPointerOverride = typeof getPointer === 'function' ? getPointer : null;
 
         this._trees = new Map(); // key: `${wsIndex}:${monitorIndex}` -> BSP tree
+        this._zoomedWindowIds = new Map(); // key: `${wsIndex}:${monitorIndex}` -> windowId
         this._floatingWindowIds = new Set();
         this._forcedTiledWindowIds = new Set();
         this._windowScopes = new Map();
@@ -162,6 +165,7 @@ export class AutoTileService {
             this._applyingLayout = false;
             this._relayoutPendingWhileApplying = false;
             this._trees.clear();
+            this._zoomedWindowIds.clear();
             this._floatingWindowIds.clear();
             this._forcedTiledWindowIds.clear();
             this._floatingAppClasses = [];
@@ -219,6 +223,7 @@ export class AutoTileService {
                 return;
 
             if (this._isWindowInAnyTree(id)) {
+                this._clearZoomForWindowId(id);
                 this._forcedTiledWindowIds.delete(id);
                 if (!this._isWindowClassExcluded(metaWindow))
                     this._floatingWindowIds.add(id);
@@ -282,6 +287,7 @@ export class AutoTileService {
             scope.connect(this._workspaceManager, 'workspace-removed', () => {
                 this._dragSession?.invalidate();
                 this._trees.clear();
+                this._zoomedWindowIds.clear();
                 if (this.isEnabled())
                     this.scheduleRelayout();
             });
@@ -349,6 +355,7 @@ export class AutoTileService {
             return;
 
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
+        this._zoomedWindowIds.clear();
         this._floatingWindowIds.clear();
         this._forcedTiledWindowIds.clear();
         this._floatingAppClasses = this._readFloatingAppClasses();
@@ -380,14 +387,28 @@ export class AutoTileService {
             return false;
 
         const wasFloating = this._isWindowFloating(metaWindow, id);
+        const wasZoomed = this._clearZoomForWindowId(id);
         this._forcedTiledWindowIds.delete(id);
         if (!this._isWindowClassExcluded(metaWindow))
             this._floatingWindowIds.add(id);
 
-        if (!wasFloating && this._isWindowInAnyTree(id))
+        if ((!wasFloating || wasZoomed) && this._isWindowInAnyTree(id))
             this.scheduleRelayout();
 
         return true;
+    }
+
+    _clearZoomForWindowId(id) {
+        if (id === null || id === undefined)
+            return false;
+        let cleared = false;
+        for (const [key, zoomedId] of Array.from(this._zoomedWindowIds.entries())) {
+            if (zoomedId === id) {
+                this._zoomedWindowIds.delete(key);
+                cleared = true;
+            }
+        }
+        return cleared;
     }
 
     _isWindowInAnyTree(id) {
@@ -708,7 +729,11 @@ export class AutoTileService {
                 this._trees.set(treeKey, pruned);
             else
                 this._trees.delete(treeKey);
+            if (this._zoomedWindowIds.get(treeKey) === draggedId)
+                this._zoomedWindowIds.delete(treeKey);
         }
+
+        this._zoomedWindowIds.delete(drop.key);
 
         const targetTree = this._trees.get(drop.key) ?? null;
         const nextTree = drop.dropTarget
@@ -851,6 +876,7 @@ export class AutoTileService {
             this._cancelBspDrag();
         const id = getWindowId(metaWindow);
         if (id !== null) {
+            this._clearZoomForWindowId(id);
             this._floatingWindowIds.delete(id);
             this._forcedTiledWindowIds.delete(id);
             for (const [key, tree] of Array.from(this._trees.entries())) {
@@ -1021,6 +1047,7 @@ export class AutoTileService {
 
                 if (windows.length === 0) {
                     this._trees.delete(key);
+                    this._zoomedWindowIds.delete(key);
                     continue;
                 }
 
@@ -1044,6 +1071,7 @@ export class AutoTileService {
                 const {innerRect, innerGap} = layoutInfo;
 
                 const prevTree = this._trees.get(key) ?? null;
+                const prevLeafIds = listLeafIds(prevTree);
                 const nextTree = reconcileTree(prevTree, activeIds, {
                     focusedId,
                     innerRect,
@@ -1052,11 +1080,25 @@ export class AutoTileService {
 
                 if (!nextTree) {
                     this._trees.delete(key);
+                    this._zoomedWindowIds.delete(key);
                     continue;
                 }
 
                 this._trees.set(key, nextTree);
-                const rects = computeBspRects(nextTree, innerRect, innerGap);
+                const nextLeafIds = listLeafIds(nextTree);
+                const nextZoomedId = resolveNextZoomedLeafId({
+                    currentZoomedId: this._zoomedWindowIds.get(key) ?? null,
+                    prevLeafIds,
+                    nextLeafIds,
+                });
+                if (nextZoomedId !== null)
+                    this._zoomedWindowIds.set(key, nextZoomedId);
+                else
+                    this._zoomedWindowIds.delete(key);
+
+                const rects = computeBspRects(nextTree, innerRect, innerGap, {
+                    zoomedLeafId: nextZoomedId,
+                });
 
                 for (const [id, targetRect] of rects.entries()) {
                     const metaWindow = windowById.get(id);
@@ -1067,6 +1109,17 @@ export class AutoTileService {
                     this._applyFrameRect(metaWindow, targetRect, {animate: true});
                     if (wasMaximized)
                         pendingConfirm.push({metaWindow, targetRect});
+                }
+
+                if (nextZoomedId !== null) {
+                    const zoomedWindow = windowById.get(nextZoomedId);
+                    if (zoomedWindow && !isObjectDisposed(zoomedWindow)) {
+                        try {
+                            zoomedWindow.raise?.();
+                        } catch {
+                            // Raising unavailable in headless or mocked environments
+                        }
+                    }
                 }
             }
         } finally {
@@ -1168,6 +1221,10 @@ export class AutoTileService {
             return this.resizeFocusedSplit(SPLIT_ORIENTATIONS.VERTICAL, -DEFAULT_SPLIT_RATIO_STEP);
         case 'equalize-splits':
             return this.equalizeFocusedTreeSplits();
+        case 'toggle-zoom':
+            return this.toggleZoom();
+        case 'promote-primary':
+            return this.promotePrimary();
         case 'focus-left':
             return this.focusNeighbor(SWAP_DIRECTIONS.LEFT);
         case 'focus-right':
@@ -1223,7 +1280,9 @@ export class AutoTileService {
         else
             this._forcedTiledWindowIds.delete(id);
 
-        if (!nextState.nowFloating)
+        if (nextState.nowFloating)
+            this._clearZoomForWindowId(id);
+        else
             this._onUnfloatWindow?.(focused);
 
         this._showOsdFeedback(
@@ -1251,6 +1310,8 @@ export class AutoTileService {
 
         const id = getWindowId(focused);
         if (id !== null) {
+            if (result.excluded)
+                this._clearZoomForWindowId(id);
             this._floatingWindowIds.delete(id);
             this._forcedTiledWindowIds.delete(id);
         }
@@ -1351,6 +1412,54 @@ export class AutoTileService {
         return true;
     }
 
+    toggleZoom() {
+        if (this._tracker.disposed || !this.isEnabled())
+            return false;
+
+        const context = this._getFocusedTreeContext();
+        if (!context)
+            return false;
+
+        const currentZoomedId = this._zoomedWindowIds.get(context.key) ?? null;
+        if (currentZoomedId === context.focusedId) {
+            this._zoomedWindowIds.delete(context.key);
+            this._showOsdFeedback('view-restore-symbolic', 'Zoom: Off', context.focused);
+            this.scheduleRelayout({immediate: true});
+            return true;
+        }
+
+        if (listLeafIds(context.tree).length < 2) {
+            if (currentZoomedId !== null) {
+                this._zoomedWindowIds.delete(context.key);
+                this.scheduleRelayout({immediate: true});
+            }
+            return false;
+        }
+
+        this._zoomedWindowIds.set(context.key, context.focusedId);
+        this._showOsdFeedback('view-fullscreen-symbolic', 'Zoom: On', context.focused);
+        this.scheduleRelayout({immediate: true});
+        return true;
+    }
+
+    promotePrimary() {
+        if (this._tracker.disposed || !this.isEnabled())
+            return false;
+
+        const context = this._getFocusedTreeContext();
+        if (!context)
+            return false;
+
+        const promoted = promoteLeafToPrimary(context.tree, context.focusedId);
+        if (promoted === context.tree)
+            return false;
+
+        this._trees.set(context.key, promoted);
+        this._zoomedWindowIds.delete(context.key);
+        this.scheduleRelayout({immediate: true});
+        return true;
+    }
+
     focusNeighbor(direction) {
         if (this._tracker.disposed || !this.isEnabled())
             return false;
@@ -1430,6 +1539,6 @@ export class AutoTileService {
         if (!tree)
             return null;
 
-        return {key, tree, focusedId, monitorIndex, workspace};
+        return {key, tree, focusedId, focused, monitorIndex, workspace};
     }
 }
