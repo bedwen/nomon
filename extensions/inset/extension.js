@@ -16,11 +16,20 @@ import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {AutoTileService} from './services/autoTileService.js';
 import {DockAutoHideService} from './services/dockAutoHideService.js';
 import {EnvironmentSyncService} from './services/environmentSyncService.js';
+import {FocusBorderService} from './services/focusBorderService.js';
 import {InsetKeybindingService} from './services/insetKeybindingService.js';
 import {WindowInsetService} from './services/windowInsetService.js';
 import {WindowMotionService} from './services/windowMotionService.js';
+import {FocusBorderOverlay} from './ui/focusBorderOverlay.js';
 import {SnapPreviewOverlay} from './ui/snapPreviewOverlay.js';
 import {SnapZoneOverlay} from './ui/snapZoneOverlay.js';
+
+const FOCUS_BORDER_SETTING_KEYS = [
+    'focus-border-enabled',
+    'focus-border-auto-tile-only',
+    'focus-border-width',
+    'focus-border-color',
+];
 
 const GAP_SETTING_KEYS = [
     'top-gap',
@@ -68,6 +77,18 @@ export default class NomonInsetExtension extends Extension {
 
         const snapPreviewOverlay = new SnapPreviewOverlay(this._tracker);
         const snapZoneOverlay = new SnapZoneOverlay(this._tracker);
+        const focusBorderOverlay = new FocusBorderOverlay(this._tracker);
+
+        const onFocusBorderChange = state => {
+            if (state)
+                focusBorderOverlay.show(state);
+            else
+                focusBorderOverlay.hide();
+        };
+
+        const focusBorderService = new FocusBorderService(this._tracker, this._settings, {
+            onFocusBorderChange,
+        });
 
         const onSnapPreviewChange = (rect, opts) => {
             if (rect)
@@ -120,6 +141,17 @@ export default class NomonInsetExtension extends Extension {
                 snapZoneOverlay.hide();
                 windowInsetService?.syncTrackingState();
                 autoTileService?.syncEnabledState();
+                focusBorderService.sync();
+            },
+            {immediate: false}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            FOCUS_BORDER_SETTING_KEYS,
+            () => {
+                focusBorderService.sync();
             },
             {immediate: false}
         );

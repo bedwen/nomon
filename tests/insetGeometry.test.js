@@ -19,6 +19,18 @@ import {
 import {readTextFile} from '../shared/async.js';
 
 import {
+    DEFAULT_FOCUS_BORDER_COLOR,
+    DEFAULT_FOCUS_BORDER_WIDTH,
+    MAX_FOCUS_BORDER_WIDTH,
+    MIN_FOCUS_BORDER_WIDTH,
+    clampFocusBorderWidth,
+    computeFocusBorderGeometry,
+    computeFocusBorderState,
+    isFocusBorderEligible,
+    normalizeFocusBorderColor,
+    rgbToHex,
+} from '../extensions/inset/logic/focusBorderLogic.js';
+import {
     DEFAULT_ISLAND_CLEARANCE_PX,
     DOCK_EDGES,
     MIN_WINDOW_HEIGHT,
@@ -1273,5 +1285,251 @@ describe('insetGeometry: WindowMotionService actor map & destroy-listener cleanu
         assertActorClean(actorRetrigger, 're-triggered transition completion');
 
         tracker.dispose();
+    });
+});
+
+describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiring contracts', () => {
+    const normalWindow = {
+        windowType: 0,
+        isMinimized: false,
+        isFullscreen: false,
+        isOverrideRedirect: false,
+        isSkipTaskbar: false,
+        isUnmanaged: false,
+        onActiveWorkspace: true,
+    };
+
+    test('isFocusBorderEligible allows normal active-workspace windows and respects enabled, overview, and auto-tile-only flags', () => {
+        assertEqual(
+            isFocusBorderEligible(normalWindow, {
+                enabled: true,
+                autoTileOnly: true,
+                autoTileEnabled: true,
+                overviewVisible: false,
+            }),
+            true
+        );
+
+        // auto-tile-only enabled while auto-tile is off -> hidden
+        assertEqual(
+            isFocusBorderEligible(normalWindow, {
+                enabled: true,
+                autoTileOnly: true,
+                autoTileEnabled: false,
+                overviewVisible: false,
+            }),
+            false
+        );
+
+        // auto-tile-only disabled while auto-tile is off -> shown
+        assertEqual(
+            isFocusBorderEligible(normalWindow, {
+                enabled: true,
+                autoTileOnly: false,
+                autoTileEnabled: false,
+                overviewVisible: false,
+            }),
+            true
+        );
+
+        // focus-border-enabled off -> hidden
+        assertEqual(
+            isFocusBorderEligible(normalWindow, {
+                enabled: false,
+                autoTileOnly: false,
+                autoTileEnabled: true,
+                overviewVisible: false,
+            }),
+            false
+        );
+
+        // Overview visible -> hidden immediately
+        assertEqual(
+            isFocusBorderEligible(normalWindow, {
+                enabled: true,
+                autoTileOnly: false,
+                autoTileEnabled: true,
+                overviewVisible: true,
+            }),
+            false
+        );
+    });
+
+    test('isFocusBorderEligible rejects fullscreen, minimized, unmanaged, off-workspace, and non-normal windows', () => {
+        const opts = {enabled: true, autoTileOnly: false, autoTileEnabled: true, overviewVisible: false};
+
+        assertEqual(isFocusBorderEligible({...normalWindow, isFullscreen: true}, opts), false);
+        assertEqual(isFocusBorderEligible({...normalWindow, isMinimized: true}, opts), false);
+        assertEqual(isFocusBorderEligible({...normalWindow, isUnmanaged: true}, opts), false);
+        assertEqual(isFocusBorderEligible({...normalWindow, onActiveWorkspace: false}, opts), false);
+        assertEqual(isFocusBorderEligible({...normalWindow, windowType: 1}, opts), false);
+        assertEqual(isFocusBorderEligible({...normalWindow, isOverrideRedirect: true}, opts), false);
+        assertEqual(isFocusBorderEligible({...normalWindow, isSkipTaskbar: true}, opts), false);
+        assertEqual(isFocusBorderEligible(null, opts), false);
+    });
+
+    test('clampFocusBorderWidth clamps values to 1..8 px with safe fallback', () => {
+        assertEqual(MIN_FOCUS_BORDER_WIDTH, 1);
+        assertEqual(MAX_FOCUS_BORDER_WIDTH, 8);
+        assertEqual(DEFAULT_FOCUS_BORDER_WIDTH, 2);
+
+        assertEqual(clampFocusBorderWidth(0), 1);
+        assertEqual(clampFocusBorderWidth(-10), 1);
+        assertEqual(clampFocusBorderWidth(1), 1);
+        assertEqual(clampFocusBorderWidth(4), 4);
+        assertEqual(clampFocusBorderWidth(3.6), 4);
+        assertEqual(clampFocusBorderWidth(8), 8);
+        assertEqual(clampFocusBorderWidth(24), 8);
+        assertEqual(clampFocusBorderWidth(NaN), 2);
+        assertEqual(clampFocusBorderWidth(Infinity), 2);
+        assertEqual(clampFocusBorderWidth('4'), 2);
+        assertEqual(clampFocusBorderWidth(null), 2);
+    });
+
+    test('normalizeFocusBorderColor and rgbToHex validate hex strings and fall back to #78aeed', () => {
+        assertEqual(DEFAULT_FOCUS_BORDER_COLOR, '#78aeed');
+        assertEqual(normalizeFocusBorderColor('#78AEED'), '#78aeed');
+        assertEqual(normalizeFocusBorderColor('  #3584e4  '), '#3584e4');
+        assertEqual(normalizeFocusBorderColor('#AbC'), '#aabbcc');
+
+        // Invalid or unsafe strings fall back to default accent color
+        assertEqual(normalizeFocusBorderColor(''), '#78aeed');
+        assertEqual(normalizeFocusBorderColor('blue'), '#78aeed');
+        assertEqual(normalizeFocusBorderColor('#12345'), '#78aeed');
+        assertEqual(normalizeFocusBorderColor('#gggggg'), '#78aeed');
+        assertEqual(normalizeFocusBorderColor('#ffffff; background: red'), '#78aeed');
+        assertEqual(normalizeFocusBorderColor(null), '#78aeed');
+        assertEqual(normalizeFocusBorderColor(42), '#78aeed');
+
+        assertEqual(rgbToHex(120, 174, 237), '#78aeed');
+        assertEqual(rgbToHex(-10, 300, 0), '#00ff00');
+        assertEqual(rgbToHex(NaN, 16, 255), '#0010ff');
+    });
+
+    test('computeFocusBorderGeometry scales border width for HiDPI and computes outer frame rect', () => {
+        const frame = {x: 100, y: 80, width: 900, height: 600};
+
+        assertDeepEqual(computeFocusBorderGeometry(frame, 2, 1), {
+            rect: {x: 98, y: 78, width: 904, height: 604},
+            borderWidth: 2,
+        });
+
+        assertDeepEqual(computeFocusBorderGeometry(frame, 3, 2), {
+            rect: {x: 94, y: 74, width: 912, height: 612},
+            borderWidth: 6,
+        });
+
+        // Out-of-range width and negative multi-monitor coordinates
+        assertDeepEqual(
+            computeFocusBorderGeometry({x: -1900, y: -40, width: 1200, height: 800}, 99, 1),
+            {
+                rect: {x: -1908, y: -48, width: 1216, height: 816},
+                borderWidth: 8,
+            }
+        );
+
+        // Invalid frame rects return null
+        assertEqual(computeFocusBorderGeometry(null, 2, 1), null);
+        assertEqual(computeFocusBorderGeometry({x: 0, y: 0, width: 0, height: 400}, 2, 1), null);
+        assertEqual(computeFocusBorderGeometry({x: 0, y: 0, width: 400, height: -20}, 2, 1), null);
+        assertEqual(computeFocusBorderGeometry({x: NaN, y: 0, width: 400, height: 400}, 2, 1), null);
+    });
+
+    test('computeFocusBorderState combines eligibility, geometry, and color normalization', () => {
+        const state = computeFocusBorderState(
+            normalWindow,
+            {x: 20, y: 40, width: 800, height: 600},
+            {
+                enabled: true,
+                autoTileOnly: true,
+                autoTileEnabled: true,
+                overviewVisible: false,
+                borderWidth: 3,
+                borderColor: '#F6D32D',
+                scaleFactor: 2,
+            }
+        );
+
+        assertDeepEqual(state, {
+            rect: {x: 14, y: 34, width: 812, height: 612},
+            borderWidth: 6,
+            borderColor: '#f6d32d',
+        });
+
+        // Hidden when auto-tile is off and auto-tile-only is true
+        assertEqual(
+            computeFocusBorderState(
+                normalWindow,
+                {x: 20, y: 40, width: 800, height: 600},
+                {enabled: true, autoTileOnly: true, autoTileEnabled: false}
+            ),
+            null
+        );
+
+        // Hidden when fullscreen
+        assertEqual(
+            computeFocusBorderState(
+                {...normalWindow, isFullscreen: true},
+                {x: 0, y: 0, width: 1920, height: 1080},
+                {enabled: true, autoTileOnly: false, autoTileEnabled: true}
+            ),
+            null
+        );
+    });
+
+    test('focus border service, overlay, schema, stylesheet, extension, and prefs maintain contracts', async () => {
+        const [logicSrc, serviceSrc, overlaySrc, cssSrc, schemaSrc, extSrc, prefsSrc] = await Promise.all([
+            readTextFile('extensions/inset/logic/focusBorderLogic.js'),
+            readTextFile('extensions/inset/services/focusBorderService.js'),
+            readTextFile('extensions/inset/ui/focusBorderOverlay.js'),
+            readTextFile('extensions/inset/stylesheet.css'),
+            readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
+            readTextFile('extensions/inset/extension.js'),
+            readTextFile('extensions/inset/prefs.js'),
+        ]);
+
+        assert(!/^\s*import\b.*['"]gi:\/\//m.test(logicSrc), 'focusBorderLogic.js must not import gi:// modules');
+        assert(!/^\s*import\b.*['"]resource:\/\/\//m.test(logicSrc), 'focusBorderLogic.js must not import Shell resources');
+
+        assert(!/^\s*import\b.*['"]\.\.\/ui\//m.test(serviceSrc), 'focusBorderService.js must not import from ui/');
+        assert(serviceSrc.includes('createScope()'), 'focusBorderService.js must use per-window child scope');
+        for (const sig of [
+            'notify::focus-window',
+            'position-changed',
+            'size-changed',
+            'notify::minimized',
+            'notify::fullscreen',
+            'unmanaged',
+            'showing',
+            'hiding',
+            'active-workspace-changed',
+            'monitors-changed',
+        ])
+            assert(serviceSrc.includes(sig), `focusBorderService.js must track ${sig}`);
+
+        assert(!/^\s*import\b.*['"]\.\.\/services\//m.test(overlaySrc), 'focusBorderOverlay.js must not import from services/');
+        assert(overlaySrc.includes('new St.Widget('), 'focusBorderOverlay.js must create an St.Widget');
+        assert(overlaySrc.includes('reactive: false'), 'focusBorderOverlay.js must be non-reactive');
+        assert(overlaySrc.includes('can_focus: false'), 'focusBorderOverlay.js must not accept focus');
+        assert(overlaySrc.includes('set_position('), 'focusBorderOverlay.js must update position immediately');
+        assert(overlaySrc.includes('set_size('), 'focusBorderOverlay.js must update size immediately');
+        assert(overlaySrc.includes('nomon-inset-focus-border'), 'focusBorderOverlay.js must apply .nomon-inset-focus-border');
+
+        assert(cssSrc.includes('.nomon-inset-focus-border'), 'stylesheet.css must define .nomon-inset-focus-border');
+
+        for (const key of [
+            'focus-border-enabled',
+            'focus-border-auto-tile-only',
+            'focus-border-width',
+            'focus-border-color',
+        ]) {
+            assert(schemaSrc.includes(`name="${key}"`), `Schema must declare ${key}`);
+            assert(prefsSrc.includes(key), `prefs.js must expose ${key}`);
+        }
+
+        assert(extSrc.includes('FocusBorderOverlay'), 'extension.js must wire FocusBorderOverlay');
+        assert(extSrc.includes('FocusBorderService'), 'extension.js must wire FocusBorderService');
+        assert(extSrc.includes('FOCUS_BORDER_SETTING_KEYS'), 'extension.js must watch focus border settings');
+        assert(prefsSrc.includes("title: 'Focus Border'"), 'prefs.js must include Focus Border preferences group');
     });
 });
