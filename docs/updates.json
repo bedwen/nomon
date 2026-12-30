@@ -74,7 +74,7 @@
   {
     "date": "2026-12-30",
     "title": "Clip",
-    "description": "Improved preview formatting and added per-item preview caching for noticeably faster preview navigation across large clipboard entries.",
+    "description": "Improved preview formatting and added per-item preview caching for noticeably faster preview navigation across large clipboard entries. Copied local files selected from clipboard history now restore as native file clipboard entries so they paste directly into file managers and apps, and the palette now includes dedicated Files and Code filter tabs.",
     "pr": 140
   },
   {
