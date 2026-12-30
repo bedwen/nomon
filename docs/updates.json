@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "File",
+    "description": "Sped up batch image rotation and multi-page PDF splitting with bounded parallel processing and single-pass page validation.",
+    "pr": 143
+  },
+  {
+    "date": "2026-12-30",
     "title": "Clip",
     "description": "Improved preview formatting and added per-item preview caching for noticeably faster preview navigation across large clipboard entries.",
     "pr": 140
