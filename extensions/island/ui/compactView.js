@@ -48,6 +48,7 @@ const WORKSPACE_BADGE_EXTRA_WIDTH = 32;
 const WORKSPACE_DOTS_BASE_EXTRA_WIDTH = 24;
 const WORKSPACE_DOT_STEP_WIDTH = 10;
 const QUICK_ICON_EXTRA_WIDTH = 26;
+const KEEP_AWAKE_BADGE_EXTRA_WIDTH = 24;
 const VOLUME_FEEDBACK_EXTRA_WIDTH = 56;
 const VOLUME_FEEDBACK_DURATION_MS = 1200;
 const HOT_THRESHOLD_PERCENT = 85;
@@ -100,6 +101,7 @@ export class CompactView {
         this._batteryTextLength = 0;
         this._btConnected = false;
         this._btCount = 0;
+        this._keepAwakeActive = false;
         this._clockText = '--:--';
         this._clockTextLength = 0;
         this._mediaHasPlayer = false;
@@ -265,6 +267,7 @@ export class CompactView {
             (this._pillItemSet.has('battery') && this._batteryPresent ? BATTERY_EXTRA_WIDTH : 0) +
             (this._pillItemSet.has('notifications') && this._hasUnreadNotifs ? NOTIF_BADGE_EXTRA_WIDTH : 0) +
             (this._btConnected && !this._isMediaPillVisible() ? (this._btCount > 1 ? 34 : 24) : 0) +
+            (this._keepAwakeActive ? KEEP_AWAKE_BADGE_EXTRA_WIDTH : 0) +
             (this._volumeFeedbackVisible ? VOLUME_FEEDBACK_EXTRA_WIDTH : 0) +
             this._liveActivity.getExtraWidth() +
             quickIconsExtra;
@@ -659,6 +662,23 @@ export class CompactView {
         this._btBadge.add_child(this._btCountLabel);
         this._infoRow.add_child(this._btBadge);
 
+        // Dynamic Keep-Awake active indicator (hidden unless Keep-Awake is active)
+        this._keepAwakeBadge = new St.BoxLayout({
+            style_class: 'nomon-island-keep-awake-badge',
+            accessible_name: 'Keep Awake active',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._keepAwakeIcon = new St.Icon({
+            style_class: 'nomon-island-keep-awake-icon',
+            icon_name: 'view-reveal-symbolic',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._keepAwakeBadge.add_child(this._keepAwakeIcon);
+        this._infoRow.add_child(this._keepAwakeBadge);
+
         // Transient inline volume-scroll feedback badge (hidden until wheel scroll)
         this._volumeFeedbackBox = new St.BoxLayout({
             style_class: 'nomon-island-volume-feedback',
@@ -737,6 +757,7 @@ export class CompactView {
         setVisible(this._screenshotBtn, this._pillItemSet.has('screenshot'));
         if (this._syncBluetoothBadgeVisibility())
             changed = true;
+        setVisible(this._keepAwakeBadge, this._keepAwakeActive);
 
         return changed;
     }
@@ -1036,6 +1057,18 @@ export class CompactView {
         const nextVisible = nextAvailable && this._pillItemSet.has('dnd');
         this._dndBtn.visible = nextVisible;
         return prevVisible !== nextVisible;
+    }
+
+    updateKeepAwake({available = false, enabled = false} = {}) {
+        if (!this._isAlive() || isObjectDisposed(this._keepAwakeBadge))
+            return false;
+
+        const nextActive = Boolean(available && enabled);
+        const changed = this._keepAwakeActive !== nextActive || this._keepAwakeBadge.visible !== nextActive;
+        this._keepAwakeActive = nextActive;
+        this._keepAwakeBadge.visible = nextActive;
+        this._keepAwakeBadge.accessible_name = nextActive ? 'Keep Awake active' : 'Keep Awake inactive';
+        return changed;
     }
 
     updateWifi({

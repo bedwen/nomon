@@ -311,7 +311,7 @@ describe('2. NightLightService & MiniQuickActionsLogic', () => {
     });
 
     test('miniQuickActionsLogic.js resolves icons, accessible names, and active/reactive states', () => {
-        assertDeepEqual(MINI_QUICK_ACTION_IDS, ['dnd', 'night-light', 'screenshot', 'lock-screen']);
+        assertDeepEqual(MINI_QUICK_ACTION_IDS, ['dnd', 'night-light', 'keep-awake', 'screenshot', 'lock-screen']);
 
         assertDeepEqual(resolveDndActionPresentation({available: false, enabled: false}), {
             id: 'dnd',

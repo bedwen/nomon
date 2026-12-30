@@ -27,6 +27,7 @@ import './islandWifi.test.js';
 import './powerProfile.test.js';
 import './pillCustomization.test.js';
 import './audioSwitcherAndQuickActions.test.js';
+import './keepAwake.test.js';
 import './microCapsule.test.js';
 import './waveAArchitecture.test.js';
 import './waveBIslandShell.test.js';
