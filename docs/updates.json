@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Manager",
+    "description": "Record, clear, and reset extension keyboard shortcuts directly inside the Nomon Manager Keyboard Shortcuts dialog with live conflict detection and instant updates.",
+    "pr": 158
+  },
+  {
+    "date": "2026-12-30",
     "title": "Focus",
     "description": "Added quick duration preset chips (25/5, 50/10, 90/20) and an inline Custom durations popover directly on the Focus timer view, alongside matching one-click presets in Focus preferences.",
     "pr": 156
