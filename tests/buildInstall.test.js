@@ -451,7 +451,7 @@ describe('Release Extension Zips Workflow Security', () => {
         }
     });
 
-    test('updates-changelog.yml scopes contents: write to update-changelog job, sets timeout-minutes, and validates docs before push', () => {
+    test('updates-changelog.yml uses per-PR concurrency, retries with jitter, scopes contents: write, and validates docs before push', () => {
         const wf = readRepoFile('.github', 'workflows', 'updates-changelog.yml');
         const jobsIdx = wf.indexOf('\njobs:');
         assert(jobsIdx > 0, 'Expected jobs: section in updates-changelog.yml');
@@ -460,9 +460,36 @@ describe('Release Extension Zips Workflow Security', () => {
 
         assert(header.includes('permissions:\n  contents: read'), 'Top-level permissions in updates-changelog.yml must be contents: read');
         assert(!header.includes('contents: write'), 'Top-level permissions in updates-changelog.yml must not grant contents: write');
+        assert(
+            header.includes('concurrency:\n  group: updates-changelog-pr-${{ github.event.pull_request.number }}\n  cancel-in-progress: false'),
+            'updates-changelog.yml must scope concurrency.group per PR with cancel-in-progress: false'
+        );
+        assert(
+            !wf.includes('updates-changelog-main'),
+            'updates-changelog.yml must not serialize all PRs into a single updates-changelog-main concurrency group'
+        );
         assert(/timeout-minutes:\s*\d+/.test(jobBody), 'update-changelog job must declare timeout-minutes');
         assert(jobBody.includes('contents: write'), 'update-changelog job must scope contents: write');
         assert(jobBody.includes('pull-requests: read'), 'update-changelog job must scope pull-requests: read');
+
+        const maxAttemptsMatch = jobBody.match(/MAX_ATTEMPTS=(\d+)/);
+        assert(
+            maxAttemptsMatch && Number(maxAttemptsMatch[1]) >= 8,
+            'update-changelog push retry loop must configure MAX_ATTEMPTS >= 8'
+        );
+        assert(
+            jobBody.includes('RANDOM') && /backoff=\$\(\([^)]*jitter[^)]*\)\)/.test(jobBody),
+            'update-changelog push retry loop must apply randomized backoff jitter'
+        );
+
+        const runBlocks = extractWorkflowRunBlocks(wf);
+        assert(runBlocks.length >= 2, 'Expected multiple run: blocks in updates-changelog.yml');
+        for (const block of runBlocks) {
+            assert(
+                !block.includes('${{'),
+                'updates-changelog.yml run: blocks must pass dynamic values via env: instead of interpolating ${{ ... }}'
+            );
+        }
 
         const jqIdx = jobBody.indexOf("jq -e 'type == \"array\"' docs/updates.json");
         const validateIdx = jobBody.indexOf('node scripts/update-changelog.mjs --validate docs/updates.json');
