@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-30",
+    "title": "Focus",
+    "description": "Added quick duration preset chips (25/5, 50/10, 90/20) and an inline Custom durations popover directly on the Focus timer view, alongside matching one-click presets in Focus preferences.",
+    "pr": 156
+  },
+  {
+    "date": "2026-12-30",
     "title": "File",
     "description": "Added 1080p, 720p, and Small video compression presets (with a configurable default in preferences), stream-copy video muting, and lossless WAV audio extraction to the Nomon File radial menu.",
     "pr": 155
