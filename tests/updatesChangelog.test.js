@@ -581,9 +581,11 @@ describe('Updates Changelog — Internal-Only Path Filter', () => {
 
             const [, afterWebsiteBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
             const afterWebsite = JSON.parse(new TextDecoder('utf-8').decode(afterWebsiteBytes));
-            assertEqual(afterWebsite.length, 1);
-            assertEqual(afterWebsite[0].title, 'Website');
-            assertEqual(afterWebsite[0].pr, 901);
+            assertEqual(afterWebsite.totalCount, 1);
+            assertEqual(afterWebsite.archiveUrl, undefined);
+            assertEqual(afterWebsite.entries.length, 1);
+            assertEqual(afterWebsite.entries[0].title, 'Website');
+            assertEqual(afterWebsite.entries[0].pr, 901);
 
             // 2. Live website PR with empty Release Note -> skipped
             writeTmpFile(bodyPath, '## Summary\nMinor CSS spacing tweak.\n\n## Release Note\n<!-- Leave blank -->\n');
@@ -619,8 +621,9 @@ describe('Updates Changelog — Internal-Only Path Filter', () => {
             assert(applyUpdatesJsonOnly.stdout.includes('[SKIP]'), `Expected [SKIP] for docs/updates.json-only PR: ${applyUpdatesJsonOnly.stdout}`);
 
             const [, finalBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
-            const finalEntries = JSON.parse(new TextDecoder('utf-8').decode(finalBytes));
-            assertEqual(finalEntries.length, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
+            const finalPayload = JSON.parse(new TextDecoder('utf-8').decode(finalBytes));
+            assertEqual(finalPayload.totalCount, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
+            assertEqual(finalPayload.entries.length, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
         } finally {
             removeDirRecursive(tmpDir);
         }
