@@ -18,6 +18,7 @@ const COMMON_SH = GLib.build_filenamev([ROOT_DIR, 'scripts', 'lib', 'common.sh']
 const TEST_VISUAL_SH = GLib.build_filenamev([ROOT_DIR, 'scripts', 'test-visual.sh']);
 const CORE_UUIDS = [
     'clip@nomon.local',
+    'command@nomon.local',
     'file@nomon.local',
     'focus@nomon.local',
     'inset@nomon.local',

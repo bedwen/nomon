@@ -40,6 +40,7 @@ export const AREA_DISPLAY_NAMES = new Map([
     ['inset', 'Inset'],
     ['file', 'File'],
     ['clip', 'Clip'],
+    ['command', 'Command'],
     ['focus', 'Focus'],
     ['shelf', 'Shelf'],
     ['salah', 'Salah'],

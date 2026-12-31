@@ -1,0 +1,9 @@
+{
+  "uuid": "command@nomon.local",
+  "name": "Nomon Command",
+  "description": "Offline, zero-dependency keyboard command palette and launcher for apps, windows, calculator, unit conversion, system actions, and Nomon ecosystem bridges.",
+  "url": "https://github.com/bedwen/nomon",
+  "shell-version": ["50", "51"],
+  "settings-schema": "org.gnome.shell.extensions.nomon-command",
+  "version": 1
+}

@@ -1240,6 +1240,127 @@ export function drawTouchpadPreview(cr, width, height, context = {}) {
 }
 
 /**
+ * Renders the mini GNOME desktop preview for Nomon Command (command@nomon.local):
+ * obsidian desktop with a centered keyboard command palette modal, focused
+ * search bar, category hint chips, and highlighted action rows.
+ *
+ * @param {any} cr
+ * @param {number} width
+ * @param {number} height
+ * @param {object} [context]
+ */
+export function drawCommandPreview(cr, width, height, context = {}) {
+    if (width <= 0 || height <= 0)
+        return;
+
+    const isActive = context?.extension?.status?.isActive ?? true;
+    const theme = context?.theme ?? null;
+    const palette = getPreviewPalette(theme);
+
+    cr.save();
+    drawDesktopBackdrop(cr, width, height, {showTopBar: true, showDock: true, theme});
+
+    const cardW = Math.min(width * 0.56, 198);
+    const cardH = Math.min(height * 0.62, 138);
+    const cardX = (width - cardW) / 2;
+    const cardY = (height - cardH) / 2 - height * 0.04;
+
+    // Outer command palette container
+    roundedRectPath(cr, cardX, cardY, cardW, cardH, 13);
+    setTokenColor(cr, palette.overlaySurface, palette.highContrast ? 1.0 : 0.96);
+    cr.fillPreserve();
+    setTokenColor(
+        cr,
+        isActive ? palette.borderExpanded : palette.borderSubtle,
+        palette.highContrast ? 0.94 : (palette.dark ? 0.22 : 0.30)
+    );
+    cr.setLineWidth(palette.strokeWidth);
+    cr.stroke();
+
+    const pad = Math.max(8, cardW * 0.055);
+    const innerW = cardW - pad * 2;
+    let curY = cardY + pad;
+
+    // Search input pill with focus accent ring
+    const searchH = Math.max(13, cardH * 0.15);
+    roundedRectPath(cr, cardX + pad, curY, innerW, searchH, 7);
+    setTokenColor(
+        cr,
+        palette.dark ? palette.cardSurface : palette.controlSurface,
+        palette.highContrast ? 0.90 : (palette.dark ? 0.16 : 0.10)
+    );
+    cr.fillPreserve();
+    setTokenColor(cr, palette.focusAccent, isActive ? (palette.highContrast ? 1.0 : 0.90) : 0.25);
+    cr.setLineWidth(palette.highContrast ? 1.5 : 1.0);
+    cr.stroke();
+
+    // Mini prompt line inside search bar
+    roundedRectPath(cr, cardX + pad + 8, curY + searchH * 0.34, innerW * 0.38, Math.max(3, searchH * 0.28), 2);
+    setTokenColor(cr, palette.inkPrimary, isActive ? 0.72 : palette.inactiveAlpha);
+    cr.fill();
+
+    curY += searchH + 6;
+
+    // Category hint pills
+    const chipH = 7;
+    const chipWidths = [22, 26, 20, 22];
+    let chipX = cardX + pad;
+    for (let i = 0; i < chipWidths.length; i++) {
+        const cw = chipWidths[i];
+        roundedRectPath(cr, chipX, curY, cw, chipH, 3.5);
+        setTokenColor(
+            cr,
+            i === 0 ? palette.focusAccent : palette.controlSurface,
+            isActive ? (i === 0 ? 0.40 : 0.22) : palette.inactiveAlpha * 0.5
+        );
+        cr.fill();
+        chipX += cw + 4;
+    }
+
+    curY += chipH + 6;
+
+    // Result rows (first row selected)
+    const rowH = Math.max(14, (cardY + cardH - pad - curY - 8) / 3);
+    for (let r = 0; r < 3; r++) {
+        const ry = curY + r * (rowH + 4);
+        const selected = r === 0;
+        roundedRectPath(cr, cardX + pad, ry, innerW, rowH, 6);
+        setTokenColor(
+            cr,
+            selected ? palette.activeBg : palette.cardSurface,
+            isActive ? (selected ? 0.16 : 0.10) : palette.inactiveAlpha * 0.4
+        );
+        cr.fillPreserve();
+        if (selected) {
+            setTokenColor(cr, palette.focusAccent, isActive ? 0.75 : 0.25);
+            cr.setLineWidth(palette.thinStrokeWidth);
+            cr.stroke();
+        } else {
+            cr.newPath();
+        }
+
+        // Row icon circle + title bar + category badge
+        const iconR = Math.min(4.5, rowH * 0.28);
+        cr.newPath();
+        cr.arc(cardX + pad + 8, ry + rowH / 2, iconR, 0, Math.PI * 2);
+        setTokenColor(cr, selected ? palette.focusAccent : palette.inkMuted, isActive ? 0.85 : palette.inactiveAlpha);
+        cr.fill();
+
+        const titleW = innerW * (selected ? 0.46 : (r === 1 ? 0.38 : 0.42));
+        roundedRectPath(cr, cardX + pad + 18, ry + rowH * 0.32, titleW, Math.max(3, rowH * 0.26), 1.5);
+        setTokenColor(cr, palette.inkPrimary, isActive ? (selected ? 0.92 : 0.65) : palette.inactiveAlpha);
+        cr.fill();
+
+        const badgeW = 20;
+        roundedRectPath(cr, cardX + cardW - pad - badgeW - 4, ry + rowH * 0.26, badgeW, rowH * 0.48, 3);
+        setTokenColor(cr, palette.controlSurface, isActive ? 0.30 : palette.inactiveAlpha * 0.4);
+        cr.fill();
+    }
+
+    cr.restore();
+}
+
+/**
  * Factory creating the default Nomon Manager PreviewRegistry pre-populated
  * with built-in ecosystem renderers.
  *
@@ -1251,6 +1372,7 @@ export function createNomonPreviewRegistry() {
         .register('inset@nomon.local', drawInsetPreview)
         .register('file@nomon.local', drawFilePreview)
         .register('clip@nomon.local', drawClipPreview)
+        .register('command@nomon.local', drawCommandPreview)
         .register('focus@nomon.local', drawFocusPreview)
         .register('shelf@nomon.local', drawShelfPreview)
         .register('salah@nomon.local', drawSalahPreview)

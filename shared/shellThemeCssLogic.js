@@ -775,9 +775,94 @@ function buildTouchpadOverrideCss(resolvedTheme) {
 `;
 }
 
+function buildCommandOverrideCss(resolvedTheme) {
+    if (resolvedTheme.dark && !resolvedTheme.highContrast && !resolvedTheme.hasCustomColors)
+        return '';
+
+    const c = resolvedTheme.colors;
+    const isLight = !resolvedTheme.dark;
+    const isHc = Boolean(resolvedTheme.highContrast);
+    const borderWidth = isHc ? '2px' : '1px';
+    const focusShadow = `inset 0 0 0 2px ${c.focusRing}`;
+    const accentTint = accentAlpha(c, isLight ? 0.16 : 0.22);
+    const accentBorder = accentAlpha(c, isLight ? 0.55 : 0.65);
+
+    return `/* Generated runtime theme overrides for Nomon Command */
+.nomon-command-palette {
+    background-color: ${c.surfaceBase};
+    border: ${borderWidth} solid ${c.borderExpanded};
+    color: ${c.inkPrimary};
+}
+
+.nomon-command-search-row {
+    background-color: ${c.surfaceControl};
+    border: ${borderWidth} solid ${c.borderCard};
+}
+
+.nomon-command-search-row-focused {
+    border-color: ${c.focusAccent};
+    box-shadow: ${focusShadow};
+}
+
+.nomon-command-search {
+    color: ${c.inkPrimary};
+    caret-color: ${c.focusAccent};
+    selected-color: ${c.inkOnActive};
+    selection-background-color: ${c.activeBg};
+}
+
+.nomon-command-search-icon,
+.nomon-command-row-subtitle,
+.nomon-command-empty-subtitle,
+.nomon-command-footer-hint {
+    color: ${c.inkMuted};
+}
+
+.nomon-command-row {
+    background-color: ${c.surfaceCard};
+    border-color: ${c.borderCard};
+}
+
+.nomon-command-row:hover {
+    background-color: ${c.surfaceControlHover};
+}
+
+.nomon-command-row-selected {
+    background-color: ${accentTint};
+    border-color: ${accentBorder};
+}
+
+.nomon-command-row-title,
+.nomon-command-row-icon,
+.nomon-command-empty-title {
+    color: ${c.inkPrimary};
+}
+
+.nomon-command-row-badge,
+.nomon-command-hint-chip {
+    background-color: ${c.surfaceControl};
+    border-color: ${c.borderCard};
+    color: ${c.inkSecondary};
+}
+
+.nomon-command-hint-chip-active {
+    background-color: ${c.activeBg};
+    border-color: ${c.activeBg};
+    color: ${c.inkOnActive};
+}
+
+.nomon-command-prefix-pill {
+    background-color: ${accentTint};
+    border-color: ${accentBorder};
+    color: ${c.focusAccent};
+}
+`;
+}
+
 const BUILDERS = Object.freeze({
     island: buildIslandOverrideCss,
     clip: buildClipOverrideCss,
+    command: buildCommandOverrideCss,
     focus: buildFocusOverrideCss,
     file: buildFileOverrideCss,
     inset: buildInsetOverrideCss,

@@ -6,6 +6,7 @@
  */
 
 import {buildClipSettingsPage} from './clipSettingsPage.js';
+import {buildCommandSettingsPage} from './commandSettingsPage.js';
 import {buildFileSettingsPage} from './fileSettingsPage.js';
 import {buildFocusSettingsPage} from './focusSettingsPage.js';
 import {buildInsetSettingsPage} from './insetSettingsPage.js';
@@ -20,6 +21,7 @@ const SETTINGS_BUILDERS = Object.freeze({
     'inset@nomon.local': buildInsetSettingsPage,
     'file@nomon.local': buildFileSettingsPage,
     'clip@nomon.local': buildClipSettingsPage,
+    'command@nomon.local': buildCommandSettingsPage,
     'focus@nomon.local': buildFocusSettingsPage,
     'shelf@nomon.local': buildShelfSettingsPage,
     'salah@nomon.local': buildSalahSettingsPage,

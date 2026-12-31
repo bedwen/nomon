@@ -15,6 +15,7 @@ import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {
     addClipItem,
     clearUnpinnedItems,
+    filterClipItems,
     removeClipItem,
     togglePinItem,
     updateClipItemText,
@@ -196,6 +197,14 @@ export default class NomonClipExtension extends Extension {
             onToggle: () => controller.toggle(),
             onOpen: () => controller.open(),
             onClose: () => controller.close(),
+            onSearchHistory: (query, limit) => filterClipItems(this._items, {query, tab: 'all'}).slice(0, limit),
+            onActivateEntry: async id => {
+                const entry = this._items.find(item => item && item.id === id);
+                if (!entry)
+                    return false;
+                const stripTrailingNewline = this._settings.get_boolean('strip-trailing-newline');
+                return monitor.restoreToClipboard(entry, {stripTrailingNewline});
+            },
         });
 
         // Load persisted history asynchronously without blocking enable()

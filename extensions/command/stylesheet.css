@@ -1,0 +1,185 @@
+/* Nomon Command styles — strictly prefixed with .nomon-command- to prevent conflicts */
+
+.nomon-command-palette {
+    background-color: #0a0a0c;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 24px;
+    padding: 14px;
+    spacing: 10px;
+    box-shadow: none;
+    color: #f5f5f7;
+    width: 620px;
+}
+
+.nomon-command-palette-compact {
+    padding: 10px;
+    spacing: 7px;
+}
+
+.nomon-command-search-row {
+    spacing: 10px;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 6px 12px;
+}
+
+.nomon-command-search-row-focused {
+    border-color: rgba(120, 174, 237, 0.95);
+    box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.42);
+}
+
+.nomon-command-search-icon {
+    color: rgba(245, 245, 247, 0.65);
+    icon-size: 16px;
+}
+
+.nomon-command-search {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 4px 0;
+    color: #f5f5f7;
+    font-size: 11pt;
+    selected-color: #0a0a0c;
+    selection-background-color: #ffffff;
+    caret-color: #78aeed;
+}
+
+.nomon-command-search StLabel.hint-text {
+    color: rgba(245, 245, 247, 0.48);
+}
+
+.nomon-command-prefix-pill {
+    background-color: rgba(120, 174, 237, 0.18);
+    border: 1px solid rgba(120, 174, 237, 0.50);
+    border-radius: 999px;
+    padding: 2px 9px;
+    color: #b7d7ff;
+    font-size: 8.5pt;
+    font-weight: 700;
+}
+
+.nomon-command-hints-row {
+    spacing: 6px;
+    padding: 0 2px;
+}
+
+.nomon-command-hint-chip {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 999px;
+    padding: 3px 9px;
+    color: rgba(245, 245, 247, 0.72);
+    font-size: 8pt;
+    font-weight: 600;
+}
+
+.nomon-command-hint-chip:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+}
+
+.nomon-command-hint-chip-active {
+    background-color: #ffffff;
+    border-color: #ffffff;
+    color: #0a0a0c;
+}
+
+.nomon-command-results-scroll {
+    background-color: transparent;
+    max-height: 410px;
+}
+
+.nomon-command-results-list {
+    spacing: 4px;
+}
+
+.nomon-command-row {
+    background-color: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+    border-radius: 14px;
+    padding: 8px 11px;
+    spacing: 10px;
+}
+
+.nomon-command-palette-compact .nomon-command-row {
+    padding: 5px 10px;
+    border-radius: 11px;
+}
+
+.nomon-command-row:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+.nomon-command-row-selected {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(120, 174, 237, 0.78);
+}
+
+.nomon-command-row-selected:hover {
+    background-color: rgba(255, 255, 255, 0.17);
+}
+
+.nomon-command-row-icon {
+    color: rgba(245, 245, 247, 0.88);
+    icon-size: 20px;
+}
+
+.nomon-command-row-text {
+    spacing: 2px;
+}
+
+.nomon-command-row-title {
+    color: #f5f5f7;
+    font-size: 9.8pt;
+    font-weight: 600;
+}
+
+.nomon-command-row-subtitle {
+    color: rgba(245, 245, 247, 0.58);
+    font-size: 8.4pt;
+}
+
+.nomon-command-row-badge {
+    background-color: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 999px;
+    padding: 2px 8px;
+    color: rgba(245, 245, 247, 0.74);
+    font-size: 7.8pt;
+    font-weight: 600;
+}
+
+.nomon-command-row-selected .nomon-command-row-badge {
+    background-color: rgba(120, 174, 237, 0.22);
+    border-color: rgba(120, 174, 237, 0.52);
+    color: #d6e8ff;
+}
+
+.nomon-command-empty {
+    padding: 22px 12px;
+    spacing: 6px;
+}
+
+.nomon-command-empty-title {
+    color: rgba(245, 245, 247, 0.78);
+    font-size: 9.5pt;
+    font-weight: 600;
+}
+
+.nomon-command-empty-subtitle {
+    color: rgba(245, 245, 247, 0.50);
+    font-size: 8.5pt;
+}
+
+.nomon-command-footer {
+    padding: 2px 4px 0 4px;
+    spacing: 12px;
+}
+
+.nomon-command-footer-hint {
+    color: rgba(245, 245, 247, 0.45);
+    font-size: 7.8pt;
+}

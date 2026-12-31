@@ -1,0 +1,562 @@
+/**
+ * tests/commandExtension.test.js
+ *
+ * Comprehensive GJS unit and architectural contract tests for Nomon Command
+ * (`extensions/command/`, UUID `command@nomon.local`) and the local-session
+ * D-Bus history search / entry activation extension on `org.nomon.Clip`.
+ */
+
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
+
+import {
+    ClipDbusService,
+    clampClipSearchLimit,
+    projectClipDbusEntry,
+    sanitizeClipSearchQuery,
+} from '../extensions/clip/services/clipDbusService.js';
+import {
+    evaluateExpression,
+    formatCalculatorNumber,
+    looksLikeMathExpression,
+} from '../extensions/command/logic/calculatorLogic.js';
+import {
+    COMMAND_CATEGORIES,
+    fuzzyMatchScore,
+    getCategoryLabel,
+    parseCommandQuery,
+    scoreCandidateFields,
+} from '../extensions/command/logic/commandQueryLogic.js';
+import {
+    ProviderRegistry,
+    clampMaxResults,
+    rankAndDeduplicateResults,
+} from '../extensions/command/logic/providerRegistryLogic.js';
+import {
+    SUPPORTED_DIMENSIONS,
+    convertUnits,
+    parseAndConvertUnits,
+    resolveUnit,
+} from '../extensions/command/logic/unitConverterLogic.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
+import {buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
+import {resolveEffectiveTheme} from '../shared/themeLogic.js';
+import {EXTENSION_PRESETS} from '../tools/manager/logic/extensionModel.js';
+import {
+    SYNERGY_BRIDGES,
+    resolveSynergyBridgeStates,
+} from '../tools/manager/logic/synergyModel.js';
+import {createNomonPreviewRegistry} from '../tools/manager/previews/desktopPreviews.js';
+import {
+    buildExtensionSettingsPage,
+    hasEmbeddedSettingsPage,
+} from '../tools/manager/ui/settings/index.js';
+import {
+    assert,
+    assertDeepEqual,
+    assertEqual,
+    assertThrows,
+    describe,
+    test,
+} from './harness.js';
+
+const ROOT_DIR = GLib.get_current_dir();
+const decoder = new TextDecoder('utf-8');
+
+function readRepoFile(relPath) {
+    const absPath = GLib.build_filenamev([ROOT_DIR, relPath]);
+    const file = Gio.File.new_for_path(absPath);
+    const [, bytes] = file.load_contents(null);
+    return decoder.decode(bytes);
+}
+
+function createMockInvocation(sender = ':1.100') {
+    let reply = null;
+    return {
+        get_sender: () => sender,
+        return_value: variant => {
+            reply = variant;
+        },
+        getReply: () => reply,
+    };
+}
+
+function createMockGSettings(initial = {}) {
+    const store = new Map(Object.entries(initial));
+    const listeners = new Map();
+    let nextId = 1;
+
+    const emit = key => {
+        for (const entry of listeners.values()) {
+            if (entry.signal === `changed::${key}`)
+                entry.cb();
+        }
+    };
+
+    return {
+        settings_schema: {
+            has_key: key => store.has(key),
+        },
+        get_boolean: key => Boolean(store.get(key)),
+        get_int: key => Number(store.get(key) ?? 0),
+        get_string: key => String(store.get(key) ?? ''),
+        get_strv: key => {
+            const v = store.get(key);
+            return Array.isArray(v) ? [...v] : [];
+        },
+        set_boolean: (key, val) => {
+            store.set(key, Boolean(val));
+            emit(key);
+        },
+        set_int: (key, val) => {
+            store.set(key, Number(val));
+            emit(key);
+        },
+        set_string: (key, val) => {
+            store.set(key, String(val));
+            emit(key);
+        },
+        set_strv: (key, val) => {
+            store.set(key, Array.isArray(val) ? [...val] : []);
+            emit(key);
+        },
+        connect: (signal, cb) => {
+            const id = nextId++;
+            listeners.set(id, {signal, cb});
+            return id;
+        },
+        disconnect: id => {
+            listeners.delete(id);
+        },
+        listenerCount: () => listeners.size,
+    };
+}
+
+function ensureAdwDisplayReady() {
+    try {
+        if (!Gtk.init_check() || !Gdk.Display.get_default())
+            return false;
+        if (typeof Adw.init === 'function')
+            Adw.init();
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+describe('Nomon Command — Query Parsing & Fuzzy Matching (commandQueryLogic.js)', () => {
+    test('parseCommandQuery parses category prefixes and trims terms cleanly', () => {
+        const empty = parseCommandQuery('   ');
+        assertEqual(empty.isEmpty, true);
+        assertEqual(empty.category, null);
+        assertEqual(empty.term, '');
+
+        const calc = parseCommandQuery('= 12 * 8');
+        assertEqual(calc.category, COMMAND_CATEGORIES.CALCULATOR);
+        assertEqual(calc.prefix, '=');
+        assertEqual(calc.term, '12 * 8');
+
+        const win = parseCommandQuery('w: terminal');
+        assertEqual(win.category, COMMAND_CATEGORIES.WINDOWS);
+        assertEqual(win.prefix, 'w:');
+        assertEqual(win.term, 'terminal');
+
+        const clip = parseCommandQuery('CLIP: invoice');
+        assertEqual(clip.category, COMMAND_CATEGORIES.CLIP);
+        assertEqual(clip.term, 'invoice');
+
+        const shelf = parseCommandQuery('sh: notes');
+        assertEqual(shelf.category, COMMAND_CATEGORIES.SHELF);
+        assertEqual(shelf.term, 'notes');
+
+        const focus = parseCommandQuery('f: 45 deep work');
+        assertEqual(focus.category, COMMAND_CATEGORIES.FOCUS);
+        assertEqual(focus.term, '45 deep work');
+
+        const file = parseCommandQuery('fl: /tmp/report.pdf');
+        assertEqual(file.category, COMMAND_CATEGORIES.FILE);
+        assertEqual(file.term, '/tmp/report.pdf');
+
+        const unknownPrefix = parseCommandQuery('http://localhost:8080');
+        assertEqual(unknownPrefix.category, null);
+        assertEqual(unknownPrefix.term, 'http://localhost:8080');
+    });
+
+    test('fuzzyMatchScore ranks exact > prefix > word-boundary substring > subsequence and rejects non-matches', () => {
+        const exact = fuzzyMatchScore('files', 'Files');
+        const prefix = fuzzyMatchScore('files', 'Files Manager');
+        const boundary = fuzzyMatchScore('files', 'System Files');
+        const subseq = fuzzyMatchScore('fls', 'Files');
+        const miss = fuzzyMatchScore('xyz', 'Files');
+
+        assert(exact !== null, 'exact match expected');
+        assert(prefix !== null, 'prefix match expected');
+        assert(boundary !== null, 'boundary substring expected');
+        assert(subseq !== null, 'subsequence match expected');
+        assertEqual(miss, null);
+
+        assert(exact.score > prefix.score, 'exact should outrank prefix');
+        assert(prefix.score > boundary.score, 'prefix should outrank boundary substring');
+        assert(boundary.score > subseq.score, 'boundary substring should outrank scattered subsequence');
+        assertDeepEqual(subseq.indices, [0, 2, 4]);
+    });
+
+    test('scoreCandidateFields weights title above subtitle and keywords', () => {
+        const titleHit = scoreCandidateFields('lock', {
+            title: 'Lock Screen',
+            subtitle: 'Session action',
+        });
+        const subHit = scoreCandidateFields('lock', {
+            title: 'Session Action',
+            subtitle: 'Lock Screen',
+        });
+        const kwHit = scoreCandidateFields('screensaver', {
+            title: 'Lock Screen',
+            keywords: ['screensaver'],
+        });
+
+        assert(titleHit !== null && subHit !== null && kwHit !== null);
+        assert(titleHit > subHit, 'title match must outrank subtitle match');
+        assertEqual(getCategoryLabel(COMMAND_CATEGORIES.CALCULATOR), 'Calculator');
+        assertEqual(getCategoryLabel('unknown'), 'Action');
+    });
+});
+
+describe('Nomon Command — Safe Recursive-Descent Calculator (calculatorLogic.js)', () => {
+    test('evaluates precedence, parentheses, unary operators, decimals, and exponentiation', () => {
+        assertEqual(evaluateExpression('2 + 3 * 4').formatted, '14');
+        assertEqual(evaluateExpression('(2 + 3) * 4').formatted, '20');
+        assertEqual(evaluateExpression('-5 + 12').formatted, '7');
+        assertEqual(evaluateExpression('--4 * 2.5').formatted, '10');
+        assertEqual(evaluateExpression('2 ^ 3 ^ 2').formatted, '512');
+        assertEqual(evaluateExpression('0.1 + 0.2').formatted, '0.3');
+        assertEqual(evaluateExpression('128 * 1.18').formatted, '151.04');
+        assertEqual(evaluateExpression('17 % 5').formatted, '2');
+        assertEqual(evaluateExpression('10 × 6 ÷ 3 − 2').formatted, '18');
+    });
+
+    test('supports percentage calculations, math functions, and constants', () => {
+        assertEqual(evaluateExpression('50%').formatted, '0.5');
+        assertEqual(evaluateExpression('200 + 15%').formatted, '230');
+        assertEqual(evaluateExpression('200 - 10%').formatted, '180');
+        assertEqual(evaluateExpression('15% of 200').formatted, '30');
+        assertEqual(evaluateExpression('sqrt(144) + abs(-8)').formatted, '20');
+        assertEqual(evaluateExpression('round(3.14159, 2)').formatted, '3.14');
+        assertEqual(evaluateExpression('min(9, 4, 7) + max(2, 5)').formatted, '9');
+        assertEqual(evaluateExpression('pow(2, 10)').formatted, '1024');
+        assertEqual(evaluateExpression('log(1000)').formatted, '3');
+        assert(Math.abs(evaluateExpression('cos(0) + sin(0)').value - 1) < 1e-12);
+        assert(Math.abs(evaluateExpression('pi', {explicit: true}).value - Math.PI) < 1e-12);
+    });
+
+    test('rejects division by zero, malformed syntax, deep nesting, and non-math plain words', () => {
+        assertEqual(looksLikeMathExpression('42'), false);
+        assertEqual(looksLikeMathExpression('terminal'), false);
+        assertEqual(evaluateExpression('terminal').ok, false);
+        assertEqual(evaluateExpression('10 / 0').ok, false);
+        assertEqual(evaluateExpression('10 % 0').ok, false);
+        assertEqual(evaluateExpression('sqrt(-4)').ok, false);
+        assertEqual(evaluateExpression('log(0)').ok, false);
+        assertEqual(evaluateExpression('(1 + 2').ok, false);
+        assertEqual(evaluateExpression('1 + 2)').ok, false);
+        assertEqual(evaluateExpression('unknownFn(5)').ok, false);
+        assertEqual(evaluateExpression('1; process.exit(1)').ok, false);
+        assertEqual(evaluateExpression('('.repeat(60) + '1' + ')'.repeat(60)).ok, false);
+        assertEqual(formatCalculatorNumber(-0), '0');
+    });
+});
+
+describe('Nomon Command — Offline Universal Unit Converter (unitConverterLogic.js)', () => {
+    test('supports strictly the 5 universal neutral dimensions with zero currencies', () => {
+        assertDeepEqual(SUPPORTED_DIMENSIONS, ['length', 'mass', 'temperature', 'data', 'time']);
+        assertEqual(resolveUnit('usd'), null);
+        assertEqual(resolveUnit('eur'), null);
+        assertEqual(resolveUnit('gbp'), null);
+        assertEqual(resolveUnit('jpy'), null);
+        assertEqual(parseAndConvertUnits('100 usd to eur').ok, false);
+    });
+
+    test('converts length, mass, temperature, data size (SI & IEC), and time accurately', () => {
+        const kmToMi = parseAndConvertUnits('42 km to mi');
+        assertEqual(kmToMi.ok, true);
+        assertEqual(kmToMi.dimension, 'length');
+        assert(Math.abs(kmToMi.value - 26.09759) < 0.001, `Unexpected km->mi: ${kmToMi.value}`);
+
+        const cToF = parseAndConvertUnits('21 c to f');
+        assertEqual(cToF.ok, true);
+        assertEqual(cToF.dimension, 'temperature');
+        assert(Math.abs(cToF.value - 69.8) < 1e-6);
+
+        const cToK = parseAndConvertUnits('0°C -> K');
+        assertEqual(cToK.ok, true);
+        assert(Math.abs(cToK.value - 273.15) < 1e-6);
+
+        const kgToLb = parseAndConvertUnits('10 kg in lb');
+        assertEqual(kgToLb.ok, true);
+        assertEqual(kgToLb.dimension, 'mass');
+        assert(Math.abs(kgToLb.value - 22.046226) < 0.001);
+
+        const mibToGib = parseAndConvertUnits('1024 mib to gib');
+        assertEqual(mibToGib.ok, true);
+        assertEqual(mibToGib.dimension, 'data');
+        assertEqual(mibToGib.formattedDisplay, '1 GiB');
+
+        const gbToMb = parseAndConvertUnits('2.5 gb as mb');
+        assertEqual(gbToMb.ok, true);
+        assertEqual(gbToMb.formattedDisplay, '2500 MB');
+
+        const hrToSec = parseAndConvertUnits('1.5 hours to sec');
+        assertEqual(hrToSec.ok, true);
+        assertEqual(hrToSec.dimension, 'time');
+        assertEqual(hrToSec.formattedDisplay, '5400 s');
+
+        const nmiToKm = parseAndConvertUnits('10 nautical-mile to km');
+        assertEqual(nmiToKm.ok, true);
+        assertEqual(nmiToKm.dimension, 'length');
+        assertEqual(nmiToKm.formattedDisplay, '18.52 km');
+    });
+
+    test('rejects mismatched dimensions and invalid inputs cleanly', () => {
+        assertEqual(convertUnits(10, 'km', 'kg').ok, false);
+        assertEqual(convertUnits(10, 'c', 's').ok, false);
+        assertEqual(convertUnits(NaN, 'm', 'km').ok, false);
+        assertEqual(parseAndConvertUnits('not a conversion').ok, false);
+    });
+});
+
+describe('Nomon Command — Modular Provider Registry (providerRegistryLogic.js)', () => {
+    test('ranks, deduplicates, isolates provider errors, and respects category prefix + maxResults', async () => {
+        const registry = new ProviderRegistry();
+        registry
+            .register({
+                id: 'apps',
+                category: COMMAND_CATEGORIES.APPS,
+                priority: 50,
+                query: () => [
+                    {id: 'shared-id', title: 'Low Score', score: 100},
+                    {id: 'app-1', title: 'Files', score: 500},
+                ],
+            })
+            .register({
+                id: 'windows',
+                category: COMMAND_CATEGORIES.WINDOWS,
+                priority: 100,
+                query: async () => [
+                    {id: 'shared-id', title: 'High Score', score: 400},
+                    {id: 'win-1', title: 'Terminal', score: 450},
+                ],
+            })
+            .register({
+                id: 'broken',
+                category: COMMAND_CATEGORIES.SYSTEM,
+                priority: 500,
+                query: () => {
+                    throw new Error('Simulated provider crash');
+                },
+            })
+            .register({
+                id: 'disabled',
+                category: COMMAND_CATEGORIES.CLIP,
+                isEnabled: () => false,
+                query: () => [{id: 'clip-1', title: 'Hidden', score: 9999}],
+            });
+
+        const all = await registry.query('term', {maxResults: 2});
+        assertEqual(all.results.length, 2);
+        assertEqual(all.results[0].id, 'app-1'); // 500 + 50 = 550 vs win-1 450 + 100 = 550 (Files < Terminal alphabetically)
+        assertEqual(all.results[1].id, 'win-1');
+
+        const full = await registry.query('term', {maxResults: 10});
+        assertEqual(full.results.length, 3);
+        const deduped = full.results.find(r => r.id === 'shared-id');
+        assertEqual(deduped.title, 'High Score');
+        assertEqual(full.results.some(r => r.id === 'clip-1'), false);
+
+        const onlyWindows = await registry.query('w: term', {maxResults: 10});
+        assertEqual(onlyWindows.parsed.category, COMMAND_CATEGORIES.WINDOWS);
+        assertEqual(onlyWindows.results.every(r => r.category === COMMAND_CATEGORIES.WINDOWS), true);
+
+        assertEqual(clampMaxResults(0), 1);
+        assertEqual(clampMaxResults(999), 30);
+        assertEqual(rankAndDeduplicateResults([], 5).length, 0);
+        assertThrows(() => registry.register({id: '', category: 'apps', query: () => []}), 'non-empty string');
+    });
+});
+
+describe('Nomon Clip D-Bus Extension — SearchHistory & ActivateEntry Security', () => {
+    test('rejects unauthorized / non-local senders and allows local session sender', async () => {
+        const tracker = new ResourceTracker();
+        const activated = [];
+        const sampleItems = [
+            {id: 'c1', kind: 'text', preview: 'hello world\nline2', pinned: true, updatedAt: 200},
+            {id: 'c2', kind: 'url', preview: 'https://gnome.org', host: 'gnome.org', pinned: false, updatedAt: 150},
+            {id: 'c3', kind: 'color', preview: '#78aeed', colorValue: '#78aeed', pinned: false, updatedAt: 100},
+        ];
+
+        const service = new ClipDbusService(tracker, {
+            onToggle: () => {},
+            onOpen: () => {},
+            onClose: () => {},
+            onSearchHistory: (query, limit) => {
+                const q = query.toLowerCase();
+                return sampleItems
+                    .filter(item => !q || item.preview.toLowerCase().includes(q))
+                    .slice(0, limit);
+            },
+            onActivateEntry: id => {
+                activated.push(id);
+                return id === 'c1';
+            },
+            autoExport: false,
+            getLocalUniqueName: () => ':1.42',
+        });
+
+        // Non-local sender must be rejected for SearchHistory
+        const spoofSearch = createMockInvocation(':1.999');
+        await service.SearchHistoryAsync(['hello', 10], spoofSearch);
+        const [spoofJson] = spoofSearch.getReply().deepUnpack();
+        assertEqual(JSON.parse(spoofJson).ok, false);
+        assertEqual(JSON.parse(spoofJson).reason, 'unauthorized');
+
+        // Non-local sender must be rejected for ActivateEntry
+        const spoofActivate = createMockInvocation(':1.999');
+        await service.ActivateEntryAsync(['c1'], spoofActivate);
+        assertEqual(spoofActivate.getReply().deepUnpack()[0], false);
+        assertEqual(activated.length, 0);
+
+        // Local sender succeeds for SearchHistory with sanitized previews
+        const okSearch = createMockInvocation(':1.42');
+        await service.SearchHistoryAsync(['  hello  ', 999], okSearch);
+        const [okJson] = okSearch.getReply().deepUnpack();
+        const parsed = JSON.parse(okJson);
+        assertEqual(parsed.ok, true);
+        assertEqual(parsed.entries.length, 1);
+        assertEqual(parsed.entries[0].id, 'c1');
+        assertEqual(parsed.entries[0].preview, 'hello world line2');
+        assertEqual(parsed.entries[0].pinned, true);
+
+        // Local sender succeeds for ActivateEntry
+        const okActivate = createMockInvocation(':1.42');
+        await service.ActivateEntryAsync(['c1'], okActivate);
+        assertEqual(okActivate.getReply().deepUnpack()[0], true);
+        assertDeepEqual(activated, ['c1']);
+
+        // Empty or unknown ID returns false
+        const badActivate = createMockInvocation(':1.42');
+        await service.ActivateEntryAsync([''], badActivate);
+        assertEqual(badActivate.getReply().deepUnpack()[0], false);
+
+        assertEqual(sanitizeClipSearchQuery('  abc  '), 'abc');
+        assertEqual(clampClipSearchLimit(0), 1);
+        assertEqual(clampClipSearchLimit(500), 50);
+        assertEqual(projectClipDbusEntry(null), null);
+
+        tracker.dispose();
+    });
+});
+
+describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle Contracts', () => {
+    test('registers in Manager settings, presets, synergy bridges, previews, and runtime theme CSS', () => {
+        assertEqual(hasEmbeddedSettingsPage('command@nomon.local'), true);
+
+        const prodPreset = EXTENSION_PRESETS.find(p => p.id === 'productivity');
+        const fullPreset = EXTENSION_PRESETS.find(p => p.id === 'full');
+        assert(prodPreset.uuids.includes('command@nomon.local'), 'productivity preset should include command');
+        assert(fullPreset.uuids.includes('command@nomon.local'), 'full preset should include command');
+
+        const bridgeIds = new Set(SYNERGY_BRIDGES.map(b => b.id));
+        for (const id of ['command-clip', 'command-shelf', 'command-focus', 'command-file'])
+            assert(bridgeIds.has(id), `Expected synergy bridge ${id}`);
+
+        const states = resolveSynergyBridgeStates([
+            {uuid: 'command@nomon.local', name: 'Nomon Command', installedOnDisk: true, enabled: true},
+            {uuid: 'clip@nomon.local', name: 'Nomon Clip', installedOnDisk: true, enabled: true},
+        ]);
+        const cmdClip = states.find(s => s.id === 'command-clip');
+        assertEqual(cmdClip.bothActive, true);
+        assertEqual(cmdClip.defaultEnabled, true);
+
+        const previews = createNomonPreviewRegistry();
+        assertEqual(previews.has('command@nomon.local'), true);
+
+        const lightTheme = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: false},
+            themeConfig: {themeMode: 'light', accentSource: 'custom', customAccentHex: '#e06c75'},
+        });
+        const css = buildExtensionThemeOverrideCss('command', lightTheme);
+        assert(css.includes('.nomon-command-palette'), 'Expected runtime CSS override for command');
+
+        if (ensureAdwDisplayReady()) {
+            const tracker = new ResourceTracker();
+            const settings = createMockGSettings({
+                'toggle-command-shortcut': ['<Super>space'],
+                'max-results': 8,
+                'enable-apps': true,
+                'enable-windows': true,
+                'enable-calculator': true,
+                'enable-units': true,
+                'enable-system-actions': true,
+                'show-category-hints': true,
+                'compact-mode': false,
+                'synergy-clip-bridge': true,
+                'synergy-shelf-bridge': true,
+                'synergy-focus-bridge': true,
+                'synergy-file-bridge': true,
+            });
+            const built = buildExtensionSettingsPage({
+                uuid: 'command@nomon.local',
+                extension: {uuid: 'command@nomon.local', name: 'Nomon Command'},
+                settings,
+                tracker,
+            });
+            assert(built !== null && built.widget !== null, 'Expected command settings page widget');
+            tracker.dispose();
+            assertEqual(settings.listenerCount(), 0, 'All GSettings signals must disconnect on dispose');
+        }
+    });
+
+    test('enforces static architecture, zero-eval calculator, Wayland GPU animation, and lifecycle contracts', () => {
+        const meta = JSON.parse(readRepoFile('extensions/command/metadata.json'));
+        assertEqual(meta.uuid, 'command@nomon.local');
+        assertDeepEqual(meta['shell-version'], ['50', '51']);
+        assertEqual(meta['settings-schema'], 'org.gnome.shell.extensions.nomon-command');
+
+        const calcSrc = readRepoFile('extensions/command/logic/calculatorLogic.js');
+        assert(!/\beval\s*\(/.test(calcSrc), 'calculatorLogic.js must never use eval()');
+        assert(!/\bnew\s+Function\b/.test(calcSrc), 'calculatorLogic.js must never use new Function');
+
+        const logicFiles = [
+            'extensions/command/logic/commandQueryLogic.js',
+            'extensions/command/logic/calculatorLogic.js',
+            'extensions/command/logic/unitConverterLogic.js',
+            'extensions/command/logic/providerRegistryLogic.js',
+        ];
+        for (const rel of logicFiles) {
+            const src = readRepoFile(rel);
+            assert(!/from\s+['"](?:gi:\/\/|resource:\/\/\/)/.test(src), `${rel} must have zero GI/Shell imports`);
+        }
+
+        const viewSrc = readRepoFile('extensions/command/ui/commandPaletteView.js');
+        assert(viewSrc.includes('POPUP_CHROME_OPTIONS'), 'CommandPaletteView must use POPUP_CHROME_OPTIONS (affectsStruts: false)');
+        assert(viewSrc.includes('animatePopupOpen') && viewSrc.includes('animatePopupClose'), 'CommandPaletteView must use GPU-only popup animations');
+        assert(!viewSrc.includes('vertical: true'), 'CommandPaletteView must use Clutter.Orientation.VERTICAL');
+        assert(!/from\s+['"]\.\.\/services\//.test(viewSrc), 'CommandPaletteView must not import from ../services/');
+
+        const controllerSrc = readRepoFile('extensions/command/ui/commandController.js');
+        assert(controllerSrc.includes('PopupModalSession'), 'CommandController must use PopupModalSession');
+        assert(!/from\s+['"]\.\.\/services\//.test(controllerSrc), 'CommandController must not import from ../services/');
+
+        const extSrc = readRepoFile('extensions/command/extension.js');
+        assert(extSrc.includes('new ResourceTracker()'), 'extension.js must create ResourceTracker');
+        assert(extSrc.includes('this._tracker?.dispose()'), 'extension.js must dispose ResourceTracker in disable()');
+
+        const settingsPageSrc = readRepoFile('tools/manager/ui/settings/commandSettingsPage.js');
+        assert(
+            /new\s+Adw\.SpinRow\(\{[\s\S]*?adjustment:\s*new\s+Gtk\.Adjustment\(\{[\s\S]*?lower:\s*4[\s\S]*?upper:\s*20[\s\S]*?\}\)/m.test(settingsPageSrc),
+            'commandSettingsPage.js must configure Gtk.Adjustment with lower: 4 and upper: 20 on Adw.SpinRow'
+        );
+    });
+});

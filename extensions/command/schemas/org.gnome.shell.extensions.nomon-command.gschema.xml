@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.nomon-command" path="/org/gnome/shell/extensions/nomon-command/">
+    <key name="toggle-command-shortcut" type="as">
+      <default>['&lt;Super&gt;space']</default>
+      <summary>Toggle command palette shortcut</summary>
+      <description>Global keyboard shortcut to open or close the Nomon Command palette.</description>
+    </key>
+
+    <key name="max-results" type="i">
+      <default>8</default>
+      <range min="4" max="20"/>
+      <summary>Maximum visible results</summary>
+      <description>Maximum number of ranked results displayed in the command palette list.</description>
+    </key>
+
+    <key name="enable-apps" type="b">
+      <default>true</default>
+      <summary>Enable application launcher</summary>
+      <description>Include installed desktop applications in command palette search results.</description>
+    </key>
+
+    <key name="enable-windows" type="b">
+      <default>true</default>
+      <summary>Enable open window switcher</summary>
+      <description>Include open windows across workspaces in command palette search results.</description>
+    </key>
+
+    <key name="enable-calculator" type="b">
+      <default>true</default>
+      <summary>Enable inline calculator</summary>
+      <description>Evaluate arithmetic expressions offline directly inside the command palette.</description>
+    </key>
+
+    <key name="enable-units" type="b">
+      <default>true</default>
+      <summary>Enable offline unit converter</summary>
+      <description>Convert universal SI and imperial units across length, mass, temperature, data size, and time.</description>
+    </key>
+
+    <key name="enable-system-actions" type="b">
+      <default>true</default>
+      <summary>Enable system actions</summary>
+      <description>Include screen lock, suspend, and Nomon theme toggle commands.</description>
+    </key>
+
+    <key name="synergy-clip-bridge" type="b">
+      <default>true</default>
+      <summary>Nomon Clip bridge</summary>
+      <description>Search clipboard history and activate entries over the local org.nomon.Clip D-Bus service when Nomon Clip is active.</description>
+    </key>
+
+    <key name="synergy-shelf-bridge" type="b">
+      <default>true</default>
+      <summary>Nomon Shelf bridge</summary>
+      <description>Inspect and activate staged shelf items or stage from clipboard over org.nomon.Shelf when Nomon Shelf is active.</description>
+    </key>
+
+    <key name="synergy-focus-bridge" type="b">
+      <default>true</default>
+      <summary>Nomon Focus bridge</summary>
+      <description>Start, toggle, stop, or skip focus timer sessions over org.nomon.Focus when Nomon Focus is active.</description>
+    </key>
+
+    <key name="synergy-file-bridge" type="b">
+      <default>true</default>
+      <summary>Nomon File bridge</summary>
+      <description>Open local file paths or URIs in Nomon File over org.nomon.File when Nomon File is active.</description>
+    </key>
+
+    <key name="show-category-hints" type="b">
+      <default>true</default>
+      <summary>Show category prefix hints</summary>
+      <description>Display compact category filter hints inside the command palette.</description>
+    </key>
+
+    <key name="compact-mode" type="b">
+      <default>false</default>
+      <summary>Compact palette layout</summary>
+      <description>Use tighter row padding for denser result lists.</description>
+    </key>
+  </schema>
+</schemalist>

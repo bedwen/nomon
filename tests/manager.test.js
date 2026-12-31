@@ -634,6 +634,7 @@ describe('Nomon Manager - PreviewRegistry & Pure Cairo Desktop Previews', () => 
             'inset@nomon.local',
             'file@nomon.local',
             'clip@nomon.local',
+            'command@nomon.local',
             'focus@nomon.local',
             'shelf@nomon.local',
             'salah@nomon.local',
