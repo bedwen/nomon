@@ -768,3 +768,25 @@ export function resolveEffectiveTheme({
         config,
     });
 }
+
+/**
+ * Computes a deterministic fingerprint string for a resolved theme state so
+ * GTK/Cairo surfaces can skip redundant repaints when theme properties have not
+ * changed.
+ *
+ * @param {object|null|undefined} themeState
+ * @returns {string}
+ */
+export function getThemeFingerprint(themeState) {
+    if (!themeState)
+        return '';
+    return JSON.stringify([
+        Boolean(themeState.dark),
+        Boolean(themeState.highContrast),
+        themeState.variant ?? null,
+        Boolean(themeState.hasCustomColors),
+        themeState.surfaceHex ?? null,
+        themeState.accentHex ?? null,
+        themeState.colors ?? null,
+    ]);
+}

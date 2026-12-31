@@ -14,6 +14,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {ResourceTracker} from '../../../shared/lifecycle.js';
 import {evaluateCapturedKey} from '../logic/shortcutsModel.js';
 import {ButtonLoadingController} from './buttonLoading.js';
+import {extractModifiersFromGdkState} from './settings/settingsHelpers.js';
 import {setButtonAccessibleLabel} from './uiHelpers.js';
 
 const RECORDING_PROMPT_LABEL = 'Press shortcut...';
@@ -32,42 +33,6 @@ export function escapePangoMarkup(text) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
-}
-
-/**
- * Extracts canonical modifier names from a GDK modifier bitmask.
- *
- * @param {number} state
- * @returns {string[]}
- */
-function extractModifiersFromGdkState(state) {
-    const defaultMask = typeof Gtk.accelerator_get_default_mod_mask === 'function'
-        ? Gtk.accelerator_get_default_mod_mask()
-        : (
-            (Gdk.ModifierType?.SUPER_MASK ?? 0) |
-            (Gdk.ModifierType?.CONTROL_MASK ?? 0) |
-            (Gdk.ModifierType?.ALT_MASK ?? 0) |
-            (Gdk.ModifierType?.SHIFT_MASK ?? 0) |
-            (Gdk.ModifierType?.META_MASK ?? 0) |
-            (Gdk.ModifierType?.HYPER_MASK ?? 0)
-        );
-    const masked = (Number(state) || 0) & defaultMask;
-    const modifiers = [];
-
-    if (Gdk.ModifierType?.SUPER_MASK && (masked & Gdk.ModifierType.SUPER_MASK))
-        modifiers.push('Super');
-    if (Gdk.ModifierType?.CONTROL_MASK && (masked & Gdk.ModifierType.CONTROL_MASK))
-        modifiers.push('Control');
-    if (Gdk.ModifierType?.ALT_MASK && (masked & Gdk.ModifierType.ALT_MASK))
-        modifiers.push('Alt');
-    if (Gdk.ModifierType?.SHIFT_MASK && (masked & Gdk.ModifierType.SHIFT_MASK))
-        modifiers.push('Shift');
-    if (Gdk.ModifierType?.META_MASK && (masked & Gdk.ModifierType.META_MASK))
-        modifiers.push('Meta');
-    if (Gdk.ModifierType?.HYPER_MASK && (masked & Gdk.ModifierType.HYPER_MASK))
-        modifiers.push('Hyper');
-
-    return modifiers;
 }
 
 /**

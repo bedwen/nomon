@@ -14,6 +14,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {resolveThemeState} from '../../../shared/designTokens.js';
 import {
     DEFAULT_THEME_CONFIG,
+    getThemeFingerprint,
     resolveEffectiveTheme,
 } from '../../../shared/themeLogic.js';
 import {resolveExportFormat} from '../../../shared/focusExportLogic.js';
@@ -82,20 +83,6 @@ function isFileDialogCancelled(err) {
     if (Gtk.DialogError && err.matches?.(Gtk.DialogError, Gtk.DialogError.CANCELLED))
         return true;
     return false;
-}
-
-function getThemeFingerprint(themeState) {
-    if (!themeState)
-        return '';
-    return JSON.stringify([
-        Boolean(themeState.dark),
-        Boolean(themeState.highContrast),
-        themeState.variant ?? null,
-        Boolean(themeState.hasCustomColors),
-        themeState.surfaceHex ?? null,
-        themeState.accentHex ?? null,
-        themeState.colors ?? null,
-    ]);
 }
 
 export class NomonFocusWindow {

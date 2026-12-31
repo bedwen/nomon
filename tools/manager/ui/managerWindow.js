@@ -14,6 +14,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {resolveThemeState} from '../../../shared/designTokens.js';
 import {
     DEFAULT_THEME_CONFIG,
+    getThemeFingerprint,
     resolveEffectiveTheme,
 } from '../../../shared/themeLogic.js';
 import {
@@ -86,20 +87,6 @@ import {
 } from './uiHelpers.js';
 
 const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
-
-function getThemeFingerprint(themeState) {
-    if (!themeState)
-        return '';
-    return JSON.stringify([
-        Boolean(themeState.dark),
-        Boolean(themeState.highContrast),
-        themeState.variant ?? null,
-        Boolean(themeState.hasCustomColors),
-        themeState.surfaceHex ?? null,
-        themeState.accentHex ?? null,
-        themeState.colors ?? null,
-    ]);
-}
 
 export class NomonManagerWindow {
     /**

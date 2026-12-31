@@ -618,9 +618,10 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
     });
 
     test('schema, prefs, IslandShell, animator, extension, and CSS wire compact-height and 80px compact-width min', async () => {
-        const [schemaSrc, prefsSrc, backupSvcSrc, geomSrc, animatorSrc, extSrc, cssSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, helpersSrc, backupSvcSrc, geomSrc, animatorSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
+            readTextFile('tools/manager/ui/settings/settingsHelpers.js'),
             readTextFile('tools/manager/services/settingsBackupService.js'),
             readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/ui/animator.js'),
@@ -647,8 +648,10 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
             /key:\s*'compact-height'[\s\S]*?title:\s*'Compact Height'[\s\S]*?lower:\s*26[\s\S]*?upper:\s*44[\s\S]*?step:\s*1[\s\S]*?pageIncrement:\s*4/.test(prefsSrc),
             'islandSettingsPage.js must add compact-height spin row with range 26..44, step 1, pageIncrement 4'
         );
-        assert(prefsSrc.includes('page_increment: pageIncrement'),
-            'islandSettingsPage.js createIntSpinRow must wire page_increment into Gtk.Adjustment');
+        assert(
+            prefsSrc.includes('createIntSpinRow') && helpersSrc.includes('page_increment: pageIncrement'),
+            'settingsHelpers.js createIntSpinRow (used by islandSettingsPage.js) must wire page_increment into Gtk.Adjustment'
+        );
         assert(backupSvcSrc.includes('schema.list_keys()') && backupSvcSrc.includes('settings.reset(key)'),
             'settingsBackupService.js Reset to Defaults must dynamically reset all schema keys including compact-height');
 

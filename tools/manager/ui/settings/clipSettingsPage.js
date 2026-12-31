@@ -18,32 +18,11 @@ import {
     safeGetBoolean,
     safeGetString,
     safeGetStrv,
+    safeSetStrv,
 } from './settingsHelpers.js';
 
 const DEFAULT_AUTO_PASTE_SUBTITLE =
     'Disabled by default for safety. Automatically simulate paste after selecting an item.';
-
-function hasSchemaKey(settings, key) {
-    if (!settings)
-        return false;
-    try {
-        if (settings.settings_schema && typeof settings.settings_schema.has_key === 'function')
-            return Boolean(settings.settings_schema.has_key(key));
-    } catch {
-        // Ignore schema inspection errors on minimal mocks
-    }
-    return true;
-}
-
-function safeSetStrv(settings, key, value) {
-    if (!hasSchemaKey(settings, key) || typeof settings.set_strv !== 'function')
-        return;
-    try {
-        settings.set_strv(key, value);
-    } catch {
-        // Read-only or invalid GSettings key
-    }
-}
 
 /**
  * Builds the embedded Nomon Clip settings page for Nomon Manager.

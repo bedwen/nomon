@@ -12,6 +12,7 @@
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
 import {
@@ -91,6 +92,16 @@ import {ButtonLoadingController} from '../tools/manager/ui/buttonLoading.js';
 import {syncSecurityNoticeSection} from '../tools/manager/ui/detailSections.js';
 import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
 import {PreviewCard} from '../tools/manager/ui/previewCard.js';
+import {
+    createBoundSwitchRow,
+    createIntSpinRow,
+    gdkRgbaToHex,
+    hasSchemaKey,
+    indexOfOption,
+    makeStringList,
+    parseHexToGdkRgba,
+    safeSetStrv,
+} from '../tools/manager/ui/settings/settingsHelpers.js';
 import {buildManagerCss, buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
 import {applyToneClass, setButtonAccessibleLabel} from '../tools/manager/ui/uiHelpers.js';
 
@@ -4746,6 +4757,108 @@ describe('Nomon Manager - Presets, Logs, Touchpad Preview, Schema Cache & Async 
             else
                 GLib.setenv('NOMON_DEV_TOOLS', prevDevTools, true);
             app._onShutdown();
+        }
+    });
+
+    test('settingsHelpers exported utilities handle schema checks, strv writes, GDK colors, string lists, and bound rows safely', () => {
+        // 1. hasSchemaKey & safeSetStrv
+        assertEqual(hasSchemaKey(null, 'any-key'), false);
+        assertEqual(hasSchemaKey(undefined, 'any-key'), false);
+        assertEqual(hasSchemaKey({}, 'any-key'), true);
+
+        const schemaMock = {
+            settings_schema: {
+                has_key: k => k === 'allowed-key',
+            },
+            written: new Map(),
+            set_strv(key, value) {
+                this.written.set(key, [...value]);
+            },
+        };
+        assertEqual(hasSchemaKey(schemaMock, 'allowed-key'), true);
+        assertEqual(hasSchemaKey(schemaMock, 'missing-key'), false);
+
+        safeSetStrv(schemaMock, 'allowed-key', ['a', 'b']);
+        assertDeepEqual(schemaMock.written.get('allowed-key'), ['a', 'b']);
+        safeSetStrv(schemaMock, 'missing-key', ['c']);
+        assertEqual(schemaMock.written.has('missing-key'), false);
+
+        // 2. indexOfOption & makeStringList
+        const options = [{id: 'one', label: 'One'}, {id: 'two', label: 'Two'}];
+        assertEqual(indexOfOption(options, 'two'), 1);
+        assertEqual(indexOfOption(options, 'unknown'), 0);
+
+        const stringList = makeStringList(['Alpha', 'Beta']);
+        if (stringList) {
+            assertEqual(stringList.get_n_items(), 2);
+            assertEqual(stringList.get_string(0), 'Alpha');
+            assertEqual(stringList.get_string(1), 'Beta');
+        }
+
+        // 3. parseHexToGdkRgba & gdkRgbaToHex
+        assertEqual(gdkRgbaToHex(null), null);
+        assertEqual(gdkRgbaToHex({red: 1, green: 0, blue: 0.5}), '#ff0080');
+        const parsedRgba = parseHexToGdkRgba('#78aeed');
+        if (parsedRgba)
+            assertEqual(gdkRgbaToHex(parsedRgba), '#78aeed');
+        assertEqual(parseHexToGdkRgba('not-a-color'), null);
+
+        // 4. createIntSpinRow & createBoundSwitchRow (when GTK display is available)
+        if (Gtk.is_initialized?.() || Gtk.init_check?.()) {
+            const tracker = new ResourceTracker();
+            const store = new Map([
+                ['test-int', 12],
+                ['test-bool', true],
+            ]);
+            const fakeSettings = {
+                settings_schema: {has_key: k => store.has(k)},
+                get_int: k => store.get(k),
+                set_int: (k, v) => store.set(k, v),
+                get_boolean: k => store.get(k),
+                set_boolean: (k, v) => store.set(k, v),
+            };
+
+            const spinEvents = [];
+            const spinRow = createIntSpinRow({
+                tracker,
+                settings: fakeSettings,
+                key: 'test-int',
+                title: 'Test Int <raw>',
+                subtitle: 'Subtitle & more',
+                lower: 0,
+                upper: 64,
+                step: 2,
+                pageIncrement: 8,
+                defaultValue: 4,
+                onChanged: v => spinEvents.push(v),
+            });
+            assertEqual(spinRow.use_markup, false);
+            assertEqual(spinRow.digits, 0);
+            assertEqual(spinRow.adjustment.lower, 0);
+            assertEqual(spinRow.adjustment.upper, 64);
+            assertEqual(spinRow.adjustment.step_increment, 2);
+            assertEqual(spinRow.adjustment.page_increment, 8);
+            assertEqual(spinRow.get_value(), 12);
+            spinRow.set_value(20);
+            assertEqual(store.get('test-int'), 20);
+            assertEqual(spinEvents[spinEvents.length - 1], 20);
+
+            const switchEvents = [];
+            const switchRow = createBoundSwitchRow({
+                tracker,
+                settings: fakeSettings,
+                key: 'test-bool',
+                title: 'Test Switch <raw>',
+                subtitle: 'Switch subtitle',
+                onChanged: v => switchEvents.push(v),
+            });
+            assertEqual(switchRow.use_markup, false);
+            assertEqual(switchRow.active, true);
+            switchRow.active = false;
+            assertEqual(store.get('test-bool'), false);
+            assertEqual(switchEvents[switchEvents.length - 1], false);
+
+            tracker.dispose();
         }
     });
 });
