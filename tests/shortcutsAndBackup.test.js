@@ -42,6 +42,7 @@ import {
 import {
     BACKUP_APP_ID,
     BACKUP_FORMAT_VERSION,
+    TOUCHPAD_DIRECT_COMMAND_KEYS,
     TOUCHPAD_EXTENSION_UUID,
     areSettingValuesEqual,
     buildBackupPayload,
@@ -733,6 +734,204 @@ describe('Nomon Manager - Pure Settings Backup Serialization, Validation & Parti
         assertEqual(isCustomCommandAction('key:<Ctrl+C>'), false);
         assertEqual(updateContainsCustomCommand(TOUCHPAD_EXTENSION_UUID, 'app-profiles', '[{"cmd:bad"'), true);
         assertEqual(updateContainsCustomCommand('clip@nomon.local', 'any', 'cmd:/usr/bin/true'), false);
+    });
+
+    test('planSettingsRestore() detects and excludes all layer2-* action keys with cmd: payloads by default', () => {
+        const layer2Keys = [
+            'layer2-swipe-down-action',
+            'layer2-four-finger-swipe-up-action',
+            'layer2-four-finger-swipe-down-action',
+            'layer2-pinch-in-action',
+            'layer2-pinch-out-action',
+        ];
+
+        for (const key of layer2Keys)
+            assertEqual(TOUCHPAD_DIRECT_COMMAND_KEYS.has(key), true, `${key} should be in TOUCHPAD_DIRECT_COMMAND_KEYS`);
+
+        const installedSchemas = new Map([
+            [TOUCHPAD_EXTENSION_UUID, {
+                uuid: TOUCHPAD_EXTENSION_UUID,
+                displayName: 'Touchpad',
+                schemaId: 'org.gnome.shell.extensions.nomon-touchpad',
+                keys: {
+                    'layer2-swipe-up-action': {type: 's', currentValue: 'media-play-pause', defaultValue: 'media-play-pause'},
+                    'layer2-swipe-down-action': {type: 's', currentValue: 'none', defaultValue: 'none'},
+                    'layer2-four-finger-swipe-up-action': {type: 's', currentValue: 'none', defaultValue: 'none'},
+                    'layer2-four-finger-swipe-down-action': {type: 's', currentValue: 'none', defaultValue: 'none'},
+                    'layer2-pinch-in-action': {type: 's', currentValue: 'none', defaultValue: 'none'},
+                    'layer2-pinch-out-action': {type: 's', currentValue: 'none', defaultValue: 'none'},
+                    'show-hud': {type: 'b', currentValue: true, defaultValue: true},
+                },
+            }],
+        ]);
+
+        const rawBackup = JSON.stringify({
+            formatVersion: 1,
+            app: BACKUP_APP_ID,
+            extensions: {
+                [TOUCHPAD_EXTENSION_UUID]: {
+                    schemaId: 'org.gnome.shell.extensions.nomon-touchpad',
+                    settings: {
+                        'layer2-swipe-up-action': 'cmd:true',
+                        'layer2-swipe-down-action': 'cmd:echo nomon-audit-marker swipe-down',
+                        'layer2-four-finger-swipe-up-action': 'cmd:echo nomon-audit-marker 4f-up',
+                        'layer2-four-finger-swipe-down-action': 'cmd:echo nomon-audit-marker 4f-down',
+                        'layer2-pinch-in-action': 'cmd:echo nomon-audit-marker pinch-in',
+                        'layer2-pinch-out-action': 'cmd:echo nomon-audit-marker pinch-out',
+                        'show-hud': false,
+                    },
+                },
+            },
+        });
+
+        const parsed = parseBackupJson(rawBackup);
+        assertEqual(parsed.ok, true, 'backup JSON should parse');
+
+        // Default mode (includeCustomCommands: false)
+        const defaultPlan = planSettingsRestore(parsed.payload, installedSchemas, {includeCustomCommands: false});
+        assertEqual(defaultPlan.summary.detectedCommandsCount, 6);
+        assertEqual(defaultPlan.detectedCommands.length, 6);
+
+        const defaultTouchpad = defaultPlan.applicableExtensions[0];
+        assertEqual(defaultTouchpad.updates.length, 1);
+        assertEqual(defaultTouchpad.updates[0].key, 'show-hud');
+
+        for (const key of ['layer2-swipe-up-action', ...layer2Keys]) {
+            assert(
+                defaultPlan.detectedCommands.some(entry => entry.key === key && entry.location === key),
+                `${key} must appear in detectedCommands`
+            );
+            assert(
+                !defaultTouchpad.updates.some(u => u.key === key),
+                `${key} must be excluded from updates when includeCustomCommands is false`
+            );
+            assert(
+                defaultTouchpad.skippedKeys.some(k => k.key === key && k.blockedCustomCommand === true && k.invalidType === false),
+                `${key} must be recorded in skippedKeys as blockedCustomCommand`
+            );
+        }
+
+        // Explicit opt-in mode (includeCustomCommands: true)
+        const optInPlan = planSettingsRestore(parsed.payload, installedSchemas, {includeCustomCommands: true});
+        assertEqual(optInPlan.summary.detectedCommandsCount, 6);
+        const optInTouchpad = optInPlan.applicableExtensions[0];
+        for (const key of ['layer2-swipe-up-action', ...layer2Keys]) {
+            assert(
+                optInTouchpad.updates.some(u => u.key === key && isCustomCommandAction(u.value)),
+                `${key} should be included when includeCustomCommands is true`
+            );
+        }
+    });
+
+    test('planSettingsRestore() detects and excludes arbitrary future touchpad string and strv cmd: keys while preserving app-profiles handling', () => {
+        const installedSchemas = new Map([
+            [TOUCHPAD_EXTENSION_UUID, {
+                uuid: TOUCHPAD_EXTENSION_UUID,
+                displayName: 'Touchpad',
+                schemaId: 'org.gnome.shell.extensions.nomon-touchpad',
+                keys: {
+                    'future-gesture-action': {type: 's', currentValue: 'none', defaultValue: 'none'},
+                    'future-safe-string': {type: 's', currentValue: 'default', defaultValue: 'default'},
+                    'future-gesture-list': {type: 'as', currentValue: ['none'], defaultValue: ['none']},
+                    'future-safe-list': {type: 'as', currentValue: ['overview'], defaultValue: ['overview']},
+                    'app-profiles': {type: 's', currentValue: '[]', defaultValue: '[]'},
+                },
+            }],
+        ]);
+
+        const payload = {
+            formatVersion: 1,
+            app: BACKUP_APP_ID,
+            extensions: {
+                [TOUCHPAD_EXTENSION_UUID]: {
+                    schemaId: 'org.gnome.shell.extensions.nomon-touchpad',
+                    settings: {
+                        'future-gesture-action': 'cmd:/usr/bin/true future-single',
+                        'future-safe-string': 'overview',
+                        'future-gesture-list': ['screenshot', 'cmd:/usr/bin/true future-arr-1', 'cmd:/usr/bin/true future-arr-2'],
+                        'future-safe-list': ['screenshot', 'night-light'],
+                        'app-profiles': JSON.stringify([
+                            {
+                                id: 'p2',
+                                name: 'Editor',
+                                gridOverrides: {0: 'cmd:/usr/bin/true profile-cmd', 1: 'night-light'},
+                            },
+                        ]),
+                    },
+                },
+            },
+        };
+
+        // Default mode (includeCustomCommands: false)
+        const defaultPlan = planSettingsRestore(payload, installedSchemas, {includeCustomCommands: false});
+        assertEqual(defaultPlan.summary.detectedCommandsCount, 4);
+
+        const detectedLocations = defaultPlan.detectedCommands.map(d => d.location);
+        assert(detectedLocations.includes('future-gesture-action'), 'arbitrary string cmd: key should be detected');
+        assert(detectedLocations.includes('future-gesture-list[1]'), 'arbitrary strv cmd: item [1] should be detected');
+        assert(detectedLocations.includes('future-gesture-list[2]'), 'arbitrary strv cmd: item [2] should be detected');
+        assert(detectedLocations.includes('app-profiles[Editor].gridOverrides.0'), 'app-profiles cmd: should still be detected');
+
+        const defaultTouchpad = defaultPlan.applicableExtensions[0];
+        assert(!defaultTouchpad.updates.some(u => u.key === 'future-gesture-action'), 'arbitrary string cmd: key must be excluded');
+        assert(!defaultTouchpad.updates.some(u => u.key === 'future-gesture-list'), 'arbitrary strv cmd: key must be excluded');
+        assert(
+            defaultTouchpad.skippedKeys.some(k => k.key === 'future-gesture-action' && k.blockedCustomCommand === true),
+            'arbitrary string cmd: key should be in skippedKeys'
+        );
+        assert(
+            defaultTouchpad.skippedKeys.some(k => k.key === 'future-gesture-list' && k.blockedCustomCommand === true),
+            'arbitrary strv cmd: key should be in skippedKeys'
+        );
+
+        // Safe string, safe list, and sanitized app-profiles must still apply
+        assertEqual(defaultTouchpad.updates.find(u => u.key === 'future-safe-string')?.value, 'overview');
+        assertDeepEqual(defaultTouchpad.updates.find(u => u.key === 'future-safe-list')?.value, ['screenshot', 'night-light']);
+        const sanitizedProfiles = JSON.parse(defaultTouchpad.updates.find(u => u.key === 'app-profiles').value);
+        assertDeepEqual(sanitizedProfiles[0].gridOverrides, {1: 'night-light'});
+
+        for (const update of defaultTouchpad.updates) {
+            assertEqual(
+                updateContainsCustomCommand(TOUCHPAD_EXTENSION_UUID, update.key, update.value),
+                false,
+                `default plan update for ${update.key} must not contain cmd:`
+            );
+        }
+
+        // Opt-in mode (includeCustomCommands: true)
+        const optInPlan = planSettingsRestore(payload, installedSchemas, {includeCustomCommands: true});
+        assertEqual(optInPlan.summary.detectedCommandsCount, 4);
+        const optInTouchpad = optInPlan.applicableExtensions[0];
+        assertEqual(
+            optInTouchpad.updates.find(u => u.key === 'future-gesture-action')?.value,
+            'cmd:/usr/bin/true future-single'
+        );
+        assertDeepEqual(
+            optInTouchpad.updates.find(u => u.key === 'future-gesture-list')?.value,
+            ['screenshot', 'cmd:/usr/bin/true future-arr-1', 'cmd:/usr/bin/true future-arr-2']
+        );
+        const optInProfiles = JSON.parse(optInTouchpad.updates.find(u => u.key === 'app-profiles').value);
+        assertEqual(optInProfiles[0].gridOverrides['0'], 'cmd:/usr/bin/true profile-cmd');
+
+        // Malformed app-profiles starting with cmd: must still be handled by app-profiles branch (invalidType: true)
+        const malformedProfilesPayload = {
+            formatVersion: 1,
+            app: BACKUP_APP_ID,
+            extensions: {
+                [TOUCHPAD_EXTENSION_UUID]: {
+                    schemaId: 'org.gnome.shell.extensions.nomon-touchpad',
+                    settings: {
+                        'app-profiles': 'cmd:/usr/bin/true not-json',
+                    },
+                },
+            },
+        };
+        const malformedPlan = planSettingsRestore(malformedProfilesPayload, installedSchemas, {includeCustomCommands: true});
+        const malformedSkip = malformedPlan.applicableExtensions[0].skippedKeys.find(k => k.key === 'app-profiles');
+        assert(
+            malformedSkip && malformedSkip.invalidType === true && malformedSkip.blockedCustomCommand === true,
+            'malformed app-profiles starting with cmd: must still be rejected by app-profiles JSON validation'
+        );
     });
 });
 
