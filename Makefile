@@ -53,7 +53,11 @@ check:
 	@./scripts/check.sh
 
 test:
-	@gjs -m "$(ROOT_DIR)/tests/runner.js"
+	@if [ -z "$$DISPLAY" ] && [ -z "$$WAYLAND_DISPLAY" ] && command -v xvfb-run >/dev/null 2>&1; then \
+		GSETTINGS_BACKEND="$${GSETTINGS_BACKEND:-memory}" xvfb-run -a gjs -m "$(ROOT_DIR)/tests/runner.js"; \
+	else \
+		GSETTINGS_BACKEND="$${GSETTINGS_BACKEND:-memory}" gjs -m "$(ROOT_DIR)/tests/runner.js"; \
+	fi
 
 ui:
 	@gjs -m "$(ROOT_DIR)/tools/manager.js" "$(ROOT_DIR)"
