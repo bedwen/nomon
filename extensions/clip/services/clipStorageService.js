@@ -6,6 +6,7 @@
  * (0700 directories, 0600 files). Zero subprocesses, zero synchronous I/O.
  */
 
+import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
@@ -14,6 +15,10 @@ import {
     findOrphanImageFiles,
     serializeHistory,
 } from '../logic/clipStore.js';
+import {
+    THUMBNAIL_MAX_SIZE,
+    isValidImageFilename,
+} from '../logic/imagePreview.js';
 
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
@@ -41,6 +46,113 @@ function ensureAsyncHelpers() {
 const OWNER_DIR_MODE = 0o700;
 const MAX_HISTORY_FILE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_THUMBNAIL_FILE_BYTES = 512 * 1024;
+
+function closeStreamAsyncQuietly(stream) {
+    if (!stream)
+        return;
+    try {
+        if (!stream.is_closed())
+            stream.close_async(GLib.PRIORITY_DEFAULT, null, () => {});
+    } catch {
+        // Already closed
+    }
+}
+
+function decodeScaledPixbufAsync(imageBytes, maxSize = THUMBNAIL_MAX_SIZE, cancellable = null) {
+    return new Promise((resolve, reject) => {
+        if (cancellable?.is_cancelled()) {
+            reject(new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Thumbnail decode cancelled',
+            }));
+            return;
+        }
+
+        const payload = imageBytes instanceof GLib.Bytes
+            ? imageBytes
+            : new GLib.Bytes(imageBytes);
+        const memStream = Gio.MemoryInputStream.new_from_bytes(payload);
+
+        try {
+            GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
+                memStream,
+                maxSize,
+                maxSize,
+                true,
+                cancellable ?? null,
+                (_source, res) => {
+                    let pixbuf = null;
+                    let error = null;
+                    try {
+                        pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(res);
+                    } catch (err) {
+                        error = err;
+                    }
+                    closeStreamAsyncQuietly(memStream);
+                    if (error)
+                        reject(error);
+                    else
+                        resolve(pixbuf);
+                }
+            );
+        } catch (err) {
+            closeStreamAsyncQuietly(memStream);
+            reject(err);
+        }
+    });
+}
+
+function encodePixbufToPngBytesAsync(pixbuf, cancellable = null) {
+    return new Promise((resolve, reject) => {
+        if (cancellable?.is_cancelled()) {
+            reject(new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Thumbnail encode cancelled',
+            }));
+            return;
+        }
+
+        const outStream = Gio.MemoryOutputStream.new_resizable();
+        try {
+            pixbuf.save_to_streamv_async(
+                outStream,
+                'png',
+                [],
+                [],
+                cancellable ?? null,
+                (_source, res) => {
+                    let saved = false;
+                    let error = null;
+                    try {
+                        saved = GdkPixbuf.Pixbuf.save_to_stream_finish(res);
+                    } catch (err) {
+                        error = err;
+                    }
+
+                    if (error || !saved) {
+                        closeStreamAsyncQuietly(outStream);
+                        reject(error ?? new Error('Failed to encode PNG thumbnail'));
+                        return;
+                    }
+
+                    outStream.close_async(GLib.PRIORITY_DEFAULT, cancellable ?? null, (stream, closeRes) => {
+                        try {
+                            stream.close_finish(closeRes);
+                            const bytes = stream.steal_as_bytes();
+                            resolve(bytes);
+                        } catch (closeErr) {
+                            reject(closeErr);
+                        }
+                    });
+                }
+            );
+        } catch (err) {
+            closeStreamAsyncQuietly(outStream);
+            reject(err);
+        }
+    });
+}
 
 export class ClipStorageService {
     /**
@@ -53,11 +165,17 @@ export class ClipStorageService {
             ? baseDir
             : GLib.build_filenamev([dataDir, 'nomon-clip']);
         this._imagesDir = GLib.build_filenamev([this._baseDir, 'images']);
+        this._thumbsDir = GLib.build_filenamev([this._baseDir, 'thumbs']);
         this._historyPath = GLib.build_filenamev([this._baseDir, 'history.json']);
+        this._inFlightThumbs = new Map();
     }
 
     get imagesDir() {
         return this._imagesDir;
+    }
+
+    get thumbsDir() {
+        return this._thumbsDir;
     }
 
     get historyPath() {
@@ -73,10 +191,12 @@ export class ClipStorageService {
         const {ensureDirectoryAsync} = await ensureAsyncHelpers();
         await ensureDirectoryAsync(this._baseDir, cancellable, OWNER_DIR_MODE);
         await ensureDirectoryAsync(this._imagesDir, cancellable, OWNER_DIR_MODE);
+        await ensureDirectoryAsync(this._thumbsDir, cancellable, OWNER_DIR_MODE);
 
         const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
         const imagesDirSafe = baseDirSafe && await this._isRealDirectoryAsync(this._imagesDir, cancellable);
-        if (!baseDirSafe || !imagesDirSafe) {
+        const thumbsDirSafe = imagesDirSafe && await this._isRealDirectoryAsync(this._thumbsDir, cancellable);
+        if (!baseDirSafe || !imagesDirSafe || !thumbsDirSafe) {
             throw new Gio.IOErrorEnum({
                 code: Gio.IOErrorEnum.PERMISSION_DENIED,
                 message: 'Refusing to write inside symlinked Clip storage directory',
@@ -85,17 +205,27 @@ export class ClipStorageService {
     }
 
     /**
-     * Resolves a safe image thumbnail path inside `images/`.
+     * Resolves a safe full-resolution image path inside `images/`.
      *
      * @param {string} imageFile
      * @returns {string|null}
      */
     getImagePath(imageFile) {
-        if (typeof imageFile !== 'string' || !imageFile)
+        if (!isValidImageFilename(imageFile))
             return null;
-        if (imageFile.includes('/') || imageFile.includes('..') || imageFile.includes('\0'))
+        return GLib.build_filenamev([this._imagesDir, imageFile.trim()]);
+    }
+
+    /**
+     * Resolves a safe 68x68px PNG thumbnail path inside `thumbs/`.
+     *
+     * @param {string} imageFile
+     * @returns {string|null}
+     */
+    getThumbPath(imageFile) {
+        if (!isValidImageFilename(imageFile))
             return null;
-        return GLib.build_filenamev([this._imagesDir, imageFile]);
+        return GLib.build_filenamev([this._thumbsDir, imageFile.trim()]);
     }
 
     /**
@@ -154,6 +284,101 @@ export class ClipStorageService {
     }
 
     /**
+     * Decodes and scales raw PNG bytes asynchronously to at most 68x68px via
+     * GdkPixbuf and writes the resulting PNG thumbnail atomically to `thumbs/`
+     * with PRIVATE (0600) permissions.
+     *
+     * @param {string} filename
+     * @param {GLib.Bytes|Uint8Array} imageBytes
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<string|null>} Resolved thumbnail file path on success, or null.
+     */
+    async saveThumbnailFromBytes(filename, imageBytes, cancellable = null) {
+        const targetPath = this.getThumbPath(filename);
+        if (!targetPath || !imageBytes || cancellable?.is_cancelled())
+            return null;
+
+        await this._ensureDirs(cancellable);
+        if (cancellable?.is_cancelled())
+            return null;
+
+        const pixbuf = await decodeScaledPixbufAsync(imageBytes, THUMBNAIL_MAX_SIZE, cancellable);
+        if (!pixbuf || cancellable?.is_cancelled())
+            return null;
+
+        const pngBytes = await encodePixbufToPngBytesAsync(pixbuf, cancellable);
+        if (!pngBytes || pngBytes.get_size() <= 0 || cancellable?.is_cancelled())
+            return null;
+
+        const {writeBytesFile} = await ensureAsyncHelpers();
+        await writeBytesFile(targetPath, pngBytes, cancellable, {privateOnly: true});
+        return targetPath;
+    }
+
+    /**
+     * Ensures a 68x68px PNG thumbnail exists under `thumbs/` for `imageFile`.
+     * Returns the existing thumbnail path if already present, or asynchronously
+     * generates it on-demand from `images/<imageFile>` without blocking the
+     * main thread. Returns null safely on missing/corrupt files, symlinked
+     * directories, or cancellation.
+     *
+     * @param {string} imageFile
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @param {object} [options]
+     * @param {number} [options.maxImageBytes=DEFAULT_MAX_IMAGE_BYTES]
+     * @returns {Promise<string|null>}
+     */
+    async ensureThumbnail(imageFile, cancellable = null, {maxImageBytes = DEFAULT_MAX_IMAGE_BYTES} = {}) {
+        const thumbPath = this.getThumbPath(imageFile);
+        if (!thumbPath || cancellable?.is_cancelled())
+            return null;
+
+        const cleanName = imageFile.trim();
+        try {
+            const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
+            if (!baseDirSafe || cancellable?.is_cancelled())
+                return null;
+
+            const thumbsDirSafe = await this._isRealDirectoryAsync(this._thumbsDir, cancellable);
+            if (cancellable?.is_cancelled())
+                return null;
+
+            if (thumbsDirSafe) {
+                const {isSafeRegularFileAsync} = await ensureAsyncHelpers();
+                const exists = await isSafeRegularFileAsync(thumbPath, MAX_THUMBNAIL_FILE_BYTES, cancellable);
+                if (cancellable?.is_cancelled())
+                    return null;
+                if (exists)
+                    return thumbPath;
+            }
+
+            let pending = this._inFlightThumbs.get(cleanName);
+            if (!pending) {
+                pending = (async () => {
+                    try {
+                        const rawBytes = await this.loadImageBytes(cleanName, null, maxImageBytes);
+                        if (!rawBytes)
+                            return null;
+                        return await this.saveThumbnailFromBytes(cleanName, rawBytes, null);
+                    } catch {
+                        return null;
+                    } finally {
+                        this._inFlightThumbs.delete(cleanName);
+                    }
+                })();
+                this._inFlightThumbs.set(cleanName, pending);
+            }
+
+            const resultPath = await pending;
+            if (cancellable?.is_cancelled())
+                return null;
+            return resultPath;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
      * Reads a persisted PNG image back as GLib.Bytes asynchronously after
      * verifying it is a non-symlink regular file within `maxBytes`.
      *
@@ -208,8 +433,9 @@ export class ClipStorageService {
     }
 
     /**
-     * Deletes one or more persisted image thumbnail files asynchronously after
-     * verifying storage directories and each target are non-symlink regular files.
+     * Deletes one or more persisted full-resolution image files and their
+     * corresponding thumbnails asynchronously after verifying storage
+     * directories and each target are non-symlink regular files.
      *
      * @param {string[]} filenames
      * @param {Gio.Cancellable|null} [cancellable=null]
@@ -219,12 +445,17 @@ export class ClipStorageService {
         if (!Array.isArray(filenames) || filenames.length === 0 || cancellable?.is_cancelled())
             return [];
 
+        let imagesDirSafe = false;
+        let thumbsDirSafe = false;
         try {
             const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
             if (!baseDirSafe || cancellable?.is_cancelled())
                 return [];
-            const imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
-            if (!imagesDirSafe || cancellable?.is_cancelled())
+            imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+            if (cancellable?.is_cancelled())
+                return [];
+            thumbsDirSafe = await this._isRealDirectoryAsync(this._thumbsDir, cancellable);
+            if ((!imagesDirSafe && !thumbsDirSafe) || cancellable?.is_cancelled())
                 return [];
         } catch {
             return [];
@@ -235,24 +466,41 @@ export class ClipStorageService {
         for (const name of filenames) {
             if (cancellable?.is_cancelled())
                 return deleted;
-            const targetPath = this.getImagePath(name);
-            if (!targetPath)
-                continue;
-            try {
-                const file = Gio.File.new_for_path(targetPath);
-                if (await deleteFileNoFollowAsync(file, cancellable))
-                    deleted.push(name);
-            } catch {
-                // Already removed or cancelled
+            let removedAny = false;
+            if (imagesDirSafe) {
+                const targetPath = this.getImagePath(name);
+                if (targetPath) {
+                    try {
+                        const file = Gio.File.new_for_path(targetPath);
+                        if (await deleteFileNoFollowAsync(file, cancellable))
+                            removedAny = true;
+                    } catch {
+                        // Already removed or cancelled
+                    }
+                }
             }
+            if (thumbsDirSafe && !cancellable?.is_cancelled()) {
+                const thumbPath = this.getThumbPath(name);
+                if (thumbPath) {
+                    try {
+                        const thumbFile = Gio.File.new_for_path(thumbPath);
+                        if (await deleteFileNoFollowAsync(thumbFile, cancellable))
+                            removedAny = true;
+                    } catch {
+                        // Already removed or cancelled
+                    }
+                }
+            }
+            if (removedAny)
+                deleted.push(name);
         }
         return deleted;
     }
 
     /**
-     * Scans `images/` asynchronously and removes any `.png` files that are no
-     * longer referenced by any entry in `activeItems`, only when both storage
-     * directories are real non-symlink directories.
+     * Scans `images/` and `thumbs/` asynchronously and removes any `.png` files
+     * that are no longer referenced by any entry in `activeItems`, only when
+     * the corresponding storage directories are real non-symlink directories.
      *
      * @param {Array<object>} [activeItems=[]]
      * @param {Gio.Cancellable|null} [cancellable=null]
@@ -262,29 +510,52 @@ export class ClipStorageService {
         if (cancellable?.is_cancelled())
             return [];
 
+        let imagesDirSafe = false;
+        let thumbsDirSafe = false;
         try {
             const baseDirSafe = await this._isRealDirectoryAsync(this._baseDir, cancellable);
             if (!baseDirSafe || cancellable?.is_cancelled())
                 return [];
-            const imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
-            if (!imagesDirSafe || cancellable?.is_cancelled())
+            imagesDirSafe = await this._isRealDirectoryAsync(this._imagesDir, cancellable);
+            if (cancellable?.is_cancelled())
+                return [];
+            thumbsDirSafe = await this._isRealDirectoryAsync(this._thumbsDir, cancellable);
+            if ((!imagesDirSafe && !thumbsDirSafe) || cancellable?.is_cancelled())
                 return [];
         } catch {
             return [];
         }
 
-        let entries;
-        try {
-            const {listDirectory} = await ensureAsyncHelpers();
-            entries = await listDirectory(this._imagesDir, cancellable);
-        } catch {
-            return [];
+        const {listDirectory} = await ensureAsyncHelpers();
+        const orphanSet = new Set();
+
+        if (imagesDirSafe) {
+            try {
+                const entries = await listDirectory(this._imagesDir, cancellable);
+                for (const orphan of findOrphanImageFiles(entries, activeItems))
+                    orphanSet.add(orphan);
+            } catch {
+                // Ignore transient listing error
+            }
         }
 
         if (cancellable?.is_cancelled())
             return [];
 
-        const orphans = findOrphanImageFiles(entries, activeItems);
+        if (thumbsDirSafe) {
+            try {
+                const thumbEntries = await listDirectory(this._thumbsDir, cancellable);
+                for (const orphan of findOrphanImageFiles(thumbEntries, activeItems))
+                    orphanSet.add(orphan);
+            } catch {
+                // Ignore transient listing error
+            }
+        }
+
+        if (cancellable?.is_cancelled())
+            return [];
+
+        const orphans = Array.from(orphanSet);
         if (orphans.length > 0)
             return this.deleteImages(orphans, cancellable);
 

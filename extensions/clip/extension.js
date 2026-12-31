@@ -168,6 +168,10 @@ export default class NomonClipExtension extends Extension {
                     Main.notify('Nomon Clip', 'Nomon Shelf is not available.');
             },
             resolveImagePath: imageFile => storage.getImagePath(imageFile),
+            resolveThumbPath: imageFile => storage.getThumbPath(imageFile),
+            ensureThumbnail: (imageFile, cancellable) => storage.ensureThumbnail(imageFile, cancellable, {
+                maxImageBytes: this._settings.get_int('max-image-bytes'),
+            }),
             onToggleIncognito: () => {
                 const next = !this._settings.get_boolean('incognito-mode');
                 this._settings.set_boolean('incognito-mode', next);

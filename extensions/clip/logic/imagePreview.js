@@ -7,6 +7,8 @@
 
 import {parseColorLiteral} from './clipClassifier.js';
 
+export const THUMBNAIL_MAX_SIZE = 68;
+
 export const KIND_ICONS = Object.freeze({
     text: 'text-x-generic-symbolic',
     code: 'utilities-terminal-symbolic',
@@ -15,6 +17,96 @@ export const KIND_ICONS = Object.freeze({
     files: 'folder-documents-symbolic',
     image: 'image-x-generic-symbolic',
 });
+
+/**
+ * Validates that a persisted image filename is a plain single-segment basename
+ * without path separators, parent traversal, or NUL bytes.
+ *
+ * @param {unknown} filename
+ * @returns {boolean}
+ */
+export function isValidImageFilename(filename) {
+    if (typeof filename !== 'string')
+        return false;
+
+    const trimmed = filename.trim();
+    if (!trimmed)
+        return false;
+
+    if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..') || trimmed.includes('\0'))
+        return false;
+
+    return true;
+}
+
+/**
+ * Resolves the thumbnail or fallback image path for a clipboard image filename
+ * without performing any synchronous disk I/O.
+ *
+ * @param {unknown} imageFile
+ * @param {object} [options]
+ * @param {(imageFile: string) => (string|null)} [options.resolveThumbPath]
+ * @param {(imageFile: string) => (string|null)} [options.resolveImagePath]
+ * @returns {{path: string|null, thumbPath: string|null, fullPath: string|null, isThumbnail: boolean}}
+ */
+export function resolveThumbnailPath(imageFile, {resolveThumbPath, resolveImagePath} = {}) {
+    if (!isValidImageFilename(imageFile)) {
+        return {
+            path: null,
+            thumbPath: null,
+            fullPath: null,
+            isThumbnail: false,
+        };
+    }
+
+    const cleanName = imageFile.trim();
+    let thumbPath = null;
+    if (typeof resolveThumbPath === 'function') {
+        try {
+            const candidate = resolveThumbPath(cleanName);
+            if (isValidLocalImagePath(candidate))
+                thumbPath = candidate.trim();
+        } catch {
+            thumbPath = null;
+        }
+    }
+
+    let fullPath = null;
+    if (typeof resolveImagePath === 'function') {
+        try {
+            const candidate = resolveImagePath(cleanName);
+            if (isValidLocalImagePath(candidate))
+                fullPath = candidate.trim();
+        } catch {
+            fullPath = null;
+        }
+    }
+
+    if (thumbPath) {
+        return {
+            path: thumbPath,
+            thumbPath,
+            fullPath,
+            isThumbnail: true,
+        };
+    }
+
+    if (fullPath) {
+        return {
+            path: fullPath,
+            thumbPath: null,
+            fullPath,
+            isThumbnail: false,
+        };
+    }
+
+    return {
+        path: null,
+        thumbPath: null,
+        fullPath: null,
+        isThumbnail: false,
+    };
+}
 
 /**
  * Validates that a candidate local image path is an absolute POSIX path
@@ -83,13 +175,14 @@ export function buildImageThumbnailStyle(fileUri) {
  *
  * @param {object|null|undefined} item
  * @param {object} [options]
+ * @param {(imageFile: string) => (string|null)} [options.resolveThumbPath]
  * @param {(imageFile: string) => (string|null)} [options.resolveImagePath]
  * @param {(imagePath: string) => (string|null)} [options.pathToFileUri]
  * @returns {{type: 'color', colorValue: string}
- *   | {type: 'image', imagePath: string, uri: string, style: string}
+ *   | {type: 'image', imagePath: string, uri: string, style: string, isThumbnail: boolean}
  *   | {type: 'icon', iconName: string}}
  */
-export function resolveItemPreviewModel(item, {resolveImagePath, pathToFileUri} = {}) {
+export function resolveItemPreviewModel(item, {resolveThumbPath, resolveImagePath, pathToFileUri} = {}) {
     if (item?.kind === 'color' && typeof item.colorValue === 'string') {
         const safeColor = parseColorLiteral(item.colorValue.trim());
         if (safeColor) {
@@ -102,10 +195,17 @@ export function resolveItemPreviewModel(item, {resolveImagePath, pathToFileUri} 
 
     if (item?.kind === 'image') {
         let candidatePath = null;
-        if (typeof item.imagePath === 'string' && item.imagePath.trim())
+        let isThumbnail = false;
+        if (typeof item.imagePath === 'string' && item.imagePath.trim()) {
             candidatePath = item.imagePath.trim();
-        else if (typeof item.imageFile === 'string' && item.imageFile.trim() && typeof resolveImagePath === 'function')
-            candidatePath = resolveImagePath(item.imageFile.trim());
+        } else if (typeof item.imageFile === 'string' && item.imageFile.trim()) {
+            const resolved = resolveThumbnailPath(item.imageFile.trim(), {
+                resolveThumbPath,
+                resolveImagePath,
+            });
+            candidatePath = resolved.path;
+            isThumbnail = resolved.isThumbnail;
+        }
 
         if (isValidLocalImagePath(candidatePath) && typeof pathToFileUri === 'function') {
             const normalizedPath = candidatePath.trim();
@@ -122,6 +222,7 @@ export function resolveItemPreviewModel(item, {resolveImagePath, pathToFileUri} 
                     imagePath: normalizedPath,
                     uri: sanitizeCssUrl(rawUri),
                     style,
+                    isThumbnail,
                 };
             }
         }
