@@ -1422,8 +1422,8 @@ describe('Salah Extension: Adaptive Refresh Timer & Deduplicated Emissions', () 
 
 describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
     const baseCalcConfig = {
-        latitude: 41.0082,
-        longitude: 28.9784,
+        latitude: 51.5074,
+        longitude: -0.1278,
         elevationMeters: 0,
         method: 'MWL',
         madhab: 'STANDARD',
@@ -1448,7 +1448,7 @@ describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
                 month: c.month,
                 calcConfig: baseCalcConfig,
                 clockFormat: '24h',
-                getTimezoneOffsetMinutes: () => 180,
+                getTimezoneOffsetMinutes: () => 0,
             });
             assertEqual(rows.length, c.expectedDays, `row count for ${c.label}`);
             assertEqual(rows[0].day, 1);
@@ -1539,7 +1539,7 @@ describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
             month: 1,
             calcConfig: baseCalcConfig,
             clockFormat: '24h',
-            getTimezoneOffsetMinutes: () => 180,
+            getTimezoneOffsetMinutes: () => 0,
         });
 
         const csv = serializeTimetableCsv(rows);
@@ -1594,11 +1594,11 @@ describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
             month: 2,
             calcConfig: baseCalcConfig,
             clockFormat: '24h',
-            getTimezoneOffsetMinutes: () => 180,
+            getTimezoneOffsetMinutes: () => 0,
         });
 
         const ics = serializeTimetableIcs(rows, {
-            timeZone: 'Europe/Istanbul',
+            timeZone: 'Europe/London',
             prodId: '-//Nomon//Nomon Salah Test//EN',
             dtStamp: '20260101T000000Z',
         });
@@ -1609,7 +1609,7 @@ describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
         assert(ics.endsWith('END:VCALENDAR\r\n'), 'ICS must end with END:VCALENDAR\\r\\n');
         assert(ics.includes('VERSION:2.0\r\n'), 'ICS must include VERSION:2.0');
         assert(ics.includes('PRODID:-//Nomon//Nomon Salah Test//EN\r\n'), 'ICS must include PRODID');
-        assert(ics.includes('X-WR-TIMEZONE:Europe/Istanbul\r\n'), 'ICS must include X-WR-TIMEZONE when provided');
+        assert(ics.includes('X-WR-TIMEZONE:Europe/London\r\n'), 'ICS must include X-WR-TIMEZONE when provided');
 
         const eventCount = (ics.match(/BEGIN:VEVENT\r\n/g) || []).length;
         const endEventCount = (ics.match(/END:VEVENT\r\n/g) || []).length;
@@ -1625,7 +1625,7 @@ describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
 
         // Re-running with same inputs yields byte-for-byte identical output
         const icsRepeat = serializeTimetableIcs(rows, {
-            timeZone: 'Europe/Istanbul',
+            timeZone: 'Europe/London',
             prodId: '-//Nomon//Nomon Salah Test//EN',
             dtStamp: '20260101T000000Z',
         });
