@@ -5,7 +5,7 @@
  * filters, incognito pause, pinning, deletion, and roving-tabindex navigation.
  */
 
-import {replaceWithSvgMarkup} from './domHelpers.js?v=16';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=17';
 
 function kindIconSvg(kind) {
     if (kind === 'link')
@@ -25,6 +25,9 @@ export function createClipPaletteController({state, initialEntries, elements, sh
     } = elements;
 
     let clipEntries = initialEntries.map(entry => ({...entry}));
+    const clipRowMap = new Map();
+    let currentFiltered = [];
+    let emptyEl = null;
 
     function renderClipList(options = {}) {
         const {focusTarget = null} = options;
@@ -38,39 +41,31 @@ export function createClipPaletteController({state, initialEntries, elements, sh
                 return false;
             return true;
         });
+        currentFiltered = filtered;
 
-        clipList.textContent = '';
-        if (filtered.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'clip-empty';
-            const hasFilter = state.clipFilter !== 'all' || q.length > 0;
-            empty.textContent = hasFilter ? 'No matching entries' : 'No clipboard entries yet';
-            clipList.appendChild(empty);
-            if (focusTarget)
-                clipSearchInput.focus();
-            return;
-        }
-
-        const activeId = filtered.some(item => item.id === state.selectedClipId)
-            ? state.selectedClipId
-            : filtered[0].id;
-
-        const togglePin = (item, index, nextFocusTarget) => {
+        const togglePin = (item, nextFocusTarget) => {
+            const index = currentFiltered.findIndex(e => e.id === item.id);
             item.pinned = !item.pinned;
             item.meta = item.pinned
                 ? `Pinned · ${item.meta.replace(/^Pinned · /, '')}`
                 : item.meta.replace(/^Pinned · /, '');
             let target = nextFocusTarget;
             if (target && state.clipFilter === 'pinned' && !item.pinned) {
-                const adjacent = filtered[index + 1] || filtered[index - 1] || null;
+                const adjacent = currentFiltered[index + 1] || currentFiltered[index - 1] || null;
                 target = adjacent ? {kind: 'select', id: adjacent.id} : {kind: 'search'};
             }
             renderClipList(target ? {focusTarget: target} : {});
         };
 
-        const removeItem = (item, index, restoreFocus) => {
-            const adjacent = filtered[index + 1] || filtered[index - 1] || null;
+        const removeItem = (item, restoreFocus) => {
+            const index = currentFiltered.findIndex(e => e.id === item.id);
+            const adjacent = currentFiltered[index + 1] || currentFiltered[index - 1] || null;
             clipEntries = clipEntries.filter(e => e.id !== item.id);
+            const cached = clipRowMap.get(item.id);
+            if (cached) {
+                cached.row.remove();
+                clipRowMap.delete(item.id);
+            }
             if (state.selectedClipId === item.id)
                 state.selectedClipId = adjacent ? adjacent.id : null;
             const nextFocus = restoreFocus
@@ -79,168 +74,232 @@ export function createClipPaletteController({state, initialEntries, elements, sh
             renderClipList(nextFocus ? {focusTarget: nextFocus} : {});
         };
 
+        if (filtered.length === 0) {
+            for (const entry of clipRowMap.values()) {
+                if (entry.row.parentNode === clipList)
+                    entry.row.remove();
+            }
+            if (!emptyEl) {
+                emptyEl = document.createElement('div');
+                emptyEl.className = 'clip-empty';
+            }
+            const hasFilter = state.clipFilter !== 'all' || q.length > 0;
+            emptyEl.textContent = hasFilter ? 'No matching entries' : 'No clipboard entries yet';
+            if (emptyEl.parentNode !== clipList)
+                clipList.appendChild(emptyEl);
+            if (focusTarget)
+                clipSearchInput.focus();
+            return;
+        }
+
+        if (emptyEl && emptyEl.parentNode === clipList)
+            emptyEl.remove();
+
+        const visibleIds = new Set(filtered.map(item => item.id));
+        const liveEntryIds = new Set(clipEntries.map(item => item.id));
+        for (const [id, cached] of clipRowMap.entries()) {
+            if (!liveEntryIds.has(id)) {
+                cached.row.remove();
+                clipRowMap.delete(id);
+            } else if (!visibleIds.has(id) && cached.row.parentNode === clipList) {
+                cached.row.remove();
+            }
+        }
+
+        const activeId = filtered.some(item => item.id === state.selectedClipId)
+            ? state.selectedClipId
+            : filtered[0].id;
+
         let focusEl = null;
 
         filtered.forEach((item, index) => {
             const isSelected = item.id === state.selectedClipId;
-            const row = document.createElement('div');
-            row.className = `clip-row${isSelected ? ' is-selected' : ''}`;
-            row.setAttribute('role', 'listitem');
+            let cached = clipRowMap.get(item.id);
 
-            const selectBtn = document.createElement('button');
-            selectBtn.type = 'button';
-            selectBtn.className = 'clip-row-select';
-            selectBtn.setAttribute('aria-pressed', String(isSelected));
-            selectBtn.setAttribute('tabindex', item.id === activeId ? '0' : '-1');
-            selectBtn.dataset.clipId = String(item.id);
+            if (!cached) {
+                const row = document.createElement('div');
+                row.className = 'clip-row';
+                row.setAttribute('role', 'listitem');
+                row.dataset.clipRowId = String(item.id);
 
-            if (index < 9) {
+                const selectBtn = document.createElement('button');
+                selectBtn.type = 'button';
+                selectBtn.className = 'clip-row-select';
+                selectBtn.dataset.clipId = String(item.id);
+
                 const badge = document.createElement('span');
                 badge.className = 'clip-num-badge';
                 badge.setAttribute('aria-hidden', 'true');
-                badge.title = `Ctrl+${index + 1} to quick-select`;
-                badge.textContent = String(index + 1);
                 selectBtn.appendChild(badge);
-            }
 
-            if (item.kind === 'color') {
-                const swatch = document.createElement('span');
-                swatch.className = 'clip-swatch';
-                swatch.style.backgroundColor = item.color;
-                selectBtn.appendChild(swatch);
-            } else if (item.kind === 'image') {
-                const thumb = document.createElement('span');
-                thumb.className = 'clip-thumb';
-                thumb.setAttribute('aria-hidden', 'true');
-                selectBtn.appendChild(thumb);
-            } else {
-                const icon = document.createElement('span');
-                icon.className = 'clip-lead-icon';
-                replaceWithSvgMarkup(icon, kindIconSvg(item.kind));
-                selectBtn.appendChild(icon);
-            }
-
-            const textWrap = document.createElement('span');
-            textWrap.className = 'clip-text';
-            const preview = document.createElement('span');
-            preview.className = 'clip-preview';
-            preview.textContent = item.text;
-            const meta = document.createElement('span');
-            meta.className = 'clip-meta';
-            meta.textContent = item.meta;
-            textWrap.appendChild(preview);
-            textWrap.appendChild(meta);
-            selectBtn.appendChild(textWrap);
-
-            selectBtn.addEventListener('click', event => {
-                event.stopPropagation();
-                const isKeyboard = event.detail === 0;
-                state.selectedClipId = item.id;
-                renderClipList(isKeyboard ? {focusTarget: {kind: 'select', id: item.id}} : {});
-                showToast(`Copied "${item.text}"`);
-            });
-            selectBtn.addEventListener('keydown', event => {
-                let nextIndex = -1;
-                if (event.key === 'ArrowDown')
-                    nextIndex = (index + 1) % filtered.length;
-                else if (event.key === 'ArrowUp')
-                    nextIndex = (index - 1 + filtered.length) % filtered.length;
-                else if (event.key === 'Home')
-                    nextIndex = 0;
-                else if (event.key === 'End')
-                    nextIndex = filtered.length - 1;
-
-                if (nextIndex >= 0) {
-                    event.preventDefault();
-                    const nextItem = filtered[nextIndex];
-                    state.selectedClipId = nextItem.id;
-                    renderClipList({focusTarget: {kind: 'select', id: nextItem.id}});
-                    return;
+                if (item.kind === 'color') {
+                    const swatch = document.createElement('span');
+                    swatch.className = 'clip-swatch';
+                    swatch.style.backgroundColor = item.color;
+                    selectBtn.appendChild(swatch);
+                } else if (item.kind === 'image') {
+                    const thumb = document.createElement('span');
+                    thumb.className = 'clip-thumb';
+                    thumb.setAttribute('aria-hidden', 'true');
+                    selectBtn.appendChild(thumb);
+                } else {
+                    const icon = document.createElement('span');
+                    icon.className = 'clip-lead-icon';
+                    replaceWithSvgMarkup(icon, kindIconSvg(item.kind));
+                    selectBtn.appendChild(icon);
                 }
 
-                if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
+                const textWrap = document.createElement('span');
+                textWrap.className = 'clip-text';
+                const preview = document.createElement('span');
+                preview.className = 'clip-preview';
+                preview.textContent = item.text;
+                const meta = document.createElement('span');
+                meta.className = 'clip-meta';
+                meta.textContent = item.meta;
+                textWrap.appendChild(preview);
+                textWrap.appendChild(meta);
+                selectBtn.appendChild(textWrap);
+
+                selectBtn.addEventListener('click', event => {
+                    event.stopPropagation();
+                    const isKeyboard = event.detail === 0;
                     state.selectedClipId = item.id;
-                    renderClipList({focusTarget: {kind: 'select', id: item.id}});
+                    renderClipList(isKeyboard ? {focusTarget: {kind: 'select', id: item.id}} : {});
                     showToast(`Copied "${item.text}"`);
-                    return;
-                }
+                });
+                selectBtn.addEventListener('keydown', event => {
+                    const currentIndex = currentFiltered.findIndex(e => e.id === item.id);
+                    if (currentIndex < 0)
+                        return;
+                    let nextIndex = -1;
+                    if (event.key === 'ArrowDown')
+                        nextIndex = (currentIndex + 1) % currentFiltered.length;
+                    else if (event.key === 'ArrowUp')
+                        nextIndex = (currentIndex - 1 + currentFiltered.length) % currentFiltered.length;
+                    else if (event.key === 'Home')
+                        nextIndex = 0;
+                    else if (event.key === 'End')
+                        nextIndex = currentFiltered.length - 1;
 
-                if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'p') {
-                    event.preventDefault();
-                    state.selectedClipId = item.id;
-                    togglePin(item, index, {kind: 'select', id: item.id});
-                    return;
-                }
-
-                if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Delete') {
-                    event.preventDefault();
-                    removeItem(item, index, true);
-                    return;
-                }
-
-                if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[1-9]$/.test(event.key)) {
-                    const targetItem = filtered[Number(event.key) - 1];
-                    if (targetItem) {
+                    if (nextIndex >= 0) {
                         event.preventDefault();
-                        state.selectedClipId = targetItem.id;
-                        renderClipList({focusTarget: {kind: 'select', id: targetItem.id}});
-                        showToast(`Copied "${targetItem.text}"`);
+                        const nextItem = currentFiltered[nextIndex];
+                        state.selectedClipId = nextItem.id;
+                        renderClipList({focusTarget: {kind: 'select', id: nextItem.id}});
+                        return;
                     }
-                }
-            });
-            row.appendChild(selectBtn);
 
-            const pinBtn = document.createElement('button');
-            pinBtn.type = 'button';
-            pinBtn.className = `clip-row-btn${item.pinned ? ' is-pinned' : ''}`;
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        state.selectedClipId = item.id;
+                        renderClipList({focusTarget: {kind: 'select', id: item.id}});
+                        showToast(`Copied "${item.text}"`);
+                        return;
+                    }
+
+                    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'p') {
+                        event.preventDefault();
+                        state.selectedClipId = item.id;
+                        togglePin(item, {kind: 'select', id: item.id});
+                        return;
+                    }
+
+                    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Delete') {
+                        event.preventDefault();
+                        removeItem(item, true);
+                        return;
+                    }
+
+                    if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[1-9]$/.test(event.key)) {
+                        const targetItem = currentFiltered[Number(event.key) - 1];
+                        if (targetItem) {
+                            event.preventDefault();
+                            state.selectedClipId = targetItem.id;
+                            renderClipList({focusTarget: {kind: 'select', id: targetItem.id}});
+                            showToast(`Copied "${targetItem.text}"`);
+                        }
+                    }
+                });
+                row.appendChild(selectBtn);
+
+                const pinBtn = document.createElement('button');
+                pinBtn.type = 'button';
+                pinBtn.className = 'clip-row-btn';
+                replaceWithSvgMarkup(pinBtn, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9.5 2.5l4 4-3 1-3 3-1 3-3-3 3-1 3-3z"/></svg>');
+                pinBtn.addEventListener('click', event => {
+                    event.stopPropagation();
+                    const isKeyboard = event.detail === 0;
+                    togglePin(item, isKeyboard ? {kind: 'pin', id: item.id} : null);
+                });
+                row.appendChild(pinBtn);
+
+                if (item.kind === 'image') {
+                    const expBtn = document.createElement('button');
+                    expBtn.type = 'button';
+                    expBtn.className = 'clip-row-btn';
+                    expBtn.title = 'Export image';
+                    expBtn.setAttribute('aria-label', 'Export image');
+                    replaceWithSvgMarkup(expBtn, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 12.5h11"/></svg>');
+                    expBtn.addEventListener('click', event => {
+                        event.stopPropagation();
+                        showToast(`Exported ${item.text}`);
+                    });
+                    row.appendChild(expBtn);
+                }
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'clip-row-btn';
+                delBtn.title = 'Delete';
+                delBtn.setAttribute('aria-label', 'Delete entry');
+                delBtn.textContent = '×';
+                delBtn.addEventListener('click', event => {
+                    event.stopPropagation();
+                    const isKeyboard = event.detail === 0;
+                    removeItem(item, isKeyboard);
+                });
+                row.appendChild(delBtn);
+
+                row.addEventListener('click', event => {
+                    if (event.target !== row)
+                        return;
+                    state.selectedClipId = item.id;
+                    renderClipList();
+                    showToast(`Copied "${item.text}"`);
+                });
+
+                cached = {row, selectBtn, badge, preview, meta, pinBtn};
+                clipRowMap.set(item.id, cached);
+            }
+
+            const {row, selectBtn, badge, preview, meta, pinBtn} = cached;
+            row.classList.toggle('is-selected', isSelected);
+            selectBtn.setAttribute('aria-pressed', String(isSelected));
+            selectBtn.setAttribute('tabindex', item.id === activeId ? '0' : '-1');
+
+            if (index < 9) {
+                badge.hidden = false;
+                const badgeNum = String(index + 1);
+                if (badge.textContent !== badgeNum)
+                    badge.textContent = badgeNum;
+                badge.title = `Ctrl+${index + 1} to quick-select`;
+            } else {
+                badge.hidden = true;
+            }
+
+            if (preview.textContent !== item.text)
+                preview.textContent = item.text;
+            if (meta.textContent !== item.meta)
+                meta.textContent = item.meta;
+
+            pinBtn.classList.toggle('is-pinned', item.pinned);
             pinBtn.title = item.pinned ? 'Unpin' : 'Pin';
             pinBtn.setAttribute('aria-label', item.pinned ? 'Unpin entry' : 'Pin entry');
             pinBtn.setAttribute('aria-pressed', String(item.pinned));
-            replaceWithSvgMarkup(pinBtn, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9.5 2.5l4 4-3 1-3 3-1 3-3-3 3-1 3-3z"/></svg>');
-            pinBtn.addEventListener('click', event => {
-                event.stopPropagation();
-                const isKeyboard = event.detail === 0;
-                togglePin(item, index, isKeyboard ? {kind: 'pin', id: item.id} : null);
-            });
-            row.appendChild(pinBtn);
 
-            if (item.kind === 'image') {
-                const expBtn = document.createElement('button');
-                expBtn.type = 'button';
-                expBtn.className = 'clip-row-btn';
-                expBtn.title = 'Export image';
-                expBtn.setAttribute('aria-label', 'Export image');
-                replaceWithSvgMarkup(expBtn, '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 12.5h11"/></svg>');
-                expBtn.addEventListener('click', event => {
-                    event.stopPropagation();
-                    showToast(`Exported ${item.text}`);
-                });
-                row.appendChild(expBtn);
-            }
-
-            const delBtn = document.createElement('button');
-            delBtn.type = 'button';
-            delBtn.className = 'clip-row-btn';
-            delBtn.title = 'Delete';
-            delBtn.setAttribute('aria-label', 'Delete entry');
-            delBtn.textContent = '×';
-            delBtn.addEventListener('click', event => {
-                event.stopPropagation();
-                const isKeyboard = event.detail === 0;
-                removeItem(item, index, isKeyboard);
-            });
-            row.appendChild(delBtn);
-
-            row.addEventListener('click', event => {
-                if (event.target !== row)
-                    return;
-                state.selectedClipId = item.id;
-                renderClipList();
-                showToast(`Copied "${item.text}"`);
-            });
-
-            clipList.appendChild(row);
+            if (clipList.children[index] !== row)
+                clipList.insertBefore(row, clipList.children[index] || null);
 
             if (focusTarget?.kind === 'select' && focusTarget.id === item.id)
                 focusEl = selectBtn;

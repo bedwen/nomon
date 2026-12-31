@@ -14,14 +14,19 @@ import {describe, test, assert, assertEqual, assertDeepEqual} from './harness.js
 import {
     AREA_DISPLAY_NAMES,
     MAX_DESCRIPTION_LENGTH,
+    UPDATES_RECENT_LIMIT,
+    UPDATES_RETENTION_LIMIT,
+    applyRetentionWindow,
     containsRawHtmlTag,
     inferAreaTitle,
     isInternalOnlyChange,
     isValidIsoDate,
+    mergeUpdatesPayload,
     parseCliArgs,
     parseReleaseNote,
     parseReleaseNotes,
     scanOpsecViolations,
+    splitUpdatesPayload,
     truncateDescription,
     upsertUpdateEntries,
     upsertUpdateEntry,
@@ -534,6 +539,7 @@ describe('Updates Changelog — Internal-Only Path Filter', () => {
         assertEqual(isInternalOnlyChange(['tests/focus.test.js']), true);
         assertEqual(isInternalOnlyChange(['scripts/check.sh', '.github/workflows/ci.yml']), true);
         assertEqual(isInternalOnlyChange(['docs/updates.json']), true);
+        assertEqual(isInternalOnlyChange(['docs/updates-archive.json']), true);
         assertEqual(isInternalOnlyChange(['./tests/a.js', 'scripts/b.sh', 'docs/c.md']), true);
     });
 
@@ -576,9 +582,11 @@ describe('Updates Changelog — Internal-Only Path Filter', () => {
 
             const [, afterWebsiteBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
             const afterWebsite = JSON.parse(new TextDecoder('utf-8').decode(afterWebsiteBytes));
-            assertEqual(afterWebsite.length, 1);
-            assertEqual(afterWebsite[0].title, 'Website');
-            assertEqual(afterWebsite[0].pr, 901);
+            assertEqual(afterWebsite.totalCount, 1);
+            assertEqual(afterWebsite.archiveUrl, undefined);
+            assertEqual(afterWebsite.entries.length, 1);
+            assertEqual(afterWebsite.entries[0].title, 'Website');
+            assertEqual(afterWebsite.entries[0].pr, 901);
 
             // 2. Live website PR with empty Release Note -> skipped
             writeTmpFile(bodyPath, '## Summary\nMinor CSS spacing tweak.\n\n## Release Note\n<!-- Leave blank -->\n');
@@ -614,8 +622,96 @@ describe('Updates Changelog — Internal-Only Path Filter', () => {
             assert(applyUpdatesJsonOnly.stdout.includes('[SKIP]'), `Expected [SKIP] for docs/updates.json-only PR: ${applyUpdatesJsonOnly.stdout}`);
 
             const [, finalBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
-            const finalEntries = JSON.parse(new TextDecoder('utf-8').decode(finalBytes));
-            assertEqual(finalEntries.length, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
+            const finalPayload = JSON.parse(new TextDecoder('utf-8').decode(finalBytes));
+            assertEqual(finalPayload.totalCount, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
+            assertEqual(finalPayload.entries.length, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('CLI --apply skips docs/updates-archive.json-only PRs and writes valid compact split files when >12 entries', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-changelog-split-XXXXXX');
+        const scriptPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'update-changelog.mjs']);
+        const updatesPath = GLib.build_filenamev([tmpDir, 'updates.json']);
+        const archivePath = GLib.build_filenamev([tmpDir, 'updates-archive.json']);
+        const bodyPath = GLib.build_filenamev([tmpDir, 'body.txt']);
+        const filesPath = GLib.build_filenamev([tmpDir, 'files.txt']);
+
+        try {
+            const seedEntries = [];
+            for (let i = 0; i < UPDATES_RECENT_LIMIT; i++) {
+                const day = String(20 - i).padStart(2, '0');
+                seedEntries.push({
+                    date: `2026-12-${day}`,
+                    title: 'Island',
+                    description: `Seeded changelog entry ${i + 1} with user-facing details.`,
+                    pr: 800 - i,
+                });
+            }
+            writeTmpFile(updatesPath, `${JSON.stringify({
+                totalCount: seedEntries.length,
+                entries: seedEntries,
+            })}\n`);
+
+            // 1. docs/updates-archive.json-only PR even with Release Note -> skipped as internal-only
+            writeTmpFile(bodyPath, '## Release Note\nTitle: Website\nDescription: Should never be applied for archive-only PRs.\n');
+            writeTmpFile(filesPath, 'docs/updates-archive.json\n');
+            const applyArchiveOnly = await execCommand([
+                'node',
+                scriptPath,
+                '--apply',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-25',
+                '--pr-number=910',
+                '--pr-title=docs: update archive',
+                `--pr-body-file=${bodyPath}`,
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(applyArchiveOnly.ok, true, `Expected docs/updates-archive.json-only PR to exit 0: ${applyArchiveOnly.stderr}`);
+            assert(applyArchiveOnly.stdout.includes('[SKIP]'), `Expected [SKIP] for docs/updates-archive.json-only PR: ${applyArchiveOnly.stdout}`);
+            assertEqual(Gio.File.new_for_path(archivePath).query_exists(null), false, 'Skipped archive-only PR must not create archive file');
+
+            // 2. Adding a 13th entry splits into compact summary updates.json + updates-archive.json
+            writeTmpFile(bodyPath, '## Release Note\nTitle: Website\nDescription: Added lazy archive loading for older changelog entries.\n');
+            writeTmpFile(filesPath, 'docs/index.html\ndocs/js/updatesPanel.js\n');
+            const applySplit = await execCommand([
+                'node',
+                scriptPath,
+                '--apply',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-25',
+                '--pr-number=911',
+                '--pr-title=feat(site): lazy-load archive',
+                `--pr-body-file=${bodyPath}`,
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(applySplit.ok, true, `Expected split --apply to succeed: ${applySplit.stderr}`);
+
+            const [, summaryBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
+            const summaryRaw = new TextDecoder('utf-8').decode(summaryBytes);
+            const summary = JSON.parse(summaryRaw);
+            assertEqual(summaryRaw.trim().includes('\n'), false, 'CLI --apply must write compact minified updates.json');
+            assertEqual(summary.totalCount, UPDATES_RECENT_LIMIT + 1);
+            assertEqual(summary.archiveUrl, './updates-archive.json');
+            assertEqual(summary.entries.length, UPDATES_RECENT_LIMIT);
+            assertEqual(summary.entries[0].title, 'Website');
+            assertEqual(summary.entries[0].pr, 911);
+
+            const archiveFile = Gio.File.new_for_path(archivePath);
+            assert(archiveFile.query_exists(null), 'CLI --apply must write updates-archive.json when >12 entries');
+            const [, archiveBytes] = archiveFile.load_contents(null);
+            const archiveRaw = new TextDecoder('utf-8').decode(archiveBytes);
+            const archive = JSON.parse(archiveRaw);
+            assertEqual(archiveRaw.trim().includes('\n'), false, 'CLI --apply must write compact minified updates-archive.json');
+            assert(Array.isArray(archive) && archive.length === 1, 'Expected 1 archived entry when 13 total entries exist');
+            assertEqual(archive[0].pr, 800 - (UPDATES_RECENT_LIMIT - 1));
+
+            // 3. Both generated files must pass CLI --validate
+            const validateSummary = await execCommand(['node', scriptPath, '--validate', updatesPath]);
+            assertEqual(validateSummary.ok, true, `Generated summary updates.json failed --validate: ${validateSummary.stderr}`);
+            const validateArchive = await execCommand(['node', scriptPath, '--validate', archivePath]);
+            assertEqual(validateArchive.ok, true, `Generated updates-archive.json failed --validate: ${validateArchive.stderr}`);
         } finally {
             removeDirRecursive(tmpDir);
         }
@@ -1119,52 +1215,127 @@ describe('Updates Changelog — Schema & OPSEC Validation', () => {
         assert(titleHtmlCheck.errors.some(e => e.includes('"title" must not contain raw HTML tags')));
     });
 
-    test('committed docs/updates.json includes backfilled website PR #89 and PR #75 entries', () => {
+    test('committed docs/updates.json and docs/updates-archive.json use compact split format within retention bounds', () => {
         const updatesFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates.json']));
-        const [, bytes] = updatesFile.load_contents(null);
-        const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        const [, summaryBytes] = updatesFile.load_contents(null);
+        const summaryRaw = new TextDecoder('utf-8').decode(summaryBytes);
+        const summary = JSON.parse(summaryRaw);
 
-        const pr89 = parsed.find(entry => entry.pr === 89);
-        assert(pr89 !== undefined, 'docs/updates.json must include backfilled PR #89');
-        assertEqual(pr89.date, '2026-12-24');
+        assert(!Array.isArray(summary) && typeof summary === 'object', 'docs/updates.json must be a summary object');
+        assert(Array.isArray(summary.entries), 'docs/updates.json must contain an entries array');
+        assert(summary.entries.length <= UPDATES_RECENT_LIMIT, `docs/updates.json must contain at most ${UPDATES_RECENT_LIMIT} recent entries`);
+        assert(summaryBytes.length <= 6144, `docs/updates.json should stay compact (<= 6 KB), got ${summaryBytes.length} bytes`);
+        assertEqual(summaryRaw.trim().includes('\n'), false, 'docs/updates.json must be compact minified JSON');
 
-        const pr75 = parsed.find(entry => entry.pr === 75);
-        assert(pr75 !== undefined, 'docs/updates.json must include backfilled PR #75');
-        assertEqual(pr75.date, '2026-12-23');
+        const archiveFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates-archive.json']));
+        assert(archiveFile.query_exists(null), 'docs/updates-archive.json must exist when archiveUrl is referenced');
+        const [, archiveBytes] = archiveFile.load_contents(null);
+        const archiveRaw = new TextDecoder('utf-8').decode(archiveBytes);
+        const archive = JSON.parse(archiveRaw);
+
+        assert(Array.isArray(archive) && archive.length > 0, 'docs/updates-archive.json must be a non-empty JSON array');
+        assertEqual(archiveRaw.trim().includes('\n'), false, 'docs/updates-archive.json must be compact minified JSON');
+        assertEqual(summary.archiveUrl, './updates-archive.json');
+        assertEqual(summary.totalCount, summary.entries.length + archive.length);
+        assert(summary.totalCount <= UPDATES_RETENTION_LIMIT, `Combined changelog window must stay bounded (<= ${UPDATES_RETENTION_LIMIT})`);
     });
 
-    test('committed docs/updates.json passes full schema and OPSEC validation', () => {
+    test('committed docs/updates.json and docs/updates-archive.json pass full cross-file schema, starred retention, and OPSEC validation', () => {
         const updatesFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates.json']));
-        const [, bytes] = updatesFile.load_contents(null);
-        const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
-        assert(Array.isArray(parsed) && parsed.length >= 6, 'docs/updates.json should contain historical entries');
-        const result = validateUpdatesData(parsed);
-        assertDeepEqual(result.errors, [], 'docs/updates.json must have zero validation or OPSEC errors');
+        const [, summaryBytes] = updatesFile.load_contents(null);
+        const summary = JSON.parse(new TextDecoder('utf-8').decode(summaryBytes));
+
+        const archiveFile = Gio.File.new_for_path(GLib.build_filenamev([ROOT_DIR, 'docs', 'updates-archive.json']));
+        const [, archiveBytes] = archiveFile.load_contents(null);
+        const archive = JSON.parse(new TextDecoder('utf-8').decode(archiveBytes));
+
+        const result = validateUpdatesData(summary, {archive});
+        assertDeepEqual(result.errors, [], 'Split changelog summary + archive must have zero validation or OPSEC errors');
         assertEqual(result.valid, true);
 
-        const offlineAudit = parsed.find(entry => entry.pr === 66);
-        assert(offlineAudit !== undefined, 'docs/updates.json should include the PR #66 offline audit entry');
-        assertEqual(offlineAudit.starred, true, 'Offline audit entry should be starred');
+        const archiveOnly = validateUpdatesData(archive);
+        assertDeepEqual(archiveOnly.errors, [], 'docs/updates-archive.json must pass standalone validation');
+        assertEqual(archiveOnly.valid, true);
 
-        const pr77Titles = parsed
-            .filter(entry => entry.date === '2026-12-23' && entry.pr === 77)
-            .map(entry => entry.title);
-        assertDeepEqual(pr77Titles, ['Island', 'Inset']);
+        const combined = mergeUpdatesPayload(summary, archive);
+        assert(combined.length >= 12, 'Combined changelog should contain historical entries');
 
-        const pr78Titles = parsed
-            .filter(entry => entry.date === '2026-12-23' && entry.pr === 78)
-            .map(entry => entry.title);
-        assertDeepEqual(pr78Titles, ['Clip', 'File', 'Focus', 'Manager']);
+        const offlineAudit = combined.find(entry => entry.pr === 66);
+        assert(offlineAudit !== undefined, 'Starred PR #66 offline audit entry must be preserved across bounded retention');
+        assertEqual(offlineAudit.starred, true, 'Offline audit entry should remain starred');
+    });
 
-        const dec22Titles = parsed
-            .filter(entry => entry.date === '2026-12-22')
-            .map(entry => entry.title);
-        for (const expectedTitle of ['Offline Audit', 'Inset', 'Clip', 'Salah', 'Manager & Focus']) {
-            assert(
-                dec22Titles.includes(expectedTitle),
-                `docs/updates.json should include 2026-12-22 entry for "${expectedTitle}"`
-            );
+    test('splitUpdatesPayload and applyRetentionWindow bound total entries while preserving starred entries', () => {
+        const entries = [];
+        for (let i = 0; i < 75; i++) {
+            const day = String(31 - Math.floor(i / 3)).padStart(2, '0');
+            entries.push({
+                date: `2026-12-${day}`,
+                title: `Area ${i + 1}`,
+                description: `Release note entry number ${i + 1} with plain user-facing summary text.`,
+                ...(i === 72 ? {starred: true} : {}),
+                pr: 300 - i,
+            });
         }
+
+        const retained = applyRetentionWindow(entries, 60);
+        assertEqual(retained.length, 60, 'Retention window must cap total entries to 60');
+        assert(retained.some(e => e.starred === true && e.pr === 228), 'Retention window must preserve older starred entry');
+
+        const {summary, archive} = splitUpdatesPayload(entries);
+        assertEqual(summary.entries.length, UPDATES_RECENT_LIMIT);
+        assertEqual(archive.length, 48);
+        assertEqual(summary.totalCount, 60);
+        assertEqual(summary.archiveUrl, './updates-archive.json');
+        assert(archive.some(e => e.starred === true && e.pr === 228), 'Archive must preserve starred entry');
+
+        const check = validateUpdatesData(summary, {archive});
+        assertEqual(check.valid, true, check.errors.join('; '));
+
+        // <= 12 entries must omit archiveUrl
+        const small = splitUpdatesPayload(entries.slice(0, 8));
+        assertEqual(small.summary.totalCount, 8);
+        assertEqual(small.summary.entries.length, 8);
+        assertEqual(small.archive.length, 0);
+        assertEqual(small.summary.archiveUrl, undefined);
+        const smallCheck = validateUpdatesData(small.summary);
+        assertEqual(smallCheck.valid, true, smallCheck.errors.join('; '));
+    });
+
+    test('validateUpdatesData catches cross-file ordering, count mismatch, archiveUrl errors, and archive OPSEC violations', () => {
+        const recent = [
+            {date: '2026-12-30', title: 'Island', description: 'Recent island update with valid text.'},
+        ];
+        const outOfOrderArchive = [
+            {date: '2026-12-31', title: 'Inset', description: 'Newer date erroneously placed inside archive.'},
+        ];
+        const orderRes = validateUpdatesData(
+            {totalCount: 2, archiveUrl: './updates-archive.json', entries: recent},
+            {archive: outOfOrderArchive}
+        );
+        assertEqual(orderRes.valid, false);
+        assert(orderRes.errors.some(e => e.includes('newest-first')), orderRes.errors.join('; '));
+
+        const countRes = validateUpdatesData(
+            {totalCount: 5, archiveUrl: './updates-archive.json', entries: recent},
+            {archive: [{date: '2026-12-29', title: 'Inset', description: 'Older archived entry with valid text.'}]}
+        );
+        assertEqual(countRes.valid, false);
+        assert(countRes.errors.some(e => e.includes('count mismatch')), countRes.errors.join('; '));
+
+        const missingUrlRes = validateUpdatesData(
+            {totalCount: 2, entries: recent},
+            {archive: [{date: '2026-12-29', title: 'Inset', description: 'Older archived entry with valid text.'}]}
+        );
+        assertEqual(missingUrlRes.valid, false);
+        assert(missingUrlRes.errors.some(e => e.includes('"archiveUrl" is required')), missingUrlRes.errors.join('; '));
+
+        const opsecArchiveRes = validateUpdatesData(
+            {totalCount: 2, archiveUrl: './updates-archive.json', entries: recent},
+            {archive: [{date: '2026-12-29', title: 'Inset', description: 'Leaked path /home/alice/secret inside archive.'}]}
+        );
+        assertEqual(opsecArchiveRes.valid, false);
+        assert(opsecArchiveRes.errors.some(e => e.includes('OPSEC violation')), opsecArchiveRes.errors.join('; '));
     });
 });
 
@@ -1210,7 +1381,7 @@ describe('Docs Website — CSP, Links, OPSEC & Parity', () => {
             /\b(?:g\x6fd|tanr[i\u0131])\b/i,
         ];
 
-        for (const rel of ['index.html', 'app.js', 'styles.css', 'updates.json']) {
+        for (const rel of ['index.html', 'app.js', 'styles.css', 'updates.json', 'updates-archive.json']) {
             const content = readRepoText('docs', rel);
             for (const rx of forbiddenPatterns) {
                 assertEqual(rx.test(content), false, `docs/${rel} must not match forbidden pattern ${rx}`);
@@ -1483,6 +1654,34 @@ describe('Docs Website — CSP, Links, OPSEC & Parity', () => {
         });
         assertEqual(leakedDocumentsSubpath.ok, false, 'Non-allowlisted ~/Documents subpath must fail OPSEC');
         assert(leakedDocumentsSubpath.stderr.includes('local filesystem path'), leakedDocumentsSubpath.stderr);
+
+        // OPSEC leak inside docs/updates-archive.json must be caught by check-docs.mjs
+        const tmpArchiveRoot = GLib.dir_make_tmp('nomon-docs-archive-opsec-XXXXXX');
+        try {
+            writeTmpFile(
+                GLib.build_filenamev([tmpArchiveRoot, 'docs', 'index.html']),
+                [
+                    '<!doctype html><html><head>',
+                    '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">',
+                    '<meta name="referrer" content="no-referrer">',
+                    '</head><body><p>Clean</p></body></html>',
+                ].join('\n')
+            );
+            writeTmpFile(GLib.build_filenamev([tmpArchiveRoot, 'docs', 'styles.css']), 'body { color: #fff; }\n');
+            writeTmpFile(
+                GLib.build_filenamev([tmpArchiveRoot, 'docs', 'updates-archive.json']),
+                JSON.stringify([{date: '2026-12-20', title: 'Island', description: 'Leaked /home/alice/private path.'}])
+            );
+            const archiveOpsecRes = await execCommand(['node', checkDocsPath, tmpArchiveRoot]);
+            assertEqual(archiveOpsecRes.ok, false, 'check-docs.mjs must catch OPSEC violations in docs/updates-archive.json');
+            assert(
+                archiveOpsecRes.stderr.includes('docs/updates-archive.json') &&
+                archiveOpsecRes.stderr.includes('local filesystem path'),
+                archiveOpsecRes.stderr
+            );
+        } finally {
+            removeDirRecursive(tmpArchiveRoot);
+        }
     });
 
     test('docs/js/ modules are treated as live website assets with Website area title', () => {

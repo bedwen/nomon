@@ -93,6 +93,9 @@ export const MIN_TITLE_LENGTH = 2;
 export const MAX_TITLE_LENGTH = 80;
 export const MIN_DESCRIPTION_LENGTH = 10;
 export const MAX_DESCRIPTION_LENGTH = 360;
+export const UPDATES_RECENT_LIMIT = 12;
+export const UPDATES_RETENTION_LIMIT = 60;
+export const DEFAULT_ARCHIVE_URL = './updates-archive.json';
 
 function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -993,19 +996,161 @@ export function scanOpsecViolations(text) {
 }
 
 /**
+ * Applies a bounded retention window to newest-first changelog entries while
+ * always preserving `starred: true` entries in chronological order.
+ *
+ * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
+ * @param {number} [maxEntries]
+ * @returns {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>}
+ */
+export function applyRetentionWindow(entries, maxEntries = UPDATES_RETENTION_LIMIT) {
+    const list = Array.isArray(entries) ? entries.slice() : [];
+    const cap = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : UPDATES_RETENTION_LIMIT;
+    if (list.length <= cap)
+        return list;
+
+    let starredCount = 0;
+    for (const entry of list) {
+        if (entry?.starred === true)
+            starredCount += 1;
+    }
+
+    const nonStarredBudget = Math.max(0, cap - starredCount);
+    let keptNonStarred = 0;
+    const retained = [];
+    for (const entry of list) {
+        if (entry?.starred === true) {
+            retained.push(entry);
+        } else if (keptNonStarred < nonStarredBudget) {
+            retained.push(entry);
+            keptNonStarred += 1;
+        }
+    }
+    return retained;
+}
+
+/**
+ * Splits changelog entries into a compact recent summary object and an archive
+ * array while enforcing bounded retention (preserving `starred: true` entries).
+ *
+ * @param {Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>} entries
+ * @param {{ recentLimit?: number, maxEntries?: number, archiveUrl?: string }} [options]
+ * @returns {{ summary: { totalCount: number, archiveUrl?: string, entries: Array<object> }, archive: Array<object>, retained: Array<object> }}
+ */
+export function splitUpdatesPayload(entries, options = {}) {
+    const recentLimit = Number.isInteger(options.recentLimit) && options.recentLimit > 0
+        ? options.recentLimit
+        : UPDATES_RECENT_LIMIT;
+    const maxEntries = Number.isInteger(options.maxEntries) && options.maxEntries > 0
+        ? options.maxEntries
+        : UPDATES_RETENTION_LIMIT;
+    const archiveUrl = typeof options.archiveUrl === 'string' && options.archiveUrl.trim()
+        ? options.archiveUrl.trim()
+        : DEFAULT_ARCHIVE_URL;
+
+    const retained = applyRetentionWindow(entries, maxEntries);
+    const recent = retained.slice(0, recentLimit);
+    const archive = retained.slice(recentLimit);
+    const summary = {
+        totalCount: retained.length,
+        ...(archive.length > 0 ? {archiveUrl} : {}),
+        entries: recent,
+    };
+
+    return {summary, archive, retained};
+}
+
+/**
+ * Merges a summary object (or legacy plain array) and an optional archive array
+ * into a single flat list of changelog entries.
+ *
+ * @param {unknown} summaryOrArray
+ * @param {unknown} [archiveArray]
+ * @returns {Array<object>}
+ */
+export function mergeUpdatesPayload(summaryOrArray, archiveArray = []) {
+    if (Array.isArray(summaryOrArray))
+        return summaryOrArray.slice();
+    if (summaryOrArray && typeof summaryOrArray === 'object' && Array.isArray(summaryOrArray.entries)) {
+        const archive = Array.isArray(archiveArray) ? archiveArray : [];
+        return [...summaryOrArray.entries, ...archive];
+    }
+    return [];
+}
+
+/**
  * Validates the schema, ordering, uniqueness, and OPSEC cleanliness of
- * `docs/updates.json` data.
+ * `docs/updates.json` (summary object or legacy array) and optional
+ * `docs/updates-archive.json` array data.
  *
  * @param {unknown} data
+ * @param {{ archive?: unknown }} [options]
  * @returns {{ valid: boolean, errors: string[] }}
  */
-export function validateUpdatesData(data) {
+export function validateUpdatesData(data, options = {}) {
     const errors = [];
+    const hasArchiveOption = Object.prototype.hasOwnProperty.call(options, 'archive') && options.archive !== undefined;
+    let combinedEntries = null;
 
-    if (!Array.isArray(data)) {
+    if (Array.isArray(data)) {
+        combinedEntries = data;
+    } else if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const allowedRootKeys = new Set(['totalCount', 'archiveUrl', 'entries']);
+        for (const key of Object.keys(data)) {
+            if (!allowedRootKeys.has(key))
+                errors.push(`Summary root: unexpected property "${key}".`);
+        }
+
+        const {totalCount, archiveUrl, entries} = data;
+        if (!Array.isArray(entries)) {
+            errors.push('Summary root: "entries" must be a JSON array of update entries.');
+        } else if (entries.length > UPDATES_RECENT_LIMIT) {
+            errors.push(`Summary root: "entries" must contain at most ${UPDATES_RECENT_LIMIT} recent entries.`);
+        }
+
+        if (!Number.isInteger(totalCount) || totalCount < 0) {
+            errors.push('Summary root: "totalCount" must be a non-negative integer.');
+        } else if (Array.isArray(entries) && totalCount < entries.length) {
+            errors.push(`Summary root: "totalCount" (${totalCount}) cannot be smaller than entries.length (${entries.length}).`);
+        }
+
+        const hasMoreThanRecent = Number.isInteger(totalCount) && Array.isArray(entries) && totalCount > entries.length;
+        if (archiveUrl !== undefined) {
+            if (typeof archiveUrl !== 'string') {
+                errors.push('Summary root: "archiveUrl" must be a string when present.');
+            } else if (archiveUrl.trim()) {
+                const trimmedUrl = archiveUrl.trim();
+                if (!trimmedUrl.startsWith('./') || trimmedUrl.includes('..') || /^(?:https?:)?\/\//i.test(trimmedUrl))
+                    errors.push('Summary root: "archiveUrl" must be a safe local relative path starting with "./".');
+                for (const violation of scanOpsecViolations(trimmedUrl))
+                    errors.push(`Summary root: OPSEC violation in archiveUrl (${violation}).`);
+            }
+        }
+
+        if (hasMoreThanRecent && (typeof archiveUrl !== 'string' || !archiveUrl.trim()))
+            errors.push('Summary root: "archiveUrl" is required when totalCount exceeds entries.length.');
+        if (!hasMoreThanRecent && typeof archiveUrl === 'string' && archiveUrl.trim())
+            errors.push('Summary root: "archiveUrl" must be omitted or empty when totalCount <= entries.length.');
+
+        let archiveEntries = [];
+        if (hasArchiveOption) {
+            if (!Array.isArray(options.archive)) {
+                errors.push('Archive root: must be a JSON array of update entries.');
+            } else {
+                archiveEntries = options.archive;
+                if (Array.isArray(entries) && Number.isInteger(totalCount) && entries.length + archiveEntries.length !== totalCount) {
+                    errors.push(
+                        `Summary/archive count mismatch: entries (${entries.length}) + archive (${archiveEntries.length}) !== totalCount (${totalCount}).`
+                    );
+                }
+            }
+        }
+
+        combinedEntries = Array.isArray(entries) ? [...entries, ...archiveEntries] : [];
+    } else {
         return {
             valid: false,
-            errors: ['Root value must be a JSON array of update entries.'],
+            errors: ['Root value must be a JSON array or summary object with an "entries" array.'],
         };
     }
 
@@ -1014,7 +1159,7 @@ export function validateUpdatesData(data) {
     const seenPrTitles = new Set();
     let prevDate = null;
 
-    data.forEach((entry, index) => {
+    combinedEntries.forEach((entry, index) => {
         const prefix = `Entry #${index + 1}`;
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
             errors.push(`${prefix}: must be a plain object.`);

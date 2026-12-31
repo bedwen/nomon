@@ -483,10 +483,15 @@ summary:focus-visible {
   transition: background-color var(--t-micro) ease, color var(--t-micro) ease, border-color var(--t-micro) ease;
 }
 
-.updates-more-btn:hover {
+.updates-more-btn:hover:not(:disabled) {
   background-color: var(--surface-control);
   color: var(--ink-primary);
   border-color: var(--border-strong);
+}
+
+.updates-more-btn:disabled {
+  opacity: 0.65;
+  cursor: progress;
 }
 
 .updates-more-btn:focus-visible {
@@ -1189,9 +1194,12 @@ summary:focus-visible {
 
 .focus-capsule.is-hidden {
   opacity: 0;
-  transform: translateX(-10px) scale(0.94);
+  transform: translateX(6px) scale(0.94);
   pointer-events: none;
-  position: absolute;
+}
+
+.focus-capsule.is-collapsed {
+  display: none;
 }
 
 .focus-capsule-open {
@@ -1248,11 +1256,6 @@ summary:focus-visible {
   top: 56px;
   bottom: 70px;
   z-index: 5;
-  transition:
-    left var(--t-panel) var(--ease-expo),
-    right var(--t-panel) var(--ease-expo),
-    top var(--t-panel) var(--ease-expo),
-    bottom var(--t-panel) var(--ease-expo);
 }
 
 .win {
@@ -1265,13 +1268,8 @@ summary:focus-visible {
   display: flex;
   flex-direction: column;
   transition:
-    left var(--t-panel) var(--ease-expo),
-    top var(--t-panel) var(--ease-expo),
-    width var(--t-panel) var(--ease-expo),
-    height var(--t-panel) var(--ease-expo),
     transform var(--t-panel) var(--ease-expo),
     opacity var(--t-panel) var(--ease-expo),
-    border-radius var(--t-panel) var(--ease-expo),
     border-color var(--t-micro) ease;
 }
 
@@ -2052,6 +2050,10 @@ summary:focus-visible {
   flex-shrink: 0;
 }
 
+.clip-num-badge[hidden] {
+  display: none;
+}
+
 .clip-row.is-selected .clip-num-badge {
   background-color: rgba(10, 10, 12, 0.12);
   color: rgba(10, 10, 12, 0.72);
@@ -2344,6 +2346,10 @@ summary:focus-visible {
   border: 1px solid rgba(255, 255, 255, 0.07);
   line-height: 1.3;
   white-space: nowrap;
+}
+
+.mgr-row-status[hidden] {
+  display: none;
 }
 
 .mgr-row-version {
@@ -3903,8 +3909,8 @@ summary:focus-visible {
   }
   .top-cluster:has(.island-shell.is-expanded) .focus-capsule {
     opacity: 0;
+    transform: translateX(6px) scale(0.94);
     pointer-events: none;
-    position: absolute;
   }
   .stage-frame.is-inset .win-notes {
     left: 0;

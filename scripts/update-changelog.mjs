@@ -19,10 +19,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
+    DEFAULT_ARCHIVE_URL,
     isInternalOnlyChange,
     isValidIsoDate,
+    mergeUpdatesPayload,
     parseCliArgs,
     parseReleaseNotes,
+    splitUpdatesPayload,
     upsertUpdateEntries,
     validateUpdatesData,
 } from './updates-logic.mjs';
@@ -30,6 +33,16 @@ import {
 function readJsonFile(filePath) {
     const raw = fs.readFileSync(filePath, 'utf8');
     return JSON.parse(raw);
+}
+
+function resolveArchivePath(updatesPath, summaryOrUrl = null) {
+    const dir = path.dirname(updatesPath);
+    const relUrl = typeof summaryOrUrl === 'string' && summaryOrUrl.trim()
+        ? summaryOrUrl.trim()
+        : (summaryOrUrl && typeof summaryOrUrl === 'object' && typeof summaryOrUrl.archiveUrl === 'string' && summaryOrUrl.archiveUrl.trim()
+            ? summaryOrUrl.archiveUrl.trim()
+            : DEFAULT_ARCHIVE_URL);
+    return path.resolve(dir, relUrl);
 }
 
 function runValidate(targetPath) {
@@ -47,7 +60,24 @@ function runValidate(targetPath) {
         process.exit(1);
     }
 
-    const result = validateUpdatesData(data);
+    const validateOpts = {};
+    let archiveCount = 0;
+    if (data && typeof data === 'object' && !Array.isArray(data) && typeof data.archiveUrl === 'string' && data.archiveUrl.trim()) {
+        const archivePath = resolveArchivePath(resolved, data.archiveUrl);
+        if (!fs.existsSync(archivePath)) {
+            console.error(`[ERROR] Referenced updates archive file not found: ${archivePath}`);
+            process.exit(1);
+        }
+        try {
+            validateOpts.archive = readJsonFile(archivePath);
+            archiveCount = Array.isArray(validateOpts.archive) ? validateOpts.archive.length : 0;
+        } catch (err) {
+            console.error(`[ERROR] Failed to parse JSON in ${archivePath}: ${err.message}`);
+            process.exit(1);
+        }
+    }
+
+    const result = validateUpdatesData(data, validateOpts);
     if (!result.valid) {
         console.error(`[ERROR] Validation failed for ${targetPath}:`);
         for (const err of result.errors)
@@ -55,7 +85,12 @@ function runValidate(targetPath) {
         process.exit(1);
     }
 
-    console.log(`[OK] Validated ${data.length} update entries in ${targetPath}.`);
+    if (Array.isArray(data)) {
+        console.log(`[OK] Validated ${data.length} update entries in ${targetPath}.`);
+    } else {
+        const recentCount = Array.isArray(data.entries) ? data.entries.length : 0;
+        console.log(`[OK] Validated ${recentCount} recent + ${archiveCount} archived (${data.totalCount} total) update entries in ${targetPath}.`);
+    }
 }
 
 function runApply(args) {
@@ -101,7 +136,13 @@ function runApply(args) {
         return;
     }
 
-    const existing = fs.existsSync(updatesPath) ? readJsonFile(updatesPath) : [];
+    const existingSummary = fs.existsSync(updatesPath) ? readJsonFile(updatesPath) : [];
+    const archivePath = resolveArchivePath(updatesPath, existingSummary);
+    const existingArchive = (!Array.isArray(existingSummary) && fs.existsSync(archivePath))
+        ? readJsonFile(archivePath)
+        : [];
+    const existing = mergeUpdatesPayload(existingSummary, existingArchive);
+
     const {entries, changed, actions} = upsertUpdateEntries(
         existing,
         notes.map(note => {
@@ -116,7 +157,8 @@ function runApply(args) {
         })
     );
 
-    const validation = validateUpdatesData(entries);
+    const {summary, archive} = splitUpdatesPayload(entries);
+    const validation = validateUpdatesData(summary, archive.length > 0 ? {archive} : {});
     if (!validation.valid) {
         console.error('[ERROR] Refusing to update changelog due to validation/OPSEC errors:');
         for (const err of validation.errors)
@@ -129,7 +171,12 @@ function runApply(args) {
         return;
     }
 
-    fs.writeFileSync(updatesPath, `${JSON.stringify(entries, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(updatesPath, `${JSON.stringify(summary)}\n`, 'utf8');
+    if (archive.length > 0)
+        fs.writeFileSync(archivePath, `${JSON.stringify(archive)}\n`, 'utf8');
+    else if (fs.existsSync(archivePath))
+        fs.unlinkSync(archivePath);
+
     for (const item of actions) {
         if (item.action !== 'unchanged')
             console.log(`[OK] Changelog ${item.action}: ${item.title} (${item.date}).`);
