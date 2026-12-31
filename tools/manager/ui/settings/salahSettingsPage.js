@@ -14,6 +14,16 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {formatGregorianDate, gregorianToHijri} from '../../../../shared/salah/hijriCalendar.js';
 import {SALAH_NAMES, calculateSalahTimes} from '../../../../shared/salah/salahCalculator.js';
+import {
+    formatCoordinateText,
+    hasConfiguredCoordinates,
+    validateCoordinatePair,
+} from '../../../../shared/salah/salahCoordinatesLogic.js';
+import {
+    UNCONFIGURED_TIME_LABEL,
+    formatLocalPrayerTime,
+    readSalahCalcConfig,
+} from '../../../../shared/salah/salahFormatLogic.js';
 import {CALCULATION_METHODS} from '../../../../shared/salah/salahMethods.js';
 import {SALAH_LABELS} from '../../../../shared/salah/salahReminderLogic.js';
 import {
@@ -24,13 +34,11 @@ import {
     safeGetBoolean,
     safeGetDouble,
     safeGetInt,
-    safeGetString,
 } from './settingsHelpers.js';
 
 const PAGE_TITLE = 'Nomon Salah Settings';
 const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
 const CLOCK_FORMAT_KEY = 'clock-format';
-const UNCONFIGURED_TIME_LABEL = '--:--';
 
 const PREVIEW_KEYS = [
     'location-configured',
@@ -85,68 +93,6 @@ const OFFSET_ROWS = [
     {key: 'offset-isha', title: 'Isha Offset'},
 ];
 
-function formatCoordinateText(value) {
-    const num = Number(value);
-    if (!Number.isFinite(num))
-        return '0';
-    return String(Math.round(num * 1e6) / 1e6);
-}
-
-function validateCoordinatePair(latText, lonText) {
-    const rawLat = String(latText ?? '').trim();
-    const rawLon = String(lonText ?? '').trim();
-    const lat = Number(rawLat);
-    const lon = Number(rawLon);
-
-    let latError = null;
-    let lonError = null;
-
-    if (!rawLat || !Number.isFinite(lat))
-        latError = 'Enter a valid decimal latitude between -90 and +90.';
-    else if (lat < -90 || lat > 90)
-        latError = 'Latitude must be between -90 and +90.';
-
-    if (!rawLon || !Number.isFinite(lon))
-        lonError = 'Enter a valid decimal longitude between -180 and +180.';
-    else if (lon < -180 || lon > 180)
-        lonError = 'Longitude must be between -180 and +180.';
-
-    return {
-        valid: !latError && !lonError,
-        latitude: Number.isFinite(lat) ? lat : 0,
-        longitude: Number.isFinite(lon) ? lon : 0,
-        latError,
-        lonError,
-    };
-}
-
-function hasConfiguredCoordinates(configured, latitude, longitude) {
-    return Boolean(configured) &&
-        Number.isFinite(latitude) &&
-        Number.isFinite(longitude) &&
-        !(latitude === 0 && longitude === 0);
-}
-
-function readSalahCalcConfig(settings) {
-    return {
-        latitude: safeGetDouble(settings, 'latitude', 0),
-        longitude: safeGetDouble(settings, 'longitude', 0),
-        elevationMeters: safeGetInt(settings, 'elevation-meters', 0),
-        methodId: safeGetString(settings, 'calculation-method', 'MWL'),
-        madhab: safeGetString(settings, 'madhab', 'STANDARD'),
-        highLatitudeRule: safeGetString(settings, 'high-latitude-rule', 'AUTO'),
-        rounding: safeGetString(settings, 'rounding-mode', 'NEAREST'),
-        offsets: {
-            fajr: safeGetInt(settings, 'offset-fajr', 0),
-            sunrise: safeGetInt(settings, 'offset-sunrise', 0),
-            dhuhr: safeGetInt(settings, 'offset-dhuhr', 0),
-            asr: safeGetInt(settings, 'offset-asr', 0),
-            maghrib: safeGetInt(settings, 'offset-maghrib', 0),
-            isha: safeGetInt(settings, 'offset-isha', 0),
-        },
-    };
-}
-
 function loadInterfaceSettings() {
     try {
         const schemaSource = Gio.SettingsSchemaSource.get_default();
@@ -165,19 +111,6 @@ function readClockFormat(interfaceSettings) {
         return raw === '12h' ? '12h' : '24h';
     } catch {
         return '24h';
-    }
-}
-
-function formatLocalPrayerTime(epochMs, clockFormat = '24h') {
-    if (!Number.isFinite(epochMs))
-        return UNCONFIGURED_TIME_LABEL;
-    try {
-        const dt = GLib.DateTime.new_from_unix_local(Math.floor(epochMs / 1000));
-        if (!dt)
-            return UNCONFIGURED_TIME_LABEL;
-        return dt.format(clockFormat === '12h' ? '%-I:%M %p' : '%H:%M') || UNCONFIGURED_TIME_LABEL;
-    } catch {
-        return UNCONFIGURED_TIME_LABEL;
     }
 }
 

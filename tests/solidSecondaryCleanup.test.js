@@ -527,7 +527,14 @@ describe('Salah - Shared Sliding Window & Formatting/Config Single Source of Tru
         assert(serviceSrc.includes("from '../lib/shared/salah/salahSchedule.js'"));
         assert(serviceSrc.includes("from '../logic/salahFormatLogic.js'"));
         assert(settingsSrc.includes("from '../../../../shared/salah/salahCalculator.js'"));
+        assert(settingsSrc.includes("from '../../../../shared/salah/salahCoordinatesLogic.js'"));
+        assert(settingsSrc.includes("from '../../../../shared/salah/salahFormatLogic.js'"));
         assert(!serviceSrc.includes('function formatLocalPrayerTime('));
+        assert(!settingsSrc.includes('function formatCoordinateText('));
+        assert(!settingsSrc.includes('function validateCoordinatePair('));
+        assert(!settingsSrc.includes('function hasConfiguredCoordinates('));
+        assert(!settingsSrc.includes('function readSalahCalcConfig('));
+        assert(!settingsSrc.includes('function formatLocalPrayerTime('));
     });
 });
 
