@@ -5,7 +5,7 @@
  * #updatesList aside using safe textContent and SVG DOM construction.
  */
 
-import {SVG_NS} from './presets.js?v=16';
+import {SVG_NS} from './presets.js?v=17';
 
 const UPDATES_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const UPDATES_INITIAL_BATCH = 12;
@@ -13,6 +13,7 @@ const UPDATES_SCROLL_BATCH = 12;
 const UPDATES_SCROLL_THRESHOLD_PX = 120;
 
 const scrollCleanupMap = new WeakMap();
+const renderTokenMap = new WeakMap();
 
 function cleanupScrollListener(container) {
     const cleanup = scrollCleanupMap.get(container);
@@ -20,6 +21,37 @@ function cleanupScrollListener(container) {
         cleanup();
         scrollCleanupMap.delete(container);
     }
+}
+
+function normalizeUpdateEntries(entries) {
+    if (!Array.isArray(entries))
+        return [];
+    const validEntries = [];
+    for (const entry of entries) {
+        if (!entry || typeof entry !== 'object')
+            continue;
+        const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+        const description = typeof entry.description === 'string' ? entry.description.trim() : '';
+        if (!title || !description)
+            continue;
+        validEntries.push({
+            title,
+            description,
+            rawDate: String(entry.date || '').trim(),
+            formattedDate: formatUpdateDate(entry.date),
+            starred: entry.starred === true,
+        });
+    }
+    return validEntries;
+}
+
+function sanitizeArchiveUrl(rawUrl) {
+    if (typeof rawUrl !== 'string')
+        return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed || !trimmed.startsWith('./') || trimmed.includes('..') || /^(?:https?:)?\/\//i.test(trimmed))
+        return '';
+    return trimmed;
 }
 
 function createUpdateItem(entry, rank) {
@@ -90,6 +122,7 @@ export function formatUpdateDate(isoDate) {
 
 export function renderUpdatesMessage(container, message) {
     cleanupScrollListener(container);
+    renderTokenMap.set(container, (renderTokenMap.get(container) || 0) + 1);
     container.textContent = '';
     const li = document.createElement('li');
     li.className = 'updates-empty';
@@ -97,34 +130,39 @@ export function renderUpdatesMessage(container, message) {
     container.appendChild(li);
 }
 
-export function renderUpdatesList(container, entries) {
+export function renderUpdatesList(container, payload) {
     cleanupScrollListener(container);
-    if (!Array.isArray(entries) || entries.length === 0) {
+    const renderToken = (renderTokenMap.get(container) || 0) + 1;
+    renderTokenMap.set(container, renderToken);
+
+    const isSummaryObject = Boolean(payload && typeof payload === 'object' && !Array.isArray(payload));
+    const rawEntries = Array.isArray(payload)
+        ? payload
+        : (isSummaryObject && Array.isArray(payload.entries) ? payload.entries : null);
+
+    if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
         renderUpdatesMessage(container, 'No updates yet.');
         return;
     }
 
-    const validEntries = [];
-    for (const entry of entries) {
-        if (!entry || typeof entry !== 'object')
-            continue;
-        const title = typeof entry.title === 'string' ? entry.title.trim() : '';
-        const description = typeof entry.description === 'string' ? entry.description.trim() : '';
-        if (!title || !description)
-            continue;
-        validEntries.push({
-            title,
-            description,
-            rawDate: String(entry.date || '').trim(),
-            formattedDate: formatUpdateDate(entry.date),
-            starred: entry.starred === true,
-        });
-    }
-
-    if (validEntries.length === 0) {
+    const loadedEntries = normalizeUpdateEntries(rawEntries);
+    if (loadedEntries.length === 0) {
         renderUpdatesMessage(container, 'No updates yet.');
         return;
     }
+
+    let totalCount = isSummaryObject && Number.isInteger(payload.totalCount) && payload.totalCount >= loadedEntries.length
+        ? payload.totalCount
+        : loadedEntries.length;
+    const archiveUrl = isSummaryObject && totalCount > loadedEntries.length
+        ? sanitizeArchiveUrl(payload.archiveUrl)
+        : '';
+    if (!archiveUrl && totalCount > loadedEntries.length)
+        totalCount = loadedEntries.length;
+
+    let archiveLoaded = !archiveUrl;
+    let archivePromise = null;
+    let archiveError = false;
 
     container.textContent = '';
     const statusEl = container.parentElement?.querySelector('#updatesStatus') || document.getElementById('updatesStatus');
@@ -132,8 +170,10 @@ export function renderUpdatesList(container, entries) {
     let moreRow = null;
     let moreBtn = null;
 
+    const getEffectiveTotal = () => Math.max(totalCount, loadedEntries.length);
+
     const updateMoreControl = (firstNewItem = null, moveFocusOnFinal = false) => {
-        const remaining = validEntries.length - renderedCount;
+        const remaining = getEffectiveTotal() - renderedCount;
         if (remaining <= 0) {
             if (moreRow) {
                 if (moveFocusOnFinal && firstNewItem) {
@@ -155,25 +195,42 @@ export function renderUpdatesList(container, entries) {
             moreBtn.className = 'updates-more-btn';
             moreBtn.addEventListener('click', event => {
                 const isKeyboard = event.detail === 0 || document.activeElement === moreBtn;
-                appendBatch(UPDATES_SCROLL_BATCH, {moveFocusOnFinal: isKeyboard});
+                requestMoreUpdates(UPDATES_SCROLL_BATCH, {moveFocusOnFinal: isKeyboard});
             });
             moreRow.appendChild(moreBtn);
             container.appendChild(moreRow);
         }
-        moreBtn.textContent = `Show more updates (${remaining} remaining)`;
+        if (archivePromise) {
+            moreBtn.disabled = true;
+            moreBtn.setAttribute('aria-busy', 'true');
+            moreBtn.classList.remove('is-error');
+            moreBtn.textContent = 'Loading older updates…';
+        } else if (archiveError) {
+            moreBtn.disabled = false;
+            moreBtn.setAttribute('aria-busy', 'false');
+            moreBtn.classList.add('is-error');
+            moreBtn.textContent = `Retry loading older updates (${remaining} remaining)`;
+        } else {
+            moreBtn.disabled = false;
+            moreBtn.setAttribute('aria-busy', 'false');
+            moreBtn.classList.remove('is-error');
+            moreBtn.textContent = `Show more updates (${remaining} remaining)`;
+        }
     };
 
     const appendBatch = (batchSize, options = {}) => {
         const {moveFocusOnFinal = false} = options;
-        const limit = Math.min(renderedCount + batchSize, validEntries.length);
-        if (limit <= renderedCount)
+        const limit = Math.min(renderedCount + batchSize, loadedEntries.length);
+        if (limit <= renderedCount) {
+            updateMoreControl(null, false);
             return;
+        }
         const isInitial = renderedCount === 0;
         const addedCount = limit - renderedCount;
         const fragment = document.createDocumentFragment();
         let firstNewItem = null;
         for (let i = renderedCount; i < limit; i++) {
-            const item = createUpdateItem(validEntries[i], i + 1);
+            const item = createUpdateItem(loadedEntries[i], i + 1);
             if (!firstNewItem)
                 firstNewItem = item;
             fragment.appendChild(item);
@@ -185,20 +242,74 @@ export function renderUpdatesList(container, entries) {
             container.appendChild(fragment);
         updateMoreControl(firstNewItem, moveFocusOnFinal);
         if (!isInitial && statusEl)
-            statusEl.textContent = `Loaded ${addedCount} more updates. Showing ${renderedCount} of ${validEntries.length}.`;
+            statusEl.textContent = `Loaded ${addedCount} more updates. Showing ${renderedCount} of ${getEffectiveTotal()}.`;
+    };
+
+    const ensureArchiveLoaded = () => {
+        if (archiveLoaded || !archiveUrl)
+            return Promise.resolve(true);
+        if (archivePromise)
+            return archivePromise;
+
+        archiveError = false;
+        archivePromise = (async () => {
+            const response = await fetch(archiveUrl);
+            if (!response.ok)
+                throw new Error(`HTTP ${response.status}`);
+            const archiveData = await response.json();
+            if (!Array.isArray(archiveData))
+                throw new Error('Invalid archive payload');
+            const normalizedArchive = normalizeUpdateEntries(archiveData);
+            loadedEntries.push(...normalizedArchive);
+            totalCount = loadedEntries.length;
+            archiveLoaded = true;
+            return true;
+        })();
+        updateMoreControl();
+        return archivePromise;
+    };
+
+    const requestMoreUpdates = (batchSize, options = {}) => {
+        if (renderedCount < loadedEntries.length) {
+            appendBatch(batchSize, options);
+            return;
+        }
+        if (archiveLoaded || !archiveUrl) {
+            totalCount = loadedEntries.length;
+            updateMoreControl(null, false);
+            return;
+        }
+        ensureArchiveLoaded()
+            .then(() => {
+                archivePromise = null;
+                if (renderTokenMap.get(container) !== renderToken)
+                    return;
+                appendBatch(batchSize, options);
+            })
+            .catch(() => {
+                archivePromise = null;
+                if (renderTokenMap.get(container) !== renderToken)
+                    return;
+                archiveError = true;
+                updateMoreControl();
+                if (statusEl)
+                    statusEl.textContent = 'Could not load older updates. Activate the button to retry.';
+            });
     };
 
     appendBatch(UPDATES_INITIAL_BATCH);
 
-    if (renderedCount < validEntries.length) {
+    if (renderedCount < getEffectiveTotal()) {
         const onScroll = () => {
-            if (renderedCount >= validEntries.length) {
+            if (renderedCount >= getEffectiveTotal()) {
                 cleanupScrollListener(container);
                 return;
             }
+            if (archivePromise || archiveError)
+                return;
             const remainingScroll = container.scrollHeight - container.scrollTop - container.clientHeight;
             if (remainingScroll <= UPDATES_SCROLL_THRESHOLD_PX)
-                appendBatch(UPDATES_SCROLL_BATCH, {moveFocusOnFinal: false});
+                requestMoreUpdates(UPDATES_SCROLL_BATCH, {moveFocusOnFinal: false});
         };
         container.addEventListener('scroll', onScroll, {passive: true});
         scrollCleanupMap.set(container, () => container.removeEventListener('scroll', onScroll));

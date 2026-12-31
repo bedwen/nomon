@@ -13,13 +13,13 @@ import {
     PROFILE_PRESETS,
     SHORTCUT_OVERVIEW_ITEMS,
     SYNERGY_PRESETS,
-} from './presets.js?v=16';
-import {replaceWithSvgMarkup} from './domHelpers.js?v=16';
+} from './presets.js?v=17';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=17';
 import {
     renderSalahInteractive,
     renderShelfInteractive,
     renderTouchpadInteractive,
-} from './extensionPreviews.js?v=16';
+} from './extensionPreviews.js?v=17';
 
 export function buildManagerPreviewSvg(kind, isActive) {
     const a = isActive ? '1' : '0.42';
@@ -125,6 +125,8 @@ export function createManagerController({
         mgrPrefsBtn,
         mgrCheckBtn,
     } = elements;
+
+    const mgrRowMap = new Map();
 
     function createSwitchButton(checked, label, onToggle) {
         const sw = document.createElement('button');
@@ -488,104 +490,135 @@ export function createManagerController({
             return;
         }
 
-        mgrList.textContent = '';
+        const activeExtIds = new Set(extensions.map(ext => ext.id));
+        for (const [id, entry] of mgrRowMap.entries()) {
+            if (!activeExtIds.has(id)) {
+                entry.row.remove();
+                mgrRowMap.delete(id);
+            }
+        }
+        for (const child of Array.from(mgrList.children)) {
+            if (!activeExtIds.has(child.dataset.mgrRowId))
+                child.remove();
+        }
+
         let focusEl = null;
 
         extensions.forEach((ext, index) => {
             const isSelected = ext.id === active.id;
-            const row = document.createElement('div');
-            row.className = `mgr-row${isSelected ? ' is-selected' : ''}`;
-            row.setAttribute('role', 'listitem');
+            let entry = mgrRowMap.get(ext.id);
 
-            const selectBtn = document.createElement('button');
-            selectBtn.type = 'button';
-            selectBtn.className = 'mgr-row-select';
-            selectBtn.setAttribute('aria-pressed', String(isSelected));
-            selectBtn.setAttribute('tabindex', isSelected ? '0' : '-1');
-            selectBtn.dataset.mgrId = ext.id;
+            if (!entry) {
+                const row = document.createElement('div');
+                row.className = 'mgr-row';
+                row.setAttribute('role', 'listitem');
+                row.dataset.mgrRowId = ext.id;
 
-            const info = document.createElement('span');
-            info.className = 'mgr-row-info';
-            const name = document.createElement('span');
-            name.className = 'mgr-row-name';
-            name.textContent = ext.name;
-            const meta = document.createElement('span');
-            meta.className = 'mgr-row-meta';
-            if (!ext.enabled) {
+                const selectBtn = document.createElement('button');
+                selectBtn.type = 'button';
+                selectBtn.className = 'mgr-row-select';
+                selectBtn.dataset.mgrId = ext.id;
+
+                const info = document.createElement('span');
+                info.className = 'mgr-row-info';
+                const name = document.createElement('span');
+                name.className = 'mgr-row-name';
+                name.textContent = ext.name;
+                const meta = document.createElement('span');
+                meta.className = 'mgr-row-meta';
+
                 const status = document.createElement('span');
                 status.className = 'mgr-row-status';
                 status.textContent = 'Disabled';
                 meta.appendChild(status);
-            }
-            if (ext.badge) {
-                const badge = document.createElement('span');
-                badge.className = 'mgr-badge-pill';
-                badge.textContent = ext.badge;
-                meta.appendChild(badge);
-            }
-            const version = document.createElement('span');
-            version.className = 'mgr-row-version';
-            version.textContent = 'v1';
-            meta.appendChild(version);
-            info.appendChild(name);
-            info.appendChild(meta);
-            selectBtn.appendChild(info);
 
-            selectBtn.addEventListener('click', event => {
-                event.stopPropagation();
-                const isKeyboard = event.detail === 0;
-                state.selectedMgrId = ext.id;
-                renderManager(isKeyboard ? {focusTarget: {kind: 'select', id: ext.id}} : {});
-            });
-            selectBtn.addEventListener('keydown', event => {
-                let nextIndex = -1;
-                if (event.key === 'ArrowDown')
-                    nextIndex = (index + 1) % extensions.length;
-                else if (event.key === 'ArrowUp')
-                    nextIndex = (index - 1 + extensions.length) % extensions.length;
-                else if (event.key === 'Home')
-                    nextIndex = 0;
-                else if (event.key === 'End')
-                    nextIndex = extensions.length - 1;
-
-                if (nextIndex >= 0) {
-                    event.preventDefault();
-                    const nextExt = extensions[nextIndex];
-                    state.selectedMgrId = nextExt.id;
-                    renderManager({focusTarget: {kind: 'select', id: nextExt.id}});
-                    return;
+                let badge = null;
+                if (ext.badge) {
+                    badge = document.createElement('span');
+                    badge.className = 'mgr-badge-pill';
+                    badge.textContent = ext.badge;
+                    meta.appendChild(badge);
                 }
 
-                if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
+                const version = document.createElement('span');
+                version.className = 'mgr-row-version';
+                version.textContent = 'v1';
+                meta.appendChild(version);
+
+                info.appendChild(name);
+                info.appendChild(meta);
+                selectBtn.appendChild(info);
+
+                selectBtn.addEventListener('click', event => {
+                    event.stopPropagation();
+                    const isKeyboard = event.detail === 0;
                     state.selectedMgrId = ext.id;
-                    renderManager({focusTarget: {kind: 'select', id: ext.id}});
-                }
-            });
-            row.appendChild(selectBtn);
+                    renderManager(isKeyboard ? {focusTarget: {kind: 'select', id: ext.id}} : {});
+                });
+                selectBtn.addEventListener('keydown', event => {
+                    const currentIndex = extensions.findIndex(e => e.id === ext.id);
+                    let nextIndex = -1;
+                    if (event.key === 'ArrowDown')
+                        nextIndex = (currentIndex + 1) % extensions.length;
+                    else if (event.key === 'ArrowUp')
+                        nextIndex = (currentIndex - 1 + extensions.length) % extensions.length;
+                    else if (event.key === 'Home')
+                        nextIndex = 0;
+                    else if (event.key === 'End')
+                        nextIndex = extensions.length - 1;
 
-            const sw = document.createElement('button');
-            sw.type = 'button';
-            sw.className = 'mgr-switch';
-            sw.setAttribute('role', 'switch');
+                    if (nextIndex >= 0) {
+                        event.preventDefault();
+                        const nextExt = extensions[nextIndex];
+                        state.selectedMgrId = nextExt.id;
+                        renderManager({focusTarget: {kind: 'select', id: nextExt.id}});
+                        return;
+                    }
+
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        state.selectedMgrId = ext.id;
+                        renderManager({focusTarget: {kind: 'select', id: ext.id}});
+                    }
+                });
+                row.appendChild(selectBtn);
+
+                const sw = document.createElement('button');
+                sw.type = 'button';
+                sw.className = 'mgr-switch';
+                sw.setAttribute('role', 'switch');
+                sw.setAttribute('aria-label', `Toggle ${ext.name}`);
+                sw.addEventListener('click', event => {
+                    event.stopPropagation();
+                    const isKeyboard = event.detail === 0;
+                    ext.enabled = !ext.enabled;
+                    showToast(`${ext.name} ${ext.enabled ? 'enabled' : 'disabled'}`);
+                    renderManager(isKeyboard ? {focusTarget: {kind: 'switch', id: ext.id}} : {});
+                });
+                row.appendChild(sw);
+
+                row.addEventListener('click', event => {
+                    if (event.target !== row)
+                        return;
+                    state.selectedMgrId = ext.id;
+                    renderManager();
+                });
+
+                entry = {row, selectBtn, name, status, badge, sw};
+                mgrRowMap.set(ext.id, entry);
+            }
+
+            const {row, selectBtn, name, status, sw} = entry;
+            row.classList.toggle('is-selected', isSelected);
+            selectBtn.setAttribute('aria-pressed', String(isSelected));
+            selectBtn.setAttribute('tabindex', isSelected ? '0' : '-1');
+            if (name.textContent !== ext.name)
+                name.textContent = ext.name;
+            status.hidden = ext.enabled;
             sw.setAttribute('aria-checked', String(ext.enabled));
-            sw.setAttribute('aria-label', `Toggle ${ext.name}`);
-            sw.addEventListener('click', event => {
-                event.stopPropagation();
-                const isKeyboard = event.detail === 0;
-                ext.enabled = !ext.enabled;
-                showToast(`${ext.name} ${ext.enabled ? 'enabled' : 'disabled'}`);
-                renderManager(isKeyboard ? {focusTarget: {kind: 'switch', id: ext.id}} : {});
-            });
-            row.appendChild(sw);
 
-            row.addEventListener('click', event => {
-                if (event.target !== row)
-                    return;
-                state.selectedMgrId = ext.id;
-                renderManager();
-            });
-            mgrList.appendChild(row);
+            if (mgrList.children[index] !== row)
+                mgrList.insertBefore(row, mgrList.children[index] || null);
 
             if (focusTarget?.kind === 'select' && focusTarget.id === ext.id)
                 focusEl = selectBtn;

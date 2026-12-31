@@ -10,8 +10,8 @@ import {
     LONG_BREAK_SEC,
     RING_CIRC,
     SHORT_BREAK_SEC,
-} from './presets.js?v=16';
-import {formatMMSS, replaceWithSvgMarkup} from './domHelpers.js?v=16';
+} from './presets.js?v=17';
+import {formatMMSS, replaceWithSvgMarkup} from './domHelpers.js?v=17';
 
 export function getPhaseDuration(phase) {
     if (phase === 'short_break')

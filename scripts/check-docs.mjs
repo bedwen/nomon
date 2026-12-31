@@ -454,6 +454,7 @@ export function validateDocs(rootDir) {
         'docs/index.html',
         'docs/styles.css',
         'docs/updates.json',
+        'docs/updates-archive.json',
         ...jsModules.map(mod => mod.relPath),
     ];
     for (const relDoc of docFiles) {

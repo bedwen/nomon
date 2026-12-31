@@ -1189,9 +1189,12 @@ summary:focus-visible {
 
 .focus-capsule.is-hidden {
   opacity: 0;
-  transform: translateX(-10px) scale(0.94);
+  transform: translateX(6px) scale(0.94);
   pointer-events: none;
-  position: absolute;
+}
+
+.focus-capsule.is-collapsed {
+  display: none;
 }
 
 .focus-capsule-open {
@@ -1248,11 +1251,6 @@ summary:focus-visible {
   top: 56px;
   bottom: 70px;
   z-index: 5;
-  transition:
-    left var(--t-panel) var(--ease-expo),
-    right var(--t-panel) var(--ease-expo),
-    top var(--t-panel) var(--ease-expo),
-    bottom var(--t-panel) var(--ease-expo);
 }
 
 .win {
@@ -1265,13 +1263,8 @@ summary:focus-visible {
   display: flex;
   flex-direction: column;
   transition:
-    left var(--t-panel) var(--ease-expo),
-    top var(--t-panel) var(--ease-expo),
-    width var(--t-panel) var(--ease-expo),
-    height var(--t-panel) var(--ease-expo),
     transform var(--t-panel) var(--ease-expo),
     opacity var(--t-panel) var(--ease-expo),
-    border-radius var(--t-panel) var(--ease-expo),
     border-color var(--t-micro) ease;
 }
 
@@ -3903,8 +3896,8 @@ summary:focus-visible {
   }
   .top-cluster:has(.island-shell.is-expanded) .focus-capsule {
     opacity: 0;
+    transform: translateX(6px) scale(0.94);
     pointer-events: none;
-    position: absolute;
   }
   .stage-frame.is-inset .win-notes {
     left: 0;

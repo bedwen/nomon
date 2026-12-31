@@ -828,6 +828,13 @@ if [[ -d "$ROOT_DIR/scripts" ]]; then
                     ERRORS=$((ERRORS + 1))
                 fi
             fi
+            if [[ -f "$ROOT_DIR/scripts/update-changelog.mjs" && -f "$ROOT_DIR/docs/updates-archive.json" ]]; then
+                if ! node "$ROOT_DIR/scripts/update-changelog.mjs" --validate "$ROOT_DIR/docs/updates-archive.json" > "$TMP_MATCHES" 2>&1; then
+                    echo "[ERROR] Changelog archive validation failed (docs/updates-archive.json):"
+                    cat "$TMP_MATCHES"
+                    ERRORS=$((ERRORS + 1))
+                fi
+            fi
         else
             missing_tool_issue "Skipping scripts/**/*.mjs and docs/updates.json validation (node is not installed)."
         fi

@@ -7,17 +7,17 @@
  * install selector, and changelog.
  */
 
-import {createClipPaletteController} from './js/clipPalette.js?v=16';
-import {queryStageElements} from './js/domElements.js?v=16';
-import {createFocusRestorer, createToastController, initCopyButtons} from './js/domHelpers.js?v=16';
-import {createExtensionPreviewsController} from './js/extensionPreviews.js?v=16';
-import {createFocusController} from './js/focusPreview.js?v=16';
-import {initInstallSelector as setupInstallSelector} from './js/installSelector.js?v=16';
-import {createManagerController} from './js/managerPreview.js?v=16';
-import {INITIAL_CLIP_ENTRIES, MANAGER_EXTS, createInitialState} from './js/presets.js?v=16';
-import {createRadialWheelController} from './js/radialWheel.js?v=16';
-import {createStageController} from './js/stagePreview.js?v=16';
-import {loadUpdates} from './js/updatesPanel.js?v=16';
+import {createClipPaletteController} from './js/clipPalette.js?v=17';
+import {queryStageElements} from './js/domElements.js?v=17';
+import {createFocusRestorer, createToastController, initCopyButtons} from './js/domHelpers.js?v=17';
+import {createExtensionPreviewsController} from './js/extensionPreviews.js?v=17';
+import {createFocusController} from './js/focusPreview.js?v=17';
+import {initInstallSelector as setupInstallSelector} from './js/installSelector.js?v=17';
+import {createManagerController} from './js/managerPreview.js?v=17';
+import {INITIAL_CLIP_ENTRIES, MANAGER_EXTS, createInitialState} from './js/presets.js?v=17';
+import {createRadialWheelController} from './js/radialWheel.js?v=17';
+import {createStageController} from './js/stagePreview.js?v=17';
+import {loadUpdates} from './js/updatesPanel.js?v=17';
 
 const state = createInitialState();
 const elements = queryStageElements();

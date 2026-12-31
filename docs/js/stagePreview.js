@@ -18,13 +18,13 @@ import {
     MEDIA_TRACKS,
     POWER_PROFILES,
     SCENE_HINTS,
-} from './presets.js?v=16';
+} from './presets.js?v=17';
 import {
     replaceSvgChildren,
     setOverlayInteractivity,
     updateSvgIcon,
-} from './domHelpers.js?v=16';
-import {getPhaseLabelText} from './focusPreview.js?v=16';
+} from './domHelpers.js?v=17';
+import {getPhaseLabelText} from './focusPreview.js?v=17';
 
 export function createStageController({
     state,
@@ -142,6 +142,167 @@ export function createStageController({
     const sceneTabsList = Array.from(sceneTabs);
     let islandReturnTarget = null;
     let liveTimer = 0;
+    let flipRafId = 0;
+    const flipCleanups = new Map();
+    let capsuleCollapseCleanup = null;
+    let capsuleCollapseTimer = 0;
+
+    function prefersReducedMotion() {
+        return typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+
+    function clearWindowFlipState() {
+        if (flipRafId) {
+            window.cancelAnimationFrame(flipRafId);
+            flipRafId = 0;
+        }
+        for (const [el, cleanup] of flipCleanups.entries()) {
+            cleanup();
+            el.style.transition = '';
+            el.style.transform = '';
+            el.style.transformOrigin = '';
+        }
+        flipCleanups.clear();
+    }
+
+    function runWindowFlip(applyLayoutClasses) {
+        const winEls = Array.from(stage.querySelectorAll('.stage-windows .win'));
+        clearWindowFlipState();
+
+        if (winEls.length === 0 || prefersReducedMotion()) {
+            applyLayoutClasses();
+            return;
+        }
+
+        const firstRects = new Map();
+        for (const el of winEls) {
+            const rect = el.getBoundingClientRect();
+            const computed = window.getComputedStyle(el);
+            if (rect.width > 0 && rect.height > 0 && Number.parseFloat(computed.opacity) > 0.01)
+                firstRects.set(el, rect);
+        }
+
+        applyLayoutClasses();
+
+        const animated = [];
+        for (const el of winEls) {
+            const first = firstRects.get(el);
+            if (!first)
+                continue;
+            const last = el.getBoundingClientRect();
+            if (last.width <= 0 || last.height <= 0)
+                continue;
+
+            const dx = first.left - last.left;
+            const dy = first.top - last.top;
+            const sx = first.width / last.width;
+            const sy = first.height / last.height;
+            if (
+                Math.abs(dx) < 0.5 &&
+                Math.abs(dy) < 0.5 &&
+                Math.abs(sx - 1) < 0.005 &&
+                Math.abs(sy - 1) < 0.005
+            )
+                continue;
+
+            el.style.transformOrigin = 'top left';
+            el.style.transition = 'none';
+            el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+            animated.push(el);
+        }
+
+        if (animated.length === 0)
+            return;
+
+        // Flush inverted transforms once before starting compositor transition
+        stage.getBoundingClientRect();
+
+        flipRafId = window.requestAnimationFrame(() => {
+            flipRafId = 0;
+            for (const el of animated) {
+                el.style.transition = '';
+                el.style.transform = '';
+
+                let finished = false;
+                let fallbackTimer = 0;
+                const finish = () => {
+                    if (finished)
+                        return;
+                    finished = true;
+                    window.clearTimeout(fallbackTimer);
+                    el.removeEventListener('transitionend', onEnd);
+                    el.style.transition = '';
+                    el.style.transform = '';
+                    el.style.transformOrigin = '';
+                    flipCleanups.delete(el);
+                };
+                const onEnd = event => {
+                    if (event.target === el && event.propertyName === 'transform')
+                        finish();
+                };
+                el.addEventListener('transitionend', onEnd);
+                fallbackTimer = window.setTimeout(finish, 360);
+                flipCleanups.set(el, () => {
+                    finished = true;
+                    window.clearTimeout(fallbackTimer);
+                    el.removeEventListener('transitionend', onEnd);
+                });
+            }
+        });
+    }
+
+    function cancelCapsuleCollapse() {
+        if (capsuleCollapseTimer) {
+            window.clearTimeout(capsuleCollapseTimer);
+            capsuleCollapseTimer = 0;
+        }
+        if (capsuleCollapseCleanup) {
+            capsuleCollapseCleanup();
+            capsuleCollapseCleanup = null;
+        }
+    }
+
+    function syncFocusCapsuleVisibility(show) {
+        const wasHidden = focusCapsule.classList.contains('is-hidden');
+        if (show) {
+            cancelCapsuleCollapse();
+            focusCapsule.classList.remove('is-collapsed');
+            if (wasHidden) {
+                // Ensure browser lays out the visible slot before removing is-hidden
+                focusCapsule.getBoundingClientRect();
+            }
+            focusCapsule.classList.remove('is-hidden');
+            return;
+        }
+
+        if (wasHidden && focusCapsule.classList.contains('is-collapsed'))
+            return;
+
+        focusCapsule.classList.add('is-hidden');
+        if (prefersReducedMotion()) {
+            cancelCapsuleCollapse();
+            focusCapsule.classList.add('is-collapsed');
+            return;
+        }
+
+        if (!capsuleCollapseCleanup) {
+            const completeCollapse = () => {
+                cancelCapsuleCollapse();
+                if (focusCapsule.classList.contains('is-hidden'))
+                    focusCapsule.classList.add('is-collapsed');
+            };
+            const onEnd = event => {
+                if (event.target === focusCapsule && event.propertyName === 'opacity')
+                    completeCollapse();
+            };
+            focusCapsule.addEventListener('transitionend', onEnd);
+            capsuleCollapseTimer = window.setTimeout(completeCollapse, 280);
+            capsuleCollapseCleanup = () => {
+                focusCapsule.removeEventListener('transitionend', onEnd);
+            };
+        }
+    }
 
     function ensureLiveActivityTimer() {
         if (state.liveActivityActive && state.liveActivityRunning && !liveTimer) {
@@ -435,10 +596,24 @@ export function createStageController({
         expNotifCount.textContent = `Notifications (${state.notifCount})`;
         expNotifRow.style.display = state.notifCount > 0 ? '' : 'none';
 
-        // Stage modes
-        stage.classList.toggle('is-fullscreen', state.fullscreen);
-        stage.classList.toggle('is-inset', autoTileActive && !state.fullscreen);
-        stage.classList.toggle('is-inset-off', !state.insetEnabled && !state.fullscreen);
+        // Stage modes (GPU-composited FLIP when layout classes change)
+        const nextFullscreen = Boolean(state.fullscreen);
+        const nextInset = Boolean(autoTileActive && !state.fullscreen);
+        const nextInsetOff = Boolean(!state.insetEnabled && !state.fullscreen);
+        const layoutChanged =
+            stage.classList.contains('is-fullscreen') !== nextFullscreen ||
+            stage.classList.contains('is-inset') !== nextInset ||
+            stage.classList.contains('is-inset-off') !== nextInsetOff;
+
+        const applyStageLayoutClasses = () => {
+            stage.classList.toggle('is-fullscreen', nextFullscreen);
+            stage.classList.toggle('is-inset', nextInset);
+            stage.classList.toggle('is-inset-off', nextInsetOff);
+        };
+        if (layoutChanged)
+            runWindowFlip(applyStageLayoutClasses);
+        else
+            applyStageLayoutClasses();
         dockFocusItem?.classList.toggle('is-running', autoTileActive || isRunning || isPaused);
 
         // Media play/pause + track sync across Island and GNOME Music
@@ -568,7 +743,7 @@ export function createStageController({
             !shelfOpen &&
             !salahOpen &&
             !touchpadOpen;
-        focusCapsule.classList.toggle('is-hidden', !showCompanionCapsule);
+        syncFocusCapsuleVisibility(showCompanionCapsule);
         focusCapsule.classList.toggle('is-paused', isPaused);
         setOverlayInteractivity(focusCapsule, showCompanionCapsule);
 
@@ -921,7 +1096,10 @@ export function createStageController({
                 } else if (target === 'focus') {
                     applyScene('focus', {autoStart: true});
                 }
-                stage.scrollIntoView({behavior: 'smooth', block: 'center'});
+                stage.scrollIntoView({
+                    behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+                    block: 'center',
+                });
             });
         }
     }

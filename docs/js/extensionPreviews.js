@@ -11,7 +11,7 @@ import {
     SHELF_TTL_OPTIONS,
     TOUCHPAD_EDGES,
     TOUCHPAD_GRID_ACTIONS,
-} from './presets.js?v=16';
+} from './presets.js?v=17';
 
 function formatTtlBadge(minutes) {
     if (minutes === -1)

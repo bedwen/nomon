@@ -491,12 +491,21 @@ describe('Release Extension Zips Workflow Security', () => {
             );
         }
 
-        const jqIdx = jobBody.indexOf("jq -e 'type == \"array\"' docs/updates.json");
+        const jqIdx = jobBody.indexOf("jq -e 'type == \"object\" and (.entries | type == \"array\") and (.totalCount | type == \"number\")' docs/updates.json");
+        const archiveJqIdx = jobBody.indexOf("jq -e 'type == \"array\"' docs/updates-archive.json");
         const validateIdx = jobBody.indexOf('node scripts/update-changelog.mjs --validate docs/updates.json');
+        const validateArchiveIdx = jobBody.indexOf('node scripts/update-changelog.mjs --validate docs/updates-archive.json');
         const checkDocsIdx = jobBody.indexOf('node scripts/check-docs.mjs');
+        const addIdx = jobBody.indexOf('git add -A -- docs/updates.json docs/updates-archive.json');
         const commitIdx = jobBody.indexOf('git commit -m');
-        assert(jqIdx > 0 && validateIdx > 0 && checkDocsIdx > 0 && commitIdx > 0, 'Expected JSON, changelog, and site integrity validation steps');
-        assert(jqIdx < commitIdx && validateIdx < commitIdx && checkDocsIdx < commitIdx, 'All docs/updates.json and site validations must run before git commit');
+        assert(
+            jqIdx > 0 && archiveJqIdx > 0 && validateIdx > 0 && validateArchiveIdx > 0 && checkDocsIdx > 0 && addIdx > 0 && commitIdx > 0,
+            'Expected JSON, archive, changelog, staging, and site integrity validation steps'
+        );
+        assert(
+            jqIdx < commitIdx && archiveJqIdx < commitIdx && validateIdx < commitIdx && validateArchiveIdx < commitIdx && checkDocsIdx < commitIdx && addIdx < commitIdx,
+            'All docs/updates.json, docs/updates-archive.json, and site validations must run before git commit'
+        );
     });
 
     test('scripts/build.sh fails explicitly on missing direct or transitive lib/shared/*.js imports', async () => {

@@ -80,16 +80,22 @@ jobs:
               --pr-body-file="${META_DIR}/body.txt" \
               --files-file="${META_DIR}/files.txt"
 
-            jq -e 'type == "array"' docs/updates.json >/dev/null
+            jq -e 'type == "object" and (.entries | type == "array") and (.totalCount | type == "number")' docs/updates.json >/dev/null
+            if [[ -f docs/updates-archive.json ]]; then
+              jq -e 'type == "array"' docs/updates-archive.json >/dev/null
+            fi
             node scripts/update-changelog.mjs --validate docs/updates.json
+            if [[ -f docs/updates-archive.json ]]; then
+              node scripts/update-changelog.mjs --validate docs/updates-archive.json
+            fi
             node scripts/check-docs.mjs
 
-            if [[ -z "$(git status --porcelain -- docs/updates.json)" ]]; then
-              echo "No changes to docs/updates.json; skipping commit."
+            if [[ -z "$(git status --porcelain -- docs/updates.json docs/updates-archive.json)" ]]; then
+              echo "No changes to docs/updates.json or docs/updates-archive.json; skipping commit."
               exit 0
             fi
 
-            git add -- docs/updates.json
+            git add -A -- docs/updates.json docs/updates-archive.json
             git commit -m "docs: update changelog for PR #${PR_NUMBER}"
 
             if git push origin HEAD:main; then
