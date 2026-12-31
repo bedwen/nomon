@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-12-31",
+    "title": "Island",
+    "description": "Added a one-click Keep Awake toggle to Island quick actions with a compact active indicator to temporarily prevent screen dimming and automatic suspend.",
+    "pr": 168
+  },
+  {
     "date": "2026-12-30",
     "title": "Inset",
     "description": "Added Toggle Zoom (Monocle) to temporarily expand the focused tiled window to the full padded work area without altering the BSP layout, and Promote to Primary to swap the focused window into the primary slot.",
