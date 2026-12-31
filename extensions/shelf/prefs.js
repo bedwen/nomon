@@ -16,12 +16,20 @@ const OVERFLOW_OPTIONS = [
     {id: 'reject', label: 'Reject drop when full'},
 ];
 
+const AUTO_EXPIRE_OPTIONS = [
+    {minutes: 0, label: 'Off'},
+    {minutes: 15, label: '15 min'},
+    {minutes: 60, label: '1 hour'},
+    {minutes: 1440, label: '24 hours'},
+];
+
 const RESET_KEYS = [
     'slot-count',
     'overflow-policy',
     'remove-on-drag-out',
     'max-image-size-mb',
     'persist-items',
+    'auto-expire-minutes',
 ];
 
 export default class NomonShelfPreferences extends ExtensionPreferences {
@@ -113,6 +121,26 @@ export default class NomonShelfPreferences extends ExtensionPreferences {
         });
         settings.bind('persist-items', persistRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         behaviorGroup.add(persistRow);
+
+        const autoExpireRow = new Adw.ComboRow({
+            title: 'Auto-expire unpinned items',
+            subtitle: 'Automatically clear unpinned items after the selected time. Pinned items are never expired.',
+            model: Gtk.StringList.new(AUTO_EXPIRE_OPTIONS.map(o => o.label)),
+        });
+        const syncAutoExpireFromSettings = () => {
+            const current = settings.get_int('auto-expire-minutes');
+            const idx = AUTO_EXPIRE_OPTIONS.findIndex(o => o.minutes === current);
+            if (idx >= 0 && autoExpireRow.selected !== idx)
+                autoExpireRow.selected = idx;
+        };
+        syncAutoExpireFromSettings();
+        signalIds.push(settings.connect('changed::auto-expire-minutes', syncAutoExpireFromSettings));
+        autoExpireRow.connect('notify::selected', () => {
+            const opt = AUTO_EXPIRE_OPTIONS[autoExpireRow.selected];
+            if (opt && settings.get_int('auto-expire-minutes') !== opt.minutes)
+                settings.set_int('auto-expire-minutes', opt.minutes);
+        });
+        behaviorGroup.add(autoExpireRow);
 
         // --- Maintenance Group ---
         const maintenanceGroup = new Adw.PreferencesGroup({

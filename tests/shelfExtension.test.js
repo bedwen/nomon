@@ -42,6 +42,7 @@ import {
     clampSlotCount,
     clearShelfItems,
     collectBatchFileUris,
+    computeNextExpiryDelaySeconds,
     deserializeShelfState,
     findOrphanImageFiles,
     formatDropRejectionMessage,
@@ -50,6 +51,7 @@ import {
     moveItemToSlot,
     normalizeOverflowPolicy,
     projectShelfDbusState,
+    pruneExpiredShelfItems,
     removeItemById,
     resizeShelfCapacity,
     serializeShelfState,
@@ -2522,6 +2524,326 @@ describe('Nomon Shelf - Native File Clipboard Copy & AddFromClipboard', () => {
         assert(
             islandExtSrc.includes('onAddFromClipboard'),
             'extensions/island/extension.js must wire onAddFromClipboard'
+        );
+    });
+});
+
+describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
+    test('pruneExpiredShelfItems() keeps everything when ttlMs <= 0 and never removes pinned items', () => {
+        const nowMs = 1_000_000;
+        const ttlMs = 15 * 60 * 1000;
+        const oldPinned = {
+            ...createShelfItem({kind: ITEM_KINDS.TEXT, text: 'pinned'}, {id: 'p1', now: 1000}).item,
+            pinned: true,
+        };
+        const oldUnpinned = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'old'}, {id: 'u1', now: 2000}).item;
+        const items = [oldPinned, oldUnpinned];
+
+        // Disabled (0, negative, NaN) keeps everything unchanged
+        for (const disabledTtl of [0, -1000, NaN]) {
+            const res = pruneExpiredShelfItems(items, {nowMs, ttlMs: disabledTtl});
+            assertEqual(res.expired.length, 0);
+            assertDeepEqual(res.items.map(i => i.id), ['p1', 'u1']);
+        }
+
+        // Enabled TTL removes only expired unpinned items and preserves pinned items
+        const pruned = pruneExpiredShelfItems(items, {nowMs, ttlMs});
+        assertDeepEqual(pruned.items.map(i => i.id), ['p1']);
+        assertDeepEqual(pruned.expired.map(i => i.id), ['u1']);
+    });
+
+    test('pruneExpiredShelfItems() handles exact boundary timestamps, backwards clock skew, and non-finite createdAt safely', () => {
+        const ttlMs = 60_000;
+        const nowMs = 500_000;
+        const exactBoundary = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'exact'}, {id: 'exact', now: nowMs - ttlMs}).item;
+        const justBefore = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'fresh'}, {id: 'fresh', now: nowMs - ttlMs + 1}).item;
+        const futureSkew = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'skew'}, {id: 'skew', now: nowMs + 30_000}).item;
+        const badCreatedAt = {
+            ...createShelfItem({kind: ITEM_KINDS.TEXT, text: 'bad-ts'}, {id: 'bad', now: 1}).item,
+            createdAt: NaN,
+        };
+
+        const res = pruneExpiredShelfItems([exactBoundary, justBefore, futureSkew, badCreatedAt], {nowMs, ttlMs});
+        assertDeepEqual(res.expired.map(i => i.id), ['exact']);
+        assertDeepEqual(res.items.map(i => i.id), ['fresh', 'skew', 'bad']);
+    });
+
+    test('computeNextExpiryDelaySeconds() returns null when disabled, empty, or pinned-only, and positive integer delay otherwise', () => {
+        const nowMs = 1_000_000;
+        const ttlMs = 60_000;
+        const pinned = {
+            ...createShelfItem({kind: ITEM_KINDS.TEXT, text: 'p'}, {id: 'p1', now: 0}).item,
+            pinned: true,
+        };
+        const unpinnedLater = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'u2'}, {id: 'u2', now: nowMs - 10_000}).item;
+        const unpinnedSoon = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'u1'}, {id: 'u1', now: nowMs - 58_500}).item;
+
+        assertEqual(computeNextExpiryDelaySeconds([], {nowMs, ttlMs}), null);
+        assertEqual(computeNextExpiryDelaySeconds([pinned], {nowMs, ttlMs}), null);
+        assertEqual(computeNextExpiryDelaySeconds([unpinnedSoon], {nowMs, ttlMs: 0}), null);
+        assertEqual(computeNextExpiryDelaySeconds([unpinnedSoon], {nowMs, ttlMs: -5000}), null);
+
+        // 1500ms remaining -> ceil(1.5) = 2s (ignores older pinned item)
+        assertEqual(computeNextExpiryDelaySeconds([pinned, unpinnedLater, unpinnedSoon], {nowMs, ttlMs}), 2);
+
+        // Sub-second remaining and already-expired clamp to at least 1s
+        const subSecond = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'sub'}, {id: 'sub', now: nowMs - 59_800}).item;
+        assertEqual(computeNextExpiryDelaySeconds([subSecond], {nowMs, ttlMs}), 1);
+        const overdue = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'old'}, {id: 'old', now: nowMs - 120_000}).item;
+        assertEqual(computeNextExpiryDelaySeconds([overdue], {nowMs, ttlMs}), 1);
+
+        // Backwards clock skew (nowMs < createdAt) yields positive safe delay
+        const futureSkew = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'skew'}, {id: 'skew', now: nowMs + 5_000}).item;
+        assertEqual(computeNextExpiryDelaySeconds([futureSkew], {nowMs, ttlMs}), 65);
+    });
+
+    test('ShelfManagerService keeps everything and schedules zero timers when auto-expire-minutes is 0 (default)', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-ttl-off-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            let fakeWallMs = 10_000_000;
+            const oldItem = createShelfItem({kind: ITEM_KINDS.TEXT, text: 'ancient'}, {id: 'old-1', now: 1_000}).item;
+            await storage.saveItems([oldItem]);
+
+            const settings = {
+                get_int: key => {
+                    if (key === 'slot-count')
+                        return 5;
+                    if (key === 'max-image-size-mb')
+                        return 10;
+                    if (key === 'auto-expire-minutes')
+                        return 0;
+                    return 0;
+                },
+                get_string: () => 'fifo',
+                get_boolean: () => true,
+            };
+
+            let resolveHydrated;
+            const hydrated = new Promise(resolve => {
+                resolveHydrated = resolve;
+            });
+            const manager = new ShelfManagerService(tracker, settings, storage, {
+                wallClockMs: () => fakeWallMs,
+                onStateChanged: () => resolveHydrated(),
+            });
+            await hydrated;
+            await manager._persistPromise;
+
+            assertDeepEqual(manager.getState().items.map(i => i.id), ['old-1']);
+            assertEqual(manager._expiryTimerId, 0, 'no expiry timer should be scheduled when auto-expire-minutes is 0');
+            assertEqual(tracker._sources.size, 0, 'ResourceTracker must hold zero timer sources when disabled');
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ShelfManagerService prunes expired unpinned items and cached images on startup while preserving pinned items', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-ttl-startup-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+            await storage.saveImageBytes('expired_img.png', pngBytes);
+            await storage.saveImageBytes('pinned_img.png', pngBytes);
+
+            const nowMs = 5_000_000;
+            const ttlMs = 15 * 60 * 1000;
+            const expiredImage = createShelfItem({
+                kind: ITEM_KINDS.IMAGE,
+                mimeType: 'image/png',
+                imageFile: 'expired_img.png',
+                byteLength: pngBytes.length,
+                label: 'Old.png',
+            }, {id: 'exp-img', now: nowMs - ttlMs - 5_000}).item;
+            const pinnedExpiredImage = {
+                ...createShelfItem({
+                    kind: ITEM_KINDS.IMAGE,
+                    mimeType: 'image/png',
+                    imageFile: 'pinned_img.png',
+                    byteLength: pngBytes.length,
+                    label: 'Pinned.png',
+                }, {id: 'pin-img', now: nowMs - ttlMs - 60_000}).item,
+                pinned: true,
+            };
+            const freshText = createShelfItem(
+                {kind: ITEM_KINDS.TEXT, text: 'fresh note'},
+                {id: 'fresh-1', now: nowMs - 60_000}
+            ).item;
+
+            await storage.saveItems([expiredImage, pinnedExpiredImage, freshText]);
+
+            const settings = {
+                get_int: key => {
+                    if (key === 'slot-count')
+                        return 5;
+                    if (key === 'max-image-size-mb')
+                        return 10;
+                    if (key === 'auto-expire-minutes')
+                        return 15;
+                    return 0;
+                },
+                get_string: () => 'fifo',
+                get_boolean: () => true,
+            };
+
+            let resolveHydrated;
+            const hydrated = new Promise(resolve => {
+                resolveHydrated = resolve;
+            });
+            const manager = new ShelfManagerService(tracker, settings, storage, {
+                wallClockMs: () => nowMs,
+                onStateChanged: () => resolveHydrated(),
+            });
+
+            await hydrated;
+            await manager._persistPromise;
+            // Allow async fire-and-forget deleteImages() microtasks to finish
+            for (let i = 0; i < 4; i++) {
+                await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10, () => {
+                    resolve();
+                    return GLib.SOURCE_REMOVE;
+                }));
+            }
+
+            assertDeepEqual(manager.getState().items.map(i => i.id), ['pin-img', 'fresh-1']);
+            assertEqual(
+                Gio.File.new_for_path(storage.getImagePath('expired_img.png')).query_exists(null),
+                false,
+                'cached image for expired unpinned item must be deleted'
+            );
+            assertEqual(
+                Gio.File.new_for_path(storage.getImagePath('pinned_img.png')).query_exists(null),
+                true,
+                'cached image for expired pinned item must be preserved'
+            );
+
+            const persisted = await storage.loadItems();
+            assertDeepEqual(persisted.map(i => i.id), ['pin-img', 'fresh-1']);
+            assert(manager._expiryTimerId > 0, 'single-shot expiry timer should be scheduled for remaining unpinned item');
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ShelfManagerService schedules single-shot timer only for unpinned items and cancels on pin, clear, disable, or setting=0', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-ttl-lifecycle-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            let fakeWallMs = 2_000_000;
+            let autoExpireMinutes = 15;
+            const handlers = new Map();
+            let nextSigId = 1;
+
+            const settings = {
+                get_int: key => {
+                    if (key === 'slot-count')
+                        return 5;
+                    if (key === 'max-image-size-mb')
+                        return 10;
+                    if (key === 'auto-expire-minutes')
+                        return autoExpireMinutes;
+                    return 0;
+                },
+                get_string: () => 'fifo',
+                get_boolean: key => key !== 'persist-items',
+                connect: (sig, cb) => {
+                    const id = nextSigId++;
+                    handlers.set(id, {sig, cb});
+                    return id;
+                },
+                disconnect: id => handlers.delete(id),
+            };
+            const emitSetting = key => {
+                for (const {sig, cb} of handlers.values()) {
+                    if (sig === `changed::${key}`)
+                        cb(settings, key);
+                }
+            };
+
+            const manager = new ShelfManagerService(tracker, settings, storage, {
+                wallClockMs: () => fakeWallMs,
+            });
+            // Allow watchSettings async import to register signal connections
+            for (let i = 0; i < 4; i++) {
+                await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    resolve();
+                    return GLib.SOURCE_REMOVE;
+                }));
+            }
+
+            // Empty shelf -> no background timer
+            assertEqual(manager._expiryTimerId, 0);
+            assertEqual(tracker._sources.size, 0);
+
+            // Adding an unpinned item schedules a single-shot timer
+            const added = manager.addText('ephemeral');
+            assertEqual(added.ok, true);
+            assert(manager._expiryTimerId > 0, 'unpinned item with TTL > 0 must schedule single-shot timer');
+            assertEqual(tracker._sources.size, 1);
+
+            // Pinning the only item cancels the timer immediately
+            assertEqual(manager.togglePin(added.item.id), true);
+            assertEqual(manager._expiryTimerId, 0, 'pinned-only shelf must not keep a background timer');
+            assertEqual(tracker._sources.size, 0);
+
+            // Unpinning reschedules the timer
+            assertEqual(manager.togglePin(added.item.id), true);
+            assert(manager._expiryTimerId > 0, 'unpinning an item must reschedule the expiry timer');
+
+            // Disabling via GSettings (0) cancels the timer without removing items
+            autoExpireMinutes = 0;
+            emitSetting('auto-expire-minutes');
+            assertEqual(manager._expiryTimerId, 0, 'setting auto-expire-minutes=0 must cancel expiry timer');
+            assertEqual(tracker._sources.size, 0);
+            assertEqual(manager.getState().items.length, 1);
+
+            // Advance wall clock past 15 minutes and re-enable -> prunes immediately and keeps zero timers
+            fakeWallMs += 20 * 60 * 1000;
+            autoExpireMinutes = 15;
+            emitSetting('auto-expire-minutes');
+            assertEqual(manager.getState().items.length, 0);
+            assertEqual(manager._expiryTimerId, 0);
+            assertEqual(tracker._sources.size, 0);
+
+            // Add another item, then dispose -> timer and GSettings signals are all cleaned up
+            manager.addText('before-disable');
+            assert(manager._expiryTimerId > 0);
+            tracker.dispose();
+            assertEqual(manager._expiryTimerId, 0);
+            assertEqual(tracker._sources.size, 0);
+            assertEqual(handlers.size, 0, 'all GSettings signal connections must be disconnected on dispose');
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('Shelf schema and prefs.js expose auto-expire-minutes with default 0 and expected options', () => {
+        const schemaXml = readRepoFile(
+            'extensions',
+            'shelf',
+            'schemas',
+            'org.gnome.shell.extensions.nomon-shelf.gschema.xml'
+        );
+        const prefsSrc = readRepoFile('extensions', 'shelf', 'prefs.js');
+
+        assert(
+            /<key\s+name="auto-expire-minutes"\s+type="i">[\s\S]*?<default>0<\/default>/.test(schemaXml),
+            'schema must define auto-expire-minutes (type="i") with default 0'
+        );
+        assert(
+            prefsSrc.includes('Auto-expire unpinned items') &&
+            prefsSrc.includes("'auto-expire-minutes'") &&
+            prefsSrc.includes("label: 'Off'") &&
+            prefsSrc.includes("label: '15 min'") &&
+            prefsSrc.includes("label: '1 hour'") &&
+            prefsSrc.includes("label: '24 hours'"),
+            'prefs.js must expose Auto-expire unpinned items with Off, 15 min, 1 hour, and 24 hours options'
         );
     });
 });

@@ -28,10 +28,12 @@ import {
     clampSlotCount,
     clearShelfItems,
     collectBatchFileUris,
+    computeNextExpiryDelaySeconds,
     formatDropRejectionMessage,
     markMissingFiles,
     moveItemToSlot,
     normalizeOverflowPolicy,
+    pruneExpiredShelfItems,
     removeItemById,
     resizeShelfCapacity,
     togglePinItem,
@@ -60,7 +62,11 @@ const WATCHED_KEYS = [
     'remove-on-drag-out',
     'max-image-size-mb',
     'persist-items',
+    'auto-expire-minutes',
 ];
+
+const MAX_AUTO_EXPIRE_MINUTES = 1440;
+const MS_PER_MINUTE = 60 * 1000;
 
 const DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS = 1500;
 
@@ -75,6 +81,7 @@ export class ShelfManagerService {
         openLocalUri = null,
         openInNomonFile = null,
         nowMs = () => GLib.get_monotonic_time() / 1000,
+        wallClockMs = () => Date.now(),
         rejectionNotifyCooldownMs = DEFAULT_REJECTION_NOTIFY_COOLDOWN_MS,
     } = {}) {
         this._tracker = tracker;
@@ -89,6 +96,7 @@ export class ShelfManagerService {
         this._openLocalUri = openLocalUri;
         this._openInNomonFile = openInNomonFile;
         this._nowMs = typeof nowMs === 'function' ? nowMs : () => GLib.get_monotonic_time() / 1000;
+        this._wallClockMs = typeof wallClockMs === 'function' ? wallClockMs : () => Date.now();
         this._rejectionNotifyCooldownMs =
             Number.isFinite(rejectionNotifyCooldownMs) && rejectionNotifyCooldownMs >= 0
                 ? rejectionNotifyCooldownMs
@@ -102,6 +110,8 @@ export class ShelfManagerService {
         this._removeOnDragOut = Boolean(settings?.get_boolean?.('remove-on-drag-out') ?? true);
         this._maxImageBytes = this._readMaxImageBytes();
         this._persistItems = Boolean(settings?.get_boolean?.('persist-items') ?? true);
+        this._autoExpireMinutes = this._readAutoExpireMinutes();
+        this._expiryTimerId = 0;
         this._disposed = false;
         this._seq = 0;
         this._lastTimestamp = 0;
@@ -122,6 +132,7 @@ export class ShelfManagerService {
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
+            this._cancelExpiryTimer();
             this._onStateChanged = null;
             this._onDropRejected = null;
             this._setClipboardText = null;
@@ -142,13 +153,88 @@ export class ShelfManagerService {
         return Math.min(25, Math.max(1, Math.round(mb))) * 1024 * 1024;
     }
 
+    _readAutoExpireMinutes() {
+        const minutes = this._settings?.get_int?.('auto-expire-minutes');
+        if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0)
+            return 0;
+        return Math.min(MAX_AUTO_EXPIRE_MINUTES, Math.round(minutes));
+    }
+
+    _autoExpireTtlMs() {
+        return this._autoExpireMinutes > 0 ? this._autoExpireMinutes * MS_PER_MINUTE : 0;
+    }
+
+    _cancelExpiryTimer() {
+        if (this._expiryTimerId) {
+            this._tracker?.removeSource(this._expiryTimerId);
+            this._expiryTimerId = 0;
+        }
+    }
+
+    _rescheduleExpiryTimer() {
+        this._cancelExpiryTimer();
+        if (this._disposed)
+            return;
+
+        const ttlMs = this._autoExpireTtlMs();
+        if (ttlMs <= 0)
+            return;
+
+        const delaySeconds = computeNextExpiryDelaySeconds(this._items, {
+            nowMs: this._wallClockMs(),
+            ttlMs,
+        });
+        if (delaySeconds === null)
+            return;
+
+        this._expiryTimerId = this._tracker.timeoutSeconds(delaySeconds, () => {
+            this._expiryTimerId = 0;
+            if (this._disposed)
+                return false;
+            this._pruneExpiredItems();
+            return false;
+        });
+    }
+
+    _pruneExpiredItems({emit = true, persist = true, reschedule = true} = {}) {
+        if (this._disposed)
+            return [];
+
+        const ttlMs = this._autoExpireTtlMs();
+        if (ttlMs <= 0) {
+            if (reschedule)
+                this._cancelExpiryTimer();
+            return [];
+        }
+
+        const {items, expired} = pruneExpiredShelfItems(this._items, {
+            nowMs: this._wallClockMs(),
+            ttlMs,
+        });
+
+        if (expired.length > 0) {
+            this._mutationEpoch += 1;
+            this._items = items;
+            this._deleteImagesForItems(expired);
+            if (persist)
+                this._persistAsync();
+            if (emit)
+                this._emit();
+        }
+
+        if (reschedule)
+            this._rescheduleExpiryTimer();
+
+        return expired;
+    }
+
     _nextId(prefix = 'item') {
         this._seq += 1;
         return `${prefix}-${Date.now()}-${this._seq}`;
     }
 
     _nextTimestamp() {
-        const now = Date.now();
+        const now = this._wallClockMs();
         this._lastTimestamp = now > this._lastTimestamp ? now : this._lastTimestamp + 1;
         return this._lastTimestamp;
     }
@@ -224,10 +310,24 @@ export class ShelfManagerService {
                 });
                 if (this._disposed || this._mutationEpoch !== startEpoch)
                     return;
-                this._items = loaded;
+                const ttlMs = this._autoExpireTtlMs();
+                if (ttlMs > 0) {
+                    const pruned = pruneExpiredShelfItems(loaded, {
+                        nowMs: this._wallClockMs(),
+                        ttlMs,
+                    });
+                    this._items = pruned.items;
+                    if (pruned.expired.length > 0) {
+                        this._deleteImagesForItems(pruned.expired);
+                        this._persistAsync();
+                    }
+                } else {
+                    this._items = loaded;
+                }
             }
             if (this._disposed || this._mutationEpoch !== startEpoch)
                 return;
+            this._rescheduleExpiryTimer();
             await this._storage.cleanupOrphanImages(this._items, cancellable);
             if (this._disposed || this._mutationEpoch !== startEpoch)
                 return;
@@ -298,6 +398,7 @@ export class ShelfManagerService {
             const resized = resizeShelfCapacity(this._items, this._slotCount);
             this._items = resized.items;
             this._deleteImagesForItems(resized.evicted);
+            this._rescheduleExpiryTimer();
             this._persistAsync();
             this._emit();
             return;
@@ -323,6 +424,12 @@ export class ShelfManagerService {
         if (key === 'persist-items') {
             this._persistItems = Boolean(this._settings.get_boolean('persist-items'));
             this._persistAsync();
+            return;
+        }
+
+        if (key === 'auto-expire-minutes') {
+            this._autoExpireMinutes = this._readAutoExpireMinutes();
+            this._pruneExpiredItems();
         }
     }
 
@@ -381,6 +488,7 @@ export class ShelfManagerService {
         this._mutationEpoch += 1;
         this._items = added.items;
         this._deleteImagesForItems(added.evicted);
+        this._rescheduleExpiryTimer();
         this._persistAsync();
         this._emit();
         return {ok: true, item: added.item};
@@ -439,6 +547,7 @@ export class ShelfManagerService {
         this._mutationEpoch += 1;
         this._items = added.items;
         this._deleteImagesForItems(added.evicted);
+        this._rescheduleExpiryTimer();
         this._persistAsync();
         this._emit();
         return {ok: true, item: added.item};
@@ -560,6 +669,7 @@ export class ShelfManagerService {
         this._mutationEpoch += 1;
         this._items = added.items;
         this._deleteImagesForItems(added.evicted);
+        this._rescheduleExpiryTimer();
         this._persistAsync();
         this._emit();
         return {ok: true, item: added.item};
@@ -656,6 +766,7 @@ export class ShelfManagerService {
         this._mutationEpoch += 1;
         this._items = res.items;
         this._deleteImagesForItems([res.removed]);
+        this._rescheduleExpiryTimer();
         this._persistAsync();
         this._emit();
         return true;
@@ -669,6 +780,7 @@ export class ShelfManagerService {
             return false;
         this._mutationEpoch += 1;
         this._items = res.items;
+        this._rescheduleExpiryTimer();
         this._persistAsync();
         this._emit();
         return true;
@@ -700,6 +812,7 @@ export class ShelfManagerService {
         this._mutationEpoch += 1;
         this._items = res.items;
         this._deleteImagesForItems(res.removed);
+        this._rescheduleExpiryTimer();
         this._persistAsync();
         this._emit();
         return true;
