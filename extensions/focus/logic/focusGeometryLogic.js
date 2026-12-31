@@ -166,3 +166,42 @@ export function computeCapsulePosition({
         side: 'center',
     };
 }
+
+/**
+ * Computes accumulated 2D FLIP translation offsets when moving an actor
+ * from (prevX, prevY) to (nextX, nextY) while a prior FLIP translation
+ * (currentTranslationX, currentTranslationY) may still be in progress.
+ *
+ * @param {object} params
+ * @param {number} params.prevX
+ * @param {number} params.prevY
+ * @param {number} params.nextX
+ * @param {number} params.nextY
+ * @param {number} [params.currentTranslationX=0]
+ * @param {number} [params.currentTranslationY=0]
+ * @returns {{translationX: number, translationY: number, hasDelta: boolean}}
+ */
+export function computeFlipOffset({
+    prevX,
+    prevY,
+    nextX,
+    nextY,
+    currentTranslationX = 0,
+    currentTranslationY = 0,
+} = {}) {
+    const safePrevX = Number.isFinite(prevX) ? prevX : 0;
+    const safePrevY = Number.isFinite(prevY) ? prevY : 0;
+    const safeNextX = Number.isFinite(nextX) ? nextX : safePrevX;
+    const safeNextY = Number.isFinite(nextY) ? nextY : safePrevY;
+    const safeCurX = Number.isFinite(currentTranslationX) ? currentTranslationX : 0;
+    const safeCurY = Number.isFinite(currentTranslationY) ? currentTranslationY : 0;
+
+    const translationX = (safePrevX - safeNextX) + safeCurX;
+    const translationY = (safePrevY - safeNextY) + safeCurY;
+
+    return {
+        translationX,
+        translationY,
+        hasDelta: translationX !== 0 || translationY !== 0,
+    };
+}

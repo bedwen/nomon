@@ -12,12 +12,14 @@
  * - All signals managed via ResourceTracker and a per-window child scope.
  */
 
-import Meta from 'gi://Meta';
-import St from 'gi://St';
+const Meta = await import('gi://Meta').then(m => m.default).catch(() => null);
+const St = await import('gi://St').then(m => m.default).catch(() => null);
+const Main = await import('resource:///org/gnome/shell/ui/main.js').catch(() => null);
 
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-
-import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+const {isObjectDisposed} = await import('../lib/shared/lifecycle.js')
+    .catch(() => import('../../../shared/lifecycle.js'));
+const {watchSettings} = await import('../lib/shared/settings.js')
+    .catch(() => import('../../../shared/settings.js'));
 import {
     DEFAULT_FOCUS_BORDER_COLOR,
     DEFAULT_FOCUS_BORDER_WIDTH,
@@ -28,12 +30,21 @@ import {
     getMonitorScale,
 } from './insetWindowUtils.js';
 
+const CACHED_SETTING_KEYS = Object.freeze([
+    'focus-border-enabled',
+    'focus-border-auto-tile-only',
+    'auto-tile',
+    'focus-border-width',
+    'focus-border-color',
+]);
+
 export class FocusBorderService {
     constructor(tracker, settings, {
-        display = global.display,
-        workspaceManager = global.workspace_manager,
-        layoutManager = Main.layoutManager,
-        overview = Main.overview,
+        display = globalThis.global?.display ?? null,
+        workspaceManager = globalThis.global?.workspace_manager ?? null,
+        layoutManager = Main?.layoutManager ?? null,
+        overview = Main?.overview ?? null,
+        normalWindowType = Meta?.WindowType?.NORMAL ?? 0,
         getStageScaleFactor = null,
         onFocusBorderChange = null,
     } = {}) {
@@ -43,6 +54,7 @@ export class FocusBorderService {
         this._workspaceManager = workspaceManager;
         this._layoutManager = layoutManager;
         this._overview = overview;
+        this._normalWindowType = normalWindowType;
         this._getStageScaleFactor = typeof getStageScaleFactor === 'function'
             ? getStageScaleFactor
             : null;
@@ -52,7 +64,25 @@ export class FocusBorderService {
 
         this._windowScope = null;
         this._focusedWindow = null;
+        this._scheduledSyncId = 0;
         this._overviewVisible = Boolean(this._overview?.visible);
+        this._settingsCache = {
+            enabled: true,
+            autoTileOnly: true,
+            autoTileEnabled: false,
+            borderWidth: DEFAULT_FOCUS_BORDER_WIDTH,
+            borderColor: DEFAULT_FOCUS_BORDER_COLOR,
+        };
+        this._refreshSettingsCache();
+
+        if (this._settings && typeof this._settings.connect === 'function') {
+            const watchableKeys = CACHED_SETTING_KEYS.filter(key =>
+                !this._settings.settings_schema || this._settings.settings_schema.has_key(key)
+            );
+            watchSettings(this._tracker, this._settings, watchableKeys, () => {
+                this._handleSettingsChanged();
+            });
+        }
 
         if (this._display && typeof this._display.connect === 'function') {
             this._tracker.connect(this._display, 'notify::focus-window', () => {
@@ -67,6 +97,7 @@ export class FocusBorderService {
         if (this._overview && typeof this._overview.connect === 'function') {
             this._tracker.connect(this._overview, 'showing', () => {
                 this._overviewVisible = true;
+                this._cancelScheduledSync();
                 this._emit(null);
             });
             this._tracker.connect(this._overview, 'hiding', () => {
@@ -92,12 +123,58 @@ export class FocusBorderService {
         }
 
         this._tracker.addCleanup(() => {
+            this._cancelScheduledSync();
             this._detachWindowScope();
             this._focusedWindow = null;
             this._emit(null);
         });
 
         this._handleFocusWindowChanged();
+    }
+
+    _refreshSettingsCache() {
+        this._settingsCache = {
+            enabled: this._readBooleanSetting('focus-border-enabled', true),
+            autoTileOnly: this._readBooleanSetting('focus-border-auto-tile-only', true),
+            autoTileEnabled: this._readBooleanSetting('auto-tile', false),
+            borderWidth: this._readIntSetting('focus-border-width', DEFAULT_FOCUS_BORDER_WIDTH),
+            borderColor: this._readStringSetting('focus-border-color', DEFAULT_FOCUS_BORDER_COLOR),
+        };
+    }
+
+    _isActive() {
+        const {enabled, autoTileOnly, autoTileEnabled} = this._settingsCache;
+        return Boolean(enabled && (!autoTileOnly || autoTileEnabled));
+    }
+
+    _handleSettingsChanged() {
+        if (this._tracker.disposed)
+            return;
+
+        const wasActive = this._isActive();
+        this._refreshSettingsCache();
+        const isActive = this._isActive();
+
+        if (!isActive) {
+            this._focusedWindow = null;
+            this._detachWindowScope();
+            this._emit(null);
+            return;
+        }
+
+        if (!wasActive || !this._focusedWindow || isObjectDisposed(this._focusedWindow)) {
+            const focused = this._getFocusedWindow();
+            if (!focused || isObjectDisposed(focused)) {
+                this._focusedWindow = null;
+                this._detachWindowScope();
+                this._emit(null);
+                return;
+            }
+            this._focusedWindow = focused;
+            this._attachWindowScope(focused);
+        }
+
+        this.sync();
     }
 
     _readBooleanSetting(key, fallback) {
@@ -203,7 +280,25 @@ export class FocusBorderService {
         });
     }
 
+    _cancelScheduledSync() {
+        if (this._scheduledSyncId) {
+            this._tracker.removeSource(this._scheduledSyncId);
+            this._scheduledSyncId = 0;
+        }
+    }
+
+    _scheduleSync() {
+        if (this._tracker.disposed || this._scheduledSyncId)
+            return;
+        this._scheduledSyncId = this._tracker.idle(() => {
+            this._scheduledSyncId = 0;
+            this.sync();
+            return false;
+        });
+    }
+
     _detachWindowScope() {
+        this._cancelScheduledSync();
         if (this._windowScope) {
             this._windowScope.dispose();
             this._windowScope = null;
@@ -218,14 +313,20 @@ export class FocusBorderService {
         const scope = this._tracker.createScope();
         this._windowScope = scope;
 
+        const onGeometryUpdated = () => {
+            if (metaWindow !== this._focusedWindow)
+                return;
+            this._scheduleSync();
+        };
+
         const onWindowUpdated = () => {
             if (metaWindow !== this._focusedWindow)
                 return;
             this.sync();
         };
 
-        scope.connect(metaWindow, 'position-changed', onWindowUpdated);
-        scope.connect(metaWindow, 'size-changed', onWindowUpdated);
+        scope.connect(metaWindow, 'position-changed', onGeometryUpdated);
+        scope.connect(metaWindow, 'size-changed', onGeometryUpdated);
         scope.connect(metaWindow, 'notify::minimized', onWindowUpdated);
         scope.connect(metaWindow, 'notify::fullscreen', onWindowUpdated);
         scope.connect(metaWindow, 'workspace-changed', onWindowUpdated);
@@ -241,6 +342,13 @@ export class FocusBorderService {
     _handleFocusWindowChanged() {
         if (this._tracker.disposed)
             return;
+
+        if (!this._isActive()) {
+            this._focusedWindow = null;
+            this._detachWindowScope();
+            this._emit(null);
+            return;
+        }
 
         const focused = this._getFocusedWindow();
         if (!focused || isObjectDisposed(focused)) {
@@ -259,8 +367,19 @@ export class FocusBorderService {
     }
 
     sync() {
+        this._cancelScheduledSync();
         if (this._tracker.disposed)
             return;
+
+        const overviewVisible = this._overviewVisible || Boolean(this._overview?.visible);
+        if (!this._isActive() || overviewVisible) {
+            if (!this._isActive()) {
+                this._focusedWindow = null;
+                this._detachWindowScope();
+            }
+            this._emit(null);
+            return;
+        }
 
         const metaWindow = this._focusedWindow;
         if (!metaWindow || isObjectDisposed(metaWindow)) {
@@ -270,12 +389,13 @@ export class FocusBorderService {
             return;
         }
 
-        const enabled = this._readBooleanSetting('focus-border-enabled', true);
-        const autoTileOnly = this._readBooleanSetting('focus-border-auto-tile-only', true);
-        const autoTileEnabled = this._readBooleanSetting('auto-tile', false);
-        const borderWidth = this._readIntSetting('focus-border-width', DEFAULT_FOCUS_BORDER_WIDTH);
-        const borderColor = this._readStringSetting('focus-border-color', DEFAULT_FOCUS_BORDER_COLOR);
-        const overviewVisible = this._overviewVisible || Boolean(this._overview?.visible);
+        const {
+            enabled,
+            autoTileOnly,
+            autoTileEnabled,
+            borderWidth,
+            borderColor,
+        } = this._settingsCache;
 
         const baseInfo = extractEligibilityInfo(metaWindow);
         const windowInfo = {
@@ -290,7 +410,7 @@ export class FocusBorderService {
             autoTileOnly,
             autoTileEnabled,
             overviewVisible,
-            normalWindowType: Meta.WindowType.NORMAL,
+            normalWindowType: this._normalWindowType,
             borderWidth,
             borderColor,
             scaleFactor,

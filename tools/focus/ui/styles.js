@@ -474,13 +474,13 @@ window.nomon-focus-window menubutton > button:focus-visible {
 `;
 }
 
-export function installFocusAppStyles(themeState = null, tracker = null) {
+export function installFocusAppStyles(themeState = null, tracker = null, precomputedCss = null) {
     const display = Gdk.Display.get_default();
     if (!display)
         return null;
 
     const provider = new Gtk.CssProvider();
-    provider.load_from_string(buildFocusAppCss(themeState));
+    provider.load_from_string(typeof precomputedCss === 'string' ? precomputedCss : buildFocusAppCss(themeState));
     Gtk.StyleContext.add_provider_for_display(
         display,
         provider,
