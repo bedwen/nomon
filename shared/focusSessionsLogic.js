@@ -13,7 +13,14 @@ export const MAX_SESSIONS_RAW_BYTES = 4 * 1024 * 1024;
 const MAX_SESSION_ID_LENGTH = 128;
 
 const DAY_LABELS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+const MONDAY_DAY_LABELS = Object.freeze(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+const MONTH_LABELS = Object.freeze([
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+]);
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const DEFAULT_HEATMAP_WEEKS = 12;
+const MAX_HEATMAP_WEEKS = 52;
 
 function pad2(n) {
     return String(n).padStart(2, '0');
@@ -444,4 +451,223 @@ export function computeWeeklySeries(sessions, weeks = 6, nowDate = new Date()) {
     }
 
     return series;
+}
+
+/**
+ * Normalizes a heatmap intensity bucket in [0, 4] relative to `maxSec`.
+ *
+ * @param {number} totalSec
+ * @param {number} maxSec
+ * @returns {0|1|2|3|4}
+ */
+function normalizeIntensityBucket(totalSec, maxSec) {
+    if (!Number.isFinite(totalSec) || totalSec <= 0 || !Number.isFinite(maxSec) || maxSec <= 0)
+        return 0;
+    const ratio = totalSec / maxSec;
+    if (ratio <= 0.25)
+        return 1;
+    if (ratio <= 0.50)
+        return 2;
+    if (ratio <= 0.75)
+        return 3;
+    return 4;
+}
+
+/**
+ * Computes a Monday-aligned weekly/monthly activity heatmap grid with
+ * normalized intensity buckets (`0..4`), daily metadata, available tags,
+ * and tag-filtered aggregates.
+ *
+ * Pure JS with zero GI/UI/service imports.
+ *
+ * @param {Array<object>} sessions
+ * @param {object} [options]
+ * @param {number} [options.weeks=12] Number of weeks to include (1..52).
+ * @param {string|null} [options.tagFilter=null] Optional case-insensitive tag filter.
+ * @param {Date|string|number} [options.now=new Date()] Reference date.
+ * @returns {{
+ *   weeks: number,
+ *   tagFilter: string|null,
+ *   startDateKey: string,
+ *   endDateKey: string,
+ *   todayDateKey: string,
+ *   cells: Array<{dateKey: string, label: string, dayOfWeek: number, weekIndex: number, totalSec: number, minutes: number, count: number, intensity: 0|1|2|3|4, isToday: boolean, isFuture: boolean}>,
+ *   columns: Array<Array<object>>,
+ *   monthLabels: Array<{weekIndex: number, label: string}>,
+ *   availableTags: string[],
+ *   maxSec: number,
+ *   maxMinutes: number,
+ *   totalFocusSec: number,
+ *   totalMinutes: number,
+ *   totalSessions: number,
+ *   activeDays: number,
+ * }}
+ */
+export function computeHeatmapGrid(
+    sessions,
+    {weeks = DEFAULT_HEATMAP_WEEKS, tagFilter = null, now = new Date()} = {}
+) {
+    const safeWeeks = typeof weeks === 'number' && Number.isFinite(weeks) && weeks > 0
+        ? Math.min(MAX_HEATMAP_WEEKS, Math.max(1, Math.round(weeks)))
+        : DEFAULT_HEATMAP_WEEKS;
+
+    const rawNow = now instanceof Date ? now : new Date(now);
+    const nowDate = Number.isNaN(rawNow.getTime()) ? new Date() : rawNow;
+
+    const today = getLocalDayStart(nowDate);
+    const todayMs = today.getTime();
+    const todayDateKey = formatLocalDateKey(today);
+    const todayEndMs = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate() + 1,
+        0, 0, 0, 0
+    ).getTime();
+
+    const currentMonday = getMondayStart(today);
+    const gridStart = new Date(
+        currentMonday.getFullYear(),
+        currentMonday.getMonth(),
+        currentMonday.getDate() - (safeWeeks - 1) * 7,
+        0, 0, 0, 0
+    );
+    const gridStartMs = gridStart.getTime();
+
+    const normalizedTagFilter = typeof tagFilter === 'string' && tagFilter.trim()
+        ? tagFilter.trim()
+        : null;
+    const tagFilterKey = normalizedTagFilter ? normalizedTagFilter.toLowerCase() : null;
+
+    const buckets = new Map();
+    const columns = [];
+    const cells = [];
+    const monthLabels = [];
+    let lastMonth = -1;
+
+    for (let w = 0; w < safeWeeks; w++) {
+        const col = [];
+        let weekHasNewMonth = null;
+        for (let d = 0; d < 7; d++) {
+            const offsetDays = w * 7 + d;
+            const date = new Date(
+                gridStart.getFullYear(),
+                gridStart.getMonth(),
+                gridStart.getDate() + offsetDays,
+                0, 0, 0, 0
+            );
+            const dateKey = formatLocalDateKey(date);
+            const dayMs = date.getTime();
+            const isFuture = dayMs > todayMs;
+            const cell = {
+                dateKey,
+                label: MONDAY_DAY_LABELS[d],
+                dayOfWeek: d,
+                weekIndex: w,
+                totalSec: 0,
+                minutes: 0,
+                count: 0,
+                intensity: 0,
+                isToday: dateKey === todayDateKey,
+                isFuture,
+            };
+            buckets.set(dateKey, cell);
+            col.push(cell);
+            cells.push(cell);
+
+            const monthIdx = date.getMonth();
+            if (w === 0 && d === 0) {
+                weekHasNewMonth = monthIdx;
+                lastMonth = monthIdx;
+            } else if (monthIdx !== lastMonth && date.getDate() <= 7) {
+                weekHasNewMonth = monthIdx;
+                lastMonth = monthIdx;
+            }
+        }
+        columns.push(col);
+        if (weekHasNewMonth !== null)
+            monthLabels.push({weekIndex: w, label: MONTH_LABELS[weekHasNewMonth]});
+    }
+
+    const availableTagTotals = new Map();
+    const availableTagNames = new Map();
+    let totalFocusSec = 0;
+    let totalSessions = 0;
+
+    if (Array.isArray(sessions)) {
+        for (let i = 0; i < sessions.length; i++) {
+            const raw = sessions[i];
+            const durationSec = extractCompletedFocusDurationSec(raw);
+            if (durationSec <= 0)
+                continue;
+
+            const endedAtMs = parseEndedAtMs(raw.endedAt);
+            if (Number.isNaN(endedAtMs))
+                continue;
+
+            const tag = normalizeTag(raw.tag, DEFAULT_FOCUS_CONFIG.defaultTag);
+            const tagKey = tag.toLowerCase();
+            if (!availableTagNames.has(tagKey))
+                availableTagNames.set(tagKey, tag);
+            availableTagTotals.set(tagKey, (availableTagTotals.get(tagKey) ?? 0) + durationSec);
+
+            if (tagFilterKey && tagKey !== tagFilterKey)
+                continue;
+
+            if (endedAtMs < gridStartMs || endedAtMs >= todayEndMs)
+                continue;
+
+            const dateKey = formatLocalDateKey(new Date(endedAtMs));
+            const bucket = buckets.get(dateKey);
+            if (bucket && !bucket.isFuture) {
+                bucket.totalSec += durationSec;
+                bucket.count += 1;
+                totalFocusSec += durationSec;
+                totalSessions += 1;
+            }
+        }
+    }
+
+    let maxSec = 0;
+    let activeDays = 0;
+    for (let i = 0; i < cells.length; i++) {
+        const cell = cells[i];
+        cell.minutes = Math.round(cell.totalSec / 60);
+        if (cell.totalSec > 0) {
+            activeDays += 1;
+            if (cell.totalSec > maxSec)
+                maxSec = cell.totalSec;
+        }
+    }
+
+    for (let i = 0; i < cells.length; i++) {
+        const cell = cells[i];
+        cell.intensity = cell.isFuture ? 0 : normalizeIntensityBucket(cell.totalSec, maxSec);
+    }
+
+    const availableTags = Array.from(availableTagNames.entries())
+        .sort((a, b) => {
+            const diff = (availableTagTotals.get(b[0]) ?? 0) - (availableTagTotals.get(a[0]) ?? 0);
+            if (diff !== 0)
+                return diff;
+            return a[1].localeCompare(b[1]);
+        })
+        .map(([, name]) => name);
+
+    return {
+        weeks: safeWeeks,
+        tagFilter: normalizedTagFilter,
+        startDateKey: cells.length > 0 ? cells[0].dateKey : todayDateKey,
+        endDateKey: cells.length > 0 ? cells[cells.length - 1].dateKey : todayDateKey,
+        todayDateKey,
+        cells,
+        columns,
+        monthLabels,
+        availableTags,
+        maxSec,
+        maxMinutes: Math.round(maxSec / 60),
+        totalFocusSec,
+        totalMinutes: Math.round(totalFocusSec / 60),
+        totalSessions,
+        activeDays,
+    };
 }

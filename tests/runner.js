@@ -74,6 +74,7 @@ import './themeCustomization.test.js';
 import './synergyPhase2.test.js';
 import './phase3LiveActivityAndProfiles.test.js';
 import './phase4SmartTransformsRecipesTtl.test.js';
+import './phase5HeatmapAndSilentMode.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

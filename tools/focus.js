@@ -471,6 +471,8 @@ export class NomonFocusApp {
                 onExtend: (deltaSec = 300) => this._activeTimer?.extend?.(deltaSec),
                 onSetPhase: phase => this._activeTimer?.setPhase(phase),
                 onSetTag: tag => this._activeTimer?.setTag(tag),
+                onTagFilterChanged: () => {},
+                onTagRemoved: () => {},
                 onApplyDurations: durations => this._applyDurationPreset(durations),
                 onSetDailyGoal: goal => this._setDailyGoalSessions(goal),
                 onExportHistory: (targetPath, format, sessions, cancellable) =>

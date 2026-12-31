@@ -387,7 +387,7 @@ describe('Nomon Manager Phase 1B - All 8 Embedded Settings Pages', () => {
 
         const salahSrc = await readTextFile('tools/manager/ui/settings/salahSettingsPage.js');
         assert(salahSrc.includes('calculateSalahTimes'), 'salahSettingsPage must render live prayer preview');
-        assert(!salahSrc.includes('silent-mode-enabled'), 'salahSettingsPage must not add Phase 5 Silent Prayer Mode');
+        assert(salahSrc.includes("'silent-mode-enabled'"), 'salahSettingsPage must bind Phase 5 Silent Prayer Mode key');
     });
 
     test('NomonManagerWindow.openExtensionSettings switches directly to the embedded settings view', () => {

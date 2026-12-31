@@ -595,7 +595,51 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     notifGroup.add(soundRow);
     page.add(notifGroup);
 
-    // 6. Fine-Tuning Offsets
+    // 6. Silent Prayer Mode (Opt-in, default OFF)
+    const silentGroup = new Adw.PreferencesGroup({
+        title: 'Silent Prayer Mode',
+        description: 'Optional automatic audio muting during prayer times. Disabled by default.',
+    });
+
+    const silentDurationRow = createIntSpinRow({
+        tracker,
+        settings,
+        key: 'silent-mode-duration-minutes',
+        title: 'Silent Mode Duration (Minutes)',
+        subtitle: 'Automatically restore audio after this duration unless you unmute manually.',
+        min: 1,
+        max: 60,
+    });
+
+    const pauseMediaRow = new Adw.SwitchRow({
+        title: 'Pause Active Media',
+        subtitle: 'Send pause to playing MPRIS media players when silent mode activates.',
+        use_markup: false,
+    });
+    bindSwitchRow(tracker, pauseMediaRow, settings, 'silent-mode-pause-media');
+
+    const silentEnabledRow = new Adw.SwitchRow({
+        title: 'Enable Silent Prayer Mode',
+        subtitle: 'Mute system output audio when a prayer time begins (with 1-click Unmute Now).',
+        use_markup: false,
+    });
+    bindSwitchRow(tracker, silentEnabledRow, settings, 'silent-mode-enabled', {
+        onChanged: active => {
+            const enabled = Boolean(active);
+            silentDurationRow.sensitive = enabled;
+            pauseMediaRow.sensitive = enabled;
+        },
+    });
+    const silentInitiallyEnabled = safeGetBoolean(settings, 'silent-mode-enabled', false);
+    silentDurationRow.sensitive = silentInitiallyEnabled;
+    pauseMediaRow.sensitive = silentInitiallyEnabled;
+
+    silentGroup.add(silentEnabledRow);
+    silentGroup.add(silentDurationRow);
+    silentGroup.add(pauseMediaRow);
+    page.add(silentGroup);
+
+    // 7. Fine-Tuning Offsets
     const offsetsGroup = new Adw.PreferencesGroup({
         title: 'Fine-Tuning Offsets (Minutes)',
         description: 'Add manual minute adjustments (-30 to +30) to align with a local timetable.',

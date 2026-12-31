@@ -71,6 +71,22 @@
       <summary>Notification sound</summary>
       <description>Play the system completion sound when a prayer reminder or prayer time notification fires.</description>
     </key>
+    <key name="silent-mode-enabled" type="b">
+      <default>false</default>
+      <summary>Silent prayer mode</summary>
+      <description>Temporarily mute system output audio and optionally pause playing media when a prayer time begins.</description>
+    </key>
+    <key name="silent-mode-duration-minutes" type="i">
+      <default>15</default>
+      <range min="1" max="60"/>
+      <summary>Silent mode duration (minutes)</summary>
+      <description>Duration in minutes before system audio is automatically restored after prayer time starts.</description>
+    </key>
+    <key name="silent-mode-pause-media" type="b">
+      <default>true</default>
+      <summary>Pause media during silent prayer mode</summary>
+      <description>Send a pause command to active MPRIS media players when silent prayer mode activates.</description>
+    </key>
     <key name="offset-fajr" type="i">
       <default>0</default>
       <range min="-30" max="30"/>

@@ -42,11 +42,13 @@ import {
     normalizeDurationPresetValues,
 } from '../logic/focusDurationPresetLogic.js';
 import {FocusSetupDialog} from './focusSetupDialog.js';
+import {HeatmapWidget} from './heatmapWidget.js';
 import {StatsChartWidget} from './statsChartWidget.js';
 import {buildFocusAppCss, installFocusAppStyles} from './styles.js';
 import {TimerRingWidget} from './timerRingWidget.js';
 
 const QUICK_TAGS = ['Deep Work', 'Coding', 'Reading', 'Design', 'Planning'];
+const ALL_TAGS_LABEL = 'All Tags';
 
 function createHistoryExportFilters() {
     if (typeof Gtk.FileFilter !== 'function' || typeof Gio.ListStore !== 'function')
@@ -102,6 +104,17 @@ export class NomonFocusWindow {
         this._customLongBreakSpin = null;
         this._lastState = null;
         this._tagMenuScope = null;
+        this._quickTagFlowBox = null;
+        this._statsTagFilter = null;
+        this._statsTagFilterDropDown = null;
+        this._statsTagFilterModel = null;
+        this._statsTagFilterItems = [ALL_TAGS_LABEL];
+        this._syncingTagFilter = false;
+        this._heatmapWeeks = 12;
+        this._heatmapWidget = null;
+        this._heatmapSummaryLabel = null;
+        this._heatmap4wBtn = null;
+        this._heatmap12wBtn = null;
         this._soundEnabled = false;
         this._setupDialog = null;
         this._dailyGoalSessions = DEFAULT_DAILY_GOAL_SESSIONS;
@@ -242,6 +255,7 @@ export class NomonFocusWindow {
             this._cssProvider.load_from_string(buildFocusAppCss(nextTheme));
         this._ring?.setTheme(nextTheme);
         this._chart?.setTheme(nextTheme);
+        this._heatmapWidget?.setTheme(nextTheme);
     }
 
     present() {
@@ -258,6 +272,21 @@ export class NomonFocusWindow {
 
     get selectedTag() {
         return this._selectedTag;
+    }
+
+    get statsTagFilter() {
+        return this._statsTagFilter;
+    }
+
+    getHeatmapGrid() {
+        return this._heatmapWidget?.getGrid?.() ?? null;
+    }
+
+    setStatsTagFilter(tag) {
+        const clean = typeof tag === 'string' && tag.trim() ? tag.trim() : null;
+        this._statsTagFilter = clean;
+        this._refreshHeatmapAndChart();
+        this._callbacks.onTagFilterChanged?.(this._statsTagFilter);
     }
 
     isTagPopoverOpen() {
@@ -715,6 +744,20 @@ export class NomonFocusWindow {
             css_classes: ['nomon-focus-dropdown-btn'],
         });
         tagCard.append(this._tagMenuBtn);
+
+        this._quickTagFlowBox = new Gtk.FlowBox({
+            selection_mode: Gtk.SelectionMode.NONE,
+            column_spacing: 6,
+            row_spacing: 6,
+            max_children_per_line: 6,
+            homogeneous: false,
+        });
+        this._quickTagFlowBox.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Quick session tags']
+        );
+        tagCard.append(this._quickTagFlowBox);
+
         this._rebuildTagMenu();
         root.append(tagCard);
 
@@ -821,6 +864,29 @@ export class NomonFocusWindow {
             hexpand: true,
             css_classes: ['nomon-focus-section-title'],
         }));
+        if (typeof Gtk.StringList === 'function' && typeof Gtk.DropDown === 'function') {
+            this._statsTagFilterModel = new Gtk.StringList({strings: [ALL_TAGS_LABEL]});
+            this._statsTagFilterDropDown = new Gtk.DropDown({
+                model: this._statsTagFilterModel,
+                selected: 0,
+                tooltip_text: 'Filter chart and heatmap by tag',
+                css_classes: ['nomon-focus-filter-dropdown'],
+            });
+            this._statsTagFilterDropDown.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                ['Filter statistics by tag']
+            );
+            this._tracker.connect(this._statsTagFilterDropDown, 'notify::selected', () => {
+                if (this._syncingTagFilter)
+                    return;
+                const idx = this._statsTagFilterDropDown.get_selected();
+                const label = this._statsTagFilterItems[idx] ?? ALL_TAGS_LABEL;
+                this._statsTagFilter = idx === 0 || label === ALL_TAGS_LABEL ? null : label;
+                this._refreshHeatmapAndChart();
+                this._callbacks.onTagFilterChanged?.(this._statsTagFilter);
+            });
+            statsHeader.append(this._statsTagFilterDropDown);
+        }
         this._exportBtn = new Gtk.Button({
             label: 'Export History…',
             tooltip_text: 'Export session history as CSV or JSON',
@@ -981,6 +1047,56 @@ export class NomonFocusWindow {
         this._chart = new StatsChartWidget(this._themeState);
         chartCard.append(this._chart.widget);
         root.append(chartCard);
+
+        // Obsidian weekly/monthly Cairo activity heatmap
+        root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
+        const heatmapCard = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+        });
+        const heatmapHeader = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            valign: Gtk.Align.CENTER,
+        });
+        heatmapHeader.append(new Gtk.Label({
+            label: 'Activity Heatmap',
+            xalign: 0,
+            hexpand: true,
+            css_classes: ['nomon-focus-section-title'],
+        }));
+        const spanToggleBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 4,
+            css_classes: ['nomon-focus-phase-bar'],
+        });
+        this._heatmap4wBtn = new Gtk.Button({
+            label: '4W',
+            tooltip_text: 'Show last 4 weeks',
+            css_classes: ['nomon-focus-chip'],
+        });
+        this._heatmap12wBtn = new Gtk.Button({
+            label: '12W',
+            tooltip_text: 'Show last 12 weeks',
+            css_classes: ['nomon-focus-chip', 'nomon-focus-chip-active'],
+        });
+        this._tracker.connect(this._heatmap4wBtn, 'clicked', () => this._setHeatmapWeeks(4));
+        this._tracker.connect(this._heatmap12wBtn, 'clicked', () => this._setHeatmapWeeks(12));
+        spanToggleBox.append(this._heatmap4wBtn);
+        spanToggleBox.append(this._heatmap12wBtn);
+        heatmapHeader.append(spanToggleBox);
+        heatmapCard.append(heatmapHeader);
+
+        this._heatmapSummaryLabel = new Gtk.Label({
+            label: '0m · 0 sessions · 0 active days',
+            xalign: 0,
+            css_classes: ['nomon-focus-heatmap-summary'],
+        });
+        heatmapCard.append(this._heatmapSummaryLabel);
+
+        this._heatmapWidget = new HeatmapWidget(this._themeState, {tracker: this._tracker});
+        heatmapCard.append(this._heatmapWidget.widget);
+        root.append(heatmapCard);
 
         // Tag breakdown section
         root.append(new Gtk.Separator({css_classes: ['nomon-focus-divider']}));
@@ -1148,6 +1264,66 @@ export class NomonFocusWindow {
         this._tagPopover?.popdown();
     }
 
+    _isDefaultTag(tag) {
+        const needle = String(tag || '').toLowerCase();
+        return QUICK_TAGS.some(item => item.toLowerCase() === needle);
+    }
+
+    _removeCustomTag(tag) {
+        if (!tag || this._isDefaultTag(tag))
+            return;
+        const needle = tag.toLowerCase();
+        this._tags = this._tags.filter(item => item.toLowerCase() !== needle);
+        if (this._selectedTag.toLowerCase() === needle) {
+            this._selectedTag = QUICK_TAGS[0];
+            if (this._tagMenuLabel)
+                this._tagMenuLabel.set_label(this._selectedTag);
+            this._callbacks.onSetTag?.(this._selectedTag);
+        }
+        this._rebuildTagMenu();
+        this._callbacks.onTagRemoved?.(tag);
+    }
+
+    _rebuildQuickTagPills() {
+        if (!this._quickTagFlowBox)
+            return;
+        if (!this._tagMenuScope)
+            this._tagMenuScope = this._tracker.createScope();
+        this._clearFlowBox(this._quickTagFlowBox);
+        for (const tag of this._tags) {
+            const isActive = tag === this._selectedTag;
+            const pill = new Gtk.Button({
+                label: tag,
+                css_classes: isActive
+                    ? ['nomon-focus-tag-pill', 'nomon-focus-tag-pill-active']
+                    : ['nomon-focus-tag-pill'],
+            });
+            pill.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                [`Select tag ${tag}`]
+            );
+            this._tagMenuScope.connect(pill, 'clicked', () => {
+                this._selectTag(tag, true);
+            });
+            this._quickTagFlowBox.append(pill);
+        }
+    }
+
+    _clearFlowBox(flowBox) {
+        if (!flowBox)
+            return;
+        if (typeof flowBox.remove_all === 'function') {
+            flowBox.remove_all();
+            return;
+        }
+        let child = flowBox.get_first_child?.();
+        while (child) {
+            const next = child.get_next_sibling?.();
+            flowBox.remove?.(child);
+            child = next;
+        }
+    }
+
     _rebuildTagMenu() {
         if (!this._tagListBox)
             return;
@@ -1158,21 +1334,27 @@ export class NomonFocusWindow {
             const isActive = tag === this._selectedTag;
             const row = new Gtk.Box({
                 orientation: Gtk.Orientation.HORIZONTAL,
-                spacing: 8,
+                spacing: 6,
             });
-            row.append(new Gtk.Label({
+            const selectRow = new Gtk.Box({
+                orientation: Gtk.Orientation.HORIZONTAL,
+                spacing: 8,
+                hexpand: true,
+            });
+            selectRow.append(new Gtk.Label({
                 label: tag,
                 xalign: 0,
                 hexpand: true,
             }));
             if (isActive) {
-                row.append(new Gtk.Image({
+                selectRow.append(new Gtk.Image({
                     icon_name: 'object-select-symbolic',
                     css_classes: ['nomon-focus-dropdown-check'],
                 }));
             }
             const btn = new Gtk.Button({
-                child: row,
+                child: selectRow,
+                hexpand: true,
                 css_classes: isActive
                     ? ['nomon-focus-dropdown-item', 'nomon-focus-dropdown-item-active']
                     : ['nomon-focus-dropdown-item'],
@@ -1181,7 +1363,118 @@ export class NomonFocusWindow {
                 this._tagPopover?.popdown();
                 this._selectTag(tag, true);
             });
-            this._tagListBox.append(btn);
+            row.append(btn);
+
+            if (!this._isDefaultTag(tag)) {
+                const removeBtn = new Gtk.Button({
+                    icon_name: 'window-close-symbolic',
+                    tooltip_text: `Remove tag ${tag}`,
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['nomon-focus-tag-remove-btn'],
+                });
+                removeBtn.update_property(
+                    [Gtk.AccessibleProperty.LABEL],
+                    [`Remove tag ${tag}`]
+                );
+                this._tagMenuScope.connect(removeBtn, 'clicked', () => {
+                    this._removeCustomTag(tag);
+                });
+                row.append(removeBtn);
+            }
+
+            this._tagListBox.append(row);
+        }
+        this._rebuildQuickTagPills();
+    }
+
+    _setHeatmapWeeks(weeks) {
+        const next = weeks === 4 ? 4 : 12;
+        this._heatmapWeeks = next;
+        if (next === 4) {
+            this._heatmap4wBtn?.add_css_class('nomon-focus-chip-active');
+            this._heatmap12wBtn?.remove_css_class('nomon-focus-chip-active');
+        } else {
+            this._heatmap12wBtn?.add_css_class('nomon-focus-chip-active');
+            this._heatmap4wBtn?.remove_css_class('nomon-focus-chip-active');
+        }
+        this._refreshHeatmapAndChart();
+    }
+
+    _getFilteredSessionsForStats() {
+        const filter = this._statsTagFilter;
+        if (!filter)
+            return this._sessions;
+        const needle = filter.toLowerCase();
+        return this._sessions.filter(
+            item => String(item?.tag || '').trim().toLowerCase() === needle
+        );
+    }
+
+    _syncTagFilterDropdown(availableTags = []) {
+        if (!this._statsTagFilterModel || !this._statsTagFilterDropDown)
+            return;
+
+        const seen = new Set();
+        const items = [ALL_TAGS_LABEL];
+        const addUnique = raw => {
+            const clean = typeof raw === 'string' ? raw.trim() : '';
+            if (!clean)
+                return;
+            const key = clean.toLowerCase();
+            if (seen.has(key) || key === ALL_TAGS_LABEL.toLowerCase())
+                return;
+            seen.add(key);
+            items.push(clean);
+        };
+        for (const tag of availableTags)
+            addUnique(tag);
+        for (const tag of this._tags)
+            addUnique(tag);
+
+        const unchanged = items.length === this._statsTagFilterItems.length &&
+            items.every((val, idx) => val === this._statsTagFilterItems[idx]);
+
+        this._syncingTagFilter = true;
+        try {
+            if (!unchanged) {
+                const count = this._statsTagFilterModel.get_n_items?.() ?? 0;
+                if (typeof this._statsTagFilterModel.splice === 'function')
+                    this._statsTagFilterModel.splice(0, count, items);
+                this._statsTagFilterItems = items;
+            }
+            let targetIdx = 0;
+            if (this._statsTagFilter) {
+                const needle = this._statsTagFilter.toLowerCase();
+                const found = items.findIndex((val, idx) => idx > 0 && val.toLowerCase() === needle);
+                if (found > 0)
+                    targetIdx = found;
+                else
+                    this._statsTagFilter = null;
+            }
+            if (this._statsTagFilterDropDown.get_selected?.() !== targetIdx)
+                this._statsTagFilterDropDown.set_selected?.(targetIdx);
+        } finally {
+            this._syncingTagFilter = false;
+        }
+    }
+
+    _refreshHeatmapAndChart() {
+        const filteredSessions = this._getFilteredSessionsForStats();
+        this._chart?.update(filteredSessions, this._chartGranularity);
+
+        if (!this._heatmapWidget)
+            return;
+        const grid = this._heatmapWidget.update(this._sessions, {
+            weeks: this._heatmapWeeks,
+            tagFilter: this._statsTagFilter,
+        });
+        if (this._heatmapSummaryLabel) {
+            const sessionNoun = grid.totalSessions === 1 ? 'session' : 'sessions';
+            const dayNoun = grid.activeDays === 1 ? 'day' : 'days';
+            const scope = grid.tagFilter ? ` · ${grid.tagFilter}` : '';
+            this._heatmapSummaryLabel.set_label(
+                `${formatDurationShort(grid.totalFocusSec)} · ${grid.totalSessions} ${sessionNoun} · ${grid.activeDays} active ${dayNoun}${scope}`
+            );
         }
     }
 
@@ -1194,7 +1487,7 @@ export class NomonFocusWindow {
             this._weeklyBtn.add_css_class('nomon-focus-chip-active');
             this._dailyBtn.remove_css_class('nomon-focus-chip-active');
         }
-        this._chart.update(this._sessions, this._chartGranularity);
+        this._chart.update(this._getFilteredSessionsForStats(), this._chartGranularity);
     }
 
     _setActivePresetButton(presetId) {
@@ -1421,7 +1714,19 @@ export class NomonFocusWindow {
         this._kpiBest.value.set_label(`${stats.bestStreakDays}d`);
 
         this._syncDailyGoalUi();
-        this._chart.update(this._sessions, this._chartGranularity);
+
+        let tagsChanged = false;
+        for (const entry of stats.tagBreakdown) {
+            if (entry?.tag && !this._findExistingTag(entry.tag)) {
+                this._tags.push(entry.tag);
+                tagsChanged = true;
+            }
+        }
+        if (tagsChanged)
+            this._rebuildTagMenu();
+
+        this._syncTagFilterDropdown(stats.tagBreakdown.map(entry => entry.tag));
+        this._refreshHeatmapAndChart();
 
         // Tag breakdown
         this._clearBox(this._tagsListBox);

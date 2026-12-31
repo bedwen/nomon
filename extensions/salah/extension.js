@@ -13,6 +13,7 @@ import {ResourceTracker} from './lib/shared/lifecycle.js';
 
 import {SalahDbusService} from './services/salahDbusService.js';
 import {SalahNotificationService} from './services/salahNotificationService.js';
+import {SalahSilentModeService} from './services/salahSilentModeService.js';
 import {SalahStateService} from './services/salahStateService.js';
 
 export default class NomonSalahExtension extends Extension {
@@ -23,7 +24,11 @@ export default class NomonSalahExtension extends Extension {
         let stateService = null;
         let dbusService = null;
 
-        const notificationService = new SalahNotificationService(this._settings);
+        const silentModeService = new SalahSilentModeService(this._tracker, this._settings);
+        const notificationService = new SalahNotificationService(this._settings, {
+            silentModeService,
+        });
+        this._tracker.addCleanup(() => notificationService.dispose());
 
         stateService = new SalahStateService(
             this._tracker,

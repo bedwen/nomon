@@ -3,16 +3,26 @@
  *
  * Single responsibility: dispatch native GNOME Shell notifications and optional
  * completion sounds for prayer reminders and exact prayer times, with strict
- * per-day deduplication.
+ * per-day deduplication and opt-in Silent Prayer Mode integration.
  */
 
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import Gio from 'gi://Gio';
 
-import {evaluateSalahReminders} from '../lib/shared/salah/salahReminderLogic.js';
+const Main = await import('resource:///org/gnome/shell/ui/main.js').catch(() => null);
+const MessageTray = await import('resource:///org/gnome/shell/ui/messageTray.js').catch(() => null);
+const {evaluateSalahReminders} = await import('../lib/shared/salah/salahReminderLogic.js')
+    .catch(() => import('../../../shared/salah/salahReminderLogic.js'));
+
+export const SILENT_MODE_ICON = 'audio-volume-muted-symbolic';
+export const UNMUTE_ACTION_LABEL = 'Unmute Now';
 
 export class SalahNotificationService {
-    constructor(settings) {
+    constructor(settings, {silentModeService = null, mainModule = Main, messageTrayModule = MessageTray} = {}) {
         this._settings = settings;
+        this._silentModeService = silentModeService;
+        this._main = mainModule;
+        this._messageTray = messageTrayModule;
+        this._notificationSource = null;
         this._firedKeys = new Set();
         this._currentDateKey = '';
     }
@@ -30,6 +40,7 @@ export class SalahNotificationService {
         reminderMinutes,
         notifyAtTime,
         soundEnabled,
+        silentModeEnabled,
     }) {
         if (this._currentDateKey !== dateKey) {
             this._firedKeys.clear();
@@ -47,21 +58,94 @@ export class SalahNotificationService {
             firedKeys: this._firedKeys,
         });
 
+        const shouldUseSilentMode = silentModeEnabled ?? this._readSilentModeEnabled();
+
         for (const item of triggered) {
             this._firedKeys.add(item.key);
-            this._dispatch(item, soundEnabled);
+            const activateSilent = item.kind === 'at' && shouldUseSilentMode && Boolean(this._silentModeService);
+            if (activateSilent) {
+                Promise.resolve(this._silentModeService.activate()).catch(() => {
+                    // Best-effort silent mode activation
+                });
+            }
+            this._dispatch(item, soundEnabled, {silentActive: activateSilent});
         }
 
         return triggered;
     }
 
-    _dispatch(item, soundEnabled) {
-        const shouldPlaySound = soundEnabled ?? this._settings.get_boolean('sound-enabled');
+    _readSilentModeEnabled() {
+        try {
+            return Boolean(this._settings?.get_boolean?.('silent-mode-enabled') ?? false);
+        } catch {
+            return false;
+        }
+    }
+
+    _ensureSource(iconName) {
+        const tray = this._main?.messageTray;
+        const MT = this._messageTray;
+        if (!tray || !MT?.Source)
+            return null;
+
+        if (this._notificationSource) {
+            if (iconName && this._notificationSource.iconName !== iconName)
+                this._notificationSource.iconName = iconName;
+            return this._notificationSource;
+        }
+
+        const source = new MT.Source({
+            title: 'Nomon Salah',
+            iconName: iconName || 'preferences-system-time-symbolic',
+        });
+        this._notificationSource = source;
+        source.connect?.('destroy', () => {
+            if (this._notificationSource === source)
+                this._notificationSource = null;
+        });
+        tray.add?.(source);
+        return source;
+    }
+
+    _dispatch(item, soundEnabled, {silentActive = false} = {}) {
+        const shouldPlaySound = !silentActive && (soundEnabled ?? this._settings.get_boolean('sound-enabled'));
         if (shouldPlaySound)
             this._playSound(item.title);
 
+        if (silentActive) {
+            const body = `${item.body} · Silent Mode active`;
+            const source = this._ensureSource(SILENT_MODE_ICON);
+            const MT = this._messageTray;
+            if (source && MT?.Notification) {
+                try {
+                    const gicon = typeof Gio.ThemedIcon?.new === 'function'
+                        ? Gio.ThemedIcon.new(SILENT_MODE_ICON)
+                        : null;
+                    const notification = new MT.Notification({
+                        source,
+                        title: item.title,
+                        body,
+                        ...(gicon ? {gicon} : {}),
+                    });
+                    notification.addAction?.(UNMUTE_ACTION_LABEL, () => {
+                        this._silentModeService?.restore?.({manual: true});
+                    });
+                    source.addNotification?.(notification);
+                    return;
+                } catch {
+                    // Fall back to Main.notify below
+                }
+            }
+            try {
+                this._main?.notify?.(item.title, body);
+            } catch {
+                // Notification daemon unavailable
+            }
+            return;
+        }
+
         try {
-            Main.notify(item.title, item.body);
+            this._main?.notify?.(item.title, item.body);
         } catch {
             // Notification daemon unavailable
         }
@@ -73,6 +157,18 @@ export class SalahNotificationService {
             player?.play_from_theme('complete', description, null);
         } catch {
             // Sound player unavailable
+        }
+    }
+
+    dispose() {
+        const source = this._notificationSource;
+        this._notificationSource = null;
+        if (source) {
+            try {
+                source.destroy?.();
+            } catch {
+                // Already destroyed
+            }
         }
     }
 }

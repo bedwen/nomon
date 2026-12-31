@@ -284,6 +284,75 @@ button.nomon-focus-tag-chip-active {
     border-color: ${colors.activeBg};
 }
 
+button.nomon-focus-tag-pill {
+    background-color: ${colors.surfaceCard};
+    color: ${colors.inkSecondary};
+    border-radius: 999px;
+    border: ${borderWidth} solid ${highContrast ? colors.borderCard : colors.borderSubtle};
+    padding: 3px 10px;
+    min-height: 24px;
+    font-size: 11px;
+    font-weight: 500;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+button.nomon-focus-tag-pill:hover {
+    background-color: ${colors.surfaceControlHover};
+    color: ${colors.inkHighlight};
+    border-color: ${dropdownHoverBorder};
+}
+
+button.nomon-focus-tag-pill-active {
+    background-color: ${colors.activeBg};
+    color: ${colors.inkOnActive};
+    border-color: ${colors.activeBg};
+    font-weight: 600;
+}
+
+button.nomon-focus-tag-pill-active:hover {
+    background-color: ${colors.activeBgHover};
+    color: ${colors.inkOnActive};
+}
+
+button.nomon-focus-tag-remove-btn {
+    background: none;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 6px;
+    padding: 2px;
+    min-width: 22px;
+    min-height: 22px;
+    color: ${colors.inkMuted};
+}
+
+button.nomon-focus-tag-remove-btn:hover {
+    background-color: ${dropdownItemHoverBg};
+    color: ${colors.inkHighlight};
+}
+
+dropdown.nomon-focus-filter-dropdown > button {
+    background-color: ${colors.surfaceCard};
+    color: ${colors.inkPrimary};
+    border: ${borderWidth} solid ${colors.borderCard};
+    border-radius: 999px;
+    padding: 4px 12px;
+    min-height: 28px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+dropdown.nomon-focus-filter-dropdown > button:hover {
+    background-color: ${colors.surfaceControlHover};
+    border-color: ${dropdownHoverBorder};
+}
+
+.nomon-focus-heatmap-summary {
+    font-size: 11px;
+    color: ${colors.inkMuted};
+    font-feature-settings: "tnum";
+}
+
 menubutton.nomon-focus-duration-custom-btn > button {
     background-color: ${colors.surfaceControl};
     color: ${colors.inkSecondary};

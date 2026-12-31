@@ -159,3 +159,70 @@ export function getStatsChartPalette(themeState = null) {
         xLabelRgba: Object.freeze([...primaryRgb, 0.62]),
     });
 }
+
+/**
+ * Resolves Cairo RGBA colors for HeatmapWidget intensity levels (0..4).
+ *
+ * @param {object|null|undefined} themeState
+ * @returns {Readonly<object>}
+ */
+export function getHeatmapPalette(themeState = null) {
+    const {dark, highContrast, variant} = resolveThemeState(themeState);
+    const colors = getNomonColors(themeState);
+    const hasCustom = Boolean(themeState?.hasCustomColors && themeState?.colors && !highContrast);
+    const highlightRgb = parseHexRgb(colors.inkHighlight);
+    const activeRgb = parseHexRgb(hasCustom ? colors.activeBg : colors.inkHighlight);
+    const primaryRgb = parseHexRgb(colors.inkPrimary);
+
+    if (highContrast) {
+        return Object.freeze({
+            variant,
+            levels: Object.freeze([
+                Object.freeze(dark ? [1, 1, 1, 0.08] : [0, 0, 0, 0.08]),
+                Object.freeze([...primaryRgb, 0.30]),
+                Object.freeze([...primaryRgb, 0.54]),
+                Object.freeze([...highlightRgb, 0.78]),
+                Object.freeze([...highlightRgb, 1.0]),
+            ]),
+            cellStrokeRgba: Object.freeze(dark ? [1, 1, 1, 0.42] : [0, 0, 0, 0.42]),
+            futureCellRgba: Object.freeze(dark ? [1, 1, 1, 0.03] : [0, 0, 0, 0.03]),
+            todayBorderRgba: Object.freeze([...highlightRgb, 1.0]),
+            hoverBorderRgba: Object.freeze([...highlightRgb, 1.0]),
+            labelTextRgba: Object.freeze([...primaryRgb, 0.92]),
+        });
+    }
+
+    if (dark) {
+        return Object.freeze({
+            variant,
+            levels: Object.freeze([
+                Object.freeze([1, 1, 1, 0.05]),
+                Object.freeze([...activeRgb, 0.18]),
+                Object.freeze([...activeRgb, 0.36]),
+                Object.freeze([...activeRgb, 0.62]),
+                Object.freeze([...activeRgb, 0.92]),
+            ]),
+            cellStrokeRgba: Object.freeze([1, 1, 1, 0.04]),
+            futureCellRgba: Object.freeze([1, 1, 1, 0.02]),
+            todayBorderRgba: Object.freeze([...highlightRgb, 0.72]),
+            hoverBorderRgba: Object.freeze([...highlightRgb, 0.95]),
+            labelTextRgba: Object.freeze([0.96, 0.96, 0.97, 0.50]),
+        });
+    }
+
+    return Object.freeze({
+        variant,
+        levels: Object.freeze([
+            Object.freeze([0, 0, 0, 0.06]),
+            Object.freeze([...activeRgb, 0.22]),
+            Object.freeze([...activeRgb, 0.42]),
+            Object.freeze([...activeRgb, 0.66]),
+            Object.freeze([...activeRgb, 0.92]),
+        ]),
+        cellStrokeRgba: Object.freeze([0, 0, 0, 0.06]),
+        futureCellRgba: Object.freeze([0, 0, 0, 0.02]),
+        todayBorderRgba: Object.freeze([...highlightRgb, 0.72]),
+        hoverBorderRgba: Object.freeze([...highlightRgb, 0.95]),
+        labelTextRgba: Object.freeze([...primaryRgb, 0.62]),
+    });
+}
