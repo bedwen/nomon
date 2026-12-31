@@ -10,7 +10,7 @@ import {
     getNomonDesignTokens,
     resolveThemeState,
 } from '../../../shared/designTokens.js';
-import {hexToRgb, rgbaString} from '../../../shared/themeLogic.js';
+import {ACCENT_PRESETS, hexToRgb, rgbaString} from '../../../shared/themeLogic.js';
 
 /**
  * Generates scoped GTK 4 CSS for Nomon Manager using shared design tokens.
@@ -55,6 +55,9 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS, themeState = null)
         : (dark ? 'rgba(255, 159, 10, 0.38)' : 'rgba(174, 95, 0, 0.44)');
 
     const accentRgb = hexToRgb(colors.focusAccent);
+    const swatchPresetRules = ACCENT_PRESETS
+        .map(preset => `button.nomon-manager-swatch-${preset.id} {\n    background-color: ${preset.dark};\n}`)
+        .join('\n\n');
     const badgePillBg = highContrast
         ? rgbaString(accentRgb, dark ? 0.24 : 0.14)
         : rgbaString(accentRgb, dark ? 0.14 : 0.10);
@@ -453,6 +456,8 @@ button.nomon-manager-swatch-btn-active {
     outline: 2px solid ${colors.focusRing};
     outline-offset: 1px;
 }
+
+${swatchPresetRules}
 
 entry.nomon-manager-hex-entry {
     font-family: monospace;

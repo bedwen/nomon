@@ -52,7 +52,9 @@ import {
 } from '../shared/themeLogic.js';
 import {getStatsChartPalette, getTimerRingPalette} from '../tools/focus/logic/focusThemeLogic.js';
 import {buildFocusAppCss} from '../tools/focus/ui/styles.js';
+import {NomonFocusWindow} from '../tools/focus/ui/focusWindow.js';
 import {getPreviewPalette} from '../tools/manager/previews/cairoHelpers.js';
+import {NomonManagerWindow} from '../tools/manager/ui/managerWindow.js';
 import {buildManagerCssForTheme} from '../tools/manager/ui/styles.js';
 
 import {assert, assertDeepEqual, assertEqual, describe, test} from './harness.js';
@@ -1039,5 +1041,248 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
                 `extensions/${slug}/extension.js must instantiate ShellThemeService for '${slug}'`
             );
         }
+    });
+
+    test('buildManagerCssForTheme emits all 10 ACCENT_PRESETS swatch rules and appearanceDialog avoids dynamic display CssProviders', async () => {
+        const css = buildManagerCssForTheme({dark: true, highContrast: false});
+        assertEqual(ACCENT_PRESETS.length, 10, 'Expected 10 curated accent presets');
+        for (const preset of ACCENT_PRESETS) {
+            assert(
+                css.includes(`button.nomon-manager-swatch-${preset.id}`),
+                `Manager CSS must define button.nomon-manager-swatch-${preset.id}`
+            );
+            assert(
+                css.includes(`background-color: ${preset.dark};`),
+                `Manager CSS must define swatch color ${preset.dark} for ${preset.id}`
+            );
+        }
+
+        const appearanceSrc = await readTextFile('tools/manager/ui/appearanceDialog.js');
+        assert(
+            appearanceSrc.includes('nomon-manager-swatch-${preset.id}'),
+            'appearanceDialog.js must still apply nomon-manager-swatch-${preset.id} class to swatch buttons'
+        );
+        assert(
+            !appearanceSrc.includes('new Gtk.CssProvider(') &&
+                !appearanceSrc.includes('add_provider_for_display') &&
+                !appearanceSrc.includes('remove_provider_for_display'),
+            'appearanceDialog.js must not add or remove per-swatch Gtk.CssProviders on Gdk.Display'
+        );
+    });
+
+    test('NomonManagerWindow guards synchronous notify::dark re-entrancy, skips redundant CSS reloads and preview redraws, and keeps open Appearance dialog synced', () => {
+        const tracker = new ResourceTracker();
+        const handlers = new Map();
+        let nextId = 1;
+        let shouldThrowOnScheme = false;
+
+        const fakeStyleManager = {
+            dark: true,
+            high_contrast: false,
+            connect(signal, cb) {
+                const id = nextId++;
+                handlers.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                handlers.delete(id);
+            },
+            set_color_scheme(scheme) {
+                if (shouldThrowOnScheme)
+                    throw new Error('simulated color scheme failure');
+                // Simulate Adw.StyleManager synchronously changing dark & emitting notify::dark
+                const nextDark = scheme === 4 ? true : scheme === 1 ? false : this.dark;
+                if (nextDark !== this.dark) {
+                    this.dark = nextDark;
+                    for (const entry of handlers.values()) {
+                        if (entry.signal === 'notify::dark')
+                            entry.cb();
+                    }
+                }
+            },
+        };
+
+        let cssLoadCalls = 0;
+        let previewSetThemeCalls = 0;
+        const dialogUpdates = [];
+        const hubUpdates = [];
+
+        const win = Object.create(NomonManagerWindow.prototype);
+        win._tracker = tracker;
+        win._styleManager = fakeStyleManager;
+        win._themeConfig = DEFAULT_THEME_CONFIG;
+        win._gnomeTheme = null;
+        win._applyingColorScheme = false;
+        win._themeState = resolveEffectiveTheme({
+            systemTheme: fakeStyleManager,
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        win._lastAppliedCss = buildManagerCssForTheme(win._themeState);
+        win._lastThemeFingerprint = null;
+        win._window = {
+            add_css_class() {},
+            remove_css_class() {},
+        };
+        win._cssProvider = {
+            load_from_string() {
+                cssLoadCalls += 1;
+            },
+        };
+        win._previewCard = {
+            setTheme() {
+                previewSetThemeCalls += 1;
+            },
+        };
+        win._appearanceDialog = {
+            update(cfg, theme, gnome) {
+                dialogUpdates.push({cfg, theme, gnome});
+            },
+        };
+        win._appearanceHub = {
+            update(cfg, theme, gnome) {
+                hubUpdates.push({cfg, theme, gnome});
+            },
+        };
+
+        win._bindStyleManager();
+        // Prime initial fingerprint
+        win._syncTheme();
+        assertEqual(cssLoadCalls, 0, 'Unchanged initial CSS must not trigger load_from_string');
+        assertEqual(previewSetThemeCalls, 1, 'Initial fingerprint sync sets preview theme once');
+
+        // Switch mode from system -> dark while system is already dark: CSS & preview unchanged, dialog still updates
+        dialogUpdates.length = 0;
+        hubUpdates.length = 0;
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.DARK});
+        assertEqual(cssLoadCalls, 0, 'No-op CSS switch (system -> dark while dark) must skip load_from_string');
+        assertEqual(previewSetThemeCalls, 1, 'No-op theme switch must skip previewCard.setTheme');
+        assertEqual(dialogUpdates.length, 1, 'Open Appearance dialog must still update on no-op CSS config change');
+        assertEqual(dialogUpdates[0].cfg.mode, THEME_MODES.DARK);
+        assertEqual(hubUpdates.length, 1, 'Appearance hub must still update on no-op CSS config change');
+
+        // Switch dark -> light (triggers synchronous notify::dark inside set_color_scheme)
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT});
+        assertEqual(cssLoadCalls, 1, 'Synchronous notify::dark during setThemeConfig must load CSS exactly once');
+        assertEqual(previewSetThemeCalls, 2, 'Preview card must redraw exactly once on dark -> light switch');
+        assertEqual(win._applyingColorScheme, false);
+
+        // Repeated identical light config must skip CSS reload and preview redraw
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT});
+        assertEqual(cssLoadCalls, 1, 'Repeated identical theme config must not reload CSS');
+        assertEqual(previewSetThemeCalls, 2, 'Repeated identical theme config must not redraw preview');
+
+        // Exception in set_color_scheme must still reset _applyingColorScheme in finally
+        shouldThrowOnScheme = true;
+        let threw = false;
+        try {
+            win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.DARK});
+        } catch {
+            threw = true;
+        }
+        assert(threw, 'Expected simulated set_color_scheme error to propagate');
+        assertEqual(win._applyingColorScheme, false, '_applyingColorScheme must reset in finally after error');
+
+        tracker.dispose();
+    });
+
+    test('NomonFocusWindow guards synchronous notify::dark re-entrancy and skips redundant CSS reloads and Cairo queue_draw', () => {
+        const tracker = new ResourceTracker();
+        const handlers = new Map();
+        let nextId = 1;
+
+        const fakeStyleManager = {
+            dark: true,
+            high_contrast: false,
+            connect(signal, cb) {
+                const id = nextId++;
+                handlers.set(id, {signal, cb});
+                return id;
+            },
+            disconnect(id) {
+                handlers.delete(id);
+            },
+            set_color_scheme(scheme) {
+                const nextDark = scheme === 4 ? true : scheme === 1 ? false : this.dark;
+                if (nextDark !== this.dark) {
+                    this.dark = nextDark;
+                    for (const entry of handlers.values()) {
+                        if (entry.signal === 'notify::dark')
+                            entry.cb();
+                    }
+                }
+            },
+        };
+
+        let cssLoadCalls = 0;
+        let ringSetThemeCalls = 0;
+        let chartSetThemeCalls = 0;
+        let heatmapSetThemeCalls = 0;
+
+        const win = Object.create(NomonFocusWindow.prototype);
+        win._tracker = tracker;
+        win._styleManager = fakeStyleManager;
+        win._themeConfig = DEFAULT_THEME_CONFIG;
+        win._gnomeTheme = null;
+        win._applyingColorScheme = false;
+        win._themeState = resolveEffectiveTheme({
+            systemTheme: fakeStyleManager,
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        win._lastAppliedCss = buildFocusAppCss(win._themeState);
+        win._lastThemeFingerprint = null;
+        win._window = {
+            add_css_class() {},
+            remove_css_class() {},
+        };
+        win._cssProvider = {
+            load_from_string() {
+                cssLoadCalls += 1;
+            },
+        };
+        win._ring = {
+            setTheme() {
+                ringSetThemeCalls += 1;
+            },
+        };
+        win._chart = {
+            setTheme() {
+                chartSetThemeCalls += 1;
+            },
+        };
+        win._heatmapWidget = {
+            setTheme() {
+                heatmapSetThemeCalls += 1;
+            },
+        };
+
+        win._bindStyleManager();
+        win._syncTheme();
+        assertEqual(cssLoadCalls, 0);
+        assertEqual(ringSetThemeCalls, 1);
+        assertEqual(chartSetThemeCalls, 1);
+        assertEqual(heatmapSetThemeCalls, 1);
+
+        // No-op switch (system -> dark while dark) skips CSS reload and Cairo redraws
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.DARK});
+        assertEqual(cssLoadCalls, 0);
+        assertEqual(ringSetThemeCalls, 1);
+        assertEqual(chartSetThemeCalls, 1);
+        assertEqual(heatmapSetThemeCalls, 1);
+
+        // Polarity change (dark -> light) triggers synchronous notify::dark but reloads once
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT});
+        assertEqual(cssLoadCalls, 1, 'Focus window must call load_from_string once on polarity change');
+        assertEqual(ringSetThemeCalls, 2, 'Timer ring must redraw once on polarity change');
+        assertEqual(chartSetThemeCalls, 2, 'Stats chart must redraw once on polarity change');
+        assertEqual(heatmapSetThemeCalls, 2, 'Heatmap must redraw once on polarity change');
+
+        // Repeated identical light theme skips CSS reload and Cairo redraws
+        win.setThemeConfig({...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT});
+        assertEqual(cssLoadCalls, 1);
+        assertEqual(ringSetThemeCalls, 2);
+        assertEqual(chartSetThemeCalls, 2);
+        assertEqual(heatmapSetThemeCalls, 2);
+
+        tracker.dispose();
     });
 });

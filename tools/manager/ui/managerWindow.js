@@ -87,6 +87,20 @@ import {
 
 const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
 
+function getThemeFingerprint(themeState) {
+    if (!themeState)
+        return '';
+    return JSON.stringify([
+        Boolean(themeState.dark),
+        Boolean(themeState.highContrast),
+        themeState.variant ?? null,
+        Boolean(themeState.hasCustomColors),
+        themeState.surfaceHex ?? null,
+        themeState.accentHex ?? null,
+        themeState.colors ?? null,
+    ]);
+}
+
 export class NomonManagerWindow {
     /**
      * @param {object} options
@@ -148,6 +162,9 @@ export class NomonManagerWindow {
         this._settingsPageScope = null;
         this._settingsPageUuid = null;
         this._themeState = resolveThemeState(this._styleManager);
+        this._applyingColorScheme = false;
+        this._lastAppliedCss = null;
+        this._lastThemeFingerprint = getThemeFingerprint(this._themeState);
         this._cssProvider = null;
         this._wordmarkLabel = null;
         this._registerAppIcon();
@@ -755,7 +772,12 @@ export class NomonManagerWindow {
         this._themeConfig = themeConfig ?? DEFAULT_THEME_CONFIG;
         if (gnomeTheme)
             this._gnomeTheme = gnomeTheme;
-        this._applyColorSchemeForConfig(this._themeConfig);
+        this._applyingColorScheme = true;
+        try {
+            this._applyColorSchemeForConfig(this._themeConfig);
+        } finally {
+            this._applyingColorScheme = false;
+        }
         this._syncTheme();
     }
 
@@ -802,16 +824,21 @@ export class NomonManagerWindow {
             return;
 
         const provider = new Gtk.CssProvider();
-        provider.load_from_string(buildManagerCssForTheme(this._themeState));
+        const initialCss = buildManagerCssForTheme(this._themeState);
+        provider.load_from_string(initialCss);
         Gtk.StyleContext.add_provider_for_display(
             display,
             provider,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         );
         this._cssProvider = provider;
+        this._lastAppliedCss = initialCss;
+        this._lastThemeFingerprint = getThemeFingerprint(this._themeState);
 
         this._tracker.addCleanup(() => {
             this._cssProvider = null;
+            this._lastAppliedCss = null;
+            this._lastThemeFingerprint = null;
             try {
                 Gtk.StyleContext.remove_provider_for_display(display, provider);
             } catch {
@@ -843,10 +870,16 @@ export class NomonManagerWindow {
         if (!this._styleManager || !this._tracker)
             return;
 
-        this._tracker.connect(this._styleManager, 'notify::dark', () => this._syncTheme());
-        this._tracker.connect(this._styleManager, 'notify::high-contrast', () => this._syncTheme());
+        const onStyleChanged = () => {
+            if (this._applyingColorScheme)
+                return;
+            this._syncTheme();
+        };
+
+        this._tracker.connect(this._styleManager, 'notify::dark', onStyleChanged);
+        this._tracker.connect(this._styleManager, 'notify::high-contrast', onStyleChanged);
         if (this._styleManager.accent_color !== undefined)
-            this._tracker.connect(this._styleManager, 'notify::accent-color', () => this._syncTheme());
+            this._tracker.connect(this._styleManager, 'notify::accent-color', onStyleChanged);
     }
 
     _syncTheme() {
@@ -857,9 +890,18 @@ export class NomonManagerWindow {
         });
         this._themeState = nextTheme;
         this._applyThemeClasses(nextTheme);
-        if (this._cssProvider)
-            this._cssProvider.load_from_string(buildManagerCssForTheme(nextTheme));
-        this._previewCard?.setTheme(nextTheme);
+        if (this._cssProvider) {
+            const nextCss = buildManagerCssForTheme(nextTheme);
+            if (nextCss !== this._lastAppliedCss) {
+                this._cssProvider.load_from_string(nextCss);
+                this._lastAppliedCss = nextCss;
+            }
+        }
+        const nextFingerprint = getThemeFingerprint(nextTheme);
+        if (nextFingerprint !== this._lastThemeFingerprint) {
+            this._lastThemeFingerprint = nextFingerprint;
+            this._previewCard?.setTheme(nextTheme);
+        }
         this._appearanceDialog?.update?.(this._themeConfig, nextTheme, this._gnomeTheme);
         this._appearanceHub?.update?.(this._themeConfig, nextTheme, this._gnomeTheme);
     }
