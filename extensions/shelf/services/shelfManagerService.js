@@ -24,6 +24,7 @@ import {
 import {
     MAX_BATCH_FILE_URIS,
     addItemToShelf,
+    attachRemainingTtlMetadata,
     buildBatchCopyPlan,
     clampSlotCount,
     clearShelfItems,
@@ -36,6 +37,7 @@ import {
     pruneExpiredShelfItems,
     removeItemById,
     resizeShelfCapacity,
+    resolveClearOnLogoutItems,
     togglePinItem,
 } from '../logic/shelfStoreLogic.js';
 
@@ -63,6 +65,7 @@ const WATCHED_KEYS = [
     'max-image-size-mb',
     'persist-items',
     'auto-expire-minutes',
+    'clear-on-logout',
     'synergy-file-bridge',
     'synergy-file-auto-stage-output',
 ];
@@ -113,6 +116,7 @@ export class ShelfManagerService {
         this._maxImageBytes = this._readMaxImageBytes();
         this._persistItems = Boolean(settings?.get_boolean?.('persist-items') ?? true);
         this._autoExpireMinutes = this._readAutoExpireMinutes();
+        this._clearOnLogout = this._readBoolSetting('clear-on-logout', false);
         this._synergyFileBridge = this._readBoolSetting('synergy-file-bridge', true);
         this._synergyFileAutoStageOutput = this._readBoolSetting('synergy-file-auto-stage-output', true);
         this._expiryTimerId = 0;
@@ -290,15 +294,58 @@ export class ShelfManagerService {
     }
 
     getState() {
+        const itemsWithTtl = attachRemainingTtlMetadata(this._items, {
+            nowMs: this._wallClockMs(),
+            ttlMs: this._autoExpireTtlMs(),
+            clearOnLogout: this._clearOnLogout,
+        });
         return {
             available: true,
             slotCount: this._slotCount,
             overflowPolicy: this._overflowPolicy,
             removeOnDragOut: this._removeOnDragOut,
+            autoExpireMinutes: this._autoExpireMinutes,
+            clearOnLogout: this._clearOnLogout,
             synergyFileBridge: this._synergyFileBridge,
             synergyFileAutoStageOutput: this._synergyFileAutoStageOutput,
-            items: this._items.map(item => ({...item})),
+            items: itemsWithTtl,
         };
+    }
+
+    /**
+     * Clears unpinned items on session shutdown/logout when `clear-on-logout`
+     * is enabled. Pinned items are always preserved. Runs async storage writes
+     * directly without a cancellable tied to `ResourceTracker` so teardown
+     * completes cleanly.
+     *
+     * @returns {Promise<Array<object>>} Removed unpinned items.
+     */
+    async clearUnpinnedOnLogout() {
+        if (!this._clearOnLogout)
+            return [];
+
+        const {items, removed} = resolveClearOnLogoutItems(this._items, {
+            clearOnLogout: true,
+        });
+        if (removed.length === 0)
+            return [];
+
+        this._mutationEpoch += 1;
+        this._items = items;
+
+        if (this._storage) {
+            const filenames = removed
+                .filter(item => item?.kind === ITEM_KINDS.IMAGE && item.imageFile)
+                .map(item => item.imageFile);
+            if (filenames.length > 0 && typeof this._storage.deleteImages === 'function')
+                await this._storage.deleteImages(filenames, null).catch(() => {});
+            if (this._persistItems && typeof this._storage.saveItems === 'function')
+                await this._storage.saveItems(items.map(item => ({...item})), null).catch(() => {});
+        }
+
+        if (!this._disposed)
+            this._emit();
+        return removed;
     }
 
     _totalImageCacheBytes(items = this._items) {
@@ -331,18 +378,25 @@ export class ShelfManagerService {
                 if (this._disposed || this._mutationEpoch !== startEpoch)
                     return;
                 const ttlMs = this._autoExpireTtlMs();
+                let nextItems = loaded;
+                let removedItems = [];
+                if (this._clearOnLogout) {
+                    const logoutRes = resolveClearOnLogoutItems(nextItems, {clearOnLogout: true});
+                    nextItems = logoutRes.items;
+                    removedItems.push(...logoutRes.removed);
+                }
                 if (ttlMs > 0) {
-                    const pruned = pruneExpiredShelfItems(loaded, {
+                    const pruned = pruneExpiredShelfItems(nextItems, {
                         nowMs: this._wallClockMs(),
                         ttlMs,
                     });
-                    this._items = pruned.items;
-                    if (pruned.expired.length > 0) {
-                        this._deleteImagesForItems(pruned.expired);
-                        this._persistAsync();
-                    }
-                } else {
-                    this._items = loaded;
+                    nextItems = pruned.items;
+                    removedItems.push(...pruned.expired);
+                }
+                this._items = nextItems;
+                if (removedItems.length > 0) {
+                    this._deleteImagesForItems(removedItems);
+                    this._persistAsync();
                 }
             }
             if (this._disposed || this._mutationEpoch !== startEpoch)
@@ -450,6 +504,12 @@ export class ShelfManagerService {
         if (key === 'auto-expire-minutes') {
             this._autoExpireMinutes = this._readAutoExpireMinutes();
             this._pruneExpiredItems();
+            return;
+        }
+
+        if (key === 'clear-on-logout') {
+            this._clearOnLogout = this._readBoolSetting('clear-on-logout', false);
+            this._emit();
             return;
         }
 

@@ -38,6 +38,11 @@
       <summary>Auto-expire unpinned items (minutes)</summary>
       <description>Automatically remove unpinned shelf items after this many minutes (0 disables auto-expiration). Pinned items are never expired.</description>
     </key>
+    <key name="clear-on-logout" type="b">
+      <default>false</default>
+      <summary>Clear unpinned items on logout</summary>
+      <description>Automatically remove unpinned shelf items when the session ends or the extension is disabled. Pinned items are always exempt.</description>
+    </key>
     <key name="synergy-file-bridge" type="b">
       <default>true</default>
       <summary>Enable Drop &amp; Transform (Shelf ↔ File)</summary>

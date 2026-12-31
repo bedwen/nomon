@@ -373,6 +373,119 @@ export function computeNextExpiryDelaySeconds(items, {nowMs, ttlMs} = {}) {
 }
 
 /**
+ * Computes the remaining TTL in milliseconds for an unpinned shelf item.
+ * Always returns `null` for pinned items, when TTL is disabled (`ttlMs <= 0`),
+ * or when timestamps are invalid.
+ *
+ * @param {object} item
+ * @param {object} [options]
+ * @param {number} [options.nowMs]
+ * @param {number} [options.ttlMs]
+ * @returns {number|null}
+ */
+export function computeItemRemainingTtlMs(item, {nowMs, ttlMs} = {}) {
+    if (
+        !item ||
+        typeof item !== 'object' ||
+        item.pinned === true ||
+        typeof ttlMs !== 'number' ||
+        !Number.isFinite(ttlMs) ||
+        ttlMs <= 0 ||
+        typeof nowMs !== 'number' ||
+        !Number.isFinite(nowMs) ||
+        typeof item.createdAt !== 'number' ||
+        !Number.isFinite(item.createdAt)
+    ) {
+        return null;
+    }
+
+    const ageMs = Math.max(0, nowMs - item.createdAt);
+    return Math.max(0, ttlMs - ageMs);
+}
+
+/**
+ * Formats a remaining TTL duration (in milliseconds) for concise UI tooltips.
+ *
+ * @param {number|null} remainingMs
+ * @returns {string|null}
+ */
+export function formatRemainingTtl(remainingMs) {
+    if (typeof remainingMs !== 'number' || !Number.isFinite(remainingMs))
+        return null;
+    if (remainingMs <= 0)
+        return 'Expires soon';
+
+    const totalMinutes = Math.ceil(remainingMs / 60000);
+    if (totalMinutes <= 1)
+        return 'Expires in <1m';
+    if (totalMinutes < 60)
+        return `Expires in ${totalMinutes}m`;
+
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes > 0
+        ? `Expires in ${hours}h ${minutes}m`
+        : `Expires in ${hours}h`;
+}
+
+/**
+ * Attaches non-destructive TTL tooltip metadata (`remainingTtlMs` and
+ * `expiresLabel`) to shelf items. Pinned items are always explicitly exempt.
+ *
+ * @param {Array<object>} items
+ * @param {object} [options]
+ * @param {number} [options.nowMs]
+ * @param {number} [options.ttlMs=0]
+ * @param {boolean} [options.clearOnLogout=false]
+ * @returns {Array<object>}
+ */
+export function attachRemainingTtlMetadata(items, {
+    nowMs,
+    ttlMs = 0,
+    clearOnLogout = false,
+} = {}) {
+    const list = Array.isArray(items) ? items : [];
+    const hasTtl = typeof ttlMs === 'number' && Number.isFinite(ttlMs) && ttlMs > 0;
+    const clearLogout = Boolean(clearOnLogout);
+
+    return list.map(item => {
+        if (!item || typeof item !== 'object')
+            return item;
+        const copy = {...item};
+        if (copy.pinned === true) {
+            copy.remainingTtlMs = null;
+            copy.expiresLabel = (hasTtl || clearLogout) ? 'Pinned' : null;
+            return copy;
+        }
+        if (hasTtl) {
+            const remainingMs = computeItemRemainingTtlMs(copy, {nowMs, ttlMs});
+            copy.remainingTtlMs = remainingMs;
+            copy.expiresLabel = formatRemainingTtl(remainingMs);
+            return copy;
+        }
+        copy.remainingTtlMs = null;
+        copy.expiresLabel = clearLogout ? 'Clears on logout' : null;
+        return copy;
+    });
+}
+
+/**
+ * Clears unpinned items on logout/disable when `clearOnLogout` is enabled.
+ * Pinned items are strictly exempt and always preserved.
+ *
+ * @param {Array<object>} currentItems
+ * @param {object} [options]
+ * @param {boolean} [options.clearOnLogout=false]
+ * @returns {{items: Array<object>, removed: Array<object>}}
+ */
+export function resolveClearOnLogoutItems(currentItems, {clearOnLogout = false} = {}) {
+    const items = Array.isArray(currentItems) ? currentItems : [];
+    if (!clearOnLogout)
+        return {items: items.map(item => (item && typeof item === 'object' ? {...item} : item)), removed: []};
+    return clearShelfItems(items, {keepPinned: true});
+}
+
+/**
  * Serializes shelf items to versioned JSON for owner-only local persistence.
  *
  * @param {Array<object>} items
@@ -533,6 +646,10 @@ export function projectShelfDbusState(state) {
                 projected.imageFile = item.imageFile;
             if (item.missing)
                 projected.missing = true;
+            if (typeof item.remainingTtlMs === 'number' && Number.isFinite(item.remainingTtlMs))
+                projected.remainingTtlMs = item.remainingTtlMs;
+            if (typeof item.expiresLabel === 'string' && item.expiresLabel)
+                projected.expiresLabel = item.expiresLabel;
             return projected;
         });
 
@@ -541,6 +658,8 @@ export function projectShelfDbusState(state) {
         slotCount: clampSlotCount(state?.slotCount),
         overflowPolicy: normalizeOverflowPolicy(state?.overflowPolicy),
         removeOnDragOut: state?.removeOnDragOut !== false,
+        autoExpireMinutes: Number.isFinite(state?.autoExpireMinutes) ? Math.max(0, Math.round(state.autoExpireMinutes)) : 0,
+        clearOnLogout: Boolean(state?.clearOnLogout),
         synergyFileBridge: state?.synergyFileBridge !== false,
         items,
     };

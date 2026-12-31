@@ -15,6 +15,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {PopupModalSession, getWorkAreaAtPoint} from '../lib/shared/popupModal.js';
 import {formatMissingToolMessage} from '../logic/errorSanitizer.js';
 import {buildMenuSlices} from '../logic/toolCapabilities.js';
+import {buildRecipesSlice} from '../logic/workflowLogic.js';
 import {extractUrisFromDropSource} from '../logic/uriParser.js';
 import {DropCapsuleView} from './dropCapsuleView.js';
 import {RadialMenuView} from './radialMenuView.js';
@@ -173,6 +174,13 @@ export class FileMenuController {
 
         const presets = this._deps.getPresets();
         const slices = buildMenuSlices(this._currentFiles, availableTools, presets);
+        const recipesSlice = buildRecipesSlice(
+            this._currentFiles,
+            presets?.customWorkflowsJson ?? '[]',
+            availableTools
+        );
+        if (recipesSlice)
+            slices.push(recipesSlice);
         const workArea = this._getWorkAreaAt(pointerX, pointerY);
 
         this._radialView.open({

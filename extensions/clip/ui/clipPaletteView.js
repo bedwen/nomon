@@ -26,7 +26,10 @@ import {
     observeStageScaleFactor,
 } from '../lib/shared/popupModal.js';
 import {formatFullPreviewText, parseColorLiteral} from '../logic/clipClassifier.js';
-import {COLOR_COPY_ACTIONS, convertCssColor} from '../logic/colorFormatLogic.js';
+import {
+    convertCssColor,
+    getContextualColorCopyActions,
+} from '../logic/colorFormatLogic.js';
 import {
     isEditableClipKind,
     resolveEmptyStateDetails,
@@ -40,6 +43,7 @@ import {
     QUICK_TEXT_TRANSFORMS,
     applyTextTransform,
     formatSelectFooterHint,
+    getContextualTransforms,
     isTransformableClipKind,
 } from '../logic/textTransformLogic.js';
 
@@ -189,7 +193,9 @@ export class ClipPaletteView {
         this._chipButtons = new Map();
         this._tabButtons = [];
         this._transformButtons = [];
+        this._transformScope = null;
         this._colorActionButtons = [];
+        this._colorActionScope = null;
 
         this._buildActors();
         this._tracker.addCleanup(() => this._destroy());
@@ -429,52 +435,31 @@ export class ClipPaletteView {
         this._detailFeedback.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
         this._detailPanel.add_child(this._detailFeedback);
 
-        // Quick text transform bar (shown in preview mode for text/code/URL items)
+        // Contextual text transform bar (rebuilt dynamically for selected item)
+        this._detailTransformScroll = new St.ScrollView({
+            style_class: 'nomon-clip-transform-scroll',
+            hscrollbar_policy: St.PolicyType.EXTERNAL,
+            vscrollbar_policy: St.PolicyType.NEVER,
+            overlay_scrollbars: true,
+            enable_mouse_scrolling: true,
+            visible: false,
+            x_expand: true,
+        });
         this._detailTransformBar = new St.BoxLayout({
             style_class: 'nomon-clip-transform-bar',
             orientation: Clutter.Orientation.HORIZONTAL,
             visible: false,
-            x_expand: true,
         });
-        for (const transform of QUICK_TEXT_TRANSFORMS) {
-            const btn = new St.Button({
-                style_class: 'nomon-clip-transform-btn',
-                accessible_name: transform.accessibleName,
-                label: transform.label,
-                can_focus: true,
-                reactive: true,
-                track_hover: true,
-            });
-            this._tracker.connect(btn, 'clicked', () => {
-                this._applyQuickTransform(transform.id);
-            });
-            this._detailTransformBar.add_child(btn);
-            this._transformButtons.push(btn);
-        }
-        this._detailPanel.add_child(this._detailTransformBar);
+        this._detailTransformScroll.set_child(this._detailTransformBar);
+        this._detailPanel.add_child(this._detailTransformScroll);
 
-        // Quick color format copy bar (shown in preview mode for color items)
+        // Quick color format copy bar (contextual opaque RGB/HSL vs translucent RGBA/HSLA)
         this._detailColorActionBar = new St.BoxLayout({
             style_class: 'nomon-clip-color-action-bar',
             orientation: Clutter.Orientation.HORIZONTAL,
             visible: false,
             x_expand: true,
         });
-        for (const action of COLOR_COPY_ACTIONS) {
-            const btn = new St.Button({
-                style_class: 'nomon-clip-color-action-btn',
-                accessible_name: action.accessibleName,
-                label: action.label,
-                can_focus: true,
-                reactive: true,
-                track_hover: true,
-            });
-            this._tracker.connect(btn, 'clicked', () => {
-                this._copyColorFormat(action.id);
-            });
-            this._detailColorActionBar.add_child(btn);
-            this._colorActionButtons.push(btn);
-        }
         this._detailPanel.add_child(this._detailColorActionBar);
 
         // Preview body: scrollable plain-text label (never Pango markup)
@@ -788,13 +773,8 @@ export class ClipPaletteView {
         this._detailCancelBtn.visible = false;
         this._detailSaveBtn.visible = false;
         this._detailEditScroll.visible = false;
-        if (this._detailTransformBar)
-            this._detailTransformBar.visible = isTransformableClipKind(item.kind);
-        if (this._detailColorActionBar) {
-            const isConvertibleColor = item.kind === 'color' &&
-                convertCssColor(item.colorValue || item.text || '', 'hex').ok;
-            this._detailColorActionBar.visible = isConvertibleColor;
-        }
+        this._rebuildTransformChips(item);
+        this._rebuildColorActionChips(item);
 
         if (item.kind === 'image') {
             this._detailPreviewScroll.visible = false;
@@ -847,6 +827,84 @@ export class ClipPaletteView {
         this._openPreviewPanel(item);
     }
 
+    _rebuildTransformChips(item) {
+        this._transformScope?.dispose();
+        this._transformScope = null;
+        this._transformButtons = [];
+        if (!this._detailTransformBar)
+            return;
+        this._detailTransformBar.destroy_all_children?.();
+
+        if (!item || !isTransformableClipKind(item.kind)) {
+            this._detailTransformBar.visible = false;
+            if (this._detailTransformScroll)
+                this._detailTransformScroll.visible = false;
+            return;
+        }
+
+        const maxBytes = this._callbacks.getMaxTextBytes?.();
+        const transforms = getContextualTransforms(item, {maxBytes});
+        const list = transforms.length > 0 ? transforms : QUICK_TEXT_TRANSFORMS;
+        this._transformScope = this._tracker.createScope();
+        for (const transform of list) {
+            const btn = new St.Button({
+                style_class: 'nomon-clip-transform-btn',
+                accessible_name: transform.accessibleName,
+                label: transform.label,
+                can_focus: true,
+                reactive: true,
+                track_hover: true,
+            });
+            this._transformScope.connect(btn, 'clicked', () => {
+                this._applyQuickTransform(transform.id);
+            });
+            this._detailTransformBar.add_child(btn);
+            this._transformButtons.push(btn);
+        }
+        this._detailTransformBar.visible = true;
+        if (this._detailTransformScroll)
+            this._detailTransformScroll.visible = true;
+    }
+
+    _rebuildColorActionChips(item) {
+        this._colorActionScope?.dispose();
+        this._colorActionScope = null;
+        this._colorActionButtons = [];
+        if (!this._detailColorActionBar)
+            return;
+        this._detailColorActionBar.destroy_all_children?.();
+
+        if (!item || item.kind !== 'color') {
+            this._detailColorActionBar.visible = false;
+            return;
+        }
+
+        const source = item.colorValue || item.text || '';
+        const actions = getContextualColorCopyActions(source);
+        if (actions.length === 0) {
+            this._detailColorActionBar.visible = false;
+            return;
+        }
+
+        this._colorActionScope = this._tracker.createScope();
+        for (const action of actions) {
+            const btn = new St.Button({
+                style_class: 'nomon-clip-color-action-btn',
+                accessible_name: action.accessibleName,
+                label: action.label,
+                can_focus: true,
+                reactive: true,
+                track_hover: true,
+            });
+            this._colorActionScope.connect(btn, 'clicked', () => {
+                this._copyColorFormat(action.id);
+            });
+            this._detailColorActionBar.add_child(btn);
+            this._colorActionButtons.push(btn);
+        }
+        this._detailColorActionBar.visible = true;
+    }
+
     _openEditPanel(item) {
         if (!item || !isEditableClipKind(item.kind) || !this._detailPanel)
             return;
@@ -860,6 +918,8 @@ export class ClipPaletteView {
         this._detailEditBtn.visible = false;
         this._detailCancelBtn.visible = true;
         this._detailSaveBtn.visible = true;
+        if (this._detailTransformScroll)
+            this._detailTransformScroll.visible = false;
         if (this._detailTransformBar)
             this._detailTransformBar.visible = false;
         if (this._detailColorActionBar)
@@ -894,10 +954,16 @@ export class ClipPaletteView {
         }
         if (this._detailEditScroll)
             this._detailEditScroll.visible = false;
+        if (this._detailTransformScroll)
+            this._detailTransformScroll.visible = false;
         if (this._detailTransformBar)
             this._detailTransformBar.visible = false;
         if (this._detailColorActionBar)
             this._detailColorActionBar.visible = false;
+        this._transformScope?.dispose();
+        this._transformScope = null;
+        this._colorActionScope?.dispose();
+        this._colorActionScope = null;
         if (refocusSearch)
             this._focusSearchEntry();
     }
@@ -917,6 +983,8 @@ export class ClipPaletteView {
                 this._setDetailFeedback('Entry exceeds the maximum text size limit for quick transform.');
             else if (result.reason === 'empty')
                 this._setDetailFeedback('Transformed text is empty.');
+            else if (result.reason === 'invalid-input')
+                this._setDetailFeedback('Entry does not match the selected transform format.');
             else
                 this._setDetailFeedback('Could not transform this clipboard entry.');
             return;
@@ -1714,6 +1782,7 @@ export class ClipPaletteView {
         this._detailSaveBtn = null;
         this._detailCloseBtn = null;
         this._detailFeedback = null;
+        this._detailTransformScroll = null;
         this._detailTransformBar = null;
         this._detailColorActionBar = null;
         this._detailPreviewScroll = null;
@@ -1729,7 +1798,11 @@ export class ClipPaletteView {
         this._rowActors = [];
         this._shelfButtons = [];
         this._tabButtons = [];
+        this._transformScope?.dispose();
+        this._transformScope = null;
         this._transformButtons = [];
+        this._colorActionScope?.dispose();
+        this._colorActionScope = null;
         this._colorActionButtons = [];
         this._chipButtons.clear();
     }

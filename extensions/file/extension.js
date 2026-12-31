@@ -174,6 +174,11 @@ export default class NomonFileExtension extends Extension {
                     return false;
                 }
             },
+            onCopyOutputPaths: paths => {
+                if (Array.isArray(paths) && paths.length > 0)
+                    return clipboard.copyFilePaths(paths);
+                return false;
+            },
             onActivityProgress: payload => {
                 if (!islandBridge.available)
                     return;
@@ -222,6 +227,9 @@ export default class NomonFileExtension extends Extension {
                 imageResizePreset: this._settings.get_string('image-resize-preset'),
                 pdfCompressPreset: this._settings.get_string('pdf-compress-preset'),
                 videoCompressPreset: this._settings.get_string('video-compress-preset'),
+                customWorkflowsJson: this._settings.settings_schema?.has_key?.('custom-workflows-json')
+                    ? this._settings.get_string('custom-workflows-json')
+                    : '[]',
             }),
             executeAction: async (action, filePaths, options = {}) => {
                 try {

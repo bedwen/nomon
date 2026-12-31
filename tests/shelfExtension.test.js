@@ -1564,9 +1564,9 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
             unexport() {},
         };
         const fakeSettings = {
-            get_int: key => (key === 'slot-count' ? 8 : 10),
+            get_int: key => (key === 'slot-count' ? 8 : (key === 'auto-expire-minutes' ? 0 : 10)),
             get_string: () => 'fifo',
-            get_boolean: key => key !== 'persist-items',
+            get_boolean: key => key !== 'persist-items' && key !== 'clear-on-logout',
         };
 
         try {
@@ -2616,7 +2616,7 @@ describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
                     return 0;
                 },
                 get_string: () => 'fifo',
-                get_boolean: () => true,
+                get_boolean: key => key === 'persist-items',
             };
 
             let resolveHydrated;
@@ -2685,7 +2685,7 @@ describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
                     return 0;
                 },
                 get_string: () => 'fifo',
-                get_boolean: () => true,
+                get_boolean: key => key === 'persist-items',
             };
 
             let resolveHydrated;
@@ -2822,7 +2822,7 @@ describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
         }
     });
 
-    test('Shelf schema and shelfSettingsPage.js expose auto-expire-minutes with default 0 and expected options', () => {
+    test('Shelf schema and shelfSettingsPage.js expose auto-expire-minutes (default 0) and clear-on-logout (default false) with expected options', () => {
         const schemaXml = readRepoFile(
             'extensions',
             'shelf',
@@ -2836,13 +2836,19 @@ describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
             'schema must define auto-expire-minutes (type="i") with default 0'
         );
         assert(
+            /<key\s+name="clear-on-logout"\s+type="b">[\s\S]*?<default>false<\/default>/.test(schemaXml),
+            'schema must define clear-on-logout (type="b") with default false'
+        );
+        assert(
             prefsSrc.includes('Auto-expire unpinned items') &&
             prefsSrc.includes("'auto-expire-minutes'") &&
+            prefsSrc.includes("'clear-on-logout'") &&
             prefsSrc.includes("label: 'Off'") &&
-            prefsSrc.includes("label: '15 min'") &&
-            prefsSrc.includes("label: '1 hour'") &&
-            prefsSrc.includes("label: '24 hours'"),
-            'shelfSettingsPage.js must expose Auto-expire unpinned items with Off, 15 min, 1 hour, and 24 hours options'
+            prefsSrc.includes("label: '1h'") &&
+            prefsSrc.includes("label: '6h'") &&
+            prefsSrc.includes("label: '24h'") &&
+            prefsSrc.includes("label: 'On Logout'"),
+            'shelfSettingsPage.js must expose Auto-expire unpinned items with Off, 1h, 6h, 24h, and On Logout options'
         );
     });
 });

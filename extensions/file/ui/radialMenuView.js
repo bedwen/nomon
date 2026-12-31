@@ -298,7 +298,9 @@ export class RadialMenuView {
                 text = `Missing: ${slice.missingPackage}`;
                 isWarn = true;
             } else if (slice.subActions.length > 0) {
-                text = 'Move outward to choose format';
+                text = slice.id === 'recipes'
+                    ? 'Move outward to choose recipe'
+                    : 'Move outward to choose format';
             } else if (slice.directAction) {
                 text = slice.directAction.label;
             }

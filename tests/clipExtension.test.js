@@ -2517,17 +2517,17 @@ describe('Nomon Clip - Shift+Enter Auto-Paste Inversion & Quick Text Transforms'
             'clipPaletteView must forward Shift modifier as invertAutoPaste and format dynamic footer hint'
         );
 
-        // Quick transform bar in detail preview panel with ResourceTracker signal cleanup
+        // Quick transform bar in detail preview panel with ResourceTracker scope signal cleanup
         assert(
-            viewSrc.includes('QUICK_TEXT_TRANSFORMS') &&
+            viewSrc.includes('getContextualTransforms(') &&
             viewSrc.includes('isTransformableClipKind(') &&
             viewSrc.includes('applyTextTransform(') &&
             viewSrc.includes('this._detailTransformBar') &&
             viewSrc.includes('_applyQuickTransform(') &&
-            viewSrc.includes("this._tracker.connect(btn, 'clicked'") &&
+            viewSrc.includes("this._transformScope.connect(btn, 'clicked'") &&
             viewSrc.includes('this._detailTransformBar = null;') &&
             viewSrc.includes('this._transformButtons = [];'),
-            'clipPaletteView must build, wire via ResourceTracker, and clean up the quick transform bar'
+            'clipPaletteView must build, wire via ResourceTracker scope, and clean up the contextual transform bar'
         );
 
         // Controller and extension one-shot inversion + strip-trailing-newline preservation
@@ -2621,7 +2621,11 @@ describe('Nomon Clip - Color Format Quick Actions (colorFormatLogic)', () => {
 
         for (const c of cases) {
             const all = formatAllColorFormats(c.input);
-            assertDeepEqual(all, {hex: c.hex, rgb: c.rgb, hsl: c.hsl});
+            assertEqual(all.hex, c.hex);
+            assertEqual(all.rgb, c.rgb);
+            assertEqual(all.hsl, c.hsl);
+            assertEqual(typeof all.rgba, 'string');
+            assertEqual(typeof all.hsla, 'string');
 
             // Round-trip from each formatted output back to HEX/RGB/HSL
             assertEqual(convertCssColor(all.hex, 'rgb').value, c.rgb);
@@ -2636,12 +2640,16 @@ describe('Nomon Clip - Color Format Quick Actions (colorFormatLogic)', () => {
             hex: '#ff000080',
             rgb: 'rgba(255, 0, 0, 0.5)',
             hsl: 'hsla(0, 100%, 50%, 0.5)',
+            rgba: 'rgba(255, 0, 0, 0.5)',
+            hsla: 'hsla(0, 100%, 50%, 0.5)',
         });
 
         assertDeepEqual(formatAllColorFormats('rgba(255, 0, 0, 0)'), {
             hex: '#ff000000',
             rgb: 'rgba(255, 0, 0, 0)',
             hsl: 'hsla(0, 100%, 50%, 0)',
+            rgba: 'rgba(255, 0, 0, 0)',
+            hsla: 'hsla(0, 100%, 50%, 0)',
         });
 
         // Alpha clamping below 0 and above 1 (and percentages > 100% or < 0%)
@@ -2649,21 +2657,29 @@ describe('Nomon Clip - Color Format Quick Actions (colorFormatLogic)', () => {
             hex: '#00ff0000',
             rgb: 'rgba(0, 255, 0, 0)',
             hsl: 'hsla(120, 100%, 50%, 0)',
+            rgba: 'rgba(0, 255, 0, 0)',
+            hsla: 'hsla(120, 100%, 50%, 0)',
         });
         assertDeepEqual(formatAllColorFormats('rgba(0, 255, 0, 1.8)'), {
             hex: '#00ff00',
             rgb: 'rgb(0, 255, 0)',
             hsl: 'hsl(120, 100%, 50%)',
+            rgba: 'rgba(0, 255, 0, 1)',
+            hsla: 'hsla(120, 100%, 50%, 1)',
         });
         assertDeepEqual(formatAllColorFormats('hsla(240, 100%, 50%, 150%)'), {
             hex: '#0000ff',
             rgb: 'rgb(0, 0, 255)',
             hsl: 'hsl(240, 100%, 50%)',
+            rgba: 'rgba(0, 0, 255, 1)',
+            hsla: 'hsla(240, 100%, 50%, 1)',
         });
         assertDeepEqual(formatAllColorFormats('hsla(240, 100%, 50%, -25%)'), {
             hex: '#0000ff00',
             rgb: 'rgba(0, 0, 255, 0)',
             hsl: 'hsla(240, 100%, 50%, 0)',
+            rgba: 'rgba(0, 0, 255, 0)',
+            hsla: 'hsla(240, 100%, 50%, 0)',
         });
 
         // Direct formatter clamping safety
@@ -2725,13 +2741,15 @@ describe('Nomon Clip - Color Format Quick Actions (colorFormatLogic)', () => {
     });
 
     test('COLOR_COPY_ACTIONS metadata and clipPaletteView/clipController/extension/stylesheet color quick action contracts', async () => {
-        assertEqual(COLOR_COPY_ACTIONS.length, 3);
+        assertEqual(COLOR_COPY_ACTIONS.length, 5);
         assertDeepEqual(
             COLOR_COPY_ACTIONS.map(a => ({id: a.id, label: a.label})),
             [
                 {id: 'hex', label: 'Copy HEX'},
                 {id: 'rgb', label: 'Copy RGB'},
                 {id: 'hsl', label: 'Copy HSL'},
+                {id: 'rgba', label: 'Copy RGBA'},
+                {id: 'hsla', label: 'Copy HSLA'},
             ]
         );
         for (const action of COLOR_COPY_ACTIONS)
@@ -2747,14 +2765,14 @@ describe('Nomon Clip - Color Format Quick Actions (colorFormatLogic)', () => {
 
         assert(
             viewSrc.includes("from '../logic/colorFormatLogic.js'") &&
-            viewSrc.includes('COLOR_COPY_ACTIONS') &&
+            viewSrc.includes('getContextualColorCopyActions(') &&
             viewSrc.includes('convertCssColor(') &&
             viewSrc.includes('this._detailColorActionBar') &&
             viewSrc.includes('_copyColorFormat(') &&
             viewSrc.includes('this._detailColorActionBar = null;') &&
             viewSrc.includes('this._colorActionButtons = [];') &&
             viewSrc.includes('nomon-clip-detail-feedback-success'),
-            'clipPaletteView must build, wire via ResourceTracker, show feedback for, and clean up the color quick action bar'
+            'clipPaletteView must build, wire via ResourceTracker scope, show feedback for, and clean up the color quick action bar'
         );
 
         assert(

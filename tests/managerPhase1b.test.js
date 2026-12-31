@@ -378,7 +378,7 @@ describe('Nomon Manager Phase 1B - All 8 Embedded Settings Pages', () => {
         const shelfSrc = await readTextFile('tools/manager/ui/settings/shelfSettingsPage.js');
         assert(shelfSrc.includes("'toggle-shelf-shortcut'"), 'shelfSettingsPage must manage toggle-shelf-shortcut');
         assert(shelfSrc.includes('createShortcutRecorderRow'), 'shelfSettingsPage must use visual shortcut recorder');
-        assert(!shelfSrc.includes('clear-on-logout'), 'shelfSettingsPage must not add Phase 4 clear-on-logout key');
+        assert(shelfSrc.includes("'clear-on-logout'"), 'shelfSettingsPage must bind Phase 4 clear-on-logout key');
 
         const focusSrc = await readTextFile('tools/manager/ui/settings/focusSettingsPage.js');
         assert(focusSrc.includes('createShortcutRecorderRow'), 'focusSettingsPage must use visual shortcut recorder');

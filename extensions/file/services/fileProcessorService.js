@@ -37,6 +37,7 @@ import {
 } from '../logic/outputNaming.js';
 import {DOCUMENT_EXTS, hasLibreOffice} from '../logic/toolCapabilities.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
+import {planWorkflowSteps} from '../logic/workflowLogic.js';
 
 // Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
 // repository-tree fallback for direct GJS unit tests (tests/fileExtension.test.js).
@@ -870,6 +871,7 @@ export class FileProcessorService {
      * @param {object} [deps]
      * @param {Function} [deps.execCommand] Optional subprocess runner override.
      * @param {(outputUri: string, cancellable?: import('gi://Gio').Cancellable|null) => Promise<unknown>} [deps.onStageToShelf] Optional Shelf auto-stage callback.
+     * @param {(outputPaths: string[]) => (boolean|Promise<boolean>)} [deps.onCopyOutputPaths] Optional clipboard copy callback for workflow `copy-path` steps.
      * @param {(payload: object) => unknown} [deps.onActivityProgress] Optional Island Live Activity progress callback.
      * @param {(activityId: string) => unknown} [deps.onActivityClear] Optional Island Live Activity clear callback.
      */
@@ -879,6 +881,7 @@ export class FileProcessorService {
         this._toolDetector = toolDetector;
         this._execCommandOverride = typeof deps?.execCommand === 'function' ? deps.execCommand : null;
         this._onStageToShelf = typeof deps?.onStageToShelf === 'function' ? deps.onStageToShelf : null;
+        this._onCopyOutputPaths = typeof deps?.onCopyOutputPaths === 'function' ? deps.onCopyOutputPaths : null;
         this._onActivityProgress = typeof deps?.onActivityProgress === 'function' ? deps.onActivityProgress : null;
         this._onActivityClear = typeof deps?.onActivityClear === 'function' ? deps.onActivityClear : null;
         this._activeCancellable = null;
@@ -914,19 +917,21 @@ export class FileProcessorService {
     }
 
     _describeActivityStart(action, count) {
-        const verb = action?.action === 'archive'
-            ? 'Archiving'
-            : action?.action === 'extract-archive'
-                ? 'Extracting'
-                : action?.action === 'merge-pdf'
-                    ? 'Merging PDF'
-                    : action?.action === 'compress-video'
-                        ? 'Compressing video'
-                        : action?.action === 'rotate-image'
-                            ? 'Rotating'
-                            : action?.action === 'convert'
-                                ? 'Converting'
-                                : 'Processing';
+        const verb = action?.action === 'workflow'
+            ? (action?.label || 'Recipe')
+            : action?.action === 'archive'
+                ? 'Archiving'
+                : action?.action === 'extract-archive'
+                    ? 'Extracting'
+                    : action?.action === 'merge-pdf'
+                        ? 'Merging PDF'
+                        : action?.action === 'compress-video'
+                            ? 'Compressing video'
+                            : action?.action === 'rotate-image'
+                                ? 'Rotating'
+                                : action?.action === 'convert'
+                                    ? 'Converting'
+                                    : 'Processing';
         const iconName = action?.action === 'archive' || action?.action === 'extract-archive'
             ? 'package-x-generic-symbolic'
             : action?.action === 'compress-video'
@@ -1541,6 +1546,252 @@ export class FileProcessorService {
         await cleanupTempDirs(dirs);
     }
 
+    async _executeWorkflow({
+        action,
+        inputPaths,
+        stagingDir,
+        profileDir,
+        timeoutMs,
+        suffix,
+        preferDirect,
+        availableTools,
+        cancellable,
+        helpers,
+        emitProgress,
+    }) {
+        const {ensureDirectoryAsync, execCommand, listDirectory} = helpers;
+        const presets = {
+            imageResizePreset: this._settings.get_string('image-resize-preset'),
+            pdfCompressPreset: this._settings.get_string('pdf-compress-preset'),
+            videoCompressPreset: this._settings.get_string('video-compress-preset'),
+        };
+        const workflowPlan = planWorkflowSteps(action, {filePaths: inputPaths, presets});
+        if (!workflowPlan.ok || workflowPlan.steps.length === 0)
+            throw new Error(workflowPlan.reason || 'Invalid workflow recipe.');
+
+        await this._validateInputSizes(inputPaths, cancellable);
+        await ensureDirectoryAsync(stagingDir, cancellable, 0o700);
+
+        const totalSteps = workflowPlan.steps.length;
+        const hasArchiveStep = workflowPlan.steps.some(s => s.actionType === 'archive');
+        const sideEffectSteps = [];
+        let currentPaths = [...inputPaths];
+        let finalOperationType = 'same-format';
+        let finalExt = extractFileMetadata(inputPaths[0]).ext;
+
+        for (const step of workflowPlan.steps) {
+            if (cancellable.is_cancelled()) {
+                throw new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.CANCELLED,
+                    message: 'Operation cancelled',
+                });
+            }
+
+            if (step.isSideEffect) {
+                sideEffectSteps.push(step);
+                continue;
+            }
+
+            emitProgress(
+                `Step ${step.index + 1}/${totalSteps}: ${step.label}`,
+                step.index / totalSteps
+            );
+
+            const stepDir = joinPath(stagingDir, `step-${step.index}`);
+            await ensureDirectoryAsync(stepDir, cancellable, 0o700);
+
+            if (step.actionType === 'archive') {
+                const targetExt = step.action.targetExt || 'zip';
+                const stagingOut = joinPath(stepDir, `output.${targetExt}`);
+                const plan = buildActionPlan({
+                    action: step.action,
+                    inputPaths: currentPaths,
+                    stagingDir: stepDir,
+                    profileDir,
+                    stagingOut,
+                    timeoutSec: Math.floor(timeoutMs / 1000),
+                    availableTools,
+                });
+                const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+                if (!res.ok || res.exitStatus !== 0)
+                    throw new Error(sanitizeSubprocessError(plan.tool, res));
+                const producedSize = await getFileSizeAsync(plan.expectedOutput, cancellable);
+                if (producedSize <= 0)
+                    throw new Error(`Step ${step.index + 1}/${totalSteps} produced an empty output (${plan.tool}).`);
+                currentPaths = [plan.expectedOutput];
+                finalOperationType = 'archive';
+                finalExt = targetExt;
+                continue;
+            }
+
+            const nextPaths = [];
+            for (let fileIdx = 0; fileIdx < currentPaths.length; fileIdx++) {
+                if (cancellable.is_cancelled()) {
+                    throw new Gio.IOErrorEnum({
+                        code: Gio.IOErrorEnum.CANCELLED,
+                        message: 'Operation cancelled',
+                    });
+                }
+
+                const curPath = currentPaths[fileIdx];
+                const curMeta = extractFileMetadata(curPath);
+                const itemDir = currentPaths.length > 1
+                    ? joinPath(stepDir, `item-${fileIdx}`)
+                    : stepDir;
+                if (itemDir !== stepDir)
+                    await ensureDirectoryAsync(itemDir, cancellable, 0o700);
+
+                const outExt = step.action.targetExt ?? curMeta.ext;
+                const stagingOut = joinPath(itemDir, outExt ? `output.${outExt}` : 'output');
+                const plan = buildActionPlan({
+                    action: step.action,
+                    inputPaths: [curPath],
+                    stagingDir: itemDir,
+                    profileDir,
+                    stagingOut,
+                    timeoutSec: Math.floor(timeoutMs / 1000),
+                    availableTools,
+                });
+
+                if (plan.stagedInputCopy) {
+                    const src = Gio.File.new_for_path(curPath);
+                    const dst = Gio.File.new_for_path(plan.stagedInputCopy);
+                    await src.copy_async(
+                        dst,
+                        Gio.FileCopyFlags.OVERWRITE,
+                        GLib.PRIORITY_DEFAULT,
+                        cancellable,
+                        null
+                    );
+                }
+
+                if (plan.strategy === 'gjs-cairo-pdf') {
+                    await renderImagesToPdfAsync(plan.inputPaths, plan.expectedOutput, cancellable);
+                } else {
+                    const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+                    if (!res.ok || res.exitStatus !== 0) {
+                        if (plan.tool === 'img2pdf')
+                            await renderImagesToPdfAsync([curPath], plan.expectedOutput, cancellable);
+                        else
+                            throw new Error(sanitizeSubprocessError(plan.tool, res));
+                    }
+                }
+
+                const producedSize = await getFileSizeAsync(plan.expectedOutput, cancellable);
+                if (producedSize <= 0)
+                    throw new Error(`Step ${step.index + 1}/${totalSteps} produced an empty output (${plan.tool}).`);
+
+                nextPaths.push(plan.expectedOutput);
+                finalExt = outExt;
+            }
+
+            currentPaths = nextPaths;
+            if (step.action.operationType === 'convert')
+                finalOperationType = 'convert';
+            else if (!hasArchiveStep)
+                finalOperationType = 'same-format';
+        }
+
+        // Copy final staged artifact(s) to non-destructive path(s) beside the original input(s)
+        const dirTakenCache = new Map();
+        const getTakenSet = async dir => {
+            if (!dirTakenCache.has(dir)) {
+                const existing = await listDirectory(dir, cancellable).catch(() => []);
+                dirTakenCache.set(dir, new Set(existing));
+            }
+            return dirTakenCache.get(dir);
+        };
+
+        const outputPaths = [];
+        const didTransform = currentPaths.length > 0 && currentPaths.some((p, idx) => p !== inputPaths[idx]);
+        if (didTransform) {
+            for (let i = 0; i < currentPaths.length; i++) {
+                const stagedPath = currentPaths[i];
+                const sourceInput = inputPaths[i] ?? inputPaths[0];
+                const sourceMeta = extractFileMetadata(sourceInput);
+                const outputDir = sourceMeta.dir || GLib.get_home_dir();
+                const takenSet = await getTakenSet(outputDir);
+                const stagedExt = extractFileMetadata(stagedPath).ext || finalExt;
+
+                const finalPath = buildOutputPath({
+                    inputPath: sourceInput,
+                    outputDir,
+                    operationType: finalOperationType,
+                    targetExt: stagedExt,
+                    existingNames: takenSet,
+                    suffix,
+                    preferDirectConversionName: preferDirect,
+                });
+
+                if (!isSafeOutputPath(finalPath, inputPaths))
+                    throw new Error('Refused unsafe output path to protect original files.');
+
+                const stagedFile = Gio.File.new_for_path(stagedPath);
+                const finalFile = Gio.File.new_for_path(finalPath);
+                await stagedFile.copy_async(
+                    finalFile,
+                    Gio.FileCopyFlags.NONE,
+                    GLib.PRIORITY_DEFAULT,
+                    cancellable,
+                    null
+                );
+                takenSet.add(extractFileMetadata(finalPath).basename);
+                outputPaths.push(finalPath);
+            }
+        } else {
+            outputPaths.push(...inputPaths);
+        }
+
+        // Execute terminal side-effect steps on final output paths
+        let stagedToShelfCount = 0;
+        let copiedPath = false;
+        for (const step of sideEffectSteps) {
+            if (cancellable.is_cancelled())
+                break;
+            emitProgress(
+                `Step ${step.index + 1}/${totalSteps}: ${step.label}`,
+                step.index / totalSteps
+            );
+            if (step.stepId === 'copy-path' && this._onCopyOutputPaths) {
+                try {
+                    copiedPath = Boolean(await this._onCopyOutputPaths(outputPaths));
+                } catch {
+                    copiedPath = false;
+                }
+            } else if (step.stepId === 'send-to-shelf' && this._onStageToShelf) {
+                for (const outPath of outputPaths.slice(0, 8)) {
+                    if (cancellable.is_cancelled())
+                        break;
+                    try {
+                        const uri = GLib.filename_to_uri(outPath, null);
+                        if (!uri)
+                            continue;
+                        await this._onStageToShelf(uri, cancellable);
+                        stagedToShelfCount += 1;
+                    } catch {
+                        // Best-effort synergy
+                    }
+                }
+            }
+        }
+
+        const recipeName = action.label || 'Recipe';
+        const finalSummary = outputPaths.length === 1
+            ? extractFileMetadata(outputPaths[0]).basename
+            : `${outputPaths.length} files`;
+        emitProgress(`${recipeName} complete`, 1, 'done');
+        return {
+            ok: true,
+            outputPaths,
+            succeeded: outputPaths.length,
+            failed: 0,
+            errors: [],
+            ...(stagedToShelfCount > 0 ? {stagedToShelfCount} : {}),
+            ...(copiedPath ? {copiedPath: true} : {}),
+            message: `Completed "${recipeName}" → ${finalSummary}`,
+        };
+    }
+
     /**
      * Executes a radial menu action safely on the selected file paths.
      *
@@ -1569,6 +1820,7 @@ export class FileProcessorService {
         const activityMeta = this._describeActivityStart(action, inputPaths.length);
         const shouldReportActivity = (
             inputPaths.length > 1 ||
+            action.action === 'workflow' ||
             action.action === 'archive' ||
             action.action === 'merge-pdf' ||
             action.action === 'compress-video'
@@ -1633,14 +1885,46 @@ export class FileProcessorService {
             tempDirs.push(stagingDir);
 
             let profileDir = '';
-            const needsProfile = action.action === 'convert' && (
-                action.tool === 'libreoffice' ||
-                (hasLibreOffice(availableTools) &&
+            const needsProfile = (
+                (action.action === 'convert' && (
+                    action.tool === 'libreoffice' ||
+                    (hasLibreOffice(availableTools) &&
+                        inputPaths.some(fp => DOCUMENT_EXTS.has(extractFileMetadata(fp).ext)))
+                )) ||
+                (action.action === 'workflow' &&
+                    Array.isArray(action.steps) &&
+                    action.steps.includes('convert-pdf') &&
+                    hasLibreOffice(availableTools) &&
                     inputPaths.some(fp => DOCUMENT_EXTS.has(extractFileMetadata(fp).ext)))
             );
             if (needsProfile) {
                 profileDir = await this._createTempDir('nomon-lo', cancellable);
                 tempDirs.push(profileDir);
+            }
+
+            if (action.action === 'workflow') {
+                const helpers = {
+                    ensureDirectoryAsync,
+                    execCommand,
+                    listDirectory,
+                    mapWithConcurrency,
+                    setModeNoFollowAsync,
+                };
+                const wfResult = await this._executeWorkflow({
+                    action,
+                    inputPaths,
+                    stagingDir,
+                    profileDir,
+                    timeoutMs,
+                    suffix,
+                    preferDirect,
+                    availableTools,
+                    cancellable,
+                    helpers,
+                    emitProgress,
+                });
+                activityCompleted = true;
+                return wfResult;
             }
 
             if (!isMultiOp) {

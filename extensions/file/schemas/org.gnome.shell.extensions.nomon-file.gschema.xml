@@ -89,5 +89,10 @@
       <summary>Last offline CLI update check timestamp</summary>
       <description>UNIX epoch timestamp in seconds of the most recent periodic local-cache CLI tool update check.</description>
     </key>
+    <key name="custom-workflows-json" type="s">
+      <default>'[]'</default>
+      <summary>Custom chained workflow recipes (JSON)</summary>
+      <description>JSON array of user-defined multi-step workflow recipes referencing only built-in allowlisted Nomon File step IDs.</description>
+    </key>
   </schema>
 </schemalist>

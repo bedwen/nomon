@@ -16,6 +16,7 @@ import {
     bindSwitchRow,
     createShortcutRecorderRow,
     createUnavailableSettingsPage,
+    safeGetString,
 } from './settingsHelpers.js';
 
 const TRIGGER_MODIFIER_OPTIONS = [
@@ -42,6 +43,408 @@ const VIDEO_PRESET_OPTIONS = [
     {id: '720p', label: '720p'},
     {id: 'small', label: 'Small File'},
 ];
+
+const WORKFLOW_STEP_OPTIONS = Object.freeze([
+    {id: 'strip-metadata', label: 'Strip Metadata'},
+    {id: 'resize-image', label: 'Resize Image'},
+    {id: 'convert-webp', label: 'Convert to WebP'},
+    {id: 'convert-pdf', label: 'Convert to PDF'},
+    {id: 'compress-pdf', label: 'Compress PDF'},
+    {id: 'compress-video', label: 'Compress Video'},
+    {id: 'create-zip', label: 'Create ZIP'},
+    {id: 'copy-path', label: 'Copy Path'},
+    {id: 'send-to-shelf', label: 'Send to Shelf'},
+]);
+
+const WORKFLOW_STEP_LABELS = new Map(WORKFLOW_STEP_OPTIONS.map(s => [s.id, s.label]));
+const WORKFLOW_STEP_IDS = new Set(WORKFLOW_STEP_OPTIONS.map(s => s.id));
+
+const WORKFLOW_TARGET_OPTIONS = Object.freeze([
+    {id: 'image', label: 'Images', kinds: ['image']},
+    {id: 'pdf', label: 'PDF Documents', kinds: ['pdf']},
+    {id: 'document', label: 'Office Documents', kinds: ['document']},
+    {id: 'video', label: 'Videos', kinds: ['video']},
+    {id: 'all', label: 'All Common Files', kinds: ['image', 'pdf', 'document', 'media', 'video', 'audio', 'other']},
+]);
+
+const BUILTIN_RECIPE_SUMMARIES = Object.freeze([
+    {name: 'Prepare for Web', steps: 'Strip Metadata → Resize Image → Convert to WebP (Images)'},
+    {name: 'Safe Share PDF', steps: 'Strip Metadata → Compress PDF (PDF)'},
+    {name: 'Quick Archive', steps: 'Strip Metadata → Create ZIP (Common Files)'},
+]);
+
+const MAX_WORKFLOWS = 20;
+const MAX_STEPS_PER_WORKFLOW = 10;
+
+function slugifyRecipeId(name, existingIds) {
+    const base = String(name || 'recipe')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'recipe';
+    let candidate = base;
+    let n = 2;
+    while (existingIds.has(candidate)) {
+        candidate = `${base}-${n}`;
+        n++;
+    }
+    return candidate;
+}
+
+function readCustomWorkflows(settings) {
+    const raw = safeGetString(settings, 'custom-workflows-json', '[]');
+    try {
+        const parsed = JSON.parse(raw || '[]');
+        if (!Array.isArray(parsed))
+            return [];
+        return parsed.filter(w =>
+            w &&
+            typeof w === 'object' &&
+            typeof w.id === 'string' &&
+            typeof w.name === 'string' &&
+            Array.isArray(w.steps) &&
+            w.steps.length > 0 &&
+            w.steps.every(stepId => WORKFLOW_STEP_IDS.has(stepId))
+        ).slice(0, MAX_WORKFLOWS);
+    } catch {
+        return [];
+    }
+}
+
+function targetIdForFileKinds(fileKinds) {
+    if (!Array.isArray(fileKinds) || fileKinds.length === 0)
+        return 'all';
+    if (fileKinds.length === 1) {
+        const match = WORKFLOW_TARGET_OPTIONS.find(o => o.id === fileKinds[0]);
+        if (match)
+            return match.id;
+    }
+    return 'all';
+}
+
+function writeCustomWorkflows(settings, workflows) {
+    if (!settings || typeof settings.set_string !== 'function')
+        return;
+    const sanitized = workflows.slice(0, MAX_WORKFLOWS).map(w => ({
+        id: String(w.id),
+        name: String(w.name).trim().slice(0, 64),
+        steps: w.steps.filter(s => WORKFLOW_STEP_IDS.has(s)).slice(0, MAX_STEPS_PER_WORKFLOW),
+        fileKinds: Array.isArray(w.fileKinds) && w.fileKinds.length > 0
+            ? [...w.fileKinds]
+            : ['image', 'pdf', 'document', 'media', 'video', 'audio', 'other'],
+        enabled: w.enabled !== false,
+    })).filter(w => w.name.length > 0 && w.steps.length > 0);
+    settings.set_string('custom-workflows-json', JSON.stringify(sanitized));
+}
+
+function buildCustomRecipesGroup({settings, tracker}) {
+    const group = new Adw.PreferencesGroup({
+        title: 'Custom Recipes',
+        description: 'Build safe multi-step workflows using only built-in Nomon File actions. Zero shell commands.',
+    });
+
+    for (const builtin of BUILTIN_RECIPE_SUMMARIES) {
+        group.add(new Adw.ActionRow({
+            title: `${builtin.name} (Built-in)`,
+            subtitle: builtin.steps,
+            use_markup: false,
+        }));
+    }
+
+    const listBox = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 6,
+        margin_top: 8,
+    });
+    group.add(listBox);
+
+    let listScope = null;
+    let editorScope = null;
+    let editorContainer = null;
+
+    const addBtnRow = new Adw.ActionRow({
+        title: 'Add Custom Recipe',
+        subtitle: 'Chain built-in steps into a radial menu recipe.',
+        use_markup: false,
+    });
+    const addBtn = new Gtk.Button({
+        label: 'New Recipe',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['suggested-action'],
+    });
+    addBtnRow.add_suffix(addBtn);
+    group.add(addBtnRow);
+
+    const closeEditor = () => {
+        editorScope?.dispose();
+        editorScope = null;
+        if (editorContainer) {
+            group.remove(editorContainer);
+            editorContainer = null;
+        }
+    };
+
+    const renderList = () => {
+        listScope?.dispose();
+        listScope = tracker.createScope();
+        let child = listBox.get_first_child?.();
+        while (child) {
+            const next = child.get_next_sibling?.();
+            listBox.remove(child);
+            child = next;
+        }
+
+        const workflows = readCustomWorkflows(settings);
+        if (workflows.length === 0) {
+            const emptyRow = new Adw.ActionRow({
+                title: 'No custom recipes yet',
+                subtitle: 'Click New Recipe to chain built-in actions.',
+                use_markup: false,
+            });
+            listBox.append(emptyRow);
+            return;
+        }
+
+        workflows.forEach((wf, index) => {
+            const stepSummary = wf.steps
+                .map(id => WORKFLOW_STEP_LABELS.get(id) ?? id)
+                .join(' → ');
+            const row = new Adw.ActionRow({
+                title: wf.name,
+                subtitle: stepSummary,
+                use_markup: false,
+            });
+
+            const editBtn = new Gtk.Button({
+                icon_name: 'document-edit-symbolic',
+                tooltip_text: 'Edit recipe',
+                valign: Gtk.Align.CENTER,
+                css_classes: ['flat'],
+            });
+            const deleteBtn = new Gtk.Button({
+                icon_name: 'user-trash-symbolic',
+                tooltip_text: 'Delete recipe',
+                valign: Gtk.Align.CENTER,
+                css_classes: ['flat', 'destructive-action'],
+            });
+
+            listScope.connect(editBtn, 'clicked', () => openEditor(wf, index));
+            listScope.connect(deleteBtn, 'clicked', () => {
+                const next = readCustomWorkflows(settings);
+                next.splice(index, 1);
+                writeCustomWorkflows(settings, next);
+                renderList();
+            });
+
+            row.add_suffix(editBtn);
+            row.add_suffix(deleteBtn);
+            listBox.append(row);
+        });
+    };
+
+    const openEditor = (existing = null, existingIndex = -1) => {
+        closeEditor();
+        editorScope = tracker.createScope();
+
+        const draftSteps = existing ? [...existing.steps] : ['strip-metadata'];
+        const card = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 8,
+            margin_top: 8,
+            css_classes: ['card'],
+        });
+
+        const nameRow = new Adw.EntryRow({
+            title: 'Recipe Name',
+            text: existing?.name ?? '',
+            use_markup: false,
+        });
+        card.append(nameRow);
+
+        const targetRow = new Adw.ComboRow({
+            title: 'Applies To',
+            model: Gtk.StringList.new(WORKFLOW_TARGET_OPTIONS.map(o => o.label)),
+            use_markup: false,
+        });
+        const initialTargetIdx = Math.max(
+            0,
+            WORKFLOW_TARGET_OPTIONS.findIndex(o => o.id === targetIdForFileKinds(existing?.fileKinds))
+        );
+        targetRow.set_selected?.(initialTargetIdx);
+        card.append(targetRow);
+
+        const stepsBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 4,
+            margin_start: 12,
+            margin_end: 12,
+        });
+        card.append(stepsBox);
+
+        let stepsScope = null;
+        const renderSteps = () => {
+            stepsScope?.dispose();
+            stepsScope = editorScope.createScope();
+            let child = stepsBox.get_first_child?.();
+            while (child) {
+                const next = child.get_next_sibling?.();
+                stepsBox.remove(child);
+                child = next;
+            }
+
+            draftSteps.forEach((stepId, stepIdx) => {
+                const stepRow = new Adw.ActionRow({
+                    title: `${stepIdx + 1}. ${WORKFLOW_STEP_LABELS.get(stepId) ?? stepId}`,
+                    use_markup: false,
+                });
+
+                const upBtn = new Gtk.Button({
+                    icon_name: 'go-up-symbolic',
+                    tooltip_text: 'Move step up',
+                    valign: Gtk.Align.CENTER,
+                    sensitive: stepIdx > 0,
+                    css_classes: ['flat'],
+                });
+                const downBtn = new Gtk.Button({
+                    icon_name: 'go-down-symbolic',
+                    tooltip_text: 'Move step down',
+                    valign: Gtk.Align.CENTER,
+                    sensitive: stepIdx < draftSteps.length - 1,
+                    css_classes: ['flat'],
+                });
+                const removeBtn = new Gtk.Button({
+                    icon_name: 'list-remove-symbolic',
+                    tooltip_text: 'Remove step',
+                    valign: Gtk.Align.CENTER,
+                    sensitive: draftSteps.length > 1,
+                    css_classes: ['flat'],
+                });
+
+                stepsScope.connect(upBtn, 'clicked', () => {
+                    if (stepIdx <= 0)
+                        return;
+                    const [moved] = draftSteps.splice(stepIdx, 1);
+                    draftSteps.splice(stepIdx - 1, 0, moved);
+                    renderSteps();
+                });
+                stepsScope.connect(downBtn, 'clicked', () => {
+                    if (stepIdx >= draftSteps.length - 1)
+                        return;
+                    const [moved] = draftSteps.splice(stepIdx, 1);
+                    draftSteps.splice(stepIdx + 1, 0, moved);
+                    renderSteps();
+                });
+                stepsScope.connect(removeBtn, 'clicked', () => {
+                    if (draftSteps.length <= 1)
+                        return;
+                    draftSteps.splice(stepIdx, 1);
+                    renderSteps();
+                });
+
+                stepRow.add_suffix(upBtn);
+                stepRow.add_suffix(downBtn);
+                stepRow.add_suffix(removeBtn);
+                stepsBox.append(stepRow);
+            });
+        };
+        renderSteps();
+
+        const addStepRow = new Adw.ActionRow({
+            title: 'Add Built-In Step',
+            use_markup: false,
+        });
+        const stepDropdown = new Gtk.DropDown({
+            model: Gtk.StringList.new(WORKFLOW_STEP_OPTIONS.map(s => s.label)),
+            valign: Gtk.Align.CENTER,
+        });
+        const appendStepBtn = new Gtk.Button({
+            label: 'Add Step',
+            valign: Gtk.Align.CENTER,
+        });
+        editorScope.connect(appendStepBtn, 'clicked', () => {
+            if (draftSteps.length >= MAX_STEPS_PER_WORKFLOW)
+                return;
+            const selectedIdx = typeof stepDropdown.get_selected === 'function'
+                ? stepDropdown.get_selected()
+                : stepDropdown.selected;
+            const stepDef = WORKFLOW_STEP_OPTIONS[selectedIdx];
+            if (stepDef && WORKFLOW_STEP_IDS.has(stepDef.id)) {
+                draftSteps.push(stepDef.id);
+                renderSteps();
+            }
+        });
+        addStepRow.add_suffix(stepDropdown);
+        addStepRow.add_suffix(appendStepBtn);
+        card.append(addStepRow);
+
+        const actionsBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            halign: Gtk.Align.END,
+            margin_top: 4,
+            margin_bottom: 12,
+            margin_end: 12,
+        });
+        const cancelBtn = new Gtk.Button({label: 'Cancel'});
+        const saveBtn = new Gtk.Button({
+            label: existing ? 'Update Recipe' : 'Save Recipe',
+            css_classes: ['suggested-action'],
+        });
+        editorScope.connect(cancelBtn, 'clicked', () => closeEditor());
+        editorScope.connect(saveBtn, 'clicked', () => {
+            const name = (nameRow.get_text?.() ?? nameRow.text ?? '').trim();
+            if (!name || draftSteps.length === 0)
+                return;
+            const targetIdx = typeof targetRow.get_selected === 'function'
+                ? targetRow.get_selected()
+                : targetRow.selected;
+            const targetOpt = WORKFLOW_TARGET_OPTIONS[targetIdx] ?? WORKFLOW_TARGET_OPTIONS[4];
+            const current = readCustomWorkflows(settings);
+            const usedIds = new Set([
+                'prepare-for-web',
+                'safe-share-pdf',
+                'quick-archive',
+                ...current.map(w => w.id),
+            ]);
+            const nextWorkflow = {
+                id: existing?.id ?? slugifyRecipeId(name, usedIds),
+                name,
+                steps: [...draftSteps],
+                fileKinds: [...targetOpt.kinds],
+                enabled: true,
+            };
+            if (existingIndex >= 0 && existingIndex < current.length)
+                current[existingIndex] = nextWorkflow;
+            else
+                current.push(nextWorkflow);
+            writeCustomWorkflows(settings, current);
+            closeEditor();
+            renderList();
+        });
+        actionsBox.append(cancelBtn);
+        actionsBox.append(saveBtn);
+        card.append(actionsBox);
+
+        editorContainer = card;
+        group.add(card);
+    };
+
+    tracker.connect(addBtn, 'clicked', () => openEditor(null, -1));
+    if (typeof settings.connect === 'function') {
+        tracker.connect(settings, 'changed::custom-workflows-json', () => {
+            if (!tracker.disposed)
+                renderList();
+        });
+    }
+    tracker.addCleanup(() => {
+        closeEditor();
+        listScope?.dispose();
+        listScope = null;
+    });
+
+    renderList();
+    return group;
+}
 
 const PAGE_TITLE = 'Nomon File Settings';
 
@@ -227,6 +630,9 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
     integrationGroup.add(nautilusRow);
 
     page.add(integrationGroup);
+
+    // 5. Custom Recipes (Safe Chained Workflows)
+    page.add(buildCustomRecipesGroup({settings, tracker}));
 
     return {
         widget: page,

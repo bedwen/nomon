@@ -399,6 +399,10 @@
     color: #96c1f2;
 }
 
+.nomon-clip-transform-scroll {
+    max-height: 36px;
+}
+
 .nomon-clip-transform-bar,
 .nomon-clip-color-action-bar {
     spacing: 6px;

@@ -29,7 +29,43 @@ export const COLOR_COPY_ACTIONS = Object.freeze([
         label: 'Copy HSL',
         accessibleName: 'Copy color as HSL',
     }),
+    Object.freeze({
+        id: 'rgba',
+        label: 'Copy RGBA',
+        accessibleName: 'Copy color as RGBA',
+    }),
+    Object.freeze({
+        id: 'hsla',
+        label: 'Copy HSLA',
+        accessibleName: 'Copy color as HSLA',
+    }),
 ]);
+
+/**
+ * Returns the calm contextual copy actions for a CSS color string:
+ * opaque colors show HEX / RGB / HSL; translucent colors surface HEX / RGBA / HSLA
+ * so alpha is always preserved cleanly.
+ *
+ * @param {unknown} input
+ * @returns {Array<{id: string, label: string, accessibleName: string}>}
+ */
+export function getContextualColorCopyActions(input) {
+    const parsed = parseCssColor(input);
+    if (!parsed)
+        return [];
+    if (roundAlpha(parsed.a ?? 1) < 1) {
+        return [
+            COLOR_COPY_ACTIONS[0],
+            COLOR_COPY_ACTIONS[3],
+            COLOR_COPY_ACTIONS[4],
+        ];
+    }
+    return [
+        COLOR_COPY_ACTIONS[0],
+        COLOR_COPY_ACTIONS[1],
+        COLOR_COPY_ACTIONS[2],
+    ];
+}
 
 function clamp(value, min, max) {
     if (!Number.isFinite(value))
@@ -371,21 +407,54 @@ export function formatColorHsl(color) {
     return `hsl(${h}, ${s}%, ${l}%)`;
 }
 
+/**
+ * Formats a parsed RGBA color explicitly as `rgba(r, g, b, a)`, always
+ * preserving the normalized alpha channel even when opaque.
+ *
+ * @param {{r: number, g: number, b: number, a?: number}} color
+ * @returns {string}
+ */
+export function formatColorRgba(color) {
+    const r = normalizeZero(clamp(Math.round(color.r), 0, 255));
+    const g = normalizeZero(clamp(Math.round(color.g), 0, 255));
+    const b = normalizeZero(clamp(Math.round(color.b), 0, 255));
+    const alpha = roundAlpha(color.a ?? 1);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/**
+ * Formats a parsed RGBA color explicitly as `hsla(h, s%, l%, a)`, always
+ * preserving the normalized alpha channel even when opaque.
+ *
+ * @param {{r: number, g: number, b: number, a?: number}} color
+ * @returns {string}
+ */
+export function formatColorHsla(color) {
+    const r = normalizeZero(clamp(Math.round(color.r), 0, 255));
+    const g = normalizeZero(clamp(Math.round(color.g), 0, 255));
+    const b = normalizeZero(clamp(Math.round(color.b), 0, 255));
+    const {h, s, l} = rgbToHsl(r, g, b);
+    const alpha = roundAlpha(color.a ?? 1);
+    return `hsla(${h}, ${s}%, ${l}%, ${alpha})`;
+}
+
 const FORMAT_HANDLERS = Object.freeze({
     hex: formatColorHex,
     rgb: formatColorRgb,
     hsl: formatColorHsl,
+    rgba: formatColorRgba,
+    hsla: formatColorHsla,
 });
 
 /**
  * Converts a CSS color string into the requested target format (`hex`, `rgb`,
- * or `hsl`).
+ * `hsl`, `rgba`, or `hsla`).
  *
  * @param {unknown} input
- * @param {'hex'|'rgb'|'hsl'} formatId
+ * @param {'hex'|'rgb'|'hsl'|'rgba'|'hsla'} formatId
  * @returns {{
  *   ok: boolean,
- *   format: 'hex'|'rgb'|'hsl'|null,
+ *   format: 'hex'|'rgb'|'hsl'|'rgba'|'hsla'|null,
  *   value: string,
  *   reason: null|'unknown-format'|'invalid-color',
  * }}
@@ -394,7 +463,9 @@ export function convertCssColor(input, formatId) {
     const normalizedFormat = typeof formatId === 'string'
         ? formatId.trim().toLowerCase()
         : '';
-    const formatter = FORMAT_HANDLERS[normalizedFormat] ?? null;
+    const formatter = Object.prototype.hasOwnProperty.call(FORMAT_HANDLERS, normalizedFormat)
+        ? FORMAT_HANDLERS[normalizedFormat]
+        : null;
     if (!formatter) {
         return {
             ok: false,
@@ -423,11 +494,11 @@ export function convertCssColor(input, formatId) {
 }
 
 /**
- * Convenience helper returning all three formatted representations (`hex`,
- * `rgb`, `hsl`) for a valid CSS color string, or `null` if invalid.
+ * Convenience helper returning all five formatted representations (`hex`,
+ * `rgb`, `hsl`, `rgba`, `hsla`) for a valid CSS color string, or `null` if invalid.
  *
  * @param {unknown} input
- * @returns {{hex: string, rgb: string, hsl: string}|null}
+ * @returns {{hex: string, rgb: string, hsl: string, rgba: string, hsla: string}|null}
  */
 export function formatAllColorFormats(input) {
     const parsed = parseCssColor(input);
@@ -437,5 +508,7 @@ export function formatAllColorFormats(input) {
         hex: formatColorHex(parsed),
         rgb: formatColorRgb(parsed),
         hsl: formatColorHsl(parsed),
+        rgba: formatColorRgba(parsed),
+        hsla: formatColorHsla(parsed),
     };
 }

@@ -19,6 +19,7 @@ import {
     bindSwitchRow,
     createShortcutRecorderRow,
     createUnavailableSettingsPage,
+    safeGetBoolean,
     safeGetInt,
 } from './settingsHelpers.js';
 
@@ -30,10 +31,11 @@ const OVERFLOW_OPTIONS = [
 ];
 
 const AUTO_EXPIRE_OPTIONS = [
-    {minutes: 0, label: 'Off'},
-    {minutes: 15, label: '15 min'},
-    {minutes: 60, label: '1 hour'},
-    {minutes: 1440, label: '24 hours'},
+    {minutes: 0, clearOnLogout: false, label: 'Off'},
+    {minutes: 60, clearOnLogout: false, label: '1h'},
+    {minutes: 360, clearOnLogout: false, label: '6h'},
+    {minutes: 1440, clearOnLogout: false, label: '24h'},
+    {minutes: 0, clearOnLogout: true, label: 'On Logout'},
 ];
 
 /**
@@ -138,12 +140,18 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
     const syncAutoExpireFromSettings = () => {
         syncingExpire = true;
         try {
-            const current = safeGetInt(settings, 'auto-expire-minutes', 0);
-            const idx = Math.max(0, AUTO_EXPIRE_OPTIONS.findIndex(o => o.minutes === current));
-            if (typeof autoExpireRow.set_selected === 'function')
-                autoExpireRow.set_selected(idx);
+            const clearOnLogout = safeGetBoolean(settings, 'clear-on-logout', false);
+            const currentMinutes = safeGetInt(settings, 'auto-expire-minutes', 0);
+            let idx = 0;
+            if (clearOnLogout)
+                idx = AUTO_EXPIRE_OPTIONS.findIndex(o => o.clearOnLogout);
             else
-                autoExpireRow.selected = idx;
+                idx = AUTO_EXPIRE_OPTIONS.findIndex(o => !o.clearOnLogout && o.minutes === currentMinutes);
+            const safeIdx = Math.max(0, idx);
+            if (typeof autoExpireRow.set_selected === 'function')
+                autoExpireRow.set_selected(safeIdx);
+            else
+                autoExpireRow.selected = safeIdx;
         } finally {
             syncingExpire = false;
         }
@@ -156,11 +164,19 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
             ? autoExpireRow.get_selected()
             : autoExpireRow.selected;
         const opt = AUTO_EXPIRE_OPTIONS[idx];
-        if (opt && safeGetInt(settings, 'auto-expire-minutes', 0) !== opt.minutes)
+        if (!opt)
+            return;
+        if (safeGetInt(settings, 'auto-expire-minutes', 0) !== opt.minutes)
             settings.set_int?.('auto-expire-minutes', opt.minutes);
+        if (safeGetBoolean(settings, 'clear-on-logout', false) !== opt.clearOnLogout)
+            settings.set_boolean?.('clear-on-logout', opt.clearOnLogout);
     });
     if (typeof settings.connect === 'function') {
         tracker.connect(settings, 'changed::auto-expire-minutes', () => {
+            if (!tracker.disposed)
+                syncAutoExpireFromSettings();
+        });
+        tracker.connect(settings, 'changed::clear-on-logout', () => {
             if (!tracker.disposed)
                 syncAutoExpireFromSettings();
         });
