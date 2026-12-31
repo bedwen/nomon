@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-31",
+    "title": "File & Shelf",
+    "description": "Batch file conversions, optimizations, archive extractions, and multi-file shelf drops now process items in parallel with safe concurrency limits, making multi-file actions noticeably faster and smoother.",
+    "pr": 178
+  },
+  {
+    "date": "2026-12-31",
     "title": "Manager",
     "description": "Polished the Manager header layout by removing duplicate window controls, preventing tab truncation, making the Overview/Settings toggle visible, streamlining the overflow menu, and adding live shortcut updates with the missing Ctrl+, entry.",
     "pr": 175
