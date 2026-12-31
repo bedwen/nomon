@@ -5,7 +5,7 @@
  * filters, incognito pause, pinning, deletion, and roving-tabindex navigation.
  */
 
-import {replaceWithSvgMarkup} from './domHelpers.js?v=15';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=16';
 
 function kindIconSvg(kind) {
     if (kind === 'link')

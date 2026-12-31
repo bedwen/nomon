@@ -61,6 +61,7 @@ import './buildInstall.test.js';
 import './updateInstall.test.js';
 import './securityGates.test.js';
 import './docsA11y.test.js';
+import './docsPhase6.test.js';
 import './solidSecondaryCleanup.test.js';
 import './solidCoreCleanup.test.js';
 import './mediaSeekAndAudioOutput.test.js';

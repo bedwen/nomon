@@ -6,20 +6,25 @@
  */
 
 import {
+    AGENDA_ITEMS,
+    AUDIO_OUTPUT_DEVICES,
     DEFAULT_PILL_ITEMS,
+    ICON_MIC,
+    ICON_MIC_MUTED,
     ICON_PAUSE,
     ICON_PLAY,
     ICON_VOLUME,
     ICON_VOLUME_MUTED,
     MEDIA_TRACKS,
+    POWER_PROFILES,
     SCENE_HINTS,
-} from './presets.js?v=15';
+} from './presets.js?v=16';
 import {
     replaceSvgChildren,
     setOverlayInteractivity,
     updateSvgIcon,
-} from './domHelpers.js?v=15';
-import {getPhaseLabelText} from './focusPreview.js?v=15';
+} from './domHelpers.js?v=16';
+import {getPhaseLabelText} from './focusPreview.js?v=16';
 
 export function createStageController({
     state,
@@ -38,11 +43,19 @@ export function createStageController({
         islandCloseBtn,
         compactWsNum,
         compactMediaDot,
+        compactLiveActivity,
+        compactLiveFill,
+        compactLivePct,
         compactNotifWrap,
         compactBattery,
         compactDndIcon,
         islandClock,
         expandedDate,
+        expCalendarCard,
+        expAgendaList,
+        expBtBtn,
+        expWifiBtn,
+        expPowerBtn,
         islandInlineFocus,
         inlineFocusDot,
         expOverviewBtn,
@@ -63,8 +76,17 @@ export function createStageController({
         expMuteBtn,
         expVolumeRange,
         expVolumeText,
+        expAudioOutBtn,
+        expAudioOutMenu,
+        expMicBtn,
         expBrightnessRange,
         expBrightnessText,
+        expLiveActivityCard,
+        expLiveTitle,
+        expLivePct,
+        expLiveFill,
+        expLiveToggleBtn,
+        expLiveDismissBtn,
         expNotifCard,
         expNotifCount,
         expNotifRow,
@@ -98,6 +120,9 @@ export function createStageController({
         fappTagTrigger,
         fappAudioBtns,
         managerOverlay,
+        shelfOverlay,
+        salahOverlay,
+        touchpadOverlay,
         focusCapsule,
         capsuleFocusDot,
         capsuleToggleIcon,
@@ -116,6 +141,51 @@ export function createStageController({
 
     const sceneTabsList = Array.from(sceneTabs);
     let islandReturnTarget = null;
+    let liveTimer = 0;
+
+    function ensureLiveActivityTimer() {
+        if (state.liveActivityActive && state.liveActivityRunning && !liveTimer) {
+            liveTimer = window.setInterval(() => {
+                if (!state.liveActivityActive || !state.liveActivityRunning)
+                    return;
+                state.liveActivityProgress = state.liveActivityProgress >= 100
+                    ? 12
+                    : Math.min(100, state.liveActivityProgress + 6);
+                renderLiveActivity();
+            }, 1400);
+        } else if ((!state.liveActivityActive || !state.liveActivityRunning) && liveTimer) {
+            window.clearInterval(liveTimer);
+            liveTimer = 0;
+        }
+    }
+
+    function renderLiveActivity() {
+        const isItemOn = id => state.pillItems.find(p => p.id === id)?.on !== false;
+        const pct = Math.max(0, Math.min(100, Math.round(state.liveActivityProgress)));
+        const scale = (pct / 100).toFixed(3);
+        const showCompact = state.liveActivityActive && isItemOn('activity');
+        if (compactLiveActivity) {
+            compactLiveActivity.hidden = !showCompact;
+            compactLiveActivity.classList.toggle('is-visible', showCompact);
+        }
+        if (compactLiveFill)
+            compactLiveFill.style.transform = `scaleX(${scale})`;
+        if (compactLivePct)
+            compactLivePct.textContent = `${pct}%`;
+
+        if (expLiveActivityCard)
+            expLiveActivityCard.hidden = !state.liveActivityActive;
+        if (expLiveTitle)
+            expLiveTitle.textContent = state.liveActivityLabel;
+        if (expLivePct)
+            expLivePct.textContent = `${pct}%`;
+        if (expLiveFill)
+            expLiveFill.style.transform = `scaleX(${scale})`;
+        if (expLiveToggleBtn) {
+            expLiveToggleBtn.textContent = state.liveActivityRunning ? 'Pause' : 'Resume';
+            expLiveToggleBtn.setAttribute('aria-pressed', String(state.liveActivityRunning));
+        }
+    }
 
     function getActiveSceneTab() {
         return sceneTabsList.find(tab => tab.dataset.scene === state.scene) || sceneTabsList[0] || null;
@@ -136,6 +206,57 @@ export function createStageController({
             day: 'numeric',
         });
         expandedDate.textContent = `${datePart} · ${hh}:${mm}`;
+    }
+
+    function renderAgendaList() {
+        if (!expAgendaList)
+            return;
+        expAgendaList.textContent = '';
+        for (const item of AGENDA_ITEMS) {
+            const row = document.createElement('div');
+            row.className = 'exp-agenda-row';
+            const time = document.createElement('span');
+            time.className = 'exp-agenda-time';
+            time.textContent = item.time;
+            const copy = document.createElement('span');
+            copy.className = 'exp-agenda-copy';
+            const title = document.createElement('strong');
+            title.textContent = item.title;
+            const meta = document.createElement('span');
+            meta.textContent = item.meta;
+            copy.append(title, meta);
+            row.append(time, copy);
+            expAgendaList.appendChild(row);
+        }
+    }
+
+    function renderAudioOutMenu() {
+        if (!expAudioOutMenu)
+            return;
+        expAudioOutMenu.hidden = !state.audioOutMenuOpen;
+        if (!state.audioOutMenuOpen)
+            return;
+        expAudioOutMenu.textContent = '';
+        for (const device of AUDIO_OUTPUT_DEVICES) {
+            const active = state.audioOutId === device.id;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `exp-audio-out-item${active ? ' is-active' : ''}`;
+            btn.setAttribute('aria-pressed', String(active));
+            const label = document.createElement('span');
+            label.textContent = device.label;
+            const detail = document.createElement('small');
+            detail.textContent = device.detail;
+            btn.append(label, detail);
+            btn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.audioOutId = device.id;
+                state.audioOutMenuOpen = false;
+                showToast(`Audio output: ${device.label}`);
+                render();
+            });
+            expAudioOutMenu.appendChild(btn);
+        }
     }
 
     function renderPillEditor() {
@@ -159,6 +280,8 @@ export function createStageController({
         state.scene = id;
         state.expanded = false;
         state.editPillOpen = false;
+        state.calendarOpen = false;
+        state.audioOutMenuOpen = false;
         state.focusAppOpen = false;
         state.focusTagMenuOpen = false;
         state.micro = false;
@@ -194,6 +317,7 @@ export function createStageController({
         const autoDndOn = state.dnd || (isRunning && !isBreak);
         const isItemOn = id => state.pillItems.find(p => p.id === id)?.on !== false;
         const track = MEDIA_TRACKS[state.trackIndex] || MEDIA_TRACKS[0];
+        const powerProfile = POWER_PROFILES[state.powerProfileIndex] || POWER_PROFILES[1];
 
         // Island modes
         islandShell.classList.toggle('is-expanded', state.expanded);
@@ -208,6 +332,26 @@ export function createStageController({
         compactNotifWrap.classList.toggle('is-clear', state.notifCount === 0);
         compactBattery.style.display = isItemOn('battery') ? '' : 'none';
         compactDndIcon.classList.toggle('is-visible', autoDndOn);
+
+        expandedDate.setAttribute('aria-expanded', String(state.calendarOpen));
+        if (expCalendarCard) {
+            expCalendarCard.hidden = !state.calendarOpen;
+            if (state.calendarOpen)
+                renderAgendaList();
+        }
+
+        if (expBtBtn) {
+            expBtBtn.classList.toggle('is-active', state.btEnabled);
+            expBtBtn.setAttribute('aria-pressed', String(state.btEnabled));
+        }
+        if (expWifiBtn) {
+            expWifiBtn.classList.toggle('is-active', state.wifiEnabled);
+            expWifiBtn.setAttribute('aria-pressed', String(state.wifiEnabled));
+        }
+        if (expPowerBtn) {
+            expPowerBtn.textContent = powerProfile.label;
+            expPowerBtn.setAttribute('aria-label', `Power profile: ${powerProfile.label}`);
+        }
 
         expEditPillBtn.setAttribute('aria-pressed', String(state.editPillOpen));
         expPillEditor.hidden = !state.editPillOpen;
@@ -258,6 +402,34 @@ export function createStageController({
                 'stroke-linecap': 'round',
             }
         );
+        if (expAudioOutBtn)
+            expAudioOutBtn.setAttribute('aria-expanded', String(state.audioOutMenuOpen));
+        renderAudioOutMenu();
+
+        if (expMicBtn) {
+            expMicBtn.setAttribute('aria-pressed', String(state.micMuted));
+            expMicBtn.classList.toggle('is-muted', state.micMuted);
+            expMicBtn.setAttribute('aria-label', state.micMuted ? 'Unmute microphone' : 'Mute microphone');
+            expMicBtn.title = state.micMuted ? 'Unmute microphone' : 'Mute microphone';
+            updateSvgIcon(
+                expMicBtn,
+                state.micMuted ? 'mic-muted' : 'mic-live',
+                state.micMuted ? ICON_MIC_MUTED : ICON_MIC,
+                {
+                    width: '13',
+                    height: '13',
+                    viewBox: '0 0 16 16',
+                    fill: 'none',
+                    stroke: 'currentColor',
+                    'stroke-width': '1.4',
+                    'stroke-linecap': 'round',
+                    'stroke-linejoin': 'round',
+                }
+            );
+        }
+
+        renderLiveActivity();
+        ensureLiveActivityTimer();
 
         expNotifCard.style.display = state.notifCount > 0 ? '' : 'none';
         expNotifCount.textContent = `Notifications (${state.notifCount})`;
@@ -340,6 +512,24 @@ export function createStageController({
         if (managerOpen)
             controllers.manager.renderManager();
 
+        const shelfOpen = state.scene === 'shelf';
+        if (shelfOverlay) {
+            shelfOverlay.classList.toggle('is-open', shelfOpen);
+            setOverlayInteractivity(shelfOverlay, shelfOpen);
+        }
+        const salahOpen = state.scene === 'salah';
+        if (salahOverlay) {
+            salahOverlay.classList.toggle('is-open', salahOpen);
+            setOverlayInteractivity(salahOverlay, salahOpen);
+        }
+        const touchpadOpen = state.scene === 'touchpad';
+        if (touchpadOverlay) {
+            touchpadOverlay.classList.toggle('is-open', touchpadOpen);
+            setOverlayInteractivity(touchpadOverlay, touchpadOpen);
+        }
+        if ((shelfOpen || salahOpen || touchpadOpen) && controllers.extensions)
+            controllers.extensions.renderStageOverlays();
+
         radialOverlay.classList.toggle('is-open', radialOpen);
         setOverlayInteractivity(radialOverlay, radialOpen);
         if (radialOpen)
@@ -374,7 +564,10 @@ export function createStageController({
         const showCompanionCapsule =
             state.focusMode === 'companion' &&
             !state.fullscreen &&
-            !state.micro;
+            !state.micro &&
+            !shelfOpen &&
+            !salahOpen &&
+            !touchpadOpen;
         focusCapsule.classList.toggle('is-hidden', !showCompanionCapsule);
         focusCapsule.classList.toggle('is-paused', isPaused);
         setOverlayInteractivity(focusCapsule, showCompanionCapsule);
@@ -406,7 +599,7 @@ export function createStageController({
             stage.setAttribute('aria-labelledby', activeSceneTabId);
 
         sceneHint.textContent = state.expanded
-            ? 'Try Workspaces, Inset / Auto-Tile, Volume mute, or customize the compact pill.'
+            ? 'Click the date for Calendar/Agenda, try BT/Wi-Fi/Power, Volume/Mic, Night Light, or Live Activity.'
             : (clipOpen ? SCENE_HINTS.clip : (SCENE_HINTS[state.scene] || SCENE_HINTS.focus));
     }
 
@@ -424,20 +617,48 @@ export function createStageController({
             islandReturnTarget = null;
             state.expanded = false;
             state.editPillOpen = false;
-            showToast('Opened Quick Settings');
+            showToast('Opened Settings');
             render();
             restoreFocusSafely(returnTarget, islandCompactBtn, getActiveSceneTab());
         });
+        expandedDate.addEventListener('click', event => {
+            event.stopPropagation();
+            state.calendarOpen = !state.calendarOpen;
+            render();
+        });
+        if (expBtBtn) {
+            expBtBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.btEnabled = !state.btEnabled;
+                showToast(`Bluetooth ${state.btEnabled ? 'on' : 'off'}`);
+                render();
+            });
+        }
+        if (expWifiBtn) {
+            expWifiBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.wifiEnabled = !state.wifiEnabled;
+                showToast(`Wi-Fi ${state.wifiEnabled ? 'connected' : 'off'}`);
+                render();
+            });
+        }
+        if (expPowerBtn) {
+            expPowerBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.powerProfileIndex = (state.powerProfileIndex + 1) % POWER_PROFILES.length;
+                showToast(`Power profile: ${POWER_PROFILES[state.powerProfileIndex].label}`);
+                render();
+            });
+        }
         expOverviewBtn.addEventListener('click', () => {
             state.expanded = false;
             state.editPillOpen = false;
             showToast('Opened Overview');
             render();
         });
-        expCalendarBtn.addEventListener('click', () => {
-            state.expanded = false;
-            state.editPillOpen = false;
-            showToast('Opened Calendar');
+        expCalendarBtn.addEventListener('click', event => {
+            event.stopPropagation();
+            state.calendarOpen = !state.calendarOpen;
             render();
         });
 
@@ -453,6 +674,7 @@ export function createStageController({
         });
         expNightBtn.addEventListener('click', () => {
             state.nightLight = !state.nightLight;
+            showToast(`Night Light ${state.nightLight ? 'on' : 'off'}`);
             render();
         });
         expQuickToolsBtn.addEventListener('click', () => applyScene('tools', {tool: 'radial'}));
@@ -494,9 +716,44 @@ export function createStageController({
             }
             render();
         });
+        if (expAudioOutBtn) {
+            expAudioOutBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.audioOutMenuOpen = !state.audioOutMenuOpen;
+                render();
+            });
+        }
+        if (expMicBtn) {
+            expMicBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.micMuted = !state.micMuted;
+                showToast(state.micMuted ? 'Microphone muted' : 'Microphone live');
+                render();
+            });
+        }
         if (expBrightnessRange) {
             expBrightnessRange.addEventListener('input', () => {
                 state.brightness = Number(expBrightnessRange.value);
+                render();
+            });
+        }
+        if (expLiveToggleBtn) {
+            expLiveToggleBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.liveActivityRunning = !state.liveActivityRunning;
+                showToast(state.liveActivityRunning ? 'Live Activity resumed' : 'Live Activity paused');
+                render();
+            });
+        }
+        if (expLiveDismissBtn) {
+            expLiveDismissBtn.addEventListener('click', event => {
+                event.stopPropagation();
+                state.liveActivityActive = !state.liveActivityActive;
+                if (state.liveActivityActive) {
+                    state.liveActivityProgress = 24;
+                    state.liveActivityRunning = true;
+                }
+                showToast(state.liveActivityActive ? 'Live Activity started' : 'Live Activity dismissed');
                 render();
             });
         }
@@ -545,9 +802,14 @@ export function createStageController({
                 state.focusTagMenuOpen = false;
                 dirty = true;
             }
+            if (state.audioOutMenuOpen && !isInside(expAudioOutMenu) && !isInside(expAudioOutBtn)) {
+                state.audioOutMenuOpen = false;
+                dirty = true;
+            }
             if (state.expanded && !isInside(islandShell)) {
                 state.expanded = false;
                 state.editPillOpen = false;
+                state.calendarOpen = false;
                 dirty = true;
             }
             if (dirty)
@@ -613,9 +875,18 @@ export function createStageController({
                 islandReturnTarget = null;
                 state.expanded = false;
                 state.editPillOpen = false;
+                state.calendarOpen = false;
                 render();
                 restoreFocusSafely(returnTarget, islandCompactBtn, getActiveSceneTab());
-            } else if (state.scene === 'tools' || state.scene === 'manager' || state.fullscreen || state.micro) {
+            } else if (
+                state.scene === 'tools' ||
+                state.scene === 'manager' ||
+                state.scene === 'shelf' ||
+                state.scene === 'salah' ||
+                state.scene === 'touchpad' ||
+                state.fullscreen ||
+                state.micro
+            ) {
                 applyScene('focus');
                 restoreFocusSafely(getActiveSceneTab(), islandCompactBtn);
             }
@@ -636,16 +907,15 @@ export function createStageController({
                 } else if (target === 'clip') {
                     applyScene('tools', {tool: 'clip'});
                 } else if (target === 'manager') {
+                    state.managerHubTab = 'extensions';
+                    state.managerSettingsExtId = null;
                     applyScene('manager');
                 } else if (target === 'shelf') {
-                    state.selectedMgrId = 'shelf';
-                    applyScene('manager');
+                    applyScene('shelf');
                 } else if (target === 'salah') {
-                    state.selectedMgrId = 'salah';
-                    applyScene('manager');
+                    applyScene('salah');
                 } else if (target === 'touchpad') {
-                    state.selectedMgrId = 'touchpad';
-                    applyScene('manager');
+                    applyScene('touchpad');
                 } else if (target === 'fullscreen') {
                     applyScene('fullscreen');
                 } else if (target === 'focus') {

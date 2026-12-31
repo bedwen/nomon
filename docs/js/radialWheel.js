@@ -5,7 +5,7 @@
  * 456×456 geometry, outer sub-arcs, and keyboard/ARIA accessibility.
  */
 
-import {FILE_SLICES, SVG_NS} from './presets.js?v=15';
+import {FILE_SLICES, SVG_NS} from './presets.js?v=16';
 
 const CX = 228;
 const CY = 228;

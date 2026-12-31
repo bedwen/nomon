@@ -3,19 +3,21 @@
  *
  * Thin native ES module entrypoint composing the interactive Nomon showcase
  * controllers: Island/stage preview, File radial wheel, Clip palette, Focus
- * timer & standalone app, Manager split-view, install selector, and changelog.
+ * timer & standalone app, Manager hub, Shelf/Salah/Touchpad previews,
+ * install selector, and changelog.
  */
 
-import {createClipPaletteController} from './js/clipPalette.js?v=15';
-import {queryStageElements} from './js/domElements.js?v=15';
-import {createFocusRestorer, createToastController, initCopyButtons} from './js/domHelpers.js?v=15';
-import {createFocusController} from './js/focusPreview.js?v=15';
-import {initInstallSelector as setupInstallSelector} from './js/installSelector.js?v=15';
-import {createManagerController} from './js/managerPreview.js?v=15';
-import {INITIAL_CLIP_ENTRIES, MANAGER_EXTS, createInitialState} from './js/presets.js?v=15';
-import {createRadialWheelController} from './js/radialWheel.js?v=15';
-import {createStageController} from './js/stagePreview.js?v=15';
-import {loadUpdates} from './js/updatesPanel.js?v=15';
+import {createClipPaletteController} from './js/clipPalette.js?v=16';
+import {queryStageElements} from './js/domElements.js?v=16';
+import {createFocusRestorer, createToastController, initCopyButtons} from './js/domHelpers.js?v=16';
+import {createExtensionPreviewsController} from './js/extensionPreviews.js?v=16';
+import {createFocusController} from './js/focusPreview.js?v=16';
+import {initInstallSelector as setupInstallSelector} from './js/installSelector.js?v=16';
+import {createManagerController} from './js/managerPreview.js?v=16';
+import {INITIAL_CLIP_ENTRIES, MANAGER_EXTS, createInitialState} from './js/presets.js?v=16';
+import {createRadialWheelController} from './js/radialWheel.js?v=16';
+import {createStageController} from './js/stagePreview.js?v=16';
+import {loadUpdates} from './js/updatesPanel.js?v=16';
 
 const state = createInitialState();
 const elements = queryStageElements();
@@ -44,6 +46,13 @@ controllers.radial = createRadialWheelController({
 controllers.clip = createClipPaletteController({
     state,
     initialEntries: INITIAL_CLIP_ENTRIES,
+    elements,
+    showToast,
+    render: () => stageController.render(),
+});
+
+controllers.extensions = createExtensionPreviewsController({
+    state,
     elements,
     showToast,
     render: () => stageController.render(),
@@ -100,6 +109,7 @@ stageController.bindEvents();
 controllers.manager.bindEvents();
 controllers.focus.bindEvents();
 controllers.clip.bindEvents();
+controllers.extensions.bindEvents();
 
 stageController.updateClock();
 window.setInterval(() => stageController.updateClock(), 30_000);

@@ -1,11 +1,25 @@
 /**
  * docs/js/managerPreview.js
  *
- * Interactive Nomon Manager split-view preview matching the GTK 4 / Libadwaita
- * app with SVG extension previews, roving tabindex, and switch controls.
+ * Interactive Nomon Manager Hub preview with top-level navigation
+ * (Extensions, Integrations, Appearance, Shortcuts, Profiles & Backup,
+ * Pill Editor), live Synergy defaults, embedded settings pages for all 8
+ * extensions, and interactive previews for Shelf, Salah, and Touchpad.
  */
 
-import {replaceWithSvgMarkup} from './domHelpers.js?v=15';
+import {
+    MANAGER_HUB_TABS,
+    MANAGER_SETTINGS_DEFS,
+    PROFILE_PRESETS,
+    SHORTCUT_OVERVIEW_ITEMS,
+    SYNERGY_PRESETS,
+} from './presets.js?v=16';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=16';
+import {
+    renderSalahInteractive,
+    renderShelfInteractive,
+    renderTouchpadInteractive,
+} from './extensionPreviews.js?v=16';
 
 export function buildManagerPreviewSvg(kind, isActive) {
     const a = isActive ? '1' : '0.42';
@@ -65,102 +79,6 @@ export function buildManagerPreviewSvg(kind, isActive) {
             <rect x="148" y="112" width="144" height="18" rx="6" fill="rgba(255,255,255,0.06)"/>
         </svg>`;
     }
-    if (kind === 'shelf') {
-        const slots = [
-            {label: 'spec.pdf', filled: true},
-            {label: 'gnome.org', filled: true},
-            {label: 'shot.png', filled: true},
-            {label: 'Drop here', hover: true},
-            {label: 'Slot 5', filled: false},
-        ];
-        const slotsSvg = slots.map((slot, i) => {
-            const sx = 68 + i * 62;
-            const isHover = isActive && Boolean(slot.hover);
-            const bg = isHover
-                ? 'rgba(120,174,237,0.22)'
-                : (slot.filled ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.04)');
-            const stroke = isHover ? accent : 'rgba(255,255,255,0.12)';
-            const iconFill = isHover
-                ? accent
-                : (slot.filled ? '#f5f5f7' : 'rgba(245,245,247,0.35)');
-            const iconOpacity = isActive ? (slot.filled || isHover ? '0.88' : '0.45') : '0.32';
-            const labelFill = slot.filled || isHover ? '#f5f5f7' : 'rgba(245,245,247,0.48)';
-            const labelOpacity = isActive ? (slot.filled || isHover ? '1' : '0.68') : '0.38';
-            return `
-                <rect x="${sx}" y="48" width="56" height="44" rx="8" fill="${bg}" stroke="${stroke}" stroke-width="${isHover ? '1.2' : '0.8'}" opacity="${a}"/>
-                <rect x="${sx + 22}" y="58" width="12" height="10" rx="2.5" fill="${iconFill}" opacity="${iconOpacity}"/>
-                <text x="${sx + 28}" y="82" text-anchor="middle" fill="${labelFill}" opacity="${labelOpacity}" font-size="6.8" font-weight="600" font-family="ui-sans-serif, sans-serif">${slot.label}</text>
-            `;
-        }).join('');
-        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
-            <rect x="34" y="102" width="230" height="48" rx="9" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.07)"/>
-            <rect x="160" y="10" width="120" height="22" rx="11" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
-            <rect x="196" y="18" width="48" height="5" rx="2.5" fill="#ffffff" opacity="${isActive ? '0.88' : '0.42'}"/>
-            <rect x="54" y="38" width="332" height="64" rx="13" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
-            ${slotsSvg}
-        </svg>`;
-    }
-    if (kind === 'touchpad') {
-        const tiles = [
-            {x: 158, y: 66, active: false},
-            {x: 200, y: 66, active: true},
-            {x: 242, y: 66, active: false},
-            {x: 158, y: 98, active: false},
-            {x: 200, y: 98, active: false},
-            {x: 242, y: 98, active: false},
-        ];
-        const tilesSvg = tiles.map(t => {
-            const bg = isActive && t.active ? 'rgba(120,174,237,0.22)' : 'rgba(255,255,255,0.06)';
-            const stroke = isActive && t.active ? accent : 'rgba(255,255,255,0.12)';
-            return `<rect x="${t.x}" y="${t.y}" width="38" height="26" rx="6" fill="${bg}" stroke="${stroke}" stroke-width="${isActive && t.active ? '1.1' : '0.8'}" opacity="${a}"/>`;
-        }).join('');
-        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
-            <rect x="118" y="34" width="204" height="114" rx="14" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.2"/>
-            <rect x="130" y="54" width="18" height="74" rx="9" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
-            <rect x="134" y="84" width="10" height="40" rx="5" fill="${accent}" opacity="${a}"/>
-            <rect x="292" y="54" width="18" height="74" rx="9" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
-            <rect x="296" y="72" width="10" height="52" rx="5" fill="#ffffff" opacity="${isActive ? '0.86' : '0.45'}"/>
-            <rect x="166" y="44" width="108" height="12" rx="6" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
-            <rect x="166" y="130" width="108" height="10" rx="5" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>
-            ${tilesSvg}
-            <circle cx="219" cy="79" r="3.5" fill="#ffffff" opacity="${isActive ? '0.95' : '0.45'}"/>
-        </svg>`;
-    }
-    if (kind === 'salah') {
-        const prayers = [
-            {name: 'Fajr', time: '05:14'},
-            {name: 'Dhuhr', time: '12:22'},
-            {name: 'Asr', time: '15:38', active: true},
-            {name: 'Maghrib', time: '18:04'},
-            {name: 'Isha', time: '19:28'},
-        ];
-        const slotsSvg = prayers.map((slot, i) => {
-            const sx = 92 + i * 52;
-            const isCurrent = isActive && slot.active;
-            const bg = isCurrent ? '#ffffff' : 'rgba(255,255,255,0.06)';
-            const labelFill = isCurrent ? 'rgba(10,10,12,0.72)' : 'rgba(245,245,247,0.58)';
-            const timeFill = isCurrent ? '#0a0a0c' : '#f5f5f7';
-            return `
-                <rect x="${sx}" y="70" width="46" height="32" rx="7" fill="${bg}" opacity="${isCurrent ? '0.98' : a}"/>
-                <text x="${sx + 23}" y="82" text-anchor="middle" fill="${labelFill}" font-size="6.8" font-weight="600" font-family="ui-sans-serif, sans-serif">${slot.name}</text>
-                <text x="${sx + 23}" y="94" text-anchor="middle" fill="${timeFill}" font-size="7.6" font-weight="700" font-family="ui-sans-serif, sans-serif" opacity="${isCurrent ? '1' : a}">${slot.time}</text>
-            `;
-        }).join('');
-        return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
-            <rect x="64" y="76" width="312" height="64" rx="10" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.06)"/>
-            <rect x="66" y="10" width="308" height="114" rx="15" fill="#0a0a0c" stroke="${pillStroke}" stroke-width="1.1"/>
-            <rect x="80" y="20" width="66" height="5" rx="2.5" fill="#ffffff" opacity="${isActive ? '0.85' : '0.42'}"/>
-            <circle cx="356" cy="22.5" r="3.2" fill="rgba(255,255,255,0.14)"/>
-            <circle cx="345" cy="22.5" r="3.2" fill="rgba(255,255,255,0.14)"/>
-            <circle cx="334" cy="22.5" r="3.2" fill="rgba(255,255,255,0.14)"/>
-            <rect x="80" y="34" width="280" height="78" rx="10" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.08)"/>
-            <rect x="92" y="44" width="84" height="4.5" rx="2.25" fill="#f5f5f7" opacity="${isActive ? '0.88' : '0.45'}"/>
-            <rect x="92" y="53" width="64" height="3.5" rx="1.75" fill="rgba(245,245,247,0.52)" opacity="${a}"/>
-            <rect x="286" y="43" width="62" height="13" rx="6.5" fill="rgba(255,255,255,0.09)"/>
-            <rect x="297" y="48" width="40" height="3.2" rx="1.6" fill="rgba(245,245,247,0.82)" opacity="${a}"/>
-            ${slotsSvg}
-        </svg>`;
-    }
     // focus
     return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
         <rect x="92" y="44" width="256" height="94" rx="10" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.10)"/>
@@ -186,6 +104,9 @@ export function createManagerController({
     islandCompactBtn,
 }) {
     const {
+        mgrHubNav,
+        mgrHubPanel,
+        mgrExtensionsPane,
         mgrList,
         mgrDetailTitle,
         mgrBadgePill,
@@ -205,11 +126,369 @@ export function createManagerController({
         mgrCheckBtn,
     } = elements;
 
+    function createSwitchButton(checked, label, onToggle) {
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.className = 'mgr-switch';
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-checked', String(checked));
+        sw.setAttribute('aria-label', label);
+        sw.addEventListener('click', event => {
+            event.stopPropagation();
+            onToggle(event);
+        });
+        return sw;
+    }
+
+    function renderHubNav() {
+        if (!mgrHubNav)
+            return;
+        mgrHubNav.textContent = '';
+        for (const tab of MANAGER_HUB_TABS) {
+            const active = state.managerHubTab === tab.id;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `mgr-hub-tab${active ? ' is-active' : ''}`;
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', String(active));
+            btn.textContent = tab.label;
+            btn.dataset.hubTab = tab.id;
+            btn.addEventListener('click', () => {
+                state.managerHubTab = tab.id;
+                state.managerSettingsExtId = null;
+                renderManager();
+            });
+            mgrHubNav.appendChild(btn);
+        }
+    }
+
+    function makeHubCard(titleText, subtitleText) {
+        const card = document.createElement('div');
+        card.className = 'mgr-hero-card';
+        const title = document.createElement('h3');
+        title.textContent = titleText;
+        card.appendChild(title);
+        if (subtitleText) {
+            const desc = document.createElement('p');
+            desc.className = 'mgr-detail-desc';
+            desc.textContent = subtitleText;
+            card.appendChild(desc);
+        }
+        return card;
+    }
+
+    function renderEmbeddedSettingsPage(ext) {
+        mgrHubPanel.textContent = '';
+        const head = document.createElement('div');
+        head.className = 'mgr-settings-head';
+
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'mgr-btn';
+        backBtn.textContent = '← Back to Extensions';
+        backBtn.addEventListener('click', () => {
+            state.managerSettingsExtId = null;
+            renderManager();
+        });
+
+        const title = document.createElement('strong');
+        title.textContent = `${ext.name} Settings`;
+        head.append(backBtn, title);
+        mgrHubPanel.appendChild(head);
+
+        mgrHubPanel.appendChild(makeHubCard(
+            `${ext.name} (${ext.uuid})`,
+            'Embedded Libadwaita settings page inside Nomon Manager. Changes are isolated to this extension schema.'
+        ));
+
+        const list = document.createElement('div');
+        list.className = 'mgr-boxed-list';
+        const defs = MANAGER_SETTINGS_DEFS[ext.id] || [];
+        const bucket = state.managerSettingsState[ext.id] || {};
+
+        for (const def of defs) {
+            const row = document.createElement('div');
+            row.className = 'mgr-boxed-row';
+            const copy = document.createElement('div');
+            copy.className = 'mgr-row-copy';
+            const label = document.createElement('span');
+            label.textContent = def.label;
+            const sub = document.createElement('small');
+            sub.textContent = def.desc;
+            copy.append(label, sub);
+
+            const checked = Boolean(bucket[def.key]);
+            const sw = createSwitchButton(checked, `Toggle ${def.label}`, () => {
+                bucket[def.key] = !bucket[def.key];
+                state.managerSettingsState[ext.id] = bucket;
+                showToast(`${ext.name}: ${def.label} ${bucket[def.key] ? 'enabled' : 'disabled'}`);
+                renderEmbeddedSettingsPage(ext);
+            });
+            row.append(copy, sw);
+            list.appendChild(row);
+        }
+        mgrHubPanel.appendChild(list);
+
+        if (ext.id === 'shelf' || ext.id === 'salah' || ext.id === 'touchpad') {
+            const jumpRow = document.createElement('div');
+            jumpRow.className = 'mgr-hub-actions';
+            const jumpBtn = document.createElement('button');
+            jumpBtn.type = 'button';
+            jumpBtn.className = 'mgr-btn is-suggested';
+            jumpBtn.textContent = `Open interactive ${ext.name} stage preview`;
+            jumpBtn.addEventListener('click', () => applyScene(ext.id));
+            jumpRow.appendChild(jumpBtn);
+            mgrHubPanel.appendChild(jumpRow);
+        }
+    }
+
+    function renderIntegrationsPanel() {
+        mgrHubPanel.textContent = '';
+        mgrHubPanel.appendChild(makeHubCard(
+            'Integrations (Synergy)',
+            'Optional local session D-Bus bridges between extensions. Shelf ↔ File and Clip ↔ Shelf default ON; Focus ↔ Inset and Salah ↔ Focus are opt-in (OFF).'
+        ));
+
+        const list = document.createElement('div');
+        list.className = 'mgr-boxed-list';
+        for (const bridge of SYNERGY_PRESETS) {
+            const enabled = Boolean(state.synergyState[bridge.id]);
+            const bothOn = bridge.companions.every(id => extensions.find(e => e.id === id)?.enabled);
+            const row = document.createElement('div');
+            row.className = 'mgr-boxed-row';
+
+            const copy = document.createElement('div');
+            copy.className = 'mgr-row-copy';
+            const titleLine = document.createElement('div');
+            titleLine.className = 'mgr-inline-title';
+            const name = document.createElement('span');
+            name.textContent = `${bridge.title} · ${bridge.pair}`;
+            const pill = document.createElement('span');
+            pill.className = `mgr-badge-pill${bothOn ? '' : ' is-muted'}`;
+            pill.textContent = bothOn ? 'Ready' : 'Inactive';
+            titleLine.append(name, pill);
+            const desc = document.createElement('small');
+            desc.textContent = bridge.desc;
+            copy.append(titleLine, desc);
+
+            const sw = createSwitchButton(enabled, `Toggle ${bridge.pair} (${bridge.title})`, () => {
+                state.synergyState[bridge.id] = !state.synergyState[bridge.id];
+                showToast(`${bridge.pair} (${bridge.title}) ${state.synergyState[bridge.id] ? 'ON' : 'OFF'}`);
+                renderIntegrationsPanel();
+            });
+            sw.dataset.synergyId = bridge.id;
+            row.append(copy, sw);
+            list.appendChild(row);
+        }
+        mgrHubPanel.appendChild(list);
+    }
+
+    function renderAppearancePanel() {
+        mgrHubPanel.textContent = '';
+        mgrHubPanel.appendChild(makeHubCard(
+            'Appearance',
+            'Shared obsidian theme settings synced cleanly across Manager and active extensions.'
+        ));
+
+        const list = document.createElement('div');
+        list.className = 'mgr-boxed-list';
+
+        const syncRow = document.createElement('div');
+        syncRow.className = 'mgr-boxed-row';
+        const syncLabel = document.createElement('span');
+        syncLabel.textContent = 'Sync with Desktop Theme';
+        syncRow.append(syncLabel, createSwitchButton(state.appearanceSync, 'Sync with Desktop Theme', () => {
+            state.appearanceSync = !state.appearanceSync;
+            showToast(`Desktop theme sync ${state.appearanceSync ? 'enabled' : 'disabled'}`);
+            renderAppearancePanel();
+        }));
+        list.appendChild(syncRow);
+
+        const modeRow = document.createElement('div');
+        modeRow.className = 'mgr-boxed-row';
+        const modeLabel = document.createElement('span');
+        modeLabel.textContent = 'Color Mode';
+        const modeBtns = document.createElement('div');
+        modeBtns.className = 'mgr-seg-group';
+        for (const mode of ['System', 'Dark', 'Light']) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `mgr-btn${state.appearanceMode === mode.toLowerCase() ? ' is-suggested' : ''}`;
+            btn.textContent = mode;
+            btn.setAttribute('aria-pressed', String(state.appearanceMode === mode.toLowerCase()));
+            btn.addEventListener('click', () => {
+                state.appearanceMode = mode.toLowerCase();
+                showToast(`Appearance mode: ${mode}`);
+                renderAppearancePanel();
+            });
+            modeBtns.appendChild(btn);
+        }
+        modeRow.append(modeLabel, modeBtns);
+        list.appendChild(modeRow);
+
+        const surfRow = document.createElement('div');
+        surfRow.className = 'mgr-boxed-row';
+        const surfLabel = document.createElement('span');
+        surfLabel.textContent = 'Surface Palette';
+        const surfBtns = document.createElement('div');
+        surfBtns.className = 'mgr-seg-group';
+        for (const palette of ['Obsidian', 'Graphite', 'Midnight']) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `mgr-btn${state.appearanceSurface === palette ? ' is-suggested' : ''}`;
+            btn.textContent = palette;
+            btn.addEventListener('click', () => {
+                state.appearanceSurface = palette;
+                showToast(`Surface palette: ${palette}`);
+                renderAppearancePanel();
+            });
+            surfBtns.appendChild(btn);
+        }
+        surfRow.append(surfLabel, surfBtns);
+        list.appendChild(surfRow);
+
+        mgrHubPanel.appendChild(list);
+    }
+
+    function renderShortcutsPanel() {
+        mgrHubPanel.textContent = '';
+        mgrHubPanel.appendChild(makeHubCard(
+            'Shortcuts',
+            'Human-readable shortcut overview across all modules. Status: 0 conflicts detected.'
+        ));
+
+        const list = document.createElement('div');
+        list.className = 'mgr-boxed-list';
+        for (const item of SHORTCUT_OVERVIEW_ITEMS) {
+            const row = document.createElement('div');
+            row.className = 'mgr-boxed-row';
+            const copy = document.createElement('div');
+            copy.className = 'mgr-row-copy';
+            const action = document.createElement('span');
+            action.textContent = `${item.module} · ${item.action}`;
+            copy.appendChild(action);
+            const kbd = document.createElement('kbd');
+            kbd.className = 'suite-kbd';
+            kbd.textContent = item.shortcut;
+            row.append(copy, kbd);
+            list.appendChild(row);
+        }
+        mgrHubPanel.appendChild(list);
+    }
+
+    function renderProfilesPanel() {
+        mgrHubPanel.textContent = '';
+        mgrHubPanel.appendChild(makeHubCard(
+            'Profiles & Backup',
+            'Apply starter extension profiles or export/import a local JSON settings backup.'
+        ));
+
+        const list = document.createElement('div');
+        list.className = 'mgr-boxed-list';
+        for (const profile of PROFILE_PRESETS) {
+            const row = document.createElement('div');
+            row.className = 'mgr-boxed-row';
+            const copy = document.createElement('div');
+            copy.className = 'mgr-row-copy';
+            const name = document.createElement('span');
+            name.textContent = profile.label;
+            const sub = document.createElement('small');
+            sub.textContent = profile.desc;
+            copy.append(name, sub);
+            const applyBtn = document.createElement('button');
+            applyBtn.type = 'button';
+            applyBtn.className = 'mgr-btn';
+            applyBtn.textContent = 'Apply';
+            applyBtn.addEventListener('click', () => {
+                for (const ext of extensions) {
+                    if (profile.id === 'minimal')
+                        ext.enabled = ext.id === 'island' || ext.id === 'inset';
+                    else if (profile.id === 'productivity')
+                        ext.enabled = ext.id !== 'salah' && ext.id !== 'touchpad';
+                    else
+                        ext.enabled = true;
+                }
+                showToast(`Applied ${profile.label} profile`);
+                state.managerHubTab = 'extensions';
+                renderManager();
+            });
+            row.append(copy, applyBtn);
+            list.appendChild(row);
+        }
+        mgrHubPanel.appendChild(list);
+
+        const actions = document.createElement('div');
+        actions.className = 'mgr-hub-actions';
+        for (const label of ['Export JSON Backup', 'Import Backup', 'Copy Diagnostics']) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = label === 'Export JSON Backup' ? 'mgr-btn is-suggested' : 'mgr-btn';
+            btn.textContent = label;
+            btn.addEventListener('click', () => showToast(`${label} preview triggered`));
+            actions.appendChild(btn);
+        }
+        mgrHubPanel.appendChild(actions);
+    }
+
+    function renderPillEditorPanel() {
+        mgrHubPanel.textContent = '';
+        mgrHubPanel.appendChild(makeHubCard(
+            'Pill Editor',
+            'Choose which modules appear inside the compact Nomon Island capsule. Changes sync live with the stage preview.'
+        ));
+
+        const list = document.createElement('div');
+        list.className = 'mgr-boxed-list';
+        for (const item of state.pillItems) {
+            const row = document.createElement('div');
+            row.className = 'mgr-boxed-row';
+            const label = document.createElement('span');
+            label.textContent = item.label;
+            const sw = createSwitchButton(item.on, `Show ${item.label} in compact pill`, () => {
+                item.on = !item.on;
+                showToast(`${item.label} ${item.on ? 'shown' : 'hidden'} in compact pill`);
+                renderPillEditorPanel();
+            });
+            row.append(label, sw);
+            list.appendChild(row);
+        }
+        mgrHubPanel.appendChild(list);
+    }
+
     function renderManager(options = {}) {
         const {focusTarget = null} = options;
-        mgrList.textContent = '';
+        renderHubNav();
 
         const active = extensions.find(e => e.id === state.selectedMgrId) || extensions[0];
+        const showingSettings = Boolean(state.managerSettingsExtId);
+        const showingExtensionsHub = state.managerHubTab === 'extensions' && !showingSettings;
+
+        if (mgrExtensionsPane)
+            mgrExtensionsPane.hidden = !showingExtensionsHub;
+        if (mgrHubPanel)
+            mgrHubPanel.hidden = showingExtensionsHub;
+
+        if (showingSettings && mgrHubPanel) {
+            const targetExt = extensions.find(e => e.id === state.managerSettingsExtId) || active;
+            renderEmbeddedSettingsPage(targetExt);
+            return;
+        }
+
+        if (!showingExtensionsHub && mgrHubPanel) {
+            if (state.managerHubTab === 'integrations')
+                renderIntegrationsPanel();
+            else if (state.managerHubTab === 'appearance')
+                renderAppearancePanel();
+            else if (state.managerHubTab === 'shortcuts')
+                renderShortcutsPanel();
+            else if (state.managerHubTab === 'profiles')
+                renderProfilesPanel();
+            else if (state.managerHubTab === 'pill-editor')
+                renderPillEditorPanel();
+            return;
+        }
+
+        mgrList.textContent = '';
         let focusEl = null;
 
         extensions.forEach((ext, index) => {
@@ -322,7 +601,28 @@ export function createManagerController({
         mgrDetailStatus.textContent = active.enabled ? '' : 'Disabled';
         mgrDetailDesc.textContent = active.desc;
         mgrDetailSwitch.setAttribute('aria-checked', String(active.enabled));
-        replaceWithSvgMarkup(mgrPreviewBox, buildManagerPreviewSvg(active.preview, active.enabled));
+
+        if (active.preview === 'shelf') {
+            renderShelfInteractive(mgrPreviewBox, state, {
+                compact: true,
+                showToast,
+                onChange: () => renderManager(),
+            });
+        } else if (active.preview === 'salah') {
+            renderSalahInteractive(mgrPreviewBox, state, {
+                compact: true,
+                showToast,
+                onChange: () => renderManager(),
+            });
+        } else if (active.preview === 'touchpad') {
+            renderTouchpadInteractive(mgrPreviewBox, state, {
+                compact: true,
+                showToast,
+                onChange: () => renderManager(),
+            });
+        } else {
+            replaceWithSvgMarkup(mgrPreviewBox, buildManagerPreviewSvg(active.preview, active.enabled));
+        }
 
         if (focusEl)
             focusEl.focus();
@@ -346,7 +646,10 @@ export function createManagerController({
         }
         if (mgrShortcutsBtn) {
             mgrShortcutsBtn.addEventListener('click', () => {
-                showToast('Keyboard Shortcuts (Ctrl+? / F1): 0 conflicts across 8 extensions');
+                state.managerHubTab = 'shortcuts';
+                state.managerSettingsExtId = null;
+                renderManager();
+                showToast('Keyboard Shortcuts (Ctrl + ? / F1): 0 conflicts across 8 extensions');
             });
         }
         mgrCloseBtn.addEventListener('click', () => {
@@ -363,7 +666,10 @@ export function createManagerController({
         });
         mgrPrefsBtn.addEventListener('click', () => {
             const active = extensions.find(e => e.id === state.selectedMgrId);
-            showToast(`Opened ${active?.name || 'Nomon'} preferences`);
+            if (!active)
+                return;
+            state.managerSettingsExtId = active.id;
+            renderManager();
         });
         mgrCheckBtn.addEventListener('click', () => {
             showToast('make check passed: 0 errors, 0 warnings');

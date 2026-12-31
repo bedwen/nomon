@@ -5,7 +5,7 @@
  * #updatesList aside using safe textContent and SVG DOM construction.
  */
 
-import {SVG_NS} from './presets.js?v=15';
+import {SVG_NS} from './presets.js?v=16';
 
 const UPDATES_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const UPDATES_INITIAL_BATCH = 12;

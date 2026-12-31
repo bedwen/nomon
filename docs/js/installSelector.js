@@ -10,7 +10,7 @@ import {
     CORE_INSTALL_EXTS,
     EXPERIMENTAL_INSTALL_EXTS,
     INSTALL_CLONE_PREFIX,
-} from './presets.js?v=15';
+} from './presets.js?v=16';
 
 export function initInstallSelector() {
     const selector = document.getElementById('installSelector');
