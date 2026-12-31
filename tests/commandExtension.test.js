@@ -312,6 +312,11 @@ describe('Nomon Command — Offline Universal Unit Converter (unitConverterLogic
         assertEqual(hrToSec.ok, true);
         assertEqual(hrToSec.dimension, 'time');
         assertEqual(hrToSec.formattedDisplay, '5400 s');
+
+        const nmiToKm = parseAndConvertUnits('10 nautical-mile to km');
+        assertEqual(nmiToKm.ok, true);
+        assertEqual(nmiToKm.dimension, 'length');
+        assertEqual(nmiToKm.formattedDisplay, '18.52 km');
     });
 
     test('rejects mismatched dimensions and invalid inputs cleanly', () => {
@@ -547,5 +552,11 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         const extSrc = readRepoFile('extensions/command/extension.js');
         assert(extSrc.includes('new ResourceTracker()'), 'extension.js must create ResourceTracker');
         assert(extSrc.includes('this._tracker?.dispose()'), 'extension.js must dispose ResourceTracker in disable()');
+
+        const settingsPageSrc = readRepoFile('tools/manager/ui/settings/commandSettingsPage.js');
+        assert(
+            /new\s+Adw\.SpinRow\(\{[\s\S]*?adjustment:\s*new\s+Gtk\.Adjustment\(\{[\s\S]*?lower:\s*4[\s\S]*?upper:\s*20[\s\S]*?\}\)/m.test(settingsPageSrc),
+            'commandSettingsPage.js must configure Gtk.Adjustment with lower: 4 and upper: 20 on Adw.SpinRow'
+        );
     });
 });

@@ -403,8 +403,8 @@ export function parseAndConvertUnits(rawQuery) {
         };
     }
 
-    const match = /^([+-]?\d+(?:\.\d+)?)\s*(°?[a-z]+)\s+(?:to|in|as|->|=)\s*(°?[a-z]+)$/i.exec(trimmed)
-        ?? /^([+-]?\d+(?:\.\d+)?)\s*(°?[a-z]+)\s*->\s*(°?[a-z]+)$/i.exec(trimmed);
+    const match = /^([+-]?\d+(?:\.\d+)?)\s*(°?[a-z][a-z-]*)\s+(?:to|in|as|->|=)\s*(°?[a-z][a-z-]*)$/i.exec(trimmed)
+        ?? /^([+-]?\d+(?:\.\d+)?)\s*(°?[a-z][a-z-]*)\s*->\s*(°?[a-z][a-z-]*)$/i.exec(trimmed);
 
     if (!match) {
         return {

@@ -7,6 +7,7 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gtk from 'gi://Gtk?version=4.0';
 
 import {
     bindSpinRow,
@@ -112,9 +113,15 @@ export function buildCommandSettingsPage({extension, settings, tracker, callback
     const maxResultsRow = new Adw.SpinRow({
         title: 'Maximum Visible Results',
         subtitle: 'Maximum number of ranked results shown in the command palette.',
+        adjustment: new Gtk.Adjustment({
+            lower: 4,
+            upper: 20,
+            step_increment: 1,
+            page_increment: 4,
+        }),
         use_markup: false,
     });
-    bindSpinRow(tracker, maxResultsRow, settings, 'max-results', {min: 4, max: 20, step: 1});
+    bindSpinRow(tracker, maxResultsRow, settings, 'max-results');
     appearanceGroup.add(maxResultsRow);
 
     const hintsRow = new Adw.SwitchRow({
