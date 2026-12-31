@@ -1758,7 +1758,7 @@
 }
 
 .nomon-island-mic-actions {
-    spacing: 6px;
+    spacing: 4px;
 }
 
 .nomon-island-capsule-slider-wrap {
@@ -1897,9 +1897,9 @@
 }
 
 .nomon-island-input-toggle-btn {
-    min-width: 16px;
+    min-width: 14px;
     min-height: 16px;
-    padding: 6px;
+    padding: 6px 5px;
 }
 
 .nomon-island-bluetooth-toggle-btn,
@@ -2414,10 +2414,17 @@
     color: rgba(29, 29, 31, 0.68);
 }
 
+.nomon-island-theme-light .nomon-island-icon-btn-active,
 .nomon-island-theme-light .nomon-island-workspace-pill-active,
 .nomon-island-theme-light .nomon-island-mini-action-btn-active,
 .nomon-island-theme-light .nomon-island-focus-btn-active {
     background-color: #1d1d1f;
+    color: #ffffff;
+}
+
+.nomon-island-theme-light .nomon-island-icon-btn-active:hover,
+.nomon-island-theme-light .nomon-island-icon-btn-active:focus {
+    background-color: rgba(29, 29, 31, 0.88);
     color: #ffffff;
 }
 

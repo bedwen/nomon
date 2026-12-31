@@ -24,7 +24,7 @@ import {ISLAND_THEME_CLASSES} from '../logic/themeLogic.js';
 import {CHROME_OPTIONS, IslandGeometryCalculator} from './islandGeometry.js';
 import {IslandInteractionController} from './islandInteractionController.js';
 import {IslandRevealController} from './islandRevealController.js';
-import {getHorizontalChrome, getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
+import {getHorizontalChrome, getScaleFactor, getVerticalChrome, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 export class IslandShell {
     constructor(tracker, settings, {
@@ -78,6 +78,7 @@ export class IslandShell {
             getPrimaryMonitor: () => Main.layoutManager.primaryMonitor,
             getScaleFactor: () => getScaleFactor(this._pill, {monitor: Main.layoutManager?.primaryMonitor}),
             getSurfaceHorizontalChrome: () => getHorizontalChrome(this._surface),
+            getSurfaceVerticalChrome: () => getVerticalChrome(this._surface),
             isActorAlive,
             measurePreferredHeight,
         });
@@ -566,8 +567,8 @@ export class IslandShell {
             );
         }
 
-        this.relayout(true, expanding ? 'expand' : 'collapse');
         this._syncContentVisibility();
+        this.relayout(true, expanding ? 'expand' : 'collapse');
     }
 
     // --- Public API consumed by extension.js ---

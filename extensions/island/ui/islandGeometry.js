@@ -79,6 +79,7 @@ export class IslandGeometryCalculator {
         getPrimaryMonitor = () => null,
         getScaleFactor = () => 1,
         getSurfaceHorizontalChrome = () => 0,
+        getSurfaceVerticalChrome = () => 0,
         isActorAlive = defaultIsActorAlive,
         measurePreferredHeight = defaultMeasurePreferredHeight,
     } = {}) {
@@ -90,6 +91,7 @@ export class IslandGeometryCalculator {
         this._getPrimaryMonitor = getPrimaryMonitor;
         this._getScaleFactor = getScaleFactor;
         this._getSurfaceHorizontalChrome = getSurfaceHorizontalChrome;
+        this._getSurfaceVerticalChrome = getSurfaceVerticalChrome;
         this._isActorAlive = isActorAlive;
         this._measurePreferredHeight = measurePreferredHeight;
 
@@ -403,8 +405,14 @@ export class IslandGeometryCalculator {
                 ? Math.ceil(rawHeaderWidth) + surfaceChrome
                 : 0;
             width = Math.max(expandedBase, minExpandedWidth, headerWidth);
+            const rawSurfaceVerticalChrome = this._getSurfaceVerticalChrome?.();
+            const surfaceVerticalChrome = Number.isFinite(rawSurfaceVerticalChrome) && rawSurfaceVerticalChrome > 0
+                ? Math.ceil(rawSurfaceVerticalChrome)
+                : 0;
             const preferred = this._expandedView?.getPreferredHeight?.(width);
-            height = Number.isFinite(preferred) && preferred > 0 ? preferred : scaledCompactHeight;
+            height = Number.isFinite(preferred) && preferred > 0
+                ? preferred + surfaceVerticalChrome
+                : scaledCompactHeight;
         } else if (mode === 'push' && this._pushBannerView) {
             const compactDims = this.computeCompactDimensions(
                 scaleFactor,

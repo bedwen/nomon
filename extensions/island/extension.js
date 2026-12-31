@@ -416,6 +416,7 @@ export default class DynamicIslandExtension extends Extension {
             tooltip,
             animator,
             onOpenCalendar: openCalendarTray,
+            onToggleEditMode: () => shell?.toggleEditMode(),
             onOpenQuickSettings: openQuickSettings,
         });
 

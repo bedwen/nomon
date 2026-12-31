@@ -497,6 +497,18 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
             'QuickControlsSectionView must render Night Light toggle button beside brightness slider');
         assert(viewSrc.includes('this._inputToggleBtn') && viewSrc.includes('this._inputDrawer'),
             'QuickControlsSectionView must render input device toggle button and drawer');
+        assert(!viewSrc.includes('this._inputToggleBtn = this._micMuteBtn'),
+            'QuickControlsSectionView must render a dedicated input toggle button instead of aliasing _micMuteBtn');
+        assert(viewSrc.includes('this._inputToggleIcon') &&
+            viewSrc.includes('nomon-island-input-toggle-btn') &&
+            viewSrc.includes('nomon-island-input-toggle-icon'),
+            'QuickControlsSectionView must render a visible input dropdown chevron button and icon');
+        assert(viewSrc.includes('this._inputToggleBtn.visible = hasMultipleInputs') &&
+            viewSrc.includes('this._inputToggleBtn.reactive = hasMultipleInputs') &&
+            viewSrc.includes('this._inputToggleBtn.can_focus = hasMultipleInputs'),
+            'QuickControlsSectionView must toggle input dropdown visibility, reactivity, and focus for 2+ inputs');
+        assert(viewSrc.includes("this._inputToggleIcon.icon_name = this._inputDrawerExpanded\n            ? 'pan-up-symbolic'\n            : 'pan-down-symbolic'"),
+            'QuickControlsSectionView must flip input chevron between pan-down-symbolic and pan-up-symbolic');
         assert(viewSrc.includes('_inputDrawerItemsScope = this._tracker.createScope()'),
             'Input drawer must scope child signal handlers via createScope()');
         assert(viewSrc.includes('this.collapseInputDrawer({notify: false})'),
