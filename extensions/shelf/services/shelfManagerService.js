@@ -6,6 +6,7 @@
  * Zero static GNOME Shell imports so it can be unit-tested in standalone GJS.
  */
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
@@ -57,6 +58,25 @@ function ensureSettingsHelpers() {
     }
     return settingsHelpersPromise;
 }
+
+let asyncHelpers = null;
+let asyncHelpersPromise = null;
+
+function ensureAsyncHelpers() {
+    if (asyncHelpers)
+        return Promise.resolve(asyncHelpers);
+    if (!asyncHelpersPromise) {
+        asyncHelpersPromise = import('../lib/shared/async.js')
+            .catch(() => import('../../../shared/async.js'))
+            .then(mod => {
+                asyncHelpers = mod;
+                return asyncHelpers;
+            });
+    }
+    return asyncHelpersPromise;
+}
+
+const FILE_CHECK_CONCURRENCY = 4;
 
 const WATCHED_KEYS = [
     'slot-count',
@@ -591,15 +611,110 @@ export class ShelfManagerService {
         if (!Array.isArray(rawUris) || rawUris.length === 0)
             return {ok: false, reason: 'empty', items: [], rejected: []};
 
+        const validatedEntries = [];
+        const validProbeTargets = [];
+        for (let i = 0; i < rawUris.length; i++) {
+            const rawUri = rawUris[i];
+            const validated = validateFileUri(rawUri);
+            let probeIndex = -1;
+            if (validated.valid) {
+                probeIndex = validProbeTargets.length;
+                validProbeTargets.push(validated.path);
+            }
+            validatedEntries.push({rawUri, validated, probeIndex});
+        }
+
+        let probeResults = null;
+        if (validProbeTargets.length > 0 && this._storage?.checkFileExistsAsync) {
+            const {mapWithConcurrency} = await ensureAsyncHelpers();
+            if (this._disposed)
+                return {ok: false, reason: 'disposed', items: [], rejected: []};
+
+            const cancellable = this._tracker.createCancellable();
+            try {
+                probeResults = await mapWithConcurrency(
+                    validProbeTargets,
+                    FILE_CHECK_CONCURRENCY,
+                    async (filePath, _idx, workerCancellable) => {
+                        try {
+                            const probe = await this._storage.checkFileExistsAsync(filePath, workerCancellable);
+                            return {
+                                exists: Boolean(probe?.exists),
+                                isDirectory: Boolean(probe?.isDirectory),
+                            };
+                        } catch (err) {
+                            if (
+                                err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) ||
+                                workerCancellable.is_cancelled()
+                            ) {
+                                throw err;
+                            }
+                            return {exists: false, isDirectory: false};
+                        }
+                    },
+                    {cancellable, failFast: false}
+                );
+            } catch {
+                if (this._disposed)
+                    return {ok: false, reason: 'disposed', items: [], rejected: []};
+                return {ok: false, reason: 'cancelled', items: [], rejected: []};
+            } finally {
+                this._tracker.releaseCancellable(cancellable);
+            }
+        }
+
+        if (this._disposed)
+            return {ok: false, reason: 'disposed', items: [], rejected: []};
+
+        let nextItems = this._items;
+        const allEvicted = [];
         const addedItems = [];
         const rejected = [];
-        for (let i = 0; i < rawUris.length; i++) {
+
+        for (let i = 0; i < validatedEntries.length; i++) {
+            const {rawUri, validated, probeIndex} = validatedEntries[i];
+            if (!validated.valid) {
+                rejected.push({uri: rawUri, reason: validated.reason});
+                continue;
+            }
+
+            const probe = probeResults ? probeResults[probeIndex] : {exists: true, isDirectory: false};
+            const created = createShelfItem({
+                kind: ITEM_KINDS.FILE,
+                uri: validated.uri,
+                isDirectory: probe.isDirectory,
+                missing: !probe.exists,
+            }, {id: this._nextId('file'), now: this._nextTimestamp()});
+
+            if (!created.ok) {
+                rejected.push({uri: rawUri, reason: created.reason});
+                continue;
+            }
+
             const targetSlot = i === 0 ? slotIndex : -1;
-            const res = await this.addFileUri(rawUris[i], targetSlot, {suppressNotification: true});
-            if (res.ok)
-                addedItems.push(res.item);
-            else
-                rejected.push({uri: rawUris[i], reason: res.reason});
+            const added = addItemToShelf(nextItems, created.item, {
+                slotCount: this._slotCount,
+                overflowPolicy: this._overflowPolicy,
+                targetSlotIndex: targetSlot,
+            });
+            if (!added.ok) {
+                rejected.push({uri: rawUri, reason: added.reason});
+                continue;
+            }
+
+            nextItems = added.items;
+            if (Array.isArray(added.evicted) && added.evicted.length > 0)
+                allEvicted.push(...added.evicted);
+            addedItems.push(added.item);
+        }
+
+        if (addedItems.length > 0) {
+            this._mutationEpoch += 1;
+            this._items = nextItems;
+            this._deleteImagesForItems(allEvicted);
+            this._rescheduleExpiryTimer();
+            this._persistAsync();
+            this._emit();
         }
 
         if (rejected.length > 0)
@@ -992,36 +1107,12 @@ export class ShelfManagerService {
         if (this._disposed || !this._storage?.checkFileExistsAsync)
             return false;
 
-        const fileItems = this._items.filter(item => item.kind === ITEM_KINDS.FILE && item.path);
-        if (fileItems.length === 0)
-            return true;
-
         const cancellable = this._tracker.createCancellable();
-        const missingIds = new Set();
         try {
-            for (const item of fileItems) {
-                if (this._disposed || cancellable.is_cancelled())
-                    return false;
-                const probe = await this._storage.checkFileExistsAsync(item.path, cancellable);
-                if (!probe.exists)
-                    missingIds.add(item.id);
-            }
-        } catch {
-            return false;
+            return await this._refreshFileStatusWithCancellable(cancellable);
         } finally {
             this._tracker.releaseCancellable(cancellable);
         }
-
-        if (this._disposed)
-            return false;
-
-        const updated = markMissingFiles(this._items, missingIds);
-        if (updated.changed) {
-            this._items = updated.items;
-            this._persistAsync();
-            this._emit();
-        }
-        return true;
     }
 
     async sendItemToNomonFile(id, externalCancellable = null) {
@@ -1180,21 +1271,39 @@ export class ShelfManagerService {
         if (fileItems.length === 0)
             return true;
 
-        const missingIds = new Set();
+        const {mapWithConcurrency} = await ensureAsyncHelpers();
+        if (this._disposed || cancellable?.is_cancelled?.())
+            return false;
+
+        let probes;
         try {
-            for (const item of fileItems) {
-                if (this._disposed || cancellable?.is_cancelled?.())
-                    return false;
-                const probe = await this._storage.checkFileExistsAsync(item.path, cancellable);
-                if (!probe.exists)
-                    missingIds.add(item.id);
-            }
+            probes = await mapWithConcurrency(
+                fileItems,
+                FILE_CHECK_CONCURRENCY,
+                async (item, _idx, workerCancellable) => {
+                    if (this._disposed || workerCancellable.is_cancelled()) {
+                        throw new Gio.IOErrorEnum({
+                            code: Gio.IOErrorEnum.CANCELLED,
+                            message: 'Refresh cancelled',
+                        });
+                    }
+                    const probe = await this._storage.checkFileExistsAsync(item.path, workerCancellable);
+                    return {id: item.id, exists: Boolean(probe?.exists)};
+                },
+                {cancellable, failFast: true}
+            );
         } catch {
             return false;
         }
 
-        if (this._disposed)
+        if (this._disposed || cancellable?.is_cancelled?.())
             return false;
+
+        const missingIds = new Set();
+        for (const probe of probes) {
+            if (!probe.exists)
+                missingIds.add(probe.id);
+        }
 
         const updated = markMissingFiles(this._items, missingIds);
         if (updated.changed) {

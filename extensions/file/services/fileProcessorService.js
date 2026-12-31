@@ -35,7 +35,7 @@ import {
     isSafeOutputPath,
     joinPath,
 } from '../logic/outputNaming.js';
-import {DOCUMENT_EXTS, hasLibreOffice} from '../logic/toolCapabilities.js';
+import {DOCUMENT_EXTS, MEDIA_EXTS, hasLibreOffice} from '../logic/toolCapabilities.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
 import {planWorkflowSteps} from '../logic/workflowLogic.js';
 
@@ -73,6 +73,9 @@ const SHA256_CONCURRENCY = 4;
 const CLEANUP_CONCURRENCY = 8;
 const COPY_CONCURRENCY = 8;
 const AUDIT_CONCURRENCY = 8;
+const MAX_BATCH_CONCURRENCY = 4;
+const HEAVY_BATCH_CONCURRENCY = 2;
+const HEAVY_BATCH_ACTIONS = new Set(['compress-video', 'mute-video', 'compress-pdf']);
 const EXTRACTED_DIR_MODE = 0o755;
 
 function formatExtractLimit(maxBytes) {
@@ -1000,6 +1003,35 @@ export class FileProcessorService {
         return isCancellationError(err);
     }
 
+    /**
+     * Computes a safe, tool-aware worker limit for single-input batch actions.
+     *
+     * @param {object} action Action descriptor.
+     * @param {string[]} inputPaths Input file paths in the batch.
+     * @param {boolean} needsProfile True when LibreOffice shares a single profileDir.
+     * @param {number} [numCpus] Available logical CPU count.
+     * @returns {number} Bounded concurrency limit in [1, 4].
+     */
+    _resolveBatchConcurrency(action, inputPaths, needsProfile, numCpus = GLib.get_num_processors()) {
+        if (needsProfile)
+            return 1;
+
+        const cpus = Number.isFinite(numCpus) && numCpus >= 1
+            ? Math.floor(numCpus)
+            : 1;
+
+        const actionName = action?.action;
+        const isMediaConvert = actionName === 'convert' && (
+            MEDIA_EXTS.has(String(action?.targetExt ?? '').toLowerCase()) ||
+            (Array.isArray(inputPaths) && inputPaths.some(fp => MEDIA_EXTS.has(extractFileMetadata(fp).ext)))
+        );
+
+        if (HEAVY_BATCH_ACTIONS.has(actionName) || isMediaConvert)
+            return Math.max(1, Math.min(HEAVY_BATCH_CONCURRENCY, cpus));
+
+        return Math.min(MAX_BATCH_CONCURRENCY, Math.max(1, cpus));
+    }
+
     async _validateSingleInputSize(filePath, maxMb, maxBytes, cancellable) {
         if (cancellable?.is_cancelled()) {
             throw new Gio.IOErrorEnum({
@@ -1239,6 +1271,8 @@ export class FileProcessorService {
                     });
                 }
 
+                takenSet.add(extractFileMetadata(targetDir).basename);
+
                 const moveDirectoryAsync = helpers.moveDirectoryAsync ?? moveDirectoryAtomicAsync;
                 const setModeNoFollowAsync = helpers.setModeNoFollowAsync ?? sharedAsync.setModeNoFollowAsync;
 
@@ -1252,11 +1286,9 @@ export class FileProcessorService {
                 }
 
                 if (movedAtomically) {
-                    takenSet.add(extractFileMetadata(targetDir).basename);
                     await setModeNoFollowAsync(targetDir, EXTRACTED_DIR_MODE, cancellable);
                 } else {
                     await ensureDirectoryAsync(targetDir, cancellable);
-                    takenSet.add(extractFileMetadata(targetDir).basename);
                     await copyExtractedTreeParallelAsync({
                         extractDir,
                         targetDir,
@@ -1333,8 +1365,8 @@ export class FileProcessorService {
                 return {stagedPagePath, finalPagePath};
             });
 
-            await ensureDirectoryAsync(targetDir, cancellable);
             takenSet.add(extractFileMetadata(targetDir).basename);
+            await ensureDirectoryAsync(targetDir, cancellable);
 
             const itemOutputs = await mapWithConcurrency(
                 pageCopyJobs,
@@ -1402,6 +1434,7 @@ export class FileProcessorService {
                 return {stagedPagePath, finalPagePath};
             });
 
+            takenSet.add(extractFileMetadata(targetDir).basename);
             await ensureDirectoryAsync(targetDir, cancellable);
             let itemOutputs;
             try {
@@ -1427,7 +1460,6 @@ export class FileProcessorService {
                 throw err;
             }
 
-            takenSet.add(extractFileMetadata(targetDir).basename);
             return {
                 strategy: 'render-pdf-images',
                 targetDir,
@@ -1478,6 +1510,7 @@ export class FileProcessorService {
         if (!isSafeOutputPath(finalPath, allInputPaths))
             throw new Error('Refused unsafe output path to protect original files.');
 
+        takenSet.add(extractFileMetadata(finalPath).basename);
         const stagedFile = Gio.File.new_for_path(plan.expectedOutput);
         const finalFile = Gio.File.new_for_path(finalPath);
         await stagedFile.copy_async(
@@ -1488,7 +1521,6 @@ export class FileProcessorService {
             null
         );
 
-        takenSet.add(extractFileMetadata(finalPath).basename);
         return {
             strategy: plan.strategy,
             finalPath,
@@ -2172,57 +2204,134 @@ export class FileProcessorService {
                 // Batch-process all selected files for single-input operations
                 const maxMb = this._settings.get_int('max-file-size-mb');
                 const maxBytes = maxMb * BYTES_PER_MIB;
+                const onProgress = typeof options?.onProgress === 'function' ? options.onProgress : null;
+                const batchConcurrency = this._resolveBatchConcurrency(action, inputPaths, needsProfile);
+
+                // Preload unique output directories once so parallel workers can
+                // reserve collision-safe output names synchronously without races.
+                const uniqueOutputDirs = [];
+                const seenOutputDirs = new Set();
+                for (const itemPath of inputPaths) {
+                    const outputDir = extractFileMetadata(itemPath).dir || GLib.get_home_dir();
+                    if (!seenOutputDirs.has(outputDir)) {
+                        seenOutputDirs.add(outputDir);
+                        uniqueOutputDirs.push(outputDir);
+                    }
+                }
+
+                const dirListings = await mapWithConcurrency(
+                    uniqueOutputDirs,
+                    COPY_CONCURRENCY,
+                    (outputDir, _idx, workerCancellable) =>
+                        listDirectory(outputDir, workerCancellable).catch(err => {
+                            if (this._isCancelled(err, workerCancellable))
+                                throw err;
+                            return [];
+                        }),
+                    {cancellable, failFast: true}
+                );
+                for (let i = 0; i < uniqueOutputDirs.length; i++)
+                    dirTakenCache.set(uniqueOutputDirs[i], new Set(dirListings[i]));
+
+                let completed = 0;
+                let completedSucceeded = 0;
+                let completedFailed = 0;
+                emitProgress(`${activityMeta.verb} 0/${inputPaths.length}`, 0);
+
+                const reportItemDone = ok => {
+                    completed += 1;
+                    if (ok)
+                        completedSucceeded += 1;
+                    else
+                        completedFailed += 1;
+                    emitProgress(
+                        `${activityMeta.verb} ${completed}/${inputPaths.length}`,
+                        completed / inputPaths.length
+                    );
+                    if (onProgress) {
+                        try {
+                            onProgress({
+                                completed,
+                                total: inputPaths.length,
+                                succeeded: completedSucceeded,
+                                failed: completedFailed,
+                            });
+                        } catch {
+                            // Ignore caller progress callback errors
+                        }
+                    }
+                };
+
+                const itemResults = await mapWithConcurrency(
+                    inputPaths,
+                    batchConcurrency,
+                    async (itemPath, index, workerCancellable) => {
+                        if (workerCancellable.is_cancelled()) {
+                            throw new Gio.IOErrorEnum({
+                                code: Gio.IOErrorEnum.CANCELLED,
+                                message: 'Operation cancelled',
+                            });
+                        }
+
+                        const itemMeta = extractFileMetadata(itemPath);
+                        const itemStageDir = joinPath(stagingDir, `item-${index}`);
+                        let stageDirCreated = false;
+                        try {
+                            await this._validateSingleInputSize(itemPath, maxMb, maxBytes, workerCancellable);
+                            await ensureDirectoryAsync(itemStageDir, workerCancellable, 0o700);
+                            stageDirCreated = true;
+
+                            const itemRes = await this._executeSingleInputItem({
+                                action,
+                                itemPath,
+                                allInputPaths: inputPaths,
+                                itemStageDir,
+                                profileDir,
+                                timeoutMs,
+                                suffix,
+                                preferDirect,
+                                availableTools,
+                                dirTakenCache,
+                                cancellable: workerCancellable,
+                                helpers,
+                                maxExtractBytes,
+                            });
+                            reportItemDone(true);
+                            return {
+                                ok: true,
+                                outputPaths: itemRes.outputPaths,
+                            };
+                        } catch (err) {
+                            if (this._isCancelled(err, workerCancellable) || this._isCancelled(err, cancellable))
+                                throw err;
+                            reportItemDone(false);
+                            return {
+                                ok: false,
+                                error: {
+                                    inputPath: itemPath,
+                                    basename: itemMeta.basename,
+                                    message: sanitizeUserErrorMessage(err),
+                                },
+                            };
+                        } finally {
+                            if (stageDirCreated)
+                                await deletePathRecursiveAsync(itemStageDir).catch(() => {});
+                        }
+                    },
+                    {cancellable, failFast: true}
+                );
+
                 const outputPaths = [];
                 const errors = [];
                 let succeeded = 0;
                 let failed = 0;
-
-                for (let i = 0; i < inputPaths.length; i++) {
-                    if (cancellable.is_cancelled()) {
-                        throw new Gio.IOErrorEnum({
-                            code: Gio.IOErrorEnum.CANCELLED,
-                            message: 'Operation cancelled',
-                        });
-                    }
-
-                    const itemPath = inputPaths[i];
-                    const itemMeta = extractFileMetadata(itemPath);
-                    emitProgress(
-                        `${activityMeta.verb} ${i + 1}/${inputPaths.length}`,
-                        i / inputPaths.length
-                    );
-
-                    try {
-                        await this._validateSingleInputSize(itemPath, maxMb, maxBytes, cancellable);
-                        const itemStageDir = joinPath(stagingDir, `item-${i}`);
-                        await ensureDirectoryAsync(itemStageDir, cancellable, 0o700);
-
-                        const itemRes = await this._executeSingleInputItem({
-                            action,
-                            itemPath,
-                            allInputPaths: inputPaths,
-                            itemStageDir,
-                            profileDir,
-                            timeoutMs,
-                            suffix,
-                            preferDirect,
-                            availableTools,
-                            dirTakenCache,
-                            cancellable,
-                            helpers,
-                            maxExtractBytes,
-                        });
-                        outputPaths.push(...itemRes.outputPaths);
+                for (const entry of itemResults) {
+                    if (entry.ok) {
+                        outputPaths.push(...entry.outputPaths);
                         succeeded++;
-                    } catch (err) {
-                        if (this._isCancelled(err, cancellable))
-                            throw err;
+                    } else {
                         failed++;
-                        errors.push({
-                            inputPath: itemPath,
-                            basename: itemMeta.basename,
-                            message: sanitizeUserErrorMessage(err),
-                        });
+                        errors.push(entry.error);
                     }
                 }
 
