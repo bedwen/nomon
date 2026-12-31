@@ -634,7 +634,12 @@ export class SettingsBackupService {
      * @param {Gio.Cancellable|null} [cancellable=null]
      * @returns {Promise<{filePath: string, extensionCount: number, keyCount: number, payload: object}>}
      */
-    async exportToFile(filePath, extensions = [], cancellable = null) {
+    async exportToFile(
+        filePath,
+        extensions = [],
+        cancellable = null,
+        {themeConfig = null, enabledExtensions = null} = {}
+    ) {
         if (typeof filePath !== 'string' || !filePath.trim())
             throw new TypeError('Export file path must be a non-empty string.');
 
@@ -652,7 +657,10 @@ export class SettingsBackupService {
             });
         }
 
-        const payload = buildBackupPayload(snapshots);
+        const payload = buildBackupPayload(snapshots, {
+            theme: themeConfig,
+            enabledExtensions,
+        });
         const serialized = serializeBackupPayload(payload);
         await this._writeTextFile(filePath, serialized, {cancellable, privateOnly: true});
 
@@ -679,7 +687,7 @@ export class SettingsBackupService {
         filePath,
         extensions = [],
         cancellable = null,
-        {includeCustomCommands = false} = {}
+        {includeCustomCommands = false, currentTheme = null} = {}
     ) {
         if (typeof filePath !== 'string' || !filePath.trim())
             return {ok: false, filePath: '', error: 'Import file path is missing.'};
@@ -705,7 +713,11 @@ export class SettingsBackupService {
             return {ok: false, filePath, error: parsed.error};
 
         const installedSchemas = await this.inspectInstalledSchemas(extensions, cancellable);
-        const plan = planSettingsRestore(parsed.payload, installedSchemas, {includeCustomCommands});
+        const plan = planSettingsRestore(parsed.payload, installedSchemas, {
+            includeCustomCommands,
+            currentTheme,
+            extensions,
+        });
 
         return {
             ok: true,
@@ -808,11 +820,51 @@ export class SettingsBackupService {
             }
         }
 
+        let themeApplied = false;
+        if (plan?.themeUpdate?.changed && typeof options?.applyThemeFn === 'function') {
+            try {
+                await options.applyThemeFn(plan.themeUpdate.incoming);
+                themeApplied = true;
+            } catch {
+                failedKeys += 1;
+            }
+        }
+
+        let enabledChangedCount = 0;
+        let enabledFailedCount = 0;
+        if (plan?.enabledExtensionsPlan?.changed && typeof options?.setExtensionEnabledFn === 'function') {
+            for (const uuid of plan.enabledExtensionsPlan.toEnable ?? []) {
+                try {
+                    const ok = await options.setExtensionEnabledFn(uuid, true);
+                    if (ok === false)
+                        enabledFailedCount += 1;
+                    else
+                        enabledChangedCount += 1;
+                } catch {
+                    enabledFailedCount += 1;
+                }
+            }
+            for (const uuid of plan.enabledExtensionsPlan.toDisable ?? []) {
+                try {
+                    const ok = await options.setExtensionEnabledFn(uuid, false);
+                    if (ok === false)
+                        enabledFailedCount += 1;
+                    else
+                        enabledChangedCount += 1;
+                } catch {
+                    enabledFailedCount += 1;
+                }
+            }
+        }
+
         return {
             updatedExtensions,
             updatedKeys,
             failedKeys,
             blockedCommandKeys,
+            themeApplied,
+            enabledChangedCount,
+            enabledFailedCount,
             skippedExtensionsCount: plan?.summary?.skippedExtensionsCount ?? 0,
             skippedKeysCount: (plan?.summary?.skippedKeysCount ?? 0) + blockedCommandKeys,
         };

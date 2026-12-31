@@ -46,6 +46,7 @@ import {
     syncSecurityNoticeSection,
 } from './detailSections.js';
 import {
+    confirmPresetApplyDialog,
     confirmResetExtensionSettingsDialog,
     confirmSettingsImportDialog,
     confirmUninstallDialog,
@@ -56,9 +57,21 @@ import {
     showLogsDialog,
     showToast,
 } from './dialogs.js';
+import {
+    createAppearanceHubPage,
+    createProfilesBackupHubPage,
+    createShortcutsHubPage,
+} from './hubPages.js';
+import {showOnboardingDialog} from './onboardingDialog.js';
 import {PreviewCard} from './previewCard.js';
 import {showAppearanceDialog} from './appearanceDialog.js';
+import {showPillEditorDialog} from './pillEditorDialog.js';
+import {
+    buildExtensionSettingsPage,
+    hasEmbeddedSettingsPage,
+} from './settings/index.js';
 import {showShortcutsDialog} from './shortcutsDialog.js';
+import {createSynergyPage} from './synergyPage.js';
 import {
     buildSidebarPage,
     createSidebarRow,
@@ -124,6 +137,13 @@ export class NomonManagerWindow {
         this._themeConfig = DEFAULT_THEME_CONFIG;
         this._gnomeTheme = null;
         this._appearanceDialog = null;
+        this._onboardingHandle = null;
+        this._synergySchemaValues = null;
+        this._shortcutsOverview = null;
+        this._activeHub = 'extensions';
+        this._detailViewMode = 'overview';
+        this._settingsPageScope = null;
+        this._settingsPageUuid = null;
         this._themeState = resolveThemeState(this._styleManager);
         this._cssProvider = null;
         this._wordmarkLabel = null;
@@ -448,6 +468,8 @@ export class NomonManagerWindow {
             this._reconcileSidebarRows();
             this._syncBulkActionButtons();
             this._syncSelectedDetail();
+            this._synergyHub?.update(this._extensions, this._synergySchemaValues);
+            this._profilesHub?.update(this._extensions);
         } finally {
             if (isInitialRender) {
                 this._sidebarStack?.set_transition_type?.(Gtk.StackTransitionType.CROSSFADE);
@@ -525,6 +547,63 @@ export class NomonManagerWindow {
         });
     }
 
+    confirmPresetApply(plan) {
+        return confirmPresetApplyDialog(this._window, plan, {
+            tracker: this._tracker,
+        });
+    }
+
+    setActiveHub(hubId) {
+        if (!this._hubStack || typeof hubId !== 'string')
+            return;
+        const valid = ['extensions', 'synergy', 'appearance', 'shortcuts', 'profiles'];
+        if (!valid.includes(hubId))
+            return;
+        this._activeHub = hubId;
+        this._hubStack.set_visible_child_name(hubId);
+        this._callbacks?.onHubChanged?.(hubId);
+    }
+
+    getActiveHub() {
+        if (this._hubStack?.get_visible_child_name)
+            return this._hubStack.get_visible_child_name() || this._activeHub;
+        return this._activeHub;
+    }
+
+    setSynergySchemaValues(schemaValues) {
+        this._synergySchemaValues = schemaValues ?? null;
+        this._synergyHub?.update(this._extensions, this._synergySchemaValues);
+    }
+
+    setShortcutsOverview(overview) {
+        this._shortcutsOverview = overview ?? null;
+        this._shortcutsHub?.update(this._shortcutsOverview);
+    }
+
+    showOnboardingDialog({needsRelogin = false, onApplyProfile, onUpdateThemeConfig, onComplete, onDismiss} = {}) {
+        if (this._onboardingHandle?.dialog)
+            return this._onboardingHandle;
+
+        const handle = showOnboardingDialog(this._window, {
+            tracker: this._tracker,
+            extensions: this._extensions,
+            themeConfig: this._themeConfig,
+            needsRelogin,
+            onApplyProfile,
+            onUpdateThemeConfig,
+            onComplete: async profileId => {
+                this._onboardingHandle = null;
+                await onComplete?.(profileId);
+            },
+            onDismiss: () => {
+                this._onboardingHandle = null;
+                onDismiss?.();
+            },
+        });
+        this._onboardingHandle = handle;
+        return handle;
+    }
+
     showCheckFailureDialog(output) {
         showCheckFailureDialog(this._window, output);
     }
@@ -550,6 +629,26 @@ export class NomonManagerWindow {
             shellConnected: this._shellConnected,
             ...options,
         });
+    }
+
+    showPillEditorDialog({items = [], onSaveItems, onResetItems} = {}) {
+        if (this._pillEditorDialog?.dialog) {
+            this._pillEditorDialog.update(items);
+            return this._pillEditorDialog;
+        }
+
+        const handle = showPillEditorDialog(this._window, {
+            tracker: this._tracker,
+            items,
+            onSaveItems: nextItems => onSaveItems?.(nextItems),
+            onResetItems: () => onResetItems?.(),
+        });
+        this._pillEditorDialog = handle;
+        this._tracker.connect(handle.dialog, 'closed', () => {
+            if (this._pillEditorDialog === handle)
+                this._pillEditorDialog = null;
+        });
+        return handle;
     }
 
     showAppearanceDialog({config, gnomeTheme = null, onUpdateConfig, onResetConfig} = {}) {
@@ -695,6 +794,7 @@ export class NomonManagerWindow {
             this._cssProvider.load_from_string(buildManagerCssForTheme(nextTheme));
         this._previewCard?.setTheme(nextTheme);
         this._appearanceDialog?.update?.(this._themeConfig, nextTheme, this._gnomeTheme);
+        this._appearanceHub?.update?.(this._themeConfig, nextTheme, this._gnomeTheme);
     }
 
     _buildWindow(previewRegistry) {
@@ -712,21 +812,26 @@ export class NomonManagerWindow {
         this._toastOverlay = new Adw.ToastOverlay();
         this._window.set_content(this._toastOverlay);
 
+        this._hubStack = new Adw.ViewStack({
+            hexpand: true,
+            vexpand: true,
+        });
+
         this._splitView = new Adw.NavigationSplitView({
             min_sidebar_width: 280,
             max_sidebar_width: 340,
             sidebar_width_fraction: 0.34,
             css_classes: ['nomon-manager-split-view'],
         });
-        this._toastOverlay.set_child(this._splitView);
 
         // Responsive collapse on narrow windows
+        let narrowBreakpoint = null;
         if (Adw.Breakpoint && Adw.BreakpointCondition) {
-            const breakpoint = new Adw.Breakpoint({
+            narrowBreakpoint = new Adw.Breakpoint({
                 condition: Adw.BreakpointCondition.parse('max-width: 680sp'),
             });
-            breakpoint.add_setter(this._splitView, 'collapsed', true);
-            this._window.add_breakpoint(breakpoint);
+            narrowBreakpoint.add_setter(this._splitView, 'collapsed', true);
+            this._window.add_breakpoint(narrowBreakpoint);
         }
 
         const sidebar = buildSidebarPage({
@@ -756,6 +861,93 @@ export class NomonManagerWindow {
         this._splitView.set_sidebar(sidebar.page);
         this._splitView.set_content(this._buildDetailPage(previewRegistry));
 
+        this._hubStack.add_titled_with_icon(
+            this._splitView,
+            'extensions',
+            'Extensions',
+            'application-x-addon-symbolic'
+        );
+
+        this._synergyHub = createSynergyPage({
+            tracker: this._tracker,
+            callbacks: this._callbacks,
+        });
+        this._hubStack.add_titled_with_icon(
+            this._synergyHub.widget,
+            'synergy',
+            'Integrations',
+            'network-workgroup-symbolic'
+        );
+
+        this._appearanceHub = createAppearanceHubPage({
+            tracker: this._tracker,
+            callbacks: this._callbacks,
+        });
+        this._hubStack.add_titled_with_icon(
+            this._appearanceHub.widget,
+            'appearance',
+            'Appearance',
+            'preferences-desktop-appearance-symbolic'
+        );
+
+        this._shortcutsHub = createShortcutsHubPage({
+            tracker: this._tracker,
+            callbacks: this._callbacks,
+        });
+        this._hubStack.add_titled_with_icon(
+            this._shortcutsHub.widget,
+            'shortcuts',
+            'Shortcuts',
+            'preferences-desktop-keyboard-shortcuts-symbolic'
+        );
+
+        this._profilesHub = createProfilesBackupHubPage({
+            tracker: this._tracker,
+            callbacks: this._callbacks,
+        });
+        this._hubStack.add_titled_with_icon(
+            this._profilesHub.widget,
+            'profiles',
+            'Profiles & Backup',
+            'document-save-symbolic'
+        );
+
+        this._rootToolbarView = new Adw.ToolbarView({
+            top_bar_style: Adw.ToolbarStyle.FLAT,
+            css_classes: ['nomon-manager-root-view'],
+        });
+        const hubHeader = new Adw.HeaderBar({
+            css_classes: ['nomon-manager-hub-headerbar'],
+        });
+        if (Adw.ViewSwitcher) {
+            const switcher = new Adw.ViewSwitcher({
+                stack: this._hubStack,
+                policy: Adw.ViewSwitcherPolicy?.WIDE ?? 1,
+            });
+            hubHeader.set_title_widget(switcher);
+        }
+        this._rootToolbarView.add_top_bar(hubHeader);
+        this._rootToolbarView.set_content(this._hubStack);
+
+        if (Adw.ViewSwitcherBar) {
+            this._hubSwitcherBar = new Adw.ViewSwitcherBar({
+                stack: this._hubStack,
+                reveal: false,
+            });
+            narrowBreakpoint?.add_setter?.(this._hubSwitcherBar, 'reveal', true);
+            this._rootToolbarView.add_bottom_bar(this._hubSwitcherBar);
+        }
+
+        this._toastOverlay.set_child(this._rootToolbarView);
+
+        this._tracker.connect(this._hubStack, 'notify::visible-child-name', () => {
+            const nextHub = this._hubStack.get_visible_child_name?.() || 'extensions';
+            if (nextHub !== this._activeHub) {
+                this._activeHub = nextHub;
+                this._callbacks?.onHubChanged?.(nextHub);
+            }
+        });
+
         this._tracker.connect(this._splitView, 'notify::show-content', () => {
             this._handleSplitViewShowContentChanged();
         });
@@ -763,7 +955,9 @@ export class NomonManagerWindow {
         this._installShortcuts();
 
         this._tracker.addCleanup(() => {
+            this._disposeSettingsPage();
             this._appearanceDialog = null;
+            this._onboardingHandle = null;
             this._rowMap?.clear();
             this._extensionBusyActions?.clear();
             this._bulkPackageAction = null;
@@ -899,6 +1093,39 @@ export class NomonManagerWindow {
             show_title: false,
             css_classes: ['nomon-manager-headerbar'],
         });
+        this._detailModeBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 4,
+            valign: Gtk.Align.CENTER,
+            visible: false,
+            css_classes: ['nomon-manager-detail-mode-toggle'],
+        });
+        this._overviewModeBtn = new Gtk.ToggleButton({
+            label: 'Overview',
+            active: true,
+            css_classes: ['flat'],
+        });
+        this._settingsModeBtn = new Gtk.ToggleButton({
+            label: 'Settings',
+            group: this._overviewModeBtn,
+            css_classes: ['flat'],
+        });
+        this._tracker.connect(this._overviewModeBtn, 'toggled', () => {
+            if (this._overviewModeBtn.active) {
+                this._detailViewMode = 'overview';
+                this._detailStack?.set_visible_child_name('detail');
+            }
+        });
+        this._tracker.connect(this._settingsModeBtn, 'toggled', () => {
+            if (this._settingsModeBtn.active) {
+                this._detailViewMode = 'settings';
+                this._mountEmbeddedSettingsPage(this._getSelectedExtension());
+                this._detailStack?.set_visible_child_name('settings');
+            }
+        });
+        this._detailModeBox.append(this._overviewModeBtn);
+        this._detailModeBox.append(this._settingsModeBtn);
+        header.set_title_widget(this._detailModeBox);
         toolbarView.add_top_bar(header);
 
         this._offlineBanner = new Adw.Banner({
@@ -1011,11 +1238,14 @@ export class NomonManagerWindow {
             isDetailSwitchSuppressed: () => this._suppressDetailSwitch,
             onToggleExtension: (ext, active) => this._callbacks.onToggleExtension?.(ext, active),
             onOpenPrefs: ext => this._callbacks.onOpenPrefs?.(ext),
+            onOpenPillEditor: ext => this._callbacks.onOpenPillEditor?.(ext),
             onResetSettings: ext => this._callbacks.onResetExtensionSettings?.(ext),
             enableSwitchRow: this._enableSwitchRow,
         });
         this._prefsRow = controls.prefsRow;
         this._openPrefsBtn = controls.openPrefsBtn;
+        this._pillEditorRow = controls.pillEditorRow;
+        this._pillEditorBtn = controls.pillEditorBtn;
         this._resetSettingsRow = controls.resetSettingsRow;
         this._resetSettingsBtn = controls.resetSettingsBtn;
         const logs = buildLogsRow({
@@ -1071,6 +1301,14 @@ export class NomonManagerWindow {
         prefsPage.add(security.group);
 
         this._detailStack.add_named(prefsPage, 'detail');
+
+        this._embeddedSettingsContainer = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            hexpand: true,
+            vexpand: true,
+        });
+        this._detailStack.add_named(this._embeddedSettingsContainer, 'settings');
+
         toolbarView.set_content(this._detailStack);
 
         return new Adw.NavigationPage({
@@ -1247,9 +1485,57 @@ export class NomonManagerWindow {
         return this._extensions.find(ext => ext.uuid === this._selectedUuid) ?? null;
     }
 
+    _disposeSettingsPage() {
+        this._settingsPageScope?.dispose();
+        this._settingsPageScope = null;
+        this._settingsPageUuid = null;
+        if (this._embeddedSettingsContainer) {
+            let child = this._embeddedSettingsContainer.get_first_child?.();
+            while (child) {
+                const next = child.get_next_sibling?.();
+                this._embeddedSettingsContainer.remove(child);
+                child = next;
+            }
+        }
+    }
+
+    _mountEmbeddedSettingsPage(ext) {
+        if (!this._embeddedSettingsContainer)
+            return false;
+        if (!ext || !hasEmbeddedSettingsPage(ext.uuid)) {
+            this._disposeSettingsPage();
+            return false;
+        }
+        if (this._settingsPageUuid === ext.uuid && this._settingsPageScope && !this._settingsPageScope.disposed)
+            return true;
+
+        this._disposeSettingsPage();
+        const scope = this._tracker.createScope();
+        this._settingsPageScope = scope;
+        this._settingsPageUuid = ext.uuid;
+
+        const settings = this._callbacks?.onGetExtensionSettings?.(ext) ?? null;
+        const built = buildExtensionSettingsPage({
+            uuid: ext.uuid,
+            extension: ext,
+            settings,
+            tracker: scope,
+            callbacks: this._callbacks,
+        });
+        if (!built?.widget) {
+            this._disposeSettingsPage();
+            return false;
+        }
+        this._embeddedSettingsContainer.append(built.widget);
+        return true;
+    }
+
     _syncSelectedDetail() {
         const ext = this._getSelectedExtension();
         if (!ext) {
+            this._disposeSettingsPage();
+            if (this._detailModeBox)
+                this._detailModeBox.visible = false;
             if (this._hasInitialRender === false)
                 return;
             this._emptyDetailPage.description = this._shellConnected
@@ -1259,7 +1545,22 @@ export class NomonManagerWindow {
             return;
         }
 
-        this._detailStack.set_visible_child_name('detail');
+        const hasSettings = hasEmbeddedSettingsPage(ext.uuid);
+        if (this._detailModeBox)
+            this._detailModeBox.visible = hasSettings;
+
+        if (!hasSettings) {
+            this._detailViewMode = 'overview';
+            if (this._overviewModeBtn && !this._overviewModeBtn.active)
+                this._overviewModeBtn.active = true;
+            this._disposeSettingsPage();
+            this._detailStack.set_visible_child_name('detail');
+        } else if (this._detailViewMode === 'settings') {
+            this._mountEmbeddedSettingsPage(ext);
+            this._detailStack.set_visible_child_name('settings');
+        } else {
+            this._detailStack.set_visible_child_name('detail');
+        }
         this._previewCard.setExtension(ext);
 
         syncQuickSettingsSection(
@@ -1298,6 +1599,8 @@ export class NomonManagerWindow {
             enableSwitchRow: this._enableSwitchRow,
             prefsRow: this._prefsRow,
             openPrefsBtn: this._openPrefsBtn,
+            pillEditorRow: this._pillEditorRow,
+            pillEditorBtn: this._pillEditorBtn,
             resetSettingsRow: this._resetSettingsRow,
             resetSettingsBtn: this._resetSettingsBtn,
         }, ext, {
@@ -1311,6 +1614,7 @@ export class NomonManagerWindow {
             },
             syncButtonState,
             bulkPackageBusy: this._isBulkPackageBusy(),
+            pillSummary: this._callbacks?.onGetPillSummary?.(ext) ?? null,
         });
 
         syncRepoPackageSection({

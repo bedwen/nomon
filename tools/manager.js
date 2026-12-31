@@ -20,6 +20,7 @@ import {ThemeConfigService} from '../shared/themeConfigService.js';
 import {formatDiagnosticsReport} from './manager/logic/diagnosticsLogic.js';
 import {
     EXTENSION_PRESETS,
+    computePresetChangePlan,
     formatBulkUpdateSummary,
     formatManagerDisplayName,
     getUpdatableRepoExtensions,
@@ -29,12 +30,18 @@ import {
     mergeAndSortExtensions,
     resolveSelection,
 } from './manager/logic/extensionModel.js';
+import {shouldShowOnboarding} from './manager/logic/onboardingLogic.js';
+import {
+    formatPillItemsSummary,
+    sanitizePillItems,
+} from './manager/logic/pillCustomizationModel.js';
 import {
     formatRestoreResultToast,
     planSettingsRestore,
 } from './manager/logic/settingsBackupModel.js';
 import {createNomonPreviewRegistry} from './manager/previews/desktopPreviews.js';
 import {ExtensionInstallService} from './manager/services/extensionInstallService.js';
+import {ManagerStateService} from './manager/services/managerStateService.js';
 import {SettingsBackupService} from './manager/services/settingsBackupService.js';
 import {
     RepoExtensionScanner,
@@ -116,6 +123,8 @@ export class NomonManagerApp {
         settingsBackup = null,
         systemInfo = null,
         themeConfigService = null,
+        managerStateService = null,
+        autoShowOnboarding = true,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
     } = {}) {
@@ -138,6 +147,9 @@ export class NomonManagerApp {
         this._settingsBackup = settingsBackup ?? new SettingsBackupService();
         this._systemInfo = systemInfo ?? new SystemInfoService({shellService: this._shell});
         this._themeConfigService = themeConfigService;
+        this._managerState = managerStateService ?? new ManagerStateService();
+        this._autoShowOnboarding = Boolean(autoShowOnboarding);
+        this._onboardingChecked = false;
         this._settingsTransferBusy = false;
         this._shortcutsLoading = false;
         this._diagnosticsBusy = false;
@@ -445,6 +457,24 @@ export class NomonManagerApp {
                     this._runCommand(['gnome-session-quit', '--logout']).catch(() => {});
                 },
                 onGetQuickSettings: ext => this._readQuickSettingsSummary(ext),
+                onGetExtensionSettings: ext => this._getExtensionSettingsForUi(ext),
+                onGetPillSummary: ext => this._readPillItemsSummary(ext),
+                onOpenPillEditor: ext => this._handleOpenPillEditor(ext),
+                onOpenOnboarding: () => this._handleOpenOnboarding({force: true}),
+                onHubChanged: hubId => {
+                    if (hubId === 'shortcuts') {
+                        this._loadShortcutsHubOverview().catch(() => {});
+                    }
+                },
+                onUpdateThemeConfig: nextConfig => {
+                    this._themeConfigService?.save?.(nextConfig).catch(err =>
+                        this._handleActionError('save appearance settings', err));
+                },
+                onResetThemeConfig: () => {
+                    this._themeConfigService?.reset?.()
+                        .then(() => this._window?.showToast('Appearance reset to defaults'))
+                        .catch(err => this._handleActionError('reset appearance settings', err));
+                },
                 onShowShortcuts: () => {
                     this._handleShowShortcuts().catch(err =>
                         this._handleActionError('load keyboard shortcuts', err));
@@ -483,6 +513,10 @@ export class NomonManagerApp {
         this._window.present();
         this._initializeConnection().catch(err =>
             this._handleActionError('initialize GNOME Shell connection', err));
+        if (this._autoShowOnboarding && !this._onboardingChecked) {
+            this._onboardingChecked = true;
+            this._maybeShowFirstRunOnboarding().catch(() => {});
+        }
     }
 
     async _initializeConnection() {
@@ -1289,10 +1323,66 @@ export class NomonManagerApp {
         }
     }
 
-    async _handleApplyPreset(presetId) {
+    async _maybeShowFirstRunOnboarding() {
+        if (this._tracker.disposed || !this._window || !this._managerState)
+            return;
+        const state = await this._managerState.load();
+        if (this._tracker.disposed || !this._window)
+            return;
+        if (shouldShowOnboarding(state))
+            this._handleOpenOnboarding({force: false});
+    }
+
+    _handleOpenOnboarding({force = false} = {}) {
+        if (this._tracker.disposed || !this._window)
+            return;
+        const needsRelogin = this._extensions.some(ext => ext?.installedOnDisk && !ext?.shellInfo);
+        this._window.showOnboardingDialog?.({
+            needsRelogin,
+            onApplyProfile: presetId => this._handleApplyPreset(presetId, {skipConfirm: !force}),
+            onUpdateThemeConfig: nextConfig => this._themeConfigService?.save?.(nextConfig),
+            onComplete: async profileId => {
+                await this._managerState?.markOnboardingCompleted?.(profileId);
+                this._window?.showToast('Quick setup complete');
+            },
+            onDismiss: () => {
+                this._managerState?.markOnboardingCompleted?.(null).catch(() => {});
+            },
+        });
+    }
+
+    _getExtensionSettingsForUi(ext) {
+        if (!ext?.uuid)
+            return null;
+        const slug = ext.uuid.split('@')[0];
+        const schemaId = ext.repoMeta?.['settings-schema'] ||
+            ext.installedMeta?.['settings-schema'] ||
+            `org.gnome.shell.extensions.nomon-${slug}`;
+        const schemaDir = this._settingsBackup?.getSchemaDir?.(ext.uuid);
+        if (!schemaDir)
+            return null;
+        return this._readExtensionSettings(schemaId, schemaDir);
+    }
+
+    async _loadShortcutsHubOverview() {
+        if (this._tracker.disposed || !this._window)
+            return;
+        const overview = await this._settingsBackup.collectShortcutOverview(this._extensions);
+        if (!this._tracker.disposed)
+            this._window?.setShortcutsOverview?.(overview);
+    }
+
+    async _handleApplyPreset(presetId, {skipConfirm = false} = {}) {
         const preset = EXTENSION_PRESETS.find(p => p.id === presetId);
         if (!preset || this._hasActivePackageMutation())
             return;
+
+        const plan = computePresetChangePlan(presetId, this._extensions);
+        if (!skipConfirm && plan && plan.toDisable.length > 0 && typeof this._window?.confirmPresetApply === 'function') {
+            const confirmed = await this._window.confirmPresetApply(plan);
+            if (!confirmed || this._tracker.disposed)
+                return;
+        }
 
         this._presetInProgress = true;
         try {
@@ -1362,6 +1452,62 @@ export class NomonManagerApp {
             this._extensionSettingsCache.set(cacheKey, null);
             return null;
         }
+    }
+
+    _getIslandSettings(ext) {
+        if (!ext?.installedOnDisk || ext.uuid !== 'island@nomon.local')
+            return null;
+        const home = GLib.get_home_dir();
+        const schemaDir = GLib.build_filenamev([
+            home,
+            '.local/share/gnome-shell/extensions',
+            ext.uuid,
+            'schemas',
+        ]);
+        return this._readExtensionSettings('org.gnome.shell.extensions.nomon-island', schemaDir);
+    }
+
+    _readPillItemsSummary(ext) {
+        const settings = this._getIslandSettings(ext);
+        if (!settings)
+            return null;
+        return formatPillItemsSummary(settings.get_strv('pill-items'));
+    }
+
+    _handleOpenPillEditor(ext) {
+        if (!this._window || this._tracker.disposed)
+            return;
+        const settings = this._getIslandSettings(ext);
+        if (!settings) {
+            this._window.showToast?.('Nomon Island settings schema could not be loaded.');
+            return;
+        }
+
+        const writeItems = nextItems => {
+            const cleaned = sanitizePillItems(nextItems);
+            settings.set_strv('pill-items', cleaned);
+            const wantWorkspace = cleaned.includes('workspace');
+            if (settings.get_boolean('show-workspace-indicator') !== wantWorkspace)
+                settings.set_boolean('show-workspace-indicator', wantWorkspace);
+            const wantStats = cleaned.includes('stats');
+            if (settings.get_boolean('show-system-stats') !== wantStats)
+                settings.set_boolean('show-system-stats', wantStats);
+            this._window?.updateState?.({extensions: this._extensions});
+        };
+
+        this._window.showPillEditorDialog?.({
+            items: sanitizePillItems(settings.get_strv('pill-items')),
+            onSaveItems: nextItems => writeItems(nextItems),
+            onResetItems: () => {
+                settings.reset('pill-items');
+                settings.reset('show-workspace-indicator');
+                settings.reset('show-system-stats');
+                const resetItems = sanitizePillItems(settings.get_strv('pill-items'));
+                this._window?.showToast?.('Compact pill layout reset to defaults');
+                this._window?.updateState?.({extensions: this._extensions});
+                return resetItems;
+            },
+        });
     }
 
     _readQuickSettingsSummary(ext) {
@@ -1511,10 +1657,15 @@ export class NomonManagerApp {
                 return;
 
             await this._window.withActionLoading('exportSettings', async () => {
+                const themeConfig = this._themeConfigService?.getConfig?.() ?? null;
+                const enabledExtensions = this._extensions
+                    .filter(ext => ext?.uuid && ext?.installedOnDisk && (ext.status ? ext.status.isActive : ext.enabled))
+                    .map(ext => ext.uuid);
                 const res = await this._settingsBackup.exportToFile(
                     filePath,
                     this._extensions,
-                    cancellable
+                    cancellable,
+                    {themeConfig, enabledExtensions}
                 );
                 if (this._tracker.disposed || scope.disposed)
                     return;
@@ -1550,7 +1701,8 @@ export class NomonManagerApp {
             const preview = await this._settingsBackup.previewImportFromFile(
                 filePath,
                 this._extensions,
-                cancellable
+                cancellable,
+                {currentTheme: this._themeConfigService?.getConfig?.() ?? null}
             );
             if (this._tracker.disposed || scope.disposed)
                 return;
@@ -1563,7 +1715,11 @@ export class NomonManagerApp {
             const fileName = GLib.path_get_basename(filePath);
             const replan = preview.installedSchemas
                 ? includeCustomCommands =>
-                    planSettingsRestore(preview.payload, preview.installedSchemas, {includeCustomCommands})
+                    planSettingsRestore(preview.payload, preview.installedSchemas, {
+                        includeCustomCommands,
+                        currentTheme: this._themeConfigService?.getConfig?.() ?? null,
+                        extensions: this._extensions,
+                    })
                 : null;
             const confirmation = await this._window.confirmSettingsImport(preview.plan, {
                 fileName,
@@ -1582,7 +1738,13 @@ export class NomonManagerApp {
                     : preview.plan);
 
             await this._window.withActionLoading('importSettings', async () => {
-                const result = await this._settingsBackup.applyRestorePlan(selectedPlan, cancellable);
+                const result = await this._settingsBackup.applyRestorePlan(selectedPlan, cancellable, {
+                    applyThemeFn: this._themeConfigService?.save
+                        ? nextTheme => this._themeConfigService.save(nextTheme)
+                        : null,
+                    setExtensionEnabledFn: (uuid, desired) =>
+                        desired ? this._shell.enableExtension(uuid) : this._shell.disableExtension(uuid),
+                });
                 if (this._tracker.disposed || scope.disposed)
                     return;
                 this._window?.showToast(formatRestoreResultToast(result), 5);

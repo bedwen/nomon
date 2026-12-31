@@ -8,7 +8,8 @@
  * - Computing non-throwing partial-match restore plans and user-facing summaries
  */
 
-import {isValidNomonUuid} from './extensionModel.js';
+import {normalizeThemeConfig} from '../../../shared/themeLogic.js';
+import {EXT_STATE, isValidNomonUuid} from './extensionModel.js';
 
 export const BACKUP_FORMAT_VERSION = 1;
 export const BACKUP_APP_ID = 'nomon-manager';
@@ -365,7 +366,7 @@ function cloneSettingValue(value) {
  */
 export function buildBackupPayload(
     extensionSnapshots = [],
-    {exportedAt = new Date().toISOString()} = {}
+    {exportedAt = new Date().toISOString(), theme = null, enabledExtensions = null} = {}
 ) {
     const sorted = Array.isArray(extensionSnapshots)
         ? [...extensionSnapshots]
@@ -395,7 +396,7 @@ export function buildBackupPayload(
         };
     }
 
-    return {
+    const payload = {
         formatVersion: BACKUP_FORMAT_VERSION,
         app: BACKUP_APP_ID,
         exportedAt: typeof exportedAt === 'string' && exportedAt.trim()
@@ -403,6 +404,17 @@ export function buildBackupPayload(
             : new Date().toISOString(),
         extensions,
     };
+
+    if (isPlainObject(theme))
+        payload.theme = normalizeThemeConfig(theme);
+
+    if (Array.isArray(enabledExtensions)) {
+        payload.enabledExtensions = [...new Set(
+            enabledExtensions.filter(uuid => isValidNomonUuid(uuid))
+        )].sort((a, b) => a.localeCompare(b, 'en'));
+    }
+
+    return payload;
 }
 
 /**
@@ -459,14 +471,29 @@ export function parseBackupJson(rawText) {
         cleanExtensions[uuid] = parsed.extensions[uuid];
     }
 
+    const payload = {
+        formatVersion: version,
+        app: typeof parsed.app === 'string' ? parsed.app : BACKUP_APP_ID,
+        exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : null,
+        extensions: cleanExtensions,
+    };
+
+    if (isPlainObject(parsed.theme))
+        payload.theme = normalizeThemeConfig(parsed.theme);
+    else if (parsed.theme === null)
+        payload.theme = null;
+
+    if (Array.isArray(parsed.enabledExtensions)) {
+        payload.enabledExtensions = [...new Set(
+            parsed.enabledExtensions.filter(uuid => isValidNomonUuid(uuid))
+        )].sort((a, b) => a.localeCompare(b, 'en'));
+    } else if (parsed.enabledExtensions === null) {
+        payload.enabledExtensions = null;
+    }
+
     return {
         ok: true,
-        payload: {
-            formatVersion: version,
-            app: typeof parsed.app === 'string' ? parsed.app : BACKUP_APP_ID,
-            exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : null,
-            extensions: cleanExtensions,
-        },
+        payload,
     };
 }
 
@@ -611,7 +638,7 @@ function toSchemaMap(installedSchemas) {
 export function planSettingsRestore(
     payload,
     installedSchemas,
-    {includeCustomCommands = false} = {}
+    {includeCustomCommands = false, currentTheme = null, extensions = null} = {}
 ) {
     const allowCustomCommands = includeCustomCommands === true;
     const schemaMap = toSchemaMap(installedSchemas);
@@ -752,11 +779,64 @@ export function planSettingsRestore(
         });
     }
 
+    let themeUpdate = null;
+    if (isPlainObject(payload?.theme)) {
+        const incoming = normalizeThemeConfig(payload.theme);
+        const current = isPlainObject(currentTheme) ? normalizeThemeConfig(currentTheme) : null;
+        const changed = current === null || JSON.stringify(current) !== JSON.stringify(incoming);
+        themeUpdate = {current, incoming, changed};
+    }
+
+    let enabledExtensionsPlan = null;
+    if (Array.isArray(payload?.enabledExtensions) && Array.isArray(extensions)) {
+        const desiredSet = new Set(payload.enabledExtensions.filter(uuid => isValidNomonUuid(uuid)));
+        const byUuid = new Map();
+        for (const ext of extensions) {
+            if (ext && typeof ext.uuid === 'string')
+                byUuid.set(ext.uuid, ext);
+        }
+
+        const isActiveExt = ext => Boolean(
+            ext?.status
+                ? (ext.status.isActive || ext.status.state === EXT_STATE.ACTIVE)
+                : (ext?.enabled || ext?.state === EXT_STATE.ACTIVE)
+        );
+
+        const toEnable = [];
+        const toDisable = [];
+        const missing = [];
+
+        for (const uuid of [...desiredSet].sort((a, b) => a.localeCompare(b, 'en'))) {
+            const ext = byUuid.get(uuid);
+            if (!ext?.installedOnDisk)
+                missing.push(uuid);
+            else if (!isActiveExt(ext))
+                toEnable.push(uuid);
+        }
+
+        for (const [uuid, ext] of byUuid.entries()) {
+            if (desiredSet.has(uuid))
+                continue;
+            if (ext?.installedOnDisk && isActiveExt(ext))
+                toDisable.push(uuid);
+        }
+        toDisable.sort((a, b) => a.localeCompare(b, 'en'));
+
+        enabledExtensionsPlan = {
+            toEnable,
+            toDisable,
+            missing,
+            changed: toEnable.length > 0 || toDisable.length > 0,
+        };
+    }
+
     return {
         includeCustomCommands: allowCustomCommands,
         detectedCommands,
         applicableExtensions,
         skippedExtensions,
+        themeUpdate,
+        enabledExtensionsPlan,
         summary: {
             totalInBackup: uuids.length,
             matchingExtensions: applicableExtensions.length,
@@ -768,6 +848,9 @@ export function planSettingsRestore(
             blockedCommandKeysCount,
             invalidValueCount,
             detectedCommandsCount: detectedCommands.length,
+            themeChanged: Boolean(themeUpdate?.changed),
+            enabledToEnableCount: enabledExtensionsPlan?.toEnable?.length ?? 0,
+            enabledToDisableCount: enabledExtensionsPlan?.toDisable?.length ?? 0,
         },
     };
 }
@@ -827,6 +910,20 @@ export function formatRestorePreviewSummary(plan) {
     if (otherSkippedKeys > 0)
         notes.push(`${otherSkippedKeys} unknown or incompatible ${otherSkippedKeys === 1 ? 'key' : 'keys'} skipped`);
 
+    if (plan?.themeUpdate?.changed)
+        lines.push('Appearance theme configuration will be updated.');
+
+    if (plan?.enabledExtensionsPlan?.changed) {
+        const enableCount = plan.enabledExtensionsPlan.toEnable.length;
+        const disableCount = plan.enabledExtensionsPlan.toDisable.length;
+        const stateParts = [];
+        if (enableCount > 0)
+            stateParts.push(`enable ${enableCount}`);
+        if (disableCount > 0)
+            stateParts.push(`disable ${disableCount}`);
+        lines.push(`Active extensions: ${stateParts.join(', ')}.`);
+    }
+
     if (notes.length > 0)
         lines.push(`Skipped / unchanged: ${notes.join(', ')}.`);
 
@@ -842,15 +939,26 @@ export function formatRestorePreviewSummary(plan) {
 export function formatRestoreResultToast(result) {
     const updatedKeys = result?.updatedKeys ?? 0;
     const updatedExts = result?.updatedExtensions ?? 0;
+    const themeApplied = result?.themeApplied === true;
+    const enabledChangedCount = result?.enabledChangedCount ?? 0;
     const skippedTotal = (result?.skippedExtensionsCount ?? 0) + (result?.skippedKeysCount ?? 0);
-    const failedKeys = result?.failedKeys ?? 0;
+    const failedKeys = (result?.failedKeys ?? 0) + (result?.enabledFailedCount ?? 0);
 
-    if (updatedKeys === 0 && failedKeys === 0)
+    if (updatedKeys === 0 && !themeApplied && enabledChangedCount === 0 && failedKeys === 0)
         return 'No settings needed to be updated';
 
-    const extNoun = updatedExts === 1 ? 'extension' : 'extensions';
-    const keyNoun = updatedKeys === 1 ? 'setting' : 'settings';
-    const parts = [`Imported ${updatedKeys} ${keyNoun} across ${updatedExts} ${extNoun}`];
+    const parts = [];
+    if (updatedKeys > 0) {
+        const extNoun = updatedExts === 1 ? 'extension' : 'extensions';
+        const keyNoun = updatedKeys === 1 ? 'setting' : 'settings';
+        parts.push(`Imported ${updatedKeys} ${keyNoun} across ${updatedExts} ${extNoun}`);
+    } else {
+        parts.push('Imported backup');
+    }
+    if (themeApplied)
+        parts.push('theme updated');
+    if (enabledChangedCount > 0)
+        parts.push(`${enabledChangedCount} extension state${enabledChangedCount === 1 ? '' : 's'} updated`);
     if (skippedTotal > 0)
         parts.push(`${skippedTotal} skipped`);
     if (failedKeys > 0)

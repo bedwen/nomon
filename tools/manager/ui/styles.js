@@ -460,6 +460,26 @@ entry.nomon-manager-hex-entry {
     min-height: 28px;
     border-radius: ${radii.chip}px;
 }
+
+.nomon-manager-hub-headerbar {
+    background-color: ${colors.surfaceBase};
+    border-bottom: ${borderWidth} solid ${colors.borderCard};
+}
+
+.nomon-manager-hub-page {
+    background-color: ${colors.surfaceBase};
+}
+
+.nomon-manager-detail-mode-toggle {
+    background-color: ${colors.surfaceControl};
+    border-radius: ${radii.pill}px;
+    padding: 2px;
+}
+
+button.nomon-manager-keycap-recording {
+    border-color: ${colors.focusAccent};
+    color: ${colors.inkHighlight};
+}
 `;
 }
 

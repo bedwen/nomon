@@ -287,6 +287,7 @@ export function buildControlsSection({
     isDetailSwitchSuppressed,
     onToggleExtension,
     onOpenPrefs,
+    onOpenPillEditor,
     onResetSettings,
     enableSwitchRow = null,
 }) {
@@ -323,6 +324,31 @@ export function buildControlsSection({
     prefsRow.set_activatable_widget(openPrefsBtn);
     controlsGroup.add(prefsRow);
 
+    const pillEditorRow = new Adw.ActionRow({
+        title: 'Customize Compact Pill',
+        subtitle: 'Reorder, add, or remove compact pill modules.',
+        use_markup: false,
+        visible: false,
+    });
+    const pillEditorBtn = new Gtk.Button({
+        label: 'Customize',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-action-btn'],
+    });
+    setButtonAccessibleLabel(
+        pillEditorBtn,
+        'Customize Compact Pill',
+        'Reorder, add, or remove compact pill modules'
+    );
+    tracker.connect(pillEditorBtn, 'clicked', () => {
+        const ext = getSelectedExtension();
+        if (ext)
+            onOpenPillEditor?.(ext);
+    });
+    pillEditorRow.add_suffix(pillEditorBtn);
+    pillEditorRow.set_activatable_widget(pillEditorBtn);
+    controlsGroup.add(pillEditorRow);
+
     const resetSettingsRow = new Adw.ActionRow({
         title: 'Reset Settings to Defaults',
         subtitle: 'Restore all local extension preferences to their default values.',
@@ -352,6 +378,8 @@ export function buildControlsSection({
         enableSwitchRow: switchRow,
         prefsRow,
         openPrefsBtn,
+        pillEditorRow,
+        pillEditorBtn,
         resetSettingsRow,
         resetSettingsBtn,
     };
@@ -373,6 +401,7 @@ export function syncControlsSection(widgets, ext, {
     setSuppressDetailSwitch,
     syncButtonState,
     bulkPackageBusy = false,
+    pillSummary = null,
 }) {
     const isInstalling = Boolean(busyActions?.has('install'));
     const isUninstalling = Boolean(busyActions?.has('uninstall'));
@@ -415,6 +444,17 @@ export function syncControlsSection(widgets, ext, {
         label: 'Open',
         sensitive: prefsSensitive,
     });
+
+    if (widgets.pillEditorRow && widgets.pillEditorBtn) {
+        const showPillEditor = ext.uuid === 'island@nomon.local' && Boolean(ext.installedOnDisk);
+        widgets.pillEditorRow.visible = showPillEditor;
+        if (showPillEditor) {
+            widgets.pillEditorRow.subtitle = pillSummary || 'Reorder, add, or remove compact pill modules.';
+            const sensitive = !isPackageBusy;
+            widgets.pillEditorRow.sensitive = sensitive;
+            widgets.pillEditorBtn.sensitive = sensitive;
+        }
+    }
 
     if (widgets.resetSettingsRow && widgets.resetSettingsBtn) {
         const displayName = getExtensionDisplayName(ext);

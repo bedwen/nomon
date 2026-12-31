@@ -134,6 +134,19 @@ export function buildSidebarPage({
     });
     moreBox.append(shortcutsBtn);
 
+    const quickSetupBtn = new Gtk.Button({
+        label: 'Quick Setup Guide…',
+        tooltip_text: 'Open the 3-step first-run setup guide',
+        halign: Gtk.Align.FILL,
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(quickSetupBtn, 'Quick Setup Guide', 'Open the 3-step setup guide');
+    tracker.connect(quickSetupBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onOpenOnboarding?.();
+    });
+    moreBox.append(quickSetupBtn);
+
     const appearanceMenuBtn = new Gtk.Button({
         label: 'Appearance…',
         tooltip_text: 'Customize colors, surface palette, and GNOME theme sync (Ctrl+,)',

@@ -24,11 +24,13 @@ export const EXTENSION_PRESETS = Object.freeze([
     Object.freeze({
         id: 'minimal',
         label: 'Minimal',
+        description: 'A calm, streamlined desktop with just Nomon Island.',
         uuids: Object.freeze(['island@nomon.local']),
     }),
     Object.freeze({
         id: 'productivity',
         label: 'Productivity',
+        description: 'Core daily workflow: Island, Focus timer, Clipboard history, and Shelf.',
         uuids: Object.freeze([
             'island@nomon.local',
             'focus@nomon.local',
@@ -39,6 +41,7 @@ export const EXTENSION_PRESETS = Object.freeze([
     Object.freeze({
         id: 'full',
         label: 'Full Suite',
+        description: 'Every Nomon extension enabled, including tiling, file actions, prayer times, and touchpad zones.',
         uuids: Object.freeze([
             'island@nomon.local',
             'focus@nomon.local',
@@ -51,6 +54,86 @@ export const EXTENSION_PRESETS = Object.freeze([
         ]),
     }),
 ]);
+
+/**
+ * Computes a preview plan of what changes when applying a starter profile preset.
+ *
+ * @param {string} presetId
+ * @param {Array<object>} [extensions=[]]
+ * @returns {{
+ *   preset: object,
+ *   toEnable: Array<{uuid: string, name: string, installedOnDisk: boolean, isActive: boolean}>,
+ *   toDisable: Array<{uuid: string, name: string, installedOnDisk: boolean, isActive: boolean}>,
+ *   missingToInstall: Array<{uuid: string, name: string, installedOnDisk: boolean, isActive: boolean}>,
+ *   alreadyMatching: Array<{uuid: string, name: string, installedOnDisk: boolean, isActive: boolean}>,
+ *   hasChanges: boolean,
+ * }|null}
+ */
+export function computePresetChangePlan(presetId, extensions = []) {
+    const preset = EXTENSION_PRESETS.find(item => item.id === presetId);
+    if (!preset)
+        return null;
+
+    const targetUuids = new Set(preset.uuids);
+    const byUuid = new Map();
+    if (Array.isArray(extensions)) {
+        for (const ext of extensions) {
+            if (ext && typeof ext.uuid === 'string')
+                byUuid.set(ext.uuid, ext);
+        }
+    }
+
+    const toItem = (uuid, ext) => {
+        const installedOnDisk = Boolean(ext?.installedOnDisk);
+        const isActive = Boolean(
+            ext?.status
+                ? (ext.status.isActive || ext.status.state === EXT_STATE.ACTIVE)
+                : (ext?.enabled || ext?.state === EXT_STATE.ACTIVE)
+        );
+        const rawName = ext?.name || formatManagerDisplayName(uuid);
+        return {
+            uuid,
+            name: String(rawName),
+            installedOnDisk,
+            isActive,
+        };
+    };
+
+    const toEnable = [];
+    const toDisable = [];
+    const missingToInstall = [];
+    const alreadyMatching = [];
+
+    for (const uuid of preset.uuids) {
+        const ext = byUuid.get(uuid);
+        const item = toItem(uuid, ext);
+        if (!item.installedOnDisk)
+            missingToInstall.push(item);
+        else if (!item.isActive)
+            toEnable.push(item);
+        else
+            alreadyMatching.push(item);
+    }
+
+    for (const [uuid, ext] of byUuid.entries()) {
+        if (targetUuids.has(uuid))
+            continue;
+        const item = toItem(uuid, ext);
+        if (item.installedOnDisk && item.isActive)
+            toDisable.push(item);
+        else
+            alreadyMatching.push(item);
+    }
+
+    return {
+        preset,
+        toEnable,
+        toDisable,
+        missingToInstall,
+        alreadyMatching,
+        hasChanges: toEnable.length > 0 || toDisable.length > 0 || missingToInstall.length > 0,
+    };
+}
 
 function compareVersionStrings(repoStr, installedStr) {
     const a = String(repoStr ?? '').trim().replace(/^v/i, '');

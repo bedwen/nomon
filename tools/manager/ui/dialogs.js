@@ -715,7 +715,10 @@ export function confirmSettingsImportDialog(
             ? currentPlan.detectedCommands
             : [];
         const hasDetectedCommands = detectedCommands.length > 0;
-        let canApply = (currentPlan?.summary?.keysToUpdate ?? 0) > 0;
+        let canApply =
+            (currentPlan?.summary?.keysToUpdate ?? 0) > 0 ||
+            Boolean(currentPlan?.themeUpdate?.changed) ||
+            Boolean(currentPlan?.enabledExtensionsPlan?.changed);
 
         const heading = fileName ? `Import "${fileName}"?` : 'Import Nomon Settings?';
         const initialBody = formatRestorePreviewSummary(currentPlan);
@@ -737,7 +740,10 @@ export function confirmSettingsImportDialog(
         };
 
         const syncDialogState = () => {
-            canApply = (currentPlan?.summary?.keysToUpdate ?? 0) > 0;
+            canApply =
+                (currentPlan?.summary?.keysToUpdate ?? 0) > 0 ||
+                Boolean(currentPlan?.themeUpdate?.changed) ||
+                Boolean(currentPlan?.enabledExtensionsPlan?.changed);
             if (!dialog)
                 return;
             dialog.body = formatRestorePreviewSummary(currentPlan);
@@ -849,6 +855,83 @@ export function confirmSettingsImportDialog(
         scope.connect(dialog, 'response', (_dlg, response) => {
             finish(canApply && response === 'import');
         });
+        dialog.present();
+    });
+}
+
+/**
+ * Presents a confirmation dialog previewing what changes when applying a starter
+ * extension profile preset (extensions to enable, disable, or still missing).
+ *
+ * @param {Gtk.Window} parentWindow
+ * @param {ReturnType<import('../logic/extensionModel.js').computePresetChangePlan>} plan
+ * @param {{tracker?: import('../../../shared/lifecycle.js').ResourceTracker|null}} [options={}]
+ * @returns {Promise<boolean>}
+ */
+export function confirmPresetApplyDialog(parentWindow, plan, {tracker = null} = {}) {
+    if (!plan)
+        return Promise.resolve(false);
+
+    return new Promise(resolve => {
+        const scope = tracker ? tracker.createScope() : new ResourceTracker();
+        const lines = [];
+        if (plan.toEnable.length > 0)
+            lines.push(`Enable (${plan.toEnable.length}): ${plan.toEnable.map(e => e.name).join(', ')}`);
+        if (plan.toDisable.length > 0)
+            lines.push(`Disable (${plan.toDisable.length}): ${plan.toDisable.map(e => e.name).join(', ')}`);
+        if (plan.missingToInstall.length > 0)
+            lines.push(`Not installed (${plan.missingToInstall.length}): ${plan.missingToInstall.map(e => e.name).join(', ')}`);
+        if (lines.length === 0)
+            lines.push('Your active extensions already match this profile.');
+
+        const heading = `Apply "${plan.preset.label}" Profile?`;
+        const body = `${plan.preset.description}\n\n${lines.join('\n')}`;
+
+        let settled = false;
+        const finish = confirmed => {
+            if (settled)
+                return;
+            settled = true;
+            scope.dispose();
+            resolve(Boolean(confirmed));
+        };
+
+        const hasDisables = plan.toDisable.length > 0;
+        if (Adw.AlertDialog) {
+            const dialog = new Adw.AlertDialog({
+                heading,
+                body,
+                body_use_markup: false,
+            });
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('apply', hasDisables ? 'Apply & Disable' : 'Apply Profile');
+            dialog.set_response_appearance(
+                'apply',
+                hasDisables ? Adw.ResponseAppearance.DESTRUCTIVE : Adw.ResponseAppearance.SUGGESTED
+            );
+            dialog.set_default_response(hasDisables ? 'cancel' : 'apply');
+            dialog.set_close_response('cancel');
+            scope.connect(dialog, 'response', (_dlg, response) => finish(response === 'apply'));
+            dialog.present(parentWindow);
+            return;
+        }
+
+        const dialog = new Adw.MessageDialog({
+            transient_for: parentWindow,
+            modal: true,
+            heading,
+            body,
+            body_use_markup: false,
+        });
+        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('apply', hasDisables ? 'Apply & Disable' : 'Apply Profile');
+        dialog.set_response_appearance(
+            'apply',
+            hasDisables ? Adw.ResponseAppearance.DESTRUCTIVE : Adw.ResponseAppearance.SUGGESTED
+        );
+        dialog.set_default_response(hasDisables ? 'cancel' : 'apply');
+        dialog.set_close_response('cancel');
+        scope.connect(dialog, 'response', (_dlg, response) => finish(response === 'apply'));
         dialog.present();
     });
 }
