@@ -401,11 +401,13 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
             readTextFile('extensions/island/stylesheet.css'),
         ]);
 
-        // QuickControlsSectionView microphone row and input drawer
+        // QuickControlsSectionView microphone mute action, capsule sliders, Night Light toggle, and input drawer
         assert(viewSrc.includes('this._micRow'),
-            'QuickControlsSectionView must render compact microphone row');
-        assert(viewSrc.includes('this._micMuteBtn') && viewSrc.includes('this._micSlider'),
-            'QuickControlsSectionView must render mic mute toggle button and input level slider');
+            'QuickControlsSectionView must render compact microphone action container');
+        assert(viewSrc.includes('this._micMuteBtn') && viewSrc.includes('nomon-island-capsule-slider'),
+            'QuickControlsSectionView must render mic mute toggle button alongside capsule sliders');
+        assert(viewSrc.includes('this._nightLightBtn') && viewSrc.includes('updateNightLight('),
+            'QuickControlsSectionView must render Night Light toggle button beside brightness slider');
         assert(viewSrc.includes('this._inputToggleBtn') && viewSrc.includes('this._inputDrawer'),
             'QuickControlsSectionView must render input device toggle button and drawer');
         assert(viewSrc.includes('_inputDrawerItemsScope = this._tracker.createScope()'),
@@ -420,10 +422,12 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
             'QuickControlsSectionView must keep accessible names updated for mic controls');
 
         // extension.js wiring
-        assert(extSrc.includes('onMicLevelChange: level => volumeService?.setMicLevel(level)'),
-            'extension.js must wire onMicLevelChange to volumeService.setMicLevel()');
         assert(extSrc.includes('onToggleMicMute: () => volumeService?.toggleMicMute()'),
             'extension.js must wire onToggleMicMute to volumeService.toggleMicMute()');
+        assert(extSrc.includes('onToggleNightLight: () => nightLightService?.toggle()'),
+            'extension.js must wire onToggleNightLight to nightLightService.toggle()');
+        assert(extSrc.includes('quickControlsSection.updateNightLight(nightLightState)'),
+            'extension.js must sync Night Light state into QuickControlsSectionView');
         assert(extSrc.includes('onSelectInput: deviceId => volumeService?.setInputDevice(deviceId)'),
             'extension.js must wire onSelectInput to volumeService.setInputDevice()');
         assert(extSrc.includes("onInputDrawerChanged: () => shell?.relayout(true, 'resize')"),
@@ -433,7 +437,9 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
 
         // Stylesheet classes
         for (const cls of [
-            '.nomon-island-mic-row',
+            '.nomon-island-capsule-slider',
+            '.nomon-island-quick-side-btn',
+            '.nomon-island-night-light-btn-active',
             '.nomon-island-mic-mute-btn-muted',
             '.nomon-island-input-toggle-btn',
             '.nomon-island-input-toggle-btn-active',

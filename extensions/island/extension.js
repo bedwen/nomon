@@ -289,9 +289,9 @@ export default class DynamicIslandExtension extends Extension {
         quickControlsSection = new QuickControlsSectionView(this._tracker, {
             onVolumeChange: level => volumeService?.setLevel(level),
             onToggleMute: () => volumeService?.toggleMute(),
-            onMicLevelChange: level => volumeService?.setMicLevel(level),
             onToggleMicMute: () => volumeService?.toggleMicMute(),
             onBrightnessChange: level => brightnessService?.setLevel(level),
+            onToggleNightLight: () => nightLightService?.toggle(),
             onSelectOutput: deviceId => volumeService?.setOutputDevice(deviceId),
             onOutputDrawerChanged: () => shell?.relayout(true, 'resize'),
             onSelectInput: deviceId => volumeService?.setInputDevice(deviceId),
@@ -411,12 +411,11 @@ export default class DynamicIslandExtension extends Extension {
                 notificationsSection,
                 ...(shelfView ? [shelfView] : []),
             ],
+            headerExtraButtons: quickControlsSection.getHeaderActionButtons(),
             editorSection: pillEditorView,
             tooltip,
             animator,
-            onToggleOverview: toggleOverview,
             onOpenCalendar: openCalendarTray,
-            onToggleEditMode: () => shell?.toggleEditMode(),
             onOpenQuickSettings: openQuickSettings,
         });
 
@@ -599,6 +598,8 @@ export default class DynamicIslandExtension extends Extension {
 
         nightLightService = new NightLightService(this._tracker, nightLightState => {
             miniQuickActionsView.updateNightLight(nightLightState);
+            if (quickControlsSection.updateNightLight(nightLightState))
+                shell.relayout(true, 'resize');
         });
 
         inhibitService = new InhibitService(this._tracker, keepAwakeState => {

@@ -2,9 +2,8 @@
  * ui/expandedView.js
  *
  * Single responsibility: compose the expanded Nomon Island card header
- * (date + Activities / Calendar / Edit / Quick Settings triggers) and host
- * pluggable content sections alongside the optional in-Island pill editor
- * section (OCP).
+ * (clickable date opening Calendar + unified system capsule + Quick Settings
+ * trigger) and host pluggable content sections (OCP).
  */
 
 import Clutter from 'gi://Clutter';
@@ -205,10 +204,9 @@ export class ExpandedUnifiedBar {
 
 export class ExpandedView {
     constructor(tracker, {
-        onToggleOverview,
         onOpenCalendar,
-        onToggleEditMode,
         onOpenQuickSettings,
+        headerExtraButtons = [],
         sections = [],
         editorSection = null,
         tooltip = null,
@@ -222,6 +220,9 @@ export class ExpandedView {
         this._editMode = false;
         this._visible = false;
         this._destroyed = false;
+        this._headerExtraButtons = Array.isArray(headerExtraButtons)
+            ? headerExtraButtons.filter(Boolean)
+            : [];
 
         this.actor = new St.BoxLayout({
             style_class: 'nomon-island-expanded',
@@ -246,50 +247,55 @@ export class ExpandedView {
         this._dateLabel = new St.Label({
             style_class: 'nomon-island-header-date',
             text: '',
-            x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._dateLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-        headerRow.add_child(this._dateLabel);
+        this._dateBtn = new St.Button({
+            style_class: 'nomon-island-header-date-btn',
+            accessible_name: 'Open Calendar and Notifications',
+            child: this._dateLabel,
+            reactive: true,
+            can_focus: true,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.START,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._dateBtn, 'clicked', () => onOpenCalendar?.());
+        this._tooltip?.attach(this._dateBtn);
+        headerRow.add_child(this._dateBtn);
 
         const actionsBox = new St.BoxLayout({
             style_class: 'nomon-island-header-actions',
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._firstFocusActor = this._createIconActionButton(
-            'view-grid-symbolic',
-            'Toggle Activities Overview',
-            onToggleOverview
-        );
-        actionsBox.add_child(this._firstFocusActor);
-        actionsBox.add_child(this._createIconActionButton(
-            'x-office-calendar-symbolic',
-            'Open Calendar and Notifications',
-            onOpenCalendar
-        ));
 
-        this._editIcon = new St.Icon({
-            style_class: 'nomon-island-action-icon',
-            icon_name: 'document-edit-symbolic',
-            x_align: Clutter.ActorAlign.CENTER,
+        this._headerCapsule = new St.BoxLayout({
+            style_class: 'nomon-island-header-capsule',
             y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
         });
-        this._editBtn = new St.Button({
-            style_class: 'nomon-island-icon-btn nomon-island-edit-btn',
-            accessible_name: 'Customize compact pill',
-            child: this._editIcon,
-            reactive: true,
-            can_focus: true,
-        });
-        this._tracker.connect(this._editBtn, 'clicked', () => onToggleEditMode?.());
-        this._tooltip?.attach(this._editBtn);
-        actionsBox.add_child(this._editBtn);
+        const syncHeaderCapsule = () => {
+            if (!this._isAlive() || isObjectDisposed(this._headerCapsule))
+                return;
+            this._headerCapsule.visible = this._headerExtraButtons.some(
+                btn => isActorAlive(btn) && btn.visible
+            );
+        };
+        for (const extraBtn of this._headerExtraButtons) {
+            this._tooltip?.attach(extraBtn);
+            this._tracker.connect(extraBtn, 'notify::visible', syncHeaderCapsule);
+            this._headerCapsule.add_child(extraBtn);
+        }
+        actionsBox.add_child(this._headerCapsule);
+        syncHeaderCapsule();
 
-        actionsBox.add_child(this._createIconActionButton(
+        this._settingsBtn = this._createIconActionButton(
             'emblem-system-symbolic',
             'Open Quick Settings',
             onOpenQuickSettings
-        ));
+        );
+        this._firstFocusActor = this._settingsBtn;
+        actionsBox.add_child(this._settingsBtn);
         headerRow.add_child(actionsBox);
 
         this.actor.add_child(headerRow);
@@ -387,18 +393,6 @@ export class ExpandedView {
         if (this._editMode === nextMode)
             return false;
 
-        let restoreFocusToEditBtn = false;
-        if (!nextMode && this._isAlive() && isActorAlive(this._editorSection?.actor)) {
-            const stage = globalThis.global?.stage ?? null;
-            const currentFocus = stage && !isObjectDisposed(stage)
-                ? (stage.get_key_focus?.() ?? null)
-                : null;
-            if (isActorAlive(currentFocus) &&
-                (currentFocus === this._editorSection.actor ||
-                    this._editorSection.actor.contains?.(currentFocus)))
-                restoreFocusToEditBtn = true;
-        }
-
         this._editMode = nextMode;
         if (!nextMode)
             this._editorSection?.cancelDrag?.();
@@ -406,21 +400,6 @@ export class ExpandedView {
         if (!this._isAlive()) {
             this._syncSectionVisibility();
             return true;
-        }
-
-        if (!isObjectDisposed(this._editIcon)) {
-            this._editIcon.icon_name = nextMode
-                ? 'object-select-symbolic'
-                : 'document-edit-symbolic';
-        }
-        if (!isObjectDisposed(this._editBtn)) {
-            this._editBtn.accessible_name = nextMode
-                ? 'Finish customizing compact pill'
-                : 'Customize compact pill';
-            if (nextMode)
-                this._editBtn.add_style_class_name('nomon-island-icon-btn-active');
-            else
-                this._editBtn.remove_style_class_name('nomon-island-icon-btn-active');
         }
 
         const normalActor = this._normalSectionsBox;
@@ -439,9 +418,6 @@ export class ExpandedView {
         }
 
         this._syncSectionVisibility();
-
-        if (restoreFocusToEditBtn && isActorAlive(this._editBtn) && this._editBtn.can_focus)
-            this._editBtn.grab_key_focus();
 
         return true;
     }

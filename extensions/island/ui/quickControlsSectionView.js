@@ -1,10 +1,11 @@
 /**
  * ui/quickControlsSectionView.js
  *
- * Single responsibility: pluggable quick controls bar inside ExpandedView
- * providing instant volume and screen brightness sliders in a single compact
- * row. Supports showing both side-by-side, either one full-width, or hiding
- * the entire row when disabled (with brightness auto-hiding if unsupported).
+ * Single responsibility: pluggable quick controls card inside ExpandedView
+ * pairing Volume + Microphone side-by-side on the audio row, full-width
+ * screen brightness below it, and hosting inline collapsible drawers for
+ * audio devices plus header-mounted Bluetooth, Wi-Fi, and Power Profile
+ * triggers.
  */
 
 import Clutter from 'gi://Clutter';
@@ -41,19 +42,20 @@ import {
 } from '../logic/wifiLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
-const FALLBACK_ROW_HEIGHT = 42;
-const FALLBACK_MIC_ROW_HEIGHT = 38;
+const FALLBACK_ROW_HEIGHT = 40;
+const FALLBACK_BRIGHTNESS_ROW_HEIGHT = 38;
 const FALLBACK_DRAWER_HEADER_GAP = 10;
 const FALLBACK_DRAWER_ITEM_HEIGHT = 32;
 const DEFAULT_BRIGHTNESS_ICON = 'display-brightness-symbolic';
+const NIGHT_LIGHT_ICON = 'night-light-symbolic';
 
 export class QuickControlsSectionView {
     constructor(tracker, {
         onVolumeChange,
         onToggleMute,
-        onMicLevelChange,
         onToggleMicMute,
         onBrightnessChange,
+        onToggleNightLight,
         onSelectOutput,
         onOutputDrawerChanged,
         onSelectInput,
@@ -87,13 +89,14 @@ export class QuickControlsSectionView {
         this._onSelectPowerProfile = onSelectPowerProfile;
         this._onPowerProfileDrawerChanged = onPowerProfileDrawerChanged;
         this._syncingVolume = false;
-        this._syncingMic = false;
         this._syncingBrightness = false;
         this._volumeEnabled = true;
         this._brightnessEnabled = false;
         this._brightnessAvailable = false;
         this._micAvailable = false;
         this._micMuted = true;
+        this._nightLightAvailable = false;
+        this._nightLightEnabled = false;
         this._splitMode = false;
         this._destroyed = false;
 
@@ -179,167 +182,113 @@ export class QuickControlsSectionView {
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        // Volume group
+        // Volume capsule slider (embedded mute icon on left, zero percentage clutter)
         this._volumeGroup = new St.BoxLayout({
             style_class: 'nomon-island-quick-group',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        this._muteIcon = new St.Icon({
-            style_class: 'nomon-island-quick-icon',
-            icon_name: 'audio-volume-medium-symbolic',
-        });
-        this._muteBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn',
-            accessible_name: 'Toggle mute',
-            child: this._muteIcon,
-            reactive: true,
-            can_focus: true,
+        this._volumeCapsule = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            style_class: 'nomon-island-capsule-slider-wrap',
+            x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._tracker.connect(this._muteBtn, 'clicked', () => onToggleMute?.());
-        this._volumeGroup.add_child(this._muteBtn);
 
         this._slider = new Slider(0);
         this._slider.x_expand = true;
         this._slider.y_align = Clutter.ActorAlign.CENTER;
         this._slider.accessible_name = 'Volume';
         this._slider.add_style_class_name('nomon-island-slider');
+        this._slider.add_style_class_name('nomon-island-capsule-slider');
         this._tracker.connect(this._slider, 'notify::value', () => {
             if (this._syncingVolume)
                 return;
             onVolumeChange?.(this._slider.value);
         });
-        this._volumeGroup.add_child(this._slider);
+        this._volumeCapsule.add_child(this._slider);
 
-        this._pctLabel = new St.Label({
-            style_class: 'nomon-island-quick-pct',
-            text: '0%',
+        this._muteIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon',
+            icon_name: 'audio-volume-medium-symbolic',
+        });
+        this._muteBtn = new St.Button({
+            style_class: 'nomon-island-capsule-icon-btn',
+            accessible_name: 'Toggle mute',
+            child: this._muteIcon,
+            reactive: true,
+            can_focus: true,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.START,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._volumeGroup.add_child(this._pctLabel);
+        this._tracker.connect(this._muteBtn, 'clicked', () => onToggleMute?.());
+        this._tracker.connect(this._muteBtn, 'button-press-event', (_actor, event) => {
+            if (event?.get_button?.() === 3 && this._outputs.length >= 2) {
+                this._toggleOutputDrawer();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+        this._volumeCapsule.add_child(this._muteBtn);
 
         this._outputToggleIcon = new St.Icon({
             style_class: 'nomon-island-quick-icon nomon-island-output-toggle-icon',
-            icon_name: DEFAULT_OUTPUT_ICON,
+            icon_name: 'pan-down-symbolic',
         });
         this._outputToggleBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-output-toggle-btn',
+            style_class: 'nomon-island-capsule-icon-btn nomon-island-output-toggle-btn',
             accessible_name: 'Switch audio output device',
             child: this._outputToggleIcon,
             reactive: false,
             can_focus: false,
             visible: false,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.END,
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._tracker.connect(this._outputToggleBtn, 'clicked', () => this._toggleOutputDrawer());
-        this._volumeGroup.add_child(this._outputToggleBtn);
+        this._volumeCapsule.add_child(this._outputToggleBtn);
+        this._volumeGroup.add_child(this._volumeCapsule);
         this._controlsRow.add_child(this._volumeGroup);
 
-        // Divider shown only when both Volume and Brightness are visible
-        this._divider = new St.Widget({
-            style_class: 'nomon-island-quick-divider',
+        // Compact one-click microphone mute button on the right of the volume capsule
+        // (left-click: mute/unmute, right-click: switch audio input device when 2+ inputs exist)
+        this._micGroup = new St.BoxLayout({
+            style_class: 'nomon-island-mic-actions',
             y_align: Clutter.ActorAlign.CENTER,
             visible: false,
         });
-        this._controlsRow.add_child(this._divider);
+        this._micRow = this._micGroup;
 
-        // Brightness group
-        this._brightnessGroup = new St.BoxLayout({
-            style_class: 'nomon-island-quick-group',
-            x_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
+        this._micMuteIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon',
+            icon_name: MIC_MUTED_ICON,
         });
-
-        this._brightnessIcon = new St.Icon({
-            style_class: 'nomon-island-quick-icon nomon-island-quick-brightness-icon',
-            icon_name: DEFAULT_BRIGHTNESS_ICON,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._brightnessIconBin = new St.Bin({
-            style_class: 'nomon-island-quick-icon-bin',
-            child: this._brightnessIcon,
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._brightnessGroup.add_child(this._brightnessIconBin);
-
-        this._brightnessSlider = new Slider(0);
-        this._brightnessSlider.x_expand = true;
-        this._brightnessSlider.y_align = Clutter.ActorAlign.CENTER;
-        this._brightnessSlider.accessible_name = 'Brightness';
-        this._brightnessSlider.add_style_class_name('nomon-island-slider');
-        this._tracker.connect(this._brightnessSlider, 'notify::value', () => {
-            if (this._syncingBrightness)
-                return;
-            onBrightnessChange?.(this._brightnessSlider.value);
-        });
-        this._brightnessGroup.add_child(this._brightnessSlider);
-
-        this._brightnessPctLabel = new St.Label({
-            style_class: 'nomon-island-quick-pct',
-            text: '0%',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._brightnessGroup.add_child(this._brightnessPctLabel);
-        this._controlsRow.add_child(this._brightnessGroup);
-
-        // Compact Bluetooth drawer toggle (auto-hidden when no adapter is present)
-        this._bluetoothToggleIcon = new St.Icon({
-            style_class: 'nomon-island-quick-icon nomon-island-bluetooth-toggle-icon',
-            icon_name: DEFAULT_BLUETOOTH_ICON,
-        });
-        this._bluetoothToggleBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-bluetooth-toggle-btn',
-            accessible_name: 'Show Bluetooth controls',
-            child: this._bluetoothToggleIcon,
+        this._micMuteBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-side-btn nomon-island-mic-mute-btn',
+            accessible_name: buildMicMuteAccessibleName({available: false, muted: true}),
+            child: this._micMuteIcon,
             reactive: false,
-            can_focus: false,
-            visible: false,
+            can_focus: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
-        this._tracker.connect(this._bluetoothToggleBtn, 'clicked', () => this._toggleBluetoothDrawer());
-        this._controlsRow.add_child(this._bluetoothToggleBtn);
-
-        // Compact Wi-Fi drawer toggle (auto-hidden when NetworkManager/wireless hardware is absent)
-        this._wifiToggleIcon = new St.Icon({
-            style_class: 'nomon-island-quick-icon nomon-island-wifi-toggle-icon',
-            icon_name: WIFI_OFFLINE_ICON,
+        this._tracker.connect(this._micMuteBtn, 'clicked', () => onToggleMicMute?.());
+        this._tracker.connect(this._micMuteBtn, 'button-press-event', (_actor, event) => {
+            if (event?.get_button?.() === 3 && this._inputs.length >= 2) {
+                this._toggleInputDrawer();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
         });
-        this._wifiToggleBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-wifi-toggle-btn',
-            accessible_name: 'Show Wi-Fi controls',
-            child: this._wifiToggleIcon,
-            reactive: false,
-            can_focus: false,
-            visible: false,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._tracker.connect(this._wifiToggleBtn, 'clicked', () => this._toggleWifiDrawer());
-        this._controlsRow.add_child(this._wifiToggleBtn);
-
-        // Compact Power Profile drawer toggle (auto-hidden when power-profiles-daemon is absent)
-        this._powerProfileToggleIcon = new St.Icon({
-            style_class: 'nomon-island-quick-icon nomon-island-power-profile-toggle-icon',
-            icon_name: DEFAULT_POWER_PROFILE_ICON,
-        });
-        this._powerProfileToggleBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-power-profile-toggle-btn',
-            accessible_name: 'Show power profiles',
-            child: this._powerProfileToggleIcon,
-            reactive: false,
-            can_focus: false,
-            visible: false,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._tracker.connect(this._powerProfileToggleBtn, 'clicked', () => this._togglePowerProfileDrawer());
-        this._controlsRow.add_child(this._powerProfileToggleBtn);
+        this._micGroup.add_child(this._micMuteBtn);
+        this._inputToggleBtn = this._micMuteBtn;
+        this._controlsRow.add_child(this._micGroup);
 
         this.actor.add_child(this._controlsRow);
 
-        // Collapsible inline audio output device list drawer directly beneath the volume row
+        // Collapsible inline audio output device list drawer directly beneath the audio row
         this._outputDrawer = new St.BoxLayout({
             style_class: 'nomon-island-audio-drawer',
             orientation: Clutter.Orientation.VERTICAL,
@@ -348,66 +297,7 @@ export class QuickControlsSectionView {
         });
         this.actor.add_child(this._outputDrawer);
 
-        // Compact microphone input row (auto-hidden when no valid audio input source exists)
-        this._micRow = new St.BoxLayout({
-            style_class: 'nomon-island-quick-controls-row nomon-island-mic-row',
-            x_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
-            visible: false,
-        });
-
-        this._micMuteIcon = new St.Icon({
-            style_class: 'nomon-island-quick-icon',
-            icon_name: MIC_MUTED_ICON,
-        });
-        this._micMuteBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-mic-mute-btn',
-            accessible_name: buildMicMuteAccessibleName({available: false, muted: true}),
-            child: this._micMuteIcon,
-            reactive: false,
-            can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._tracker.connect(this._micMuteBtn, 'clicked', () => onToggleMicMute?.());
-        this._micRow.add_child(this._micMuteBtn);
-
-        this._micSlider = new Slider(0);
-        this._micSlider.x_expand = true;
-        this._micSlider.y_align = Clutter.ActorAlign.CENTER;
-        this._micSlider.accessible_name = 'Microphone input level';
-        this._micSlider.add_style_class_name('nomon-island-slider');
-        this._tracker.connect(this._micSlider, 'notify::value', () => {
-            if (this._syncingMic)
-                return;
-            onMicLevelChange?.(this._micSlider.value);
-        });
-        this._micRow.add_child(this._micSlider);
-
-        this._micPctLabel = new St.Label({
-            style_class: 'nomon-island-quick-pct',
-            text: '0%',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._micRow.add_child(this._micPctLabel);
-
-        this._inputToggleIcon = new St.Icon({
-            style_class: 'nomon-island-quick-icon nomon-island-input-toggle-icon',
-            icon_name: DEFAULT_INPUT_ICON,
-        });
-        this._inputToggleBtn = new St.Button({
-            style_class: 'nomon-island-ctrl-btn nomon-island-quick-btn nomon-island-input-toggle-btn',
-            accessible_name: buildInputToggleAccessibleName({expanded: false}),
-            child: this._inputToggleIcon,
-            reactive: false,
-            can_focus: false,
-            visible: false,
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._tracker.connect(this._inputToggleBtn, 'clicked', () => this._toggleInputDrawer());
-        this._micRow.add_child(this._inputToggleBtn);
-        this.actor.add_child(this._micRow);
-
-        // Collapsible inline audio input device list drawer directly beneath the microphone row
+        // Collapsible inline audio input device list drawer directly beneath the audio row
         this._inputDrawer = new St.BoxLayout({
             style_class: 'nomon-island-audio-drawer nomon-island-input-drawer',
             orientation: Clutter.Orientation.VERTICAL,
@@ -415,6 +305,122 @@ export class QuickControlsSectionView {
             visible: false,
         });
         this.actor.add_child(this._inputDrawer);
+
+        // Brightness capsule slider + Night Light button on the right
+        this._brightnessRow = new St.BoxLayout({
+            style_class: 'nomon-island-quick-controls-row nomon-island-brightness-row',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        this._brightnessGroup = this._brightnessRow;
+
+        this._brightnessCapsule = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
+            style_class: 'nomon-island-capsule-slider-wrap',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._brightnessSlider = new Slider(0);
+        this._brightnessSlider.x_expand = true;
+        this._brightnessSlider.y_align = Clutter.ActorAlign.CENTER;
+        this._brightnessSlider.accessible_name = 'Brightness';
+        this._brightnessSlider.add_style_class_name('nomon-island-slider');
+        this._brightnessSlider.add_style_class_name('nomon-island-capsule-slider');
+        this._tracker.connect(this._brightnessSlider, 'notify::value', () => {
+            if (this._syncingBrightness)
+                return;
+            onBrightnessChange?.(this._brightnessSlider.value);
+        });
+        this._brightnessCapsule.add_child(this._brightnessSlider);
+
+        this._brightnessIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-quick-brightness-icon',
+            icon_name: DEFAULT_BRIGHTNESS_ICON,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._brightnessIconBin = new St.Bin({
+            style_class: 'nomon-island-capsule-icon-bin',
+            child: this._brightnessIcon,
+            x_expand: true,
+            x_align: Clutter.ActorAlign.START,
+            y_align: Clutter.ActorAlign.CENTER,
+            reactive: false,
+        });
+        this._brightnessCapsule.add_child(this._brightnessIconBin);
+        this._brightnessRow.add_child(this._brightnessCapsule);
+
+        this._nightLightIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-night-light-icon',
+            icon_name: NIGHT_LIGHT_ICON,
+        });
+        this._nightLightBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-side-btn nomon-island-night-light-btn',
+            accessible_name: 'Turn Night Light on',
+            child: this._nightLightIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._nightLightBtn, 'clicked', () => onToggleNightLight?.());
+        this._brightnessRow.add_child(this._nightLightBtn);
+        this.actor.add_child(this._brightnessRow);
+
+        // Header-mounted Bluetooth drawer toggle (inside ExpandedView's header capsule)
+        this._bluetoothToggleIcon = new St.Icon({
+            style_class: 'nomon-island-header-cap-icon nomon-island-bluetooth-toggle-icon',
+            icon_name: DEFAULT_BLUETOOTH_ICON,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._bluetoothToggleBtn = new St.Button({
+            style_class: 'nomon-island-header-cap-btn nomon-island-bluetooth-toggle-btn',
+            accessible_name: 'Show Bluetooth controls',
+            child: this._bluetoothToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._bluetoothToggleBtn, 'clicked', () => this._toggleBluetoothDrawer());
+
+        // Header-mounted Wi-Fi drawer toggle (inside ExpandedView's header capsule)
+        this._wifiToggleIcon = new St.Icon({
+            style_class: 'nomon-island-header-cap-icon nomon-island-wifi-toggle-icon',
+            icon_name: WIFI_OFFLINE_ICON,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._wifiToggleBtn = new St.Button({
+            style_class: 'nomon-island-header-cap-btn nomon-island-wifi-toggle-btn',
+            accessible_name: 'Show Wi-Fi controls',
+            child: this._wifiToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._wifiToggleBtn, 'clicked', () => this._toggleWifiDrawer());
+
+        // Header-mounted Power Profile drawer toggle (inside ExpandedView's header capsule)
+        this._powerProfileToggleIcon = new St.Icon({
+            style_class: 'nomon-island-header-cap-icon nomon-island-power-profile-toggle-icon',
+            icon_name: DEFAULT_POWER_PROFILE_ICON,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._powerProfileToggleBtn = new St.Button({
+            style_class: 'nomon-island-header-cap-btn nomon-island-power-profile-toggle-btn',
+            accessible_name: 'Show power profiles',
+            child: this._powerProfileToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._powerProfileToggleBtn, 'clicked', () => this._togglePowerProfileDrawer());
 
         // Collapsible inline Bluetooth power + paired-device drawer
         this._bluetoothDrawer = new St.BoxLayout({
@@ -444,6 +450,14 @@ export class QuickControlsSectionView {
         this.actor.add_child(this._powerProfileDrawer);
 
         this._syncLayout();
+    }
+
+    getHeaderActionButtons() {
+        return [
+            this._bluetoothToggleBtn,
+            this._wifiToggleBtn,
+            this._powerProfileToggleBtn,
+        ];
     }
 
     _disposeBluetoothDrawerItems() {
@@ -492,6 +506,7 @@ export class QuickControlsSectionView {
             this._bluetoothToggleBtn.remove_style_class_name('nomon-island-bluetooth-toggle-btn-active');
 
         this._syncBluetoothToggleAccessibleName();
+        this._syncLayout();
         this._onBluetoothDrawerChanged?.(this._bluetoothDrawerExpanded);
     }
 
@@ -506,6 +521,7 @@ export class QuickControlsSectionView {
             this._bluetoothToggleBtn.remove_style_class_name('nomon-island-bluetooth-toggle-btn-active');
             this._syncBluetoothToggleAccessibleName();
         }
+        this._syncLayout();
         if (notify)
             this._onBluetoothDrawerChanged?.(false);
         return true;
@@ -556,6 +572,7 @@ export class QuickControlsSectionView {
         this._wifiDrawer.visible = true;
         this._wifiToggleBtn.add_style_class_name('nomon-island-wifi-toggle-btn-active');
         this._syncWifiToggleAccessibleName();
+        this._syncLayout();
 
         if (this._wifiControlState.enabled)
             this._onRefreshWifi?.();
@@ -588,6 +605,7 @@ export class QuickControlsSectionView {
             this._wifiToggleBtn.remove_style_class_name('nomon-island-wifi-toggle-btn-active');
             this._syncWifiToggleAccessibleName();
         }
+        this._syncLayout();
         if (notify)
             this._onWifiDrawerChanged?.(false);
         return true;
@@ -867,6 +885,7 @@ export class QuickControlsSectionView {
             this._powerProfileToggleBtn.remove_style_class_name('nomon-island-power-profile-toggle-btn-active');
 
         this._syncPowerProfileToggleAccessibleName();
+        this._syncLayout();
         this._onPowerProfileDrawerChanged?.(this._powerProfileDrawerExpanded);
     }
 
@@ -881,6 +900,7 @@ export class QuickControlsSectionView {
             this._powerProfileToggleBtn.remove_style_class_name('nomon-island-power-profile-toggle-btn-active');
             this._syncPowerProfileToggleAccessibleName();
         }
+        this._syncLayout();
         if (notify)
             this._onPowerProfileDrawerChanged?.(false);
         return true;
@@ -1217,6 +1237,9 @@ export class QuickControlsSectionView {
 
         this._outputDrawerExpanded = !this._outputDrawerExpanded;
         this._outputDrawer.visible = this._outputDrawerExpanded;
+        this._outputToggleIcon.icon_name = this._outputDrawerExpanded
+            ? 'pan-up-symbolic'
+            : 'pan-down-symbolic';
         if (this._outputDrawerExpanded)
             this._outputToggleBtn.add_style_class_name('nomon-island-output-toggle-btn-active');
         else
@@ -1233,6 +1256,8 @@ export class QuickControlsSectionView {
         this._outputDrawerExpanded = false;
         if (!this._destroyed && isActorAlive(this._outputDrawer))
             this._outputDrawer.visible = false;
+        if (!this._destroyed && isActorAlive(this._outputToggleIcon))
+            this._outputToggleIcon.icon_name = 'pan-down-symbolic';
         if (!this._destroyed && isActorAlive(this._outputToggleBtn)) {
             this._outputToggleBtn.remove_style_class_name('nomon-island-output-toggle-btn-active');
             this._syncOutputToggleAccessibleName();
@@ -1313,12 +1338,22 @@ export class QuickControlsSectionView {
     }
 
     _syncInputToggleAccessibleName() {
-        if (!isActorAlive(this._inputToggleBtn))
+        if (!isActorAlive(this._micMuteBtn))
             return;
-        this._inputToggleBtn.accessible_name = buildInputToggleAccessibleName({
-            expanded: this._inputDrawerExpanded,
+        const base = buildMicMuteAccessibleName({
+            available: this._micAvailable,
+            muted: this._micMuted,
             activeInputName: this._activeInputName,
         });
+        if (this._inputs.length >= 2) {
+            const switcherHint = buildInputToggleAccessibleName({
+                expanded: this._inputDrawerExpanded,
+                activeInputName: this._activeInputName,
+            });
+            this._micMuteBtn.accessible_name = `${base} (Right-click: ${switcherHint})`;
+        } else {
+            this._micMuteBtn.accessible_name = base;
+        }
     }
 
     _toggleInputDrawer() {
@@ -1432,6 +1467,14 @@ export class QuickControlsSectionView {
         });
 
         const showMic = Boolean(layout.showVolume && this._micAvailable);
+        const hasAudioRow = Boolean(layout.showVolume || showMic);
+        const showNightLight = Boolean(this._nightLightAvailable);
+        const hasDisplayRow = Boolean(layout.showBrightness);
+        const anySystemDrawerOpen = Boolean(
+            this._bluetoothDrawerExpanded ||
+            this._wifiDrawerExpanded ||
+            this._powerProfileDrawerExpanded
+        );
 
         let drawerCollapsed = false;
         if (!layout.showVolume && this._outputDrawerExpanded)
@@ -1439,29 +1482,23 @@ export class QuickControlsSectionView {
         if (!showMic && this._inputDrawerExpanded)
             drawerCollapsed = this.collapseInputDrawer({notify: false}) || drawerCollapsed;
 
-        const visible = layout.visible ||
-            this._btControlState.hasAdapter ||
-            this._wifiControlState.available ||
-            this._powerProfileState.available;
+        const visible = hasAudioRow || hasDisplayRow || anySystemDrawerOpen;
         const changed =
             this.actor.visible !== visible ||
+            this._controlsRow.visible !== hasAudioRow ||
             this._volumeGroup.visible !== layout.showVolume ||
-            this._brightnessGroup.visible !== layout.showBrightness ||
-            this._micRow.visible !== showMic ||
-            this._splitMode !== layout.split ||
+            this._micGroup.visible !== showMic ||
+            this._brightnessRow.visible !== hasDisplayRow ||
+            this._nightLightBtn.visible !== (hasDisplayRow && showNightLight) ||
             drawerCollapsed;
 
+        this._controlsRow.visible = hasAudioRow;
         this._volumeGroup.visible = layout.showVolume;
-        this._brightnessGroup.visible = layout.showBrightness;
-        this._micRow.visible = showMic;
-        this._divider.visible = layout.split;
+        this._micGroup.visible = showMic;
+        this._brightnessRow.visible = hasDisplayRow;
+        this._nightLightBtn.visible = hasDisplayRow && showNightLight;
         this.actor.visible = visible;
-        this._splitMode = layout.split;
-
-        if (layout.split)
-            this.actor.add_style_class_name('nomon-island-quick-row-split');
-        else
-            this.actor.remove_style_class_name('nomon-island-quick-row-split');
+        this._splitMode = false;
 
         return changed;
     }
@@ -1496,7 +1533,7 @@ export class QuickControlsSectionView {
             : iconName === 'audio-volume-muted-symbolic'
                 ? 'Unmute audio'
                 : 'Mute audio';
-        this._pctLabel.text = `${percentage}%`;
+        this._slider.accessible_name = `Volume ${percentage}%`;
 
         this._syncingVolume = true;
         this._slider.value = level;
@@ -1510,7 +1547,9 @@ export class QuickControlsSectionView {
         this._activeOutputName = activeOutputName || '';
         this._activeOutputIcon = activeOutputIcon || DEFAULT_OUTPUT_ICON;
 
-        this._outputToggleIcon.icon_name = this._activeOutputIcon;
+        this._outputToggleIcon.icon_name = this._outputDrawerExpanded
+            ? 'pan-up-symbolic'
+            : 'pan-down-symbolic';
         this._outputToggleBtn.visible = hasMultiple;
         this._outputToggleBtn.reactive = hasMultiple;
         this._outputToggleBtn.can_focus = hasMultiple;
@@ -1530,25 +1569,18 @@ export class QuickControlsSectionView {
                 layoutChanged = true;
         }
 
-        // Synchronize microphone input row & input device switcher drawer
+        // Synchronize microphone mute button & input device switcher drawer
         const isMicAvailable = Boolean(micAvailable);
         const isMicMuted = Boolean(micMuted);
         this._micAvailable = isMicAvailable;
         this._micMuted = isMicMuted;
 
         this._micMuteBtn.reactive = isMicAvailable;
-        this._micSlider.reactive = isMicAvailable;
         this._micMuteIcon.icon_name = micIconName || MIC_MUTED_ICON;
         if (isMicMuted)
             this._micMuteBtn.add_style_class_name('nomon-island-mic-mute-btn-muted');
         else
             this._micMuteBtn.remove_style_class_name('nomon-island-mic-mute-btn-muted');
-
-        this._micPctLabel.text = `${micPercentage}%`;
-
-        this._syncingMic = true;
-        this._micSlider.value = micLevel;
-        this._syncingMic = false;
 
         const prevInputCount = this._inputs.length;
         const nextInputs = Array.isArray(inputs) ? inputs : [];
@@ -1558,15 +1590,6 @@ export class QuickControlsSectionView {
         this._activeInputName = activeInputName || '';
         this._activeInputIcon = activeInputIcon || DEFAULT_INPUT_ICON;
 
-        this._micMuteBtn.accessible_name = buildMicMuteAccessibleName({
-            available: isMicAvailable,
-            muted: isMicMuted,
-            activeInputName: this._activeInputName,
-        });
-        this._inputToggleIcon.icon_name = this._activeInputIcon;
-        this._inputToggleBtn.visible = hasMultipleInputs;
-        this._inputToggleBtn.reactive = hasMultipleInputs;
-        this._inputToggleBtn.can_focus = hasMultipleInputs;
         this._syncInputToggleAccessibleName();
 
         if (!hasMultipleInputs && this._inputDrawerExpanded)
@@ -1596,11 +1619,34 @@ export class QuickControlsSectionView {
         this._brightnessAvailable = isAvailable;
         this._brightnessSlider.reactive = isAvailable;
         this._brightnessIcon.icon_name = iconName || DEFAULT_BRIGHTNESS_ICON;
-        this._brightnessPctLabel.text = `${percentage}%`;
+        this._brightnessSlider.accessible_name = `Brightness ${percentage}%`;
 
         this._syncingBrightness = true;
         this._brightnessSlider.value = level;
         this._syncingBrightness = false;
+
+        return this._syncLayout();
+    }
+
+    updateNightLight({available = true, enabled = false} = {}) {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return false;
+
+        const isAvailable = Boolean(available);
+        const isEnabled = Boolean(isAvailable && enabled);
+        this._nightLightAvailable = isAvailable;
+        this._nightLightEnabled = isEnabled;
+
+        this._nightLightBtn.reactive = isAvailable;
+        this._nightLightBtn.can_focus = isAvailable;
+        this._nightLightBtn.accessible_name = isEnabled
+            ? 'Turn Night Light off'
+            : 'Turn Night Light on';
+
+        if (isEnabled)
+            this._nightLightBtn.add_style_class_name('nomon-island-night-light-btn-active');
+        else
+            this._nightLightBtn.remove_style_class_name('nomon-island-night-light-btn-active');
 
         return this._syncLayout();
     }
@@ -1622,9 +1668,11 @@ export class QuickControlsSectionView {
         if (this._destroyed || !isActorAlive(this.actor) || !this.actor.visible)
             return 0;
 
-        let fallback = FALLBACK_ROW_HEIGHT;
-        if (this._micRow.visible)
-            fallback += FALLBACK_MIC_ROW_HEIGHT;
+        let fallback = 0;
+        if (this._controlsRow.visible)
+            fallback += FALLBACK_ROW_HEIGHT;
+        if (this._brightnessRow.visible)
+            fallback += FALLBACK_BRIGHTNESS_ROW_HEIGHT;
 
         if (this._outputDrawerExpanded && this._outputDrawer.visible) {
             fallback += FALLBACK_DRAWER_HEADER_GAP +
@@ -1645,6 +1693,6 @@ export class QuickControlsSectionView {
             const ppRows = Math.max(1, this._powerProfiles.length) + degradedExtra;
             fallback += FALLBACK_DRAWER_HEADER_GAP + ppRows * FALLBACK_DRAWER_ITEM_HEIGHT;
         }
-        return measurePreferredHeight(this.actor, fallback, {forWidth});
+        return measurePreferredHeight(this.actor, Math.max(FALLBACK_ROW_HEIGHT, fallback), {forWidth});
     }
 }
