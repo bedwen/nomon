@@ -21,8 +21,12 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     OSD_DISPLAY_MODES,
+    OSD_DROPLET_CLOSED_STATE,
+    OSD_DROPLET_OPEN_STATE,
+    OSD_DROPLET_PHASES,
     computeDropletGeometry,
     resolveDropletDisplayState,
+    resolveDropletShowTransition,
 } from '../logic/osdDropletLogic.js';
 import {getScaleFactor, isActorAlive} from './viewUtils.js';
 
@@ -39,6 +43,8 @@ export class OsdDropletView {
         this._geometry = null;
         this._displayMode = OSD_DISPLAY_MODES.BAR;
         this._visible = false;
+        this._phase = OSD_DROPLET_PHASES.HIDDEN;
+        this._animGeneration = 0;
         this._hideTimerId = 0;
         this._destroyed = false;
 
@@ -275,7 +281,7 @@ export class OsdDropletView {
             this.hide({animate: false});
             return;
         }
-        if (this._visible)
+        if (this._visible || this._phase === OSD_DROPLET_PHASES.HIDING)
             this._applyGeometry(anchorRect);
     }
 
@@ -286,10 +292,11 @@ export class OsdDropletView {
         if (!this._applyGeometry(null))
             return;
 
-        const wasVisible = this._visible;
+        const previousPhase = this._phase;
+        const wasOnScreen = previousPhase !== OSD_DROPLET_PHASES.HIDDEN;
         const animate = this._animationsEnabled();
         const state = resolveDropletDisplayState(payload, {
-            wasVisible,
+            wasVisible: wasOnScreen,
             previousMode: this._displayMode,
             animationsEnabled: animate,
         });
@@ -336,31 +343,48 @@ export class OsdDropletView {
             }
         }
 
-        this._visible = true;
-        this._container.remove_all_transitions?.();
-        this._container.visible = true;
+        const transition = resolveDropletShowTransition({
+            phase: previousPhase,
+            animationsEnabled: animate,
+        });
 
-        if (!wasVisible) {
-            if (animate) {
-                this._container.opacity = 0;
-                this._container.scale_y = 0.25;
-                this._container.translation_y = -4;
-                this._container.ease({
-                    opacity: 255,
-                    scale_y: 1.0,
-                    translation_y: 0,
-                    duration: SHOW_DURATION_MS,
-                    mode: Clutter.AnimationMode.EASE_OUT_BACK,
-                });
-            } else {
-                this._container.opacity = 255;
-                this._container.scale_y = 1.0;
-                this._container.translation_y = 0;
-            }
-        } else {
-            this._container.opacity = 255;
-            this._container.scale_y = 1.0;
-            this._container.translation_y = 0;
+        this._visible = true;
+        this._phase = transition.nextPhase;
+
+        if (transition.cancelTransitions) {
+            this._animGeneration += 1;
+            this._container.remove_all_transitions?.();
+        }
+
+        if (transition.resetToClosedBeforeShow) {
+            this._container.opacity = OSD_DROPLET_CLOSED_STATE.opacity;
+            this._container.scale_y = OSD_DROPLET_CLOSED_STATE.scaleY;
+            this._container.translation_y = OSD_DROPLET_CLOSED_STATE.translationY;
+        } else if (transition.snapToOpen) {
+            this._container.opacity = OSD_DROPLET_OPEN_STATE.opacity;
+            this._container.scale_y = OSD_DROPLET_OPEN_STATE.scaleY;
+            this._container.translation_y = OSD_DROPLET_OPEN_STATE.translationY;
+        }
+
+        if (transition.invalidateCanvasBeforeShow)
+            this._bgCanvas?.queue_repaint();
+
+        if (!this._container.visible)
+            this._container.visible = true;
+
+        if (transition.startShowAnimation) {
+            const gen = ++this._animGeneration;
+            this._container.ease({
+                opacity: OSD_DROPLET_OPEN_STATE.opacity,
+                scale_y: OSD_DROPLET_OPEN_STATE.scaleY,
+                translation_y: OSD_DROPLET_OPEN_STATE.translationY,
+                duration: SHOW_DURATION_MS,
+                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                onComplete: () => {
+                    if (this._animGeneration === gen && this._isAlive() && this._visible)
+                        this._phase = OSD_DROPLET_PHASES.OPEN;
+                },
+            });
         }
 
         this._cancelHideTimer();
@@ -373,38 +397,47 @@ export class OsdDropletView {
 
     hide({animate = true} = {}) {
         this._cancelHideTimer();
-        if (!this._isAlive() || !this._visible)
+        if (!this._isAlive() || this._phase === OSD_DROPLET_PHASES.HIDDEN)
+            return;
+        if (this._phase === OSD_DROPLET_PHASES.HIDING && animate)
             return;
 
         this._visible = false;
+        const gen = ++this._animGeneration;
         this._container.remove_all_transitions?.();
 
         if (animate && this._animationsEnabled()) {
+            this._phase = OSD_DROPLET_PHASES.HIDING;
             this._container.ease({
-                opacity: 0,
-                scale_y: 0.25,
-                translation_y: -4,
+                opacity: OSD_DROPLET_CLOSED_STATE.opacity,
+                scale_y: OSD_DROPLET_CLOSED_STATE.scaleY,
+                translation_y: OSD_DROPLET_CLOSED_STATE.translationY,
                 duration: HIDE_DURATION_MS,
                 mode: Clutter.AnimationMode.EASE_IN_QUAD,
                 onComplete: () => {
-                    if (this._isAlive() && !this._visible) {
+                    if (this._animGeneration === gen && this._isAlive() && !this._visible) {
+                        this._phase = OSD_DROPLET_PHASES.HIDDEN;
                         this._container.visible = false;
-                        this._container.scale_y = 1.0;
-                        this._container.translation_y = 0;
+                        this._container.opacity = OSD_DROPLET_CLOSED_STATE.opacity;
+                        this._container.scale_y = OSD_DROPLET_OPEN_STATE.scaleY;
+                        this._container.translation_y = OSD_DROPLET_OPEN_STATE.translationY;
                     }
                 },
             });
         } else {
-            this._container.opacity = 0;
-            this._container.scale_y = 1.0;
-            this._container.translation_y = 0;
+            this._phase = OSD_DROPLET_PHASES.HIDDEN;
             this._container.visible = false;
+            this._container.opacity = OSD_DROPLET_CLOSED_STATE.opacity;
+            this._container.scale_y = OSD_DROPLET_OPEN_STATE.scaleY;
+            this._container.translation_y = OSD_DROPLET_OPEN_STATE.translationY;
         }
     }
 
     destroy() {
         this._cancelHideTimer();
+        this._animGeneration += 1;
         this._visible = false;
+        this._phase = OSD_DROPLET_PHASES.HIDDEN;
         if (!this._container)
             return;
 
