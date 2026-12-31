@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-31",
+    "title": "Manager",
+    "description": "Touchpad backup imports now detect and exclude custom commands across all gesture action settings by default until explicitly approved.",
+    "pr": 172
+  },
+  {
+    "date": "2026-12-31",
     "title": "File",
     "description": "Export pages from a PDF document directly into numbered PNG or JPG images inside a dedicated subfolder, completely offline.",
     "pr": 170

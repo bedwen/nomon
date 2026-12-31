@@ -37,6 +37,11 @@ export const TOUCHPAD_EXTENSION_UUID = 'touchpad@nomon.local';
 export const TOUCHPAD_CUSTOM_COMMAND_PREFIX = 'cmd:';
 export const TOUCHPAD_DIRECT_COMMAND_KEYS = Object.freeze(new Set([
     'layer2-swipe-up-action',
+    'layer2-swipe-down-action',
+    'layer2-four-finger-swipe-up-action',
+    'layer2-four-finger-swipe-down-action',
+    'layer2-pinch-in-action',
+    'layer2-pinch-out-action',
     'left-edge-click-action',
     'right-edge-click-action',
     'top-edge-click-action',
@@ -259,6 +264,55 @@ export function inspectTouchpadSettingForCommands(
             };
         }
 
+        return {detected, skip: false, value: incomingValue};
+    }
+
+    if (typeof incomingValue === 'string') {
+        if (isCustomCommandAction(incomingValue)) {
+            detected.push({
+                uuid,
+                key,
+                location: key,
+                command: extractCommandString(incomingValue),
+                rawValue: incomingValue,
+            });
+            if (!includeCustomCommands) {
+                return {
+                    detected,
+                    skip: true,
+                    skipReason: 'Custom command (cmd:) excluded by default.',
+                    invalidType: false,
+                    blockedCustomCommand: true,
+                    value: incomingValue,
+                };
+            }
+        }
+        return {detected, skip: false, value: incomingValue};
+    }
+
+    if (Array.isArray(incomingValue)) {
+        for (let i = 0; i < incomingValue.length; i++) {
+            const item = incomingValue[i];
+            if (isCustomCommandAction(item)) {
+                detected.push({
+                    uuid,
+                    key,
+                    location: `${key}[${i}]`,
+                    command: extractCommandString(item),
+                    rawValue: item,
+                });
+            }
+        }
+        if (detected.length > 0 && !includeCustomCommands) {
+            return {
+                detected,
+                skip: true,
+                skipReason: 'Custom command (cmd:) excluded by default.',
+                invalidType: false,
+                blockedCustomCommand: true,
+                value: incomingValue,
+            };
+        }
         return {detected, skip: false, value: incomingValue};
     }
 
