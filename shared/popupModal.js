@@ -259,10 +259,11 @@ export function areAnimationsEnabled(St) {
  * @param {number} [options.openScale=0.90]
  * @param {number} [options.duration=180]
  * @param {number|null} [options.mode=null]
+ * @param {(() => void)|null} [options.onComplete=null]
  */
 export function animatePopupOpen(
     actor,
-    {St = null, Clutter = null, openScale = 0.90, duration = 180, mode = null} = {}
+    {St = null, Clutter = null, openScale = 0.90, duration = 180, mode = null, onComplete = null} = {}
 ) {
     if (!actor)
         return;
@@ -273,16 +274,21 @@ export function animatePopupOpen(
     if (areAnimationsEnabled(St) && typeof actor.ease === 'function') {
         actor.opacity = 0;
         actor.set_scale?.(openScale, openScale);
-        actor.ease({
+        const easeParams = {
             opacity: 255,
             scale_x: 1,
             scale_y: 1,
             duration,
             mode: mode ?? Clutter?.AnimationMode?.EASE_OUT_EXPO,
-        });
+        };
+        if (typeof onComplete === 'function')
+            easeParams.onComplete = () => onComplete();
+        actor.ease(easeParams);
     } else {
         actor.opacity = 255;
         actor.set_scale?.(1, 1);
+        if (typeof onComplete === 'function')
+            onComplete();
     }
 }
 

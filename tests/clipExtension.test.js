@@ -5,6 +5,7 @@
  * architectural boundary enforcement under extensions/clip/.
  */
 
+import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
@@ -18,6 +19,7 @@ import {
 
 import {listDirectory, readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {animatePopupOpen} from '../shared/popupModal.js';
 import {ClipStorageService} from '../extensions/clip/services/clipStorageService.js';
 import {
     DEFAULT_FULL_PREVIEW_MAX_CHARS,
@@ -72,11 +74,19 @@ import {
 } from '../extensions/clip/logic/privacyFilter.js';
 import {
     KIND_ICONS,
+    THUMBNAIL_MAX_SIZE,
     buildImageThumbnailStyle,
+    isValidImageFilename,
     isValidLocalImagePath,
     resolveItemPreviewModel,
+    resolveThumbnailPath,
     sanitizeCssUrl,
 } from '../extensions/clip/logic/imagePreview.js';
+import {
+    computeRowReconciliationPlan,
+    computeRowSignature,
+    shouldResetScrollPosition,
+} from '../extensions/clip/logic/rowReconciler.js';
 import {
     AUTO_PASTE_STATUS_KEY,
     DEFAULT_AUTO_PASTE_SUBTITLE,
@@ -2794,5 +2804,343 @@ describe('Nomon Clip - Color Format Quick Actions (colorFormatLogic)', () => {
         // Verify URL quick actions were NOT added (scope isolation)
         assert(!logicFiles.includes('urlActionLogic.js'), 'urlActionLogic.js must not exist');
         assert(!viewSrc.includes('launch_default_for_uri'), 'clipPaletteView must not launch URIs');
+    });
+});
+
+describe('Nomon Clip - Pre-Generated Thumbnails, Deferred Hydration & Keyed Row Reconciliation', () => {
+    function createTestPngBytes(width, height) {
+        const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, true, 8, width, height);
+        pixbuf.fill(0x3366ccff);
+        const [ok, buf] = pixbuf.save_to_bufferv('png', [], []);
+        assertEqual(ok, true, 'Test PNG encoding must succeed');
+        return new GLib.Bytes(buf);
+    }
+
+    function removeRecursiveSync(dirPath) {
+        const file = Gio.File.new_for_path(dirPath);
+        try {
+            const info = file.query_info(
+                'standard::type,standard::is-symlink',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            if (!info.get_is_symlink() && info.get_file_type() === Gio.FileType.DIRECTORY) {
+                const enumerator = file.enumerate_children(
+                    'standard::name',
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                    null
+                );
+                let child;
+                while ((child = enumerator.next_file(null)) !== null)
+                    removeRecursiveSync(GLib.build_filenamev([dirPath, child.get_name()]));
+                enumerator.close(null);
+            }
+            file.delete(null);
+        } catch {
+            // Ignore missing entries
+        }
+    }
+
+    test('resolveThumbnailPath and resolveItemPreviewModel prefer thumbnail paths and sanitize file:// URIs', () => {
+        assertEqual(THUMBNAIL_MAX_SIZE, 68);
+        assertEqual(isValidImageFilename('abc123.png'), true);
+        assertEqual(isValidImageFilename('../evil.png'), false);
+        assertEqual(isValidImageFilename('sub/a.png'), false);
+        assertEqual(isValidImageFilename('a\\b.png'), false);
+        assertEqual(isValidImageFilename('a\0b.png'), false);
+        assertEqual(isValidImageFilename(''), false);
+
+        const resolved = resolveThumbnailPath('shot.png', {
+            resolveThumbPath: f => `/home/user/.local/share/nomon-clip/thumbs/${f}`,
+            resolveImagePath: f => `/home/user/.local/share/nomon-clip/images/${f}`,
+        });
+        assertDeepEqual(resolved, {
+            path: '/home/user/.local/share/nomon-clip/thumbs/shot.png',
+            thumbPath: '/home/user/.local/share/nomon-clip/thumbs/shot.png',
+            fullPath: '/home/user/.local/share/nomon-clip/images/shot.png',
+            isThumbnail: true,
+        });
+
+        const fallback = resolveThumbnailPath('shot.png', {
+            resolveThumbPath: () => null,
+            resolveImagePath: f => `/home/user/.local/share/nomon-clip/images/${f}`,
+        });
+        assertEqual(fallback.path, '/home/user/.local/share/nomon-clip/images/shot.png');
+        assertEqual(fallback.isThumbnail, false);
+
+        const invalid = resolveThumbnailPath('../escape.png', {
+            resolveThumbPath: f => `/tmp/thumbs/${f}`,
+        });
+        assertEqual(invalid.path, null);
+        assertEqual(invalid.isThumbnail, false);
+
+        const preview = resolveItemPreviewModel(
+            {kind: 'image', imageFile: 'clip (1).png'},
+            {
+                resolveThumbPath: f => `/tmp/nomon-clip/thumbs/${f}`,
+                resolveImagePath: f => `/tmp/nomon-clip/images/${f}`,
+                pathToFileUri: p => `file://${encodeURI(p)}`,
+            }
+        );
+        assertEqual(preview.type, 'image');
+        assertEqual(preview.isThumbnail, true);
+        assertEqual(preview.imagePath, '/tmp/nomon-clip/thumbs/clip (1).png');
+        assertEqual(
+            preview.style,
+            'background-image: url("file:///tmp/nomon-clip/thumbs/clip%20%281%29.png");'
+        );
+    });
+
+    test('ClipStorageService generates 68x68 PNG thumbnails with 0700/0600 permissions, lazy legacy generation, and orphan cleanup', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-clip-thumbs-XXXXXX');
+        try {
+            const storage = new ClipStorageService({baseDir: tmpRoot});
+            const largePng = createTestPngBytes(320, 160);
+
+            // 1. Capture-time saveImageBytes + saveThumbnailFromBytes
+            const savedName = await storage.saveImageBytes('hero.png', largePng);
+            assertEqual(savedName, 'hero.png');
+            const thumbPath = await storage.saveThumbnailFromBytes('hero.png', largePng);
+            assertEqual(thumbPath, storage.getThumbPath('hero.png'));
+
+            // Verify 0700 dir and 0600 file permissions
+            const thumbsDirInfo = Gio.File.new_for_path(storage.thumbsDir).query_info(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            assertEqual(thumbsDirInfo.get_attribute_uint32('unix::mode') & 0o777, 0o700,
+                'thumbs/ directory must have 0700 permissions');
+
+            const thumbFileInfo = Gio.File.new_for_path(thumbPath).query_info(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            assertEqual(thumbFileInfo.get_attribute_uint32('unix::mode') & 0o777, 0o600,
+                'thumbnail PNG file must have 0600 permissions');
+
+            // Verify thumbnail dimensions are <= 68x68 with preserved aspect ratio (320x160 -> 68x34)
+            const thumbPixbuf = GdkPixbuf.Pixbuf.new_from_file(thumbPath);
+            assert(thumbPixbuf.get_width() <= 68 && thumbPixbuf.get_height() <= 68,
+                'Thumbnail dimensions must be at most 68x68px');
+            assertEqual(thumbPixbuf.get_width(), 68);
+            assertEqual(thumbPixbuf.get_height(), 34);
+
+            // Verify full-resolution original in images/ is untouched
+            const origPixbuf = GdkPixbuf.Pixbuf.new_from_file(storage.getImagePath('hero.png'));
+            assertEqual(origPixbuf.get_width(), 320);
+            assertEqual(origPixbuf.get_height(), 160);
+
+            // 2. Lazy on-demand ensureThumbnail for legacy entry missing thumbs/<hash>.png
+            const legacyPng = createTestPngBytes(120, 240);
+            await storage.saveImageBytes('legacy.png', legacyPng);
+            assertEqual(GLib.file_test(storage.getThumbPath('legacy.png'), GLib.FileTest.EXISTS), false);
+
+            const [ensuredA, ensuredB] = await Promise.all([
+                storage.ensureThumbnail('legacy.png'),
+                storage.ensureThumbnail('legacy.png'),
+            ]);
+            assertEqual(ensuredA, storage.getThumbPath('legacy.png'));
+            assertEqual(ensuredB, storage.getThumbPath('legacy.png'));
+            const legacyThumb = GdkPixbuf.Pixbuf.new_from_file(ensuredA);
+            assertEqual(legacyThumb.get_width(), 34);
+            assertEqual(legacyThumb.get_height(), 68);
+
+            // 3. Safe null fallback on corrupt PNG and missing file
+            await storage.saveImageBytes('corrupt.png', new GLib.Bytes(new Uint8Array([1, 2, 3, 4])));
+            assertEqual(await storage.ensureThumbnail('corrupt.png'), null);
+            assertEqual(await storage.ensureThumbnail('does-not-exist.png'), null);
+
+            // 4. deleteImages removes both images/ and thumbs/ files
+            const deleted = await storage.deleteImages(['hero.png']);
+            assertDeepEqual(deleted, ['hero.png']);
+            assertEqual(GLib.file_test(storage.getImagePath('hero.png'), GLib.FileTest.EXISTS), false);
+            assertEqual(GLib.file_test(storage.getThumbPath('hero.png'), GLib.FileTest.EXISTS), false);
+
+            // 5. cleanupOrphanImages removes orphans in both images/ and thumbs/ (including thumbs-only orphans)
+            await storage.saveThumbnailFromBytes('orphan-thumb-only.png', legacyPng);
+            const activeItems = [{id: '1', kind: 'image', imageFile: 'legacy.png'}];
+            const cleaned = await storage.cleanupOrphanImages(activeItems);
+            assert(cleaned.includes('corrupt.png'), 'cleanupOrphanImages must remove orphan in images/');
+            assert(cleaned.includes('orphan-thumb-only.png'), 'cleanupOrphanImages must remove orphan in thumbs/');
+            assertEqual(GLib.file_test(storage.getImagePath('legacy.png'), GLib.FileTest.EXISTS), true);
+            assertEqual(GLib.file_test(storage.getThumbPath('legacy.png'), GLib.FileTest.EXISTS), true);
+            assertEqual(GLib.file_test(storage.getThumbPath('orphan-thumb-only.png'), GLib.FileTest.EXISTS), false);
+
+            // 6. Symlinked thumbs/ directory is refused cleanly
+            const symlinkRoot = GLib.build_filenamev([tmpRoot, 'symlink-thumbs-test']);
+            const victimDir = GLib.build_filenamev([tmpRoot, 'victim-thumbs']);
+            GLib.mkdir_with_parents(symlinkRoot, 0o700);
+            GLib.mkdir_with_parents(victimDir, 0o700);
+            Gio.File.new_for_path(GLib.build_filenamev([symlinkRoot, 'thumbs']))
+                .make_symbolic_link(victimDir, null);
+            const symlinkStorage = new ClipStorageService({baseDir: symlinkRoot});
+            let rejected = false;
+            try {
+                await symlinkStorage.saveThumbnailFromBytes('x.png', legacyPng);
+            } catch {
+                rejected = true;
+            }
+            assertEqual(rejected, true, 'saveThumbnailFromBytes must refuse symlinked thumbs/ directory');
+            assertEqual(GLib.file_test(GLib.build_filenamev([victimDir, 'x.png']), GLib.FileTest.EXISTS), false);
+        } finally {
+            removeRecursiveSync(tmpRoot);
+        }
+    });
+
+    test('rowReconciler reuses unchanged rows, tracks moves/updates/removals, and resets scroll only on tab or query change', () => {
+        const itemA = {id: 'a', kind: 'image', preview: 'Image 1', imageFile: 'a.png', pinned: false, byteSize: 2048};
+        const itemB = {id: 'b', kind: 'text', preview: 'Hello', pinned: false, byteSize: 5};
+        const itemC = {id: 'c', kind: 'url', preview: 'https://gnome.org', host: 'gnome.org', pinned: false, byteSize: 17};
+
+        // Initial render creates all 3 rows
+        const initialPlan = computeRowReconciliationPlan([], [itemA, itemB, itemC]);
+        assertDeepEqual(initialPlan.removedIds, []);
+        assertDeepEqual(initialPlan.operations.map(op => op.action), ['create', 'create', 'create']);
+
+        const mountedRows = initialPlan.operations.map(op => ({
+            id: op.id,
+            kind: op.item.kind,
+            signature: op.signature,
+        }));
+
+        // Pinning itemC moves it to index 0; itemA and itemB are reused (not recreated!)
+        const pinnedC = {...itemC, pinned: true};
+        const pinPlan = computeRowReconciliationPlan(mountedRows, [pinnedC, itemA, itemB]);
+        assertDeepEqual(pinPlan.removedIds, []);
+        assertDeepEqual(pinPlan.operations.map(op => ({id: op.id, action: op.action, moved: op.moved})), [
+            {id: 'c', action: 'reuse', moved: true},
+            {id: 'a', action: 'reuse', moved: true},
+            {id: 'b', action: 'reuse', moved: true},
+        ]);
+        assertEqual(pinPlan.operations[0].changed, true, 'Pinned item signature must change');
+
+        // Deleting itemB removes only 'b' and reuses 'c' and 'a' without moving them
+        const mountedAfterPin = pinPlan.operations.map(op => ({
+            id: op.id,
+            kind: op.item.kind,
+            signature: op.signature,
+        }));
+        const deletePlan = computeRowReconciliationPlan(mountedAfterPin, [pinnedC, itemA]);
+        assertDeepEqual(deletePlan.removedIds, ['b']);
+        assertDeepEqual(deletePlan.operations.map(op => ({
+            id: op.id,
+            action: op.action,
+            changed: op.changed,
+            moved: op.moved,
+        })), [
+            {id: 'c', action: 'reuse', changed: false, moved: false},
+            {id: 'a', action: 'reuse', changed: false, moved: false},
+        ]);
+
+        // Kind change (e.g. text edited into color) triggers recreate for that row only
+        const kindChangePlan = computeRowReconciliationPlan(
+            [{id: 'b', kind: 'text', signature: computeRowSignature(itemB, 0)}],
+            [{...itemB, kind: 'color', colorValue: '#ff0000'}]
+        );
+        assertEqual(kindChangePlan.operations[0].action, 'create');
+        assertEqual(kindChangePlan.operations[0].kindChanged, true);
+
+        // Scroll reset rules
+        assertEqual(shouldResetScrollPosition(null, {query: '', tab: 'all'}), true);
+        assertEqual(shouldResetScrollPosition({query: '', tab: 'all'}, {query: '', tab: 'all'}), false);
+        assertEqual(shouldResetScrollPosition({query: 'foo', tab: 'all'}, {query: 'foo', tab: 'all'}), false);
+        assertEqual(shouldResetScrollPosition({query: '', tab: 'all'}, {query: 'a', tab: 'all'}), true);
+        assertEqual(shouldResetScrollPosition({query: '', tab: 'all'}, {query: '', tab: 'pinned'}), true);
+    });
+
+    test('animatePopupOpen defers onComplete until transition ends when animations are enabled and fires immediately when disabled', () => {
+        // 1. Animations enabled: onComplete is passed to actor.ease and NOT invoked synchronously
+        let easeOptions = null;
+        let completedCount = 0;
+        const animatedActor = {
+            opacity: 0,
+            remove_all_transitions() {},
+            show() {},
+            set_scale() {},
+            ease(opts) {
+                easeOptions = opts;
+            },
+        };
+        const enabledSt = {Settings: {get: () => ({enable_animations: true})}};
+        animatePopupOpen(animatedActor, {
+            St: enabledSt,
+            duration: 180,
+            onComplete: () => {
+                completedCount++;
+            },
+        });
+        assertEqual(completedCount, 0, 'onComplete must not run before ease transition completes');
+        assertEqual(typeof easeOptions?.onComplete, 'function', 'actor.ease must receive onComplete callback');
+        easeOptions.onComplete();
+        assertEqual(completedCount, 1, 'onComplete must run once ease transition finishes');
+
+        // 2. Animations disabled: onComplete fires immediately so hydration starts on first idle cycle
+        let disabledCompleted = 0;
+        const staticActor = {
+            opacity: 0,
+            remove_all_transitions() {},
+            show() {},
+            set_scale() {},
+            ease() {
+                throw new Error('ease should not be called when animations are disabled');
+            },
+        };
+        const disabledSt = {Settings: {get: () => ({enable_animations: false})}};
+        animatePopupOpen(staticActor, {
+            St: disabledSt,
+            duration: 180,
+            onComplete: () => {
+                disabledCompleted++;
+            },
+        });
+        assertEqual(disabledCompleted, 1, 'onComplete must fire immediately when animations are disabled');
+    });
+
+    test('ClipPaletteView, ClipController, extension.js, and ClipboardMonitorService uphold thumbnail and keyed reconciliation contracts', async () => {
+        const [viewSrc, ctrlSrc, extSrc, monitorSrc] = await Promise.all([
+            readTextFile('extensions/clip/ui/clipPaletteView.js'),
+            readTextFile('extensions/clip/ui/clipController.js'),
+            readTextFile('extensions/clip/extension.js'),
+            readTextFile('extensions/clip/services/clipboardMonitorService.js'),
+        ]);
+
+        // Deferred hydration guarded by _openTransitionActive and animatePopupOpen onComplete
+        assert(
+            viewSrc.includes('this._openTransitionActive = true;') &&
+            viewSrc.includes('onComplete: () => {') &&
+            viewSrc.includes('if (this._openTransitionActive || this._thumbHydrationScheduled'),
+            'ClipPaletteView must defer thumbnail hydration until animatePopupOpen completes'
+        );
+
+        // Keyed reconciliation with per-row ResourceTracker child scopes and scroll preservation
+        assert(
+            viewSrc.includes('computeRowReconciliationPlan(') &&
+            viewSrc.includes('shouldResetScrollPosition(') &&
+            viewSrc.includes('this._ensureRowScope().createScope()') &&
+            viewSrc.includes('rowScope.createCancellable()') &&
+            viewSrc.includes('set_child_at_index(') &&
+            !viewSrc.includes('this._listBox.destroy_all_children()'),
+            'ClipPaletteView must use keyed in-place reconciliation instead of destroy_all_children()'
+        );
+
+        // Strict architectural boundary: callbacks injected from extension.js -> ClipController -> ClipPaletteView
+        assert(
+            extSrc.includes('resolveThumbPath: imageFile => storage.getThumbPath(imageFile)') &&
+            extSrc.includes('ensureThumbnail: (imageFile, cancellable) => storage.ensureThumbnail('),
+            'extension.js must inject resolveThumbPath and ensureThumbnail into ClipController'
+        );
+        assert(
+            ctrlSrc.includes('resolveThumbPath:') && ctrlSrc.includes('ensureThumbnail:'),
+            'ClipController must forward resolveThumbPath and ensureThumbnail to ClipPaletteView'
+        );
+
+        // Capture-time thumbnail generation respects persist-history and incognito-mode
+        assert(
+            monitorSrc.includes('if (persistHistory && !incognito)') &&
+            monitorSrc.includes('saveThumbnailFromBytes'),
+            'ClipboardMonitorService must generate thumbnails only when persist-history is enabled and incognito is off'
+        );
     });
 });
