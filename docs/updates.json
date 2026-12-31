@@ -32,7 +32,7 @@
   {
     "date": "2026-12-31",
     "title": "Clip",
-    "description": "Added Copy HEX, Copy RGB, and Copy HSL quick action buttons to the Clip preview panel for copied color values, with instant clipboard confirmation.",
+    "description": "Added Copy HEX, Copy RGB, and Copy HSL quick action buttons to the Clip preview panel for copied color values, with instant clipboard confirmation. Clipboard image previews now use pre-generated thumbnails that load smoothly after the palette opens, and pinning, deleting, or capturing new items updates the list in place without losing your scroll position.",
     "pr": 169
   },
   {
