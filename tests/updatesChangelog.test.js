@@ -539,6 +539,7 @@ describe('Updates Changelog — Internal-Only Path Filter', () => {
         assertEqual(isInternalOnlyChange(['tests/focus.test.js']), true);
         assertEqual(isInternalOnlyChange(['scripts/check.sh', '.github/workflows/ci.yml']), true);
         assertEqual(isInternalOnlyChange(['docs/updates.json']), true);
+        assertEqual(isInternalOnlyChange(['docs/updates-archive.json']), true);
         assertEqual(isInternalOnlyChange(['./tests/a.js', 'scripts/b.sh', 'docs/c.md']), true);
     });
 
@@ -624,6 +625,93 @@ describe('Updates Changelog — Internal-Only Path Filter', () => {
             const finalPayload = JSON.parse(new TextDecoder('utf-8').decode(finalBytes));
             assertEqual(finalPayload.totalCount, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
             assertEqual(finalPayload.entries.length, 1, 'Blank website PR and docs/updates.json-only PR must not add entries');
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('CLI --apply skips docs/updates-archive.json-only PRs and writes valid compact split files when >12 entries', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-changelog-split-XXXXXX');
+        const scriptPath = GLib.build_filenamev([ROOT_DIR, 'scripts', 'update-changelog.mjs']);
+        const updatesPath = GLib.build_filenamev([tmpDir, 'updates.json']);
+        const archivePath = GLib.build_filenamev([tmpDir, 'updates-archive.json']);
+        const bodyPath = GLib.build_filenamev([tmpDir, 'body.txt']);
+        const filesPath = GLib.build_filenamev([tmpDir, 'files.txt']);
+
+        try {
+            const seedEntries = [];
+            for (let i = 0; i < UPDATES_RECENT_LIMIT; i++) {
+                const day = String(20 - i).padStart(2, '0');
+                seedEntries.push({
+                    date: `2026-12-${day}`,
+                    title: 'Island',
+                    description: `Seeded changelog entry ${i + 1} with user-facing details.`,
+                    pr: 800 - i,
+                });
+            }
+            writeTmpFile(updatesPath, `${JSON.stringify({
+                totalCount: seedEntries.length,
+                entries: seedEntries,
+            })}\n`);
+
+            // 1. docs/updates-archive.json-only PR even with Release Note -> skipped as internal-only
+            writeTmpFile(bodyPath, '## Release Note\nTitle: Website\nDescription: Should never be applied for archive-only PRs.\n');
+            writeTmpFile(filesPath, 'docs/updates-archive.json\n');
+            const applyArchiveOnly = await execCommand([
+                'node',
+                scriptPath,
+                '--apply',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-25',
+                '--pr-number=910',
+                '--pr-title=docs: update archive',
+                `--pr-body-file=${bodyPath}`,
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(applyArchiveOnly.ok, true, `Expected docs/updates-archive.json-only PR to exit 0: ${applyArchiveOnly.stderr}`);
+            assert(applyArchiveOnly.stdout.includes('[SKIP]'), `Expected [SKIP] for docs/updates-archive.json-only PR: ${applyArchiveOnly.stdout}`);
+            assertEqual(Gio.File.new_for_path(archivePath).query_exists(null), false, 'Skipped archive-only PR must not create archive file');
+
+            // 2. Adding a 13th entry splits into compact summary updates.json + updates-archive.json
+            writeTmpFile(bodyPath, '## Release Note\nTitle: Website\nDescription: Added lazy archive loading for older changelog entries.\n');
+            writeTmpFile(filesPath, 'docs/index.html\ndocs/js/updatesPanel.js\n');
+            const applySplit = await execCommand([
+                'node',
+                scriptPath,
+                '--apply',
+                `--updates=${updatesPath}`,
+                '--date=2026-12-25',
+                '--pr-number=911',
+                '--pr-title=feat(site): lazy-load archive',
+                `--pr-body-file=${bodyPath}`,
+                `--files-file=${filesPath}`,
+            ]);
+            assertEqual(applySplit.ok, true, `Expected split --apply to succeed: ${applySplit.stderr}`);
+
+            const [, summaryBytes] = Gio.File.new_for_path(updatesPath).load_contents(null);
+            const summaryRaw = new TextDecoder('utf-8').decode(summaryBytes);
+            const summary = JSON.parse(summaryRaw);
+            assertEqual(summaryRaw.trim().includes('\n'), false, 'CLI --apply must write compact minified updates.json');
+            assertEqual(summary.totalCount, UPDATES_RECENT_LIMIT + 1);
+            assertEqual(summary.archiveUrl, './updates-archive.json');
+            assertEqual(summary.entries.length, UPDATES_RECENT_LIMIT);
+            assertEqual(summary.entries[0].title, 'Website');
+            assertEqual(summary.entries[0].pr, 911);
+
+            const archiveFile = Gio.File.new_for_path(archivePath);
+            assert(archiveFile.query_exists(null), 'CLI --apply must write updates-archive.json when >12 entries');
+            const [, archiveBytes] = archiveFile.load_contents(null);
+            const archiveRaw = new TextDecoder('utf-8').decode(archiveBytes);
+            const archive = JSON.parse(archiveRaw);
+            assertEqual(archiveRaw.trim().includes('\n'), false, 'CLI --apply must write compact minified updates-archive.json');
+            assert(Array.isArray(archive) && archive.length === 1, 'Expected 1 archived entry when 13 total entries exist');
+            assertEqual(archive[0].pr, 800 - (UPDATES_RECENT_LIMIT - 1));
+
+            // 3. Both generated files must pass CLI --validate
+            const validateSummary = await execCommand(['node', scriptPath, '--validate', updatesPath]);
+            assertEqual(validateSummary.ok, true, `Generated summary updates.json failed --validate: ${validateSummary.stderr}`);
+            const validateArchive = await execCommand(['node', scriptPath, '--validate', archivePath]);
+            assertEqual(validateArchive.ok, true, `Generated updates-archive.json failed --validate: ${validateArchive.stderr}`);
         } finally {
             removeDirRecursive(tmpDir);
         }
