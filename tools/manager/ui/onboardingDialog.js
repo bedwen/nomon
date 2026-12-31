@@ -131,7 +131,7 @@ export function showOnboardingDialog(
         appearanceGroup.add(row);
     }
     const syncRow = new Adw.SwitchRow({
-        title: 'Sync with Desktop Accent & Surface',
+        title: 'Sync with Desktop Accent &amp; Surface',
         subtitle: 'Match your system color scheme and accent automatically.',
         active: syncGnomeTheme,
     });
@@ -163,8 +163,7 @@ export function showOnboardingDialog(
 
     const tipRow = new Adw.ActionRow({
         title: 'Everything Lives in Nomon Manager',
-        subtitle: 'Use the top navigation tabs anytime to configure Extensions, Integrations, Appearance, Shortcuts, and Profiles & Backup.',
-        use_markup: false,
+        subtitle: 'Use the top navigation tabs anytime to configure Extensions, Integrations, Appearance, Shortcuts, and Profiles &amp; Backup.',
     });
     tipRow.add_prefix(new Gtk.Image({
         icon_name: 'preferences-system-symbolic',

@@ -112,10 +112,10 @@ function createIntSpinRow({
 
 function createBoundSwitchRow({tracker, settings, key, title, subtitle, onChanged = null}) {
     const row = new Adw.SwitchRow({
-        title,
-        subtitle,
         use_markup: false,
     });
+    row.title = title;
+    row.subtitle = subtitle;
     bindSwitchRow(tracker, row, settings, key, {onChanged});
     return row;
 }

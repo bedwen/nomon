@@ -10,7 +10,6 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {
-    EXTENSION_PRESETS,
     SIDEBAR_FILTERS,
 } from '../logic/extensionModel.js';
 import {
@@ -67,6 +66,7 @@ export function buildSidebarPage({
     onRowSelected,
     onRowActivated,
     onFilterChanged = null,
+    showDevTools = false,
 }) {
     const toolbarView = new Adw.ToolbarView({
         top_bar_style: Adw.ToolbarStyle.FLAT,
@@ -74,18 +74,21 @@ export function buildSidebarPage({
     });
 
     const header = new Adw.HeaderBar({
+        show_start_title_buttons: false,
+        show_end_title_buttons: false,
         css_classes: ['nomon-manager-headerbar'],
     });
     const {brandBox, wordmarkLabel} = createBrandHeaderWidget();
     header.pack_start(brandBox);
     header.set_title_widget(new Gtk.Box());
 
-    // Keep only Refresh + Update All + Overflow menu in the header bar
+    // Keep only Refresh + Update All + streamlined Overflow menu in the sidebar header bar
     const moreBtn = new Gtk.MenuButton({
         icon_name: 'view-more-symbolic',
-        tooltip_text: 'Actions & profiles',
+        tooltip_text: 'More actions',
         css_classes: ['flat', 'nomon-manager-action-btn'],
     });
+    setButtonAccessibleLabel(moreBtn, 'More actions', 'Setup guide and troubleshooting actions');
     const morePopover = new Gtk.Popover();
     const moreBox = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
@@ -95,44 +98,6 @@ export function buildSidebarPage({
         margin_start: 4,
         margin_end: 4,
     });
-
-    const installAllBtn = new Gtk.Button({
-        label: 'Install All Extensions',
-        tooltip_text: 'Install all repository extensions',
-        halign: Gtk.Align.FILL,
-        css_classes: ['flat', 'nomon-manager-menu-item'],
-    });
-    setButtonAccessibleLabel(installAllBtn, 'Install All', 'Install all extensions');
-    tracker.connect(installAllBtn, 'clicked', () => {
-        morePopover.popdown();
-        callbacks.onInstallAll?.();
-    });
-    moreBox.append(installAllBtn);
-
-    const checkBtn = new Gtk.Button({
-        label: 'Run Quality Checks',
-        tooltip_text: 'Run repository quality checks',
-        halign: Gtk.Align.FILL,
-        css_classes: ['flat', 'nomon-manager-menu-item'],
-    });
-    tracker.connect(checkBtn, 'clicked', () => {
-        morePopover.popdown();
-        callbacks.onRunCheck?.();
-    });
-    moreBox.append(checkBtn);
-
-    const shortcutsBtn = new Gtk.Button({
-        label: 'Keyboard Shortcuts',
-        tooltip_text: 'View keyboard shortcuts and check for conflicts (Ctrl+?)',
-        halign: Gtk.Align.FILL,
-        css_classes: ['flat', 'nomon-manager-menu-item'],
-    });
-    setButtonAccessibleLabel(shortcutsBtn, 'Keyboard Shortcuts', 'View keyboard shortcuts (Ctrl+?)');
-    tracker.connect(shortcutsBtn, 'clicked', () => {
-        morePopover.popdown();
-        callbacks.onShowShortcuts?.();
-    });
-    moreBox.append(shortcutsBtn);
 
     const quickSetupBtn = new Gtk.Button({
         label: 'Quick Setup Guide…',
@@ -147,56 +112,17 @@ export function buildSidebarPage({
     });
     moreBox.append(quickSetupBtn);
 
-    const appearanceMenuBtn = new Gtk.Button({
-        label: 'Appearance…',
-        tooltip_text: 'Customize colors, surface palette, and GNOME theme sync (Ctrl+,)',
-        halign: Gtk.Align.FILL,
-        css_classes: ['flat', 'nomon-manager-menu-item'],
-    });
-    setButtonAccessibleLabel(appearanceMenuBtn, 'Appearance', 'Customize Nomon theme and colors (Ctrl+,)');
-    tracker.connect(appearanceMenuBtn, 'clicked', () => {
-        morePopover.popdown();
-        callbacks.onShowAppearance?.();
-    });
-    moreBox.append(appearanceMenuBtn);
-
     moreBox.append(new Gtk.Separator({
         margin_top: 4,
         margin_bottom: 4,
     }));
     moreBox.append(new Gtk.Label({
-        label: 'Settings Backup',
+        label: 'Troubleshooting',
         xalign: 0,
         margin_start: 8,
         margin_bottom: 2,
         css_classes: ['dimmed', 'caption'],
     }));
-
-    const exportSettingsBtn = new Gtk.Button({
-        label: 'Export Settings…',
-        tooltip_text: 'Save installed Nomon extension settings to a JSON file',
-        halign: Gtk.Align.FILL,
-        css_classes: ['flat', 'nomon-manager-menu-item'],
-    });
-    setButtonAccessibleLabel(exportSettingsBtn, 'Export Settings', 'Export extension settings to JSON');
-    tracker.connect(exportSettingsBtn, 'clicked', () => {
-        morePopover.popdown();
-        callbacks.onExportSettings?.();
-    });
-    moreBox.append(exportSettingsBtn);
-
-    const importSettingsBtn = new Gtk.Button({
-        label: 'Import Settings…',
-        tooltip_text: 'Restore Nomon extension settings from a JSON backup file',
-        halign: Gtk.Align.FILL,
-        css_classes: ['flat', 'nomon-manager-menu-item'],
-    });
-    setButtonAccessibleLabel(importSettingsBtn, 'Import Settings', 'Import extension settings from JSON');
-    tracker.connect(importSettingsBtn, 'clicked', () => {
-        morePopover.popdown();
-        callbacks.onImportSettings?.();
-    });
-    moreBox.append(importSettingsBtn);
 
     const copyDiagnosticsBtn = new Gtk.Button({
         label: 'Copy System Diagnostics',
@@ -215,29 +141,23 @@ export function buildSidebarPage({
     });
     moreBox.append(copyDiagnosticsBtn);
 
-    moreBox.append(new Gtk.Separator({
-        margin_top: 4,
-        margin_bottom: 4,
-    }));
-    moreBox.append(new Gtk.Label({
-        label: 'Profiles',
-        xalign: 0,
-        margin_start: 8,
-        margin_bottom: 2,
-        css_classes: ['dimmed', 'caption'],
-    }));
-    for (const preset of EXTENSION_PRESETS) {
-        const presetBtn = new Gtk.Button({
-            label: preset.label,
-            halign: Gtk.Align.FILL,
-            css_classes: ['flat', 'nomon-manager-menu-item'],
-        });
-        tracker.connect(presetBtn, 'clicked', () => {
-            morePopover.popdown();
-            callbacks.onApplyPreset?.(preset.id);
-        });
-        moreBox.append(presetBtn);
-    }
+    const checkBtn = new Gtk.Button({
+        label: 'Run Quality Checks',
+        tooltip_text: 'Run repository quality checks',
+        halign: Gtk.Align.FILL,
+        visible: Boolean(showDevTools),
+        css_classes: ['flat', 'nomon-manager-menu-item'],
+    });
+    setButtonAccessibleLabel(checkBtn, 'Run Quality Checks', 'Run repository quality checks');
+    tracker.connect(checkBtn, 'clicked', () => {
+        morePopover.popdown();
+        callbacks.onRunCheck?.();
+    });
+    moreBox.append(checkBtn);
+
+    const setDevToolsAvailable = available => {
+        checkBtn.visible = Boolean(available);
+    };
 
     morePopover.set_child(moreBox);
     moreBtn.set_popover(morePopover);
@@ -248,6 +168,7 @@ export function buildSidebarPage({
         tooltip_text: 'Refresh extensions (Ctrl+R)',
         css_classes: ['flat', 'nomon-manager-action-btn'],
     });
+    setButtonAccessibleLabel(refreshBtn, 'Refresh extensions', 'Refresh extensions (Ctrl+R)');
     tracker.connect(refreshBtn, 'clicked', () => {
         callbacks.onRefresh?.();
     });
@@ -268,17 +189,6 @@ export function buildSidebarPage({
         callbacks.onUpdateAll?.();
     });
     header.pack_end(updateAllBtn);
-
-    const appearanceBtn = new Gtk.Button({
-        icon_name: 'preferences-desktop-appearance-symbolic',
-        tooltip_text: 'Appearance & theme (Ctrl+,)',
-        css_classes: ['flat', 'nomon-manager-action-btn'],
-    });
-    setButtonAccessibleLabel(appearanceBtn, 'Appearance', 'Appearance & theme (Ctrl+,)');
-    tracker.connect(appearanceBtn, 'clicked', () => {
-        callbacks.onShowAppearance?.();
-    });
-    header.pack_end(appearanceBtn);
 
     toolbarView.add_top_bar(header);
 
@@ -380,13 +290,11 @@ export function buildSidebarPage({
         wordmarkLabel,
         refreshBtn,
         checkBtn,
-        shortcutsBtn,
-        appearanceBtn,
-        exportSettingsBtn,
-        importSettingsBtn,
+        quickSetupBtn,
         copyDiagnosticsBtn,
-        installAllBtn,
         updateAllBtn,
+        moreBtn,
+        setDevToolsAvailable,
         searchEntry,
         sidebarStack,
         listBox,

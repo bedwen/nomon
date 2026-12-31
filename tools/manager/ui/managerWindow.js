@@ -97,12 +97,13 @@ export class NomonManagerWindow {
      * @param {string|null} [options.wordmarkPath]
      * @param {object} options.callbacks
      */
-    constructor({application, tracker, previewRegistry, iconSearchPath = null, wordmarkPath = null, callbacks}) {
+    constructor({application, tracker, previewRegistry, iconSearchPath = null, wordmarkPath = null, showDevTools = false, callbacks}) {
         this._app = application;
         this._tracker = tracker;
         this._callbacks = callbacks;
         this._iconSearchPath = iconSearchPath;
         this._wordmarkPath = wordmarkPath;
+        this._showDevTools = Boolean(showDevTools);
         this._listScope = this._tracker.createScope();
         this._rowMap = new Map();
         this._buttonLoader = this._createButtonLoader();
@@ -137,7 +138,9 @@ export class NomonManagerWindow {
         this._themeConfig = DEFAULT_THEME_CONFIG;
         this._gnomeTheme = null;
         this._appearanceDialog = null;
+        this._shortcutsDialog = null;
         this._onboardingHandle = null;
+        this._setDevToolsAvailable = null;
         this._synergySchemaValues = null;
         this._shortcutsOverview = null;
         this._activeHub = 'extensions';
@@ -608,6 +611,15 @@ export class NomonManagerWindow {
     setShortcutsOverview(overview) {
         this._shortcutsOverview = overview ?? null;
         this._shortcutsHub?.update(this._shortcutsOverview);
+        this._shortcutsDialog?.update?.(this._shortcutsOverview, {
+            extensions: this._extensions,
+            shellConnected: this._shellConnected,
+        });
+    }
+
+    setDevToolsAvailable(available) {
+        this._showDevTools = Boolean(available);
+        this._setDevToolsAvailable?.(this._showDevTools);
     }
 
     showOnboardingDialog({needsRelogin = false, onApplyProfile, onUpdateThemeConfig, onComplete, onDismiss} = {}) {
@@ -650,15 +662,47 @@ export class NomonManagerWindow {
     }
 
     showShortcutsDialog(overview, options = {}) {
-        return showShortcutsDialog(this._window, overview, {
+        if (this._shortcutsDialog?.dialog) {
+            this._shortcutsDialog.update?.(overview, {
+                extensions: this._extensions,
+                shellConnected: this._shellConnected,
+            });
+            if (!Adw.Dialog || !(this._shortcutsDialog.dialog instanceof Adw.Dialog))
+                this._shortcutsDialog.dialog.present?.();
+            return this._shortcutsDialog;
+        }
+
+        const userOnClose = options?.onClose;
+        let handle = null;
+        const clearIfSame = () => {
+            if (this._shortcutsDialog === handle)
+                this._shortcutsDialog = null;
+        };
+
+        handle = showShortcutsDialog(this._window, overview, {
             tracker: this._tracker,
             onOpenPrefs: ext => this._callbacks?.onOpenPrefs?.(ext),
             onSetShortcut: req => this._callbacks?.onSetShortcut?.(req),
             onResetShortcut: req => this._callbacks?.onResetShortcut?.(req),
+            onRefresh: () => this._callbacks?.onRefreshShortcuts?.(),
             extensions: this._extensions,
             shellConnected: this._shellConnected,
             ...options,
+            onClose: () => {
+                clearIfSame();
+                userOnClose?.();
+                this._callbacks?.onShortcutsDialogClosed?.();
+            },
         });
+        this._shortcutsDialog = handle;
+        if (handle?.dialog && this._tracker) {
+            this._tracker.connect(handle.dialog, 'closed', clearIfSame);
+            this._tracker.connect(handle.dialog, 'close-request', () => {
+                clearIfSame();
+                return false;
+            });
+        }
+        return handle;
     }
 
     showPillEditorDialog({items = [], onSaveItems, onResetItems} = {}) {
@@ -867,6 +911,7 @@ export class NomonManagerWindow {
         const sidebar = buildSidebarPage({
             tracker: this._tracker,
             callbacks: this._callbacks,
+            showDevTools: this._showDevTools,
             onRowSelected: row => this._handleSidebarRowSelect(row),
             onRowActivated: row => this._handleSidebarRowActivate(row),
             onFilterChanged: ({query, filter}) => {
@@ -878,13 +923,10 @@ export class NomonManagerWindow {
         this._wordmarkLabel = sidebar.wordmarkLabel;
         this._refreshBtn = sidebar.refreshBtn;
         this._checkBtn = sidebar.checkBtn;
-        this._shortcutsBtn = sidebar.shortcutsBtn;
-        this._appearanceBtn = sidebar.appearanceBtn;
-        this._exportSettingsBtn = sidebar.exportSettingsBtn;
-        this._importSettingsBtn = sidebar.importSettingsBtn;
+        this._quickSetupBtn = sidebar.quickSetupBtn;
         this._copyDiagnosticsBtn = sidebar.copyDiagnosticsBtn;
-        this._installAllBtn = sidebar.installAllBtn;
         this._updateAllBtn = sidebar.updateAllBtn;
+        this._setDevToolsAvailable = sidebar.setDevToolsAvailable;
         this._sidebarStack = sidebar.sidebarStack;
         this._listBox = sidebar.listBox;
 
@@ -938,7 +980,7 @@ export class NomonManagerWindow {
         this._hubStack.add_titled_with_icon(
             this._profilesHub.widget,
             'profiles',
-            'Profiles & Backup',
+            'Profiles',
             'document-save-symbolic'
         );
 
@@ -987,7 +1029,9 @@ export class NomonManagerWindow {
         this._tracker.addCleanup(() => {
             this._disposeSettingsPage();
             this._appearanceDialog = null;
+            this._shortcutsDialog = null;
             this._onboardingHandle = null;
+            this._setDevToolsAvailable = null;
             this._rowMap?.clear();
             this._extensionBusyActions?.clear();
             this._bulkPackageAction = null;
@@ -1120,7 +1164,8 @@ export class NomonManagerWindow {
         });
 
         const header = new Adw.HeaderBar({
-            show_title: false,
+            show_start_title_buttons: false,
+            show_end_title_buttons: false,
             css_classes: ['nomon-manager-headerbar'],
         });
         this._detailModeBox = new Gtk.Box({
@@ -1135,11 +1180,13 @@ export class NomonManagerWindow {
             active: true,
             css_classes: ['flat'],
         });
+        setButtonAccessibleLabel(this._overviewModeBtn, 'Overview', 'View extension overview and controls');
         this._settingsModeBtn = new Gtk.ToggleButton({
             label: 'Settings',
             group: this._overviewModeBtn,
             css_classes: ['flat'],
         });
+        setButtonAccessibleLabel(this._settingsModeBtn, 'Settings', 'Configure embedded extension settings');
         this._tracker.connect(this._overviewModeBtn, 'toggled', () => {
             if (this._overviewModeBtn.active) {
                 this._detailViewMode = 'overview';

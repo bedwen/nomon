@@ -1003,11 +1003,12 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
     });
 
     test('Manager, Focus, and visual extensions wire ThemeConfigService, ShellThemeService, and Appearance UI cleanly', async () => {
-        const sidebarSrc = await readTextFile('tools/manager/ui/sidebarPane.js');
-        assert(sidebarSrc.includes('preferences-desktop-appearance-symbolic'));
-        assert(sidebarSrc.includes('callbacks.onShowAppearance?.()'));
+        const hubPagesSrc = await readTextFile('tools/manager/ui/hubPages.js');
+        assert(hubPagesSrc.includes('preferences-desktop-appearance-symbolic'));
+        assert(hubPagesSrc.includes('callbacks?.onShowAppearance?.()'));
 
         const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
+        assert(winSrc.includes('preferences-desktop-appearance-symbolic'));
         assert(winSrc.includes("addShortcut('<Control>comma', 'appearance')"));
         assert(winSrc.includes('showAppearanceDialog('));
         assert(winSrc.includes('setThemeConfig('));

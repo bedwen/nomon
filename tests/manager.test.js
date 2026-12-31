@@ -4708,6 +4708,45 @@ describe('Nomon Manager - Presets, Logs, Touchpad Preview, Schema Cache & Async 
         depTracker.dispose();
         app._onShutdown();
     });
+
+    test('NomonManagerApp._detectDevTools() gates Run Quality Checks behind NOMON_DEV_TOOLS=1 and scripts/check.sh', async () => {
+        const prevDevTools = GLib.getenv('NOMON_DEV_TOOLS');
+        const observed = [];
+
+        const app = new NomonManagerApp();
+        app._window = {
+            setDevToolsAvailable: val => observed.push(val),
+        };
+
+        try {
+            GLib.unsetenv('NOMON_DEV_TOOLS');
+            const disabled = await app._detectDevTools();
+            assertEqual(disabled, false);
+            assertEqual(observed[observed.length - 1], false);
+
+            GLib.setenv('NOMON_DEV_TOOLS', '1', true);
+            const enabled = await app._detectDevTools();
+            assertEqual(enabled, true);
+            assertEqual(observed[observed.length - 1], true);
+
+            // Missing check.sh in non-repo root keeps dev tools disabled
+            const missingApp = new NomonManagerApp('/tmp/nonexistent-nomon-root');
+            const missingObserved = [];
+            missingApp._window = {
+                setDevToolsAvailable: val => missingObserved.push(val),
+            };
+            const missingRes = await missingApp._detectDevTools();
+            assertEqual(missingRes, false);
+            assertEqual(missingObserved[missingObserved.length - 1], false);
+            missingApp._onShutdown();
+        } finally {
+            if (prevDevTools === null)
+                GLib.unsetenv('NOMON_DEV_TOOLS');
+            else
+                GLib.setenv('NOMON_DEV_TOOLS', prevDevTools, true);
+            app._onShutdown();
+        }
+    });
 });
 
 // Allow running this file standalone via `gjs -m tests/manager.test.js`

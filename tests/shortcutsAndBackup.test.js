@@ -234,6 +234,15 @@ describe('Nomon Manager - Pure Shortcut Normalization & Conflict Detection', () 
 
         const islandNonConflicting = overview.groups[3].items[0];
         assertEqual(islandNonConflicting.hasConflict, false);
+
+        // MANAGER_SHORTCUTS must include <Control>comma (Appearance) matching managerWindow.js
+        const appearanceEntry = MANAGER_SHORTCUTS.find(item => item.key === 'manager-appearance');
+        assert(Boolean(appearanceEntry), 'MANAGER_SHORTCUTS must include manager-appearance');
+        assertDeepEqual(appearanceEntry.bindings, ['<Control>comma']);
+        const managerAppearanceItem = overview.groups[0].items.find(item => item.key === 'manager-appearance');
+        assert(Boolean(managerAppearanceItem), 'overview manager group must include Appearance shortcut');
+        assertEqual(managerAppearanceItem.normalizedBindings[0].canonical, '<Control>comma');
+        assertEqual(managerAppearanceItem.normalizedBindings[0].display, 'Ctrl+,');
     });
 
     test('evaluateCapturedKey() ignores standalone modifiers, distinguishes Escape/BackSpace, and validates canonical accelerators', () => {
@@ -1743,17 +1752,57 @@ describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
         const dialogsSrc = await readTextFile(
             GLib.build_filenamev([REPO_ROOT, 'tools', 'manager', 'ui', 'dialogs.js'])
         );
+        const hubPagesSrc = await readTextFile(
+            GLib.build_filenamev([REPO_ROOT, 'tools', 'manager', 'ui', 'hubPages.js'])
+        );
+        const onboardingSrc = await readTextFile(
+            GLib.build_filenamev([REPO_ROOT, 'tools', 'manager', 'ui', 'onboardingDialog.js'])
+        );
 
         assert(managerWindowSrc.includes("addShortcut('<Control>question|F1', 'shortcuts')"), 'Ctrl+? and F1 must be wired');
-        assert(sidebarSrc.includes("label: 'Keyboard Shortcuts'"), 'overflow menu must include Keyboard Shortcuts');
-        assert(sidebarSrc.includes("label: 'Export Settings…'"), 'overflow menu must include Export Settings');
-        assert(sidebarSrc.includes("label: 'Import Settings…'"), 'overflow menu must include Import Settings');
+        assert(managerWindowSrc.includes("addShortcut('<Control>comma', 'appearance')"), 'Ctrl+, must be wired');
+        assert(managerWindowSrc.includes('show_start_title_buttons: false'), 'detail header must disable duplicate start title buttons');
+        assert(managerWindowSrc.includes('show_end_title_buttons: false'), 'detail header must disable duplicate end title buttons');
+        assert(!managerWindowSrc.includes('show_title: false'), 'detail header must not hide _detailModeBox title widget');
+        assert(managerWindowSrc.includes("'Profiles'"), 'Profiles tab label must be concise to avoid 960px truncation');
+        assert(managerWindowSrc.includes('this._shortcutsDialog'), 'managerWindow must guard shortcuts dialog as singleton');
+        assert(managerWindowSrc.includes('onRefreshShortcuts'), 'managerWindow must wire onRefreshShortcuts');
+        assert(managerWindowSrc.includes('onShortcutsDialogClosed'), 'managerWindow must wire onShortcutsDialogClosed');
+
+        // Sidebar header & streamlined overflow menu
+        assert(sidebarSrc.includes('show_start_title_buttons: false'), 'sidebar header must disable duplicate start title buttons');
+        assert(sidebarSrc.includes('show_end_title_buttons: false'), 'sidebar header must disable duplicate end title buttons');
+        assert(sidebarSrc.includes("label: 'Quick Setup Guide…'"), 'overflow menu must include Quick Setup Guide');
+        assert(sidebarSrc.includes("label: 'Troubleshooting'"), 'overflow menu must group diagnostics under Troubleshooting');
+        assert(sidebarSrc.includes("label: 'Copy System Diagnostics'"), 'overflow menu must include Copy System Diagnostics');
+        assert(sidebarSrc.includes('visible: Boolean(showDevTools)'), 'Run Quality Checks must be gated behind showDevTools');
+        assert(!sidebarSrc.includes("label: 'Appearance…'"), 'overflow menu must not duplicate Appearance tab');
+        assert(!sidebarSrc.includes("label: 'Install All Extensions'"), 'overflow menu must not duplicate Full Suite profile');
+        assert(!sidebarSrc.includes("label: 'Keyboard Shortcuts'"), 'overflow menu must not duplicate Shortcuts tab');
+        assert(!sidebarSrc.includes("label: 'Export Settings…'"), 'overflow menu must not duplicate Profiles backup tab');
+        assert(!sidebarSrc.includes("label: 'Import Settings…'"), 'overflow menu must not duplicate Profiles backup tab');
+        assert(!sidebarSrc.includes('preferences-desktop-appearance-symbolic'), 'sidebar header must not duplicate Appearance icon button');
+
+        // Hub pages cover backup/restore and live shortcuts refresh
+        assert(hubPagesSrc.includes("title: 'Export Backup…'"), 'Profiles hub must include Export Backup');
+        assert(hubPagesSrc.includes("title: 'Import Backup…'"), 'Profiles hub must include Import Backup');
+        assert(hubPagesSrc.includes('onRefreshShortcuts'), 'Shortcuts hub must wire refresh action');
+        assert(hubPagesSrc.includes('groupSpec.items'), 'Shortcuts hub must render groupSpec.items');
+
+        // Onboarding dialog must escape Pango markup ampersands
+        assert(onboardingSrc.includes('Accent &amp; Surface'), 'onboardingDialog must escape & in syncRow title');
+        assert(onboardingSrc.includes('Profiles &amp; Backup'), 'onboardingDialog must escape & in tipRow subtitle');
+
+        // Shortcuts dialog live refresh, lifecycle, and accessibility
         assert(shortcutsDialogSrc.includes('use_markup: false'), 'shortcutsDialog rows must disable Pango markup');
         assert(shortcutsDialogSrc.includes('dialogScope.dispose()'), 'shortcutsDialog must clean up ResourceTracker scope');
         assert(shortcutsDialogSrc.includes('contentScope?.dispose()'), 'shortcutsDialog must clean up row ResourceTracker scope on rebuild');
         assert(shortcutsDialogSrc.includes('Gtk.EventControllerKey'), 'shortcutsDialog must use Gtk.EventControllerKey for key capture');
         assert(shortcutsDialogSrc.includes('Press shortcut...'), 'shortcutsDialog must display Press shortcut... while listening');
         assert(shortcutsDialogSrc.includes('setButtonAccessibleLabel'), 'shortcutsDialog must set accessible labels on buttons');
+        assert(shortcutsDialogSrc.includes("'Refresh shortcuts'"), 'shortcutsDialog must label header refresh button');
+        assert(shortcutsDialogSrc.includes('view-refresh-symbolic'), 'shortcutsDialog must include refresh icon button');
+        assert(shortcutsDialogSrc.includes('update,') && shortcutsDialogSrc.includes('close()'), 'shortcutsDialog must return {dialog, update, close}');
         assert(!shortcutsDialogSrc.includes('Gio.Settings'), 'shortcutsDialog must not construct Gio.Settings directly');
         assert(managerWindowSrc.includes('onSetShortcut'), 'managerWindow must wire onSetShortcut into shortcutsDialog');
         assert(managerWindowSrc.includes('onResetShortcut'), 'managerWindow must wire onResetShortcut into shortcutsDialog');
@@ -2029,5 +2078,153 @@ describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
         assert(dialogsSrc.includes("scope.connect(dialog, 'response'"), 'reset confirmation dialog must connect response signal via ResourceTracker scope');
         assert(managerWindowSrc.includes('confirmResetExtensionSettings('), 'managerWindow must expose confirmResetExtensionSettings');
         assert(managerWindowSrc.includes('onResetExtensionSettings'), 'managerWindow must dispatch onResetExtensionSettings callback');
+    });
+
+    test('SettingsBackupService.watchInstalledExtensionSettings() debounces GSettings changes, skips unreadable schemas, and cleans up on dispose', async () => {
+        const handlersBySchema = new Map();
+        const disconnected = [];
+        let nextHandlerId = 1;
+
+        const mockSettingsFor = schemaId => ({
+            connect: (signal, cb) => {
+                assertEqual(signal, 'changed');
+                const id = nextHandlerId++;
+                handlersBySchema.set(schemaId, {id, cb});
+                return id;
+            },
+            disconnect: id => {
+                disconnected.push({schemaId, id});
+            },
+        });
+
+        const service = new SettingsBackupService({
+            installBase: '/tmp/nomon-watch-test',
+            loadSchemaFn: schemaId => {
+                if (schemaId === 'org.gnome.shell.extensions.nomon-broken')
+                    throw new Error('corrupted schema');
+                if (schemaId === 'org.gnome.shell.extensions.nomon-missing')
+                    return null;
+                return {schema: {}, settings: mockSettingsFor(schemaId)};
+            },
+        });
+
+        let changeNotifications = 0;
+        const handle = service.watchInstalledExtensionSettings(
+            [
+                {uuid: 'island@nomon.local', installedOnDisk: true, settingsSchema: 'org.gnome.shell.extensions.nomon-island'},
+                {uuid: 'broken@nomon.local', installedOnDisk: true, settingsSchema: 'org.gnome.shell.extensions.nomon-broken'},
+                {uuid: 'missing@nomon.local', installedOnDisk: true, settingsSchema: 'org.gnome.shell.extensions.nomon-missing'},
+                {uuid: 'notinstalled@nomon.local', installedOnDisk: false, settingsSchema: 'org.gnome.shell.extensions.nomon-notinstalled'},
+            ],
+            () => {
+                changeNotifications += 1;
+            },
+            {debounceMs: 25}
+        );
+
+        assertEqual(handle.watchedCount, 1);
+        assert(handlersBySchema.has('org.gnome.shell.extensions.nomon-island'), 'readable schema should be watched');
+
+        // Rapid burst should debounce into a single notification
+        const islandEntry = handlersBySchema.get('org.gnome.shell.extensions.nomon-island');
+        islandEntry.cb();
+        islandEntry.cb();
+        islandEntry.cb();
+        await sleep(60);
+        assertEqual(changeNotifications, 1);
+
+        // Disposing disconnects handler and cancels any pending debounce timer
+        islandEntry.cb();
+        handle.dispose();
+        await sleep(60);
+        assertEqual(changeNotifications, 1);
+        assertEqual(disconnected.length, 1);
+        assertEqual(disconnected[0].schemaId, 'org.gnome.shell.extensions.nomon-island');
+    });
+
+    test('NomonManagerWindow.showShortcutsDialog() reuses existing singleton handle and setShortcutsOverview() updates both hub and dialog', () => {
+        const fakeWindow = Object.create(NomonManagerWindow.prototype);
+        const hubUpdates = [];
+        const dialogUpdates = [];
+        let presentCalls = 0;
+
+        fakeWindow._extensions = [{uuid: 'island@nomon.local'}];
+        fakeWindow._shellConnected = true;
+        fakeWindow._shortcutsHub = {update: ov => hubUpdates.push(ov)};
+        fakeWindow._shortcutsDialog = {
+            dialog: {present: () => { presentCalls += 1; }},
+            update: (ov, opts) => dialogUpdates.push({ov, opts}),
+            close: () => {},
+        };
+
+        const overviewA = {groups: [], conflicts: [], conflictCount: 0, totalShortcuts: 1};
+        const returned = fakeWindow.showShortcutsDialog(overviewA);
+        assertEqual(returned, fakeWindow._shortcutsDialog);
+        assertEqual(dialogUpdates.length, 1);
+        assertEqual(dialogUpdates[0].ov, overviewA);
+        assertEqual(dialogUpdates[0].opts.shellConnected, true);
+        assertEqual(presentCalls, 1);
+
+        const overviewB = {groups: [], conflicts: [], conflictCount: 0, totalShortcuts: 2};
+        fakeWindow.setShortcutsOverview(overviewB);
+        assertEqual(hubUpdates.length, 1);
+        assertEqual(hubUpdates[0], overviewB);
+        assertEqual(dialogUpdates.length, 2);
+        assertEqual(dialogUpdates[1].ov, overviewB);
+    });
+
+    test('NomonManagerApp live shortcuts watcher refreshes overview on GSettings change and disposes on close/shutdown', async () => {
+        let watchCalls = 0;
+        let disposeCalls = 0;
+        let triggerWatchChange = null;
+        let collectCalls = 0;
+        const overviewUpdates = [];
+
+        const mockSettingsBackup = {
+            collectShortcutOverview: async () => {
+                collectCalls += 1;
+                return {
+                    groups: [{id: 'manager', title: 'Nomon Manager', isManager: true, items: []}],
+                    conflicts: [],
+                    conflictCount: 0,
+                    totalShortcuts: collectCalls,
+                };
+            },
+            watchInstalledExtensionSettings: (_exts, onChanged) => {
+                watchCalls += 1;
+                triggerWatchChange = onChanged;
+                return {
+                    watchedCount: 1,
+                    dispose: () => {
+                        disposeCalls += 1;
+                    },
+                };
+            },
+        };
+
+        const app = new NomonManagerApp(REPO_ROOT, {settingsBackup: mockSettingsBackup});
+        app._window = {
+            showShortcutsDialog: () => {},
+            setShortcutsOverview: ov => overviewUpdates.push(ov),
+        };
+
+        await app._handleShowShortcuts();
+        assertEqual(watchCalls, 1);
+        assertEqual(collectCalls, 1);
+        assertEqual(overviewUpdates.length, 1);
+
+        // Simulated GSettings change triggers live overview refresh
+        triggerWatchChange();
+        await sleep(20);
+        assertEqual(collectCalls, 2);
+        assertEqual(overviewUpdates.length, 2);
+        assertEqual(overviewUpdates[1].totalShortcuts, 2);
+
+        // Closing dialog disposes watcher
+        app._shortcutsDialogOpen = false;
+        app._syncShortcutsWatcher();
+        assertEqual(disposeCalls, 1);
+
+        app._onShutdown();
     });
 });

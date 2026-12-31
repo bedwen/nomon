@@ -12,7 +12,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {createDbusProxy, execCommand} from '../shared/async.js';
+import {createDbusProxy, execCommand, isSafeRegularFileAsync} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {PackageUpdateService} from '../shared/packageUpdateService.js';
 import {getDependenciesForExtension} from '../shared/packageUpdatesLogic.js';
@@ -160,6 +160,10 @@ export class NomonManagerApp {
         this._onboardingChecked = false;
         this._settingsTransferBusy = false;
         this._shortcutsLoading = false;
+        this._shortcutsDialogOpen = false;
+        this._shortcutsHubActive = false;
+        this._shortcutsWatchHandle = null;
+        this._shortcutsRefreshInFlight = null;
         this._diagnosticsBusy = false;
         this._depCache = new Map();
         this._depCheckInFlight = new Map();
@@ -286,8 +290,60 @@ export class NomonManagerApp {
         this._schemaSourceCache?.clear();
     }
 
+    _disposeShortcutsWatcher() {
+        this._shortcutsWatchHandle?.dispose?.();
+        this._shortcutsWatchHandle = null;
+    }
+
+    _syncShortcutsWatcher() {
+        this._disposeShortcutsWatcher();
+        if (this._tracker.disposed || (!this._shortcutsDialogOpen && !this._shortcutsHubActive))
+            return;
+        if (typeof this._settingsBackup?.watchInstalledExtensionSettings !== 'function')
+            return;
+        this._shortcutsWatchHandle = this._settingsBackup.watchInstalledExtensionSettings(
+            this._extensions,
+            () => {
+                if (this._tracker.disposed || (!this._shortcutsDialogOpen && !this._shortcutsHubActive))
+                    return;
+                this._refreshShortcutsOverview().catch(() => {});
+            },
+            {tracker: this._tracker}
+        );
+    }
+
+    async _detectDevTools() {
+        if (this._tracker.disposed || !this._window || !this._rootDir)
+            return false;
+        if (GLib.getenv('NOMON_DEV_TOOLS') !== '1') {
+            this._window.setDevToolsAvailable?.(false);
+            return false;
+        }
+        const checkScriptPath = GLib.build_filenamev([this._rootDir, 'scripts', 'check.sh']);
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        try {
+            const exists = await isSafeRegularFileAsync(checkScriptPath, null, cancellable);
+            if (!this._tracker.disposed && !scope.disposed)
+                this._window?.setDevToolsAvailable?.(Boolean(exists));
+            return Boolean(exists);
+        } catch {
+            if (!this._tracker.disposed && !scope.disposed)
+                this._window?.setDevToolsAvailable?.(false);
+            return false;
+        } finally {
+            this._commandScopes.delete(scope);
+            scope.dispose();
+        }
+    }
+
     _onShutdown() {
         this._clearStateChangeTimer();
+        this._disposeShortcutsWatcher();
+        this._shortcutsDialogOpen = false;
+        this._shortcutsHubActive = false;
+        this._shortcutsRefreshInFlight = null;
         this._disposeRefreshScope();
         this._disposeDepCheckScopes();
         this._disposeCommandScopes();
@@ -471,6 +527,8 @@ export class NomonManagerApp {
                 onOpenOnboarding: () => this._handleOpenOnboarding({force: true}),
                 onToggleSynergyBridge: (bridgeId, desired) => this._handleToggleSynergyBridge(bridgeId, desired),
                 onHubChanged: hubId => {
+                    this._shortcutsHubActive = hubId === 'shortcuts';
+                    this._syncShortcutsWatcher();
                     if (hubId === 'shortcuts') {
                         this._loadShortcutsHubOverview().catch(() => {});
                     } else if (hubId === 'synergy') {
@@ -489,6 +547,11 @@ export class NomonManagerApp {
                 onShowShortcuts: () => {
                     this._handleShowShortcuts().catch(err =>
                         this._handleActionError('load keyboard shortcuts', err));
+                },
+                onRefreshShortcuts: () => this._refreshShortcutsOverview(),
+                onShortcutsDialogClosed: () => {
+                    this._shortcutsDialogOpen = false;
+                    this._syncShortcutsWatcher();
                 },
                 onSetShortcut: req => this._handleSetShortcut(req),
                 onResetShortcut: req => this._handleResetShortcut(req),
@@ -522,6 +585,7 @@ export class NomonManagerApp {
         });
 
         this._window.present();
+        this._detectDevTools().catch(() => {});
         this._initializeConnection().catch(err =>
             this._handleActionError('initialize GNOME Shell connection', err));
         if (this._autoShowOnboarding && !this._onboardingChecked) {
@@ -809,6 +873,10 @@ export class NomonManagerApp {
             if (openInitialSettings && this._selectedUuid)
                 this._window?.openExtensionSettings?.(this._selectedUuid);
             this._ensureDependenciesChecked(this._selectedUuid);
+            if (this._shortcutsDialogOpen || this._shortcutsHubActive) {
+                this._syncShortcutsWatcher();
+                this._refreshShortcutsOverview().catch(() => {});
+            }
         } finally {
             refreshScope.dispose();
             if (this._refreshScope === refreshScope)
@@ -1388,11 +1456,37 @@ export class NomonManagerApp {
     }
 
     async _loadShortcutsHubOverview() {
+        return this._refreshShortcutsOverview();
+    }
+
+    async _refreshShortcutsOverview() {
         if (this._tracker.disposed || !this._window)
-            return;
-        const overview = await this._settingsBackup.collectShortcutOverview(this._extensions);
-        if (!this._tracker.disposed)
-            this._window?.setShortcutsOverview?.(overview);
+            return null;
+        if (this._shortcutsRefreshInFlight)
+            return this._shortcutsRefreshInFlight;
+
+        const scope = this._tracker.createScope();
+        this._commandScopes.add(scope);
+        const cancellable = scope.createCancellable();
+        const promise = (async () => {
+            try {
+                const overview = await this._settingsBackup.collectShortcutOverview(
+                    this._extensions,
+                    cancellable
+                );
+                if (this._tracker.disposed || scope.disposed)
+                    return null;
+                this._window?.setShortcutsOverview?.(overview);
+                return overview;
+            } finally {
+                this._commandScopes.delete(scope);
+                scope.dispose();
+                if (this._shortcutsRefreshInFlight === promise)
+                    this._shortcutsRefreshInFlight = null;
+            }
+        })();
+        this._shortcutsRefreshInFlight = promise;
+        return promise;
     }
 
     async _handleApplyPreset(presetId, {skipConfirm = false} = {}) {
@@ -1660,7 +1754,10 @@ export class NomonManagerApp {
             );
             if (this._tracker.disposed || scope.disposed)
                 return;
+            this._window?.setShortcutsOverview?.(overview);
             this._window?.showShortcutsDialog?.(overview);
+            this._shortcutsDialogOpen = true;
+            this._syncShortcutsWatcher();
         } finally {
             this._shortcutsLoading = false;
             this._commandScopes.delete(scope);
@@ -1692,6 +1789,7 @@ export class NomonManagerApp {
             );
             if (this._tracker.disposed || scope.disposed)
                 return {ok: false, error: 'Cancelled'};
+            this._window?.setShortcutsOverview?.(overview);
             return {ok: true, overview, bindings: writeRes.bindings};
         } catch (err) {
             if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
@@ -1725,6 +1823,7 @@ export class NomonManagerApp {
             );
             if (this._tracker.disposed || scope.disposed)
                 return {ok: false, error: 'Cancelled'};
+            this._window?.setShortcutsOverview?.(overview);
             return {ok: true, overview, bindings: resetRes.bindings};
         } catch (err) {
             if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))

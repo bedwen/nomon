@@ -22,6 +22,7 @@ import {
     EXTENSION_PRESETS,
     computePresetChangePlan,
 } from '../logic/extensionModel.js';
+import {ButtonLoadingController} from './buttonLoading.js';
 import {escapePangoMarkup} from './shortcutsDialog.js';
 import {setButtonAccessibleLabel} from './uiHelpers.js';
 
@@ -190,6 +191,30 @@ export function createShortcutsHubPage({tracker, callbacks = {}} = {}) {
         title: 'Keyboard Shortcuts Overview',
         description: 'Inspect shortcuts across Nomon Manager and installed extensions, detect conflicts, and record new keybindings visually.',
     });
+    const refreshLoader = new ButtonLoadingController({
+        isDisposed: () => Boolean(tracker?.disposed),
+    });
+    const refreshBtn = new Gtk.Button({
+        icon_name: 'view-refresh-symbolic',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['flat', 'circular'],
+    });
+    setButtonAccessibleLabel(
+        refreshBtn,
+        'Refresh shortcuts',
+        'Reload keyboard shortcuts from installed extensions'
+    );
+    tracker.connect(refreshBtn, 'clicked', () => {
+        if (typeof callbacks?.onRefreshShortcuts !== 'function')
+            return;
+        refreshLoader.withLoading(refreshBtn, async () => {
+            await callbacks.onRefreshShortcuts();
+        }).catch(err => {
+            console.error('[Nomon Manager] Shortcuts hub refresh failed:', err);
+        });
+    });
+    summaryGroup.set_header_suffix(refreshBtn);
+
     const summaryRow = new Adw.ActionRow({
         title: 'Shortcut Summary',
         subtitle: 'Open this tab after extensions load to scan for keybindings.',
@@ -237,7 +262,10 @@ export function createShortcutsHubPage({tracker, callbacks = {}} = {}) {
             const group = new Adw.PreferencesGroup({
                 title: escapePangoMarkup(groupSpec.title || 'Shortcuts'),
             });
-            for (const item of groupSpec.shortcuts ?? []) {
+            const items = Array.isArray(groupSpec.items)
+                ? groupSpec.items
+                : (Array.isArray(groupSpec.shortcuts) ? groupSpec.shortcuts : []);
+            for (const item of items) {
                 const display = Array.isArray(item.normalizedBindings) && item.normalizedBindings.length > 0
                     ? item.normalizedBindings.map(b => b.display).join(', ')
                     : 'Unassigned';

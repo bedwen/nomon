@@ -13,6 +13,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {ResourceTracker} from '../../../shared/lifecycle.js';
 import {evaluateCapturedKey} from '../logic/shortcutsModel.js';
+import {ButtonLoadingController} from './buttonLoading.js';
 import {setButtonAccessibleLabel} from './uiHelpers.js';
 
 const RECORDING_PROMPT_LABEL = 'Press shortcut...';
@@ -261,9 +262,11 @@ function buildConflictsGroup({
  * @param {(ext: object) => void} [options.onOpenPrefs=null]
  * @param {(req: {uuid: string, schemaId: string, key: string, accelerator: string|null, bindings: string[]}) => Promise<{ok: boolean, overview?: object, error?: string}>} [options.onSetShortcut=null]
  * @param {(req: {uuid: string, schemaId: string, key: string}) => Promise<{ok: boolean, overview?: object, error?: string}>} [options.onResetShortcut=null]
+ * @param {() => Promise<object|null|undefined>} [options.onRefresh=null]
+ * @param {() => void} [options.onClose=null]
  * @param {Array<object>} [options.extensions=[]]
  * @param {boolean} [options.shellConnected=false]
- * @returns {Adw.Dialog|Adw.Window}
+ * @returns {{dialog: Adw.Dialog|Adw.Window, update: (nextOverview: object, nextOptions?: object) => void, close: () => void}}
  */
 export function showShortcutsDialog(
     parentWindow,
@@ -273,6 +276,8 @@ export function showShortcutsDialog(
         onOpenPrefs = null,
         onSetShortcut = null,
         onResetShortcut = null,
+        onRefresh = null,
+        onClose = null,
         extensions = [],
         shellConnected = false,
     } = {}
@@ -282,17 +287,52 @@ export function showShortcutsDialog(
     let activeRecording = null;
     let mutationInFlight = false;
     let currentOverview = overview;
+    let currentShellConnected = Boolean(shellConnected);
+    let closed = false;
 
     const extensionsByUuid = new Map();
-    if (Array.isArray(extensions)) {
-        for (const ext of extensions) {
-            if (ext?.uuid)
-                extensionsByUuid.set(ext.uuid, ext);
+    const syncExtensionsMap = nextExtensions => {
+        extensionsByUuid.clear();
+        if (Array.isArray(nextExtensions)) {
+            for (const ext of nextExtensions) {
+                if (ext?.uuid)
+                    extensionsByUuid.set(ext.uuid, ext);
+            }
         }
-    }
+    };
+    syncExtensionsMap(extensions);
 
     const toolbarView = new Adw.ToolbarView();
-    toolbarView.add_top_bar(new Adw.HeaderBar());
+    const header = new Adw.HeaderBar();
+    const refreshLoader = new ButtonLoadingController({
+        isDisposed: () => dialogScope.disposed,
+    });
+    const refreshBtn = new Gtk.Button({
+        icon_name: 'view-refresh-symbolic',
+        valign: Gtk.Align.CENTER,
+        visible: typeof onRefresh === 'function',
+        css_classes: ['flat'],
+    });
+    setButtonAccessibleLabel(
+        refreshBtn,
+        'Refresh shortcuts',
+        'Reload keyboard shortcuts from installed extensions'
+    );
+    if (typeof onRefresh === 'function') {
+        dialogScope.connect(refreshBtn, 'clicked', () => {
+            if (dialogScope.disposed || mutationInFlight)
+                return;
+            refreshLoader.withLoading(refreshBtn, async () => {
+                const next = await onRefresh();
+                if (!dialogScope.disposed && next)
+                    renderOverview(next);
+            }).catch(err => {
+                console.error('[Nomon Manager] Shortcut refresh failed:', err);
+            });
+        });
+    }
+    header.pack_start(refreshBtn);
+    toolbarView.add_top_bar(header);
 
     const conflictBanner = new Adw.Banner({
         title: '',
@@ -482,7 +522,7 @@ export function showShortcutsDialog(
                 conflicts,
                 scope: contentScope,
                 extensionsByUuid,
-                shellConnected,
+                shellConnected: currentShellConnected,
                 onOpenPrefs,
             }));
         }
@@ -503,7 +543,7 @@ export function showShortcutsDialog(
                     scope: contentScope,
                     ext,
                     ownerTitle: groupData.title || groupData.uuid,
-                    shellConnected,
+                    shellConnected: currentShellConnected,
                     onOpenPrefs,
                     label: 'Open Preferences',
                 });
@@ -620,10 +660,31 @@ export function showShortcutsDialog(
         });
     };
 
+    const update = (nextOverview = currentOverview, nextOptions = {}) => {
+        if (closed || dialogScope.disposed)
+            return;
+        if (nextOptions && typeof nextOptions === 'object') {
+            if (nextOptions.extensions !== undefined)
+                syncExtensionsMap(nextOptions.extensions);
+            if (nextOptions.shellConnected !== undefined)
+                currentShellConnected = Boolean(nextOptions.shellConnected);
+        }
+        renderOverview(nextOverview);
+    };
+
+    const handleClosed = () => {
+        if (closed)
+            return;
+        closed = true;
+        dialogScope.dispose();
+        onClose?.();
+    };
+
     renderOverview(currentOverview);
 
+    let dialog = null;
     if (Adw.Dialog) {
-        const dialog = new Adw.Dialog({
+        dialog = new Adw.Dialog({
             title: 'Keyboard Shortcuts',
             content_width: 680,
             content_height: 560,
@@ -631,26 +692,35 @@ export function showShortcutsDialog(
             child: toolbarView,
         });
         attachKeyCaptureController(dialog);
-        dialogScope.connect(dialog, 'closed', () => {
-            dialogScope.dispose();
-        });
+        dialogScope.connect(dialog, 'closed', handleClosed);
         dialog.present(parentWindow);
-        return dialog;
+    } else {
+        dialog = new Adw.Window({
+            transient_for: parentWindow,
+            modal: true,
+            title: 'Keyboard Shortcuts',
+            default_width: 680,
+            default_height: 560,
+            content: toolbarView,
+        });
+        attachKeyCaptureController(dialog);
+        dialogScope.connect(dialog, 'close-request', () => {
+            handleClosed();
+            return false;
+        });
+        dialog.present();
     }
 
-    const dialog = new Adw.Window({
-        transient_for: parentWindow,
-        modal: true,
-        title: 'Keyboard Shortcuts',
-        default_width: 680,
-        default_height: 560,
-        content: toolbarView,
-    });
-    attachKeyCaptureController(dialog);
-    dialogScope.connect(dialog, 'close-request', () => {
-        dialogScope.dispose();
-        return false;
-    });
-    dialog.present();
-    return dialog;
+    return {
+        dialog,
+        update,
+        close() {
+            if (closed)
+                return;
+            closed = true;
+            dialog?.close?.();
+            dialogScope.dispose();
+            onClose?.();
+        },
+    };
 }
