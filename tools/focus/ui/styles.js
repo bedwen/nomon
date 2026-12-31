@@ -353,6 +353,13 @@ button.nomon-focus-duration-apply-btn {
     padding: 10px 12px;
 }
 
+.nomon-focus-prayer-chip {
+    background-color: ${colors.surfaceCard};
+    border: ${borderWidth} solid ${colors.borderCard};
+    border-radius: 12px;
+    padding: 8px 12px;
+}
+
 .nomon-focus-goal-count {
     font-size: 13px;
     font-weight: 600;

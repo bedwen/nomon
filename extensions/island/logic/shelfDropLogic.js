@@ -727,6 +727,7 @@ export function normalizeShelfRemoteState(parsed) {
         slotCount,
         overflowPolicy: parsed.overflowPolicy === 'reject' ? 'reject' : 'fifo',
         removeOnDragOut: parsed.removeOnDragOut !== false,
+        synergyFileBridge: parsed.synergyFileBridge !== false,
         usedSlots: items.length,
         isFull: items.length >= slotCount,
         items,

@@ -59,5 +59,10 @@
       <summary>Ignored application window classes</summary>
       <description>List of window class names whose clipboard copies are never recorded when password manager protection is enabled.</description>
     </key>
+    <key name="synergy-shelf-bridge" type="b">
+      <default>true</default>
+      <summary>Enable Quick Stage (Clip ↔ Shelf)</summary>
+      <description>Show the Send to Shelf action and Ctrl+S shortcut inside the Clip palette when Nomon Shelf is running.</description>
+    </key>
   </schema>
 </schemalist>

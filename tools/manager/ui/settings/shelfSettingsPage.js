@@ -203,6 +203,30 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
 
     page.add(shortcutGroup);
 
+    // 4. Synergy (Shelf ↔ File)
+    const synergyGroup = new Adw.PreferencesGroup({
+        title: 'Integrations',
+        description: 'Optional local session connection between Nomon Shelf and Nomon File.',
+    });
+
+    const fileBridgeRow = new Adw.SwitchRow({
+        title: 'Drop & Transform (Shelf ↔ File)',
+        subtitle: 'Show the Transform in Nomon File action for staged files and images.',
+        use_markup: false,
+    });
+    bindSwitchRow(tracker, fileBridgeRow, settings, 'synergy-file-bridge');
+    synergyGroup.add(fileBridgeRow);
+
+    const autoStageRow = new Adw.SwitchRow({
+        title: 'Auto-stage Transformed Outputs',
+        subtitle: 'Place transformed files back into Shelf when a job launched from Shelf completes cleanly.',
+        use_markup: false,
+    });
+    bindSwitchRow(tracker, autoStageRow, settings, 'synergy-file-auto-stage-output');
+    synergyGroup.add(autoStageRow);
+
+    page.add(synergyGroup);
+
     return {
         widget: page,
         title: PAGE_TITLE,

@@ -121,6 +121,28 @@ export class LocalFocusTimerService {
         return true;
     }
 
+    startWithDurationMinutes(minutes, tag) {
+        if (this._disposed)
+            return false;
+        const safeMinutes = Number.isFinite(minutes) ? Math.max(1, Math.min(180, Math.round(minutes))) : 0;
+        if (safeMinutes <= 0)
+            return this.start(tag);
+        const totalSec = safeMinutes * 60;
+        const customConfig = {
+            ...this._config,
+            focusDurationMin: safeMinutes,
+        };
+        this._state = startTimerState({
+            ...this._state,
+            status: FOCUS_STATUS.IDLE,
+            totalSec,
+            remainingSec: totalSec,
+        }, customConfig, {tag});
+        this._startTicker();
+        this._emitState();
+        return true;
+    }
+
     pause() {
         if (this._disposed || this._state.status !== FOCUS_STATUS.RUNNING)
             return false;

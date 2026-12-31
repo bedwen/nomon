@@ -31,6 +31,11 @@ const DBUS_INTERFACE_XML = `
       <arg name="tag" type="s" direction="in"/>
       <arg name="ok" type="b" direction="out"/>
     </method>
+    <method name="StartWithDuration">
+      <arg name="minutes" type="i" direction="in"/>
+      <arg name="tag" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+    </method>
     <method name="Pause">
       <arg name="ok" type="b" direction="out"/>
     </method>
@@ -84,6 +89,7 @@ export class FocusDbusService {
     constructor(tracker, {
         getState,
         onStart,
+        onStartWithDuration,
         onPause,
         onToggle,
         onStop,
@@ -101,6 +107,7 @@ export class FocusDbusService {
         this._tracker = tracker;
         this._getState = getState;
         this._onStart = onStart;
+        this._onStartWithDuration = onStartWithDuration;
         this._onPause = onPause;
         this._onToggle = onToggle;
         this._onStop = onStop;
@@ -140,6 +147,13 @@ export class FocusDbusService {
 
     Toggle() {
         return Boolean(this._onToggle?.());
+    }
+
+    StartWithDuration(minutes, tag) {
+        if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 1 || minutes > 180)
+            return false;
+        const cleanTag = sanitizeDbusTag(tag) || undefined;
+        return Boolean(this._onStartWithDuration?.(Math.round(minutes), cleanTag));
     }
 
     Stop() {

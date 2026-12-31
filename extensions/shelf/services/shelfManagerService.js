@@ -63,6 +63,8 @@ const WATCHED_KEYS = [
     'max-image-size-mb',
     'persist-items',
     'auto-expire-minutes',
+    'synergy-file-bridge',
+    'synergy-file-auto-stage-output',
 ];
 
 const MAX_AUTO_EXPIRE_MINUTES = 1440;
@@ -111,6 +113,8 @@ export class ShelfManagerService {
         this._maxImageBytes = this._readMaxImageBytes();
         this._persistItems = Boolean(settings?.get_boolean?.('persist-items') ?? true);
         this._autoExpireMinutes = this._readAutoExpireMinutes();
+        this._synergyFileBridge = this._readBoolSetting('synergy-file-bridge', true);
+        this._synergyFileAutoStageOutput = this._readBoolSetting('synergy-file-auto-stage-output', true);
         this._expiryTimerId = 0;
         this._disposed = false;
         this._seq = 0;
@@ -151,6 +155,20 @@ export class ShelfManagerService {
         if (typeof mb !== 'number' || !Number.isFinite(mb) || mb < 1)
             return DEFAULT_MAX_IMAGE_BYTES;
         return Math.min(25, Math.max(1, Math.round(mb))) * 1024 * 1024;
+    }
+
+    _readBoolSetting(key, fallback) {
+        if (!this._settings || typeof this._settings.get_boolean !== 'function')
+            return fallback;
+        if (this._settings.settings_schema && typeof this._settings.settings_schema.has_key === 'function' &&
+            !this._settings.settings_schema.has_key(key)) {
+            return fallback;
+        }
+        try {
+            return Boolean(this._settings.get_boolean(key));
+        } catch {
+            return fallback;
+        }
     }
 
     _readAutoExpireMinutes() {
@@ -277,6 +295,8 @@ export class ShelfManagerService {
             slotCount: this._slotCount,
             overflowPolicy: this._overflowPolicy,
             removeOnDragOut: this._removeOnDragOut,
+            synergyFileBridge: this._synergyFileBridge,
+            synergyFileAutoStageOutput: this._synergyFileAutoStageOutput,
             items: this._items.map(item => ({...item})),
         };
     }
@@ -430,6 +450,17 @@ export class ShelfManagerService {
         if (key === 'auto-expire-minutes') {
             this._autoExpireMinutes = this._readAutoExpireMinutes();
             this._pruneExpiredItems();
+            return;
+        }
+
+        if (key === 'synergy-file-bridge') {
+            this._synergyFileBridge = this._readBoolSetting('synergy-file-bridge', true);
+            this._emit();
+            return;
+        }
+
+        if (key === 'synergy-file-auto-stage-output') {
+            this._synergyFileAutoStageOutput = this._readBoolSetting('synergy-file-auto-stage-output', true);
         }
     }
 
@@ -933,9 +964,66 @@ export class ShelfManagerService {
         return true;
     }
 
+    async sendItemToNomonFile(id, externalCancellable = null) {
+        if (this._disposed)
+            return {ok: false, count: 0, reason: 'disposed'};
+        if (!this._synergyFileBridge)
+            return {ok: false, count: 0, reason: 'disabled'};
+        if (typeof id !== 'string' || !id)
+            return {ok: false, count: 0, reason: 'not-found'};
+
+        const target = this._items.find(item => item.id === id);
+        if (!target)
+            return {ok: false, count: 0, reason: 'not-found'};
+
+        const ownsCancellable = !externalCancellable;
+        const cancellable = externalCancellable ?? this._tracker.createCancellable();
+        try {
+            if (target.kind === ITEM_KINDS.FILE && target.path && this._storage?.checkFileExistsAsync) {
+                const probe = await this._storage.checkFileExistsAsync(target.path, cancellable);
+                if (this._disposed || cancellable?.is_cancelled?.())
+                    return {ok: false, count: 0, reason: 'cancelled'};
+                if (!probe.exists) {
+                    const updated = markMissingFiles(this._items, new Set([target.id]));
+                    if (updated.changed) {
+                        this._items = updated.items;
+                        this._persistAsync();
+                        this._emit();
+                    }
+                    return {ok: false, count: 0, reason: 'missing'};
+                }
+            }
+
+            const resolveImagePath = imageFile => this._storage?.getImagePath?.(imageFile) ?? null;
+            const uris = collectBatchFileUris([target], resolveImagePath, {maxUris: 1});
+            if (uris.length === 0)
+                return {ok: false, count: 0, reason: 'unsupported'};
+
+            if (typeof this._openInNomonFile !== 'function')
+                return {ok: false, count: 0, reason: 'file-unavailable'};
+
+            const res = await this._openInNomonFile(uris, cancellable, {
+                stageBackToShelf: Boolean(this._synergyFileAutoStageOutput),
+            });
+            if (res && typeof res === 'object' && res.ok === false)
+                return {ok: false, count: 0, reason: res.reason || 'file-unavailable'};
+            if (res === false)
+                return {ok: false, count: 0, reason: 'file-unavailable'};
+
+            return {ok: true, count: uris.length, reason: ''};
+        } catch {
+            return {ok: false, count: 0, reason: 'file-unavailable'};
+        } finally {
+            if (ownsCancellable)
+                this._tracker.releaseCancellable(cancellable);
+        }
+    }
+
     async sendAllToNomonFile(externalCancellable = null) {
         if (this._disposed)
             return {ok: false, count: 0, reason: 'disposed'};
+        if (!this._synergyFileBridge)
+            return {ok: false, count: 0, reason: 'disabled'};
 
         const ownsCancellable = !externalCancellable;
         const cancellable = externalCancellable ?? this._tracker.createCancellable();
@@ -954,7 +1042,9 @@ export class ShelfManagerService {
             if (typeof this._openInNomonFile !== 'function')
                 return {ok: false, count: 0, reason: 'file-unavailable'};
 
-            const res = await this._openInNomonFile(uris, cancellable);
+            const res = await this._openInNomonFile(uris, cancellable, {
+                stageBackToShelf: Boolean(this._synergyFileAutoStageOutput),
+            });
             if (res && typeof res === 'object' && res.ok === false)
                 return {ok: false, count: 0, reason: res.reason || 'file-unavailable'};
             if (res === false)

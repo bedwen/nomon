@@ -73,6 +73,10 @@ const DBUS_INTERFACE_XML = `
     <method name="OpenPreferences">
       <arg name="ok" type="b" direction="out"/>
     </method>
+    <method name="SendItemToFile">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="resultJson" type="s" direction="out"/>
+    </method>
     <method name="SendAllToFile">
       <arg name="resultJson" type="s" direction="out"/>
     </method>
@@ -100,6 +104,7 @@ export class ShelfDbusService {
         onActivateItem,
         onRefreshFileStatus,
         onOpenPreferences,
+        onSendItemToFile,
         onSendAllToFile,
         onCopyAll,
         exported = null,
@@ -124,6 +129,7 @@ export class ShelfDbusService {
         this._onActivateItem = onActivateItem;
         this._onRefreshFileStatus = onRefreshFileStatus;
         this._onOpenPreferences = onOpenPreferences;
+        this._onSendItemToFile = onSendItemToFile;
         this._onSendAllToFile = onSendAllToFile;
         this._onCopyAll = onCopyAll;
         this._exported = exported;
@@ -188,6 +194,7 @@ export class ShelfDbusService {
             this._onActivateItem = null;
             this._onRefreshFileStatus = null;
             this._onOpenPreferences = null;
+            this._onSendItemToFile = null;
             this._onSendAllToFile = null;
             this._onCopyAll = null;
         });
@@ -393,6 +400,18 @@ export class ShelfDbusService {
                 } catch {
                     this._replyBool(invocation, false);
                 }
+            },
+            SendItemToFileAsync: ([id], invocation) => {
+                if (!this._isLocalShellSender(invocation)) {
+                    this._replyJson(invocation, {ok: false, count: 0, reason: 'unauthorized'});
+                    return;
+                }
+                this._runAsyncMutation(
+                    () => this._onSendItemToFile?.(id),
+                    res => this._replyJson(invocation, res ?? {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'error'}),
+                    () => this._replyJson(invocation, {ok: false, count: 0, reason: 'rate-limited'})
+                );
             },
             SendAllToFileAsync: (_params, invocation) => {
                 if (!this._isLocalShellSender(invocation)) {

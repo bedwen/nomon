@@ -17,6 +17,7 @@ import {AutoTileService} from './services/autoTileService.js';
 import {DockAutoHideService} from './services/dockAutoHideService.js';
 import {EnvironmentSyncService} from './services/environmentSyncService.js';
 import {FocusBorderService} from './services/focusBorderService.js';
+import {InsetDbusService} from './services/insetDbusService.js';
 import {InsetKeybindingService} from './services/insetKeybindingService.js';
 import {WindowInsetService} from './services/windowInsetService.js';
 import {WindowMotionService} from './services/windowMotionService.js';
@@ -123,6 +124,82 @@ export default class NomonInsetExtension extends Extension {
             onTileAction: slot => windowInsetService.applySlotToFocusedWindow(slot),
             onAutoTileAction: action => autoTileService.handleAction(action),
         });
+
+        let savedProfileSnapshot = null;
+        let activeProfileId = null;
+
+        const applySnapshot = snapshot => {
+            if (!this._settings || !snapshot)
+                return;
+            if (typeof snapshot.insetEnabled === 'boolean' &&
+                this._settings.get_boolean('inset-enabled') !== snapshot.insetEnabled) {
+                this._settings.set_boolean('inset-enabled', snapshot.insetEnabled);
+            }
+            if (typeof snapshot.autoTile === 'boolean' &&
+                this._settings.get_boolean('auto-tile') !== snapshot.autoTile) {
+                this._settings.set_boolean('auto-tile', snapshot.autoTile);
+            }
+            if (typeof snapshot.smartGaps === 'boolean' &&
+                this._settings.get_boolean('smart-gaps') !== snapshot.smartGaps) {
+                this._settings.set_boolean('smart-gaps', snapshot.smartGaps);
+            }
+        };
+
+        const insetDbus = new InsetDbusService(this._tracker, {
+            getState: () => ({
+                activeProfile: activeProfileId,
+                previousProfileActive: Boolean(savedProfileSnapshot),
+                insetEnabled: Boolean(this._settings?.get_boolean('inset-enabled')),
+                autoTile: Boolean(this._settings?.get_boolean('auto-tile')),
+                smartGaps: Boolean(this._settings?.get_boolean('smart-gaps')),
+            }),
+            onApplyProfile: (profileId, profile) => {
+                if (!this._settings || !profile)
+                    return false;
+                if (!savedProfileSnapshot) {
+                    savedProfileSnapshot = {
+                        insetEnabled: this._settings.get_boolean('inset-enabled'),
+                        autoTile: this._settings.get_boolean('auto-tile'),
+                        smartGaps: this._settings.get_boolean('smart-gaps'),
+                    };
+                }
+                activeProfileId = profileId;
+                applySnapshot(profile);
+                return true;
+            },
+            onRestorePreviousProfile: () => {
+                if (!savedProfileSnapshot)
+                    return false;
+                const snapshot = savedProfileSnapshot;
+                savedProfileSnapshot = null;
+                activeProfileId = null;
+                applySnapshot(snapshot);
+                return true;
+            },
+        });
+        this._insetDbus = insetDbus;
+
+        this._tracker.addCleanup(() => {
+            if (savedProfileSnapshot && this._settings) {
+                const snapshot = savedProfileSnapshot;
+                savedProfileSnapshot = null;
+                activeProfileId = null;
+                try {
+                    applySnapshot(snapshot);
+                } catch {
+                    // Best-effort restore during disable
+                }
+            }
+            this._insetDbus = null;
+        });
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['inset-enabled', 'auto-tile', 'smart-gaps'],
+            () => insetDbus.emitStateChanged(),
+            {immediate: false}
+        );
 
         watchSettings(
             this._tracker,

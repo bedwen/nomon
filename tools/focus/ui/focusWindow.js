@@ -114,6 +114,10 @@ export class NomonFocusWindow {
         this._statsGoalBar = null;
         this._statsGoalCountLabel = null;
         this._statsGoalStatusLabel = null;
+        this._prayerSuggestion = null;
+        this._prayerBannerBox = null;
+        this._prayerBannerLabel = null;
+        this._prayerAcceptBtn = null;
 
         this._styleManager = Adw.StyleManager.get_default();
         this._themeConfig = DEFAULT_THEME_CONFIG;
@@ -406,6 +410,47 @@ export class NomonFocusWindow {
         controlsRow.append(this._soundBtn);
 
         root.append(controlsRow);
+
+        // Non-intrusive Prayer-Aware Pomodoro suggestion chip (hidden by default)
+        this._prayerBannerBox = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
+            halign: Gtk.Align.CENTER,
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-focus-prayer-chip'],
+            visible: false,
+        });
+        this._prayerBannerLabel = new Gtk.Label({
+            label: '',
+            xalign: 0,
+            hexpand: true,
+            wrap: true,
+            css_classes: ['nomon-focus-kpi-label'],
+        });
+        this._prayerBannerBox.append(this._prayerBannerLabel);
+
+        this._prayerAcceptBtn = new Gtk.Button({
+            label: 'Run',
+            css_classes: ['nomon-focus-tag-chip', 'nomon-focus-tag-chip-active'],
+        });
+        this._tracker.connect(this._prayerAcceptBtn, 'clicked', () => {
+            const suggestion = this._prayerSuggestion;
+            this.hidePrayerSuggestion();
+            if (suggestion?.suggestedMinutes)
+                this._callbacks.onAcceptPrayerSuggestion?.(suggestion.suggestedMinutes, this._selectedTag);
+        });
+        this._prayerBannerBox.append(this._prayerAcceptBtn);
+
+        const dismissPrayerBtn = new Gtk.Button({
+            icon_name: 'window-close-symbolic',
+            tooltip_text: 'Dismiss suggestion',
+            css_classes: ['nomon-focus-secondary-btn'],
+        });
+        this._tracker.connect(dismissPrayerBtn, 'clicked', () => {
+            this.hidePrayerSuggestion();
+        });
+        this._prayerBannerBox.append(dismissPrayerBtn);
+        root.append(this._prayerBannerBox);
 
         // Compact Daily Goal indicator (shown only when daily-goal-sessions > 0)
         this._timerGoalBox = new Gtk.Box({
@@ -1159,6 +1204,23 @@ export class NomonFocusWindow {
             else
                 btn.remove_css_class('nomon-focus-tag-chip-active');
         }
+    }
+
+    showPrayerSuggestion(suggestion) {
+        if (!this._prayerBannerBox || !suggestion?.shouldSuggest)
+            return;
+        this._prayerSuggestion = suggestion;
+        const name = suggestion.prayerName || 'Next prayer';
+        this._prayerBannerLabel?.set_label(
+            `${name} in ${suggestion.minutesRemaining} min — run ${suggestion.suggestedMinutes} min session instead?`
+        );
+        this._prayerAcceptBtn?.set_label(`Run ${suggestion.suggestedMinutes}m`);
+        this._prayerBannerBox.set_visible(true);
+    }
+
+    hidePrayerSuggestion() {
+        this._prayerSuggestion = null;
+        this._prayerBannerBox?.set_visible(false);
     }
 
     updateTimerState(state) {

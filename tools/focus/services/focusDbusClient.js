@@ -351,6 +351,11 @@ export class FocusDbusClient {
         return this._callBool('Start', new GLib.Variant('(s)', [String(tag ?? '')]));
     }
 
+    startWithDurationMinutes(minutes, tag = '') {
+        const safeMinutes = Number.isFinite(minutes) ? Math.max(1, Math.min(180, Math.round(minutes))) : 25;
+        return this._callBool('StartWithDuration', new GLib.Variant('(is)', [safeMinutes, String(tag ?? '')]));
+    }
+
     pause() {
         return this._callBool('Pause');
     }

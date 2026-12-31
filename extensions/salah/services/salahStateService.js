@@ -460,6 +460,7 @@ export class SalahStateService {
                 nextPrayer: null,
                 nextPrayerLabel: '',
                 nextPrayerIn: '',
+                nextPrayerRemainingMinutes: 0,
                 prayers: FIVE_SALAH.map(id => ({
                     id,
                     label: SALAH_LABELS[id],
@@ -537,6 +538,9 @@ export class SalahStateService {
             nextPrayer: activeId,
             nextPrayerLabel: activeId ? (SALAH_LABELS[activeId] ?? activeId) : '',
             nextPrayerIn: next ? formatCountdownShort(next.remainingMs) : '',
+            nextPrayerRemainingMinutes: next && Number.isFinite(next.remainingMs) && next.remainingMs > 0
+                ? Math.max(0, Math.ceil(next.remainingMs / MS_PER_MINUTE))
+                : 0,
             prayers: FIVE_SALAH.map(id => ({
                 id,
                 label: SALAH_LABELS[id],

@@ -40,6 +40,7 @@ import {
     formatRestoreResultToast,
     planSettingsRestore,
 } from './manager/logic/settingsBackupModel.js';
+import {SYNERGY_BRIDGES} from './manager/logic/synergyModel.js';
 import {createNomonPreviewRegistry} from './manager/previews/desktopPreviews.js';
 import {ExtensionInstallService} from './manager/services/extensionInstallService.js';
 import {ManagerStateService} from './manager/services/managerStateService.js';
@@ -468,9 +469,12 @@ export class NomonManagerApp {
                 onGetPillSummary: ext => this._readPillItemsSummary(ext),
                 onOpenPillEditor: ext => this._handleOpenPillEditor(ext),
                 onOpenOnboarding: () => this._handleOpenOnboarding({force: true}),
+                onToggleSynergyBridge: (bridgeId, desired) => this._handleToggleSynergyBridge(bridgeId, desired),
                 onHubChanged: hubId => {
                     if (hubId === 'shortcuts') {
                         this._loadShortcutsHubOverview().catch(() => {});
+                    } else if (hubId === 'synergy') {
+                        this._window?.setSynergySchemaValues?.(this._readSynergySchemaValues());
                     }
                 },
                 onUpdateThemeConfig: nextConfig => {
@@ -797,6 +801,7 @@ export class NomonManagerApp {
                 }
             }
             this._selectedUuid = resolveSelection(merged, this._selectedUuid);
+            this._window?.setSynergySchemaValues?.(this._readSynergySchemaValues());
             this._window?.renderState(merged, this._selectedUuid, {
                 shellConnected: this._shell.isConnected,
                 userExtensionsDisabled,
@@ -1469,6 +1474,77 @@ export class NomonManagerApp {
         } catch {
             this._extensionSettingsCache.set(cacheKey, null);
             return null;
+        }
+    }
+
+    _resolveBridgeSettings(bridge) {
+        if (!bridge?.schemaId)
+            return null;
+        const primaryUuid = bridge.companions?.[0] ?? '';
+        const slug = primaryUuid.split('@')[0] || '';
+        const candidateDirs = [];
+        if (primaryUuid) {
+            candidateDirs.push(GLib.build_filenamev([
+                GLib.get_home_dir(),
+                '.local/share/gnome-shell/extensions',
+                primaryUuid,
+                'schemas',
+            ]));
+        }
+        if (this._rootDir && primaryUuid) {
+            candidateDirs.push(GLib.build_filenamev([this._rootDir, 'dist', primaryUuid, 'schemas']));
+        }
+        if (this._rootDir && slug) {
+            candidateDirs.push(GLib.build_filenamev([this._rootDir, 'extensions', slug, 'schemas']));
+        }
+
+        for (const schemaDir of candidateDirs) {
+            const settings = this._readExtensionSettings(bridge.schemaId, schemaDir);
+            if (!settings)
+                continue;
+            const schema = settings.settings_schema;
+            if (!schema || (typeof schema.has_key === 'function' && schema.has_key(bridge.schemaKey)))
+                return settings;
+        }
+        return null;
+    }
+
+    _readSynergySchemaValues() {
+        const values = {};
+        for (const bridge of SYNERGY_BRIDGES) {
+            const settings = this._resolveBridgeSettings(bridge);
+            if (!settings)
+                continue;
+            try {
+                if (!values[bridge.schemaId])
+                    values[bridge.schemaId] = {};
+                values[bridge.schemaId][bridge.schemaKey] = Boolean(settings.get_boolean(bridge.schemaKey));
+            } catch {
+                // Schema key unavailable
+            }
+        }
+        return values;
+    }
+
+    _handleToggleSynergyBridge(bridgeId, desired) {
+        const bridge = SYNERGY_BRIDGES.find(entry => entry.id === bridgeId);
+        if (!bridge)
+            return false;
+        const settings = this._resolveBridgeSettings(bridge);
+        if (!settings) {
+            this._window?.showToast?.(`Could not update ${bridge.title}: schema unavailable.`);
+            return false;
+        }
+        const nextValue = Boolean(desired);
+        try {
+            if (settings.get_boolean(bridge.schemaKey) !== nextValue)
+                settings.set_boolean(bridge.schemaKey, nextValue);
+            this._window?.setSynergySchemaValues?.(this._readSynergySchemaValues());
+            this._window?.showToast?.(`${bridge.title} ${nextValue ? 'enabled' : 'disabled'}`);
+            return true;
+        } catch (err) {
+            this._handleActionError(`toggle ${bridge.title}`, err);
+            return false;
         }
     }
 

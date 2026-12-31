@@ -295,7 +295,7 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
     test('all St.Button instances in clipPaletteView define accessible_name', async () => {
         const src = await readTextFile('extensions/clip/ui/clipPaletteView.js');
         const buttonBlocks = [...src.matchAll(/new\s+St\.Button\(\{[\s\S]*?\}\)/g)];
-        assertEqual(buttonBlocks.length, 14, 'Expected 14 St.Button instances in clipPaletteView.js');
+        assertEqual(buttonBlocks.length, 15, 'Expected 15 St.Button instances in clipPaletteView.js');
         for (const match of buttonBlocks)
             assert(match[0].includes('accessible_name:'), `St.Button missing accessible_name:\n${match[0]}`);
     });

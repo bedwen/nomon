@@ -869,14 +869,46 @@ export class FileProcessorService {
      * @param {import('./toolDetectorService.js').ToolDetectorService} toolDetector
      * @param {object} [deps]
      * @param {Function} [deps.execCommand] Optional subprocess runner override.
+     * @param {(outputUri: string, cancellable?: import('gi://Gio').Cancellable|null) => Promise<unknown>} [deps.onStageToShelf] Optional Shelf auto-stage callback.
      */
     constructor(tracker, settings, toolDetector, deps = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._toolDetector = toolDetector;
         this._execCommandOverride = typeof deps?.execCommand === 'function' ? deps.execCommand : null;
+        this._onStageToShelf = typeof deps?.onStageToShelf === 'function' ? deps.onStageToShelf : null;
         this._activeCancellable = null;
         this._operationToken = 0;
+    }
+
+    async _stageOutputsToShelf(result, options, cancellable) {
+        if (
+            options?.stageBackToShelf !== true ||
+            !this._onStageToShelf ||
+            !result?.ok ||
+            result?.partial ||
+            !Array.isArray(result.outputPaths) ||
+            result.outputPaths.length === 0
+        ) {
+            return result;
+        }
+
+        const outputs = result.outputPaths.filter(p => typeof p === 'string' && p.length > 0).slice(0, 8);
+        let stagedCount = 0;
+        for (const outPath of outputs) {
+            if (cancellable?.is_cancelled?.())
+                break;
+            try {
+                const uri = GLib.filename_to_uri(outPath, null);
+                if (!uri)
+                    continue;
+                await this._onStageToShelf(uri, cancellable);
+                stagedCount += 1;
+            } catch {
+                // Best-effort synergy: never fail the completed file transformation
+            }
+        }
+        return stagedCount > 0 ? {...result, stagedToShelfCount: stagedCount} : result;
     }
 
     /**
@@ -1460,6 +1492,11 @@ export class FileProcessorService {
      * @returns {Promise<{ok: boolean, message: string, outputPaths?: string[], checksum?: string, succeeded?: number, failed?: number, errors?: Array<{inputPath: string, basename: string, message: string}>, partial?: boolean}>}
      */
     async executeAction(action, inputPaths, options = {}) {
+        const result = await this._executeActionInternal(action, inputPaths, options);
+        return this._stageOutputsToShelf(result, options, options?.cancellable ?? null);
+    }
+
+    async _executeActionInternal(action, inputPaths, options = {}) {
         if (!action || !Array.isArray(inputPaths) || inputPaths.length === 0)
             throw new Error('No files selected.');
 

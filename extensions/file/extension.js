@@ -7,11 +7,14 @@
  */
 
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {createDbusProxy, dbusCall} from './lib/shared/async.js';
+import {DbusCompanionBridge} from './lib/shared/dbusCompanionBridge.js';
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {isCancellationError, sanitizeUserErrorMessage} from './logic/errorSanitizer.js';
@@ -131,10 +134,37 @@ export default class NomonFileExtension extends Extension {
             }
         });
 
+        const shelfBridge = new DbusCompanionBridge(this._tracker, {
+            extensionUuid: 'shelf@nomon.local',
+            dbusName: 'org.nomon.Shelf',
+            dbusPath: '/org/nomon/Shelf',
+            dbusInterface: 'org.nomon.Shelf',
+            createDbusProxy,
+            dbusCall,
+            extensionManager: Main.extensionManager,
+        });
+
         const toolDetector = new ToolDetectorService(this._tracker);
         const clipboard = new ClipboardService(this._tracker);
         const fileReveal = new FileRevealService(this._tracker);
-        const processor = new FileProcessorService(this._tracker, this._settings, toolDetector);
+        const processor = new FileProcessorService(this._tracker, this._settings, toolDetector, {
+            onStageToShelf: async (outputUri, cancellable = null) => {
+                if (!shelfBridge.available || typeof outputUri !== 'string' || !outputUri)
+                    return false;
+                try {
+                    const reply = await shelfBridge.call('AddFileUri', {
+                        parameters: new GLib.Variant('(si)', [outputUri, -1]),
+                        replyType: '(s)',
+                        timeoutMs: 3000,
+                        cancellable,
+                    });
+                    const [raw] = reply?.deepUnpack?.() ?? ['{}'];
+                    return Boolean(JSON.parse(raw || '{}')?.ok);
+                } catch {
+                    return false;
+                }
+            },
+        });
 
         // Warm tool cache asynchronously on idle after enable()
         toolDetector.detectAsync().catch(() => {});
@@ -214,8 +244,8 @@ export default class NomonFileExtension extends Extension {
         });
 
         new DbusTriggerService(this._tracker, {
-            onOpenForUris: uris => {
-                controller.openFromUris(uris).catch(err => {
+            onOpenForUris: (uris, options) => {
+                controller.openFromUris(uris, null, null, options).catch(err => {
                     Main.notifyError('Nomon File', err?.message ?? String(err));
                 });
             },

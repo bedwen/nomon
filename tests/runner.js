@@ -71,6 +71,7 @@ import './managerDiagnosticsLogic.test.js';
 import './managerPhase1a.test.js';
 import './managerPhase1b.test.js';
 import './themeCustomization.test.js';
+import './synergyPhase2.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

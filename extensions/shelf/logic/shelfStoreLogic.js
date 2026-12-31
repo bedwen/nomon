@@ -541,6 +541,7 @@ export function projectShelfDbusState(state) {
         slotCount: clampSlotCount(state?.slotCount),
         overflowPolicy: normalizeOverflowPolicy(state?.overflowPolicy),
         removeOnDragOut: state?.removeOnDragOut !== false,
+        synergyFileBridge: state?.synergyFileBridge !== false,
         items,
     };
 }

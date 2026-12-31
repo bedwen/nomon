@@ -36,6 +36,8 @@ export class ClipController {
      * @param {(item: object, nextText: string) => object} [deps.onUpdateItemText]
      * @param {(item: object) => void} deps.onDeleteItem
      * @param {(item: object) => Promise<void>} deps.onSendToNomonFile
+     * @param {(item: object) => Promise<void>} [deps.onSendToShelf]
+     * @param {() => boolean} [deps.isShelfBridgeAvailable]
      * @param {(imageFile: string) => (string|null)} [deps.resolveImagePath]
      * @param {() => void} deps.onToggleIncognito
      * @param {() => void} deps.onClearUnpinned
@@ -110,6 +112,9 @@ export class ClipController {
                 this.close();
                 this._deps.onSendToNomonFile?.(item)?.catch?.(() => {});
             },
+            onSendToShelf: item => {
+                this._deps.onSendToShelf?.(item)?.catch?.(() => {});
+            },
             resolveImagePath: imageFile => this._deps.resolveImagePath?.(imageFile) ?? null,
             onToggleIncognito: () => {
                 this._deps.onToggleIncognito?.();
@@ -182,9 +187,14 @@ export class ClipController {
         this._view.open(this._getActiveWorkArea(), {
             incognito: this._deps.isIncognito(),
             autoPaste: this._deps.isAutoPasteEnabled(),
+            shelfBridgeAvailable: Boolean(this._deps.isShelfBridgeAvailable?.()),
         });
         this.refresh();
         this._modal.acquire();
+    }
+
+    setShelfBridgeAvailable(available) {
+        this._view?.setShelfBridgeAvailable?.(Boolean(available));
     }
 
     refresh() {

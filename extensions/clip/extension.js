@@ -8,6 +8,8 @@
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {createDbusProxy, dbusCall} from './lib/shared/async.js';
+import {DbusCompanionBridge} from './lib/shared/dbusCompanionBridge.js';
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {ShellThemeService} from './lib/shared/shellThemeService.js';
 import {
@@ -20,6 +22,13 @@ import {
 import {resolveSelectBehavior} from './logic/textTransformLogic.js';
 import {ClipDbusService} from './services/clipDbusService.js';
 import {ClipKeybindingService} from './services/clipKeybindingService.js';
+import {
+    ClipShelfBridgeService,
+    SHELF_DBUS_INTERFACE,
+    SHELF_DBUS_NAME,
+    SHELF_DBUS_PATH,
+    SHELF_EXTENSION_UUID,
+} from './services/clipShelfBridgeService.js';
 import {ClipStorageService} from './services/clipStorageService.js';
 import {ClipboardMonitorService} from './services/clipboardMonitorService.js';
 import {VirtualPasteService} from './services/virtualPasteService.js';
@@ -78,6 +87,27 @@ export default class NomonClipExtension extends Extension {
             },
         });
 
+        let shelfBridgeService = null;
+        const shelfDbusBridge = new DbusCompanionBridge(this._tracker, {
+            extensionUuid: SHELF_EXTENSION_UUID,
+            dbusName: SHELF_DBUS_NAME,
+            dbusPath: SHELF_DBUS_PATH,
+            dbusInterface: SHELF_DBUS_INTERFACE,
+            createDbusProxy,
+            dbusCall,
+            extensionManager: Main.extensionManager,
+            onAttached: () => shelfBridgeService?.notifyAvailabilityChanged(),
+            onUnavailable: () => shelfBridgeService?.notifyAvailabilityChanged(),
+        });
+
+        shelfBridgeService = new ClipShelfBridgeService(this._tracker, this._settings, {
+            resolveImagePath: imageFile => storage.getImagePath(imageFile),
+            bridge: shelfDbusBridge,
+            onAvailabilityChanged: available => {
+                this._controller?.setShelfBridgeAvailable(available);
+            },
+        });
+
         const controller = new ClipController(this._tracker, {
             getItems: () => this._items,
             isIncognito: () => this._settings.get_boolean('incognito-mode'),
@@ -128,6 +158,14 @@ export default class NomonClipExtension extends Extension {
                 const sent = await monitor.openInNomonFile(item);
                 if (!sent)
                     Main.notify('Nomon Clip', 'Nomon File is not running or has no matching action.');
+            },
+            isShelfBridgeAvailable: () => Boolean(shelfBridgeService?.isAvailable()),
+            onSendToShelf: async item => {
+                const res = await shelfBridgeService?.sendItem(item, storageCancellable);
+                if (res?.ok)
+                    Main.notify('Nomon Clip', 'Sent item to Nomon Shelf.');
+                else if (res?.reason === 'shelf-unavailable')
+                    Main.notify('Nomon Clip', 'Nomon Shelf is not available.');
             },
             resolveImagePath: imageFile => storage.getImagePath(imageFile),
             onToggleIncognito: () => {

@@ -126,5 +126,30 @@
       <summary>Toggle Focus Timer Shortcut</summary>
       <description>Global keyboard shortcut to start or pause the active focus timer.</description>
     </key>
+
+    <key name="synergy-inset-focus-mode" type="b">
+      <default>false</default>
+      <summary>Focus Layout Mode (Focus ↔ Inset)</summary>
+      <description>Automatically apply a distraction-free Nomon Inset layout profile during active focus sessions and restore the previous layout on break or stop.</description>
+    </key>
+
+    <key name="synergy-inset-focus-profile" type="s">
+      <default>'zen'</default>
+      <summary>Inset Focus Layout Profile</summary>
+      <description>Profile identifier passed to org.nomon.Inset.ApplyProfile when Focus Layout Mode is enabled.</description>
+    </key>
+
+    <key name="synergy-salah-aware" type="b">
+      <default>false</default>
+      <summary>Prayer-Aware Pomodoro (Salah ↔ Focus)</summary>
+      <description>Check upcoming prayer time via org.nomon.Salah before starting a focus session and suggest a shorter session when needed.</description>
+    </key>
+
+    <key name="synergy-salah-buffer-minutes" type="i">
+      <range min="0" max="30"/>
+      <default>3</default>
+      <summary>Prayer Buffer Minutes</summary>
+      <description>Minutes of buffer reserved before the next prayer time when suggesting an adjusted focus session duration.</description>
+    </key>
   </schema>
 </schemalist>

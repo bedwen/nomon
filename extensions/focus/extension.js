@@ -6,11 +6,17 @@
  * injection and guarantees deterministic teardown in disable().
  */
 
+import GLib from 'gi://GLib';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {ResourceTracker} from './lib/shared/lifecycle.js';
+import {createDbusProxy, dbusCall} from './lib/shared/async.js';
+import {DbusCompanionBridge} from './lib/shared/dbusCompanionBridge.js';
+import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {computeFocusStats, toLocalDateKey} from './lib/shared/focusSessionsLogic.js';
-import {FOCUS_PHASES} from './lib/shared/focusTimerLogic.js';
+import {FOCUS_PHASES, FOCUS_STATUS} from './lib/shared/focusTimerLogic.js';
 import {ShellThemeService} from './lib/shared/shellThemeService.js';
 
 import {FocusAppLauncherService} from './services/focusAppLauncherService.js';
@@ -26,6 +32,11 @@ import {FocusLockscreenService} from './services/focusLockscreenService.js';
 import {FocusStorageService} from './services/focusStorageService.js';
 import {FocusTimerService} from './services/focusTimerService.js';
 import {BREAK_ALERT_MODES} from './logic/focusBreakAlertLogic.js';
+import {
+    computePrayerAdjustedDuration,
+    formatPrayerSuggestionMessage,
+    parseSalahStateForFocus,
+} from './logic/salahFocusLogic.js';
 import {FocusBreakBannerView} from './ui/focusBreakBannerView.js';
 import {FocusBreakOverlayView} from './ui/focusBreakOverlayView.js';
 import {FocusCapsuleView} from './ui/focusCapsuleView.js';
@@ -52,10 +63,172 @@ export default class NomonFocusExtension extends Extension {
         let breakAlertService = null;
         let breakOverlayView = null;
         let breakBannerView = null;
+        let insetProfileApplied = false;
+        let prayerNotificationSource = null;
 
+        const insetBridge = new DbusCompanionBridge(this._tracker, {
+            extensionUuid: 'inset@nomon.local',
+            dbusName: 'org.nomon.Inset',
+            dbusPath: '/org/nomon/Inset',
+            dbusInterface: 'org.nomon.Inset',
+            createDbusProxy,
+            dbusCall,
+            extensionManager: Main.extensionManager,
+            onUnavailable: () => {
+                insetProfileApplied = false;
+            },
+        });
+
+        const salahBridge = new DbusCompanionBridge(this._tracker, {
+            extensionUuid: 'salah@nomon.local',
+            dbusName: 'org.nomon.Salah',
+            dbusPath: '/org/nomon/Salah',
+            dbusInterface: 'org.nomon.Salah',
+            createDbusProxy,
+            dbusCall,
+            extensionManager: Main.extensionManager,
+        });
+
+        const restoreInsetProfile = () => {
+            if (!insetProfileApplied)
+                return;
+            insetProfileApplied = false;
+            insetBridge.invoke('RestorePreviousProfile', {
+                replyType: '(b)',
+                timeoutMs: 2000,
+            });
+        };
+
+        const syncInsetFocusMode = state => {
+            const enabled = Boolean(this._settings?.get_boolean('synergy-inset-focus-mode'));
+            if (!enabled || !insetBridge.available) {
+                if (!enabled)
+                    restoreInsetProfile();
+                return;
+            }
+            const shouldApply = state?.phase === FOCUS_PHASES.FOCUS &&
+                state?.status === FOCUS_STATUS.RUNNING;
+            if (shouldApply && !insetProfileApplied) {
+                const profileId = (this._settings?.get_string('synergy-inset-focus-profile') || 'zen').trim() || 'zen';
+                insetProfileApplied = true;
+                insetBridge.call('ApplyProfile', {
+                    parameters: new GLib.Variant('(s)', [profileId]),
+                    replyType: '(b)',
+                    timeoutMs: 2000,
+                })?.then(reply => {
+                    const [ok] = reply?.deepUnpack?.() ?? [false];
+                    if (!ok)
+                        insetProfileApplied = false;
+                })?.catch(() => {
+                    insetProfileApplied = false;
+                });
+            } else if (!shouldApply && (
+                state?.phase !== FOCUS_PHASES.FOCUS ||
+                state?.status === FOCUS_STATUS.IDLE
+            )) {
+                restoreInsetProfile();
+            }
+        };
+
+        this._tracker.connect(this._settings, 'changed::synergy-inset-focus-mode', () => {
+            if (!this._settings?.get_boolean('synergy-inset-focus-mode'))
+                restoreInsetProfile();
+            else
+                syncInsetFocusMode(timerService.getState());
+        });
+
+        this._tracker.addCleanup(() => {
+            restoreInsetProfile();
+            const source = prayerNotificationSource;
+            prayerNotificationSource = null;
+            if (source && !isObjectDisposed(source)) {
+                try {
+                    source.destroy();
+                } catch {
+                    // Already destroyed
+                }
+            }
+        });
+
+        const showPrayerSuggestionNotification = (suggestion, tag) => {
+            if (this._tracker?.disposed || !suggestion?.shouldSuggest)
+                return;
+            try {
+                if (!prayerNotificationSource || isObjectDisposed(prayerNotificationSource)) {
+                    prayerNotificationSource = new MessageTray.Source({
+                        title: 'Nomon Focus',
+                        iconName: 'alarm-symbolic',
+                    });
+                    const src = prayerNotificationSource;
+                    this._tracker.connect(src, 'destroy', () => {
+                        if (prayerNotificationSource === src)
+                            prayerNotificationSource = null;
+                    });
+                    Main.messageTray.add(src);
+                }
+                const notification = new MessageTray.Notification({
+                    source: prayerNotificationSource,
+                    title: 'Prayer-Aware Focus',
+                    body: formatPrayerSuggestionMessage(suggestion),
+                });
+                notification.addAction(`Run ${suggestion.suggestedMinutes} min`, () => {
+                    if (!this._tracker?.disposed)
+                        timerService.startWithDurationMinutes(suggestion.suggestedMinutes, tag);
+                });
+                prayerNotificationSource.addNotification(notification);
+            } catch {
+                // Best-effort notification
+            }
+        };
+
+        const checkPrayerSuggestionAsync = async (tag, plannedMinutes) => {
+            if (
+                this._tracker?.disposed ||
+                !this._settings?.get_boolean('synergy-salah-aware') ||
+                !salahBridge.available
+            ) {
+                return;
+            }
+            try {
+                const reply = await salahBridge.call('GetState', {
+                    replyType: '(s)',
+                    timeoutMs: 2000,
+                });
+                if (this._tracker?.disposed)
+                    return;
+                const [raw] = reply?.deepUnpack?.() ?? ['{}'];
+                const parsed = parseSalahStateForFocus(raw);
+                if (!parsed)
+                    return;
+                const bufferMinutes = this._settings.get_int('synergy-salah-buffer-minutes');
+                const suggestion = computePrayerAdjustedDuration({
+                    plannedMinutes,
+                    minutesUntilNextPrayer: parsed.minutesUntilNextPrayer,
+                    bufferMinutes,
+                    prayerName: parsed.prayerName,
+                });
+                if (suggestion.shouldSuggest)
+                    showPrayerSuggestionNotification(suggestion, tag);
+            } catch {
+                // Salah unavailable or timed out
+            }
+        };
+
+        let lastTimerStatus = FOCUS_STATUS.IDLE;
         const timerService = new FocusTimerService(this._tracker, this._settings, {
             onStateChanged: state => {
+                const wasIdle = lastTimerStatus === FOCUS_STATUS.IDLE;
+                lastTimerStatus = state?.status ?? FOCUS_STATUS.IDLE;
                 dndService.sync(state);
+                syncInsetFocusMode(state);
+                if (
+                    wasIdle &&
+                    state?.status === FOCUS_STATUS.RUNNING &&
+                    state?.phase === FOCUS_PHASES.FOCUS
+                ) {
+                    const plannedMinutes = Math.max(1, Math.round((state.totalSec ?? 0) / 60));
+                    checkPrayerSuggestionAsync(state.tag, plannedMinutes).catch(() => {});
+                }
                 lockscreenService?.onTimerStateChanged(state);
                 capsuleView?.updateTimerState(state);
                 breakAlertService?.updateTimerState(state);
@@ -169,6 +342,7 @@ export default class NomonFocusExtension extends Extension {
         dbusService = new FocusDbusService(this._tracker, {
             getState: () => timerService.getState(),
             onStart: tag => timerService.start(tag),
+            onStartWithDuration: (minutes, tag) => timerService.startWithDurationMinutes(minutes, tag),
             onPause: () => timerService.pause(),
             onToggle: () => timerService.toggle(),
             onStop: () => timerService.stop(),

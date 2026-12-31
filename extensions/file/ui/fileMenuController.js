@@ -40,6 +40,7 @@ export class FileMenuController {
         this._openToken = 0;
         this._activeCancellable = null;
         this._dragSession = null;
+        this._pendingOptions = {};
 
         this._radialView = new RadialMenuView(tracker, {
             onSelectAction: action => this._handleSelectAction(action),
@@ -111,11 +112,14 @@ export class FileMenuController {
         await this.openForFiles(filePaths, px, py);
     }
 
-    async openFromUris(uris, pointerX = null, pointerY = null) {
+    async openFromUris(uris, pointerX = null, pointerY = null, options = {}) {
         const [px, py] = Number.isFinite(pointerX) && Number.isFinite(pointerY)
             ? [pointerX, pointerY]
             : global.get_pointer();
 
+        this._pendingOptions = {
+            stageBackToShelf: Boolean(options?.stageBackToShelf),
+        };
         const filePaths = await this._deps.resolveUris(uris);
         await this.openForFiles(filePaths, px, py);
     }
@@ -200,7 +204,10 @@ export class FileMenuController {
         }
 
         try {
-            await this._deps.executeAction(action, files, {cancellable});
+            await this._deps.executeAction(action, files, {
+                cancellable,
+                stageBackToShelf: Boolean(this._pendingOptions?.stageBackToShelf),
+            });
         } finally {
             this._tracker?.releaseCancellable?.(cancellable);
             if (this._operationToken === token) {
@@ -304,6 +311,7 @@ export class FileMenuController {
 
     close() {
         this._openToken++;
+        this._pendingOptions = {};
         if (this._running || this._activeCancellable)
             this._cancelActiveOperation();
         this._modal.release();

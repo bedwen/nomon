@@ -155,6 +155,7 @@ export class ClipPaletteView {
      * @param {(item: object, nextText: string) => object} [callbacks.onUpdateItemText]
      * @param {(item: object) => void} callbacks.onDeleteItem
      * @param {(item: object) => void} callbacks.onSendToNomonFile
+     * @param {(item: object) => void} [callbacks.onSendToShelf]
      * @param {(imageFile: string) => (string|null)} [callbacks.resolveImagePath]
      * @param {() => void} callbacks.onToggleIncognito
      * @param {() => void} callbacks.onClearUnpinned
@@ -183,6 +184,8 @@ export class ClipPaletteView {
         this._uriCache = new Map();
         this._previewCache = new WeakMap();
         this._lastWorkArea = null;
+        this._shelfButtons = [];
+        this._shelfBridgeAvailable = false;
         this._chipButtons = new Map();
         this._tabButtons = [];
         this._transformButtons = [];
@@ -1009,7 +1012,7 @@ export class ClipPaletteView {
         }
     }
 
-    open(workArea, {incognito = false, autoPaste = false} = {}) {
+    open(workArea, {incognito = false, autoPaste = false, shelfBridgeAvailable = false} = {}) {
         this._lastWorkArea = workArea;
         this._selectedIndex = 0;
         this._cancelSearchDebounce();
@@ -1024,6 +1027,7 @@ export class ClipPaletteView {
         }
         this.setIncognito(incognito);
         this.setAutoPasteLabel(autoPaste);
+        this.setShelfBridgeAvailable(shelfBridgeAvailable);
 
         this._visible = true;
         animatePopupOpen(this._root, {
@@ -1072,6 +1076,15 @@ export class ClipPaletteView {
     setAutoPasteLabel(autoPaste) {
         this._autoPaste = Boolean(autoPaste);
         this._primaryHint.set_text(formatSelectFooterHint(this._autoPaste));
+    }
+
+    setShelfBridgeAvailable(available) {
+        const next = Boolean(available);
+        this._shelfBridgeAvailable = next;
+        for (const btn of this._shelfButtons) {
+            if (btn)
+                btn.visible = next;
+        }
     }
 
     _scrollTabIntoView(btn) {
@@ -1128,6 +1141,7 @@ export class ClipPaletteView {
         this._rowScope = this._tracker.createScope();
         this._listBox.destroy_all_children();
         this._rowActors = [];
+        this._shelfButtons = [];
         this._pendingThumbs = [];
         this._thumbHydrationScheduled = false;
         this._items = Array.isArray(items) ? items : [];
@@ -1393,6 +1407,22 @@ export class ClipPaletteView {
         });
         actions.add_child(pinBtn);
 
+        const shelfBtn = new St.Button({
+            style_class: 'nomon-clip-row-btn nomon-clip-shelf-btn',
+            accessible_name: 'Send to Shelf',
+            can_focus: false,
+            reactive: true,
+            visible: this._shelfBridgeAvailable,
+            child: new St.Icon({icon_name: 'document-send-symbolic', icon_size: 14}),
+        });
+        this._rowScope.connect(shelfBtn, 'clicked', () => {
+            if (!this._shelfBridgeAvailable)
+                return;
+            this._callbacks.onSendToShelf?.(item);
+        });
+        actions.add_child(shelfBtn);
+        this._shelfButtons.push(shelfBtn);
+
         if (item.kind === 'files' || item.kind === 'image') {
             const sendBtn = new St.Button({
                 style_class: 'nomon-clip-row-btn',
@@ -1627,6 +1657,14 @@ export class ClipPaletteView {
             return Clutter.EVENT_STOP;
         }
 
+        if (ctrl && !alt && !superMod && (sym === Clutter.KEY_s || sym === Clutter.KEY_S) &&
+            this._shelfBridgeAvailable && this._items.length > 0) {
+            const item = this._items[this._selectedIndex];
+            if (item)
+                this._callbacks.onSendToShelf?.(item);
+            return Clutter.EVENT_STOP;
+        }
+
         if (ctrl && (sym === Clutter.KEY_p || sym === Clutter.KEY_P) && this._items.length > 0) {
             const item = this._items[this._selectedIndex];
             if (item)
@@ -1689,6 +1727,7 @@ export class ClipPaletteView {
         this._primaryHint = null;
         this._lastWorkArea = null;
         this._rowActors = [];
+        this._shelfButtons = [];
         this._tabButtons = [];
         this._transformButtons = [];
         this._colorActionButtons = [];

@@ -25,6 +25,10 @@ import {
     computeDailyGoalProgress,
     shouldNotifyDailyGoalReached,
 } from '../extensions/focus/logic/dailyGoalLogic.js';
+import {
+    computePrayerAdjustedDuration,
+    parseSalahStateForFocus,
+} from '../extensions/focus/logic/salahFocusLogic.js';
 import {normalizeDurationPresetValues} from './focus/logic/focusDurationPresetLogic.js';
 import {
     DEFAULT_SETUP_VALUES,
@@ -35,6 +39,7 @@ import {AmbientAudioService} from './focus/services/ambientAudioService.js';
 import {FocusDbusClient} from './focus/services/focusDbusClient.js';
 import {FocusSessionFileService} from './focus/services/focusSessionFileService.js';
 import {LocalFocusTimerService} from './focus/services/localFocusTimerService.js';
+import {querySalahStateJson} from './focus/services/salahFocusBridgeClient.js';
 import {NomonFocusWindow} from './focus/ui/focusWindow.js';
 
 const FOCUS_SETTINGS_SCHEMA = 'org.gnome.shell.extensions.nomon-focus';
@@ -192,19 +197,110 @@ export class NomonFocusApp {
         return this._dbus?.isConnected ? this._dbus : this._localTimer;
     }
 
+    _readSalahAwareSettings() {
+        if (!this._settings)
+            return {enabled: false, bufferMinutes: 3};
+        try {
+            const schema = this._settings.settings_schema;
+            const enabled = (!schema || schema.has_key('synergy-salah-aware'))
+                ? Boolean(this._settings.get_boolean('synergy-salah-aware'))
+                : false;
+            const bufferMinutes = (!schema || schema.has_key('synergy-salah-buffer-minutes'))
+                ? this._settings.get_int('synergy-salah-buffer-minutes')
+                : 3;
+            return {enabled, bufferMinutes};
+        } catch {
+            return {enabled: false, bufferMinutes: 3};
+        }
+    }
+
+    async _checkPrayerSuggestionBeforeStart(plannedMinutes) {
+        const {enabled, bufferMinutes} = this._readSalahAwareSettings();
+        if (!enabled || this._tracker?.disposed)
+            return null;
+        const cancellable = this._tracker.createCancellable();
+        try {
+            const rawJson = await querySalahStateJson({cancellable});
+            if (!rawJson || this._tracker?.disposed)
+                return null;
+            const parsed = parseSalahStateForFocus(rawJson);
+            if (!parsed)
+                return null;
+            const suggestion = computePrayerAdjustedDuration({
+                plannedMinutes,
+                minutesUntilNextPrayer: parsed.minutesUntilNextPrayer,
+                bufferMinutes,
+                prayerName: parsed.prayerName,
+            });
+            return suggestion.shouldSuggest ? suggestion : null;
+        } finally {
+            this._tracker?.releaseCancellable(cancellable);
+        }
+    }
+
+    _acceptPrayerSuggestion(minutes, tag) {
+        if (!Number.isFinite(minutes) || minutes <= 0)
+            return;
+        if (this._dbus?.isConnected) {
+            this._dbus.startWithDurationMinutes(minutes, tag);
+        } else if (this._localTimer) {
+            this._localTimer.startWithDurationMinutes(minutes, tag);
+        }
+    }
+
     _toggleTimer(tag) {
+        const startWithPrayerCheck = state => {
+            const isStartingFocusFromIdle = state?.status === FOCUS_STATUS.IDLE &&
+                (state?.phase ?? FOCUS_PHASES.FOCUS) === FOCUS_PHASES.FOCUS;
+            const plannedMinutes = Math.max(
+                1,
+                Math.round((state?.totalSec ?? this._readLocalTimerConfig().focusDurationMin * 60) / 60)
+            );
+            if (isStartingFocusFromIdle && this._readSalahAwareSettings().enabled) {
+                this._checkPrayerSuggestionBeforeStart(plannedMinutes).then(suggestion => {
+                    if (this._tracker?.disposed)
+                        return;
+                    if (suggestion) {
+                        this._window?.showPrayerSuggestion?.(suggestion);
+                    } else {
+                        this._window?.hidePrayerSuggestion?.();
+                        if (this._dbus?.isConnected)
+                            this._dbus.start(tag);
+                        else
+                            this._localTimer?.start(tag);
+                    }
+                }).catch(() => {
+                    if (this._dbus?.isConnected)
+                        this._dbus.start(tag);
+                    else
+                        this._localTimer?.start(tag);
+                });
+                return;
+            }
+            this._window?.hidePrayerSuggestion?.();
+            if (this._dbus?.isConnected)
+                this._dbus.start(tag);
+            else
+                this._localTimer?.start(tag);
+        };
+
         if (this._dbus?.isConnected) {
             this._dbus.getState().then(state => {
-                if (state?.status === FOCUS_STATUS.RUNNING)
+                if (state?.status === FOCUS_STATUS.RUNNING) {
+                    this._window?.hidePrayerSuggestion?.();
                     return this._dbus.pause();
-                return this._dbus.start(tag);
+                }
+                startWithPrayerCheck(state);
+                return true;
             }).catch(() => {});
         } else if (this._localTimer) {
             const local = this._localTimer.getState();
-            if (local.status === FOCUS_STATUS.RUNNING)
+            if (local.status === FOCUS_STATUS.RUNNING) {
+                this._window?.hidePrayerSuggestion?.();
                 this._localTimer.pause();
-            else
-                this._localTimer.start(tag);
+            } else {
+                startWithPrayerCheck(local);
+            }
         }
     }
 
@@ -366,7 +462,11 @@ export class NomonFocusApp {
             tracker: this._tracker,
             callbacks: {
                 onToggle: tag => this._toggleTimer(tag),
-                onStop: () => this._activeTimer?.stop(),
+                onAcceptPrayerSuggestion: (minutes, tag) => this._acceptPrayerSuggestion(minutes, tag),
+                onStop: () => {
+                    this._window?.hidePrayerSuggestion?.();
+                    this._activeTimer?.stop();
+                },
                 onSkip: () => this._activeTimer?.skip(),
                 onExtend: (deltaSec = 300) => this._activeTimer?.extend?.(deltaSec),
                 onSetPhase: phase => this._activeTimer?.setPhase(phase),

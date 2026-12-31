@@ -62,6 +62,7 @@ export class ShelfSectionView {
         onMoveItem = null,
         onClear = null,
         onSendToFile = null,
+        onTransformItem = null,
         onCopyAll = null,
         onAddFromClipboard = null,
         onRefreshStatus = null,
@@ -80,6 +81,7 @@ export class ShelfSectionView {
         this._onMoveItem = onMoveItem;
         this._onClear = onClear;
         this._onSendToFile = onSendToFile;
+        this._onTransformItem = onTransformItem;
         this._onCopyAll = onCopyAll;
         this._onAddFromClipboard = onAddFromClipboard;
         this._onRefreshStatus = onRefreshStatus;
@@ -503,6 +505,7 @@ export class ShelfSectionView {
             isDragging: false,
             slotBox: null,
             actionsRow: null,
+            transformBtn: null,
             pinBtn: null,
             removeBtn: null,
             activateBtn: null,
@@ -534,6 +537,28 @@ export class ShelfSectionView {
             x_align: Clutter.ActorAlign.END,
             visible: false,
         });
+
+        const transformBtn = new St.Button({
+            style_class: 'nomon-island-shelf-slot-pin nomon-island-shelf-slot-transform',
+            accessible_name: 'Transform in Nomon File',
+            reactive: true,
+            can_focus: true,
+            visible: false,
+            child: new St.Icon({
+                style_class: 'nomon-island-shelf-slot-action-icon',
+                icon_name: 'applications-engineering-symbolic',
+            }),
+        });
+        this._slotsScope.connect(transformBtn, 'clicked', () => {
+            if (!slot.item)
+                return;
+            if (typeof this._onTransformItem === 'function')
+                this._onTransformItem(slot.item.id, slot.item);
+            else if (typeof this._onSendToFile === 'function')
+                this._onSendToFile();
+        });
+        this._tooltip?.attach(transformBtn, {scope: this._slotsScope});
+        actionsRow.add_child(transformBtn);
 
         const pinBtn = new St.Button({
             style_class: 'nomon-island-shelf-slot-pin',
@@ -739,6 +764,7 @@ export class ShelfSectionView {
 
         slot.slotBox = slotBox;
         slot.actionsRow = actionsRow;
+        slot.transformBtn = transformBtn;
         slot.pinBtn = pinBtn;
         slot.removeBtn = removeBtn;
         slot.activateBtn = activateBtn;
@@ -829,6 +855,8 @@ export class ShelfSectionView {
             slotBox.remove_style_class_name('nomon-island-shelf-slot-missing');
             slotBox.remove_style_class_name('nomon-island-shelf-slot-pinned');
             slot.actionsRow.visible = false;
+            if (isActorAlive(slot.transformBtn))
+                slot.transformBtn.visible = false;
             slot.activateBtn.reactive = false;
             slot.activateBtn.can_focus = false;
             slot.activateBtn.accessible_name = `Slot ${slot.index + 1}`;
@@ -854,6 +882,21 @@ export class ShelfSectionView {
             slotBox.remove_style_class_name('nomon-island-shelf-slot-pinned');
 
         slot.actionsRow.visible = true;
+        if (isActorAlive(slot.transformBtn)) {
+            const itemKind = item.kind ?? item.type;
+            const isTransformable = !item.missing && (itemKind === 'file' || itemKind === 'image');
+            const bridgeEnabled = this._state.synergyFileBridge !== false;
+            const transformableCount = Array.isArray(this._state.items)
+                ? this._state.items.filter(entry => {
+                    const entryKind = entry?.kind ?? entry?.type;
+                    return entry && !entry.missing && (entryKind === 'file' || entryKind === 'image');
+                }).length
+                : 0;
+            const canInvoke = typeof this._onTransformItem === 'function' ||
+                (transformableCount === 1 && typeof this._onSendToFile === 'function');
+            slot.transformBtn.visible = Boolean(bridgeEnabled && isTransformable && canInvoke);
+            slot.transformBtn.accessible_name = `Transform ${itemLabel} in Nomon File`;
+        }
         if (item.pinned)
             slot.pinBtn.add_style_class_name('nomon-island-shelf-slot-pin-active');
         else

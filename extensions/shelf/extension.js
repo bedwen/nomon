@@ -13,7 +13,8 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {dbusCall} from './lib/shared/async.js';
+import {createDbusProxy, dbusCall} from './lib/shared/async.js';
+import {DbusCompanionBridge} from './lib/shared/dbusCompanionBridge.js';
 import {ResourceTracker, isObjectDisposed} from './lib/shared/lifecycle.js';
 import {
     DEFAULT_MAX_IMAGE_BYTES,
@@ -342,15 +343,43 @@ export default class NomonShelfExtension extends Extension {
             }
         };
 
-        const openInNomonFile = async (uris, cancellable = null) => {
+        const fileBridge = new DbusCompanionBridge(this._tracker, {
+            extensionUuid: 'file@nomon.local',
+            dbusName: 'org.nomon.File',
+            dbusPath: '/org/nomon/File',
+            dbusInterface: 'org.nomon.File',
+            createDbusProxy,
+            dbusCall,
+            extensionManager: Main.extensionManager,
+        });
+
+        const openInNomonFile = async (uris, cancellable = null, options = {}) => {
             if (!Array.isArray(uris) || uris.length === 0)
                 return {ok: false, reason: 'no-files'};
+            const stageBackToShelf = typeof options?.stageBackToShelf === 'boolean'
+                ? options.stageBackToShelf
+                : Boolean(this._settings?.get_boolean?.('synergy-file-auto-stage-output'));
+            const payloadJson = JSON.stringify({stageBackToShelf});
+            const callMethod = (methodName, parameters) => (
+                fileBridge.available
+                    ? fileBridge.call(methodName, {parameters, timeoutMs: 3000, cancellable})
+                    : dbusCall('org.nomon.File', '/org/nomon/File', 'org.nomon.File', methodName, {
+                        parameters,
+                        timeoutMs: 3000,
+                        cancellable,
+                    })
+            );
             try {
-                await dbusCall('org.nomon.File', '/org/nomon/File', 'org.nomon.File', 'OpenForUris', {
-                    parameters: new GLib.Variant('(as)', [uris]),
-                    timeoutMs: 3000,
-                    cancellable,
-                });
+                try {
+                    await callMethod('OpenForUrisWithOptions', new GLib.Variant('(ass)', [uris, payloadJson]));
+                } catch (err) {
+                    const msg = String(err?.message ?? err ?? '');
+                    if (/UnknownMethod|no such method/i.test(msg)) {
+                        await callMethod('OpenForUris', new GLib.Variant('(as)', [uris]));
+                    } else {
+                        throw err;
+                    }
+                }
                 return {ok: true, count: uris.length, reason: ''};
             } catch {
                 try {
@@ -387,6 +416,7 @@ export default class NomonShelfExtension extends Extension {
             onActivateItem: id => this._manager?.activateItem(id),
             onRefreshFileStatus: () => this._manager?.refreshFileStatus(),
             onOpenPreferences: () => this.openPreferences(),
+            onSendItemToFile: id => this._manager?.sendItemToNomonFile(id),
             onSendAllToFile: () => this._manager?.sendAllToNomonFile(),
             onCopyAll: () => this._manager?.copyAll(),
         });
