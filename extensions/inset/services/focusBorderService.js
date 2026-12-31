@@ -24,10 +24,12 @@ import {
     DEFAULT_FOCUS_BORDER_COLOR,
     DEFAULT_FOCUS_BORDER_WIDTH,
     computeFocusBorderState,
+    resolveFocusBorderCornerRadius,
 } from '../logic/focusBorderLogic.js';
 import {
     extractEligibilityInfo,
     getMonitorScale,
+    isWindowAnyMaximized,
 } from './insetWindowUtils.js';
 
 const CACHED_SETTING_KEYS = Object.freeze([
@@ -46,6 +48,7 @@ export class FocusBorderService {
         overview = Main?.overview ?? null,
         normalWindowType = Meta?.WindowType?.NORMAL ?? 0,
         getStageScaleFactor = null,
+        isWindowTiled = null,
         onFocusBorderChange = null,
     } = {}) {
         this._tracker = tracker;
@@ -57,6 +60,9 @@ export class FocusBorderService {
         this._normalWindowType = normalWindowType;
         this._getStageScaleFactor = typeof getStageScaleFactor === 'function'
             ? getStageScaleFactor
+            : null;
+        this._isWindowTiledCallback = typeof isWindowTiled === 'function'
+            ? isWindowTiled
             : null;
         this._onFocusBorderChange = typeof onFocusBorderChange === 'function'
             ? onFocusBorderChange
@@ -91,6 +97,11 @@ export class FocusBorderService {
             this._tracker.connect(this._display, 'window-entered-monitor', (_display, _monitor, metaWindow) => {
                 if (metaWindow && metaWindow === this._focusedWindow)
                     this.sync();
+            });
+            this._tracker.connect(this._display, 'restacked', () => {
+                if (!this._isActive() || this._overviewVisible || !this._focusedWindow)
+                    return;
+                this._scheduleSync();
             });
         }
 
@@ -329,6 +340,8 @@ export class FocusBorderService {
         scope.connect(metaWindow, 'size-changed', onGeometryUpdated);
         scope.connect(metaWindow, 'notify::minimized', onWindowUpdated);
         scope.connect(metaWindow, 'notify::fullscreen', onWindowUpdated);
+        scope.connect(metaWindow, 'notify::maximized-horizontally', onWindowUpdated);
+        scope.connect(metaWindow, 'notify::maximized-vertically', onWindowUpdated);
         scope.connect(metaWindow, 'workspace-changed', onWindowUpdated);
         scope.connect(metaWindow, 'unmanaged', () => {
             if (metaWindow === this._focusedWindow) {
@@ -416,7 +429,55 @@ export class FocusBorderService {
             scaleFactor,
         });
 
-        this._emit(state);
+        if (!state) {
+            this._emit(null);
+            return;
+        }
+
+        const windowActor = this._getWindowActor(metaWindow);
+        const isMaximized = isWindowAnyMaximized(metaWindow);
+        const isTiled = this._isWindowTiled(metaWindow, isMaximized);
+        const cornerRadius = resolveFocusBorderCornerRadius({
+            isTiled,
+            isMaximized,
+        });
+
+        this._emit({
+            ...state,
+            windowActor,
+            isTiled,
+            isMaximized,
+            cornerRadius,
+        });
+    }
+
+    _getWindowActor(metaWindow) {
+        if (!metaWindow || isObjectDisposed(metaWindow))
+            return null;
+        try {
+            const actor = typeof metaWindow.get_compositor_private === 'function'
+                ? metaWindow.get_compositor_private()
+                : null;
+            if (!actor || isObjectDisposed(actor))
+                return null;
+            return actor;
+        } catch {
+            return null;
+        }
+    }
+
+    _isWindowTiled(metaWindow, isMaximized = false) {
+        if (isMaximized)
+            return true;
+        if (this._isWindowTiledCallback) {
+            try {
+                if (this._isWindowTiledCallback(metaWindow))
+                    return true;
+            } catch {
+                // Fall back to settings state
+            }
+        }
+        return Boolean(this._settingsCache.autoTileEnabled && !this._isWindowTiledCallback);
     }
 
     _emit(state) {

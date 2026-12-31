@@ -52,6 +52,12 @@
     background-color: transparent;
     border-style: solid;
     border-width: 2px;
-    border-color: #78aeed;
-    border-radius: 14px;
+    border-color: rgba(120, 174, 237, 0.72);
+    border-radius: 12px;
+    box-shadow: 0 0 8px 0 rgba(120, 174, 237, 0.24),
+                inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+
+.nomon-inset-focus-border-tiled {
+    border-radius: 4px;
 }

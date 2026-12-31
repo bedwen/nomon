@@ -187,6 +187,15 @@ export class AutoTileService {
         return this._autoTileEnabled;
     }
 
+    isWindowTiled(metaWindow) {
+        if (!this.isEnabled() || !metaWindow || isObjectDisposed(metaWindow))
+            return false;
+        const id = getWindowId(metaWindow);
+        if (id === null || this._isWindowFloating(metaWindow, id))
+            return false;
+        return this._isWindowInAnyTree(id);
+    }
+
     _attachEnabledListeners() {
         if (this._tracker.disposed || this._enabledScope)
             return;

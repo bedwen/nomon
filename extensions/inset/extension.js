@@ -98,6 +98,10 @@ export default class NomonInsetExtension extends Extension {
 
         const focusBorderService = new FocusBorderService(this._tracker, this._settings, {
             onFocusBorderChange,
+            isWindowTiled: metaWindow => Boolean(
+                autoTileService?.isWindowTiled?.(metaWindow) ||
+                windowInsetService?.isWindowManaged?.(metaWindow)
+            ),
         });
 
         const onSnapPreviewChange = (rect, opts) => {
