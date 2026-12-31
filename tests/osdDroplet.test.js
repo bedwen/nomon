@@ -20,11 +20,15 @@ import {readTextFile} from '../shared/async.js';
 
 import {
     OSD_DISPLAY_MODES,
+    OSD_DROPLET_CLOSED_STATE,
+    OSD_DROPLET_OPEN_STATE,
+    OSD_DROPLET_PHASES,
     MAX_OSD_LABEL_LENGTH,
     normalizeOsdLabel,
     classifyOsdIcon,
     normalizeOsdPayload,
     resolveDropletDisplayState,
+    resolveDropletShowTransition,
     resolveOsdAction,
 } from '../extensions/island/logic/osdDropletLogic.js';
 
@@ -486,5 +490,178 @@ describe('Island OSD Droplet: Normalization, Mode Transitions & Native Fallbacks
             'stylesheet.css must style .nomon-island-osd-droplet-status in light theme');
         assert(cssSrc.includes('.nomon-island-osd-droplet-muted .nomon-island-osd-droplet-status'),
             'stylesheet.css must style .nomon-island-osd-droplet-status in muted state');
+    });
+});
+
+describe('Island OSD Droplet: Flicker-Free Entrance, Rapid Key & Hide Re-Entry', () => {
+    test('resolveDropletShowTransition handles initial reveal from hidden with and without animations', () => {
+        assertDeepEqual(OSD_DROPLET_CLOSED_STATE, {
+            opacity: 0,
+            scaleY: 0.25,
+            translationY: -4,
+        });
+        assertDeepEqual(OSD_DROPLET_OPEN_STATE, {
+            opacity: 255,
+            scaleY: 1.0,
+            translationY: 0,
+        });
+
+        assertDeepEqual(
+            resolveDropletShowTransition({
+                phase: OSD_DROPLET_PHASES.HIDDEN,
+                animationsEnabled: true,
+            }),
+            {
+                cancelTransitions: true,
+                resetToClosedBeforeShow: true,
+                snapToOpen: false,
+                invalidateCanvasBeforeShow: true,
+                startShowAnimation: true,
+                nextPhase: OSD_DROPLET_PHASES.OPENING,
+            }
+        );
+
+        assertDeepEqual(
+            resolveDropletShowTransition({
+                phase: OSD_DROPLET_PHASES.HIDDEN,
+                animationsEnabled: false,
+            }),
+            {
+                cancelTransitions: true,
+                resetToClosedBeforeShow: false,
+                snapToOpen: true,
+                invalidateCanvasBeforeShow: true,
+                startShowAnimation: false,
+                nextPhase: OSD_DROPLET_PHASES.OPEN,
+            }
+        );
+    });
+
+    test('resolveDropletShowTransition preserves ongoing entrance on rapid repeated show while opening or open', () => {
+        assertDeepEqual(
+            resolveDropletShowTransition({
+                phase: OSD_DROPLET_PHASES.OPENING,
+                animationsEnabled: true,
+            }),
+            {
+                cancelTransitions: false,
+                resetToClosedBeforeShow: false,
+                snapToOpen: false,
+                invalidateCanvasBeforeShow: false,
+                startShowAnimation: false,
+                nextPhase: OSD_DROPLET_PHASES.OPENING,
+            }
+        );
+
+        assertDeepEqual(
+            resolveDropletShowTransition({
+                phase: OSD_DROPLET_PHASES.OPEN,
+                animationsEnabled: true,
+            }),
+            {
+                cancelTransitions: false,
+                resetToClosedBeforeShow: false,
+                snapToOpen: false,
+                invalidateCanvasBeforeShow: false,
+                startShowAnimation: false,
+                nextPhase: OSD_DROPLET_PHASES.OPEN,
+            }
+        );
+
+        // If animations were disabled mid-entrance, snap cleanly to open
+        assertDeepEqual(
+            resolveDropletShowTransition({
+                phase: OSD_DROPLET_PHASES.OPENING,
+                animationsEnabled: false,
+            }),
+            {
+                cancelTransitions: true,
+                resetToClosedBeforeShow: false,
+                snapToOpen: true,
+                invalidateCanvasBeforeShow: false,
+                startShowAnimation: false,
+                nextPhase: OSD_DROPLET_PHASES.OPEN,
+            }
+        );
+    });
+
+    test('resolveDropletShowTransition smoothly reverses an in-progress hide animation without resetting to closed', () => {
+        assertDeepEqual(
+            resolveDropletShowTransition({
+                phase: OSD_DROPLET_PHASES.HIDING,
+                animationsEnabled: true,
+            }),
+            {
+                cancelTransitions: true,
+                resetToClosedBeforeShow: false,
+                snapToOpen: false,
+                invalidateCanvasBeforeShow: false,
+                startShowAnimation: true,
+                nextPhase: OSD_DROPLET_PHASES.OPENING,
+            }
+        );
+
+        assertDeepEqual(
+            resolveDropletShowTransition({
+                phase: OSD_DROPLET_PHASES.HIDING,
+                animationsEnabled: false,
+            }),
+            {
+                cancelTransitions: true,
+                resetToClosedBeforeShow: false,
+                snapToOpen: true,
+                invalidateCanvasBeforeShow: false,
+                startShowAnimation: false,
+                nextPhase: OSD_DROPLET_PHASES.OPEN,
+            }
+        );
+    });
+
+    test('osdDropletView prepares initial transform/canvas before showing, avoids overshoot, and guards rapid/hide transitions', async () => {
+        const viewSrc = await readTextFile('extensions/island/ui/osdDropletView.js');
+
+        // Uses pure transition planner and lifecycle phases
+        assert(viewSrc.includes('resolveDropletShowTransition('),
+            'OsdDropletView must delegate container show transitions to resolveDropletShowTransition');
+        assert(viewSrc.includes('OSD_DROPLET_PHASES.HIDING'),
+            'OsdDropletView must track the hiding phase for clean re-entry');
+
+        // Non-overshooting entrance curve (no EASE_OUT_BACK)
+        assert(!viewSrc.includes('EASE_OUT_BACK'),
+            'OsdDropletView must not use overshooting EASE_OUT_BACK on the droplet entrance');
+        assert(viewSrc.includes('Clutter.AnimationMode.EASE_OUT_CUBIC'),
+            'OsdDropletView must use non-overshooting EASE_OUT_CUBIC for droplet entrance');
+
+        // Initial opacity, scale_y, translation_y, and canvas repaint must occur BEFORE setting visible = true
+        const showMethodStart = viewSrc.indexOf('show(payload = {})');
+        const hideMethodStart = viewSrc.indexOf('hide({animate = true} = {})');
+        assert(showMethodStart !== -1 && hideMethodStart > showMethodStart,
+            'OsdDropletView must define show() before hide()');
+        const showBody = viewSrc.slice(showMethodStart, hideMethodStart);
+
+        const opacityIdx = showBody.indexOf('this._container.opacity = OSD_DROPLET_CLOSED_STATE.opacity;');
+        const scaleIdx = showBody.indexOf('this._container.scale_y = OSD_DROPLET_CLOSED_STATE.scaleY;');
+        const translateIdx = showBody.indexOf('this._container.translation_y = OSD_DROPLET_CLOSED_STATE.translationY;');
+        const repaintIdx = showBody.indexOf('this._bgCanvas?.queue_repaint();');
+        const visibleIdx = showBody.indexOf('this._container.visible = true;');
+
+        assert(opacityIdx !== -1 && scaleIdx !== -1 && translateIdx !== -1,
+            'show() must set initial opacity, scale_y, and translation_y from OSD_DROPLET_CLOSED_STATE');
+        assert(repaintIdx !== -1,
+            'show() must invalidate _bgCanvas before showing');
+        assert(visibleIdx !== -1,
+            'show() must reveal this._container');
+        assert(opacityIdx < visibleIdx && scaleIdx < visibleIdx && translateIdx < visibleIdx,
+            'show() must set initial opacity, scale_y, and translation_y BEFORE setting visible = true');
+        assert(repaintIdx < visibleIdx,
+            'show() must call _bgCanvas.queue_repaint() BEFORE setting visible = true');
+
+        // Transitions are only cancelled when transition.cancelTransitions is true
+        assert(showBody.includes('if (transition.cancelTransitions)'),
+            'show() must guard remove_all_transitions behind transition.cancelTransitions');
+        assert(showBody.includes('if (transition.resetToClosedBeforeShow)'),
+            'show() must guard closed-state reset behind transition.resetToClosedBeforeShow');
+        assert(showBody.includes('if (transition.startShowAnimation)'),
+            'show() must guard entrance ease behind transition.startShowAnimation');
     });
 });

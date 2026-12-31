@@ -23,6 +23,25 @@ export const OSD_DISPLAY_MODES = Object.freeze({
     STATUS: 'status',
 });
 
+export const OSD_DROPLET_PHASES = Object.freeze({
+    HIDDEN: 'hidden',
+    OPENING: 'opening',
+    OPEN: 'open',
+    HIDING: 'hiding',
+});
+
+export const OSD_DROPLET_CLOSED_STATE = Object.freeze({
+    opacity: 0,
+    scaleY: 0.25,
+    translationY: -4,
+});
+
+export const OSD_DROPLET_OPEN_STATE = Object.freeze({
+    opacity: 255,
+    scaleY: 1.0,
+    translationY: 0,
+});
+
 export const MAX_OSD_LABEL_LENGTH = 16;
 
 const BAR_KINDS = new Set(['volume', 'brightness', 'keyboard-brightness']);
@@ -271,6 +290,90 @@ export function resolveDropletDisplayState(payload = {}, {
             ? payload.iconName.trim()
             : DEFAULT_ICONS.volume,
         muted: Boolean(payload.muted),
+    };
+}
+
+/**
+ * Plans the container transition action for OsdDropletView.show() based on the
+ * current lifecycle phase and animation preference.
+ *
+ * - From `hidden`: prepare initial closed/open transform and opacity and
+ *   invalidate the Cairo surface before revealing the container.
+ * - From `hiding`: cancel the in-progress hide transition without resetting to
+ *   the closed state, then smoothly ease to open from current interpolated values.
+ * - From `opening` / `open`: keep the ongoing entrance or open state intact
+ *   without calling remove_all_transitions() or snapping mid-entrance (unless
+ *   animations were disabled while opening).
+ *
+ * @param {object} [params]
+ * @param {'hidden'|'opening'|'open'|'hiding'} [params.phase='hidden']
+ * @param {boolean} [params.animationsEnabled=true]
+ * @returns {{
+ *   cancelTransitions: boolean,
+ *   resetToClosedBeforeShow: boolean,
+ *   snapToOpen: boolean,
+ *   invalidateCanvasBeforeShow: boolean,
+ *   startShowAnimation: boolean,
+ *   nextPhase: 'opening'|'open',
+ * }}
+ */
+export function resolveDropletShowTransition({
+    phase = OSD_DROPLET_PHASES.HIDDEN,
+    animationsEnabled = true,
+} = {}) {
+    const animate = Boolean(animationsEnabled);
+
+    if (phase === OSD_DROPLET_PHASES.OPENING) {
+        if (animate) {
+            return {
+                cancelTransitions: false,
+                resetToClosedBeforeShow: false,
+                snapToOpen: false,
+                invalidateCanvasBeforeShow: false,
+                startShowAnimation: false,
+                nextPhase: OSD_DROPLET_PHASES.OPENING,
+            };
+        }
+
+        return {
+            cancelTransitions: true,
+            resetToClosedBeforeShow: false,
+            snapToOpen: true,
+            invalidateCanvasBeforeShow: false,
+            startShowAnimation: false,
+            nextPhase: OSD_DROPLET_PHASES.OPEN,
+        };
+    }
+
+    if (phase === OSD_DROPLET_PHASES.OPEN) {
+        return {
+            cancelTransitions: false,
+            resetToClosedBeforeShow: false,
+            snapToOpen: false,
+            invalidateCanvasBeforeShow: false,
+            startShowAnimation: false,
+            nextPhase: OSD_DROPLET_PHASES.OPEN,
+        };
+    }
+
+    if (phase === OSD_DROPLET_PHASES.HIDING) {
+        return {
+            cancelTransitions: true,
+            resetToClosedBeforeShow: false,
+            snapToOpen: !animate,
+            invalidateCanvasBeforeShow: false,
+            startShowAnimation: animate,
+            nextPhase: animate ? OSD_DROPLET_PHASES.OPENING : OSD_DROPLET_PHASES.OPEN,
+        };
+    }
+
+    return {
+        cancelTransitions: true,
+        resetToClosedBeforeShow: animate,
+        snapToOpen: !animate,
+        invalidateCanvasBeforeShow: true,
+        startShowAnimation: animate,
+        nextPhase: animate ? OSD_DROPLET_PHASES.OPENING : OSD_DROPLET_PHASES.OPEN,
     };
 }
 
