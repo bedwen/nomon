@@ -558,8 +558,12 @@ export class ClipboardMonitorService {
             const id = generateItemId();
             const persistHistory = this._settings.get_boolean('persist-history');
             const imageFile = persistHistory ? `${hash}.png` : null;
-            if (persistHistory) {
+            if (persistHistory && !incognito) {
                 await this._storage.saveImageBytes(imageFile, bytes, this._cancellable);
+                if (isStale())
+                    return;
+                await this._storage.saveThumbnailFromBytes?.(imageFile, bytes, this._cancellable)
+                    ?.catch?.(() => null);
                 if (isStale())
                     return;
             }

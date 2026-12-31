@@ -3804,3 +3804,424 @@ describe('Nomon File - Offline PDF-to-PNG & PDF-to-JPG Export (Ghostscript -dSAF
         }
     });
 });
+
+describe('Nomon File - Tool-aware bounded batch concurrency', () => {
+    const delayMs = (ms, cancellable = null) => new Promise((resolve, reject) => {
+        if (cancellable?.is_cancelled?.()) {
+            reject(new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Cancelled',
+            }));
+            return;
+        }
+        let cancelId = 0;
+        let timerId = 0;
+        const finish = (isErr, err = null) => {
+            if (timerId) {
+                GLib.Source.remove(timerId);
+                timerId = 0;
+            }
+            if (cancelId && cancellable) {
+                const id = cancelId;
+                cancelId = 0;
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    try {
+                        cancellable.disconnect(id);
+                    } catch {
+                        // Already disconnected
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            if (isErr)
+                reject(err);
+            else
+                resolve();
+        };
+        if (cancellable) {
+            cancelId = cancellable.connect(() => {
+                finish(true, new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.CANCELLED,
+                    message: 'Cancelled',
+                }));
+            });
+        }
+        timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            timerId = 0;
+            finish(false);
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+
+    test('_resolveBatchConcurrency computes tool-aware worker limits across CPU counts', async () => {
+        const {FileProcessorService} = await import('../extensions/file/services/fileProcessorService.js');
+        const tracker = new ResourceTracker();
+        try {
+            const fakeSettings = {
+                get_int: () => 30,
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {detectAsync: async () => ({})};
+            const processor = new FileProcessorService(tracker, fakeSettings, fakeDetector);
+
+            // LibreOffice (needsProfile = true) is always strictly serial
+            for (const cpus of [1, 2, 4, 8]) {
+                assertEqual(
+                    processor._resolveBatchConcurrency({action: 'convert', targetExt: 'pdf'}, ['/a.docx', '/b.docx'], true, cpus),
+                    1
+                );
+            }
+
+            // Heavy actions: compress-video, mute-video, compress-pdf, media convert -> capped at min(2, cpus)
+            const heavyCases = [
+                [{action: 'compress-video'}, ['/a.mp4', '/b.mp4']],
+                [{action: 'mute-video'}, ['/a.mp4', '/b.mp4']],
+                [{action: 'compress-pdf'}, ['/a.pdf', '/b.pdf']],
+                [{action: 'convert', targetExt: 'mkv'}, ['/a.mp4', '/b.mp4']],
+                [{action: 'convert', targetExt: 'mp3'}, ['/a.wav', '/b.wav']],
+            ];
+            for (const [action, inputs] of heavyCases) {
+                assertEqual(processor._resolveBatchConcurrency(action, inputs, false, 1), 1);
+                assertEqual(processor._resolveBatchConcurrency(action, inputs, false, 2), 2);
+                assertEqual(processor._resolveBatchConcurrency(action, inputs, false, 8), 2);
+            }
+
+            // Lighter actions: image, metadata, PDF page, archive -> capped at min(4, cpus)
+            const lightCases = [
+                [{action: 'compress-image'}, ['/a.png', '/b.png']],
+                [{action: 'strip-metadata'}, ['/a.jpg', '/b.jpg']],
+                [{action: 'rotate-pdf'}, ['/a.pdf', '/b.pdf']],
+                [{action: 'split-pdf'}, ['/a.pdf', '/b.pdf']],
+                [{action: 'extract-archive'}, ['/a.zip', '/b.zip']],
+                [{action: 'convert', targetExt: 'webp'}, ['/a.png', '/b.jpg']],
+            ];
+            for (const [action, inputs] of lightCases) {
+                assertEqual(processor._resolveBatchConcurrency(action, inputs, false, 1), 1);
+                assertEqual(processor._resolveBatchConcurrency(action, inputs, false, 2), 2);
+                assertEqual(processor._resolveBatchConcurrency(action, inputs, false, 4), 4);
+                assertEqual(processor._resolveBatchConcurrency(action, inputs, false, 16), 4);
+            }
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('FileProcessorService enforces per-tool concurrency caps and outperforms sequential baseline', async () => {
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-batch-conc-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: key => {
+                    if (key === 'image-resize-preset')
+                        return 'medium';
+                    if (key === 'pdf-compress-preset')
+                        return 'ebook';
+                    if (key === 'video-compress-preset')
+                        return 'balanced';
+                    return '_edited';
+                },
+                get_boolean: () => true,
+            };
+            const fakeDetector = {
+                detectAsync: async () => ({
+                    magick: true,
+                    ffmpeg: true,
+                    gs: true,
+                    libreoffice: true,
+                    exiftool: true,
+                }),
+            };
+
+            const numCpus = GLib.get_num_processors();
+            const expectedLightCap = Math.min(4, Math.max(1, numCpus));
+            const expectedHeavyCap = Math.max(1, Math.min(2, numCpus));
+
+            // Create test input files
+            const imgFiles = [];
+            for (let i = 0; i < 8; i++) {
+                const p = GLib.build_filenamev([baseTmp, `img-${i}.png`]);
+                GLib.file_set_contents(p, `PNGDATA-${i}`);
+                imgFiles.push(p);
+            }
+            const videoFiles = [];
+            for (let i = 0; i < 4; i++) {
+                const p = GLib.build_filenamev([baseTmp, `clip-${i}.mp4`]);
+                GLib.file_set_contents(p, `MP4DATA-${i}`);
+                videoFiles.push(p);
+            }
+            const pdfFiles = [];
+            for (let i = 0; i < 4; i++) {
+                const p = GLib.build_filenamev([baseTmp, `doc-${i}.pdf`]);
+                GLib.file_set_contents(p, `%PDF-1.4\n% ${i}\n`);
+                pdfFiles.push(p);
+            }
+            const docFiles = [];
+            for (let i = 0; i < 4; i++) {
+                const p = GLib.build_filenamev([baseTmp, `sheet-${i}.docx`]);
+                GLib.file_set_contents(p, `DOCX-${i}`);
+                docFiles.push(p);
+            }
+
+            const makeConcurrencyMock = (delayEachMs, resolveOutPath) => {
+                let inFlight = 0;
+                let maxInFlight = 0;
+                const execCommand = async (argv, opts = {}) => {
+                    inFlight += 1;
+                    if (inFlight > maxInFlight)
+                        maxInFlight = inFlight;
+                    try {
+                        await delayMs(delayEachMs, opts.cancellable ?? null);
+                        const outPath = resolveOutPath(argv);
+                        GLib.file_set_contents(outPath, 'OUTPUT-OK');
+                        return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                    } finally {
+                        inFlight -= 1;
+                    }
+                };
+                return {execCommand, getMaxInFlight: () => maxInFlight};
+            };
+
+            // 1. Light image batch (compress-image): up to min(4, numCpus) and >1 on multi-CPU
+            const imgMock = makeConcurrencyMock(30, argv => argv[argv.length - 1]);
+            const imgProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: imgMock.execCommand,
+            });
+            const t0 = GLib.get_monotonic_time();
+            const imgRes = await imgProcessor.executeAction({action: 'compress-image'}, imgFiles);
+            const parallelElapsedMs = (GLib.get_monotonic_time() - t0) / 1000;
+            assertEqual(imgRes.ok, true);
+            assertEqual(imgRes.succeeded, 8);
+            assertEqual(imgRes.failed, 0);
+            assert(imgMock.getMaxInFlight() <= expectedLightCap, `Expected <= ${expectedLightCap}, got ${imgMock.getMaxInFlight()}`);
+            if (numCpus > 1) {
+                assert(imgMock.getMaxInFlight() > 1, `Expected >1 concurrent image workers, got ${imgMock.getMaxInFlight()}`);
+                // 8 * 30ms = 240ms sequential baseline; parallel should complete well under 200ms
+                assert(
+                    parallelElapsedMs < 8 * 30 * 0.8,
+                    `Expected parallel image batch (${parallelElapsedMs.toFixed(1)}ms) to beat sequential baseline (240ms)`
+                );
+            }
+
+            // 2. Heavy video batch (compress-video): capped at <= 2
+            const vidMock = makeConcurrencyMock(25, argv => argv[argv.length - 1]);
+            const vidProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: vidMock.execCommand,
+            });
+            const vidRes = await vidProcessor.executeAction({action: 'compress-video'}, videoFiles);
+            assertEqual(vidRes.ok, true);
+            assertEqual(vidRes.succeeded, 4);
+            assert(vidMock.getMaxInFlight() <= expectedHeavyCap, `Expected <= ${expectedHeavyCap}, got ${vidMock.getMaxInFlight()}`);
+            assert(vidMock.getMaxInFlight() <= 2, 'Video compression must never exceed 2 concurrent workers');
+            if (numCpus > 1)
+                assertEqual(vidMock.getMaxInFlight(), 2, 'Video compression should use 2 workers on multi-CPU');
+
+            // 3. Heavy PDF compression (compress-pdf): capped at <= 2
+            const pdfMock = makeConcurrencyMock(25, argv => {
+                const outFlag = argv.find(a => a.startsWith('-sOutputFile='));
+                return outFlag.slice('-sOutputFile='.length);
+            });
+            const pdfProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: pdfMock.execCommand,
+            });
+            const pdfRes = await pdfProcessor.executeAction({action: 'compress-pdf'}, pdfFiles);
+            assertEqual(pdfRes.ok, true);
+            assertEqual(pdfRes.succeeded, 4);
+            assert(pdfMock.getMaxInFlight() <= 2, 'PDF compression must never exceed 2 concurrent workers');
+
+            // 4. LibreOffice document conversion: strictly serial (1)
+            const loMock = makeConcurrencyMock(20, argv => {
+                const outDirIdx = argv.indexOf('--outdir');
+                const outDir = argv[outDirIdx + 1];
+                const inputPath = argv[argv.length - 1];
+                const base = GLib.path_get_basename(inputPath).replace(/\.[^.]+$/, '');
+                return GLib.build_filenamev([outDir, `${base}.pdf`]);
+            });
+            const loProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: loMock.execCommand,
+            });
+            const loRes = await loProcessor.executeAction(
+                {action: 'convert', targetExt: 'pdf', tool: 'libreoffice'},
+                docFiles
+            );
+            assertEqual(loRes.ok, true);
+            assertEqual(loRes.succeeded, 4);
+            assertEqual(loMock.getMaxInFlight(), 1, 'LibreOffice batch conversion must stay strictly serial (concurrency = 1)');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+
+    test('FileProcessorService parallel batch avoids filename collisions, preserves deterministic order on partial failure, reports onProgress, and handles cancellation', async () => {
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-batch-edge-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {
+                detectAsync: async () => ({magick: true}),
+            };
+
+            // 1. Filename collision safety: photo.png, photo.jpg, photo.bmp, photo.gif -> .webp in same dir
+            const collideDir = GLib.build_filenamev([baseTmp, 'collide']);
+            GLib.mkdir_with_parents(collideDir, 0o700);
+            const collideInputs = ['photo.png', 'photo.jpg', 'photo.bmp', 'photo.gif'].map(name => {
+                const p = GLib.build_filenamev([collideDir, name]);
+                GLib.file_set_contents(p, `SRC-${name}`);
+                return p;
+            });
+
+            const collideProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: async (argv, opts = {}) => {
+                    // Stagger completion so workers race into output path reservation
+                    const inputArg = argv.find(a => a.includes('photo.')) || '';
+                    const wait = inputArg.endsWith('.png') ? 25 : (inputArg.endsWith('.jpg') ? 5 : 15);
+                    await delayMs(wait, opts.cancellable ?? null);
+                    GLib.file_set_contents(argv[argv.length - 1], `WEBP-${GLib.path_get_basename(inputArg)}`);
+                    return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                },
+            });
+            const collideRes = await collideProcessor.executeAction(
+                {action: 'convert', targetExt: 'webp'},
+                collideInputs
+            );
+            assertEqual(collideRes.ok, true);
+            assertEqual(collideRes.succeeded, 4);
+            assertEqual(collideRes.failed, 0);
+            const uniqueOutNames = new Set(collideRes.outputPaths.map(p => GLib.path_get_basename(p)));
+            assertEqual(uniqueOutNames.size, 4, 'All 4 colliding parallel outputs must receive unique filenames');
+            for (const outPath of collideRes.outputPaths)
+                assertEqual(Gio.File.new_for_path(outPath).query_exists(null), true, `Expected output file to exist: ${outPath}`);
+
+            // 2. Partial failure deterministic outputPaths/errors order + onProgress callback
+            const partialDir = GLib.build_filenamev([baseTmp, 'partial']);
+            GLib.mkdir_with_parents(partialDir, 0o700);
+            const partialInputs = ['a.png', 'b.png', 'c.png', 'd.png', 'e.png'].map(name => {
+                const p = GLib.build_filenamev([partialDir, name]);
+                GLib.file_set_contents(p, `DATA-${name}`);
+                return p;
+            });
+            const progressEvents = [];
+            const partialProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: async (argv, opts = {}) => {
+                    const inputArg = argv.find(a => a.includes('/partial/')) || '';
+                    const base = GLib.path_get_basename(inputArg);
+                    // Reverse delays so later files finish before earlier files
+                    const delays = {'a.png': 40, 'b.png': 30, 'c.png': 20, 'd.png': 10, 'e.png': 5};
+                    await delayMs(delays[base] ?? 10, opts.cancellable ?? null);
+                    if (base === 'b.png' || base === 'd.png')
+                        return {ok: false, exitStatus: 1, stdout: '', stderr: `corrupt ${base}`};
+                    GLib.file_set_contents(argv[argv.length - 1], `OK-${base}`);
+                    return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                },
+            });
+            const partialRes = await partialProcessor.executeAction(
+                {action: 'convert', targetExt: 'webp'},
+                partialInputs,
+                {
+                    onProgress: evt => progressEvents.push({...evt}),
+                }
+            );
+            assertEqual(partialRes.ok, true);
+            assertEqual(partialRes.partial, true);
+            assertEqual(partialRes.succeeded, 3);
+            assertEqual(partialRes.failed, 2);
+            assertDeepEqual(
+                partialRes.outputPaths.map(p => GLib.path_get_basename(p)),
+                ['a.webp', 'c.webp', 'e.webp']
+            );
+            assertDeepEqual(
+                partialRes.errors.map(e => e.basename),
+                ['b.png', 'd.png']
+            );
+            assertEqual(progressEvents.length, 5);
+            assertDeepEqual(progressEvents.map(e => e.completed), [1, 2, 3, 4, 5]);
+            assertDeepEqual(progressEvents[4], {completed: 5, total: 5, succeeded: 3, failed: 2});
+
+            // 3. All items fail -> throws deterministic error naming the first input file
+            const allFailProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: async (argv, opts = {}) => {
+                    const inputArg = argv.find(a => a.includes('/partial/')) || '';
+                    const base = GLib.path_get_basename(inputArg);
+                    // c.png fails first, a.png fails last
+                    await delayMs(base === 'a.png' ? 30 : 5, opts.cancellable ?? null);
+                    return {ok: false, exitStatus: 1, stdout: '', stderr: `boom ${base}`};
+                },
+            });
+            let allFailErr = null;
+            try {
+                await allFailProcessor.executeAction(
+                    {action: 'convert', targetExt: 'jpg'},
+                    partialInputs.slice(0, 3)
+                );
+            } catch (err) {
+                allFailErr = err;
+            }
+            assert(allFailErr !== null, 'All-failed batch must throw');
+            assert(
+                allFailErr.message.startsWith('Failed to process all 3 files (a.png:'),
+                `Expected deterministic first-file error message, got: ${allFailErr.message}`
+            );
+
+            // 4. Cancellation aborts sibling workers and cleans up staging dirs
+            const cancelDir = GLib.build_filenamev([baseTmp, 'cancel']);
+            GLib.mkdir_with_parents(cancelDir, 0o700);
+            const cancelInputs = [];
+            for (let i = 0; i < 8; i++) {
+                const p = GLib.build_filenamev([cancelDir, `c-${i}.png`]);
+                GLib.file_set_contents(p, `CANCEL-${i}`);
+                cancelInputs.push(p);
+            }
+
+            const batchCancellable = new Gio.Cancellable();
+            const seenStageDirs = [];
+            let started = 0;
+            const cancelProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: async (argv, opts = {}) => {
+                    started += 1;
+                    seenStageDirs.push(GLib.path_get_dirname(argv[argv.length - 1]));
+                    if (started === 2)
+                        batchCancellable.cancel();
+                    await delayMs(120, opts.cancellable ?? null);
+                    GLib.file_set_contents(argv[argv.length - 1], 'NEVER');
+                    return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+                },
+            });
+
+            let cancelErr = null;
+            try {
+                await cancelProcessor.executeAction(
+                    {action: 'compress-image'},
+                    cancelInputs,
+                    {cancellable: batchCancellable}
+                );
+            } catch (err) {
+                cancelErr = err;
+            }
+            assert(cancelErr !== null, 'Cancelled parallel batch must reject');
+            assert(started < cancelInputs.length, `Cancellation should stop queued items from starting (started ${started}/${cancelInputs.length})`);
+            for (const stageDir of seenStageDirs)
+                assertEqual(Gio.File.new_for_path(stageDir).query_exists(null), false, `Staging dir leaked on cancel: ${stageDir}`);
+
+            assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released after batch concurrency tests');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+});

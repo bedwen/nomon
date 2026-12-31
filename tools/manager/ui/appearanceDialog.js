@@ -377,8 +377,6 @@ export function showAppearanceDialog(parentWindow, {
         valign: Gtk.Align.CENTER,
     });
     const swatchButtons = new Map();
-    const swatchCssProviders = [];
-    const display = Gdk.Display?.get_default?.() ?? null;
 
     for (const preset of ACCENT_PRESETS) {
         const btn = new Gtk.Button({
@@ -386,26 +384,9 @@ export function showAppearanceDialog(parentWindow, {
             height_request: 22,
             valign: Gtk.Align.CENTER,
             tooltip_text: preset.label,
-            css_classes: ['nomon-manager-swatch-btn'],
+            css_classes: ['nomon-manager-swatch-btn', `nomon-manager-swatch-${preset.id}`],
         });
         setButtonAccessibleLabel(btn, preset.label, `Select ${preset.label} accent color`);
-
-        if (display && typeof Gtk.CssProvider === 'function') {
-            try {
-                const provider = new Gtk.CssProvider();
-                const cls = `nomon-manager-swatch-${preset.id}`;
-                btn.add_css_class(cls);
-                provider.load_from_string(`button.${cls} { background-color: ${preset.dark}; }`);
-                Gtk.StyleContext.add_provider_for_display(
-                    display,
-                    provider,
-                    Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-                );
-                swatchCssProviders.push(provider);
-            } catch {
-                // Headless or stubbed display
-            }
-        }
 
         dialogScope.connect(btn, 'clicked', () => {
             emitPatch({
@@ -416,18 +397,6 @@ export function showAppearanceDialog(parentWindow, {
         swatchBox.append(btn);
         swatchButtons.set(preset.id, btn);
     }
-
-    dialogScope.addCleanup(() => {
-        if (!display)
-            return;
-        for (const provider of swatchCssProviders) {
-            try {
-                Gtk.StyleContext.remove_provider_for_display(display, provider);
-            } catch {
-                // Display already closed
-            }
-        }
-    });
 
     swatchRow.add_suffix(swatchBox);
     accentGroup.add(swatchRow);

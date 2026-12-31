@@ -44,19 +44,24 @@ function ensureAsyncHelpers() {
 
 const OWNER_DIR_MODE = 0o700;
 const MAX_STATE_FILE_BYTES = 4 * 1024 * 1024;
+const IMAGE_DELETE_CONCURRENCY = 4;
 
 export class ShelfStorageService {
     /**
      * @param {object} [options]
      * @param {string|null} [options.baseDir=null] Optional storage root override.
+     * @param {Function|null} [options.deleteFileNoFollowAsync=null] Optional delete helper override for testing.
      */
-    constructor({baseDir = null} = {}) {
+    constructor({baseDir = null, deleteFileNoFollowAsync = null} = {}) {
         const dataDir = GLib.get_user_data_dir();
         this._baseDir = typeof baseDir === 'string' && baseDir
             ? baseDir
             : GLib.build_filenamev([dataDir, 'nomon-shelf']);
         this._imagesDir = GLib.build_filenamev([this._baseDir, 'images']);
         this._statePath = GLib.build_filenamev([this._baseDir, 'items.json']);
+        this._deleteFileNoFollowOverride = typeof deleteFileNoFollowAsync === 'function'
+            ? deleteFileNoFollowAsync
+            : null;
     }
 
     get baseDir() {
@@ -283,21 +288,41 @@ export class ShelfStorageService {
             return [];
         }
 
-        const {deleteFileNoFollowAsync} = await ensureAsyncHelpers();
+        const {deleteFileNoFollowAsync, mapWithConcurrency} = await ensureAsyncHelpers();
+        if (cancellable?.is_cancelled())
+            return [];
+
+        const deleteFileFn = this._deleteFileNoFollowOverride ?? deleteFileNoFollowAsync;
+        const deletedFlags = new Array(filenames.length).fill(false);
+
+        try {
+            await mapWithConcurrency(
+                filenames,
+                IMAGE_DELETE_CONCURRENCY,
+                async (name, index, workerCancellable) => {
+                    if (workerCancellable.is_cancelled())
+                        return;
+                    const targetPath = this.getImagePath(name);
+                    if (!targetPath)
+                        return;
+                    try {
+                        const file = Gio.File.new_for_path(targetPath);
+                        if (await deleteFileFn(file, workerCancellable))
+                            deletedFlags[index] = true;
+                    } catch {
+                        // Already removed or cancelled
+                    }
+                },
+                {cancellable, failFast: false}
+            );
+        } catch {
+            // Return filenames deleted so far when cancelled without throwing
+        }
+
         const deleted = [];
-        for (const name of filenames) {
-            if (cancellable?.is_cancelled())
-                return deleted;
-            const targetPath = this.getImagePath(name);
-            if (!targetPath)
-                continue;
-            try {
-                const file = Gio.File.new_for_path(targetPath);
-                if (await deleteFileNoFollowAsync(file, cancellable))
-                    deleted.push(name);
-            } catch {
-                // Already removed or cancelled
-            }
+        for (let i = 0; i < filenames.length; i++) {
+            if (deletedFlags[i])
+                deleted.push(filenames[i]);
         }
         return deleted;
     }

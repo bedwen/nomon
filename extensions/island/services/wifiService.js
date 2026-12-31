@@ -33,6 +33,7 @@ const NM_DEVICE_TYPE_WIFI = 2;
 const NM_EMPTY_PATH = '/';
 const DBUS_READ_TIMEOUT_MS = 3000;
 const DBUS_WRITE_TIMEOUT_MS = 10000;
+const EMIT_COALESCE_MS = 16;
 
 function unwrapVariant(value) {
     let current = value;
@@ -160,12 +161,14 @@ export class WifiService {
         this._savedConnections = new Map();
         this._subIds = [];
         this._watchId = 0;
+        this._emitSourceId = 0;
         this._lastCompactKey = '';
         this._lastControlKey = '';
         this._disposed = false;
 
         this._tracker.addCleanup(() => {
             this._disposed = true;
+            this._cancelScheduledEmit();
             this._unwatch();
             this._unsubscribeAll();
             this._wifiDevices.clear();
@@ -272,7 +275,7 @@ export class WifiService {
                         this._reconcileDevices(devicePaths);
                     }
                     if (shouldEmit)
-                        this._emit();
+                        this._scheduleEmit();
                 } catch {
                     // Malformed signal payload
                 }
@@ -310,7 +313,7 @@ export class WifiService {
                         shouldEmit = true;
                     }
                     if (shouldEmit)
-                        this._emit();
+                        this._scheduleEmit();
                 } catch {
                     // Malformed signal payload
                 }
@@ -337,7 +340,7 @@ export class WifiService {
                     const dev = this._wifiDevices.get(objectPath);
                     if ('ActiveConnection' in changed) {
                         dev.activeConnectionPath = readPathProp(changed, 'ActiveConnection');
-                        this._emit();
+                        this._scheduleEmit();
                     }
                 } catch {
                     // Malformed signal payload
@@ -373,7 +376,7 @@ export class WifiService {
                     };
                     next.protected = isProtectedAccessPoint(next);
                     this._accessPoints.set(objectPath, next);
-                    this._emit();
+                    this._scheduleEmit();
                 } catch {
                     // Malformed signal payload
                 }
@@ -423,7 +426,7 @@ export class WifiService {
                     if (dev.activeApPath === apPath)
                         dev.activeApPath = '';
                     this._pruneOrphanAccessPoints();
-                    this._emit();
+                    this._scheduleEmit();
                 } catch {
                     // Malformed signal payload
                 }
@@ -464,7 +467,7 @@ export class WifiService {
                 try {
                     const connPath = unpackFirst(params);
                     if (typeof connPath === 'string' && this._savedConnections.delete(connPath))
-                        this._emit();
+                        this._scheduleEmit();
                 } catch {
                     // Malformed signal payload
                 }
@@ -495,12 +498,12 @@ export class WifiService {
                     this._wifiDevices.clear();
                     this._accessPoints.clear();
                     this._savedConnections.clear();
-                    this._emit();
+                    this._flushEmit();
                 }
             ) || 0;
         } catch {
             this._nmAvailable = false;
-            this._emit();
+            this._flushEmit();
         }
     }
 
@@ -554,7 +557,7 @@ export class WifiService {
                     this._nmAvailable = false;
                     this._wifiDevices.clear();
                     this._accessPoints.clear();
-                    this._emit();
+                    this._flushEmit();
                     return;
                 }
                 const props = unpackFirst(reply);
@@ -565,7 +568,7 @@ export class WifiService {
                 this._wirelessHardwareEnabled = readBoolProp(props, 'WirelessHardwareEnabled', true);
                 const devicePaths = readPathListProp(props, 'Devices');
                 this._reconcileDevices(devicePaths);
-                this._emit();
+                this._scheduleEmit();
             }
         );
 
@@ -583,7 +586,7 @@ export class WifiService {
         }
         if (removedAny) {
             this._pruneOrphanAccessPoints();
-            this._emit();
+            this._scheduleEmit();
         }
         for (const devicePath of devicePaths) {
             if (!this._wifiDevices.has(devicePath))
@@ -622,7 +625,7 @@ export class WifiService {
                     this._wifiDevices.get(devicePath).activeConnectionPath = activeConnectionPath;
                 }
                 this._loadWirelessDevice(devicePath);
-                this._emit();
+                this._scheduleEmit();
             }
         );
     }
@@ -648,7 +651,7 @@ export class WifiService {
                 this._reconcileDeviceAccessPoints(devicePath, apPaths);
                 if (dev.activeApPath && !this._accessPoints.has(dev.activeApPath))
                     this._loadAccessPoint(dev.activeApPath);
-                this._emit();
+                this._scheduleEmit();
             }
         );
     }
@@ -712,7 +715,7 @@ export class WifiService {
                     rsnFlags,
                     protected: isProtectedAccessPoint({flags, wpaFlags, rsnFlags}),
                 });
-                this._emit();
+                this._scheduleEmit();
             }
         );
     }
@@ -780,7 +783,7 @@ export class WifiService {
                     uuid: readStringProp(connSection, 'uuid'),
                     ssid,
                 });
-                this._emit();
+                this._scheduleEmit();
             }
         );
     }
@@ -881,7 +884,7 @@ export class WifiService {
 
         const targetEnabled = Boolean(enabled);
         this._powerPending = true;
-        this._emitControl();
+        this._flushEmit();
 
         const started = this._callBus(
             NM_PATH,
@@ -905,13 +908,13 @@ export class WifiService {
                         }
                     }
                 }
-                this._emit();
+                this._flushEmit();
             }
         );
 
         if (!started) {
             this._powerPending = false;
-            this._emitControl();
+            this._flushEmit();
             return false;
         }
         return true;
@@ -928,7 +931,7 @@ export class WifiService {
             return false;
 
         this._scanning = true;
-        this._emitControl();
+        this._flushEmit();
 
         const started = this._callBus(
             primary.path,
@@ -940,13 +943,13 @@ export class WifiService {
             () => {
                 this._scanning = false;
                 this._loadWirelessDevice(primary.path);
-                this._emitControl();
+                this._flushEmit();
             }
         );
 
         if (!started) {
             this._scanning = false;
-            this._emitControl();
+            this._flushEmit();
             return false;
         }
         return true;
@@ -967,7 +970,7 @@ export class WifiService {
         const targetAp = typeof apPath === 'string' && apPath ? apPath : NM_EMPTY_PATH;
         this._pendingConnectionPath = connectionPath;
         this._pendingApPath = targetAp !== NM_EMPTY_PATH ? targetAp : '';
-        this._emitControl();
+        this._flushEmit();
 
         const started = this._callBus(
             NM_PATH,
@@ -986,14 +989,14 @@ export class WifiService {
                     if (targetAp !== NM_EMPTY_PATH)
                         primary.activeApPath = targetAp;
                 }
-                this._emit();
+                this._flushEmit();
             }
         );
 
         if (!started) {
             this._pendingConnectionPath = '';
             this._pendingApPath = '';
-            this._emitControl();
+            this._flushEmit();
             return false;
         }
         return true;
@@ -1013,7 +1016,7 @@ export class WifiService {
 
         this._disconnectPending = true;
         this._pendingApPath = primary.activeApPath || '';
-        this._emitControl();
+        this._flushEmit();
 
         const useDeactivate = Boolean(primary.activeConnectionPath);
         const started = useDeactivate
@@ -1031,7 +1034,7 @@ export class WifiService {
                         primary.activeConnectionPath = '';
                         primary.activeApPath = '';
                     }
-                    this._emit();
+                    this._flushEmit();
                 }
             )
             : this._callBus(
@@ -1048,14 +1051,14 @@ export class WifiService {
                         primary.activeConnectionPath = '';
                         primary.activeApPath = '';
                     }
-                    this._emit();
+                    this._flushEmit();
                 }
             );
 
         if (!started) {
             this._disconnectPending = false;
             this._pendingApPath = '';
-            this._emitControl();
+            this._flushEmit();
             return false;
         }
         return true;
@@ -1065,6 +1068,33 @@ export class WifiService {
         if (this._disposed)
             return false;
         return Boolean(this._launchSettingsFn?.());
+    }
+
+    _cancelScheduledEmit() {
+        if (!this._emitSourceId)
+            return;
+        const id = this._emitSourceId;
+        this._emitSourceId = 0;
+        this._tracker?.removeSource(id);
+    }
+
+    _scheduleEmit() {
+        if (this._disposed || !this._tracker || this._emitSourceId)
+            return;
+        this._emitSourceId = this._tracker.timeout(EMIT_COALESCE_MS, () => {
+            this._emitSourceId = 0;
+            if (this._disposed)
+                return false;
+            this._emit();
+            return false;
+        });
+    }
+
+    _flushEmit() {
+        this._cancelScheduledEmit();
+        if (this._disposed)
+            return;
+        this._emit();
     }
 
     _emitControl() {

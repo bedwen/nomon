@@ -2852,3 +2852,350 @@ describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
         );
     });
 });
+
+describe('Nomon Shelf - Bounded Batch Concurrency & Single Persist/Emit', () => {
+    const delayMs = (ms, cancellable = null) => new Promise((resolve, reject) => {
+        if (cancellable?.is_cancelled?.()) {
+            reject(new Gio.IOErrorEnum({
+                code: Gio.IOErrorEnum.CANCELLED,
+                message: 'Cancelled',
+            }));
+            return;
+        }
+        let cancelId = 0;
+        let timerId = 0;
+        const finish = (isErr, err = null) => {
+            if (timerId) {
+                GLib.Source.remove(timerId);
+                timerId = 0;
+            }
+            if (cancelId && cancellable) {
+                const id = cancelId;
+                cancelId = 0;
+                GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    try {
+                        cancellable.disconnect(id);
+                    } catch {
+                        // Already disconnected
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            if (isErr)
+                reject(err);
+            else
+                resolve();
+        };
+        if (cancellable) {
+            cancelId = cancellable.connect(() => {
+                finish(true, new Gio.IOErrorEnum({
+                    code: Gio.IOErrorEnum.CANCELLED,
+                    message: 'Cancelled',
+                }));
+            });
+        }
+        timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            timerId = 0;
+            finish(false);
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+
+    test('addFileUris() bounds checkFileExistsAsync to 4 concurrent workers (>1), emits/persists once, and preserves order, slotIndex, MAX_SLOTS=8, and per-item error isolation', async () => {
+        const tracker = new ResourceTracker();
+        try {
+            let inFlight = 0;
+            let maxInFlight = 0;
+            let saveCalls = 0;
+            let stateEmits = 0;
+            const deletedImageBatches = [];
+            const rejectionReasons = [];
+
+            const mockStorage = {
+                loadItems: async () => [],
+                cleanupOrphanImages: async () => [],
+                saveItems: async () => {
+                    saveCalls += 1;
+                },
+                deleteStateFile: async () => {},
+                deleteImages: async filenames => {
+                    deletedImageBatches.push([...filenames]);
+                    return filenames;
+                },
+                checkFileExistsAsync: async (path, cancellable) => {
+                    inFlight += 1;
+                    if (inFlight > maxInFlight)
+                        maxInFlight = inFlight;
+                    try {
+                        // Stagger delays inversely so later items finish earlier
+                        const idx = Number((path.match(/file-(\d+)/) || [])[1] ?? 0);
+                        await delayMs(Math.max(5, 35 - idx * 3), cancellable);
+                        if (path.includes('file-2'))
+                            throw new Error('transient I/O error');
+                        return {exists: !path.includes('file-4'), isDirectory: path.includes('file-1')};
+                    } finally {
+                        inFlight -= 1;
+                    }
+                },
+            };
+
+            const settings = {
+                get_int: key => (key === 'slot-count' ? MAX_SLOTS : 10),
+                get_string: () => 'reject',
+                get_boolean: key => key === 'persist-items',
+            };
+
+            const manager = new ShelfManagerService(tracker, settings, mockStorage, {
+                onStateChanged: () => { stateEmits += 1; },
+                onDropRejected: info => { rejectionReasons.push(info.reason); },
+            });
+            // Let initial _hydrateAsync settle
+            await delayMs(20);
+            stateEmits = 0;
+            saveCalls = 0;
+
+            // Pre-populate slot 0 so we can verify slotIndex targeting on first URI
+            manager.addText('existing-slot-0');
+            await manager._persistPromise;
+            stateEmits = 0;
+            saveCalls = 0;
+
+            // 9 valid file URIs + 1 invalid URI: shelf has 1 item + MAX_SLOTS=8 -> 7 added, 3 rejected (1 invalid + 2 full)
+            const batchUris = [
+                'file:///tmp/file-0.txt',
+                'file:///tmp/file-1.dir',
+                'file:///tmp/file-2.txt',
+                'https://example.com/rejected.txt',
+                'file:///tmp/file-3.txt',
+                'file:///tmp/file-4.txt',
+                'file:///tmp/file-5.txt',
+                'file:///tmp/file-6.txt',
+                'file:///tmp/file-7.txt',
+                'file:///tmp/file-8.txt',
+            ];
+
+            const res = await manager.addFileUris(batchUris, 1);
+            await manager._persistPromise;
+
+            assertEqual(res.ok, true);
+            assertEqual(res.items.length, 7, 'Should add 7 items up to MAX_SLOTS = 8');
+            assertEqual(res.rejected.length, 3, 'Should reject 1 invalid URI and 2 overflow URIs');
+            assertEqual(res.rejected[0].reason, 'unsupported-scheme');
+            assertEqual(res.rejected[1].reason, 'full');
+            assertEqual(res.rejected[2].reason, 'full');
+            assertDeepEqual(rejectionReasons, ['unsupported-scheme']);
+
+            // Concurrency proof: bounded at 4 and strictly > 1
+            assert(maxInFlight > 1, `Expected >1 concurrent checkFileExistsAsync workers, got ${maxInFlight}`);
+            assert(maxInFlight <= 4, `Expected <=4 concurrent checkFileExistsAsync workers, got ${maxInFlight}`);
+
+            // Single emit and single persist for the entire batch
+            assertEqual(stateEmits, 1, 'Batch addFileUris must emit state change exactly once');
+            assertEqual(saveCalls, 1, 'Batch addFileUris must call saveItems exactly once');
+
+            // Input order preserved despite staggered completion delays
+            assertDeepEqual(
+                res.items.map(i => i.path),
+                [
+                    '/tmp/file-0.txt',
+                    '/tmp/file-1.dir',
+                    '/tmp/file-2.txt',
+                    '/tmp/file-3.txt',
+                    '/tmp/file-4.txt',
+                    '/tmp/file-5.txt',
+                    '/tmp/file-6.txt',
+                ]
+            );
+            // Slot targeting on first item (index 1)
+            assertEqual(manager.getState().items[1].path, '/tmp/file-0.txt');
+            // Directory flag and per-item error isolation (file-2 threw -> missing: true; file-4 !exists -> missing: true)
+            assertEqual(res.items[1].isDirectory, true);
+            assertEqual(res.items[2].missing, true, 'Throwing checkFileExistsAsync must isolate error and mark item missing');
+            assertEqual(res.items[4].missing, true);
+            assertEqual(res.items[0].missing, false);
+            assertEqual(res.items[3].missing, false);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('addFileUris() returns disposed without mutating state when disposed while checks are in flight', async () => {
+        const tracker = new ResourceTracker();
+        let stateEmits = 0;
+        let startedCount = 0;
+        const mockStorage = {
+            loadItems: async () => [],
+            cleanupOrphanImages: async () => [],
+            saveItems: async () => {},
+            deleteStateFile: async () => {},
+            deleteImages: async () => [],
+            checkFileExistsAsync: async (_path, cancellable) => {
+                startedCount += 1;
+                if (startedCount === 2)
+                    tracker.dispose();
+                await delayMs(40, cancellable);
+                return {exists: true, isDirectory: false};
+            },
+        };
+        const settings = {
+            get_int: key => (key === 'slot-count' ? 6 : 10),
+            get_string: () => 'fifo',
+            get_boolean: () => true,
+        };
+        const manager = new ShelfManagerService(tracker, settings, mockStorage, {
+            onStateChanged: () => { stateEmits += 1; },
+        });
+        await delayMs(15);
+        stateEmits = 0;
+
+        const res = await manager.addFileUris([
+            'file:///tmp/d-0.txt',
+            'file:///tmp/d-1.txt',
+            'file:///tmp/d-2.txt',
+            'file:///tmp/d-3.txt',
+        ]);
+        assertDeepEqual(res, {ok: false, reason: 'disposed', items: [], rejected: []});
+        assertEqual(manager.getState().items.length, 0, 'Disposed batch must not mutate in-memory items');
+        assertEqual(stateEmits, 0, 'Disposed batch must not emit state changes');
+    });
+
+    test('refreshFileStatus() checks file items with concurrency <= 4 (>1) and handles cancellation cleanly', async () => {
+        const tracker = new ResourceTracker();
+        try {
+            let inFlight = 0;
+            let maxInFlight = 0;
+            let mode = 'add';
+            let cancelDuringRefresh = null;
+
+            const mockStorage = {
+                loadItems: async () => [],
+                cleanupOrphanImages: async () => [],
+                saveItems: async () => {},
+                deleteStateFile: async () => {},
+                deleteImages: async () => [],
+                checkFileExistsAsync: async (path, cancellable) => {
+                    if (mode === 'add')
+                        return {exists: true, isDirectory: false};
+
+                    inFlight += 1;
+                    if (inFlight > maxInFlight)
+                        maxInFlight = inFlight;
+                    try {
+                        if (mode === 'cancel' && cancelDuringRefresh && path.includes('r-1'))
+                            cancelDuringRefresh.cancel();
+                        await delayMs(25, cancellable);
+                        return {exists: !path.includes('r-3') && !path.includes('r-6'), isDirectory: false};
+                    } finally {
+                        inFlight -= 1;
+                    }
+                },
+            };
+
+            const settings = {
+                get_int: key => (key === 'slot-count' ? 8 : 10),
+                get_string: () => 'fifo',
+                get_boolean: () => false,
+            };
+            const manager = new ShelfManagerService(tracker, settings, mockStorage);
+            await delayMs(15);
+
+            const uris = [];
+            for (let i = 0; i < 8; i++)
+                uris.push(`file:///tmp/r-${i}.txt`);
+            const added = await manager.addFileUris(uris);
+            assertEqual(added.ok, true);
+            assertEqual(added.items.length, 8);
+
+            // Concurrent refresh
+            mode = 'refresh';
+            const refreshed = await manager.refreshFileStatus();
+            assertEqual(refreshed, true);
+            assert(maxInFlight > 1, `Expected >1 concurrent refresh workers, got ${maxInFlight}`);
+            assert(maxInFlight <= 4, `Expected <=4 concurrent refresh workers, got ${maxInFlight}`);
+
+            const itemsAfter = manager.getState().items;
+            assertEqual(itemsAfter.find(i => i.path === '/tmp/r-3.txt').missing, true);
+            assertEqual(itemsAfter.find(i => i.path === '/tmp/r-6.txt').missing, true);
+            assertEqual(itemsAfter.find(i => i.path === '/tmp/r-0.txt').missing, false);
+
+            // Cancelled refresh via _refreshFileStatusWithCancellable returns false cleanly
+            mode = 'cancel';
+            cancelDuringRefresh = new Gio.Cancellable();
+            const cancelRes = await manager._refreshFileStatusWithCancellable(cancelDuringRefresh);
+            assertEqual(cancelRes, false);
+            assertEqual(tracker._cancellables.size, 0);
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('ShelfStorageService.deleteImages() runs deleteFileNoFollowAsync with concurrency <= 4 (>1), preserves input order, and returns partial deletions on cancellation without throwing', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-del-conc-XXXXXX');
+        try {
+            const imagesDir = GLib.build_filenamev([tmpDir, 'images']);
+            GLib.mkdir_with_parents(imagesDir, 0o700);
+
+            const filenames = [];
+            for (let i = 0; i < 8; i++) {
+                const name = `img_${i}.png`;
+                filenames.push(name);
+                GLib.file_set_contents(GLib.build_filenamev([imagesDir, name]), `PNG-${i}`);
+            }
+
+            let inFlight = 0;
+            let maxInFlight = 0;
+            const storage = new ShelfStorageService({
+                baseDir: tmpDir,
+                deleteFileNoFollowAsync: async (file, cancellable) => {
+                    inFlight += 1;
+                    if (inFlight > maxInFlight)
+                        maxInFlight = inFlight;
+                    try {
+                        const base = GLib.path_get_basename(file.get_path());
+                        const idx = Number((base.match(/img_(\d+)/) || [])[1] ?? 0);
+                        // Inverse delay to verify input ordering is preserved
+                        await delayMs(Math.max(5, 35 - idx * 3), cancellable);
+                        return idx !== 3; // simulate img_3 already absent
+                    } finally {
+                        inFlight -= 1;
+                    }
+                },
+            });
+
+            const deleted = await storage.deleteImages(filenames);
+            assert(maxInFlight > 1, `Expected >1 concurrent delete workers, got ${maxInFlight}`);
+            assert(maxInFlight <= 4, `Expected <=4 concurrent delete workers, got ${maxInFlight}`);
+            assertDeepEqual(deleted, [
+                'img_0.png',
+                'img_1.png',
+                'img_2.png',
+                'img_4.png',
+                'img_5.png',
+                'img_6.png',
+                'img_7.png',
+            ]);
+
+            // Cancellation returns filenames deleted so far without throwing
+            const cancellable = new Gio.Cancellable();
+            const cancelStorage = new ShelfStorageService({
+                baseDir: tmpDir,
+                deleteFileNoFollowAsync: async (file, workerCancellable) => {
+                    const base = GLib.path_get_basename(file.get_path());
+                    const idx = Number((base.match(/img_(\d+)/) || [])[1] ?? 0);
+                    if (idx === 0) {
+                        await delayMs(5, workerCancellable);
+                        cancellable.cancel();
+                        return true;
+                    }
+                    await delayMs(60, workerCancellable);
+                    return true;
+                },
+            });
+
+            const partialDeleted = await cancelStorage.deleteImages(filenames, cancellable);
+            assertDeepEqual(partialDeleted, ['img_0.png']);
+        } finally {
+            removeDirRecursive(tmpDir);
+        }
+    });
+});

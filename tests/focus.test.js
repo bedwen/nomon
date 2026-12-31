@@ -59,6 +59,7 @@ import {
 import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
+    computeFlipOffset,
     resolveCapsulePresentation,
     resolveCompanionCapsuleHeight,
 } from '../extensions/focus/logic/focusGeometryLogic.js';
@@ -484,6 +485,110 @@ describe('extensions/focus/logic/focusGeometryLogic', () => {
         assertEqual(standalone.side, 'center');
         assertEqual(standalone.x, 900);
         assertEqual(standalone.y, 38);
+    });
+
+    test('computeFlipOffset accumulates interrupted horizontal FLIP, 2D Island expand/collapse, and zero-delta/reset edge cases', () => {
+        // Interrupted horizontal FLIP: moving from x=100 -> x=140 while still at translation_x=-15
+        const interruptedX = computeFlipOffset({
+            prevX: 100,
+            prevY: 10,
+            nextX: 140,
+            nextY: 10,
+            currentTranslationX: -15,
+            currentTranslationY: 0,
+        });
+        assertDeepEqual(interruptedX, {
+            translationX: -55,
+            translationY: 0,
+            hasDelta: true,
+        });
+
+        // 2D Island expand/collapse: both X and Y change (compact y=10 -> expanded y=14)
+        const expand2d = computeFlipOffset({
+            prevX: 1068,
+            prevY: 10,
+            nextX: 1180,
+            nextY: 14,
+            currentTranslationX: 0,
+            currentTranslationY: 0,
+        });
+        assertDeepEqual(expand2d, {
+            translationX: -112,
+            translationY: -4,
+            hasDelta: true,
+        });
+
+        // Interrupted collapse reversing mid-flight with residual 2D translations
+        const collapseInterrupted = computeFlipOffset({
+            prevX: 1180,
+            prevY: 14,
+            nextX: 1068,
+            nextY: 10,
+            currentTranslationX: -40,
+            currentTranslationY: -2,
+        });
+        assertDeepEqual(collapseInterrupted, {
+            translationX: 72,
+            translationY: 2,
+            hasDelta: true,
+        });
+
+        // Exact cancellation / zero delta
+        const cancelled = computeFlipOffset({
+            prevX: 200,
+            prevY: 20,
+            nextX: 250,
+            nextY: 30,
+            currentTranslationX: 50,
+            currentTranslationY: 10,
+        });
+        assertDeepEqual(cancelled, {
+            translationX: 0,
+            translationY: 0,
+            hasDelta: false,
+        });
+
+        // Zero-delta / non-finite fallback safety
+        const empty = computeFlipOffset({
+            prevX: NaN,
+            prevY: Infinity,
+            nextX: undefined,
+            nextY: null,
+            currentTranslationX: NaN,
+            currentTranslationY: undefined,
+        });
+        assertDeepEqual(empty, {
+            translationX: 0,
+            translationY: 0,
+            hasDelta: false,
+        });
+    });
+
+    test('FocusCapsuleView caches display-mode/top-margin, diffs per-second ticks, and applies 2D FLIP with translation_y management', async () => {
+        const viewSrc = await readTextFile('extensions/focus/ui/focusCapsuleView.js');
+
+        // Cached GSettings in constructor and updated in changed:: handlers
+        assert(viewSrc.includes("this._displayMode = this._settings.get_string('display-mode')"));
+        assert(viewSrc.includes("this._topMargin = this._settings.get_int('top-margin')"));
+        assert(viewSrc.includes('const displayMode = this._displayMode;'));
+        assert(viewSrc.includes('topMargin: this._topMargin,'));
+
+        // Per-second tick diffing on status, phase, and time text length
+        assert(viewSrc.includes('this._lastRenderedStatus'));
+        assert(viewSrc.includes('this._lastRenderedPhase'));
+        assert(viewSrc.includes('this._lastRenderedTimeLength'));
+        assert(viewSrc.includes('if (!statusChanged && !phaseChanged)'));
+        assert(viewSrc.includes('if (timeLengthChanged && this._visible)'));
+
+        // 2D FLIP via computeFlipOffset without prevY === pos.y restriction in the FLIP branch
+        assert(viewSrc.includes('computeFlipOffset('), 'FocusCapsuleView must call computeFlipOffset()');
+        assert(
+            !/animateFlip\s*&&[\s\S]*?prevY === pos\.y/.test(viewSrc),
+            'FocusCapsuleView must not restrict animateFlip to prevY === pos.y'
+        );
+        assert(viewSrc.includes("remove_transition('translation-x')"));
+        assert(viewSrc.includes("remove_transition('translation-y')"));
+        assert(viewSrc.includes('translation_y: 0'));
     });
 });
 

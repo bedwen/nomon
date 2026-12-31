@@ -6,8 +6,9 @@
  * - `integrated` mode: hides completely so Nomon Island renders inline.
  * - `standalone` fallback: centers cleanly below the top panel.
  *
- * Strictly animates only GPU-composited properties: translation_x, scale_x,
- * scale_y, and opacity. Never animates x, y, width, or height.
+ * Strictly animates only GPU-composited properties: translation_x,
+ * translation_y, scale_x, scale_y, and opacity. Never animates x, y, width,
+ * or height.
  */
 
 import Clutter from 'gi://Clutter';
@@ -26,6 +27,7 @@ import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     FOCUS_PRESENTATION_MODES,
     computeCapsulePosition,
+    computeFlipOffset,
     resolveCapsulePresentation,
     resolveCompanionCapsuleHeight,
 } from '../logic/focusGeometryLogic.js';
@@ -56,6 +58,11 @@ export class FocusCapsuleView {
         this._lastX = null;
         this._lastY = null;
         this._appliedHeight = -1;
+        this._displayMode = this._settings.get_string('display-mode');
+        this._topMargin = this._settings.get_int('top-margin');
+        this._lastRenderedStatus = null;
+        this._lastRenderedPhase = null;
+        this._lastRenderedTimeLength = null;
         this._timerState = {
             status: FOCUS_STATUS.IDLE,
             phase: FOCUS_PHASES.FOCUS,
@@ -77,8 +84,14 @@ export class FocusCapsuleView {
             trackFullscreen: false,
         });
 
-        this._tracker.connect(this._settings, 'changed::display-mode', () => this._syncPresentation());
-        this._tracker.connect(this._settings, 'changed::top-margin', () => this._syncPosition(true));
+        this._tracker.connect(this._settings, 'changed::display-mode', () => {
+            this._displayMode = this._settings.get_string('display-mode');
+            this._syncPresentation();
+        });
+        this._tracker.connect(this._settings, 'changed::top-margin', () => {
+            this._topMargin = this._settings.get_int('top-margin');
+            this._syncPosition(true);
+        });
         this._tracker.connect(this._settings, 'changed::sound-enabled', () => this._syncSoundButton());
         if (Main.layoutManager)
             this._tracker.connect(Main.layoutManager, 'monitors-changed', () => this._syncPosition(true));
@@ -315,6 +328,20 @@ export class FocusCapsuleView {
         if (this._timeLabel.text !== nextTimeText)
             this._timeLabel.text = nextTimeText;
 
+        const statusChanged = this._timerState.status !== this._lastRenderedStatus;
+        const phaseChanged = this._timerState.phase !== this._lastRenderedPhase;
+        const timeLengthChanged = nextTimeText.length !== this._lastRenderedTimeLength;
+        this._lastRenderedTimeLength = nextTimeText.length;
+
+        if (!statusChanged && !phaseChanged) {
+            if (timeLengthChanged && this._visible)
+                this._syncPosition(true);
+            return;
+        }
+
+        this._lastRenderedStatus = this._timerState.status;
+        this._lastRenderedPhase = this._timerState.phase;
+
         if (isPaused) {
             this._container.add_style_class_name('nomon-focus-capsule-paused');
             this._dot.add_style_class_name('nomon-focus-dot-paused');
@@ -391,6 +418,7 @@ export class FocusCapsuleView {
         this._container.opacity = 0;
         this._container.visible = false;
         this._container.translation_x = 0;
+        this._container.translation_y = 0;
         this._container.scale_x = 1.0;
         this._container.scale_y = 1.0;
     }
@@ -399,7 +427,7 @@ export class FocusCapsuleView {
         if (this._destroyed || isObjectDisposed(this._container))
             return;
 
-        const displayMode = this._settings.get_string('display-mode');
+        const displayMode = this._displayMode;
         const {visible, mode} = resolveCapsulePresentation({
             displayMode,
             islandActive: this._hostState.islandActive,
@@ -454,7 +482,7 @@ export class FocusCapsuleView {
             anchor: this._hostState.anchor,
             capsuleWidth: width,
             capsuleHeight: effectiveHeight,
-            topMargin: this._settings.get_int('top-margin'),
+            topMargin: this._topMargin,
             panelHeight,
             scaleFactor,
         });
@@ -467,30 +495,61 @@ export class FocusCapsuleView {
         this._lastX = pos.x;
         this._lastY = pos.y;
 
+        const currentTranslationX = Number.isFinite(this._container.translation_x)
+            ? this._container.translation_x
+            : 0;
+        const currentTranslationY = Number.isFinite(this._container.translation_y)
+            ? this._container.translation_y
+            : 0;
+
         this._container.set_position(pos.x, pos.y);
+
+        const clearFlipTransitions = () => {
+            if (typeof this._container.remove_transition === 'function') {
+                this._container.remove_transition('translation-x');
+                this._container.remove_transition('translation-y');
+            } else {
+                this._container.remove_all_transitions();
+            }
+        };
 
         if (
             animateFlip &&
             this._visible &&
             prevX !== null &&
-            prevY === pos.y &&
-            prevX !== pos.x &&
+            prevY !== null &&
             this._animationsEnabled()
         ) {
-            if (typeof this._container.remove_transition === 'function')
-                this._container.remove_transition('translation-x');
-            else
-                this._container.remove_all_transitions();
-
-            this._container.translation_x = prevX - pos.x;
-            this._container.ease({
-                translation_x: 0,
-                opacity: 255,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                duration: NOMON_MOTION.transitionMs,
-                mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+            const flip = computeFlipOffset({
+                prevX,
+                prevY,
+                nextX: pos.x,
+                nextY: pos.y,
+                currentTranslationX,
+                currentTranslationY,
             });
+            clearFlipTransitions();
+
+            if (flip.hasDelta) {
+                this._container.translation_x = flip.translationX;
+                this._container.translation_y = flip.translationY;
+                this._container.ease({
+                    translation_x: 0,
+                    translation_y: 0,
+                    opacity: 255,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    duration: NOMON_MOTION.transitionMs,
+                    mode: Clutter.AnimationMode.EASE_OUT_EXPO,
+                });
+            } else {
+                this._container.translation_x = 0;
+                this._container.translation_y = 0;
+            }
+        } else {
+            clearFlipTransitions();
+            this._container.translation_x = 0;
+            this._container.translation_y = 0;
         }
     }
 
@@ -508,6 +567,7 @@ export class FocusCapsuleView {
         if (!this._animationsEnabled()) {
             this._container.opacity = 255;
             this._container.translation_x = 0;
+            this._container.translation_y = 0;
             this._container.scale_x = 1.0;
             this._container.scale_y = 1.0;
             return;
@@ -520,6 +580,7 @@ export class FocusCapsuleView {
 
             this._container.opacity = 0;
             this._container.translation_x = startOffsetX;
+            this._container.translation_y = 0;
             this._container.scale_x = 0.94;
             this._container.scale_y = 0.94;
         }
@@ -527,6 +588,7 @@ export class FocusCapsuleView {
         this._container.ease({
             opacity: 255,
             translation_x: 0,
+            translation_y: 0,
             scale_x: 1.0,
             scale_y: 1.0,
             duration: NOMON_MOTION.transitionMs,
@@ -540,6 +602,7 @@ export class FocusCapsuleView {
                 ) {
                     this._container.opacity = 255;
                     this._container.translation_x = 0;
+                    this._container.translation_y = 0;
                     this._container.scale_x = 1.0;
                     this._container.scale_y = 1.0;
                 }
@@ -555,6 +618,7 @@ export class FocusCapsuleView {
             this._container.opacity = 0;
             this._container.visible = false;
             this._container.translation_x = 0;
+            this._container.translation_y = 0;
             this._container.scale_x = 1.0;
             this._container.scale_y = 1.0;
             return;
@@ -567,6 +631,7 @@ export class FocusCapsuleView {
         this._container.ease({
             opacity: 0,
             translation_x: endOffsetX,
+            translation_y: 0,
             scale_x: 0.94,
             scale_y: 0.94,
             duration: NOMON_MOTION.stateMs,
@@ -581,6 +646,7 @@ export class FocusCapsuleView {
                     this._container.opacity = 0;
                     this._container.visible = false;
                     this._container.translation_x = 0;
+                    this._container.translation_y = 0;
                     this._container.scale_x = 1.0;
                     this._container.scale_y = 1.0;
                 }

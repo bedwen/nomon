@@ -1525,4 +1525,261 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
         assert(extSrc.includes('FOCUS_BORDER_SETTING_KEYS'), 'extension.js must watch focus border settings');
         assert(prefsSrc.includes("title: 'Focus Border'"), 'prefs.js must include Focus Border preferences group');
     });
+
+    test('FocusBorderService caches GSettings, detaches passive window signals, re-attaches on enable, and coalesces geometry bursts', async () => {
+        const [{default: GLib}, {ResourceTracker}, {FocusBorderService}] = await Promise.all([
+            import('gi://GLib'),
+            import('../shared/lifecycle.js'),
+            import('../extensions/inset/services/focusBorderService.js'),
+        ]);
+
+        const flushIdle = () => new Promise(resolve => {
+            GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+
+        const createSignalEmitter = () => {
+            const handlers = new Map();
+            let nextId = 1;
+            return {
+                handlers,
+                connect(signal, cb) {
+                    const id = nextId++;
+                    handlers.set(id, {signal, cb});
+                    return id;
+                },
+                disconnect(id) {
+                    handlers.delete(id);
+                },
+                emit(signal, ...args) {
+                    for (const entry of [...handlers.values()]) {
+                        if (entry.signal === signal)
+                            entry.cb(this, ...args);
+                    }
+                },
+                countFor(signal) {
+                    let n = 0;
+                    for (const entry of handlers.values()) {
+                        if (entry.signal === signal)
+                            n += 1;
+                    }
+                    return n;
+                },
+            };
+        };
+
+        const createMockSettings = (initial, {withConnect = true} = {}) => {
+            const values = {...initial};
+            let reads = 0;
+            const emitter = createSignalEmitter();
+            const obj = {
+                settings_schema: {
+                    has_key: key => Object.prototype.hasOwnProperty.call(values, key),
+                },
+                get_boolean(key) {
+                    reads += 1;
+                    return Boolean(values[key]);
+                },
+                get_int(key) {
+                    reads += 1;
+                    return values[key];
+                },
+                get_string(key) {
+                    reads += 1;
+                    return String(values[key]);
+                },
+                getReadCount: () => reads,
+                resetReadCount: () => {
+                    reads = 0;
+                },
+                set(key, val) {
+                    values[key] = val;
+                    if (withConnect)
+                        emitter.emit(`changed::${key}`);
+                },
+            };
+            if (withConnect) {
+                obj.connect = (sig, cb) => emitter.connect(sig, cb);
+                obj.disconnect = id => emitter.disconnect(id);
+            }
+            return obj;
+        };
+
+        const createMockWindow = (rect = {x: 100, y: 80, width: 900, height: 600}) => {
+            const emitter = createSignalEmitter();
+            let frameRectCalls = 0;
+            return {
+                ...emitter,
+                minimized: false,
+                fullscreen: false,
+                override_redirect: false,
+                skip_taskbar: false,
+                get_window_type: () => 0,
+                is_on_all_workspaces: () => true,
+                get_monitor: () => 0,
+                get_frame_rect() {
+                    frameRectCalls += 1;
+                    return {...rect};
+                },
+                setRect(next) {
+                    rect = {...next};
+                },
+                getFrameRectCalls: () => frameRectCalls,
+                resetFrameRectCalls: () => {
+                    frameRectCalls = 0;
+                },
+            };
+        };
+
+        // (a) & (d) Active service: 0 GSettings reads during N geometry signals + idle coalescing
+        const tracker = new ResourceTracker();
+        const settings = createMockSettings({
+            'focus-border-enabled': true,
+            'focus-border-auto-tile-only': false,
+            'auto-tile': false,
+            'focus-border-width': 2,
+            'focus-border-color': '#78aeed',
+        });
+        const win = createMockWindow();
+        const display = {
+            ...createSignalEmitter(),
+            get_focus_window: () => win,
+        };
+        const overview = {...createSignalEmitter(), visible: false};
+        const emissions = [];
+        let scaleCalls = 0;
+
+        const service = new FocusBorderService(tracker, settings, {
+            display,
+            workspaceManager: null,
+            layoutManager: null,
+            overview,
+            normalWindowType: 0,
+            getStageScaleFactor: () => {
+                scaleCalls += 1;
+                return 1;
+            },
+            onFocusBorderChange: state => emissions.push(state),
+        });
+
+        assertEqual(win.countFor('position-changed'), 1);
+        assertEqual(win.countFor('size-changed'), 1);
+        assert(emissions[emissions.length - 1] !== null, 'Expected active border state after setup');
+
+        settings.resetReadCount();
+        emissions.length = 0;
+
+        // Emit 10 rapid geometry signals in one turn -> 0 GSettings reads, coalesced into 1 sync()
+        for (let i = 0; i < 5; i++) {
+            win.setRect({x: 100 + i * 10, y: 80, width: 900, height: 600});
+            win.emit('position-changed');
+            win.setRect({x: 100 + i * 10, y: 80, width: 900 + i * 5, height: 600});
+            win.emit('size-changed');
+        }
+        assertEqual(emissions.length, 0, 'Geometry signals must be deferred to idle coalescing');
+        await flushIdle();
+        assertEqual(emissions.length, 1, '10 burst geometry signals must coalesce into 1 sync()');
+        assertEqual(settings.getReadCount(), 0, 'N geometry signals must perform 0 GSettings reads');
+
+        // Immediate signals (notify::minimized, overview showing) do not wait for idle
+        win.minimized = true;
+        win.emit('notify::minimized');
+        assertEqual(emissions.length, 2, 'notify::minimized must sync immediately');
+        assertEqual(emissions[1], null);
+        win.minimized = false;
+        win.emit('notify::minimized');
+        assert(emissions[emissions.length - 1] !== null);
+
+        // Pending idle sync is cancelled when window becomes unmanaged
+        emissions.length = 0;
+        win.emit('position-changed');
+        win.emit('unmanaged');
+        assertEqual(emissions.length, 1);
+        assertEqual(emissions[0], null);
+        await flushIdle();
+        assertEqual(emissions.length, 1, 'Pending idle sync must be cancelled on unmanaged');
+
+        tracker.dispose();
+
+        // (b) & (c) Disabled / auto-tile-only passive detachment + re-enabling re-attaches scope
+        const tracker2 = new ResourceTracker();
+        const settings2 = createMockSettings({
+            'focus-border-enabled': true,
+            'focus-border-auto-tile-only': true,
+            'auto-tile': false,
+            'focus-border-width': 3,
+            'focus-border-color': '#57e389',
+        });
+        const win2 = createMockWindow();
+        const display2 = {
+            ...createSignalEmitter(),
+            get_focus_window: () => win2,
+        };
+        const emissions2 = [];
+        scaleCalls = 0;
+
+        const service2 = new FocusBorderService(tracker2, settings2, {
+            display: display2,
+            workspaceManager: null,
+            layoutManager: null,
+            overview: {...createSignalEmitter(), visible: false},
+            normalWindowType: 0,
+            getStageScaleFactor: () => {
+                scaleCalls += 1;
+                return 1;
+            },
+            onFocusBorderChange: state => emissions2.push(state),
+        });
+
+        assertEqual(win2.countFor('position-changed'), 0, 'Must not connect position-changed when auto-tile-only is true and auto-tile is false');
+        assertEqual(win2.countFor('size-changed'), 0, 'Must not connect size-changed when inactive');
+        assertEqual(win2.getFrameRectCalls(), 0, 'Inactive sync() must early-exit before reading frame rect');
+        assertEqual(scaleCalls, 0, 'Inactive sync() must early-exit before reading stage scale factor');
+
+        // Re-enable by toggling auto-tile -> re-attaches window scope and emits border state
+        settings2.set('auto-tile', true);
+        assertEqual(win2.countFor('position-changed'), 1, 'Re-enabling via auto-tile must attach position-changed');
+        assertEqual(win2.countFor('size-changed'), 1, 'Re-enabling via auto-tile must attach size-changed');
+        assert(emissions2[emissions2.length - 1] !== null, 'Re-enabling must emit focus border state');
+
+        // Disabling focus-border-enabled detaches window scope again
+        settings2.set('focus-border-enabled', false);
+        assertEqual(win2.countFor('position-changed'), 0, 'Disabling focus-border-enabled must detach position-changed');
+        assertEqual(win2.countFor('size-changed'), 0, 'Disabling focus-border-enabled must detach size-changed');
+        assertEqual(emissions2[emissions2.length - 1], null);
+
+        // Overview visible early-exits before querying window frame rect
+        settings2.set('focus-border-enabled', true);
+        win2.resetFrameRectCalls();
+        service2._overviewVisible = true;
+        service2.sync();
+        assertEqual(win2.getFrameRectCalls(), 0, 'Overview-visible sync() must early-exit before reading frame rect');
+
+        tracker2.dispose();
+
+        // Plain mock settings without connect() works safely
+        const tracker3 = new ResourceTracker();
+        const plainSettings = createMockSettings({
+            'focus-border-enabled': true,
+            'focus-border-auto-tile-only': false,
+            'auto-tile': false,
+            'focus-border-width': 2,
+            'focus-border-color': '#78aeed',
+        }, {withConnect: false});
+        const win3 = createMockWindow();
+        const emissions3 = [];
+        new FocusBorderService(tracker3, plainSettings, {
+            display: {...createSignalEmitter(), get_focus_window: () => win3},
+            workspaceManager: null,
+            layoutManager: null,
+            overview: null,
+            normalWindowType: 0,
+            getStageScaleFactor: () => 1,
+            onFocusBorderChange: state => emissions3.push(state),
+        });
+        assert(emissions3[emissions3.length - 1] !== null, 'Plain mock settings without connect must work safely');
+        tracker3.dispose();
+    });
 });

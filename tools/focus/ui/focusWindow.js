@@ -84,6 +84,20 @@ function isFileDialogCancelled(err) {
     return false;
 }
 
+function getThemeFingerprint(themeState) {
+    if (!themeState)
+        return '';
+    return JSON.stringify([
+        Boolean(themeState.dark),
+        Boolean(themeState.highContrast),
+        themeState.variant ?? null,
+        Boolean(themeState.hasCustomColors),
+        themeState.surfaceHex ?? null,
+        themeState.accentHex ?? null,
+        themeState.colors ?? null,
+    ]);
+}
+
 export class NomonFocusWindow {
     constructor({application, tracker, callbacks = {}}) {
         this._tracker = tracker;
@@ -135,8 +149,17 @@ export class NomonFocusWindow {
         this._styleManager = Adw.StyleManager.get_default();
         this._themeConfig = DEFAULT_THEME_CONFIG;
         this._gnomeTheme = null;
+        this._applyingColorScheme = false;
         this._themeState = resolveThemeState(this._styleManager);
-        this._cssProvider = installFocusAppStyles(this._themeState, this._tracker);
+        this._lastThemeFingerprint = getThemeFingerprint(this._themeState);
+        const initialCss = buildFocusAppCss(this._themeState);
+        this._cssProvider = installFocusAppStyles(this._themeState, this._tracker, initialCss);
+        this._lastAppliedCss = this._cssProvider ? initialCss : null;
+        this._tracker?.addCleanup(() => {
+            this._cssProvider = null;
+            this._lastAppliedCss = null;
+            this._lastThemeFingerprint = null;
+        });
 
         this._window = new Adw.ApplicationWindow({
             application,
@@ -201,28 +224,50 @@ export class NomonFocusWindow {
 
         toolbarView.set_content(this._stack);
 
+        this._bindStyleManager();
+    }
+
+    _bindStyleManager() {
         this._applyThemeClasses(this._themeState);
-        if (this._styleManager && this._tracker) {
-            this._tracker.connect(this._styleManager, 'notify::dark', () => this._syncTheme());
-            this._tracker.connect(this._styleManager, 'notify::high-contrast', () => this._syncTheme());
-            if (this._styleManager.accent_color !== undefined)
-                this._tracker.connect(this._styleManager, 'notify::accent-color', () => this._syncTheme());
-        }
+        if (!this._styleManager || !this._tracker)
+            return;
+
+        const onStyleChanged = () => {
+            if (this._applyingColorScheme)
+                return;
+            this._syncTheme();
+        };
+        this._tracker.connect(this._styleManager, 'notify::dark', onStyleChanged);
+        this._tracker.connect(this._styleManager, 'notify::high-contrast', onStyleChanged);
+        if (this._styleManager.accent_color !== undefined)
+            this._tracker.connect(this._styleManager, 'notify::accent-color', onStyleChanged);
     }
 
     setThemeConfig(themeConfig, gnomeTheme = null) {
         this._themeConfig = themeConfig ?? DEFAULT_THEME_CONFIG;
         if (gnomeTheme)
             this._gnomeTheme = gnomeTheme;
-        if (this._styleManager && typeof this._styleManager.set_color_scheme === 'function' && Adw.ColorScheme) {
-            if (this._themeConfig?.syncGnomeTheme || !this._themeConfig?.mode || this._themeConfig.mode === 'system')
-                this._styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
-            else if (this._themeConfig.mode === 'dark')
-                this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_DARK);
-            else if (this._themeConfig.mode === 'light')
-                this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT);
+        this._applyingColorScheme = true;
+        try {
+            this._applyColorSchemeForConfig(this._themeConfig);
+        } finally {
+            this._applyingColorScheme = false;
         }
         this._syncTheme();
+    }
+
+    _applyColorSchemeForConfig(themeConfig) {
+        if (!this._styleManager || typeof this._styleManager.set_color_scheme !== 'function')
+            return;
+        if (!Adw.ColorScheme)
+            return;
+
+        if (themeConfig?.syncGnomeTheme || !themeConfig?.mode || themeConfig.mode === 'system')
+            this._styleManager.set_color_scheme(Adw.ColorScheme.DEFAULT);
+        else if (themeConfig.mode === 'dark')
+            this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_DARK);
+        else if (themeConfig.mode === 'light')
+            this._styleManager.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT);
     }
 
     _applyThemeClasses(themeState) {
@@ -251,11 +296,20 @@ export class NomonFocusWindow {
         });
         this._themeState = nextTheme;
         this._applyThemeClasses(nextTheme);
-        if (this._cssProvider)
-            this._cssProvider.load_from_string(buildFocusAppCss(nextTheme));
-        this._ring?.setTheme(nextTheme);
-        this._chart?.setTheme(nextTheme);
-        this._heatmapWidget?.setTheme(nextTheme);
+        if (this._cssProvider) {
+            const nextCss = buildFocusAppCss(nextTheme);
+            if (nextCss !== this._lastAppliedCss) {
+                this._cssProvider.load_from_string(nextCss);
+                this._lastAppliedCss = nextCss;
+            }
+        }
+        const nextFingerprint = getThemeFingerprint(nextTheme);
+        if (nextFingerprint !== this._lastThemeFingerprint) {
+            this._lastThemeFingerprint = nextFingerprint;
+            this._ring?.setTheme(nextTheme);
+            this._chart?.setTheme(nextTheme);
+            this._heatmapWidget?.setTheme(nextTheme);
+        }
     }
 
     present() {

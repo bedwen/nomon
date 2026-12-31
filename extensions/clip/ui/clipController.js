@@ -39,6 +39,8 @@ export class ClipController {
      * @param {(item: object) => Promise<void>} [deps.onSendToShelf]
      * @param {() => boolean} [deps.isShelfBridgeAvailable]
      * @param {(imageFile: string) => (string|null)} [deps.resolveImagePath]
+     * @param {(imageFile: string) => (string|null)} [deps.resolveThumbPath]
+     * @param {(imageFile: string, cancellable?: Gio.Cancellable|null) => Promise<string|null>} [deps.ensureThumbnail]
      * @param {() => void} deps.onToggleIncognito
      * @param {() => void} deps.onClearUnpinned
      */
@@ -116,6 +118,10 @@ export class ClipController {
                 this._deps.onSendToShelf?.(item)?.catch?.(() => {});
             },
             resolveImagePath: imageFile => this._deps.resolveImagePath?.(imageFile) ?? null,
+            resolveThumbPath: imageFile => this._deps.resolveThumbPath?.(imageFile) ?? null,
+            ensureThumbnail: typeof this._deps.ensureThumbnail === 'function'
+                ? (imageFile, cancellable) => this._deps.ensureThumbnail(imageFile, cancellable)
+                : null,
             onToggleIncognito: () => {
                 this._deps.onToggleIncognito?.();
                 this._view.setIncognito(this._deps.isIncognito());
