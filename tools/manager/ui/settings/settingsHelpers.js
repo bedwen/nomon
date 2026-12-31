@@ -18,7 +18,7 @@ import {setButtonAccessibleLabel} from '../uiHelpers.js';
 
 const RECORDING_PROMPT = 'Press shortcut…';
 
-function hasSchemaKey(settings, key) {
+export function hasSchemaKey(settings, key) {
     if (!settings)
         return false;
     try {
@@ -117,7 +117,17 @@ export function safeGetStrv(settings, key, fallback = []) {
     }
 }
 
-function parseHexToGdkRgba(hex) {
+export function safeSetStrv(settings, key, value) {
+    if (!hasSchemaKey(settings, key) || typeof settings.set_strv !== 'function')
+        return;
+    try {
+        settings.set_strv(key, value);
+    } catch {
+        // Read-only or invalid GSettings key
+    }
+}
+
+export function parseHexToGdkRgba(hex) {
     if (typeof Gdk?.RGBA !== 'function')
         return null;
     try {
@@ -130,11 +140,20 @@ function parseHexToGdkRgba(hex) {
     return null;
 }
 
-function gdkRgbaToHex(rgba) {
+export function gdkRgbaToHex(rgba) {
     if (!rgba)
         return null;
     const toByte = v => Math.min(255, Math.max(0, Math.round(v * 255))).toString(16).padStart(2, '0');
     return `#${toByte(rgba.red)}${toByte(rgba.green)}${toByte(rgba.blue)}`;
+}
+
+export function makeStringList(labels) {
+    return typeof Gtk.StringList?.new === 'function' ? Gtk.StringList.new(labels) : null;
+}
+
+export function indexOfOption(options, id) {
+    const idx = options.findIndex(opt => opt.id === id);
+    return idx >= 0 ? idx : 0;
 }
 
 /**
@@ -239,6 +258,62 @@ export function bindSpinRow(
                 syncFromSettings();
         });
     }
+}
+
+/**
+ * Creates an `Adw.SwitchRow` with `use_markup: false` and binds it
+ * bidirectionally to a boolean GSettings key.
+ */
+export function createBoundSwitchRow({
+    tracker,
+    settings,
+    key,
+    title,
+    subtitle = '',
+    onChanged = null,
+}) {
+    const row = new Adw.SwitchRow({
+        use_markup: false,
+    });
+    row.title = title;
+    row.subtitle = subtitle;
+    bindSwitchRow(tracker, row, settings, key, {onChanged});
+    return row;
+}
+
+/**
+ * Creates an integer `Adw.SpinRow` with `use_markup: false` and binds it
+ * bidirectionally to an integer GSettings key.
+ */
+export function createIntSpinRow({
+    tracker,
+    settings,
+    key,
+    title,
+    subtitle = '',
+    lower,
+    upper,
+    step = 1,
+    pageIncrement = step,
+    defaultValue = lower,
+    digits = 0,
+    onChanged = null,
+}) {
+    const row = new Adw.SpinRow({
+        use_markup: false,
+        digits,
+        adjustment: new Gtk.Adjustment({
+            lower,
+            upper,
+            step_increment: step,
+            page_increment: pageIncrement,
+            value: safeGetInt(settings, key, defaultValue),
+        }),
+    });
+    row.title = title;
+    row.subtitle = subtitle;
+    bindSpinRow(tracker, row, settings, key, {isDouble: false, onChanged});
+    return row;
 }
 
 /**

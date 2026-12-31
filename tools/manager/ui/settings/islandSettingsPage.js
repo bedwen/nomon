@@ -14,13 +14,13 @@ import {setButtonAccessibleLabel} from '../uiHelpers.js';
 import {
     bindComboRow,
     bindSpinRow,
-    bindSwitchRow,
+    createBoundSwitchRow,
     createColorActionRow,
+    createIntSpinRow,
     createShortcutRecorderRow,
     createUnavailableSettingsPage,
     safeGetBoolean,
     safeGetDouble,
-    safeGetInt,
     safeGetString,
     safeGetStrv,
 } from './settingsHelpers.js';
@@ -80,45 +80,6 @@ const EXPANDED_SECTION_OPTIONS = [
         subtitle: 'Show daily prayer times and Hijri calendar when available.',
     },
 ];
-
-function createIntSpinRow({
-    tracker,
-    settings,
-    key,
-    title,
-    subtitle,
-    lower,
-    upper,
-    step = 1,
-    pageIncrement = step,
-    defaultValue = lower,
-}) {
-    const row = new Adw.SpinRow({
-        title,
-        subtitle,
-        use_markup: false,
-        digits: 0,
-        adjustment: new Gtk.Adjustment({
-            lower,
-            upper,
-            step_increment: step,
-            page_increment: pageIncrement,
-            value: safeGetInt(settings, key, defaultValue),
-        }),
-    });
-    bindSpinRow(tracker, row, settings, key, {isDouble: false});
-    return row;
-}
-
-function createBoundSwitchRow({tracker, settings, key, title, subtitle, onChanged = null}) {
-    const row = new Adw.SwitchRow({
-        use_markup: false,
-    });
-    row.title = title;
-    row.subtitle = subtitle;
-    bindSwitchRow(tracker, row, settings, key, {onChanged});
-    return row;
-}
 
 function resolveRestingModeIndex(settings) {
     if (safeGetBoolean(settings, 'micro-pill-mode', false))

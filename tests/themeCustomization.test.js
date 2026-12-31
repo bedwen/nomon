@@ -35,6 +35,7 @@ import {
     THEME_MODES,
     THEME_SURFACE_PRESETS,
     contrastRatio,
+    getThemeFingerprint,
     hexToRgb,
     isDefaultThemeConfig,
     mixRgb,
@@ -1284,5 +1285,47 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
         assertEqual(heatmapSetThemeCalls, 2);
 
         tracker.dispose();
+    });
+
+    test('getThemeFingerprint() is deterministic and distinguishes theme states cleanly', () => {
+        assertEqual(getThemeFingerprint(null), '');
+        assertEqual(getThemeFingerprint(undefined), '');
+
+        const darkA = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const darkB = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {...DEFAULT_THEME_CONFIG, mode: THEME_MODES.DARK},
+        });
+        const light = resolveEffectiveTheme({
+            systemTheme: {dark: false, highContrast: false},
+            themeConfig: {...DEFAULT_THEME_CONFIG, mode: THEME_MODES.LIGHT},
+        });
+        const highContrastDark = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: true},
+            themeConfig: DEFAULT_THEME_CONFIG,
+        });
+        const customAccent = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                ...DEFAULT_THEME_CONFIG,
+                accentMode: THEME_ACCENT_MODES.CUSTOM,
+                customAccentHex: '#ff9f43',
+            },
+        });
+
+        assertEqual(getThemeFingerprint(darkA), getThemeFingerprint(darkB));
+        assert(getThemeFingerprint(darkA) !== '', 'Resolved dark theme must produce non-empty fingerprint');
+        assert(getThemeFingerprint(darkA) !== getThemeFingerprint(light), 'Dark and light fingerprints must differ');
+        assert(
+            getThemeFingerprint(darkA) !== getThemeFingerprint(highContrastDark),
+            'Standard and high-contrast fingerprints must differ'
+        );
+        assert(
+            getThemeFingerprint(darkA) !== getThemeFingerprint(customAccent),
+            'Default and custom-accent fingerprints must differ'
+        );
     });
 });

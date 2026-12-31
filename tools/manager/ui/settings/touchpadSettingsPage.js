@@ -15,6 +15,7 @@ import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {NOMON_COLORS} from '../../../../shared/designTokens.js';
+import {parseColorToRgba, roundedRectPath} from '../../previews/cairoHelpers.js';
 import {
     bindComboRow,
     bindSpinRow,
@@ -121,51 +122,15 @@ const LAYER2_GESTURE_ROWS = [
 const EDGE_SPEC_MAP = new Map(EDGE_ACTION_OPTIONS.map(s => [s.id, s]));
 const GRID_SPEC_MAP = new Map(GRID_ACTION_OPTIONS.map(s => [s.id, s]));
 
-function parseColor(colorStr) {
-    const trimmed = String(colorStr ?? '').trim();
-    if (trimmed.startsWith('#') && trimmed.length === 7) {
-        return [
-            parseInt(trimmed.slice(1, 3), 16) / 255,
-            parseInt(trimmed.slice(3, 5), 16) / 255,
-            parseInt(trimmed.slice(5, 7), 16) / 255,
-            1,
-        ];
-    }
-    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(trimmed);
-    if (m) {
-        return [
-            Number(m[1]) / 255,
-            Number(m[2]) / 255,
-            Number(m[3]) / 255,
-            m[4] !== undefined ? Number(m[4]) : 1,
-        ];
-    }
-    return [1, 1, 1, 1];
-}
-
 const CAIRO_COLORS = {
-    surfaceBase: parseColor(NOMON_COLORS.surfaceBase),
-    borderExpanded: parseColor(NOMON_COLORS.borderExpanded),
-    surfaceCard: parseColor(NOMON_COLORS.surfaceCard),
-    surfaceControl: parseColor(NOMON_COLORS.surfaceControl),
-    borderCard: parseColor(NOMON_COLORS.borderCard),
-    inkPrimary: parseColor(NOMON_COLORS.inkPrimary),
-    inkSecondary: parseColor(NOMON_COLORS.inkSecondary),
+    surfaceBase: parseColorToRgba(NOMON_COLORS.surfaceBase),
+    borderExpanded: parseColorToRgba(NOMON_COLORS.borderExpanded),
+    surfaceCard: parseColorToRgba(NOMON_COLORS.surfaceCard),
+    surfaceControl: parseColorToRgba(NOMON_COLORS.surfaceControl),
+    borderCard: parseColorToRgba(NOMON_COLORS.borderCard),
+    inkPrimary: parseColorToRgba(NOMON_COLORS.inkPrimary),
+    inkSecondary: parseColorToRgba(NOMON_COLORS.inkSecondary),
 };
-
-function setSourceRgba(cr, [r, g, b, a]) {
-    cr.setSourceRGBA(r, g, b, a);
-}
-
-function drawRoundedRect(cr, x, y, w, h, r) {
-    const radius = Math.max(0, Math.min(r, w / 2, h / 2));
-    cr.newSubPath();
-    cr.arc(x + w - radius, y + radius, radius, -Math.PI / 2, 0);
-    cr.arc(x + w - radius, y + h - radius, radius, 0, Math.PI / 2);
-    cr.arc(x + radius, y + h - radius, radius, Math.PI / 2, Math.PI);
-    cr.arc(x + radius, y + radius, radius, Math.PI, (3 * Math.PI) / 2);
-    cr.closePath();
-}
 
 function parseGridDimensions(layoutId) {
     switch (layoutId) {
@@ -414,10 +379,10 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         const sx = Math.round((width - sw) / 2);
         const sy = Math.round((height - sh) / 2);
 
-        drawRoundedRect(cr, sx, sy, sw, sh, 16);
-        setSourceRgba(cr, CAIRO_COLORS.surfaceBase);
+        roundedRectPath(cr, sx, sy, sw, sh, 16);
+        cr.setSourceRGBA(...CAIRO_COLORS.surfaceBase);
         cr.fillPreserve();
-        setSourceRgba(cr, CAIRO_COLORS.borderExpanded);
+        cr.setSourceRGBA(...CAIRO_COLORS.borderExpanded);
         cr.setLineWidth(1);
         cr.stroke();
 
@@ -443,17 +408,17 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
             const ey = iy + edge.y * ih + gap / 2;
             const ew = Math.max(4, edge.w * iw - gap);
             const eh = Math.max(4, edge.h * ih - gap);
-            drawRoundedRect(cr, ex, ey, ew, eh, 7);
-            setSourceRgba(cr, CAIRO_COLORS.surfaceCard);
+            roundedRectPath(cr, ex, ey, ew, eh, 7);
+            cr.setSourceRGBA(...CAIRO_COLORS.surfaceCard);
             cr.fillPreserve();
-            setSourceRgba(cr, CAIRO_COLORS.borderCard);
+            cr.setSourceRGBA(...CAIRO_COLORS.borderCard);
             cr.setLineWidth(1);
             cr.stroke();
 
             const spec = EDGE_SPEC_MAP.get(edge.id);
             const text = edge.id === 'none' ? '' : (spec?.shortLabel ?? edge.id);
             if (text) {
-                setSourceRgba(cr, CAIRO_COLORS.inkSecondary);
+                cr.setSourceRGBA(...CAIRO_COLORS.inkSecondary);
                 cr.selectFontFace('Sans', 0, 1);
                 cr.setFontSize(9.5);
                 const ext = cr.textExtents(text);
@@ -484,16 +449,16 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
                     const ty = gy + r * ch + gap / 2;
                     const tw = Math.max(6, cw - gap);
                     const th = Math.max(6, ch - gap);
-                    drawRoundedRect(cr, tx, ty, tw, th, 8);
-                    setSourceRgba(cr, CAIRO_COLORS.surfaceControl);
+                    roundedRectPath(cr, tx, ty, tw, th, 8);
+                    cr.setSourceRGBA(...CAIRO_COLORS.surfaceControl);
                     cr.fillPreserve();
-                    setSourceRgba(cr, CAIRO_COLORS.borderCard);
+                    cr.setSourceRGBA(...CAIRO_COLORS.borderCard);
                     cr.setLineWidth(1);
                     cr.stroke();
 
                     const actionId = actions[idx] ?? 'none';
                     const label = GRID_SPEC_MAP.get(actionId)?.shortLabel ?? '—';
-                    setSourceRgba(cr, CAIRO_COLORS.inkPrimary);
+                    cr.setSourceRGBA(...CAIRO_COLORS.inkPrimary);
                     cr.selectFontFace('Sans', 0, 1);
                     cr.setFontSize(10);
                     const ext = cr.textExtents(label);

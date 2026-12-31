@@ -13,9 +13,9 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {setButtonAccessibleLabel} from '../uiHelpers.js';
 import {
     bindComboRow,
-    bindSpinRow,
-    bindSwitchRow,
+    createBoundSwitchRow,
     createColorActionRow,
+    createIntSpinRow,
     createShortcutRecorderRow,
     createUnavailableSettingsPage,
     safeGetBoolean,
@@ -337,23 +337,6 @@ function loadAvailableApps() {
     return entries;
 }
 
-function createBoundSpinRow({tracker, settings, key, title, subtitle, min, max, step = 2, pageStep = 8, fallback = 0}) {
-    const row = new Adw.SpinRow({
-        title,
-        subtitle,
-        use_markup: false,
-        adjustment: new Gtk.Adjustment({
-            lower: min,
-            upper: max,
-            step_increment: step,
-            page_increment: pageStep,
-            value: safeGetInt(settings, key, fallback),
-        }),
-    });
-    bindSpinRow(tracker, row, settings, key);
-    return row;
-}
-
 /**
  * Builds the embedded settings page for Nomon Inset.
  *
@@ -387,12 +370,12 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     page.add(behaviorGroup);
 
-    const insetEnabledRow = new Adw.SwitchRow({
+    const insetEnabledRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'inset-enabled',
         title: 'Enable Inset framing',
         subtitle: 'Apply outer margins and clearances around windows. Turn off for edge-to-edge tiling.',
-        use_markup: false,
-    });
-    bindSwitchRow(tracker, insetEnabledRow, settings, 'inset-enabled', {
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -400,20 +383,21 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     behaviorGroup.add(insetEnabledRow);
 
-    const autoPadRow = new Adw.SwitchRow({
+    const autoPadRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'auto-pad-maximize',
         title: 'Auto-pad maximized windows',
         subtitle: AUTO_PAD_ACTIVE_SUBTITLE,
-        use_markup: false,
     });
-    bindSwitchRow(tracker, autoPadRow, settings, 'auto-pad-maximize');
     behaviorGroup.add(autoPadRow);
 
-    const autoTileRow = new Adw.SwitchRow({
+    const autoTileRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'auto-tile',
         title: 'Auto-tile windows',
         subtitle: 'Automatically split and arrange open windows on each workspace (edge-to-edge when Inset framing is off).',
-        use_markup: false,
-    });
-    bindSwitchRow(tracker, autoTileRow, settings, 'auto-tile', {
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -421,12 +405,12 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     behaviorGroup.add(autoTileRow);
 
-    const respectIslandRow = new Adw.SwitchRow({
+    const respectIslandRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'respect-island-top-gap',
         title: 'Respect Nomon Island top gap',
         subtitle: 'Keep padded and tiled windows below Nomon Island on the primary monitor when Nomon Island is active.',
-        use_markup: false,
-    });
-    bindSwitchRow(tracker, respectIslandRow, settings, 'respect-island-top-gap', {
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -434,24 +418,26 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     behaviorGroup.add(respectIslandRow);
 
-    const islandClearanceRow = createBoundSpinRow({
+    const islandClearanceRow = createIntSpinRow({
         tracker,
         settings,
         key: 'island-top-clearance',
         title: 'Island top clearance (px)',
         subtitle: 'Override top clearance on the primary monitor when Nomon Island is active (0 = auto-detect).',
-        min: 0,
-        max: 128,
-        fallback: 0,
+        lower: 0,
+        upper: 128,
+        step: 2,
+        pageIncrement: 8,
+        defaultValue: 0,
     });
     behaviorGroup.add(islandClearanceRow);
 
-    const respectDockRow = new Adw.SwitchRow({
+    const respectDockRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'respect-dock-gap',
         title: 'Respect floating dock gap',
         subtitle: 'Keep padded and tiled windows clear of an active auto-hiding or intellihide dock.',
-        use_markup: false,
-    });
-    bindSwitchRow(tracker, respectDockRow, settings, 'respect-dock-gap', {
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -459,15 +445,17 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     behaviorGroup.add(respectDockRow);
 
-    const dockClearanceRow = createBoundSpinRow({
+    const dockClearanceRow = createIntSpinRow({
         tracker,
         settings,
         key: 'dock-clearance',
         title: 'Dock clearance (px)',
         subtitle: 'Override clearance along an active floating dock edge (0 = auto-detect; ignored for fixed or disabled docks).',
-        min: 0,
-        max: 160,
-        fallback: 0,
+        lower: 0,
+        upper: 160,
+        step: 2,
+        pageIncrement: 8,
+        defaultValue: 0,
     });
     behaviorGroup.add(dockClearanceRow);
 
@@ -478,60 +466,69 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     page.add(gapsGroup);
 
-    const topGapRow = createBoundSpinRow({
+    const topGapRow = createIntSpinRow({
         tracker,
         settings,
         key: 'top-gap',
         title: 'Top gap (px)',
         subtitle: 'Outer margin along the top edge of the work area.',
-        min: 0,
-        max: 128,
-        fallback: 8,
+        lower: 0,
+        upper: 128,
+        step: 2,
+        pageIncrement: 8,
+        defaultValue: 8,
     });
     gapsGroup.add(topGapRow);
 
-    const bottomGapRow = createBoundSpinRow({
+    const bottomGapRow = createIntSpinRow({
         tracker,
         settings,
         key: 'bottom-gap',
         title: 'Bottom gap (px)',
         subtitle: 'Outer margin along the bottom edge of the work area.',
-        min: 0,
-        max: 128,
-        fallback: 8,
+        lower: 0,
+        upper: 128,
+        step: 2,
+        pageIncrement: 8,
+        defaultValue: 8,
     });
     gapsGroup.add(bottomGapRow);
 
-    const sideGapRow = createBoundSpinRow({
+    const sideGapRow = createIntSpinRow({
         tracker,
         settings,
         key: 'side-gap',
         title: 'Side gap (px)',
         subtitle: 'Outer margin along the left and right edges of the work area.',
-        min: 0,
-        max: 128,
-        fallback: 8,
+        lower: 0,
+        upper: 128,
+        step: 2,
+        pageIncrement: 8,
+        defaultValue: 8,
     });
     gapsGroup.add(sideGapRow);
 
-    const innerGapRow = createBoundSpinRow({
+    const innerGapRow = createIntSpinRow({
         tracker,
         settings,
         key: 'inner-gap',
         title: 'Inner gap (px)',
         subtitle: 'Spacing between adjacent tiled windows (applies both with and without Inset framing).',
-        min: 0,
-        max: 128,
-        fallback: 10,
+        lower: 0,
+        upper: 128,
+        step: 2,
+        pageIncrement: 8,
+        defaultValue: 10,
     });
     gapsGroup.add(innerGapRow);
 
-    const smartGapsRow = new Adw.SwitchRow({
+    const smartGapsRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'smart-gaps',
         title: 'Smart outer gaps',
         subtitle: 'Hide outer monitor gaps when only a single tiled window is open on that monitor during auto-tiling.',
-        use_markup: false,
     });
-    bindSwitchRow(tracker, smartGapsRow, settings, 'smart-gaps');
     gapsGroup.add(smartGapsRow);
 
     // 3. Drag & Snap
@@ -541,12 +538,12 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     page.add(dragSnapGroup);
 
-    const dragSnapEnabledRow = new Adw.SwitchRow({
+    const dragSnapEnabledRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'drag-snap-enabled',
         title: 'Enable smart drag-to-snap',
         subtitle: 'Show live snap previews near monitor edges and corners, enable the multi-zone overlay, and split or swap BSP tiles on drop.',
-        use_markup: false,
-    });
-    bindSwitchRow(tracker, dragSnapEnabledRow, settings, 'drag-snap-enabled', {
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -577,12 +574,12 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     page.add(focusBorderGroup);
 
-    const focusBorderEnabledRow = new Adw.SwitchRow({
+    const focusBorderEnabledRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'focus-border-enabled',
         title: 'Show active window focus border',
         subtitle: 'Draw a border around the currently focused window without reserving workspace struts.',
-        use_markup: false,
-    });
-    bindSwitchRow(tracker, focusBorderEnabledRow, settings, 'focus-border-enabled', {
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -590,25 +587,26 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     focusBorderGroup.add(focusBorderEnabledRow);
 
-    const focusBorderAutoTileOnlyRow = new Adw.SwitchRow({
+    const focusBorderAutoTileOnlyRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'focus-border-auto-tile-only',
         title: 'Only show when auto-tiling is active',
         subtitle: 'Display the focus border only while automatic BSP window tiling is enabled.',
-        use_markup: false,
     });
-    bindSwitchRow(tracker, focusBorderAutoTileOnlyRow, settings, 'focus-border-auto-tile-only');
     focusBorderGroup.add(focusBorderAutoTileOnlyRow);
 
-    const focusBorderWidthRow = createBoundSpinRow({
+    const focusBorderWidthRow = createIntSpinRow({
         tracker,
         settings,
         key: 'focus-border-width',
         title: 'Border width (px)',
         subtitle: 'Thickness of the active window focus border (1 to 8 px).',
-        min: 1,
-        max: 8,
+        lower: 1,
+        upper: 8,
         step: 1,
-        pageStep: 2,
-        fallback: 2,
+        pageIncrement: 2,
+        defaultValue: 2,
     });
     focusBorderGroup.add(focusBorderWidthRow);
 

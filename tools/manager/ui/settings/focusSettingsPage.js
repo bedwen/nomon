@@ -14,8 +14,8 @@ import {setButtonAccessibleLabel} from '../uiHelpers.js';
 import {
     bindComboRow,
     bindEntryRow,
-    bindSpinRow,
-    bindSwitchRow,
+    createBoundSwitchRow,
+    createIntSpinRow,
     createShortcutRecorderRow,
     createUnavailableSettingsPage,
     safeGetBoolean,
@@ -40,34 +40,6 @@ const DURATION_PRESETS = [
     {id: '50-10', label: '50 / 10', focusDurationMin: 50, shortBreakMin: 10, longBreakMin: 20},
     {id: '90-20', label: '90 / 20', focusDurationMin: 90, shortBreakMin: 20, longBreakMin: 30},
 ];
-
-function createIntSpinRow({tracker, settings, key, title, subtitle, lower, upper, step = 1, pageIncrement = 5}) {
-    const row = new Adw.SpinRow({
-        title,
-        subtitle,
-        use_markup: false,
-        digits: 0,
-        adjustment: new Gtk.Adjustment({
-            lower,
-            upper,
-            step_increment: step,
-            page_increment: pageIncrement,
-            value: safeGetInt(settings, key, lower),
-        }),
-    });
-    bindSpinRow(tracker, row, settings, key, {isDouble: false});
-    return row;
-}
-
-function createBoundSwitchRow({tracker, settings, key, title, subtitle, onChanged = null}) {
-    const row = new Adw.SwitchRow({
-        title,
-        subtitle,
-        use_markup: false,
-    });
-    bindSwitchRow(tracker, row, settings, key, {onChanged});
-    return row;
-}
 
 /**
  * Builds the embedded Libadwaita preferences page for `org.gnome.shell.extensions.nomon-focus`.
@@ -209,6 +181,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         subtitle: 'Length of each focus session.',
         lower: 1,
         upper: 120,
+        pageIncrement: 5,
     }));
     durationsGroup.add(createIntSpinRow({
         tracker,
@@ -218,6 +191,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         subtitle: 'Length of a short break between focus sessions.',
         lower: 1,
         upper: 60,
+        pageIncrement: 5,
     }));
     durationsGroup.add(createIntSpinRow({
         tracker,
@@ -227,6 +201,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         subtitle: 'Length of a long break after a full cycle of focus sessions.',
         lower: 1,
         upper: 60,
+        pageIncrement: 5,
     }));
     durationsGroup.add(createIntSpinRow({
         tracker,

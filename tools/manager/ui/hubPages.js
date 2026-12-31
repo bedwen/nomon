@@ -23,6 +23,10 @@ import {
     computePresetChangePlan,
 } from '../logic/extensionModel.js';
 import {ButtonLoadingController} from './buttonLoading.js';
+import {
+    indexOfOption,
+    makeStringList,
+} from './settings/settingsHelpers.js';
 import {escapePangoMarkup} from './shortcutsDialog.js';
 import {setButtonAccessibleLabel} from './uiHelpers.js';
 
@@ -46,15 +50,6 @@ const ACCENT_MODE_OPTIONS = Object.freeze([
     Object.freeze({id: THEME_ACCENT_MODES.PRESET, label: 'Color Preset'}),
     Object.freeze({id: THEME_ACCENT_MODES.CUSTOM, label: 'Custom'}),
 ]);
-
-function indexOfOption(options, id) {
-    const idx = options.findIndex(opt => opt.id === id);
-    return idx >= 0 ? idx : 0;
-}
-
-function makeStringList(labels) {
-    return typeof Gtk.StringList?.new === 'function' ? Gtk.StringList.new(labels) : null;
-}
 
 /**
  * Creates the embedded Appearance top-level hub page.

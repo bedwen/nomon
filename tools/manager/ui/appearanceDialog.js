@@ -8,7 +8,6 @@
  */
 
 import Adw from 'gi://Adw?version=1';
-import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {ResourceTracker} from '../../../shared/lifecycle.js';
@@ -21,6 +20,12 @@ import {
     normalizeHexColor,
     normalizeThemeConfig,
 } from '../../../shared/themeLogic.js';
+import {
+    gdkRgbaToHex,
+    indexOfOption,
+    makeStringList,
+    parseHexToGdkRgba,
+} from './settings/settingsHelpers.js';
 import {setButtonAccessibleLabel} from './uiHelpers.js';
 
 const MODE_OPTIONS = Object.freeze([
@@ -54,37 +59,6 @@ function formatGnomeSummary(gnomeTheme) {
     return `Follows GNOME mode, neutral surface, and accent color (Currently: ${modeLabel} · ${accentLabel}${hcSuffix}).`;
 }
 
-function makeStringList(labels) {
-    if (typeof Gtk.StringList?.new === 'function')
-        return Gtk.StringList.new(labels);
-    return null;
-}
-
-function indexOfOption(options, id) {
-    const idx = options.findIndex(opt => opt.id === id);
-    return idx >= 0 ? idx : 0;
-}
-
-function parseGdkRgba(hex) {
-    if (typeof Gdk?.RGBA !== 'function')
-        return null;
-    try {
-        const rgba = new Gdk.RGBA();
-        if (rgba.parse(hex))
-            return rgba;
-    } catch {
-        // Invalid color string or stubbed Gdk
-    }
-    return null;
-}
-
-function gdkRgbaToHex(rgba) {
-    if (!rgba)
-        return null;
-    const toByte = v => Math.min(255, Math.max(0, Math.round(v * 255))).toString(16).padStart(2, '0');
-    return `#${toByte(rgba.red)}${toByte(rgba.green)}${toByte(rgba.blue)}`;
-}
-
 function createColorPickerControl({scope, initialHex, title, onColorPicked}) {
     const box = new Gtk.Box({
         orientation: Gtk.Orientation.HORIZONTAL,
@@ -112,7 +86,7 @@ function createColorPickerControl({scope, initialHex, title, onColorPicked}) {
                 dialog,
                 valign: Gtk.Align.CENTER,
             });
-            const rgba = parseGdkRgba(initialHex);
+            const rgba = parseHexToGdkRgba(initialHex);
             if (rgba)
                 colorBtn.set_rgba(rgba);
             scope.connect(colorBtn, 'notify::rgba', () => {
@@ -156,7 +130,7 @@ function createColorPickerControl({scope, initialHex, title, onColorPicked}) {
                 entry.set_text(clean);
             entry.remove_css_class('error');
             if (colorBtn) {
-                const rgba = parseGdkRgba(clean);
+                const rgba = parseHexToGdkRgba(clean);
                 if (rgba)
                     colorBtn.set_rgba(rgba);
             }
