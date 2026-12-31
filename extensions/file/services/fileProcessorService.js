@@ -870,6 +870,8 @@ export class FileProcessorService {
      * @param {object} [deps]
      * @param {Function} [deps.execCommand] Optional subprocess runner override.
      * @param {(outputUri: string, cancellable?: import('gi://Gio').Cancellable|null) => Promise<unknown>} [deps.onStageToShelf] Optional Shelf auto-stage callback.
+     * @param {(payload: object) => unknown} [deps.onActivityProgress] Optional Island Live Activity progress callback.
+     * @param {(activityId: string) => unknown} [deps.onActivityClear] Optional Island Live Activity clear callback.
      */
     constructor(tracker, settings, toolDetector, deps = {}) {
         this._tracker = tracker;
@@ -877,8 +879,65 @@ export class FileProcessorService {
         this._toolDetector = toolDetector;
         this._execCommandOverride = typeof deps?.execCommand === 'function' ? deps.execCommand : null;
         this._onStageToShelf = typeof deps?.onStageToShelf === 'function' ? deps.onStageToShelf : null;
+        this._onActivityProgress = typeof deps?.onActivityProgress === 'function' ? deps.onActivityProgress : null;
+        this._onActivityClear = typeof deps?.onActivityClear === 'function' ? deps.onActivityClear : null;
         this._activeCancellable = null;
         this._operationToken = 0;
+    }
+
+    _emitActivity(payload) {
+        if (!this._onActivityProgress || !payload || typeof payload !== 'object')
+            return;
+        try {
+            const maybePromise = this._onActivityProgress({
+                source: 'nomon-file',
+                priority: 60,
+                ...payload,
+            });
+            if (maybePromise && typeof maybePromise.catch === 'function')
+                maybePromise.catch(() => {});
+        } catch {
+            // Best-effort live activity reporting
+        }
+    }
+
+    _clearActivity(activityId) {
+        if (!this._onActivityClear || !activityId)
+            return;
+        try {
+            const maybePromise = this._onActivityClear(activityId);
+            if (maybePromise && typeof maybePromise.catch === 'function')
+                maybePromise.catch(() => {});
+        } catch {
+            // Best-effort live activity clearing
+        }
+    }
+
+    _describeActivityStart(action, count) {
+        const verb = action?.action === 'archive'
+            ? 'Archiving'
+            : action?.action === 'extract-archive'
+                ? 'Extracting'
+                : action?.action === 'merge-pdf'
+                    ? 'Merging PDF'
+                    : action?.action === 'compress-video'
+                        ? 'Compressing video'
+                        : action?.action === 'rotate-image'
+                            ? 'Rotating'
+                            : action?.action === 'convert'
+                                ? 'Converting'
+                                : 'Processing';
+        const iconName = action?.action === 'archive' || action?.action === 'extract-archive'
+            ? 'package-x-generic-symbolic'
+            : action?.action === 'compress-video'
+                ? 'video-x-generic-symbolic'
+                : 'system-run-symbolic';
+        return {
+            verb,
+            iconName,
+            startLabel: count > 1 ? `${verb} 1/${count}` : verb,
+            doneLabel: count > 1 ? `Done (${count} files)` : 'Done',
+        };
     }
 
     async _stageOutputsToShelf(result, options, cancellable) {
@@ -1506,6 +1565,29 @@ export class FileProcessorService {
         const token = ++this._operationToken;
         this._activeCancellable = cancellable;
         const tempDirs = [];
+        const activityId = `nomon-file-${token}`;
+        const activityMeta = this._describeActivityStart(action, inputPaths.length);
+        const shouldReportActivity = (
+            inputPaths.length > 1 ||
+            action.action === 'archive' ||
+            action.action === 'merge-pdf' ||
+            action.action === 'compress-video'
+        );
+        let activityEmitted = false;
+        let activityCompleted = false;
+        const emitProgress = (label, progress = null, status = 'active') => {
+            if (!shouldReportActivity || !this._onActivityProgress)
+                return;
+            activityEmitted = true;
+            this._emitActivity({
+                id: activityId,
+                label,
+                iconName: status === 'done' ? 'object-select-symbolic' : activityMeta.iconName,
+                progress,
+                status,
+                ttlMs: status === 'done' ? 1400 : 45000,
+            });
+        };
         try {
             const sharedAsync = await loadSharedAsync();
             const {
@@ -1602,6 +1684,8 @@ export class FileProcessorService {
                         dirTakenCache.set(uniqueOutputDirs[i], new Set(dirListings[i]));
 
                     const rotationConcurrency = Math.min(4, Math.max(2, GLib.get_num_processors()));
+                    let rotatedDone = 0;
+                    emitProgress(`${activityMeta.verb} 0/${inputPaths.length}`, 0);
                     const stagedItems = await mapWithConcurrency(
                         inputPaths,
                         rotationConcurrency,
@@ -1655,6 +1739,12 @@ export class FileProcessorService {
                             if (producedSize <= 0)
                                 throw new Error(`Expected output was not produced or is empty (${plan.tool}).`);
 
+                            rotatedDone += 1;
+                            emitProgress(
+                                `${activityMeta.verb} ${rotatedDone}/${inputPaths.length}`,
+                                rotatedDone / inputPaths.length
+                            );
+
                             return {
                                 itemPath,
                                 outputDir,
@@ -1707,6 +1797,8 @@ export class FileProcessorService {
                         {cancellable, failFast: true}
                     );
 
+                    emitProgress(activityMeta.doneLabel, 1, 'done');
+                    activityCompleted = true;
                     return {
                         ok: true,
                         outputPaths,
@@ -1718,6 +1810,8 @@ export class FileProcessorService {
                 }
 
                 if (inputPaths.length === 1) {
+                    if (shouldReportActivity)
+                        emitProgress(activityMeta.startLabel, null);
                     await this._validateInputSizes(inputPaths, cancellable);
                     const singleRes = await this._executeSingleInputItem({
                         action,
@@ -1777,6 +1871,10 @@ export class FileProcessorService {
                     }
 
                     const finalName = extractFileMetadata(singleRes.finalPath).basename;
+                    if (shouldReportActivity) {
+                        emitProgress(activityMeta.doneLabel, 1, 'done');
+                        activityCompleted = true;
+                    }
                     return {
                         ok: true,
                         outputPaths: singleRes.outputPaths,
@@ -1805,6 +1903,10 @@ export class FileProcessorService {
 
                     const itemPath = inputPaths[i];
                     const itemMeta = extractFileMetadata(itemPath);
+                    emitProgress(
+                        `${activityMeta.verb} ${i + 1}/${inputPaths.length}`,
+                        i / inputPaths.length
+                    );
 
                     try {
                         await this._validateSingleInputSize(itemPath, maxMb, maxBytes, cancellable);
@@ -1864,6 +1966,12 @@ export class FileProcessorService {
                     message = `Processed ${succeeded} of ${inputPaths.length} files (${failed} failed: ${errors[0].basename})`;
                 }
 
+                emitProgress(
+                    failed === 0 ? activityMeta.doneLabel : `Done (${succeeded}/${inputPaths.length})`,
+                    1,
+                    'done'
+                );
+                activityCompleted = true;
                 return {
                     ok: true,
                     partial: failed > 0,
@@ -1876,6 +1984,12 @@ export class FileProcessorService {
             }
 
             await this._validateInputSizes(inputPaths, cancellable);
+            emitProgress(
+                action.action === 'archive'
+                    ? `Archiving ${inputPaths.length} ${inputPaths.length === 1 ? 'file' : 'files'}`
+                    : `Merging ${inputPaths.length} ${inputPaths.length === 1 ? 'file' : 'files'}`,
+                null
+            );
 
             const firstMeta = extractFileMetadata(inputPaths[0]);
             const operationType = action.action === 'archive' ? 'archive' : 'merge';
@@ -1962,6 +2076,8 @@ export class FileProcessorService {
             );
 
             const finalName = extractFileMetadata(finalPath).basename;
+            emitProgress(activityMeta.doneLabel, 1, 'done');
+            activityCompleted = true;
             return {
                 ok: true,
                 outputPaths: [finalPath],
@@ -1971,6 +2087,8 @@ export class FileProcessorService {
                 message: `Saved ${finalName}`,
             };
         } finally {
+            if (activityEmitted && !activityCompleted)
+                this._clearActivity(activityId);
             if (this._operationToken === token)
                 this._activeCancellable = null;
             if (ownsCancellable)

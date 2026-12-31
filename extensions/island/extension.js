@@ -33,6 +33,7 @@ import {FocusExtensionService} from './services/focusExtensionService.js';
 import {FullscreenService} from './services/fullscreenService.js';
 import {InhibitService} from './services/inhibitService.js';
 import {InsetExtensionService} from './services/insetExtensionService.js';
+import {IslandDbusService} from './services/islandDbusService.js';
 import {KeybindingService} from './services/keybindingService.js';
 import {MprisService} from './services/mprisService.js';
 import {NightLightService} from './services/nightLightService.js';
@@ -630,6 +631,13 @@ export default class DynamicIslandExtension extends Extension {
             const relaidOut = shell.setRecordingActive(recState.recording);
             if ((recChanged || microChanged) && !relaidOut)
                 shell.relayout(true, 'resize');
+        });
+
+        new IslandDbusService(this._tracker, {
+            onActivityChanged: active => {
+                if (compactView.updateActivity(active))
+                    shell.relayout(true, 'resize');
+            },
         });
 
         notificationService = new NotificationService(this._tracker, this._settings, {

@@ -20,6 +20,8 @@ import {watchSettings} from '../lib/shared/settings.js';
 import {
     BSP_DROP_ACTIONS,
     DEFAULT_SPLIT_RATIO_STEP,
+    MAX_SPLIT_RATIO,
+    MIN_SPLIT_RATIO,
     SPLIT_ORIENTATIONS,
     SWAP_DIRECTIONS,
     adjustSplitRatio,
@@ -58,6 +60,7 @@ import {
     shouldApplyDockClearance,
     toggleFloatingAppClass,
 } from '../logic/insetGeometry.js';
+import {applyProfileGaps} from '../logic/workspaceProfileLogic.js';
 import {
     InsetGapSettingsReader,
     extractEligibilityInfo,
@@ -129,6 +132,7 @@ export class AutoTileService {
         this._dragSnapEnabled = this._readDragSnapEnabled();
         this._floatingAppClasses = this._readFloatingAppClasses();
         this._gapSettings = new InsetGapSettingsReader(this._tracker, this._settings);
+        this._activeProfile = null;
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
             this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
@@ -509,7 +513,31 @@ export class AutoTileService {
     }
 
     _readGapSettings() {
-        return this._gapSettings.read();
+        const base = this._gapSettings.read();
+        if (!this._activeProfile)
+            return base;
+        return applyProfileGaps(base, this._activeProfile);
+    }
+
+    applyProfileLayout(profile) {
+        this._activeProfile = profile && typeof profile === 'object' ? profile : null;
+        this._dragSession?.invalidate();
+
+        if (!this._tracker.disposed && this.isEnabled() && this._activeProfile) {
+            const rawRatio = Number(this._activeProfile.primaryRatio);
+            if (Number.isFinite(rawRatio)) {
+                const ratio = Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, rawRatio));
+                const activeWs = this._getActiveWorkspace();
+                const wsPrefix = activeWs ? `${activeWs.index?.() ?? 0}:` : null;
+                for (const [key, tree] of Array.from(this._trees.entries())) {
+                    if (wsPrefix && !key.startsWith(wsPrefix))
+                        continue;
+                    if (tree && tree.type === 'split')
+                        this._trees.set(key, {...tree, ratio});
+                }
+            }
+            this.scheduleRelayout({immediate: true});
+        }
     }
 
     _readDragSnapEnabled() {

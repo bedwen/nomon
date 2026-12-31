@@ -6,12 +6,21 @@
  * with deterministic teardown in disable().
  */
 
+import Gio from 'gi://Gio';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {watchSettings} from './lib/shared/settings.js';
 import {ShellThemeService} from './lib/shared/shellThemeService.js';
+import {dispatchOsdFeedback} from './logic/insetGeometry.js';
+import {
+    findProfileById,
+    getAllWorkspaceProfiles,
+    getNextCycleProfile,
+    parseWorkspaceProfileBindings,
+    resolveProfileForWorkspace,
+} from './logic/workspaceProfileLogic.js';
 
 import {AutoTileService} from './services/autoTileService.js';
 import {DockAutoHideService} from './services/dockAutoHideService.js';
@@ -120,13 +129,61 @@ export default class NomonInsetExtension extends Extension {
             onBspDropPreviewChange: onSnapPreviewChange,
         });
 
-        new InsetKeybindingService(this._tracker, this._settings, {
-            onTileAction: slot => windowInsetService.applySlotToFocusedWindow(slot),
-            onAutoTileAction: action => autoTileService.handleAction(action),
-        });
+        const readProfiles = () => {
+            try {
+                if (!this._settings?.settings_schema || this._settings.settings_schema.has_key('workspace-profiles-json'))
+                    return getAllWorkspaceProfiles(this._settings.get_string('workspace-profiles-json'));
+            } catch {
+                // Fall back to built-ins
+            }
+            return getAllWorkspaceProfiles('[]');
+        };
+
+        const readBindings = () => {
+            try {
+                if (!this._settings?.settings_schema || this._settings.settings_schema.has_key('workspace-profile-bindings'))
+                    return parseWorkspaceProfileBindings(this._settings.get_string('workspace-profile-bindings'));
+            } catch {
+                // Fall back to empty bindings
+            }
+            return {};
+        };
 
         let savedProfileSnapshot = null;
         let activeProfileId = null;
+        let syncingActiveProfileKey = false;
+        let insetDbus = null;
+
+        const writeActiveProfileKey = id => {
+            if (!this._settings)
+                return;
+            if (this._settings.settings_schema && !this._settings.settings_schema.has_key('active-workspace-profile'))
+                return;
+            const nextVal = typeof id === 'string' ? id : '';
+            if (this._settings.get_string('active-workspace-profile') === nextVal)
+                return;
+            syncingActiveProfileKey = true;
+            try {
+                this._settings.set_string('active-workspace-profile', nextVal);
+            } finally {
+                syncingActiveProfileKey = false;
+            }
+        };
+
+        const showProfileOsd = label => {
+            try {
+                const osdManager = Main.osdWindowManager;
+                if (!osdManager)
+                    return;
+                dispatchOsdFeedback(osdManager, {
+                    monitorIndex: Main.layoutManager?.primaryIndex ?? -1,
+                    icon: new Gio.ThemedIcon({name: 'view-grid-symbolic'}),
+                    label,
+                });
+            } catch {
+                // OSD unavailable
+            }
+        };
 
         const applySnapshot = snapshot => {
             if (!this._settings || !snapshot)
@@ -145,7 +202,68 @@ export default class NomonInsetExtension extends Extension {
             }
         };
 
-        const insetDbus = new InsetDbusService(this._tracker, {
+        const applyWorkspaceProfile = (profile, {saveSnapshot = false, notifyOsd = false} = {}) => {
+            if (!this._settings || !profile)
+                return false;
+            if (saveSnapshot && !savedProfileSnapshot) {
+                savedProfileSnapshot = {
+                    activeProfileId,
+                    insetEnabled: this._settings.get_boolean('inset-enabled'),
+                    autoTile: this._settings.get_boolean('auto-tile'),
+                    smartGaps: this._settings.get_boolean('smart-gaps'),
+                };
+            }
+            activeProfileId = profile.id;
+            applySnapshot(profile);
+            autoTileService?.applyProfileLayout(profile);
+            windowInsetService?.setProfileGapsOverride(profile.gapsOverride ?? null);
+            writeActiveProfileKey(profile.id);
+            insetDbus?.emitStateChanged();
+            if (notifyOsd)
+                showProfileOsd(`Profile: ${profile.name || profile.id}`);
+            return true;
+        };
+
+        const applyProfileForCurrentWorkspace = () => {
+            if (savedProfileSnapshot)
+                return;
+            const wsManager = global.workspace_manager;
+            const ws = wsManager?.get_active_workspace?.() ?? null;
+            if (!ws)
+                return;
+            const wsIndex = ws.index?.() ?? -1;
+            const profile = resolveProfileForWorkspace(wsIndex, {
+                profiles: readProfiles(),
+                bindings: readBindings(),
+            });
+            if (profile && profile.id !== activeProfileId)
+                applyWorkspaceProfile(profile);
+        };
+
+        new InsetKeybindingService(this._tracker, this._settings, {
+            onTileAction: slot => windowInsetService.applySlotToFocusedWindow(slot),
+            onAutoTileAction: action => autoTileService.handleAction(action),
+            onProfileAction: action => {
+                const profiles = readProfiles();
+                if (profiles.length === 0)
+                    return;
+                if (action === 'cycle-profile') {
+                    const next = getNextCycleProfile(profiles, activeProfileId);
+                    if (next)
+                        applyWorkspaceProfile(next, {notifyOsd: true});
+                    return;
+                }
+                const slotMatch = /^apply-profile-(\d+)$/.exec(action);
+                if (slotMatch) {
+                    const idx = Number(slotMatch[1]) - 1;
+                    const target = profiles[idx];
+                    if (target)
+                        applyWorkspaceProfile(target, {notifyOsd: true});
+                }
+            },
+        });
+
+        insetDbus = new InsetDbusService(this._tracker, {
             getState: () => ({
                 activeProfile: activeProfileId,
                 previousProfileActive: Boolean(savedProfileSnapshot),
@@ -153,31 +271,72 @@ export default class NomonInsetExtension extends Extension {
                 autoTile: Boolean(this._settings?.get_boolean('auto-tile')),
                 smartGaps: Boolean(this._settings?.get_boolean('smart-gaps')),
             }),
+            getProfiles: readProfiles,
+            getBindings: readBindings,
             onApplyProfile: (profileId, profile) => {
-                if (!this._settings || !profile)
-                    return false;
-                if (!savedProfileSnapshot) {
-                    savedProfileSnapshot = {
-                        insetEnabled: this._settings.get_boolean('inset-enabled'),
-                        autoTile: this._settings.get_boolean('auto-tile'),
-                        smartGaps: this._settings.get_boolean('smart-gaps'),
-                    };
-                }
-                activeProfileId = profileId;
-                applySnapshot(profile);
-                return true;
+                const resolved = findProfileById(profileId, readProfiles()) ?? profile;
+                return applyWorkspaceProfile(
+                    {...resolved, id: profileId},
+                    {saveSnapshot: true}
+                );
             },
             onRestorePreviousProfile: () => {
                 if (!savedProfileSnapshot)
                     return false;
                 const snapshot = savedProfileSnapshot;
                 savedProfileSnapshot = null;
-                activeProfileId = null;
+                activeProfileId = snapshot.activeProfileId ?? null;
                 applySnapshot(snapshot);
+                const restoredProfile = activeProfileId
+                    ? findProfileById(activeProfileId, readProfiles())
+                    : null;
+                autoTileService?.applyProfileLayout(restoredProfile);
+                windowInsetService?.setProfileGapsOverride(restoredProfile?.gapsOverride ?? null);
+                writeActiveProfileKey(activeProfileId);
                 return true;
             },
         });
         this._insetDbus = insetDbus;
+
+        if (global.workspace_manager && typeof global.workspace_manager.connect === 'function') {
+            this._tracker.connect(
+                global.workspace_manager,
+                'active-workspace-changed',
+                () => applyProfileForCurrentWorkspace()
+            );
+        }
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['workspace-profiles-json', 'workspace-profile-bindings'],
+            () => insetDbus.emitStateChanged(),
+            {immediate: false}
+        );
+
+        watchSettings(
+            this._tracker,
+            this._settings,
+            ['active-workspace-profile'],
+            () => {
+                if (syncingActiveProfileKey)
+                    return;
+                const requestedId = this._settings?.get_string('active-workspace-profile') ?? '';
+                if (!requestedId) {
+                    activeProfileId = null;
+                    autoTileService?.applyProfileLayout(null);
+                    windowInsetService?.setProfileGapsOverride(null);
+                    insetDbus.emitStateChanged();
+                    return;
+                }
+                const target = findProfileById(requestedId, readProfiles());
+                if (target)
+                    applyWorkspaceProfile(target);
+            },
+            {immediate: false}
+        );
+
+        applyProfileForCurrentWorkspace();
 
         this._tracker.addCleanup(() => {
             if (savedProfileSnapshot && this._settings) {
@@ -186,6 +345,9 @@ export default class NomonInsetExtension extends Extension {
                 activeProfileId = null;
                 try {
                     applySnapshot(snapshot);
+                    autoTileService?.applyProfileLayout(null);
+                    windowInsetService?.setProfileGapsOverride(null);
+                    writeActiveProfileKey('');
                 } catch {
                     // Best-effort restore during disable
                 }

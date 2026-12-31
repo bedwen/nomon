@@ -2887,3 +2887,132 @@
     color: #000000;
 }
 
+/* Local Live Activity Progress Capsule */
+
+.nomon-island-activity-pill {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 2px 8px;
+    spacing: 5px;
+    transition-duration: 140ms;
+}
+
+.nomon-island-activity-pill-done {
+    background-color: rgba(48, 209, 88, 0.18);
+    border-color: rgba(48, 209, 88, 0.28);
+}
+
+.nomon-island-activity-pill-error {
+    background-color: rgba(255, 69, 58, 0.18);
+    border-color: rgba(255, 69, 58, 0.28);
+}
+
+.nomon-island-activity-icon {
+    icon-size: 12px;
+    color: rgba(245, 245, 247, 0.90);
+}
+
+.nomon-island-activity-pill-done .nomon-island-activity-icon {
+    color: #30d158;
+}
+
+.nomon-island-activity-pill-error .nomon-island-activity-icon {
+    color: #ff453a;
+}
+
+.nomon-island-activity-label {
+    font-size: 8pt;
+    font-weight: 600;
+    color: #f5f5f7;
+    max-width: 96px;
+}
+
+.nomon-island-activity-track {
+    width: 34px;
+    height: 3px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.nomon-island-activity-fill {
+    height: 3px;
+    border-radius: 999px;
+    background-color: #78aeed;
+}
+
+.nomon-island-activity-pill-done .nomon-island-activity-fill {
+    background-color: #30d158;
+}
+
+.nomon-island-activity-pill-error .nomon-island-activity-fill {
+    background-color: #ff453a;
+}
+
+.nomon-island-activity-indeterminate .nomon-island-activity-fill {
+    background-color: rgba(120, 174, 237, 0.85);
+}
+
+.nomon-island-activity-pct {
+    font-size: 7.5pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.78);
+    font-feature-settings: "tnum";
+}
+
+.nomon-island-theme-light .nomon-island-activity-pill {
+    background-color: rgba(0, 0, 0, 0.06);
+    border-color: rgba(0, 0, 0, 0.08);
+}
+
+.nomon-island-theme-light .nomon-island-activity-pill-done {
+    background-color: rgba(36, 138, 61, 0.14);
+    border-color: rgba(36, 138, 61, 0.24);
+}
+
+.nomon-island-theme-light .nomon-island-activity-pill-error {
+    background-color: rgba(215, 0, 21, 0.14);
+    border-color: rgba(215, 0, 21, 0.24);
+}
+
+.nomon-island-theme-light .nomon-island-activity-icon,
+.nomon-island-theme-light .nomon-island-activity-label {
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-activity-pct {
+    color: rgba(29, 29, 31, 0.70);
+}
+
+.nomon-island-theme-light .nomon-island-activity-track {
+    background-color: rgba(0, 0, 0, 0.12);
+}
+
+.nomon-island-theme-light .nomon-island-activity-fill {
+    background-color: #1c71d8;
+}
+
+.nomon-island-theme-light .nomon-island-activity-pill-done .nomon-island-activity-icon {
+    color: #248a3d;
+}
+
+.nomon-island-theme-light .nomon-island-activity-pill-done .nomon-island-activity-fill {
+    background-color: #248a3d;
+}
+
+.nomon-island-theme-light .nomon-island-activity-pill-error .nomon-island-activity-icon {
+    color: #d70015;
+}
+
+.nomon-island-theme-light .nomon-island-activity-pill-error .nomon-island-activity-fill {
+    background-color: #d70015;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-activity-pill {
+    border: 1px solid #ffffff;
+}
+
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-activity-pill {
+    border: 1px solid #000000;
+}
+

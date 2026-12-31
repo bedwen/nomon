@@ -20,6 +20,7 @@ import {
     createUnavailableSettingsPage,
     safeGetBoolean,
     safeGetInt,
+    safeGetString,
     safeGetStrv,
 } from './settingsHelpers.js';
 
@@ -83,6 +84,162 @@ const MANUAL_TILE_SHORTCUTS = Object.freeze([
     Object.freeze({key: 'tile-left-two-thirds', label: 'Left Two-Thirds', defaultBinding: '<Super><Alt>4'}),
     Object.freeze({key: 'tile-right-two-thirds', label: 'Right Two-Thirds', defaultBinding: '<Super><Alt>5'}),
 ]);
+
+const PROFILE_SHORTCUTS = Object.freeze([
+    Object.freeze({key: 'cycle-workspace-profile', label: 'Cycle Workspace Profile', defaultBinding: '<Super><Alt>bracketright'}),
+    Object.freeze({key: 'apply-profile-1', label: 'Apply Profile 1', defaultBinding: ''}),
+    Object.freeze({key: 'apply-profile-2', label: 'Apply Profile 2', defaultBinding: ''}),
+    Object.freeze({key: 'apply-profile-3', label: 'Apply Profile 3', defaultBinding: ''}),
+    Object.freeze({key: 'apply-profile-4', label: 'Apply Profile 4', defaultBinding: ''}),
+]);
+
+const BUILT_IN_PROFILES = Object.freeze([
+    Object.freeze({
+        id: 'coding-65-35',
+        name: 'Coding 65/35',
+        builtIn: true,
+        autoTile: true,
+        insetEnabled: true,
+        smartGaps: false,
+        primaryRatio: 0.65,
+        gapsOverride: null,
+        pinnedWorkspaces: Object.freeze([]),
+    }),
+    Object.freeze({
+        id: 'equal-50-50',
+        name: 'Equal 50/50',
+        builtIn: true,
+        autoTile: true,
+        insetEnabled: true,
+        smartGaps: false,
+        primaryRatio: 0.5,
+        gapsOverride: null,
+        pinnedWorkspaces: Object.freeze([]),
+    }),
+    Object.freeze({
+        id: 'zen-focus',
+        name: 'Zen Focus',
+        builtIn: true,
+        autoTile: true,
+        insetEnabled: true,
+        smartGaps: true,
+        primaryRatio: 0.62,
+        gapsOverride: Object.freeze({topGap: 16, bottomGap: 16, sideGap: 16, innerGap: 12}),
+        pinnedWorkspaces: Object.freeze([]),
+    }),
+    Object.freeze({
+        id: 'freeform',
+        name: 'Freeform',
+        builtIn: true,
+        autoTile: false,
+        insetEnabled: true,
+        smartGaps: false,
+        primaryRatio: 0.5,
+        gapsOverride: null,
+        pinnedWorkspaces: Object.freeze([]),
+    }),
+]);
+
+const BUILT_IN_PROFILE_IDS = new Set(BUILT_IN_PROFILES.map(p => p.id));
+const MAX_CUSTOM_PROFILES = 16;
+const PROFILE_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+function slugifyProfileId(name) {
+    const base = String(name ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 28);
+    if (!base)
+        return 'custom-profile';
+    return /^[a-z0-9]/.test(base) ? base : `p-${base}`.slice(0, 32);
+}
+
+function parseCustomProfiles(rawJson) {
+    if (typeof rawJson !== 'string' || !rawJson.trim())
+        return [];
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJson);
+    } catch {
+        return [];
+    }
+    if (!Array.isArray(parsed))
+        return [];
+    const out = [];
+    const seen = new Set(BUILT_IN_PROFILE_IDS);
+    for (const entry of parsed) {
+        if (out.length >= MAX_CUSTOM_PROFILES || !entry || typeof entry !== 'object')
+            continue;
+        const id = typeof entry.id === 'string' ? entry.id.trim().toLowerCase() : '';
+        if (!id || !PROFILE_ID_REGEX.test(id) || seen.has(id))
+            continue;
+        const name = String(entry.name || id).trim().slice(0, 40);
+        if (!name)
+            continue;
+        const ratio = Number(entry.primaryRatio);
+        seen.add(id);
+        out.push({
+            id,
+            name,
+            builtIn: false,
+            autoTile: Boolean(entry.autoTile),
+            insetEnabled: entry.insetEnabled === undefined ? true : Boolean(entry.insetEnabled),
+            smartGaps: Boolean(entry.smartGaps),
+            primaryRatio: Number.isFinite(ratio)
+                ? Math.max(0.15, Math.min(0.85, Math.round(ratio * 100) / 100))
+                : 0.5,
+            gapsOverride: entry.gapsOverride && typeof entry.gapsOverride === 'object'
+                ? {...entry.gapsOverride}
+                : null,
+            pinnedWorkspaces: Array.isArray(entry.pinnedWorkspaces) ? [...entry.pinnedWorkspaces] : [],
+        });
+    }
+    return out;
+}
+
+function parseProfileBindings(rawJson) {
+    if (typeof rawJson !== 'string' || !rawJson.trim())
+        return {};
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJson);
+    } catch {
+        return {};
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        return {};
+    const out = {};
+    for (const [k, v] of Object.entries(parsed)) {
+        if (!/^\d+$/.test(k) || typeof v !== 'string')
+            continue;
+        const id = v.trim().toLowerCase();
+        if (PROFILE_ID_REGEX.test(id))
+            out[k] = id;
+    }
+    return out;
+}
+
+function formatProfileSummary(profile) {
+    const mode = profile.autoTile
+        ? `Auto-tile · ${Math.round((profile.primaryRatio ?? 0.5) * 100)}% primary`
+        : 'Freeform';
+    const extras = [];
+    if (profile.smartGaps)
+        extras.push('Smart gaps');
+    if (profile.gapsOverride) {
+        const g = profile.gapsOverride;
+        const parts = [];
+        if (Number.isFinite(g.topGap))
+            parts.push(`${g.topGap}px outer`);
+        if (Number.isFinite(g.innerGap))
+            parts.push(`${g.innerGap}px inner`);
+        if (parts.length > 0)
+            extras.push(parts.join(' / '));
+    }
+    return extras.length > 0 ? `${mode} · ${extras.join(' · ')}` : mode;
+}
 
 function normalizeFloatingClasses(classes) {
     if (!Array.isArray(classes))
@@ -502,6 +659,272 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     initialized = true;
     syncSensitivity();
 
+    // 4b. Workspace Profiles
+    const profilesGroup = new Adw.PreferencesGroup({
+        title: 'Workspace Profiles',
+        description: 'Save reusable BSP layout templates, apply them instantly, or bind them to workspaces.',
+    });
+    page.add(profilesGroup);
+
+    const profilesListBox = new Gtk.ListBox({
+        selection_mode: Gtk.SelectionMode.NONE,
+        css_classes: ['boxed-list'],
+    });
+    profilesGroup.add(profilesListBox);
+
+    const saveExpander = new Adw.ExpanderRow({
+        title: 'Save Current Layout as Profile',
+        subtitle: 'Snapshot current gaps, tiling, and smart-gap settings into a reusable template.',
+        use_markup: false,
+        expanded: false,
+    });
+    const profileNameRow = new Adw.EntryRow({
+        title: 'Profile Name',
+        show_apply_button: false,
+    });
+    const profileRatioRow = new Adw.SpinRow({
+        title: 'Primary split ratio (%)',
+        subtitle: 'Width share for the primary tiled pane when auto-tiling is enabled.',
+        use_markup: false,
+        adjustment: new Gtk.Adjustment({
+            lower: 15,
+            upper: 85,
+            step_increment: 5,
+            page_increment: 10,
+            value: 65,
+        }),
+    });
+    const saveProfileBtn = new Gtk.Button({
+        label: 'Save Profile',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['suggested-action'],
+        sensitive: false,
+    });
+    setButtonAccessibleLabel(saveProfileBtn, 'Save Profile', 'Save current layout settings as a workspace profile');
+    profileNameRow.add_suffix(saveProfileBtn);
+    saveExpander.add_row(profileNameRow);
+    saveExpander.add_row(profileRatioRow);
+    profilesGroup.add(saveExpander);
+
+    const bindingsExpander = new Adw.ExpanderRow({
+        title: 'Workspace Bindings',
+        subtitle: 'Automatically switch to a profile when moving to a workspace.',
+        use_markup: false,
+        expanded: false,
+    });
+    profilesGroup.add(bindingsExpander);
+
+    const readAllProfiles = () => [
+        ...BUILT_IN_PROFILES,
+        ...parseCustomProfiles(safeGetString(settings, 'workspace-profiles-json', '[]')),
+    ];
+
+    const writeCustomProfiles = nextCustom => {
+        if (typeof settings.set_string !== 'function')
+            return;
+        try {
+            settings.set_string('workspace-profiles-json', JSON.stringify(nextCustom));
+        } catch {
+            // Read-only key
+        }
+    };
+
+    const writeBindings = nextBindings => {
+        if (typeof settings.set_string !== 'function')
+            return;
+        try {
+            settings.set_string('workspace-profile-bindings', JSON.stringify(nextBindings));
+        } catch {
+            // Read-only key
+        }
+    };
+
+    const bindingRows = [];
+    let syncingBindings = false;
+    for (let wsIdx = 0; wsIdx < 4; wsIdx++) {
+        const wsRow = new Adw.ComboRow({
+            title: `Workspace ${wsIdx + 1}`,
+            subtitle: 'Profile applied automatically when switching to this workspace.',
+            use_markup: false,
+        });
+        bindingsExpander.add_row(wsRow);
+        bindingRows.push({wsIdx, row: wsRow, optionIds: ['']});
+
+        tracker.connect(wsRow, 'notify::selected', () => {
+            if (syncingBindings)
+                return;
+            const entry = bindingRows[wsIdx];
+            const selectedIdx = typeof wsRow.get_selected === 'function'
+                ? wsRow.get_selected()
+                : wsRow.selected;
+            const chosenId = entry.optionIds[selectedIdx] ?? '';
+            const current = parseProfileBindings(safeGetString(settings, 'workspace-profile-bindings', '{}'));
+            if (chosenId)
+                current[String(wsIdx)] = chosenId;
+            else
+                delete current[String(wsIdx)];
+            writeBindings(current);
+        });
+    }
+
+    let renderedProfileRows = [];
+    const syncProfilesUi = () => {
+        for (const row of renderedProfileRows)
+            profilesListBox.remove(row);
+        renderedProfileRows = [];
+
+        const allProfiles = readAllProfiles();
+        const activeId = safeGetString(settings, 'active-workspace-profile', '');
+        const bindings = parseProfileBindings(safeGetString(settings, 'workspace-profile-bindings', '{}'));
+
+        for (const profile of allProfiles) {
+            const isActive = activeId === profile.id;
+            const boundWorkspaces = Object.entries(bindings)
+                .filter(([, pid]) => pid === profile.id)
+                .map(([ws]) => `WS ${Number(ws) + 1}`);
+            const subtitleParts = [formatProfileSummary(profile)];
+            if (profile.builtIn)
+                subtitleParts.push('Built-in');
+            if (boundWorkspaces.length > 0)
+                subtitleParts.push(`Bound: ${boundWorkspaces.join(', ')}`);
+            if (isActive)
+                subtitleParts.push('Active');
+
+            const row = new Adw.ActionRow({
+                title: profile.name,
+                subtitle: subtitleParts.join(' · '),
+                use_markup: false,
+            });
+
+            const applyBtn = new Gtk.Button({
+                label: isActive ? 'Active' : 'Apply',
+                valign: Gtk.Align.CENTER,
+                css_classes: isActive ? ['flat'] : [],
+                sensitive: !isActive,
+            });
+            setButtonAccessibleLabel(applyBtn, `Apply ${profile.name}`, `Apply workspace profile ${profile.name}`);
+            tracker.connect(applyBtn, 'clicked', () => {
+                if (typeof settings.set_string === 'function')
+                    settings.set_string('active-workspace-profile', profile.id);
+            });
+            row.add_suffix(applyBtn);
+
+            if (!profile.builtIn) {
+                const delBtn = new Gtk.Button({
+                    icon_name: 'user-trash-symbolic',
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['flat'],
+                });
+                setButtonAccessibleLabel(delBtn, `Delete ${profile.name}`, `Delete custom profile ${profile.name}`);
+                tracker.connect(delBtn, 'clicked', () => {
+                    const custom = parseCustomProfiles(safeGetString(settings, 'workspace-profiles-json', '[]'));
+                    writeCustomProfiles(custom.filter(p => p.id !== profile.id));
+                    const nextBindings = {...bindings};
+                    let bindingsChanged = false;
+                    for (const [k, v] of Object.entries(nextBindings)) {
+                        if (v === profile.id) {
+                            delete nextBindings[k];
+                            bindingsChanged = true;
+                        }
+                    }
+                    if (bindingsChanged)
+                        writeBindings(nextBindings);
+                    if (activeId === profile.id && typeof settings.set_string === 'function')
+                        settings.set_string('active-workspace-profile', '');
+                });
+                row.add_suffix(delBtn);
+            }
+
+            profilesListBox.append(row);
+            renderedProfileRows.push(row);
+        }
+
+        // Refresh workspace binding dropdowns
+        syncingBindings = true;
+        try {
+            const labels = ['Default (No binding)', ...allProfiles.map(p => p.name)];
+            const ids = ['', ...allProfiles.map(p => p.id)];
+            for (const entry of bindingRows) {
+                entry.optionIds = ids;
+                if (typeof Gtk.StringList?.new === 'function' && typeof entry.row.set_model === 'function')
+                    entry.row.set_model(Gtk.StringList.new(labels));
+                const boundId = bindings[String(entry.wsIdx)] ?? '';
+                const selIdx = Math.max(0, ids.indexOf(boundId));
+                if (typeof entry.row.set_selected === 'function')
+                    entry.row.set_selected(selIdx);
+                else
+                    entry.row.selected = selIdx;
+            }
+        } finally {
+            syncingBindings = false;
+        }
+    };
+
+    const submitSaveProfile = () => {
+        const rawName = typeof profileNameRow.get_text === 'function'
+            ? profileNameRow.get_text()
+            : String(profileNameRow.text ?? '');
+        const name = rawName.trim().slice(0, 40);
+        if (!name)
+            return;
+
+        const custom = parseCustomProfiles(safeGetString(settings, 'workspace-profiles-json', '[]'));
+        let id = slugifyProfileId(name);
+        if (BUILT_IN_PROFILE_IDS.has(id))
+            id = `custom-${id}`.slice(0, 32);
+        const existingIds = new Set(custom.map(p => p.id));
+        if (existingIds.has(id)) {
+            let suffix = 2;
+            while (existingIds.has(`${id.slice(0, 28)}-${suffix}`))
+                suffix += 1;
+            id = `${id.slice(0, 28)}-${suffix}`;
+        }
+
+        const ratioPct = typeof profileRatioRow.get_value === 'function'
+            ? profileRatioRow.get_value()
+            : (profileRatioRow.adjustment?.value ?? 65);
+        const nextProfile = {
+            id,
+            name,
+            autoTile: safeGetBoolean(settings, 'auto-tile', false),
+            insetEnabled: safeGetBoolean(settings, 'inset-enabled', true),
+            smartGaps: safeGetBoolean(settings, 'smart-gaps', false),
+            primaryRatio: Math.max(0.15, Math.min(0.85, Math.round(ratioPct) / 100)),
+            gapsOverride: {
+                topGap: safeGetInt(settings, 'top-gap', 8),
+                bottomGap: safeGetInt(settings, 'bottom-gap', 8),
+                sideGap: safeGetInt(settings, 'side-gap', 8),
+                innerGap: safeGetInt(settings, 'inner-gap', 10),
+            },
+            pinnedWorkspaces: [],
+        };
+
+        writeCustomProfiles([...custom, nextProfile].slice(0, MAX_CUSTOM_PROFILES));
+        if (typeof profileNameRow.set_text === 'function')
+            profileNameRow.set_text('');
+        else
+            profileNameRow.text = '';
+    };
+
+    tracker.connect(profileNameRow, 'changed', () => {
+        const text = typeof profileNameRow.get_text === 'function'
+            ? profileNameRow.get_text()
+            : String(profileNameRow.text ?? '');
+        saveProfileBtn.sensitive = text.trim().length > 0;
+    });
+    tracker.connect(profileNameRow, 'entry-activated', submitSaveProfile);
+    tracker.connect(saveProfileBtn, 'clicked', submitSaveProfile);
+
+    if (typeof settings.connect === 'function') {
+        for (const key of ['workspace-profiles-json', 'workspace-profile-bindings', 'active-workspace-profile']) {
+            tracker.connect(settings, `changed::${key}`, () => {
+                if (!tracker.disposed)
+                    syncProfilesUi();
+            });
+        }
+    }
+    syncProfilesUi();
+
     // 5. Floating Applications
     const floatingAppsGroup = new Adw.PreferencesGroup({
         title: 'Floating Applications',
@@ -746,6 +1169,23 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         }));
     }
     shortcutsGroup.add(manualTileExpander);
+
+    const profileShortcutsExpander = new Adw.ExpanderRow({
+        title: 'Workspace Profile Shortcuts',
+        subtitle: `${PROFILE_SHORTCUTS.length} shortcuts for cycling and quickly applying saved workspace profiles`,
+        use_markup: false,
+    });
+    for (const spec of PROFILE_SHORTCUTS) {
+        profileShortcutsExpander.add_row(createShortcutRecorderRow({
+            tracker,
+            title: spec.label,
+            settings,
+            key: spec.key,
+            defaultBinding: spec.defaultBinding,
+            onShortcutChanged,
+        }));
+    }
+    shortcutsGroup.add(profileShortcutsExpander);
 
     return {
         widget: page,

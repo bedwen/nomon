@@ -49,6 +49,7 @@ import {
     normalizeOverlayModifier,
     normalizePresetId,
 } from '../logic/snapLayoutPresets.js';
+import {applyProfileGaps} from '../logic/workspaceProfileLogic.js';
 import {
     InsetGapSettingsReader,
     extractEligibilityInfo,
@@ -130,6 +131,7 @@ export class WindowInsetService {
         this._flushIdleId = 0;
 
         this._gapSettings = new InsetGapSettingsReader(this._tracker, this._settings);
+        this._profileGapsOverride = null;
         this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
         this._autoPadMaximize = Boolean(this._settings.get_boolean('auto-pad-maximize'));
         this._dragSnapEnabled = this._readDragSnapEnabled();
@@ -274,7 +276,19 @@ export class WindowInsetService {
     }
 
     _readGapSettings() {
-        return this._gapSettings.read();
+        const base = this._gapSettings.read();
+        if (!this._profileGapsOverride)
+            return base;
+        return applyProfileGaps(base, {gapsOverride: this._profileGapsOverride});
+    }
+
+    setProfileGapsOverride(gapsOverride) {
+        this._profileGapsOverride = gapsOverride && typeof gapsOverride === 'object'
+            ? {...gapsOverride}
+            : null;
+        this._dragSession?.invalidate();
+        if (!this._tracker.disposed && !this._isAutoTileEnabled())
+            this.reapplyManagedWindows();
     }
 
     _connectOptionalSetting(key, callback) {

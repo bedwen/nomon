@@ -144,6 +144,16 @@ export default class NomonFileExtension extends Extension {
             extensionManager: Main.extensionManager,
         });
 
+        const islandBridge = new DbusCompanionBridge(this._tracker, {
+            extensionUuid: 'island@nomon.local',
+            dbusName: 'org.nomon.Island',
+            dbusPath: '/org/nomon/Island',
+            dbusInterface: 'org.nomon.Island',
+            createDbusProxy,
+            dbusCall,
+            extensionManager: Main.extensionManager,
+        });
+
         const toolDetector = new ToolDetectorService(this._tracker);
         const clipboard = new ClipboardService(this._tracker);
         const fileReveal = new FileRevealService(this._tracker);
@@ -163,6 +173,24 @@ export default class NomonFileExtension extends Extension {
                 } catch {
                     return false;
                 }
+            },
+            onActivityProgress: payload => {
+                if (!islandBridge.available)
+                    return;
+                islandBridge.invoke('SetActivity', {
+                    parameters: new GLib.Variant('(s)', [JSON.stringify(payload)]),
+                    replyType: '(b)',
+                    timeoutMs: 1500,
+                });
+            },
+            onActivityClear: activityId => {
+                if (!islandBridge.available || !activityId)
+                    return;
+                islandBridge.invoke('ClearActivity', {
+                    parameters: new GLib.Variant('(s)', [String(activityId)]),
+                    replyType: '(b)',
+                    timeoutMs: 1500,
+                });
             },
         });
 

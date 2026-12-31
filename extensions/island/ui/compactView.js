@@ -356,6 +356,12 @@ export class CompactView {
         return this._liveActivity.updateFocus(focusState);
     }
 
+    updateActivity(activity) {
+        if (!this._isAlive())
+            return false;
+        return this._liveActivity.updateActivity(activity);
+    }
+
     updateBluetooth({connected = false, count = 0, deviceName = ''} = {}) {
         if (!this._isAlive() || isObjectDisposed(this._btBadge))
             return false;

@@ -284,6 +284,46 @@
       <summary>Promote window to primary</summary>
       <description>Swap the focused tiled window into the primary (leftmost) BSP layout slot.</description>
     </key>
+    <key name="workspace-profiles-json" type="s">
+      <default>'[]'</default>
+      <summary>Custom workspace layout profiles</summary>
+      <description>JSON array of user-defined workspace layout profiles (name, autoTile, primaryRatio, gapsOverride, pinnedWorkspaces).</description>
+    </key>
+    <key name="workspace-profile-bindings" type="s">
+      <default>'{}'</default>
+      <summary>Workspace-to-profile bindings</summary>
+      <description>JSON object mapping 0-based workspace indices to profile IDs for automatic switching on workspace change.</description>
+    </key>
+    <key name="active-workspace-profile" type="s">
+      <default>''</default>
+      <summary>Active workspace profile ID</summary>
+      <description>Currently applied workspace profile ID, or empty string when using default settings.</description>
+    </key>
+    <key name="cycle-workspace-profile" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;bracketright']</default>
+      <summary>Cycle workspace profile</summary>
+      <description>Keyboard shortcut to cycle through available built-in and custom workspace layout profiles.</description>
+    </key>
+    <key name="apply-profile-1" type="as">
+      <default>[]</default>
+      <summary>Apply workspace profile 1</summary>
+      <description>Keyboard shortcut to apply the first workspace profile.</description>
+    </key>
+    <key name="apply-profile-2" type="as">
+      <default>[]</default>
+      <summary>Apply workspace profile 2</summary>
+      <description>Keyboard shortcut to apply the second workspace profile.</description>
+    </key>
+    <key name="apply-profile-3" type="as">
+      <default>[]</default>
+      <summary>Apply workspace profile 3</summary>
+      <description>Keyboard shortcut to apply the third workspace profile.</description>
+    </key>
+    <key name="apply-profile-4" type="as">
+      <default>[]</default>
+      <summary>Apply workspace profile 4</summary>
+      <description>Keyboard shortcut to apply the fourth workspace profile.</description>
+    </key>
     <key name="dock-autohide-saved" type="b">
       <default>false</default>
       <summary>Internal: dock auto-hide state saved</summary>

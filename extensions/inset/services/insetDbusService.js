@@ -17,6 +17,12 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {
+    BUILT_IN_WORKSPACE_PROFILES,
+    findProfileById,
+    sanitizeProfileId,
+} from '../logic/workspaceProfileLogic.js';
+
 export const INSET_DBUS_NAME = 'org.nomon.Inset';
 export const INSET_DBUS_PATH = '/org/nomon/Inset';
 export const INSET_DBUS_INTERFACE = 'org.nomon.Inset';
@@ -51,20 +57,25 @@ export const INSET_FOCUS_PROFILES = Object.freeze({
 });
 
 /**
- * Validates and resolves a requested Inset profile ID.
+ * Validates and resolves a requested Inset profile ID against built-in Focus
+ * compatibility profiles, built-in workspace profiles, and optional custom
+ * user profiles.
  *
  * @param {unknown} rawProfileId
+ * @param {object[]|null} [customProfiles=null]
  * @returns {object|null}
  */
-export function resolveInsetProfile(rawProfileId) {
-    if (typeof rawProfileId !== 'string')
+export function resolveInsetProfile(rawProfileId, customProfiles = null) {
+    const id = sanitizeProfileId(rawProfileId);
+    if (!id)
         return null;
-    const id = rawProfileId.trim().toLowerCase();
-    if (!id || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(id))
-        return null;
-    return Object.prototype.hasOwnProperty.call(INSET_FOCUS_PROFILES, id)
-        ? INSET_FOCUS_PROFILES[id]
-        : null;
+    if (Object.prototype.hasOwnProperty.call(INSET_FOCUS_PROFILES, id))
+        return INSET_FOCUS_PROFILES[id];
+
+    const pool = Array.isArray(customProfiles) && customProfiles.length > 0
+        ? customProfiles
+        : BUILT_IN_WORKSPACE_PROFILES;
+    return findProfileById(id, pool);
 }
 
 const DBUS_INTERFACE_XML = `
@@ -94,6 +105,8 @@ export class InsetDbusService {
      * @param {() => object} config.getState
      * @param {(profileId: string, profile: object) => boolean} config.onApplyProfile
      * @param {() => boolean} config.onRestorePreviousProfile
+     * @param {() => object[]} [config.getProfiles]
+     * @param {() => Record<string, string>} [config.getBindings]
      * @param {object|null} [config.exported=null]
      * @param {boolean} [config.autoExport=true]
      * @param {number} [config.maxMutationsPerWindow=DEFAULT_MAX_MUTATIONS_PER_WINDOW]
@@ -105,6 +118,8 @@ export class InsetDbusService {
         getState,
         onApplyProfile,
         onRestorePreviousProfile,
+        getProfiles = () => [],
+        getBindings = () => ({}),
         exported = null,
         autoExport = true,
         maxMutationsPerWindow = DEFAULT_MAX_MUTATIONS_PER_WINDOW,
@@ -116,6 +131,8 @@ export class InsetDbusService {
         this._getState = getState;
         this._onApplyProfile = onApplyProfile;
         this._onRestorePreviousProfile = onRestorePreviousProfile;
+        this._getProfiles = typeof getProfiles === 'function' ? getProfiles : () => [];
+        this._getBindings = typeof getBindings === 'function' ? getBindings : () => ({});
         this._exported = exported;
         this._ownerId = 0;
         this._lastEmittedJson = null;
@@ -159,6 +176,8 @@ export class InsetDbusService {
             this._getState = null;
             this._onApplyProfile = null;
             this._onRestorePreviousProfile = null;
+            this._getProfiles = null;
+            this._getBindings = null;
         });
     }
 
@@ -207,6 +226,13 @@ export class InsetDbusService {
 
     _buildStateObject() {
         const raw = this._getState?.() ?? {};
+        const profiles = this._getProfiles?.() ?? [];
+        const bindings = this._getBindings?.() ?? {};
+        const availableSet = new Set([
+            ...Object.keys(INSET_FOCUS_PROFILES),
+            ...BUILT_IN_WORKSPACE_PROFILES.map(p => p.id),
+            ...profiles.map(p => p?.id).filter(Boolean),
+        ]);
         return {
             available: true,
             activeProfile: typeof raw.activeProfile === 'string' ? raw.activeProfile : null,
@@ -214,7 +240,9 @@ export class InsetDbusService {
             insetEnabled: Boolean(raw.insetEnabled),
             autoTile: Boolean(raw.autoTile),
             smartGaps: Boolean(raw.smartGaps),
-            availableProfiles: Object.keys(INSET_FOCUS_PROFILES),
+            availableProfiles: Array.from(availableSet),
+            workspaceProfiles: profiles,
+            workspaceBindings: bindings,
         };
     }
 
@@ -236,7 +264,7 @@ export class InsetDbusService {
                     this._replyBool(invocation, false);
                     return;
                 }
-                const profile = resolveInsetProfile(profileId);
+                const profile = resolveInsetProfile(profileId, this._getProfiles?.() ?? null);
                 if (!profile) {
                     this._replyBool(invocation, false);
                     return;
