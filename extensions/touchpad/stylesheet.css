@@ -53,6 +53,16 @@
     transition-duration: 120ms;
 }
 
+.nomon-touchpad-edge-content-horizontal {
+    padding: 3px 10px;
+    spacing: 6px;
+}
+
+.nomon-touchpad-edge-content-vertical {
+    padding: 6px 4px;
+    spacing: 4px;
+}
+
 .nomon-touchpad-edge-active {
     background-color: #ffffff;
     border-color: #ffffff;

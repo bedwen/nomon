@@ -305,8 +305,14 @@ export class TouchpadHud {
             const axis = edge.axis === 'horizontal' ? 'horizontal' : 'vertical';
             const spec = getEdgeActionSpec(actionId);
 
+            const isHorizontal = axis === 'horizontal';
             const content = new St.BoxLayout({
-                orientation: Clutter.Orientation.VERTICAL,
+                orientation: isHorizontal
+                    ? Clutter.Orientation.HORIZONTAL
+                    : Clutter.Orientation.VERTICAL,
+                style_class: isHorizontal
+                    ? 'nomon-touchpad-edge-content nomon-touchpad-edge-content-horizontal'
+                    : 'nomon-touchpad-edge-content nomon-touchpad-edge-content-vertical',
                 x_align: Clutter.ActorAlign.CENTER,
                 y_align: Clutter.ActorAlign.CENTER,
                 x_expand: true,
@@ -318,12 +324,14 @@ export class TouchpadHud {
                     icon_name: spec.iconName,
                     style_class: 'nomon-touchpad-edge-icon',
                     x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
                 }));
             } else if (spec?.shortLabel || spec?.label) {
                 content.add_child(new St.Label({
                     text: actionId === 'none' ? '' : (spec.shortLabel ?? spec.label),
                     style_class: 'nomon-touchpad-edge-label',
                     x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
                 }));
             }
 
@@ -332,6 +340,7 @@ export class TouchpadHud {
                 text: cueText,
                 style_class: 'nomon-touchpad-edge-label',
                 x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER,
                 visible: this._layer !== 1 && Boolean(cueText),
             });
             content.add_child(cueLabel);

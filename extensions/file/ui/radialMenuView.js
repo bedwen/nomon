@@ -14,6 +14,7 @@
 
 import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -31,6 +32,7 @@ import {
 import {
     OUTER_RING_INNER,
     OUTER_RING_OUTER,
+    PRIMARY_SLICE_LABEL_OFFSET,
     WHEEL_INNER_DEAD_ZONE,
     WHEEL_RADIUS,
     clampWheelPosition,
@@ -115,7 +117,7 @@ function formatCenterTitle(filePaths) {
         return 'No files';
     if (filePaths.length === 1) {
         const name = extractFileMetadata(filePaths[0]).basename || '1 file';
-        return name.length > 18 ? `${name.slice(0, 15)}…` : name;
+        return name.length > 64 ? `${name.slice(0, 61)}…` : name;
     }
     return `${filePaths.length} files`;
 }
@@ -240,11 +242,16 @@ export class RadialMenuView {
             text: 'No files',
             x_align: Clutter.ActorAlign.CENTER,
         });
+        this._centerTitle.clutter_text.line_wrap = false;
+        this._centerTitle.clutter_text.ellipsize = Pango.EllipsizeMode.MIDDLE;
+
         this._centerSubtitle = new St.Label({
             style_class: 'nomon-file-center-subtitle',
             text: 'Esc to close',
             x_align: Clutter.ActorAlign.CENTER,
         });
+        this._centerSubtitle.clutter_text.line_wrap = false;
+        this._centerSubtitle.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this._centerPill.add_child(this._centerTitle);
         this._centerPill.add_child(this._centerSubtitle);
         this._centerPill.add_constraint(new Clutter.AlignConstraint({
@@ -669,7 +676,9 @@ export class RadialMenuView {
 
         const colors = getNomonColors(this._themeState);
         const isLight = this._themeState?.dark === false;
-        const disabledTextAlpha = isLight ? 0.52 : 0.36;
+        const isHighContrast = this._themeState?.highContrast === true;
+        const disabledTextAlpha = isHighContrast ? 0.72 : (isLight ? 0.62 : 0.60);
+        const disabledDotAlpha = isHighContrast ? 0.62 : (isLight ? 0.52 : 0.50);
         const inactiveBorderAlpha = isLight ? 0.16 : 0.09;
 
         // Obsidian wheel base plate (separate sub-paths so no horizontal connector line is drawn)
@@ -736,7 +745,7 @@ export class RadialMenuView {
             }
 
             // Label inside primary slice
-            const labelR = (WHEEL_INNER_DEAD_ZONE + WHEEL_RADIUS) / 2 + 4;
+            const labelR = (WHEEL_INNER_DEAD_ZONE + WHEEL_RADIUS) / 2 + PRIMARY_SLICE_LABEL_OFFSET;
             const pt = polarToCartesian(cx, cy, labelR, angle.mid);
             if (isActive && slice.enabled)
                 setSourceToken(cr, colors.inkOnActive, 1.0);
@@ -749,7 +758,7 @@ export class RadialMenuView {
 
             // Subtle chevron dot indicator for slices with outer sub-arc formats
             if (slice.subActions && slice.subActions.length > 0) {
-                const dotPt = polarToCartesian(cx, cy, WHEEL_RADIUS - 11, angle.mid);
+                const dotPt = polarToCartesian(cx, cy, WHEEL_RADIUS - 9, angle.mid);
                 cr.newPath();
                 cr.arc(dotPt.x, dotPt.y, 2.2, 0, Math.PI * 2);
                 if (isActive && slice.enabled)
@@ -759,7 +768,7 @@ export class RadialMenuView {
                 else if (slice.enabled)
                     setSourceToken(cr, colors.inkMuted, 0.65);
                 else
-                    setSourceToken(cr, colors.inkDisabled, 0.30);
+                    setSourceToken(cr, colors.inkDisabled, disabledDotAlpha);
                 cr.fill();
             }
         }

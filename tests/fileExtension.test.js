@@ -70,6 +70,8 @@ import {
     sanitizeUserErrorMessage,
 } from '../extensions/file/logic/errorSanitizer.js';
 import {
+    CENTER_PILL_MAX_WIDTH,
+    CENTER_PILL_TEXT_MAX_WIDTH,
     DROP_CAPSULE_HIT_MARGIN,
     DROP_CAPSULE_OFFSET_X,
     DROP_CAPSULE_OFFSET_Y,
@@ -77,6 +79,7 @@ import {
     DROP_CAPSULE_REANCHOR_DISTANCE,
     OUTER_RING_INNER,
     OUTER_RING_OUTER,
+    PRIMARY_SLICE_LABEL_OFFSET,
     WHEEL_CANVAS_SIZE,
     WHEEL_INNER_DEAD_ZONE,
     WHEEL_RADIUS,
@@ -4223,5 +4226,82 @@ describe('Nomon File - Tool-aware bounded batch concurrency', () => {
             tracker.dispose();
             await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
         }
+    });
+
+    test('radial wheel center pill fits inside inner dead-zone with ellipsization and readable disabled slice contrast', async () => {
+        const [viewSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/file/ui/radialMenuView.js'),
+            readTextFile('extensions/file/stylesheet.css'),
+        ]);
+
+        // 1. Center pill half-width must sit strictly inside the inner dead-zone radius
+        assert(
+            CENTER_PILL_MAX_WIDTH / 2 <= WHEEL_INNER_DEAD_ZONE - 4,
+            `Expected center pill half-width (${CENTER_PILL_MAX_WIDTH / 2}) to have >= 4px clearance inside dead-zone (${WHEEL_INNER_DEAD_ZONE})`
+        );
+        assert(
+            CENTER_PILL_TEXT_MAX_WIDTH < CENTER_PILL_MAX_WIDTH,
+            'Center pill text max-width must stay strictly smaller than pill max-width to account for padding'
+        );
+
+        // 2. Primary slice label radius leaves comfortable clearance from both inner ring and outer sub-arc dot
+        const labelR = (WHEEL_INNER_DEAD_ZONE + WHEEL_RADIUS) / 2 + PRIMARY_SLICE_LABEL_OFFSET;
+        assert(
+            labelR - WHEEL_INNER_DEAD_ZONE >= 40,
+            `Expected >= 40px radial clearance from inner ring to slice label center (got ${labelR - WHEEL_INNER_DEAD_ZONE})`
+        );
+        assert(
+            WHEEL_RADIUS - 9 - labelR >= 32,
+            `Expected >= 32px radial clearance from slice label center to outer dot indicator (got ${WHEEL_RADIUS - 9 - labelR})`
+        );
+
+        // 3. Center pill labels enable single-line Pango ellipsization so long filenames never overflow
+        assert(
+            viewSrc.includes("import Pango from 'gi://Pango';"),
+            'radialMenuView.js must import Pango for label ellipsization'
+        );
+        assert(
+            viewSrc.includes('this._centerTitle.clutter_text.ellipsize = Pango.EllipsizeMode.MIDDLE;') &&
+            viewSrc.includes('this._centerTitle.clutter_text.line_wrap = false;'),
+            'Center title label must enable single-line middle ellipsization'
+        );
+        assert(
+            viewSrc.includes('this._centerSubtitle.clutter_text.ellipsize = Pango.EllipsizeMode.END;') &&
+            viewSrc.includes('this._centerSubtitle.clutter_text.line_wrap = false;'),
+            'Center subtitle label must enable single-line end ellipsization'
+        );
+
+        // 4. Stylesheet constrains center pill and label max-widths within geometry budgets
+        const pillMaxWidthMatch = cssSrc.match(/\.nomon-file-center-pill\s*\{[^}]*max-width:\s*(\d+)px;/);
+        assert(pillMaxWidthMatch !== null, '.nomon-file-center-pill must declare max-width in px');
+        assert(
+            Number(pillMaxWidthMatch[1]) <= CENTER_PILL_MAX_WIDTH,
+            `Center pill CSS max-width (${pillMaxWidthMatch[1]}px) must not exceed ${CENTER_PILL_MAX_WIDTH}px`
+        );
+
+        for (const cls of ['.nomon-file-center-title', '.nomon-file-center-subtitle', '.nomon-file-center-status']) {
+            const re = new RegExp(`\\${cls}\\s*\\{[^}]*max-width:\\s*(\\d+)px;`);
+            const match = cssSrc.match(re);
+            assert(match !== null, `${cls} must declare max-width in px`);
+            assert(
+                Number(match[1]) <= CENTER_PILL_TEXT_MAX_WIDTH,
+                `${cls} max-width (${match[1]}px) must not exceed ${CENTER_PILL_TEXT_MAX_WIDTH}px`
+            );
+        }
+
+        // 5. Disabled slice text & dot contrast on dark background are clearly legible yet distinct from enabled slices
+        const disabledTextMatch = viewSrc.match(/const disabledTextAlpha = isHighContrast \? ([\d.]+) : \(isLight \? ([\d.]+) : ([\d.]+)\);/);
+        assert(disabledTextMatch !== null, 'radialMenuView.js must define disabledTextAlpha for dark, light, and high-contrast themes');
+        const [, hcTextAlpha, lightTextAlpha, darkTextAlpha] = disabledTextMatch.map(Number);
+        assert(darkTextAlpha >= 0.55 && darkTextAlpha < 0.85, `Expected dark disabledTextAlpha in [0.55, 0.85), got ${darkTextAlpha}`);
+        assert(lightTextAlpha >= 0.55 && lightTextAlpha < 0.85, `Expected light disabledTextAlpha in [0.55, 0.85), got ${lightTextAlpha}`);
+        assert(hcTextAlpha >= 0.65 && hcTextAlpha < 0.90, `Expected high-contrast disabledTextAlpha in [0.65, 0.90), got ${hcTextAlpha}`);
+
+        const disabledDotMatch = viewSrc.match(/const disabledDotAlpha = isHighContrast \? ([\d.]+) : \(isLight \? ([\d.]+) : ([\d.]+)\);/);
+        assert(disabledDotMatch !== null, 'radialMenuView.js must define disabledDotAlpha for dark, light, and high-contrast themes');
+        const [, hcDotAlpha, lightDotAlpha, darkDotAlpha] = disabledDotMatch.map(Number);
+        assert(darkDotAlpha >= 0.45 && darkDotAlpha < 0.65, `Expected dark disabledDotAlpha in [0.45, 0.65), got ${darkDotAlpha}`);
+        assert(lightDotAlpha >= 0.45 && lightDotAlpha < 0.65, `Expected light disabledDotAlpha in [0.45, 0.65), got ${lightDotAlpha}`);
+        assert(hcDotAlpha >= 0.55 && hcDotAlpha < 0.80, `Expected high-contrast disabledDotAlpha in [0.55, 0.80), got ${hcDotAlpha}`);
     });
 });
