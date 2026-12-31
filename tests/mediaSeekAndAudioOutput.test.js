@@ -669,6 +669,92 @@ describe('4. services/volumeLogic.js - VolumeOutputTracker Events & Switching', 
 
         tracker.dispose();
     });
+
+    test('caches getSnapshot() references across unchanged calls and invalidates on topology, active, and default sink mutations', () => {
+        const tracker = new ResourceTracker();
+        const controlScope = tracker.createScope();
+
+        let speakerDesc = 'Speakers';
+        const devSpeakers = {
+            get_id: () => 1,
+            get_description: () => speakerDesc,
+            get_origin: () => 'Built-in Audio Analog Stereo',
+            get_icon_name: () => 'audio-speakers-symbolic',
+        };
+        const devHeadphones = createMockDevice({
+            id: 2,
+            description: 'Studio Headphones',
+            origin: '',
+            iconName: 'audio-headphones-symbolic',
+        });
+
+        const sink1 = {name: 'sink1'};
+        const sink2 = {name: 'sink2'};
+        const control = new MockMixerControl({
+            sinks: [sink1],
+            defaultSink: sink1,
+            devicesById: new Map([[1, devSpeakers]]),
+            streamToDevice: new Map([
+                [sink1, devSpeakers],
+                [sink2, devHeadphones],
+            ]),
+        });
+
+        const outputTracker = new VolumeOutputTracker(control, controlScope, () => {});
+
+        // Consecutive getSnapshot() calls return exact same frozen snapshot and array references
+        const snap1 = outputTracker.getSnapshot();
+        const snap2 = outputTracker.getSnapshot();
+        assert(snap1 === snap2, 'Unchanged getSnapshot() must return cached snapshot reference');
+        assert(snap1.outputs === snap2.outputs, 'Unchanged getSnapshot() must return cached outputs array reference');
+        assert(Object.isFrozen(snap1), 'Cached output snapshot should be frozen');
+        assert(Object.isFrozen(snap1.outputs), 'Cached outputs array should be frozen');
+        assert(Object.isFrozen(snap1.outputs[0]), 'Cached output device entries should be frozen');
+
+        // syncFromDefaultSink() with unchanged descriptor and active ID must preserve cache
+        outputTracker.syncFromDefaultSink();
+        const snapAfterNoopSync = outputTracker.getSnapshot();
+        assert(snapAfterNoopSync === snap1, 'No-op syncFromDefaultSink() must not invalidate cached snapshot');
+        assert(snapAfterNoopSync.outputs === snap1.outputs, 'No-op syncFromDefaultSink() must preserve outputs reference');
+
+        // output-added invalidates cache
+        control.addDevice(devHeadphones);
+        control.emit('output-added', 2);
+        const snapAfterAdd = outputTracker.getSnapshot();
+        assert(snapAfterAdd !== snap1, 'output-added must invalidate cached snapshot');
+        assert(snapAfterAdd.outputs !== snap1.outputs, 'output-added must produce a new outputs array reference');
+        assert(outputTracker.getSnapshot() === snapAfterAdd, 'Subsequent getSnapshot() after add must be cached');
+
+        // active-output-update invalidates cache
+        control.emit('active-output-update', 2);
+        const snapAfterActive = outputTracker.getSnapshot();
+        assert(snapAfterActive !== snapAfterAdd, 'active-output-update must invalidate cached snapshot');
+        assert(snapAfterActive.outputs !== snapAfterAdd.outputs, 'active-output-update must produce a new outputs array reference');
+        assertEqual(snapAfterActive.activeOutputId, 2);
+
+        // syncFromDefaultSink() with changed active device invalidates cache
+        control._defaultSink = sink1;
+        outputTracker.syncFromDefaultSink();
+        const snapAfterDefaultSwitch = outputTracker.getSnapshot();
+        assert(snapAfterDefaultSwitch !== snapAfterActive, 'syncFromDefaultSink() changing active ID must invalidate cache');
+        assertEqual(snapAfterDefaultSwitch.activeOutputId, 1);
+
+        // syncFromDefaultSink() with changed descriptor field invalidates cache
+        speakerDesc = 'External Speakers';
+        outputTracker.syncFromDefaultSink();
+        const snapAfterDescChange = outputTracker.getSnapshot();
+        assert(snapAfterDescChange !== snapAfterDefaultSwitch, 'syncFromDefaultSink() changing descriptor fields must invalidate cache');
+        assertEqual(snapAfterDescChange.activeOutputName, 'External Speakers');
+
+        // output-removed invalidates cache
+        control.removeDevice(2);
+        control.emit('output-removed', 2);
+        const snapAfterRemove = outputTracker.getSnapshot();
+        assert(snapAfterRemove !== snapAfterDescChange, 'output-removed must invalidate cached snapshot');
+        assertEqual(snapAfterRemove.outputs.length, 1);
+
+        tracker.dispose();
+    });
 });
 
 describe('5. UI, Interaction Guard & Wiring Contracts', () => {
@@ -728,6 +814,7 @@ describe('5. UI, Interaction Guard & Wiring Contracts', () => {
             extSrc,
             shellSrc,
             cssSrc,
+            outputLogicSrc,
         ] = await Promise.all([
             readTextFile('extensions/island/ui/mediaCardView.js'),
             readTextFile('extensions/island/ui/quickControlsSectionView.js'),
@@ -735,6 +822,7 @@ describe('5. UI, Interaction Guard & Wiring Contracts', () => {
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/stylesheet.css'),
+            readTextFile('extensions/island/logic/audioOutputLogic.js'),
         ]);
 
         // MediaCardView seek bar contracts
@@ -770,6 +858,12 @@ describe('5. UI, Interaction Guard & Wiring Contracts', () => {
             'QuickControlsSectionView must auto-collapse drawer when hidden');
         assert(quickCtrlSrc.includes('onSelectOutput') && quickCtrlSrc.includes('onOutputDrawerChanged'),
             'QuickControlsSectionView must wire output selection and drawer height change callbacks');
+        assert(quickCtrlSrc.includes('nextOutputs !== this._lastOutputsRef'),
+            'QuickControlsSectionView.updateVolume() must short-circuit unchanged outputs array references');
+        assert(outputLogicSrc.includes("new Intl.Collator(undefined, {sensitivity: 'base'})"),
+            'audioOutputLogic.js must use a shared module-level Intl.Collator for sorting');
+        assert(!outputLogicSrc.includes('.localeCompare('),
+            'audioOutputLogic.js must not invoke per-comparison localeCompare');
 
         // IslandShell & extension.js lifecycle wiring contracts
         assert(shellSrc.includes('onExpandedVisibilityChanged'),

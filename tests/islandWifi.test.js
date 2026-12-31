@@ -39,6 +39,101 @@ function ssidBytes(str) {
     return Array.from(str, ch => ch.charCodeAt(0));
 }
 
+function waitMs(ms) {
+    return new Promise(resolve => {
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        });
+    });
+}
+
+function createBurstNetworkManagerBus(apCount = 50, savedCount = 60) {
+    const base = createFakeNetworkManagerBus();
+    const apPaths = [];
+    const apProps = {};
+    for (let i = 1; i <= apCount; i++) {
+        const path = `/org/freedesktop/NetworkManager/AccessPoint/${i}`;
+        apPaths.push(path);
+        apProps[path] = {
+            Ssid: new GLib.Variant('ay', ssidBytes(`BurstNet-${String(i).padStart(2, '0')}`)),
+            Strength: new GLib.Variant('y', 30 + (i % 70)),
+            Flags: new GLib.Variant('u', 1),
+            WpaFlags: new GLib.Variant('u', 0),
+            RsnFlags: new GLib.Variant('u', 0x100),
+        };
+    }
+
+    const savedPaths = [];
+    const savedSettings = {};
+    for (let i = 1; i <= savedCount; i++) {
+        const path = `/org/freedesktop/NetworkManager/Settings/${i}`;
+        savedPaths.push(path);
+        savedSettings[path] = {
+            connection: {
+                type: new GLib.Variant('s', '802-11-wireless'),
+                id: new GLib.Variant('s', `BurstNet-${String(i).padStart(2, '0')}`),
+                uuid: new GLib.Variant('s', `uuid-burst-${i}`),
+            },
+            '802-11-wireless': {
+                ssid: new GLib.Variant('ay', ssidBytes(`BurstNet-${String(i).padStart(2, '0')}`)),
+            },
+        };
+    }
+
+    return {
+        ...base,
+        call(bus, path, iface, method, params, _replyType, _flags, _timeout, _cancellable, cb) {
+            base.calls.push({bus, path, iface, method, params, cb});
+
+            if (iface === 'org.freedesktop.DBus.Properties' && method === 'GetAll') {
+                const targetIface = params.deepUnpack()[0];
+                if (path === '/org/freedesktop/NetworkManager' && targetIface === 'org.freedesktop.NetworkManager') {
+                    const reply = new GLib.Variant('(a{sv})', [{
+                        WirelessEnabled: new GLib.Variant('b', true),
+                        WirelessHardwareEnabled: new GLib.Variant('b', true),
+                        Devices: new GLib.Variant('ao', ['/org/freedesktop/NetworkManager/Devices/2']),
+                    }]);
+                    cb?.(this, {reply});
+                    return;
+                }
+                if (path === '/org/freedesktop/NetworkManager/Devices/2' && targetIface === 'org.freedesktop.NetworkManager.Device') {
+                    const reply = new GLib.Variant('(a{sv})', [{
+                        DeviceType: new GLib.Variant('u', 2),
+                        ActiveConnection: new GLib.Variant('o', '/org/freedesktop/NetworkManager/ActiveConnection/1'),
+                    }]);
+                    cb?.(this, {reply});
+                    return;
+                }
+                if (path === '/org/freedesktop/NetworkManager/Devices/2' && targetIface === 'org.freedesktop.NetworkManager.Device.Wireless') {
+                    const reply = new GLib.Variant('(a{sv})', [{
+                        ActiveAccessPoint: new GLib.Variant('o', apPaths[0]),
+                        AccessPoints: new GLib.Variant('ao', apPaths),
+                    }]);
+                    cb?.(this, {reply});
+                    return;
+                }
+                if (targetIface === 'org.freedesktop.NetworkManager.AccessPoint' && apProps[path]) {
+                    const reply = new GLib.Variant('(a{sv})', [apProps[path]]);
+                    cb?.(this, {reply});
+                    return;
+                }
+            }
+
+            if (iface === 'org.freedesktop.NetworkManager.Settings' && method === 'ListConnections') {
+                const reply = new GLib.Variant('(ao)', [savedPaths]);
+                cb?.(this, {reply});
+                return;
+            }
+
+            if (iface === 'org.freedesktop.NetworkManager.Settings.Connection' && method === 'GetSettings' && savedSettings[path]) {
+                const reply = new GLib.Variant('(a{sa{sv}})', [savedSettings[path]]);
+                cb?.(this, {reply});
+            }
+        },
+    };
+}
+
 function createFakeNetworkManagerBus() {
     const calls = [];
     const handlers = [];
@@ -396,6 +491,198 @@ describe('Island WifiService D-Bus lifecycle and controls', () => {
         assert(controlEvents.length > 0);
     });
 
+    test('coalesces 50 APs and 60 saved connections burst into at most 1 onControlChange callback', async () => {
+        const tracker = new ResourceTracker();
+        const bus = createBurstNetworkManagerBus(50, 60);
+        const compactEvents = [];
+        const controlEvents = [];
+        let onAppeared = null;
+
+        const service = new WifiService(
+            tracker,
+            s => compactEvents.push(s),
+            {
+                bus,
+                watchName: (_type, _name, _flags, appeared) => {
+                    onAppeared = appeared;
+                    return 88;
+                },
+                unwatchName: () => {},
+                onControlChange: c => controlEvents.push(c),
+            }
+        );
+
+        // Trigger startup burst of 50 APs + 60 saved connections
+        onAppeared?.();
+
+        // Live state getters reflect all loaded objects immediately
+        assertEqual(service.getControlState().accessPoints.length, 50);
+        assertEqual(service.getControlState().savedConnections.length, 60);
+        assertEqual(controlEvents.length, 0, 'Background burst must coalesce instead of emitting synchronously per reply');
+
+        await waitMs(40);
+        assertEqual(controlEvents.length, 1, '50 APs + 60 saved connections burst must coalesce into 1 onControlChange callback');
+        assertEqual(controlEvents[0].accessPoints.length, 50);
+        assertEqual(controlEvents[0].savedConnections.length, 60);
+        assert(compactEvents.length <= 1, 'Compact callback must also coalesce during startup burst');
+
+        // Rapid signal burst (AP PropertiesChanged + AccessPointRemoved + ConnectionRemoved)
+        for (let i = 2; i <= 11; i++) {
+            bus.emitSignal(
+                'org.freedesktop.DBus.Properties',
+                'PropertiesChanged',
+                `/org/freedesktop/NetworkManager/AccessPoint/${i}`,
+                'org.freedesktop.NetworkManager.AccessPoint',
+                new GLib.Variant('(sa{sv}as)', [
+                    'org.freedesktop.NetworkManager.AccessPoint',
+                    {Strength: new GLib.Variant('y', 55)},
+                    [],
+                ])
+            );
+        }
+        bus.emitSignal(
+            'org.freedesktop.NetworkManager.Device.Wireless',
+            'AccessPointRemoved',
+            '/org/freedesktop/NetworkManager/Devices/2',
+            null,
+            new GLib.Variant('(o)', ['/org/freedesktop/NetworkManager/AccessPoint/50'])
+        );
+        bus.emitSignal(
+            'org.freedesktop.NetworkManager.Settings',
+            'ConnectionRemoved',
+            '/org/freedesktop/NetworkManager/Settings',
+            null,
+            new GLib.Variant('(o)', ['/org/freedesktop/NetworkManager/Settings/60'])
+        );
+
+        assertEqual(controlEvents.length, 1, 'Signal burst must remain coalesced until timer fires');
+        await waitMs(40);
+        assertEqual(controlEvents.length, 2, 'Signal burst must emit at most 1 coalesced update');
+        assertEqual(controlEvents[1].accessPoints.length, 49);
+        assertEqual(controlEvents[1].savedConnections.length, 59);
+
+        tracker.dispose();
+    });
+
+    test('emits immediately on direct user actions and cancels pending coalesced timers', async () => {
+        const tracker = new ResourceTracker();
+        const bus = createFakeNetworkManagerBus();
+        const controlEvents = [];
+        let onAppeared = null;
+
+        const service = new WifiService(
+            tracker,
+            () => {},
+            {
+                bus,
+                watchName: (_type, _name, _flags, appeared) => {
+                    onAppeared = appeared;
+                    return 91;
+                },
+                unwatchName: () => {},
+                onControlChange: c => controlEvents.push(c),
+            }
+        );
+
+        // Background startup schedules a coalesced emit
+        onAppeared?.();
+        assertEqual(controlEvents.length, 0);
+
+        // Direct setEnabled() must cancel pending timer and flush immediately
+        assertEqual(service.setEnabled(false), true);
+        assertEqual(controlEvents.length, 1, 'setEnabled() must emit pending state immediately');
+        assertEqual(controlEvents[0].powerPending, true);
+        bus.resolveLastCall({fail: true});
+        assertEqual(controlEvents.length, 2, 'setEnabled() reply must flush immediately');
+        assertEqual(controlEvents[1].powerPending, false);
+
+        // Queue a background signal, then immediately call requestScan()
+        bus.emitSignal(
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            '/org/freedesktop/NetworkManager/AccessPoint/1',
+            'org.freedesktop.NetworkManager.AccessPoint',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.freedesktop.NetworkManager.AccessPoint',
+                {Strength: new GLib.Variant('y', 62)},
+                [],
+            ])
+        );
+        assertEqual(controlEvents.length, 2);
+
+        assertEqual(service.requestScan(), true);
+        assertEqual(controlEvents.length, 3, 'requestScan() must flush immediately');
+        assertEqual(controlEvents[2].scanning, true);
+        assertEqual(controlEvents[2].strength, 62);
+        bus.resolveLastCall({fail: false});
+        assertEqual(controlEvents.length, 4, 'requestScan() completion must flush immediately');
+        assertEqual(controlEvents[3].scanning, false);
+
+        // Direct disconnectActive() must flush immediately
+        assertEqual(service.disconnectActive(), true);
+        assertEqual(controlEvents.length, 5, 'disconnectActive() must emit pending state immediately');
+        assertEqual(controlEvents[4].disconnectPending, true);
+        bus.resolveLastCall({fail: false});
+        assertEqual(controlEvents.length, 6, 'disconnectActive() completion must flush immediately');
+        assertEqual(controlEvents[5].disconnectPending, false);
+        assertEqual(controlEvents[5].connected, false);
+
+        // Direct activateSavedConnection() must flush immediately
+        assertEqual(
+            service.activateSavedConnection(
+                '/org/freedesktop/NetworkManager/Settings/1',
+                '/org/freedesktop/NetworkManager/AccessPoint/1'
+            ),
+            true
+        );
+        assertEqual(controlEvents.length, 7, 'activateSavedConnection() must emit pending state immediately');
+        assertEqual(controlEvents[6].pendingApPath, '/org/freedesktop/NetworkManager/AccessPoint/1');
+        bus.resolveLastCall({
+            fail: false,
+            reply: new GLib.Variant('(o)', ['/org/freedesktop/NetworkManager/ActiveConnection/2']),
+        });
+        assertEqual(controlEvents.length, 8, 'activateSavedConnection() completion must flush immediately');
+        assertEqual(controlEvents[7].connected, true);
+
+        // Wait past coalesce window to confirm no stray duplicate timer fires
+        await waitMs(40);
+        assertEqual(controlEvents.length, 8, 'Cancelled coalesce timers must not fire after immediate flushes');
+
+        tracker.dispose();
+    });
+
+    test('cancels pending coalesce timer on dispose and prevents post-dispose emissions', async () => {
+        const tracker = new ResourceTracker();
+        const bus = createBurstNetworkManagerBus(10, 10);
+        const compactEvents = [];
+        const controlEvents = [];
+        let onAppeared = null;
+
+        new WifiService(
+            tracker,
+            s => compactEvents.push(s),
+            {
+                bus,
+                watchName: (_type, _name, _flags, appeared) => {
+                    onAppeared = appeared;
+                    return 92;
+                },
+                unwatchName: () => {},
+                onControlChange: c => controlEvents.push(c),
+            }
+        );
+
+        onAppeared?.();
+        assertEqual(compactEvents.length, 0);
+        assertEqual(controlEvents.length, 0);
+
+        tracker.dispose();
+        await waitMs(40);
+
+        assertEqual(compactEvents.length, 0, 'Disposed WifiService must not emit compact events');
+        assertEqual(controlEvents.length, 0, 'Disposed WifiService must cancel pending coalesce timer');
+    });
+
     test('QuickControlsSectionView, CompactView, and extension.js wire Wi-Fi drawer cleanly', async () => {
         const [viewSrc, compactSrc, extSrc] = await Promise.all([
             readTextFile('extensions/island/ui/quickControlsSectionView.js'),
@@ -406,6 +693,10 @@ describe('Island WifiService D-Bus lifecycle and controls', () => {
         assert(viewSrc.includes('_wifiDrawer'), 'QuickControlsSectionView must render _wifiDrawer');
         assert(viewSrc.includes('_wifiDrawerItemsScope = this._tracker.createScope()'), 'Wi-Fi drawer must use createScope()');
         assert(viewSrc.includes('this.collapseWifiDrawer({notify: false})'), 'Opening another drawer must collapse Wi-Fi drawer');
+        assert(viewSrc.includes('this._wifiDrawerDirty = false;'), 'QuickControlsSectionView must track _wifiDrawerDirty state');
+        assert(viewSrc.includes('if (!this._wifiDrawerExpanded)'), 'updateWifi() must defer drawer rebuilds when closed');
+        assert(viewSrc.includes('if (this._wifiDrawerDirty)'), 'openWifiDrawer() must materialize dirty drawer before showing');
+        assert(viewSrc.includes('this._disposeWifiDrawerItems();'), 'updateWifi() must dispose stale drawer children when unavailable');
         assert(compactSrc.includes("this._itemActors.set('wifi', this._wifiBtn)"), 'CompactView must register wifi pill actor');
         assert(compactSrc.includes('updateWifi('), 'CompactView must expose updateWifi()');
         assert(extSrc.includes('new WifiService('), 'extension.js must instantiate WifiService');
