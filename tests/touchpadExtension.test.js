@@ -1674,4 +1674,53 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
             winSrc.includes('appNameCache.clear()'),
             'windowShellActions.js must cache app: name lookups and clear the cache on dispose()');
     });
+
+    test('Touchpad HUD top and bottom swipe bars lay out icon and cue label horizontally with balanced padding', async () => {
+        const [hudSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/touchpad/ui/touchpadHud.js'),
+            readTextFile('extensions/touchpad/stylesheet.css'),
+        ]);
+
+        // 1. Horizontal edges use horizontal BoxLayout orientation and scoped style classes
+        assert(
+            hudSrc.includes("const isHorizontal = axis === 'horizontal';") &&
+            hudSrc.includes('Clutter.Orientation.HORIZONTAL') &&
+            hudSrc.includes('nomon-touchpad-edge-content-horizontal') &&
+            hudSrc.includes('nomon-touchpad-edge-content-vertical'),
+            'TouchpadHud must use horizontal orientation and scoped content classes for top/bottom swipe bars'
+        );
+
+        // 2. Edge icon and gesture cue label are vertically centered within the bar
+        const rebuildStart = hudSrc.indexOf('rebuildLayout(layout)');
+        const tilesStart = hudSrc.indexOf('const tiles = Array.isArray', rebuildStart);
+        assert(rebuildStart >= 0 && tilesStart > rebuildStart, 'Expected edge construction block in rebuildLayout()');
+        const edgeBlock = hudSrc.slice(rebuildStart, tilesStart);
+        const yCenterMatches = edgeBlock.match(/y_align:\s*Clutter\.ActorAlign\.CENTER/g) ?? [];
+        assert(
+            yCenterMatches.length >= 4,
+            `Expected vertical centering on content box, icon, fallback label, and cue label (found ${yCenterMatches.length})`
+        );
+
+        // 3. Stylesheet defines balanced padding and spacing on edge content containers
+        const horizRule = cssSrc.match(/\.nomon-touchpad-edge-content-horizontal\s*\{([^}]*)\}/);
+        assert(horizRule !== null, 'stylesheet.css must define .nomon-touchpad-edge-content-horizontal');
+        assert(
+            /padding:\s*[1-9]\d*px\s+[1-9]\d*px;/.test(horizRule[1]) &&
+            /spacing:\s*[1-9]\d*px;/.test(horizRule[1]),
+            'Horizontal swipe bar content must define non-zero vertical/horizontal padding and spacing'
+        );
+
+        const vertRule = cssSrc.match(/\.nomon-touchpad-edge-content-vertical\s*\{([^}]*)\}/);
+        assert(vertRule !== null, 'stylesheet.css must define .nomon-touchpad-edge-content-vertical');
+        assert(
+            /padding:\s*[1-9]\d*px\s+[1-9]\d*px;/.test(vertRule[1]) &&
+            /spacing:\s*[1-9]\d*px;/.test(vertRule[1]),
+            'Vertical swipe bar content must define non-zero padding and spacing'
+        );
+
+        // 4. Outer .nomon-touchpad-edge stays unpadded so edge fill bars align edge-to-edge
+        const edgeRule = cssSrc.match(/\.nomon-touchpad-edge\s*\{([^}]*)\}/);
+        assert(edgeRule !== null && !/\bpadding\b/.test(edgeRule[1]),
+            '.nomon-touchpad-edge should not add padding directly so .nomon-touchpad-edge-fill stays edge-to-edge');
+    });
 });

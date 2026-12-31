@@ -5,12 +5,15 @@
  * for the Nomon File radial wheel menu. Zero GI/Shell dependencies.
  */
 
-export const WHEEL_INNER_DEAD_ZONE = 34;
+export const WHEEL_INNER_DEAD_ZONE = 46;
 export const WHEEL_RADIUS = 132;
 export const OUTER_RING_INNER = 140;
 export const OUTER_RING_OUTER = 204;
 export const CANVAS_MARGIN = 24;
 export const WHEEL_CANVAS_SIZE = (OUTER_RING_OUTER + CANVAS_MARGIN) * 2;
+export const CENTER_PILL_MAX_WIDTH = 84;
+export const CENTER_PILL_TEXT_MAX_WIDTH = 66;
+export const PRIMARY_SLICE_LABEL_OFFSET = -2;
 
 export const DROP_CAPSULE_OFFSET_X = 28;
 export const DROP_CAPSULE_OFFSET_Y = 24;
