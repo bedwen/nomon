@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-31",
+    "title": "Manager, Focus & Inset",
+    "description": "Reduced redundant theme reloads and style invalidations when customizing appearance, eliminated idle overhead in the active window focus border service, and smoothed 2D focus capsule transitions while cutting per-second timer tick work.",
+    "pr": 180
+  },
+  {
+    "date": "2026-12-31",
     "title": "Island",
     "description": "Reduced desktop main-thread overhead during volume adjustments and Wi-Fi scans by caching audio device lists, coalescing rapid Wi-Fi scan updates, and deferring hidden Wi-Fi drawer rebuilds until the drawer is opened.",
     "pr": 177
