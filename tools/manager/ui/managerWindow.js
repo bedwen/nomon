@@ -695,13 +695,6 @@ export class NomonManagerWindow {
             },
         });
         this._shortcutsDialog = handle;
-        if (handle?.dialog && this._tracker) {
-            this._tracker.connect(handle.dialog, 'closed', clearIfSame);
-            this._tracker.connect(handle.dialog, 'close-request', () => {
-                clearIfSame();
-                return false;
-            });
-        }
         return handle;
     }
 
