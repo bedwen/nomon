@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-31",
+    "title": "Shelf",
+    "description": "Added an optional auto-expiration setting for unpinned shelf items (Off by default, with 15 min, 1 hour, and 24 hours options). Pinned items are never auto-expired, and cleanup runs on demand with zero background polling.",
+    "pr": 171
+  },
+  {
+    "date": "2026-12-31",
     "title": "Island",
     "description": "Added a one-click Keep Awake toggle to Island quick actions with a compact active indicator to temporarily prevent screen dimming and automatic suspend.",
     "pr": 168
