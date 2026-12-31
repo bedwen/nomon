@@ -26,6 +26,7 @@ import {
     observeStageScaleFactor,
 } from '../lib/shared/popupModal.js';
 import {formatFullPreviewText, parseColorLiteral} from '../logic/clipClassifier.js';
+import {COLOR_COPY_ACTIONS, convertCssColor} from '../logic/colorFormatLogic.js';
 import {
     isEditableClipKind,
     resolveEmptyStateDetails,
@@ -148,6 +149,7 @@ export class ClipPaletteView {
      * @param {(query: string) => void} callbacks.onQueryChanged
      * @param {(tab: string) => void} callbacks.onTabChanged
      * @param {(item: object, options?: {invertAutoPaste?: boolean}) => void} callbacks.onSelectItem
+     * @param {(text: string) => (boolean|Promise<boolean>)} [callbacks.onCopyText]
      * @param {() => number} [callbacks.getMaxTextBytes]
      * @param {(item: object) => void} callbacks.onTogglePin
      * @param {(item: object, nextText: string) => object} [callbacks.onUpdateItemText]
@@ -184,6 +186,7 @@ export class ClipPaletteView {
         this._chipButtons = new Map();
         this._tabButtons = [];
         this._transformButtons = [];
+        this._colorActionButtons = [];
 
         this._buildActors();
         this._tracker.addCleanup(() => this._destroy());
@@ -446,6 +449,30 @@ export class ClipPaletteView {
             this._transformButtons.push(btn);
         }
         this._detailPanel.add_child(this._detailTransformBar);
+
+        // Quick color format copy bar (shown in preview mode for color items)
+        this._detailColorActionBar = new St.BoxLayout({
+            style_class: 'nomon-clip-color-action-bar',
+            orientation: Clutter.Orientation.HORIZONTAL,
+            visible: false,
+            x_expand: true,
+        });
+        for (const action of COLOR_COPY_ACTIONS) {
+            const btn = new St.Button({
+                style_class: 'nomon-clip-color-action-btn',
+                accessible_name: action.accessibleName,
+                label: action.label,
+                can_focus: true,
+                reactive: true,
+                track_hover: true,
+            });
+            this._tracker.connect(btn, 'clicked', () => {
+                this._copyColorFormat(action.id);
+            });
+            this._detailColorActionBar.add_child(btn);
+            this._colorActionButtons.push(btn);
+        }
+        this._detailPanel.add_child(this._detailColorActionBar);
 
         // Preview body: scrollable plain-text label (never Pango markup)
         this._detailPreviewScroll = new St.ScrollView({
@@ -732,11 +759,15 @@ export class ClipPaletteView {
         return this._items.find(entry => entry && entry.id === this._panelItemId) ?? null;
     }
 
-    _setDetailFeedback(message) {
+    _setDetailFeedback(message, {tone = 'error'} = {}) {
         if (!this._detailFeedback)
             return;
         const text = typeof message === 'string' ? message.trim() : '';
         this._detailFeedback.set_text(text);
+        if (tone === 'success')
+            this._detailFeedback.add_style_class_name('nomon-clip-detail-feedback-success');
+        else
+            this._detailFeedback.remove_style_class_name('nomon-clip-detail-feedback-success');
         this._detailFeedback.visible = text.length > 0;
     }
 
@@ -756,6 +787,11 @@ export class ClipPaletteView {
         this._detailEditScroll.visible = false;
         if (this._detailTransformBar)
             this._detailTransformBar.visible = isTransformableClipKind(item.kind);
+        if (this._detailColorActionBar) {
+            const isConvertibleColor = item.kind === 'color' &&
+                convertCssColor(item.colorValue || item.text || '', 'hex').ok;
+            this._detailColorActionBar.visible = isConvertibleColor;
+        }
 
         if (item.kind === 'image') {
             this._detailPreviewScroll.visible = false;
@@ -823,6 +859,8 @@ export class ClipPaletteView {
         this._detailSaveBtn.visible = true;
         if (this._detailTransformBar)
             this._detailTransformBar.visible = false;
+        if (this._detailColorActionBar)
+            this._detailColorActionBar.visible = false;
         this._detailPreviewScroll.visible = false;
         this._detailImageBox.visible = false;
         this._detailImage.set_style(null);
@@ -855,6 +893,8 @@ export class ClipPaletteView {
             this._detailEditScroll.visible = false;
         if (this._detailTransformBar)
             this._detailTransformBar.visible = false;
+        if (this._detailColorActionBar)
+            this._detailColorActionBar.visible = false;
         if (refocusSearch)
             this._focusSearchEntry();
     }
@@ -886,6 +926,54 @@ export class ClipPaletteView {
             byteSize: result.byteSize,
         };
         this._callbacks.onSelectItem?.(transformedItem, {invertAutoPaste: false});
+    }
+
+    _copyColorFormat(formatId) {
+        if (this._panelMode !== 'preview')
+            return;
+        const item = this._getPanelItem();
+        if (!item || item.kind !== 'color')
+            return;
+
+        this._setClearArmed(false);
+        const source = item.colorValue || item.text || '';
+        const result = convertCssColor(source, formatId);
+        if (!result.ok) {
+            this._setDetailFeedback('Could not convert this color value.');
+            return;
+        }
+
+        const formatLabel = result.format.toUpperCase();
+        const itemId = item.id;
+        const onCopyResult = copied => {
+            if (this._tracker.disposed || !this._visible ||
+                this._panelMode !== 'preview' || this._panelItemId !== itemId)
+                return;
+            if (copied)
+                this._setDetailFeedback(`Copied ${formatLabel}: ${result.value}`, {tone: 'success'});
+            else
+                this._setDetailFeedback('Failed to copy color to clipboard.');
+        };
+
+        if (typeof this._callbacks.onCopyText === 'function') {
+            Promise.resolve()
+                .then(() => this._callbacks.onCopyText(result.value))
+                .then(copied => onCopyResult(copied !== false))
+                .catch(() => onCopyResult(false));
+            return;
+        }
+
+        try {
+            const clipboard = St.Clipboard.get_default();
+            if (clipboard && typeof clipboard.set_text === 'function') {
+                clipboard.set_text(St.ClipboardType.CLIPBOARD, result.value);
+                onCopyResult(true);
+                return;
+            }
+        } catch {
+            // Fall through to error feedback
+        }
+        onCopyResult(false);
     }
 
     _saveInlineEdit() {
@@ -1589,6 +1677,7 @@ export class ClipPaletteView {
         this._detailCloseBtn = null;
         this._detailFeedback = null;
         this._detailTransformBar = null;
+        this._detailColorActionBar = null;
         this._detailPreviewScroll = null;
         this._detailPreviewText = null;
         this._detailImageBox = null;
@@ -1602,6 +1691,7 @@ export class ClipPaletteView {
         this._rowActors = [];
         this._tabButtons = [];
         this._transformButtons = [];
+        this._colorActionButtons = [];
         this._chipButtons.clear();
     }
 }
