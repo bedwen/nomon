@@ -1,6 +1,12 @@
 [
   {
     "date": "2026-12-31",
+    "title": "File",
+    "description": "Export pages from a PDF document directly into numbered PNG or JPG images inside a dedicated subfolder, completely offline.",
+    "pr": 170
+  },
+  {
+    "date": "2026-12-31",
     "title": "Clip",
     "description": "Added Copy HEX, Copy RGB, and Copy HSL quick action buttons to the Clip preview panel for copied color values, with instant clipboard confirmation.",
     "pr": 169
