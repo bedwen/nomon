@@ -44,6 +44,42 @@ export const SYNERGY_BRIDGES = Object.freeze([
         schemaId: 'org.gnome.shell.extensions.nomon-focus',
         schemaKey: 'synergy-salah-aware',
     }),
+    Object.freeze({
+        id: 'command-clip',
+        title: 'Command Clipboard Search',
+        description: 'Search Nomon Clip history and restore entries directly from Nomon Command.',
+        companions: Object.freeze(['command@nomon.local', 'clip@nomon.local']),
+        defaultEnabled: true,
+        schemaId: 'org.gnome.shell.extensions.nomon-command',
+        schemaKey: 'synergy-clip-bridge',
+    }),
+    Object.freeze({
+        id: 'command-shelf',
+        title: 'Command Shelf Actions',
+        description: 'Activate staged Nomon Shelf items or stage clipboard content from Nomon Command.',
+        companions: Object.freeze(['command@nomon.local', 'shelf@nomon.local']),
+        defaultEnabled: true,
+        schemaId: 'org.gnome.shell.extensions.nomon-command',
+        schemaKey: 'synergy-shelf-bridge',
+    }),
+    Object.freeze({
+        id: 'command-focus',
+        title: 'Command Focus Controls',
+        description: 'Start, pause, stop, or skip Nomon Focus timer sessions from Nomon Command.',
+        companions: Object.freeze(['command@nomon.local', 'focus@nomon.local']),
+        defaultEnabled: true,
+        schemaId: 'org.gnome.shell.extensions.nomon-command',
+        schemaKey: 'synergy-focus-bridge',
+    }),
+    Object.freeze({
+        id: 'command-file',
+        title: 'Command File Launcher',
+        description: 'Open local file paths directly in Nomon File from Nomon Command.',
+        companions: Object.freeze(['command@nomon.local', 'file@nomon.local']),
+        defaultEnabled: true,
+        schemaId: 'org.gnome.shell.extensions.nomon-command',
+        schemaKey: 'synergy-file-bridge',
+    }),
 ]);
 
 function isExtensionActive(ext) {

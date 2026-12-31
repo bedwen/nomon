@@ -30,9 +30,10 @@ export const EXTENSION_PRESETS = Object.freeze([
     Object.freeze({
         id: 'productivity',
         label: 'Productivity',
-        description: 'Core daily workflow: Island, Focus timer, Clipboard history, and Shelf.',
+        description: 'Core daily workflow: Island, Command palette, Focus timer, Clipboard history, and Shelf.',
         uuids: Object.freeze([
             'island@nomon.local',
+            'command@nomon.local',
             'focus@nomon.local',
             'clip@nomon.local',
             'shelf@nomon.local',
@@ -41,9 +42,10 @@ export const EXTENSION_PRESETS = Object.freeze([
     Object.freeze({
         id: 'full',
         label: 'Full Suite',
-        description: 'Every Nomon extension enabled, including tiling, file actions, prayer times, and touchpad zones.',
+        description: 'Every Nomon extension enabled, including command palette, tiling, file actions, prayer times, and touchpad zones.',
         uuids: Object.freeze([
             'island@nomon.local',
+            'command@nomon.local',
             'focus@nomon.local',
             'clip@nomon.local',
             'shelf@nomon.local',

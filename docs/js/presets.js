@@ -65,6 +65,7 @@ export const SCENE_HINTS = {
 
 export const MANAGER_EXTS = [
     {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, category filters, pinned snippets, smart text and color transforms, expandable inline preview/editor, Ctrl + 1–9 quick select, incognito pause, and color swatches.', preview: 'clip'},
+    {id: 'command', name: 'Command', uuid: 'command@nomon.local', enabled: true, desc: 'Offline keyboard command palette and launcher for installed apps, open windows, inline recursive calculator, universal unit conversion, system actions, and optional Clip, Shelf, Focus, and File D-Bus bridges.', preview: 'clip'},
     {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, safe two-stage Extract, chained workflows, Merge and Split PDF, 90°/180° Rotate, SHA-256 checksums, and interactive notifications.', preview: 'file'},
     {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, lockscreen pause/auto-resume, +5m extension, quick mute, break alerts, automatic DND, and GTK 4 app with tag heatmap and CSV/JSON export.', preview: 'focus'},
     {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps, Smart Gaps, saveable workspace profiles, three-column and drag-snap layouts, multi-zone overlay, four-way directional focus, and floating rules.', preview: 'inset'},
@@ -249,7 +250,7 @@ export const TOUCHPAD_GRID_ACTIONS = [
 ];
 
 export const INSTALL_CLONE_PREFIX = 'git clone https://github.com/bedwen/nomon.git && cd nomon && ';
-export const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'focus', 'shelf'];
+export const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'command', 'focus', 'shelf'];
 export const EXPERIMENTAL_INSTALL_EXTS = ['salah', 'touchpad'];
 export const ALL_INSTALL_EXTS = [...CORE_INSTALL_EXTS, ...EXPERIMENTAL_INSTALL_EXTS];
 

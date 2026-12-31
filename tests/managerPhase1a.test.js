@@ -158,7 +158,7 @@ describe('Nomon Manager Phase 1A - Profiles, Synergy & Onboarding Logic', () => 
         assert(plan !== null);
         assertDeepEqual(plan.toEnable.map(e => e.uuid), ['focus@nomon.local']);
         assertDeepEqual(plan.toDisable.map(e => e.uuid), ['inset@nomon.local']);
-        assertDeepEqual(plan.missingToInstall.map(e => e.uuid), ['clip@nomon.local']);
+        assertDeepEqual(plan.missingToInstall.map(e => e.uuid), ['command@nomon.local', 'clip@nomon.local']);
         assertEqual(plan.hasChanges, true);
         assertEqual(computePresetChangePlan('unknown-preset', extensions), null);
     });
@@ -359,6 +359,7 @@ describe('Nomon Manager Phase 1A - Embedded Settings Pages & Hubs', () => {
             [...EMBEDDED_SETTINGS_UUIDS].sort(),
             [
                 'clip@nomon.local',
+                'command@nomon.local',
                 'file@nomon.local',
                 'focus@nomon.local',
                 'inset@nomon.local',
@@ -397,6 +398,21 @@ describe('Nomon Manager Phase 1A - Embedded Settings Pages & Hubs', () => {
             'clip@nomon.local': {
                 'toggle-clip-shortcut': ['<Super>v'],
                 'ignored-wm-classes': ['ExampleApp'],
+            },
+            'command@nomon.local': {
+                'toggle-command-shortcut': ['<Super>space'],
+                'max-results': 8,
+                'enable-apps': true,
+                'enable-windows': true,
+                'enable-calculator': true,
+                'enable-units': true,
+                'enable-system-actions': true,
+                'show-category-hints': true,
+                'compact-mode': false,
+                'synergy-clip-bridge': true,
+                'synergy-shelf-bridge': true,
+                'synergy-focus-bridge': true,
+                'synergy-file-bridge': true,
             },
             'focus@nomon.local': {
                 'display-mode': 'companion',

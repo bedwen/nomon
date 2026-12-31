@@ -47,6 +47,7 @@ const ALL_SLUGS = [
     'inset',
     'file',
     'clip',
+    'command',
     'shelf',
     'focus',
     'salah',
@@ -261,8 +262,8 @@ function ensureAdwDisplayReady() {
 }
 
 describe('Nomon Manager Phase 1B - All 8 Embedded Settings Pages', () => {
-    test('registry exposes all 8 @nomon.local extensions', () => {
-        assertEqual(EMBEDDED_SETTINGS_UUIDS.length, 8);
+    test('registry exposes all 9 @nomon.local extensions', () => {
+        assertEqual(EMBEDDED_SETTINGS_UUIDS.length, 9);
         for (const slug of ALL_SLUGS)
             assertEqual(hasEmbeddedSettingsPage(`${slug}@nomon.local`), true);
         assertEqual(hasEmbeddedSettingsPage('nonexistent@nomon.local'), false);
@@ -462,7 +463,7 @@ describe('Nomon Manager Phase 1B - All 8 prefs.js Thin Bridges', () => {
             assert(src.length < 1500, `${path} should remain a lightweight thin bridge`);
             seenSlugs.add(slug);
         }
-        assertEqual(seenSlugs.size, 8);
+        assertEqual(seenSlugs.size, 9);
 
         const bridgeSrc = await readTextFile('shared/prefsBridge.js');
         assert(bridgeSrc.includes('new Adw.StatusPage'), 'prefsBridge must render Adw.StatusPage');
