@@ -32,7 +32,7 @@
   {
     "date": "2026-12-31",
     "title": "Island",
-    "description": "Added a one-click Keep Awake toggle to Island quick actions with a compact active indicator to temporarily prevent screen dimming and automatic suspend.",
+    "description": "Added a one-click Keep Awake toggle to Island quick actions with a compact active indicator to temporarily prevent screen dimming and automatic suspend. Fixed initial-frame flicker, seam jitter, and animation snapping in the Island volume and brightness OSD droplet during rapid key presses and hide interruptions.",
     "pr": 168
   },
   {
