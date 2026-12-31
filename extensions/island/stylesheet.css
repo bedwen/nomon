@@ -1908,6 +1908,12 @@
     padding: 6px 5px;
 }
 
+.nomon-island-app-mixer-toggle-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 6px;
+}
+
 .nomon-island-bluetooth-toggle-btn,
 .nomon-island-wifi-toggle-btn,
 .nomon-island-power-profile-toggle-btn {
@@ -1918,6 +1924,7 @@
 
 .nomon-island-output-toggle-btn-active,
 .nomon-island-input-toggle-btn-active,
+.nomon-island-app-mixer-toggle-btn-active,
 .nomon-island-bluetooth-toggle-btn-active,
 .nomon-island-wifi-toggle-btn-active,
 .nomon-island-power-profile-toggle-btn-active {
@@ -1927,6 +1934,7 @@
 
 .nomon-island-output-toggle-btn-active:hover,
 .nomon-island-input-toggle-btn-active:hover,
+.nomon-island-app-mixer-toggle-btn-active:hover,
 .nomon-island-bluetooth-toggle-btn-active:hover,
 .nomon-island-wifi-toggle-btn-active:hover,
 .nomon-island-power-profile-toggle-btn-active:hover {
@@ -1936,6 +1944,7 @@
 
 .nomon-island-output-toggle-icon,
 .nomon-island-input-toggle-icon,
+.nomon-island-app-mixer-toggle-icon,
 .nomon-island-bluetooth-toggle-icon,
 .nomon-island-wifi-toggle-icon,
 .nomon-island-power-profile-toggle-icon {
@@ -2073,6 +2082,64 @@
 .nomon-island-audio-device-check {
     icon-size: 13px;
     color: #78aeed;
+}
+
+.nomon-island-app-mixer-drawer {
+    spacing: 6px;
+}
+
+.nomon-island-app-mixer-row {
+    spacing: 4px;
+    padding: 4px 6px;
+    border-radius: 10px;
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.nomon-island-app-mixer-row-header {
+    spacing: 6px;
+}
+
+.nomon-island-app-mixer-icon {
+    icon-size: 14px;
+    color: rgba(245, 245, 247, 0.88);
+}
+
+.nomon-island-app-mixer-label {
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.92);
+    text-align: left;
+}
+
+.nomon-island-app-mixer-mute-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 3px;
+    border-radius: 8px;
+}
+
+.nomon-island-app-mixer-mute-btn-muted {
+    background-color: rgba(255, 92, 92, 0.18);
+}
+
+.nomon-island-app-mixer-mute-btn-muted:hover {
+    background-color: rgba(255, 92, 92, 0.26);
+}
+
+.nomon-island-app-mixer-mute-icon {
+    icon-size: 13px;
+    color: rgba(245, 245, 247, 0.88);
+}
+
+.nomon-island-slider.nomon-island-app-mixer-slider {
+    min-height: 16px;
+    height: 16px;
+    padding: 0;
+    border-radius: 8px;
+    -barlevel-height: 6px;
+    -barlevel-background-color: rgba(255, 255, 255, 0.14);
+    -barlevel-active-background-color: rgba(255, 255, 255, 0.42);
+    -slider-handle-radius: 5px;
 }
 
 /* Positioning polish for Quick Settings & Calendar popups anchored beneath Nomon Island */
@@ -2455,6 +2522,7 @@
 
 .nomon-island-theme-light .nomon-island-output-toggle-btn-active,
 .nomon-island-theme-light .nomon-island-input-toggle-btn-active,
+.nomon-island-theme-light .nomon-island-app-mixer-toggle-btn-active,
 .nomon-island-theme-light .nomon-island-bluetooth-toggle-btn-active,
 .nomon-island-theme-light .nomon-island-wifi-toggle-btn-active,
 .nomon-island-theme-light .nomon-island-power-profile-toggle-btn-active {
@@ -2558,6 +2626,29 @@
     color: #1c71d8;
 }
 
+.nomon-island-theme-light .nomon-island-app-mixer-row {
+    background-color: rgba(0, 0, 0, 0.05);
+}
+
+.nomon-island-theme-light .nomon-island-app-mixer-icon,
+.nomon-island-theme-light .nomon-island-app-mixer-label,
+.nomon-island-theme-light .nomon-island-app-mixer-mute-icon {
+    color: #1d1d1f;
+}
+
+.nomon-island-theme-light .nomon-island-app-mixer-mute-btn-muted {
+    background-color: rgba(224, 27, 36, 0.14);
+}
+
+.nomon-island-theme-light .nomon-island-app-mixer-mute-btn-muted:hover {
+    background-color: rgba(224, 27, 36, 0.22);
+}
+
+.nomon-island-theme-light .nomon-island-slider.nomon-island-app-mixer-slider {
+    -barlevel-background-color: rgba(0, 0, 0, 0.12);
+    -barlevel-active-background-color: rgba(0, 0, 0, 0.36);
+}
+
 .nomon-island-theme-light .nomon-island-stats-separator,
 .nomon-island-theme-light .nomon-island-quick-divider {
     background-color: rgba(0, 0, 0, 0.14);
@@ -2604,9 +2695,16 @@
 }
 
 .nomon-island-theme-high-contrast .nomon-island-audio-device-btn-active,
+.nomon-island-theme-high-contrast .nomon-island-app-mixer-row,
 .nomon-island-theme-high-contrast .nomon-island-bluetooth-power-btn-active,
 .nomon-island-theme-high-contrast .nomon-island-wifi-power-btn-active {
     border: 1px solid #ffffff;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-app-mixer-label,
+.nomon-island-theme-high-contrast .nomon-island-app-mixer-icon,
+.nomon-island-theme-high-contrast .nomon-island-app-mixer-mute-icon {
+    color: #ffffff;
 }
 
 .nomon-island-tooltip.nomon-island-theme-high-contrast {
@@ -2652,9 +2750,16 @@
 }
 
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-audio-device-btn-active,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-row,
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-bluetooth-power-btn-active,
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-wifi-power-btn-active {
     border: 1px solid #000000;
+}
+
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-label,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-icon,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-mute-icon {
+    color: #000000;
 }
 
 .nomon-island-tooltip.nomon-island-theme-light.nomon-island-theme-high-contrast {

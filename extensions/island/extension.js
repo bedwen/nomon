@@ -304,6 +304,10 @@ export default class DynamicIslandExtension extends Extension {
             onOutputDrawerChanged: () => shell?.relayout(true, 'resize'),
             onSelectInput: deviceId => volumeService?.setInputDevice(deviceId),
             onInputDrawerChanged: () => shell?.relayout(true, 'resize'),
+            onSetAppVolume: (streamId, level) => volumeService?.setAppStreamLevel(streamId, level),
+            onToggleAppMute: streamId => volumeService?.toggleAppStreamMute(streamId),
+            onAppMixerDrawerChanged: () => shell?.relayout(true, 'resize'),
+            showAppVolumeMixer: this._settings.get_boolean('show-app-volume-mixer'),
             onToggleBluetoothPower: powered => bluetoothService?.setPowered(powered),
             onToggleBluetoothDevice: (path, connect) => (
                 connect
@@ -464,6 +468,7 @@ export default class DynamicIslandExtension extends Extension {
                 if (!visible) {
                     quickControlsSection.collapseOutputDrawer({notify: false});
                     quickControlsSection.collapseInputDrawer({notify: false});
+                    quickControlsSection.collapseAppMixerDrawer({notify: false});
                     quickControlsSection.collapseBluetoothDrawer({notify: false});
                     quickControlsSection.collapseWifiDrawer({notify: false});
                     quickControlsSection.collapsePowerProfileDrawer({notify: false});
@@ -791,12 +796,18 @@ export default class DynamicIslandExtension extends Extension {
                 'expanded-width',
                 'workspace-indicator-style',
                 'expanded-sections',
+                'show-app-volume-mixer',
                 'fetch-remote-art',
                 'media-ambient-color',
             ],
             changedKey => {
                 if (changedKey === 'media-ambient-color') {
                     compactView.setMediaAccentColor(this._settings.get_string('media-ambient-color'));
+                    return;
+                }
+                if (changedKey === 'show-app-volume-mixer') {
+                    if (quickControlsSection.setAppVolumeMixerEnabled(this._settings.get_boolean('show-app-volume-mixer')))
+                        shell.relayout(true, 'resize');
                     return;
                 }
                 if (changedKey === 'fetch-remote-art') {
