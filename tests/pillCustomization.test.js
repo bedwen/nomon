@@ -283,9 +283,9 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
-        // ExpandedView: edit pencil button moved to Nomon Manager; setEditMode/crossfade remain safe
-        assert(!expandedSrc.includes("'document-edit-symbolic'"),
-            'ExpandedView header must not render the moved pencil edit button');
+        // ExpandedView: edit pencil button restored in header; setEditMode/crossfade remain safe
+        assert(expandedSrc.includes("'document-edit-symbolic'") && expandedSrc.includes('nomon-island-edit-btn'),
+            'ExpandedView header must render the Edit Mode pencil button (.nomon-island-edit-btn)');
         assert(expandedSrc.includes('setEditMode(enabled'),
             'ExpandedView must expose setEditMode()');
         assert(expandedSrc.includes('this._bodyStack') && expandedSrc.includes('this._animator.crossfadeViews('),
@@ -373,6 +373,15 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'IslandShell must cleanly exit Edit Mode on collapse and teardown');
 
         // DndService & extension.js wiring
+        assert(expandedSrc.includes('nomon-island-edit-btn') && expandedSrc.includes('this._editBtn'),
+            'ExpandedView must render the Edit Mode pencil button (.nomon-island-edit-btn)');
+        assert(expandedSrc.includes("icon_name: 'document-edit-symbolic'") &&
+            expandedSrc.includes("'object-select-symbolic'"),
+            'ExpandedView must switch Edit Mode button icon between pencil and checkmark');
+        assert(expandedSrc.includes('nomon-island-icon-btn-active'),
+            'ExpandedView must toggle active style class on Edit Mode button');
+        assert(extSrc.includes('onToggleEditMode: () => shell?.toggleEditMode()'),
+            'extension.js must wire onToggleEditMode to shell.toggleEditMode()');
         assert(dndSrc.includes('org.gnome.desktop.notifications'),
             'DndService must use public org.gnome.desktop.notifications schema');
         assert(extSrc.includes('PillEditorView'),

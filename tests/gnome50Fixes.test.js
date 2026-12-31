@@ -532,7 +532,9 @@ describe('6. Icon-Only Calendar & System Header Buttons in Expanded View', () =>
 
         // Header triggers: clickable date opens Calendar, headerExtraButtons live in a unified capsule, Quick Settings is icon-only
         assert(!viewSrc.includes("'view-grid-symbolic'"), 'ExpandedView should not include Overview icon in header');
-        assert(!viewSrc.includes("'document-edit-symbolic'"), 'ExpandedView should not include Edit Pill icon in header');
+        assert(viewSrc.includes("'document-edit-symbolic'") && viewSrc.includes('nomon-island-edit-btn'),
+            'ExpandedView must include the Edit Mode pencil button in header');
+        assert(viewSrc.includes("'Customize compact pill'"), 'Edit Mode button must keep accessible_name');
         assert(!viewSrc.includes("'x-office-calendar-symbolic'"), 'ExpandedView should open Calendar via clickable date button rather than separate Calendar icon');
         assert(viewSrc.includes('nomon-island-header-date-btn'), 'ExpandedView must wrap date label in a clickable Calendar button');
         assert(viewSrc.includes("'emblem-system-symbolic'"), 'ExpandedView must include Quick Settings / System icon');

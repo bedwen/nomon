@@ -77,6 +77,28 @@ export function getHorizontalChrome(actor) {
 }
 
 /**
+ * Safely returns an St.Widget's vertical chrome (vertical padding plus
+ * top and bottom border widths) from its theme node, returning 0 when the
+ * actor or its theme node is unavailable.
+ */
+export function getVerticalChrome(actor) {
+    if (!isActorAlive(actor) || !actor.get_stage?.())
+        return 0;
+    try {
+        const themeNode = actor.get_theme_node?.();
+        if (!themeNode)
+            return 0;
+        const chrome =
+            themeNode.get_vertical_padding() +
+            themeNode.get_border_width(St.Side.TOP) +
+            themeNode.get_border_width(St.Side.BOTTOM);
+        return Number.isFinite(chrome) && chrome > 0 ? chrome : 0;
+    } catch {
+        return 0;
+    }
+}
+
+/**
  * Measures an actor's natural height via Clutter's get_preferred_height(forWidth),
  * falling back to a scale-factor-aware pixel estimate (or callback) when the
  * actor is not yet realized/staged.
@@ -99,9 +121,13 @@ export function measurePreferredHeight(
 
     if (!requireStage || actor.get_stage?.()) {
         try {
-            const [, natHeight] = actor.get_preferred_height(forWidth);
-            if (Number.isFinite(natHeight) && natHeight > 0)
-                return Math.ceil(natHeight);
+            const [minHeight, natHeight] = actor.get_preferred_height(forWidth);
+            const measured = Math.max(
+                Number.isFinite(minHeight) ? minHeight : 0,
+                Number.isFinite(natHeight) ? natHeight : 0
+            );
+            if (measured > 0)
+                return Math.ceil(measured);
         } catch {
             // Fall back to scale-aware estimate below
         }

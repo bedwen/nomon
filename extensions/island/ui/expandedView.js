@@ -205,6 +205,7 @@ export class ExpandedUnifiedBar {
 export class ExpandedView {
     constructor(tracker, {
         onOpenCalendar,
+        onToggleEditMode,
         onOpenQuickSettings,
         headerExtraButtons = [],
         sections = [],
@@ -288,6 +289,24 @@ export class ExpandedView {
         }
         actionsBox.add_child(this._headerCapsule);
         syncHeaderCapsule();
+
+        this._editIcon = new St.Icon({
+            style_class: 'nomon-island-action-icon',
+            icon_name: 'document-edit-symbolic',
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._editBtn = new St.Button({
+            style_class: 'nomon-island-icon-btn nomon-island-edit-btn',
+            accessible_name: 'Customize compact pill',
+            child: this._editIcon,
+            reactive: Boolean(this._editorSection?.actor),
+            can_focus: Boolean(this._editorSection?.actor),
+            visible: Boolean(this._editorSection?.actor),
+        });
+        this._tracker.connect(this._editBtn, 'clicked', () => onToggleEditMode?.());
+        this._tooltip?.attach(this._editBtn);
+        actionsBox.add_child(this._editBtn);
 
         this._settingsBtn = this._createIconActionButton(
             'emblem-system-symbolic',
@@ -393,6 +412,18 @@ export class ExpandedView {
         if (this._editMode === nextMode)
             return false;
 
+        let restoreFocusToEditBtn = false;
+        if (!nextMode && this._isAlive() && isActorAlive(this._editorSection?.actor)) {
+            const stage = globalThis.global?.stage ?? null;
+            const currentFocus = stage && !isObjectDisposed(stage)
+                ? (stage.get_key_focus?.() ?? null)
+                : null;
+            if (isActorAlive(currentFocus) &&
+                (currentFocus === this._editorSection.actor ||
+                    this._editorSection.actor.contains?.(currentFocus)))
+                restoreFocusToEditBtn = true;
+        }
+
         this._editMode = nextMode;
         if (!nextMode)
             this._editorSection?.cancelDrag?.();
@@ -400,6 +431,21 @@ export class ExpandedView {
         if (!this._isAlive()) {
             this._syncSectionVisibility();
             return true;
+        }
+
+        if (!isObjectDisposed(this._editIcon)) {
+            this._editIcon.icon_name = nextMode
+                ? 'object-select-symbolic'
+                : 'document-edit-symbolic';
+        }
+        if (!isObjectDisposed(this._editBtn)) {
+            this._editBtn.accessible_name = nextMode
+                ? 'Finish customizing compact pill'
+                : 'Customize compact pill';
+            if (nextMode)
+                this._editBtn.add_style_class_name('nomon-island-icon-btn-active');
+            else
+                this._editBtn.remove_style_class_name('nomon-island-icon-btn-active');
         }
 
         const normalActor = this._normalSectionsBox;
@@ -418,6 +464,9 @@ export class ExpandedView {
         }
 
         this._syncSectionVisibility();
+
+        if (restoreFocusToEditBtn && isActorAlive(this._editBtn) && this._editBtn.can_focus)
+            this._editBtn.grab_key_focus();
 
         return true;
     }
@@ -486,6 +535,66 @@ export class ExpandedView {
         return Math.ceil(natHeaderWidth + (Number.isFinite(horizontalChrome) ? horizontalChrome : 0));
     }
 
+    _measureStructuredHeight(forWidth = -1) {
+        const scaleFactor = getScaleFactor(this.actor);
+        let verticalChrome = 0;
+        let horizontalChrome = 0;
+        let spacing = Math.round(SECTION_SPACING * scaleFactor);
+        try {
+            const themeNode = this.actor.get_theme_node?.();
+            if (themeNode) {
+                verticalChrome = Math.ceil(
+                    themeNode.get_vertical_padding() +
+                    themeNode.get_border_width(St.Side.TOP) +
+                    themeNode.get_border_width(St.Side.BOTTOM)
+                );
+                horizontalChrome = Math.ceil(
+                    themeNode.get_horizontal_padding() +
+                    themeNode.get_border_width(St.Side.LEFT) +
+                    themeNode.get_border_width(St.Side.RIGHT)
+                );
+                const cssSpacing = themeNode.get_length?.('spacing');
+                if (Number.isFinite(cssSpacing) && cssSpacing >= 0)
+                    spacing = Math.ceil(cssSpacing);
+            }
+        } catch {
+            verticalChrome = 0;
+            horizontalChrome = 0;
+        }
+
+        const innerWidth = forWidth > horizontalChrome
+            ? Math.max(1, forWidth - horizontalChrome)
+            : forWidth;
+        const headerHeight = measurePreferredHeight(
+            this._headerRow,
+            sf => Math.round(HEADER_BASE_HEIGHT * sf),
+            {forWidth: innerWidth}
+        );
+
+        let targetBodyHeight = 0;
+        if (this._editMode && this._editorSection) {
+            const editorHeight = this._editorSection.getPreferredHeight?.(innerWidth) ?? 0;
+            targetBodyHeight = Number.isFinite(editorHeight) && editorHeight > 0 ? editorHeight : 0;
+        } else {
+            const sectionsBoxHeight = measurePreferredHeight(
+                this._normalSectionsBox,
+                sf => this._computeFallbackSectionsHeight(sf, innerWidth),
+                {forWidth: innerWidth}
+            );
+            const fallbackSectionsHeight = this._computeFallbackSectionsHeight(scaleFactor, innerWidth);
+            targetBodyHeight = Math.max(
+                Number.isFinite(sectionsBoxHeight) && sectionsBoxHeight > 0 ? sectionsBoxHeight : 0,
+                Number.isFinite(fallbackSectionsHeight) && fallbackSectionsHeight > 0 ? fallbackSectionsHeight : 0
+            );
+        }
+
+        return Math.ceil(
+            verticalChrome +
+            headerHeight +
+            (targetBodyHeight > 0 ? spacing + targetBodyHeight : 0)
+        );
+    }
+
     getPreferredHeight(forWidth = -1) {
         if (!this._isAlive())
             return 0;
@@ -497,42 +606,10 @@ export class ExpandedView {
             this._editorSection.actor.visible
         );
 
-        if (isCrossfading) {
-            const scaleFactor = getScaleFactor(this.actor);
-            let verticalChrome = 0;
-            try {
-                const themeNode = this.actor.get_theme_node?.();
-                if (themeNode) {
-                    verticalChrome = Math.ceil(
-                        themeNode.get_vertical_padding() +
-                        themeNode.get_border_width(St.Side.TOP) +
-                        themeNode.get_border_width(St.Side.BOTTOM)
-                    );
-                }
-            } catch {
-                verticalChrome = 0;
-            }
-            const headerHeight = measurePreferredHeight(
-                this._headerRow,
-                sf => Math.round(HEADER_BASE_HEIGHT * sf),
-                {forWidth}
-            );
-            const targetBodyHeight = this._editMode
-                ? (this._editorSection?.getPreferredHeight?.(forWidth) ?? 0)
-                : measurePreferredHeight(
-                    this._normalSectionsBox,
-                    sf => this._computeFallbackSectionsHeight(sf, forWidth),
-                    {forWidth}
-                );
-            return Math.ceil(
-                verticalChrome +
-                headerHeight +
-                (Number.isFinite(targetBodyHeight) && targetBodyHeight > 0 ? targetBodyHeight : 0) +
-                Math.round(SECTION_SPACING * scaleFactor)
-            );
-        }
+        if (isCrossfading)
+            return this._measureStructuredHeight(forWidth);
 
-        return measurePreferredHeight(
+        const directHeight = measurePreferredHeight(
             this.actor,
             scaleFactor => {
                 let total = Math.round(HEADER_BASE_HEIGHT * scaleFactor);
@@ -548,5 +625,10 @@ export class ExpandedView {
             },
             {forWidth}
         );
+
+        if (this.actor.get_stage?.())
+            return Math.max(directHeight, this._measureStructuredHeight(forWidth));
+
+        return directHeight;
     }
 }

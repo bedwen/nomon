@@ -42,8 +42,8 @@ import {
 } from '../logic/wifiLogic.js';
 import {isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
-const FALLBACK_ROW_HEIGHT = 40;
-const FALLBACK_BRIGHTNESS_ROW_HEIGHT = 38;
+const FALLBACK_ROW_HEIGHT = 44;
+const FALLBACK_BRIGHTNESS_ROW_HEIGHT = 36;
 const FALLBACK_DRAWER_HEADER_GAP = 10;
 const FALLBACK_DRAWER_ITEM_HEIGHT = 32;
 const DEFAULT_BRIGHTNESS_ICON = 'display-brightness-symbolic';
@@ -168,7 +168,7 @@ export class QuickControlsSectionView {
             style_class: 'nomon-island-card nomon-island-quick-row',
             orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
-            y_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.START,
         });
         this._tracker.connect(this.actor, 'destroy', () => {
             this._destroyed = true;
@@ -256,8 +256,7 @@ export class QuickControlsSectionView {
         this._volumeGroup.add_child(this._volumeCapsule);
         this._controlsRow.add_child(this._volumeGroup);
 
-        // Compact one-click microphone mute button on the right of the volume capsule
-        // (left-click: mute/unmute, right-click: switch audio input device when 2+ inputs exist)
+        // Compact microphone mute toggle + visible input device switcher chevron (when 2+ inputs exist)
         this._micGroup = new St.BoxLayout({
             style_class: 'nomon-island-mic-actions',
             y_align: Clutter.ActorAlign.CENTER,
@@ -274,7 +273,7 @@ export class QuickControlsSectionView {
             accessible_name: buildMicMuteAccessibleName({available: false, muted: true}),
             child: this._micMuteIcon,
             reactive: false,
-            can_focus: true,
+            can_focus: false,
             y_align: Clutter.ActorAlign.CENTER,
         });
         this._tracker.connect(this._micMuteBtn, 'clicked', () => onToggleMicMute?.());
@@ -286,7 +285,22 @@ export class QuickControlsSectionView {
             return Clutter.EVENT_PROPAGATE;
         });
         this._micGroup.add_child(this._micMuteBtn);
-        this._inputToggleBtn = this._micMuteBtn;
+
+        this._inputToggleIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-input-toggle-icon',
+            icon_name: 'pan-down-symbolic',
+        });
+        this._inputToggleBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-side-btn nomon-island-input-toggle-btn',
+            accessible_name: buildInputToggleAccessibleName({expanded: false, activeInputName: ''}),
+            child: this._inputToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._inputToggleBtn, 'clicked', () => this._toggleInputDrawer());
+        this._micGroup.add_child(this._inputToggleBtn);
         this._controlsRow.add_child(this._micGroup);
 
         this.actor.add_child(this._controlsRow);
@@ -1373,21 +1387,18 @@ export class QuickControlsSectionView {
     }
 
     _syncInputToggleAccessibleName() {
-        if (!isActorAlive(this._micMuteBtn))
-            return;
-        const base = buildMicMuteAccessibleName({
-            available: this._micAvailable,
-            muted: this._micMuted,
-            activeInputName: this._activeInputName,
-        });
-        if (this._inputs.length >= 2) {
-            const switcherHint = buildInputToggleAccessibleName({
+        if (isActorAlive(this._micMuteBtn)) {
+            this._micMuteBtn.accessible_name = buildMicMuteAccessibleName({
+                available: this._micAvailable,
+                muted: this._micMuted,
+                activeInputName: this._activeInputName,
+            });
+        }
+        if (isActorAlive(this._inputToggleBtn)) {
+            this._inputToggleBtn.accessible_name = buildInputToggleAccessibleName({
                 expanded: this._inputDrawerExpanded,
                 activeInputName: this._activeInputName,
             });
-            this._micMuteBtn.accessible_name = `${base} (Right-click: ${switcherHint})`;
-        } else {
-            this._micMuteBtn.accessible_name = base;
         }
     }
 
@@ -1410,6 +1421,11 @@ export class QuickControlsSectionView {
 
         this._inputDrawerExpanded = !this._inputDrawerExpanded;
         this._inputDrawer.visible = this._inputDrawerExpanded;
+        if (isActorAlive(this._inputToggleIcon)) {
+            this._inputToggleIcon.icon_name = this._inputDrawerExpanded
+                ? 'pan-up-symbolic'
+                : 'pan-down-symbolic';
+        }
         if (this._inputDrawerExpanded)
             this._inputToggleBtn.add_style_class_name('nomon-island-input-toggle-btn-active');
         else
@@ -1426,6 +1442,8 @@ export class QuickControlsSectionView {
         this._inputDrawerExpanded = false;
         if (!this._destroyed && isActorAlive(this._inputDrawer))
             this._inputDrawer.visible = false;
+        if (!this._destroyed && isActorAlive(this._inputToggleIcon))
+            this._inputToggleIcon.icon_name = 'pan-down-symbolic';
         if (!this._destroyed && isActorAlive(this._inputToggleBtn)) {
             this._inputToggleBtn.remove_style_class_name('nomon-island-input-toggle-btn-active');
             this._syncInputToggleAccessibleName();
@@ -1614,6 +1632,7 @@ export class QuickControlsSectionView {
         this._micMuted = isMicMuted;
 
         this._micMuteBtn.reactive = isMicAvailable;
+        this._micMuteBtn.can_focus = isMicAvailable;
         this._micMuteIcon.icon_name = micIconName || MIC_MUTED_ICON;
         if (isMicMuted)
             this._micMuteBtn.add_style_class_name('nomon-island-mic-mute-btn-muted');
@@ -1628,6 +1647,12 @@ export class QuickControlsSectionView {
         this._activeInputName = activeInputName || '';
         this._activeInputIcon = activeInputIcon || DEFAULT_INPUT_ICON;
 
+        this._inputToggleIcon.icon_name = this._inputDrawerExpanded
+            ? 'pan-up-symbolic'
+            : 'pan-down-symbolic';
+        this._inputToggleBtn.visible = hasMultipleInputs;
+        this._inputToggleBtn.reactive = hasMultipleInputs;
+        this._inputToggleBtn.can_focus = hasMultipleInputs;
         this._syncInputToggleAccessibleName();
 
         if (!hasMultipleInputs && this._inputDrawerExpanded)

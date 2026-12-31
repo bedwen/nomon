@@ -485,6 +485,37 @@ describe('Wave B - IslandGeometryCalculator', () => {
         const clampedGeom = calc.computeTargetGeometry('expanded');
         assertEqual(clampedGeom.width, 388); // 420 - 16*2
     });
+
+    test('adds surface vertical chrome to expanded height so borders never clip bottom-edge children', () => {
+        const settings = new MockSettings({
+            'top-margin': 8,
+            'compact-width': 150,
+            'compact-height': 32,
+            'expanded-width': 384,
+        });
+        let surfaceVerticalChrome = 2;
+        const compactActor = new MockActor({natWidth: 160, natHeight: 28});
+        const expandedActor = new MockActor({minWidth: 320, natHeight: 156});
+
+        const calc = new IslandGeometryCalculator(settings, {
+            compactView: {actor: compactActor, getExtraWidth: () => 0},
+            expandedView: {
+                actor: expandedActor,
+                getPreferredHeight: () => 156,
+            },
+            getPrimaryMonitor: () => ({x: 0, y: 0, width: 1920, height: 1080}),
+            getScaleFactor: () => 1,
+            getSurfaceVerticalChrome: () => surfaceVerticalChrome,
+            isActorAlive: a => Boolean(a) && !isObjectDisposed(a),
+        });
+
+        const standardGeom = calc.computeTargetGeometry('expanded');
+        assertEqual(standardGeom.height, 158, 'Expanded height must include 2px surface vertical border chrome');
+
+        surfaceVerticalChrome = 4;
+        const highContrastGeom = calc.computeTargetGeometry('expanded');
+        assertEqual(highContrastGeom.height, 160, 'Expanded height must include 4px high-contrast surface vertical border chrome');
+    });
 });
 
 describe('Wave B - IslandRevealController', () => {
