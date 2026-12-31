@@ -125,7 +125,10 @@ export default class DynamicIslandExtension extends Extension {
             shellMenus.lockScreen();
         };
 
-        const tooltip = new HoverTooltipController(this._tracker);
+        const animator = new IslandAnimator(() => this._settings.get_double('animation-speed'));
+        const tooltip = new HoverTooltipController(this._tracker, {
+            getDuration: baseMs => animator.duration(baseMs),
+        });
 
         let quickControlsSection = null;
         const compactView = new CompactView(this._tracker, {
@@ -404,8 +407,6 @@ export default class DynamicIslandExtension extends Extension {
         };
         applyExpandedSections();
 
-        const animator = new IslandAnimator(() => this._settings.get_double('animation-speed'));
-
         const expandedView = new ExpandedView(this._tracker, {
             sections: [
                 topActionsRow,
@@ -517,6 +518,7 @@ export default class DynamicIslandExtension extends Extension {
             prefetchSelectionDndPayload: callbacks =>
                 dndTransferService.prefetchSelectionDndPayload(callbacks),
             cancelActiveTransfer: () => dndTransferService.cancelActiveTransfer(),
+            getDuration: baseMs => animator.duration(baseMs),
         });
 
         osdDropletView = new OsdDropletView(this._tracker, {
