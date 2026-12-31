@@ -13,6 +13,7 @@ import St from 'gi://St';
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
 import {
     resolveDndActionPresentation,
+    resolveKeepAwakeActionPresentation,
     resolveLockScreenActionPresentation,
     resolveNightLightActionPresentation,
     resolveScreenshotActionPresentation,
@@ -25,6 +26,7 @@ export class MiniQuickActionsView {
     constructor(tracker, {
         onToggleDnd,
         onToggleNightLight,
+        onToggleKeepAwake,
         onScreenshot,
         onLockScreen,
         tooltip = null,
@@ -79,6 +81,20 @@ export class MiniQuickActionsView {
         );
         this._buttonsBox.add_child(this._nightLightBtn);
 
+        const initialKeepAwake = resolveKeepAwakeActionPresentation({available: false, enabled: false});
+        this._keepAwakeIcon = new St.Icon({
+            style_class: 'nomon-island-mini-action-icon',
+            icon_name: initialKeepAwake.iconName,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._keepAwakeBtn = this._createButton(
+            this._keepAwakeIcon,
+            initialKeepAwake.accessibleName,
+            onToggleKeepAwake
+        );
+        this._buttonsBox.add_child(this._keepAwakeBtn);
+
         const screenshotSpec = resolveScreenshotActionPresentation();
         this._screenshotIcon = new St.Icon({
             style_class: 'nomon-island-mini-action-icon',
@@ -109,6 +125,7 @@ export class MiniQuickActionsView {
 
         this._applyButtonState(this._dndBtn, this._dndIcon, initialDnd);
         this._applyButtonState(this._nightLightBtn, this._nightLightIcon, initialNightLight);
+        this._applyButtonState(this._keepAwakeBtn, this._keepAwakeIcon, initialKeepAwake);
     }
 
     _isAlive() {
@@ -141,6 +158,7 @@ export class MiniQuickActionsView {
         btn.accessible_name = presentation.accessibleName;
         btn.reactive = presentation.reactive;
         btn.can_focus = presentation.reactive;
+        btn.checked = Boolean(presentation.active);
 
         if (presentation.active)
             btn.add_style_class_name('nomon-island-mini-action-btn-active');
@@ -166,6 +184,14 @@ export class MiniQuickActionsView {
             this._nightLightBtn,
             this._nightLightIcon,
             resolveNightLightActionPresentation(state)
+        );
+    }
+
+    updateKeepAwake(state) {
+        this._applyButtonState(
+            this._keepAwakeBtn,
+            this._keepAwakeIcon,
+            resolveKeepAwakeActionPresentation(state)
         );
     }
 

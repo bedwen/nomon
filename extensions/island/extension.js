@@ -31,6 +31,7 @@ import {DndService} from './services/dndService.js';
 import {DndTransferService} from './services/dndTransferService.js';
 import {FocusExtensionService} from './services/focusExtensionService.js';
 import {FullscreenService} from './services/fullscreenService.js';
+import {InhibitService} from './services/inhibitService.js';
 import {InsetExtensionService} from './services/insetExtensionService.js';
 import {KeybindingService} from './services/keybindingService.js';
 import {MprisService} from './services/mprisService.js';
@@ -95,6 +96,7 @@ export default class DynamicIslandExtension extends Extension {
         let brightnessService = null;
         let dndService = null;
         let nightLightService = null;
+        let inhibitService = null;
         let statsService = null;
         let workspaceService = null;
         let companions = null;
@@ -195,6 +197,7 @@ export default class DynamicIslandExtension extends Extension {
             tooltip,
             onToggleDnd: () => dndService?.toggle(),
             onToggleNightLight: () => nightLightService?.toggle(),
+            onToggleKeepAwake: () => inhibitService?.toggle(),
             onScreenshot: openScreenshot,
             onLockScreen: lockScreen,
         });
@@ -595,6 +598,14 @@ export default class DynamicIslandExtension extends Extension {
 
         nightLightService = new NightLightService(this._tracker, nightLightState => {
             miniQuickActionsView.updateNightLight(nightLightState);
+        });
+
+        inhibitService = new InhibitService(this._tracker, keepAwakeState => {
+            miniQuickActionsView.updateKeepAwake(keepAwakeState);
+            if (compactView.updateKeepAwake(keepAwakeState))
+                shell.relayout(true, 'resize');
+        }, {
+            screenShield: Main.screenShield ?? null,
         });
 
         companions.startServices({

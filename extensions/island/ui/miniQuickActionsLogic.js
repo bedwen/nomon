@@ -9,6 +9,7 @@
 export const MINI_QUICK_ACTION_IDS = Object.freeze([
     'dnd',
     'night-light',
+    'keep-awake',
     'screenshot',
     'lock-screen',
 ]);
@@ -44,6 +45,25 @@ export function resolveNightLightActionPresentation({available = false, enabled 
             : isActive
                 ? 'Disable Night Light'
                 : 'Enable Night Light',
+        active: isActive,
+        reactive: isAvailable,
+    };
+}
+
+export function resolveKeepAwakeActionPresentation({available = false, enabled = false} = {}) {
+    const isAvailable = Boolean(available);
+    const isActive = isAvailable && Boolean(enabled);
+
+    return {
+        id: 'keep-awake',
+        iconName: isActive
+            ? 'view-reveal-symbolic'
+            : 'view-conceal-symbolic',
+        accessibleName: !isAvailable
+            ? 'Keep Awake unavailable'
+            : isActive
+                ? 'Disable Keep Awake'
+                : 'Enable Keep Awake',
         active: isActive,
         reactive: isAvailable,
     };
