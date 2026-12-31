@@ -18,29 +18,11 @@ import {
     findOrphanImageFiles,
     serializeShelfState,
 } from '../logic/shelfStoreLogic.js';
+import {ensureAsyncHelpers} from './sharedAsyncLoader.js';
 
 Gio._promisify(Gio.File.prototype, 'delete_async', 'delete_finish');
 Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
 Gio._promisify(Gio.File.prototype, 'load_contents_async', 'load_contents_finish');
-
-// Load from bundled extension path (dist/<uuid>/lib/shared/async.js) with
-// repository-tree fallback for direct GJS unit tests (tests/shelfExtension.test.js).
-let asyncHelpers = null;
-let asyncHelpersPromise = null;
-
-function ensureAsyncHelpers() {
-    if (asyncHelpers)
-        return Promise.resolve(asyncHelpers);
-    if (!asyncHelpersPromise) {
-        asyncHelpersPromise = import('../lib/shared/async.js')
-            .catch(() => import('../../../shared/async.js'))
-            .then(mod => {
-                asyncHelpers = mod;
-                return asyncHelpers;
-            });
-    }
-    return asyncHelpersPromise;
-}
 
 const OWNER_DIR_MODE = 0o700;
 const MAX_STATE_FILE_BYTES = 4 * 1024 * 1024;

@@ -143,7 +143,7 @@ bundle_shared_modules() {
     local -A seen=()
     local ref
 
-    # Discover direct lib/shared/*.js imports from the extension's JS files
+    # Discover direct lib/shared/*.js imports and static ../shared/*.js re-exports/imports
     while IFS= read -r ref; do
         [[ -n "$ref" ]] || continue
         local norm_ref
@@ -156,11 +156,34 @@ bundle_shared_modules() {
     done < <(
         {
             find "$ext_dir" -type f -name '*.js' -print0 2>/dev/null \
-                | xargs -0 -r grep -hEo "from[[:space:]]+['\"][^'\"]*lib/shared/[A-Za-z0-9_./-]+\.js['\"]|import[[:space:]]*\([[:space:]]*['\"][^'\"]*lib/shared/[A-Za-z0-9_./-]+\.js['\"]" 2>/dev/null \
-                | sed -nE "s|.*lib/shared/([A-Za-z0-9_./-]+\.js).*|\1|p" \
+                | xargs -0 -r grep -hEo "from[[:space:]]+['\"][^'\"]*lib/shared/[A-Za-z0-9_./-]+\.js['\"]|import[[:space:]]*\([[:space:]]*['\"][^'\"]*lib/shared/[A-Za-z0-9_./-]+\.js['\"]|from[[:space:]]+['\"](\.\./)+shared/[A-Za-z0-9_./-]+\.js['\"]" 2>/dev/null \
+                | sed -nE "s|.*lib/shared/([A-Za-z0-9_./-]+\.js).*|\1|p; t; s|.*(\.\./)+shared/([A-Za-z0-9_./-]+\.js).*|\2|p" \
                 | sort -u
         } || true
     )
+
+    # Rewrite static ../shared/*.js imports in copied extension JS files to bundled lib/shared/*.js
+    local out_file
+    while IFS= read -r -d '' out_file; do
+        if grep -Eq "from[[:space:]]+['\"](\.\./)+shared/[A-Za-z0-9_./-]+\.js['\"]" "$out_file" 2>/dev/null; then
+            local rel_file rel_file_dir lib_prefix
+            rel_file="${out_file#"$out_dir"/}"
+            rel_file_dir="$(dirname -- "$rel_file")"
+            if [[ "$rel_file_dir" == "." ]]; then
+                lib_prefix="./lib/shared/"
+            else
+                local slashes depth i
+                slashes="${rel_file_dir//[^\/]/}"
+                depth=$(( ${#slashes} + 1 ))
+                lib_prefix=""
+                for ((i = 0; i < depth; i++)); do
+                    lib_prefix+="../"
+                done
+                lib_prefix+="lib/shared/"
+            fi
+            sed -i -E "s|(from[[:space:]]+['\"])(\.\./)+shared/([A-Za-z0-9_./-]+\.js['\"])|\1${lib_prefix}\3|g" -- "$out_file"
+        fi
+    done < <(find "$out_dir" -path "$out_dir/lib/shared" -prune -o -type f -name '*.js' -print0 2>/dev/null)
 
     local idx=0
     while [[ "$idx" -lt "${#queue[@]}" ]]; do

@@ -1323,11 +1323,23 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         const islandShelfSvc = readRepoFile('extensions', 'island', 'services', 'shelfExtensionService.js');
         const islandDropOverlay = readRepoFile('extensions', 'island', 'ui', 'shelfDropOverlay.js');
         const shelfExt = readRepoFile('extensions', 'shelf', 'extension.js');
+        const shelfManager = readRepoFile('extensions', 'shelf', 'services', 'shelfManagerService.js');
         const shelfStorage = readRepoFile('extensions', 'shelf', 'services', 'shelfStorageService.js');
 
         assert(!/from\s+['"][^'"]*shelf\//.test(islandShelfSvc), 'Island service must not import extensions/shelf');
         assert(!/from\s+['"][^'"]*shelf\//.test(islandDropOverlay), 'Island overlay must not import extensions/shelf');
         assert(!/from\s+['"][^'"]*island\//.test(shelfExt), 'Shelf extension must not import extensions/island');
+
+        assert(
+            shelfManager.includes("from './sharedAsyncLoader.js'") &&
+            shelfStorage.includes("from './sharedAsyncLoader.js'"),
+            'Shelf services must share ensureAsyncHelpers via ./sharedAsyncLoader.js'
+        );
+        assert(
+            !shelfManager.includes('function ensureAsyncHelpers(') &&
+            !shelfStorage.includes('function ensureAsyncHelpers('),
+            'Shelf services must not duplicate ensureAsyncHelpers()'
+        );
 
         // Owner-only permissions enforced in storage service (0o700 dirs + private atomic writes)
         assert(

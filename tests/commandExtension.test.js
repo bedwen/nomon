@@ -41,6 +41,7 @@ import {
     parseAndConvertUnits,
     resolveUnit,
 } from '../extensions/command/logic/unitConverterLogic.js';
+import {createCommandProviderRegistry} from '../extensions/command/services/commandProviderFactory.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
 import {resolveEffectiveTheme} from '../shared/themeLogic.js';
@@ -384,6 +385,70 @@ describe('Nomon Command — Modular Provider Registry (providerRegistryLogic.js)
         assertEqual(rankAndDeduplicateResults([], 5).length, 0);
         assertThrows(() => registry.register({id: '', category: 'apps', query: () => []}), 'non-empty string');
     });
+
+    test('createCommandProviderRegistry wires built-in and companion providers cleanly', async () => {
+        const copied = [];
+        const executed = [];
+        const settings = createMockGSettings({
+            'enable-calculator': true,
+            'enable-units': true,
+            'enable-windows': true,
+            'enable-apps': true,
+            'enable-system-actions': true,
+        });
+        const registry = createCommandProviderRegistry({
+            settings,
+            appWindowService: {
+                copyText: text => copied.push(text),
+                getOpenWindows: () => [{id: 1, title: 'Terminal', appName: 'Console', workspaceIndex: 1, app: null, window: 'w1'}],
+                activateWindow: win => executed.push(`win:${win}`),
+                getInstalledApps: async () => [{id: 'files', name: 'Files', description: 'Browse files', keywords: [], app: 'a1'}],
+                launchApp: app => executed.push(`app:${app}`),
+            },
+            systemActionsService: {
+                getSystemActions: () => [{
+                    id: 'sys:lock',
+                    title: 'Lock Screen',
+                    subtitle: 'Lock session',
+                    iconName: 'system-lock-screen-symbolic',
+                    keywords: ['lock'],
+                    run: () => executed.push('sys:lock'),
+                }],
+            },
+            companions: {
+                isFocusAvailable: () => true,
+                focusStartWithDuration: (mins, tag) => executed.push(`focus:${mins}:${tag}`),
+                focusStart: () => executed.push('focus:start'),
+                focusToggle: () => executed.push('focus:toggle'),
+                focusStop: () => executed.push('focus:stop'),
+                focusSkip: () => executed.push('focus:skip'),
+                isShelfAvailable: () => false,
+                isClipAvailable: () => false,
+                isFileAvailable: () => true,
+                fileOpenForUris: uris => executed.push(`file:${uris.join(',')}`),
+            },
+            normalizeFileUri: raw => (raw.startsWith('/') ? `file://${raw}` : null),
+        });
+
+        const calcRes = await registry.query('= 6 * 7', {maxResults: 5});
+        assertEqual(calcRes.results.length, 1);
+        assertEqual(calcRes.results[0].title, '= 42');
+        await calcRes.results[0].execute();
+        assertDeepEqual(copied, ['42']);
+
+        const unitRes = await registry.query('1024 mib to gib', {maxResults: 5});
+        assertEqual(unitRes.results.some(r => r.title === '1 GiB'), true);
+
+        const focusRes = await registry.query('f: 25 Deep Work', {maxResults: 5});
+        assertEqual(focusRes.results[0].id, 'focus:start:25:Deep Work');
+        await focusRes.results[0].execute();
+
+        const fileRes = await registry.query('fl: /tmp/demo.txt', {maxResults: 5});
+        assertEqual(fileRes.results.length, 1);
+        await fileRes.results[0].execute();
+
+        assertDeepEqual(executed, ['focus:25:Deep Work', 'file:file:///tmp/demo.txt']);
+    });
 });
 
 describe('Nomon Clip D-Bus Extension — SearchHistory & ActivateEntry Security', () => {
@@ -552,6 +617,18 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         const extSrc = readRepoFile('extensions/command/extension.js');
         assert(extSrc.includes('new ResourceTracker()'), 'extension.js must create ResourceTracker');
         assert(extSrc.includes('this._tracker?.dispose()'), 'extension.js must dispose ResourceTracker in disable()');
+        assert(
+            extSrc.includes("from './services/commandProviderFactory.js'"),
+            'extension.js must delegate provider wiring to services/commandProviderFactory.js'
+        );
+        assert(
+            !extSrc.includes('_createProviderRegistry('),
+            'extension.js must not inline _createProviderRegistry()'
+        );
+
+        const factorySrc = readRepoFile('extensions/command/services/commandProviderFactory.js');
+        assert(factorySrc.includes('export function createCommandProviderRegistry('), 'commandProviderFactory.js must export createCommandProviderRegistry');
+        assert(!/from\s+['"]\.\.\/ui\//.test(factorySrc), 'commandProviderFactory.js must not import from ../ui/');
 
         const settingsPageSrc = readRepoFile('tools/manager/ui/settings/commandSettingsPage.js');
         assert(

@@ -41,6 +41,7 @@ import {
     resolveClearOnLogoutItems,
     togglePinItem,
 } from '../logic/shelfStoreLogic.js';
+import {ensureAsyncHelpers} from './sharedAsyncLoader.js';
 
 let settingsHelpers = null;
 let settingsHelpersPromise = null;
@@ -57,23 +58,6 @@ function ensureSettingsHelpers() {
             });
     }
     return settingsHelpersPromise;
-}
-
-let asyncHelpers = null;
-let asyncHelpersPromise = null;
-
-function ensureAsyncHelpers() {
-    if (asyncHelpers)
-        return Promise.resolve(asyncHelpers);
-    if (!asyncHelpersPromise) {
-        asyncHelpersPromise = import('../lib/shared/async.js')
-            .catch(() => import('../../../shared/async.js'))
-            .then(mod => {
-                asyncHelpers = mod;
-                return asyncHelpers;
-            });
-    }
-    return asyncHelpersPromise;
 }
 
 const FILE_CHECK_CONCURRENCY = 4;
