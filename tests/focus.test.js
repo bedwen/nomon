@@ -1107,13 +1107,13 @@ describe('Nomon Focus hardening, efficiency, and UX', () => {
         assertEqual(validateShortcutAccelerator(`<Super>${'a'.repeat(70)}`).valid, false);
 
         const [prefsSrc, focusAppSrc, capsuleSrc] = await Promise.all([
-            readTextFile('extensions/focus/prefs.js'),
+            readTextFile('tools/manager/ui/settings/focusSettingsPage.js'),
             readTextFile('tools/focus.js'),
             readTextFile('extensions/focus/ui/focusCapsuleView.js'),
         ]);
 
-        assert(prefsSrc.includes('validateShortcutAccelerator'), 'prefs.js must validate shortcut input');
-        assert(prefsSrc.includes('Gtk.accelerator_parse'), 'prefs.js must validate GTK accelerator syntax');
+        assert(prefsSrc.includes('createShortcutRecorderRow('), 'focusSettingsPage.js must use visual shortcut recorder');
+        assert(!prefsSrc.includes('GTK accelerator'), 'focusSettingsPage.js must not use raw accelerator text entry');
         assert(focusAppSrc.includes("'<Primary>w'"), 'tools/focus.js must bind Ctrl+W close shortcut');
         assert(focusAppSrc.includes('Gdk.KEY_Escape'), 'tools/focus.js must handle Escape close shortcut');
         assert(focusAppSrc.includes('Gdk.KEY_space'), 'tools/focus.js must handle Space toggle shortcut');
@@ -1644,7 +1644,7 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
         // 2. Metadata, prefs, D-Bus sound toggle, and overlay/banner contracts
         const [metaRaw, prefsSrc, overlaySrc, bannerSrc] = await Promise.all([
             readTextFile('extensions/focus/metadata.json'),
-            readTextFile('extensions/focus/prefs.js'),
+            readTextFile('tools/manager/ui/settings/focusSettingsPage.js'),
             readTextFile('extensions/focus/ui/focusBreakOverlayView.js'),
             readTextFile('extensions/focus/ui/focusBreakBannerView.js'),
         ]);
@@ -1652,8 +1652,8 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
         const meta = JSON.parse(metaRaw);
         assertDeepEqual(meta['session-modes'], ['user', 'unlock-dialog']);
 
-        for (const key of ['break-alert-mode', 'pause-on-lockscreen', 'auto-resume-after-unlock', 'setup-completed']) {
-            assert(prefsSrc.includes(`'${key}'`), `prefs.js must reference ${key}`);
+        for (const key of ['break-alert-mode', 'pause-on-lockscreen', 'auto-resume-after-unlock']) {
+            assert(prefsSrc.includes(`'${key}'`), `focusSettingsPage.js must reference ${key}`);
         }
 
         assert(overlaySrc.includes('affectsStruts: false'), 'Break overlay must set affectsStruts: false');
@@ -2594,9 +2594,9 @@ describe('tools/focus/logic/focusDurationPresetLogic', () => {
         assert(appSrc.includes('setDurationConfig('), 'tools/focus.js must sync duration config to window');
         assert(appSrc.includes('window.isDurationPopoverOpen()'), 'tools/focus.js must guard shortcuts for duration popover');
 
-        const prefsSrc = await readTextFile('extensions/focus/prefs.js');
-        assert(prefsSrc.includes('Quick Presets'), 'extensions/focus/prefs.js must add Quick Presets row');
-        assert(prefsSrc.includes('syncDurationPresets'), 'extensions/focus/prefs.js must sync active preset state');
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/focusSettingsPage.js');
+        assert(prefsSrc.includes('Quick Presets'), 'focusSettingsPage.js must add Quick Presets row');
+        assert(prefsSrc.includes('syncPresetHighlights'), 'focusSettingsPage.js must sync active preset state');
     });
 });
 
@@ -2903,7 +2903,7 @@ describe('extensions/focus/logic/dailyGoalLogic & FocusDailyGoalService', () => 
         const [schemaSrc, logicSrc, prefsSrc, winSrc, appSrc, extSrc, feedbackSrc] = await Promise.all([
             readTextFile('extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml'),
             readTextFile('extensions/focus/logic/dailyGoalLogic.js'),
-            readTextFile('extensions/focus/prefs.js'),
+            readTextFile('tools/manager/ui/settings/focusSettingsPage.js'),
             readTextFile('tools/focus/ui/focusWindow.js'),
             readTextFile('tools/focus.js'),
             readTextFile('extensions/focus/extension.js'),

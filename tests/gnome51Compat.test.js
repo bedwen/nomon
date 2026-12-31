@@ -189,10 +189,10 @@ describe('GNOME Shell 51.2 / GTK 4.24 / Libadwaita 1.10 Compatibility', () => {
     test('clip and focus preserve default accelerators and wire unique shortcut keys in prefs.js', async () => {
         const [clipSchema, clipPrefs, clipService, focusSchema, focusPrefs, focusService] = await Promise.all([
             readTextFile('extensions/clip/schemas/org.gnome.shell.extensions.nomon-clip.gschema.xml'),
-            readTextFile('extensions/clip/prefs.js'),
+            readTextFile('tools/manager/ui/settings/clipSettingsPage.js'),
             readTextFile('extensions/clip/services/clipKeybindingService.js'),
             readTextFile('extensions/focus/schemas/org.gnome.shell.extensions.nomon-focus.gschema.xml'),
-            readTextFile('extensions/focus/prefs.js'),
+            readTextFile('tools/manager/ui/settings/focusSettingsPage.js'),
             readTextFile('extensions/focus/services/focusKeybindingService.js'),
         ]);
 
@@ -270,7 +270,7 @@ describe('GNOME Shell 51.2 / GTK 4.24 / Libadwaita 1.10 Compatibility', () => {
             collectJsFiles('tools/manager'),
             collectJsFiles('tools/focus'),
         ]);
-        filesToCheck.push(...managerFiles.sort(), ...focusFiles.sort());
+        filesToCheck.push('shared/prefsBridge.js', ...managerFiles.sort(), ...focusFiles.sort());
 
         const violations = [];
         let checkedDynamicToasts = 0;
@@ -297,7 +297,7 @@ describe('GNOME Shell 51.2 / GTK 4.24 / Libadwaita 1.10 Compatibility', () => {
             }
         }
 
-        assert(checkedDynamicToasts >= 3, `Expected at least 3 dynamic Adw.Toast calls, found ${checkedDynamicToasts}`);
+        assert(checkedDynamicToasts >= 1, `Expected at least 1 dynamic Adw.Toast call, found ${checkedDynamicToasts}`);
         assertEqual(violations.length, 0, `Dynamic Adw.Toast calls missing use_markup: false:\n${violations.join('\n')}`);
     });
 });

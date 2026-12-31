@@ -484,7 +484,7 @@ describe('Inset Drag-Snap & BSP Drop: move-grab filtering and architectural cont
             readTextFile('extensions/inset/ui/snapZoneOverlay.js'),
             readTextFile('extensions/inset/services/windowInsetService.js'),
             readTextFile('extensions/inset/services/autoTileService.js'),
-            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('tools/manager/ui/settings/insetSettingsPage.js'),
             readTextFile('extensions/inset/extension.js'),
         ]);
 
@@ -515,7 +515,7 @@ describe('Inset Drag-Snap & BSP Drop: move-grab filtering and architectural cont
         assert(!/from\s+['"]\.\.\/ui\//.test(autoTileSrc), 'autoTileService.js must not import from ui/');
         assert(extSrc.includes('SnapPreviewOverlay') && extSrc.includes('SnapZoneOverlay'), 'extension.js must wire overlays');
         assert(prefsSrc.includes('drag-snap-enabled') && prefsSrc.includes('snap-layout-preset') && prefsSrc.includes('snap-overlay-modifier'),
-            'prefs.js must expose all drag-snap settings');
+            'insetSettingsPage.js must expose all drag-snap settings');
     });
 
     test('BspDragSessionCache short-circuits steady pointers, caches per-monitor/tree rects, invalidates on tree change, and cleans up on restart', () => {

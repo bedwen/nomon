@@ -28,6 +28,7 @@ import {
     isValidNomonSchemaId,
     isValidNomonUuid,
     mergeAndSortExtensions,
+    parseManagerCliArgs,
     resolveSelection,
 } from './manager/logic/extensionModel.js';
 import {shouldShowOnboarding} from './manager/logic/onboardingLogic.js';
@@ -73,7 +74,8 @@ export function resolveManagerRootDir({
     moduleUrl = import.meta.url,
     cwd = null,
 } = {}) {
-    const explicit = typeof argv?.[0] === 'string' ? argv[0].trim() : '';
+    const {rootDirArg} = parseManagerCliArgs(argv);
+    const explicit = typeof rootDirArg === 'string' ? rootDirArg.trim() : '';
     if (explicit) {
         if (GLib.path_is_absolute(explicit))
             return explicit;
@@ -124,6 +126,7 @@ export class NomonManagerApp {
         systemInfo = null,
         themeConfigService = null,
         managerStateService = null,
+        initialExtensionUuid = null,
         autoShowOnboarding = true,
         commandTimeoutMs = COMMAND_TIMEOUT_MS,
         stateChangeDebounceMs = STATE_CHANGE_DEBOUNCE_MS,
@@ -149,6 +152,10 @@ export class NomonManagerApp {
         this._themeConfigService = themeConfigService;
         this._managerState = managerStateService ?? new ManagerStateService();
         this._autoShowOnboarding = Boolean(autoShowOnboarding);
+        this._initialExtensionUuid = isValidNomonUuid(initialExtensionUuid)
+            ? initialExtensionUuid.toLowerCase()
+            : null;
+        this._initialExtensionApplied = false;
         this._onboardingChecked = false;
         this._settingsTransferBusy = false;
         this._shortcutsLoading = false;
@@ -780,11 +787,22 @@ export class NomonManagerApp {
             });
 
             this._extensions = merged;
+            let openInitialSettings = false;
+            if (this._initialExtensionUuid && !this._initialExtensionApplied) {
+                const match = merged.find(item => item.uuid === this._initialExtensionUuid);
+                if (match) {
+                    this._selectedUuid = match.uuid;
+                    this._initialExtensionApplied = true;
+                    openInitialSettings = true;
+                }
+            }
             this._selectedUuid = resolveSelection(merged, this._selectedUuid);
             this._window?.renderState(merged, this._selectedUuid, {
                 shellConnected: this._shell.isConnected,
                 userExtensionsDisabled,
             });
+            if (openInitialSettings && this._selectedUuid)
+                this._window?.openExtensionSettings?.(this._selectedUuid);
             this._ensureDependenciesChecked(this._selectedUuid);
         } finally {
             refreshScope.dispose();
@@ -1800,7 +1818,10 @@ export class NomonManagerApp {
 if (System.programInvocationName?.endsWith('tools/manager.js') ||
     System.programInvocationName?.endsWith('/manager.js') ||
     System.programInvocationName === 'manager.js') {
+    const cliArgs = parseManagerCliArgs(ARGV);
     const rootDir = resolveManagerRootDir({argv: ARGV, moduleUrl: import.meta.url});
-    const app = new NomonManagerApp(rootDir);
+    const app = new NomonManagerApp(rootDir, {
+        initialExtensionUuid: cliArgs.initialExtensionUuid,
+    });
     app.run();
 }

@@ -524,7 +524,7 @@ describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
             fullscreenSvcSrc,
         ] = await Promise.all([
             readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
-            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('tools/manager/ui/settings/insetSettingsPage.js'),
             readTextFile('extensions/inset/extension.js'),
             readTextFile('extensions/island/services/insetExtensionService.js'),
             readTextFile('extensions/island/ui/insetControlsView.js'),
@@ -535,7 +535,7 @@ describe('Inset Decoupling: Schema, Prefs & Island Controls Contracts', () => {
             /<key name="inset-enabled" type="b">\s*<default>true<\/default>/.test(schemaSrc),
             'inset schema must define inset-enabled defaulting to true'
         );
-        assert(prefsSrc.includes("'inset-enabled'"), 'inset prefs.js must expose an inset-enabled switch');
+        assert(prefsSrc.includes("'inset-enabled'"), 'insetSettingsPage.js must expose an inset-enabled switch');
         assert(insetExtSrc.includes("'inset-enabled'"), 'inset extension.js must watch inset-enabled');
         assert(insetExtSrc.includes('new DockAutoHideService('), 'inset extension.js must wire DockAutoHideService');
 

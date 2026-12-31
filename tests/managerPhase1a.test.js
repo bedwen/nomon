@@ -344,18 +344,23 @@ describe('Nomon Manager Phase 1A - Expanded Settings Backup & Restore', () => {
 });
 
 describe('Nomon Manager Phase 1A - Embedded Settings Pages & Hubs', () => {
-    test('registry exposes the first four extension settings pages and constructs/disposes cleanly', () => {
+    test('registry exposes all eight extension settings pages and constructs/disposes cleanly', () => {
         assertDeepEqual(
             [...EMBEDDED_SETTINGS_UUIDS].sort(),
             [
                 'clip@nomon.local',
                 'file@nomon.local',
+                'focus@nomon.local',
                 'inset@nomon.local',
                 'island@nomon.local',
+                'salah@nomon.local',
+                'shelf@nomon.local',
+                'touchpad@nomon.local',
             ]
         );
         assertEqual(hasEmbeddedSettingsPage('island@nomon.local'), true);
-        assertEqual(hasEmbeddedSettingsPage('focus@nomon.local'), false);
+        assertEqual(hasEmbeddedSettingsPage('focus@nomon.local'), true);
+        assertEqual(hasEmbeddedSettingsPage('unknown@nomon.local'), false);
 
         if (typeof Adw.init === 'function')
             Adw.init();
@@ -382,6 +387,32 @@ describe('Nomon Manager Phase 1A - Embedded Settings Pages & Hubs', () => {
             'clip@nomon.local': {
                 'toggle-clip-shortcut': ['<Super>v'],
                 'ignored-wm-classes': ['ExampleApp'],
+            },
+            'focus@nomon.local': {
+                'display-mode': 'companion',
+                'focus-duration-min': 25,
+                'short-break-min': 5,
+                'long-break-min': 15,
+                'break-alert-mode': 'overlay',
+                'toggle-focus-shortcut': ['<Super><Alt>f'],
+            },
+            'shelf@nomon.local': {
+                'slot-count': 5,
+                'overflow-policy': 'fifo',
+                'auto-expire-minutes': 0,
+            },
+            'salah@nomon.local': {
+                'location-configured': false,
+                'calculation-method': 'MWL',
+                'madhab': 'STANDARD',
+                'high-latitude-rule': 'AUTO',
+                'rounding-mode': 'NEAREST',
+            },
+            'touchpad@nomon.local': {
+                'toggle-touchpad-shortcut': ['<Super>z'],
+                'input-mode': 'auto',
+                'activation-mode': 'hybrid',
+                'grid-layout': '2x3',
             },
         };
 

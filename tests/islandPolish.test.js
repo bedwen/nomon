@@ -1030,7 +1030,7 @@ describe('5. Stage-2 Island Bug Fixes & UX Polish', () => {
             tooltipSrc.includes('reactive: false') &&
             tooltipSrc.includes('can_focus: false'),
             'tooltipController.js must use notify::hover, accessible_name, and non-focusable label');
-        assert(expandedSrc.includes('this._tooltip?.attach(this._editBtn)') &&
+        assert(expandedSrc.includes('this._tooltip?.attach(extraBtn)') &&
             expandedSrc.includes('this._tooltip?.attach(btn)'),
             'ExpandedView must attach hover tooltips to header icon buttons');
         assert(miniSrc.includes('this._tooltip?.attach(btn)'),
@@ -1095,11 +1095,11 @@ describe('5. Stage-2 Island Bug Fixes & UX Polish', () => {
         clockTracker.dispose();
 
         // 2. NotificationService expires transient / forFeedback notifications, banner close dismisses notification
-        const [notifSrc, extSrc, tooltipSrc, prefsSrc] = await Promise.all([
+        const [notifSrc, extSrc, tooltipSrc, helpersSrc] = await Promise.all([
             readTextFile('extensions/island/services/notificationService.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/tooltipController.js'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/settingsHelpers.js'),
         ]);
 
         assert(notifSrc.includes('_isEphemeral(notification)') &&
@@ -1117,18 +1117,17 @@ describe('5. Stage-2 Island Bug Fixes & UX Polish', () => {
             tooltipSrc.includes('scope = null'),
             'HoverTooltipController must support keyboard focus tooltips and optional child scopes');
 
-        // 4. prefs.js uses Adw.Dialog + Wayland shortcut inhibition and avoids deprecated GTK4/Adw APIs
-        assert(prefsSrc.includes('new Adw.Dialog(') &&
-            prefsSrc.includes('inhibit_system_shortcuts') &&
-            prefsSrc.includes('restore_system_shortcuts') &&
-            prefsSrc.includes('Gtk.PropagationPhase.CAPTURE'),
-            'prefs.js must capture Super shortcuts using Adw.Dialog with Wayland inhibit_system_shortcuts');
-        assert(!prefsSrc.includes('Gtk.ShortcutLabel'),
-            'prefs.js must not use deprecated Gtk.ShortcutLabel');
-        assert(!prefsSrc.includes("'dim-label'"),
-            'prefs.js must replace deprecated dim-label CSS class with dimmed');
-        assert(prefsSrc.includes('Gtk.accelerator_get_label') && prefsSrc.includes("'dimmed'"),
-            'prefs.js must format shortcut badges with Gtk.accelerator_get_label and use dimmed class');
+        // 4. settingsHelpers.js captures shortcuts with Gtk.EventControllerKey in CAPTURE phase and avoids deprecated GTK4/Adw APIs
+        assert(helpersSrc.includes('new Gtk.EventControllerKey()') &&
+            helpersSrc.includes('Gtk.PropagationPhase.CAPTURE') &&
+            helpersSrc.includes('evaluateCapturedKey('),
+            'settingsHelpers.js must capture shortcuts using Gtk.EventControllerKey in CAPTURE phase');
+        assert(!helpersSrc.includes('Gtk.ShortcutLabel'),
+            'settingsHelpers.js must not use deprecated Gtk.ShortcutLabel');
+        assert(!helpersSrc.includes("'dim-label'"),
+            'settingsHelpers.js must replace deprecated dim-label CSS class with dimmed');
+        assert(helpersSrc.includes('normalizeAccelerator(') && helpersSrc.includes("'dimmed'"),
+            'settingsHelpers.js must format shortcut badges via normalizeAccelerator and use dimmed class');
     });
 });
 
@@ -1481,19 +1480,23 @@ describe('6. Battery Efficiency, Themes, Transitions, Volume Feedback & Notifica
             {type: 'system', source: 'Nomon Inset', label: 'toggle-auto-tile'},
         ]);
 
-        const prefsSrc = await readTextFile('extensions/island/prefs.js');
-        assert(prefsSrc.includes('edit-undo-symbolic') && prefsSrc.includes('settings.reset(key)'),
-            'Island prefs.js must provide a per-shortcut reset button');
-        assert(prefsSrc.includes('dialog-warning-symbolic') && prefsSrc.includes('findShortcutConflicts('),
-            'Island prefs.js must detect and display shortcut conflicts');
-        assert(prefsSrc.includes('org.gnome.desktop.wm.keybindings') &&
-            prefsSrc.includes('org.gnome.shell.keybindings') &&
-            prefsSrc.includes('org.gnome.mutter.keybindings') &&
-            prefsSrc.includes('org.gnome.shell.extensions.nomon-inset') &&
-            prefsSrc.includes('org.gnome.shell.extensions.nomon-clip') &&
-            prefsSrc.includes('org.gnome.shell.extensions.nomon-focus') &&
-            prefsSrc.includes('org.gnome.shell.extensions.nomon-file'),
-            'Island prefs.js must scan GNOME system and sibling Nomon extension schemas');
+        const [islandSettingsSrc, helpersSrc, shortcutsModelSrc, shortcutsDialogSrc] = await Promise.all([
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
+            readTextFile('tools/manager/ui/settings/settingsHelpers.js'),
+            readTextFile('tools/manager/logic/shortcutsModel.js'),
+            readTextFile('tools/manager/ui/shortcutsDialog.js'),
+        ]);
+        assert(islandSettingsSrc.includes("key: 'toggle-island-shortcut'") &&
+            islandSettingsSrc.includes('createShortcutRecorderRow('),
+            'islandSettingsPage.js must wire toggle-island-shortcut via createShortcutRecorderRow');
+        assert(helpersSrc.includes('edit-undo-symbolic') && helpersSrc.includes('settings.reset(key)'),
+            'settingsHelpers.js must provide a per-shortcut reset button');
+        assert(shortcutsModelSrc.includes('buildShortcutOverview') &&
+            shortcutsModelSrc.includes('conflictPeers'),
+            'shortcutsModel.js must detect cross-extension shortcut conflicts');
+        assert(shortcutsDialogSrc.includes('nomon-manager-keycap-conflict') &&
+            shortcutsDialogSrc.includes('conflictCount'),
+            'shortcutsDialog.js must surface detected shortcut conflicts');
     });
 });
 
@@ -1753,9 +1756,10 @@ describe('6. Bluetooth Connection State, Leading Capsule Padding & Rounded Media
     });
 
     test('media accent color preference, bare Bluetooth SVG, and unified media badge contracts', async () => {
-        const [schemaSrc, prefsSrc, svgSrc, compactSrc, extSrc, cssSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, helpersSrc, svgSrc, compactSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
+            readTextFile('tools/manager/ui/settings/settingsHelpers.js'),
             readTextFile('extensions/island/icons/nomon-bluetooth-symbolic.svg'),
             readTextFile('extensions/island/ui/compactView.js'),
             readTextFile('extensions/island/extension.js'),
@@ -1767,10 +1771,12 @@ describe('6. Bluetooth Connection State, Leading Capsule Padding & Rounded Media
             'Island schema must define media-ambient-color defaulting to #78aeed'
         );
         assert(
-            prefsSrc.includes('Gtk.ColorDialogButton') &&
-            prefsSrc.includes("MEDIA_AMBIENT_COLOR_KEY = 'media-ambient-color'") &&
-            prefsSrc.includes('settings.reset(MEDIA_AMBIENT_COLOR_KEY)'),
-            'Island prefs.js must expose Gtk.ColorDialogButton with reset for media-ambient-color'
+            prefsSrc.includes('createColorActionRow(') &&
+            prefsSrc.includes("key: 'media-ambient-color'") &&
+            prefsSrc.includes("defaultHex: '#78aeed'") &&
+            helpersSrc.includes('Gtk.ColorDialogButton') &&
+            helpersSrc.includes('settings.reset(key)'),
+            'islandSettingsPage.js and settingsHelpers.js must expose Gtk.ColorDialogButton with reset for media-ambient-color'
         );
         assert(
             svgSrc.includes('<svg') && svgSrc.includes('viewBox="0 0 16 16"') && svgSrc.includes('<path'),

@@ -951,3 +951,63 @@ export function formatBulkUpdateSummary(count) {
     const noun = safeCount === 1 ? 'extension' : 'extensions';
     return `Updated ${safeCount} ${noun} — log out and back in on Wayland to reload`;
 }
+
+/**
+ * Parses Nomon Manager CLI arguments cleanly while rejecting invalid slugs/UUIDs.
+ * Supports:
+ * - optional positional `<rootDir>`
+ * - `--extension <slug|uuid>`
+ * - `--extension=<slug|uuid>`
+ *
+ * @param {string[]} [argv=[]]
+ * @returns {{rootDirArg: string|null, initialExtensionUuid: string|null}}
+ */
+export function parseManagerCliArgs(argv = []) {
+    const args = Array.isArray(argv) ? argv : [];
+    let rootDirArg = null;
+    let initialExtensionUuid = null;
+
+    const parseTarget = raw => {
+        if (typeof raw !== 'string')
+            return null;
+        const trimmed = raw.trim().toLowerCase();
+        if (!trimmed)
+            return null;
+        if (trimmed.endsWith(NOMON_UUID_SUFFIX)) {
+            const slugPart = trimmed.slice(0, -NOMON_UUID_SUFFIX.length);
+            return VALID_SLUG_PATTERN.test(slugPart) ? trimmed : null;
+        }
+        return VALID_SLUG_PATTERN.test(trimmed) ? `${trimmed}${NOMON_UUID_SUFFIX}` : null;
+    };
+
+    for (let i = 0; i < args.length; i++) {
+        const token = typeof args[i] === 'string' ? args[i].trim() : '';
+        if (!token)
+            continue;
+        if (token === '--') {
+            if (!rootDirArg && i + 1 < args.length && typeof args[i + 1] === 'string')
+                rootDirArg = args[i + 1].trim() || null;
+            break;
+        }
+        if (token === '--extension' || token === '-e') {
+            const value = i + 1 < args.length ? args[i + 1] : '';
+            const parsed = parseTarget(value);
+            if (parsed)
+                initialExtensionUuid = parsed;
+            i += 1;
+            continue;
+        }
+        if (token.startsWith('--extension=')) {
+            const parsed = parseTarget(token.slice('--extension='.length));
+            if (parsed)
+                initialExtensionUuid = parsed;
+            continue;
+        }
+        if (token.startsWith('-'))
+            continue;
+        if (!rootDirArg)
+            rootDirArg = token;
+    }
+
+    return {rootDirArg, initialExtensionUuid};
+}

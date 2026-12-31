@@ -238,10 +238,10 @@ describe('Touchpad - EvdevSubprocessClient', () => {
         client.dispose();
     });
 
-    test('evdevBridgeService.js and touchpad/prefs.js both compose EvdevSubprocessClient', async () => {
-        const [bridgeSrc, prefsSrc] = await Promise.all([
+    test('evdevBridgeService.js composes EvdevSubprocessClient and touchpadSettingsPage.js avoids helper subprocesses', async () => {
+        const [bridgeSrc, settingsSrc] = await Promise.all([
             readTextFile('extensions/touchpad/services/evdevBridgeService.js'),
-            readTextFile('extensions/touchpad/prefs.js'),
+            readTextFile('tools/manager/ui/settings/touchpadSettingsPage.js'),
         ]);
 
         assert(
@@ -253,12 +253,8 @@ describe('Touchpad - EvdevSubprocessClient', () => {
             'evdevBridgeService.js must delegate subprocess spawning to EvdevSubprocessClient'
         );
         assert(
-            prefsSrc.includes("import {EvdevSubprocessClient} from './services/evdevSubprocessClient.js';"),
-            'touchpad/prefs.js must import EvdevSubprocessClient'
-        );
-        assert(
-            !prefsSrc.includes('class PrefsHelperClient'),
-            'touchpad/prefs.js must remove PrefsHelperClient'
+            !settingsSrc.includes('EvdevSubprocessClient'),
+            'touchpadSettingsPage.js must remain pure UI with zero helper subprocesses'
         );
     });
 });
@@ -524,15 +520,14 @@ describe('Salah - Shared Sliding Window & Formatting/Config Single Source of Tru
             },
         });
 
-        const [serviceSrc, prefsSrc] = await Promise.all([
+        const [serviceSrc, settingsSrc] = await Promise.all([
             readTextFile('extensions/salah/services/salahStateService.js'),
-            readTextFile('extensions/salah/prefs.js'),
+            readTextFile('tools/manager/ui/settings/salahSettingsPage.js'),
         ]);
         assert(serviceSrc.includes("from '../lib/shared/salah/salahSchedule.js'"));
         assert(serviceSrc.includes("from '../logic/salahFormatLogic.js'"));
-        assert(prefsSrc.includes("from './logic/salahFormatLogic.js'"));
+        assert(settingsSrc.includes("from '../../../../shared/salah/salahCalculator.js'"));
         assert(!serviceSrc.includes('function formatLocalPrayerTime('));
-        assert(!prefsSrc.includes('function formatLocalPrayerTime('));
     });
 });
 

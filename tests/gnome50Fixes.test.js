@@ -386,9 +386,10 @@ describe('4. Workspace Indicator Style Preference (GNOME Dots vs Numbers)', () =
     });
 
     test('schema, prefs, views, extension, and CSS wire workspace-indicator-style cleanly', async () => {
-        const [schemaSrc, prefsSrc, compactSrc, wsWidgetSrc, wsSecSrc, extSrc, cssSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, helpersSrc, compactSrc, wsWidgetSrc, wsSecSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
+            readTextFile('tools/manager/ui/settings/settingsHelpers.js'),
             readTextFile('extensions/island/ui/compactView.js'),
             readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/workspaceSectionView.js'),
@@ -400,12 +401,14 @@ describe('4. Workspace Indicator Style Preference (GNOME Dots vs Numbers)', () =
             /<key name="workspace-indicator-style" type="s">[\s\S]*?<choice value="dots"\/>[\s\S]*?<choice value="numbers"\/>[\s\S]*?<default>'numbers'<\/default>/.test(schemaSrc),
             'Schema must define workspace-indicator-style with dots/numbers choices and numbers default'
         );
-        assert(prefsSrc.includes('Adw.ComboRow'), 'prefs.js must use Adw.ComboRow for workspace style');
-        assert(prefsSrc.includes("'GNOME Dots'"), 'prefs.js must expose GNOME Dots option');
-        assert(prefsSrc.includes("'Numbers'"), 'prefs.js must expose Numbers option');
-        assert(prefsSrc.includes('changed::${WORKSPACE_INDICATOR_STYLE_KEY}'),
-            'prefs.js must sync workspace-indicator-style changes bidirectionally');
-        assert(!prefsSrc.includes("bind('show-workspace-indicator'"),
+        assert(prefsSrc.includes('Adw.ComboRow'), 'islandSettingsPage.js must use Adw.ComboRow for workspace style');
+        assert(prefsSrc.includes("{id: 'dots', label: 'Dots'}"), 'islandSettingsPage.js must expose Dots option');
+        assert(prefsSrc.includes("{id: 'numbers', label: 'Numbers'}"), 'islandSettingsPage.js must expose Numbers option');
+        assert(prefsSrc.includes("bindComboRow(tracker, workspaceStyleRow, settings, 'workspace-indicator-style', WORKSPACE_INDICATOR_STYLE_OPTIONS)"),
+            'islandSettingsPage.js must bind workspace-indicator-style via bindComboRow');
+        assert(helpersSrc.includes('notify::selected') && helpersSrc.includes('changed::${key}'),
+            'settingsHelpers.js bindComboRow must sync combo selections bidirectionally');
+        assert(!prefsSrc.includes("bind('show-workspace-indicator'") && !prefsSrc.includes('changed::show-workspace-indicator'),
             'Workspace style row must remain sensitive independently of show-workspace-indicator');
 
         assert(compactSrc.includes('setWorkspaceIndicatorStyle(style)'), 'CompactView must expose setWorkspaceIndicatorStyle()');
@@ -522,17 +525,20 @@ describe('5. Quick Settings / Calendar Close-Animation Anchor Restore', () => {
 });
 
 describe('6. Icon-Only Calendar & System Header Buttons in Expanded View', () => {
-    test('ExpandedView renders Overview, Calendar, and Quick Settings as accessible icon-only buttons', async () => {
+    test('ExpandedView renders Calendar, Quick Settings, and headerExtraButtons as accessible icon-only buttons', async () => {
         const viewSrc = await readTextFile('extensions/island/ui/expandedView.js');
         const cssSrc = await readTextFile('extensions/island/stylesheet.css');
         const scenarioSrc = await readTextFile('extensions/island/test-visual-scenario.sh');
 
-        // All three header triggers use the icon-only button factory with accessible names
-        assert(viewSrc.includes("'view-grid-symbolic'"), 'ExpandedView must include Overview icon');
-        assert(viewSrc.includes("'x-office-calendar-symbolic'"), 'ExpandedView must include Calendar icon');
+        // Header triggers: clickable date opens Calendar, headerExtraButtons live in a unified capsule, Quick Settings is icon-only
+        assert(!viewSrc.includes("'view-grid-symbolic'"), 'ExpandedView should not include Overview icon in header');
+        assert(!viewSrc.includes("'document-edit-symbolic'"), 'ExpandedView should not include Edit Pill icon in header');
+        assert(!viewSrc.includes("'x-office-calendar-symbolic'"), 'ExpandedView should open Calendar via clickable date button rather than separate Calendar icon');
+        assert(viewSrc.includes('nomon-island-header-date-btn'), 'ExpandedView must wrap date label in a clickable Calendar button');
         assert(viewSrc.includes("'emblem-system-symbolic'"), 'ExpandedView must include Quick Settings / System icon');
-        assert(viewSrc.includes("'Toggle Activities Overview'"), 'Overview button must keep accessible_name');
-        assert(viewSrc.includes("'Open Calendar and Notifications'"), 'Calendar button must keep accessible_name');
+        assert(viewSrc.includes('headerExtraButtons'), 'ExpandedView must support headerExtraButtons for connectivity/power toggles');
+        assert(viewSrc.includes('nomon-island-header-capsule'), 'ExpandedView must group headerExtraButtons inside a unified header capsule');
+        assert(viewSrc.includes("'Open Calendar and Notifications'"), 'Clickable date button must keep Calendar accessible_name');
         assert(viewSrc.includes("'Open Quick Settings'"), 'Quick Settings button must keep accessible_name');
         assert(viewSrc.includes('accessible_name: accessibleName'), 'Icon action buttons must set accessible_name');
         assert(viewSrc.includes('can_focus: true'), 'Icon action buttons must remain keyboard focusable');
@@ -610,9 +616,10 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
     });
 
     test('schema, prefs, IslandShell, animator, extension, and CSS wire compact-height and 80px compact-width min', async () => {
-        const [schemaSrc, prefsSrc, geomSrc, animatorSrc, extSrc, cssSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, backupSvcSrc, geomSrc, animatorSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
+            readTextFile('tools/manager/services/settingsBackupService.js'),
             readTextFile('extensions/island/ui/islandGeometry.js'),
             readTextFile('extensions/island/ui/animator.js'),
             readTextFile('extensions/island/extension.js'),
@@ -631,17 +638,17 @@ describe('7. Slimmer Compact Pill & Safe Size Bounds (compact-height + compact-w
 
         // Preferences UI spin rows & Reset to Defaults coverage
         assert(
-            /'compact-width',\s*'Compact width \(px\)',\s*'Base width of the idle pill\.',\s*80,\s*320,\s*4/.test(prefsSrc),
-            'prefs.js must lower compact-width spin row minimum to 80'
+            /key:\s*'compact-width'[\s\S]*?title:\s*'Compact Width'[\s\S]*?lower:\s*80[\s\S]*?upper:\s*320[\s\S]*?step:\s*4/.test(prefsSrc),
+            'islandSettingsPage.js must lower compact-width spin row minimum to 80'
         );
         assert(
-            /'compact-height',\s*'Compact height \(px\)',\s*'Height of the idle pill\.',\s*26,\s*44,\s*1,\s*4/.test(prefsSrc),
-            'prefs.js must add compact-height spin row with range 26..44, step 1, page 4'
+            /key:\s*'compact-height'[\s\S]*?title:\s*'Compact Height'[\s\S]*?lower:\s*26[\s\S]*?upper:\s*44[\s\S]*?step:\s*1[\s\S]*?pageIncrement:\s*4/.test(prefsSrc),
+            'islandSettingsPage.js must add compact-height spin row with range 26..44, step 1, pageIncrement 4'
         );
         assert(prefsSrc.includes('page_increment: pageIncrement'),
-            'prefs.js _addIntSpin must wire page_increment into Gtk.Adjustment');
-        assert(prefsSrc.includes('settings.settings_schema.list_keys()') && prefsSrc.includes('settings.reset(key)'),
-            'prefs.js Reset to Defaults must dynamically reset all schema keys including compact-height');
+            'islandSettingsPage.js createIntSpinRow must wire page_increment into Gtk.Adjustment');
+        assert(backupSvcSrc.includes('schema.list_keys()') && backupSvcSrc.includes('settings.reset(key)'),
+            'settingsBackupService.js Reset to Defaults must dynamically reset all schema keys including compact-height');
 
         // IslandGeometryCalculator, IslandAnimator, extension.js wiring
         assert(!geomSrc.includes('const COMPACT_HEIGHT = 36'),

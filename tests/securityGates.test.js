@@ -223,26 +223,32 @@ describe('Dynamic Adwaita Pango Escaping Contracts', () => {
             'managerWindow.js _installRow must set use_markup: false'
         );
 
-        const filePrefsSrc = readRepoFile('extensions', 'file', 'prefs.js');
+        const bridgeSrc = readRepoFile('shared', 'prefsBridge.js');
         assert(
-            /const\s+row\s*=\s*new\s+Adw\.ActionRow\(\{\s*use_markup:\s*false,\s*\}\);\s*row\.set_title\(item\.label\);\s*row\.set_subtitle\(item\.summary\);/.test(filePrefsSrc),
-            'extensions/file/prefs.js CLI tool rows must set use_markup: false before applying dynamic title/subtitle'
+            /const\s+noticeLabel\s*=\s*new\s+Gtk\.Label\(\{[\s\S]*?use_markup:\s*false/.test(bridgeSrc),
+            'shared/prefsBridge.js noticeLabel must set use_markup: false'
         );
         assert(
-            filePrefsSrc.includes('GLib.markup_escape_text(getNautilusScriptPath(), -1)'),
-            'extensions/file/prefs.js must escape getNautilusScriptPath() with GLib.markup_escape_text before interpolating into Adw.PreferencesGroup description'
-        );
-
-        const insetPrefsSrc = readRepoFile('extensions', 'inset', 'prefs.js');
-        assert(
-            /_addShortcutRow\([^)]*\)\s*\{\s*const\s+row\s*=\s*new\s+Adw\.ActionRow\(\{[\s\S]*?use_markup:\s*false/.test(insetPrefsSrc),
-            'extensions/inset/prefs.js _addShortcutRow must set use_markup: false'
+            /new\s+Adw\.Toast\(\{[\s\S]*?use_markup:\s*false/.test(bridgeSrc),
+            'shared/prefsBridge.js dynamic Adw.Toast must set use_markup: false'
         );
 
-        const touchpadPrefsSrc = readRepoFile('extensions', 'touchpad', 'prefs.js');
+        const helpersSrc = readRepoFile('tools', 'manager', 'ui', 'settings', 'settingsHelpers.js');
         assert(
-            /const\s+liveTestRow\s*=\s*new\s+Adw\.SwitchRow\(\{[\s\S]*?use_markup:\s*false/.test(touchpadPrefsSrc),
-            'extensions/touchpad/prefs.js liveTestRow must set use_markup: false'
+            /createShortcutRecorderRow[\s\S]*?new\s+Adw\.ActionRow\(\{[\s\S]*?use_markup:\s*false/.test(helpersSrc),
+            'settingsHelpers.js createShortcutRecorderRow must set use_markup: false'
+        );
+
+        const fileSettingsSrc = readRepoFile('tools', 'manager', 'ui', 'settings', 'fileSettingsPage.js');
+        assert(
+            /use_markup:\s*false/.test(fileSettingsSrc),
+            'fileSettingsPage.js must disable Pango markup on dynamic rows'
+        );
+
+        const touchpadSettingsSrc = readRepoFile('tools', 'manager', 'ui', 'settings', 'touchpadSettingsPage.js');
+        assert(
+            /permissionsGroup[\s\S]*?use_markup:\s*false/.test(touchpadSettingsSrc),
+            'touchpadSettingsPage.js disclosure rows must set use_markup: false'
         );
     });
 });

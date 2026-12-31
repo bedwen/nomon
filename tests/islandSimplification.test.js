@@ -401,20 +401,15 @@ describe('Island Simplification: Schema, Contextual UI, 3-Tab Prefs & Shared CSS
     });
 
     test('prefs.js implements 3 Libadwaita tabs, unified Resting Mode, and collapsible Dimensions', async () => {
-        const prefsSrc = await readTextFile('extensions/island/prefs.js');
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/islandSettingsPage.js');
 
-        assert(prefsSrc.includes("title: 'Appearance'"), 'prefs.js must have an Appearance tab');
-        assert(prefsSrc.includes("title: 'Behavior'"), 'prefs.js must have a Behavior tab');
-        assert(prefsSrc.includes("title: 'Modules'"), 'prefs.js must have a Modules tab');
-        assert(prefsSrc.includes("title: 'Resting mode'"), 'Appearance tab must expose unified Resting mode ComboRow');
-        assert(prefsSrc.includes('new Adw.ExpanderRow(') && prefsSrc.includes("title: 'Dimensions &amp; Fine-Tuning'"),
-            'Appearance tab must group numeric sizing controls inside a collapsible ExpanderRow');
-        assert(!/title:\s*'[^']* & [^']*'/.test(prefsSrc),
-            'Libadwaita row/group titles must escape ampersands as &amp; for Pango markup');
-        assert(prefsSrc.includes('getAllExpandedSectionDefinitions'),
-            'Modules tab must build expanded-sections toggles from getAllExpandedSectionDefinitions');
+        assert(prefsSrc.includes("title: 'Resting Mode'"), 'islandSettingsPage.js must expose unified Resting Mode ComboRow');
+        assert(prefsSrc.includes('new Adw.ExpanderRow(') && prefsSrc.includes("title: 'Dimensions'"),
+            'islandSettingsPage.js must group numeric sizing controls inside a collapsible ExpanderRow');
+        assert(prefsSrc.includes('EXPANDED_SECTION_OPTIONS'),
+            'islandSettingsPage.js must build expanded-sections toggles from EXPANDED_SECTION_OPTIONS');
         assert(prefsSrc.includes("'expanded-sections'"),
-            'Modules tab must persist expanded-sections changes to GSettings');
+            'islandSettingsPage.js must persist expanded-sections changes to GSettings');
     });
 
     test('architectural SRP splits and shared CSS classes are wired cleanly', async () => {

@@ -509,13 +509,13 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
     test('schema defines internal dock auto-hide keys and prefs reset preserves them', async () => {
         const [schemaSrc, prefsSrc] = await Promise.all([
             readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
-            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('tools/manager/ui/settings/insetSettingsPage.js'),
         ]);
 
         assert(schemaSrc.includes('name="dock-autohide-saved" type="b"'), 'schema must define dock-autohide-saved');
         assert(schemaSrc.includes('name="dock-autohide-saved-dock-fixed" type="b"'), 'schema must define dock-autohide-saved-dock-fixed');
         assert(schemaSrc.includes('name="dock-autohide-saved-autohide" type="b"'), 'schema must define dock-autohide-saved-autohide');
-        assert(prefsSrc.includes('INTERNAL_STATE_KEY_SET'), 'prefs.js reset must preserve internal dock auto-hide state keys');
+        assert(!prefsSrc.includes('dock-autohide-saved'), 'insetSettingsPage.js must not expose internal dock auto-hide state keys');
     });
 
     test('createNegativeSchemaCache negative-caches missing schemas and supports invalidation', () => {

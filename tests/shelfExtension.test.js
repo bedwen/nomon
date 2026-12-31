@@ -1305,18 +1305,18 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         assertEqual(Boolean(meta.experimental), false);
     });
 
-    test('100% of nomon-shelf GSettings schema keys are exposed in extensions/shelf/prefs.js', () => {
+    test('100% of nomon-shelf GSettings schema keys are exposed in shelfSettingsPage.js', () => {
         const schemaXml = readRepoFile(
             'extensions',
             'shelf',
             'schemas',
             'org.gnome.shell.extensions.nomon-shelf.gschema.xml'
         );
-        const prefsSrc = readRepoFile('extensions', 'shelf', 'prefs.js');
+        const prefsSrc = readRepoFile('tools', 'manager', 'ui', 'settings', 'shelfSettingsPage.js');
         const keys = [...schemaXml.matchAll(/<key\s+name="([^"]+)"/g)].map(m => m[1]);
         assert(keys.length >= 4, 'shelf schema should define all expected keys');
         for (const key of keys)
-            assert(prefsSrc.includes(`'${key}'`), `prefs.js must expose schema key '${key}'`);
+            assert(prefsSrc.includes(`'${key}'`), `shelfSettingsPage.js must expose schema key '${key}'`);
     });
 
     test('extensions/shelf/ and extensions/island/ have zero cross-extension imports and follow GPU/DND rules', () => {
@@ -1447,14 +1447,13 @@ describe('Nomon Shelf - Metadata, Schema, Prefs & Decoupling Source Contracts', 
         assertDeepEqual(drops, [['first', 0], ['second', 2]]);
     });
 
-    test('extensions/shelf/prefs.js confirms destructive Reset with Adw.AlertDialog and cleans up signals on destroy', () => {
+    test('extensions/shelf/prefs.js thin bridge cleans up signals via ResourceTracker on destroy', () => {
         const prefsSrc = readRepoFile('extensions', 'shelf', 'prefs.js');
-        assert(prefsSrc.includes('new Adw.AlertDialog('),
-            'shelf/prefs.js must confirm destructive Reset via Adw.AlertDialog');
-        assert(prefsSrc.includes('Adw.ResponseAppearance.DESTRUCTIVE'),
-            'shelf/prefs.js must mark Reset response as DESTRUCTIVE');
-        assert(prefsSrc.includes("window.connect('destroy'"),
-            'shelf/prefs.js must disconnect GSettings signal IDs on window destroy');
+        const bridgeSrc = readRepoFile('shared', 'prefsBridge.js');
+        assert(prefsSrc.includes('fillManagerBridgePreferencesWindow('),
+            'shelf/prefs.js must delegate to fillManagerBridgePreferencesWindow');
+        assert(bridgeSrc.includes("tracker.connect(window, 'destroy'") && bridgeSrc.includes('tracker.dispose()'),
+            'prefsBridge.js must dispose ResourceTracker on window destroy');
     });
 
     test('ShelfDbusService enforces local shell sender verification and rate limits on ActivateItemAsync and OpenPreferencesAsync', async () => {
@@ -2823,14 +2822,14 @@ describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
         }
     });
 
-    test('Shelf schema and prefs.js expose auto-expire-minutes with default 0 and expected options', () => {
+    test('Shelf schema and shelfSettingsPage.js expose auto-expire-minutes with default 0 and expected options', () => {
         const schemaXml = readRepoFile(
             'extensions',
             'shelf',
             'schemas',
             'org.gnome.shell.extensions.nomon-shelf.gschema.xml'
         );
-        const prefsSrc = readRepoFile('extensions', 'shelf', 'prefs.js');
+        const prefsSrc = readRepoFile('tools', 'manager', 'ui', 'settings', 'shelfSettingsPage.js');
 
         assert(
             /<key\s+name="auto-expire-minutes"\s+type="i">[\s\S]*?<default>0<\/default>/.test(schemaXml),
@@ -2843,7 +2842,7 @@ describe('Nomon Shelf - Optional Unpinned Auto-Expiration (TTL)', () => {
             prefsSrc.includes("label: '15 min'") &&
             prefsSrc.includes("label: '1 hour'") &&
             prefsSrc.includes("label: '24 hours'"),
-            'prefs.js must expose Auto-expire unpinned items with Off, 15 min, 1 hour, and 24 hours options'
+            'shelfSettingsPage.js must expose Auto-expire unpinned items with Off, 15 min, 1 hour, and 24 hours options'
         );
     });
 });

@@ -612,7 +612,7 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/services/pillSettingsCoordinator.js'),
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
             readTextFile('extensions/island/stylesheet.css'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
@@ -646,8 +646,7 @@ describe('Workspace Switcher - Layer 1/2/3 Integration & Accessibility Contracts
         assert(extSrc.includes('shell?.cancelHoverTimers()'), 'extension.js must cancel hover timers before compact control callbacks');
         assert(schemaSrc.includes('name="show-workspace-indicator"'), 'Schema must define show-workspace-indicator');
         assert(schemaSrc.includes('name="workspace-scroll-switch"'), 'Schema must define workspace-scroll-switch');
-        assert(prefsSrc.includes("'show-workspace-indicator'"), 'prefs.js must expose show-workspace-indicator toggle');
-        assert(prefsSrc.includes("'workspace-scroll-switch'"), 'prefs.js must expose workspace-scroll-switch toggle');
+        assert(prefsSrc.includes("'workspace-scroll-switch'"), 'islandSettingsPage.js must expose workspace-scroll-switch toggle');
         assert(cssSrc.includes('.nomon-island-workspace-badge'), 'stylesheet.css must style compact workspace badge');
         assert(cssSrc.includes('.nomon-island-workspace-scroll'), 'stylesheet.css must style workspace horizontal ScrollView');
         assert(cssSrc.includes('.nomon-island-workspace-pill-active'), 'stylesheet.css must style active workspace pill');

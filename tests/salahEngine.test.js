@@ -901,11 +901,11 @@ describe('Prayer Engine: Hijri Calendar & Reminder Logic', () => {
         assert(scenario.includes('location-configured'), 'Expected location-configured check');
     });
 
-    test('salah prefs.js guards autoConfigure while resetting settings to defaults', async () => {
-        const prefsSrc = await readTextFile('extensions/salah/prefs.js');
+    test('salahSettingsPage.js updates coordinates explicitly inside syncingCoords try/finally guard', async () => {
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/salahSettingsPage.js');
         assert(
-            prefsSrc.includes('isResetting') && prefsSrc.includes('finally'),
-            'Expected isResetting try/finally guard around settings.reset loop in extensions/salah/prefs.js'
+            prefsSrc.includes('syncingCoords') && prefsSrc.includes('finally'),
+            'Expected syncingCoords try/finally guard in tools/manager/ui/settings/salahSettingsPage.js'
         );
     });
 });
@@ -1223,13 +1223,13 @@ describe('Salah Extension: Coordinate Validation & Preferences Live Preview', ()
         assertEqual(formatCoordinateText(NaN), '0.0000');
     });
 
-    test('prefs.js uses validated EntryRows with Apply button and renders live prayer preview', async () => {
-        const prefsSrc = await readTextFile('extensions/salah/prefs.js');
+    test('salahSettingsPage.js uses validated EntryRows with Apply button and renders live prayer preview', async () => {
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/salahSettingsPage.js');
         assert(prefsSrc.includes('new Adw.EntryRow'), 'Expected Adw.EntryRow for coordinate entry');
-        assert(prefsSrc.includes('validateCoordinatePair'), 'Expected validateCoordinatePair in prefs.js');
+        assert(prefsSrc.includes('validateCoordinatePair'), 'Expected validateCoordinatePair in salahSettingsPage.js');
         assert(prefsSrc.includes('commitCoordinates'), 'Expected explicit coordinate commit handler');
-        assert(prefsSrc.includes('calculateSalahTimes'), 'Expected live prayer calculation in prefs.js');
-        assert(prefsSrc.includes('org.gnome.desktop.interface'), 'Expected clock-format observation in prefs.js');
+        assert(prefsSrc.includes('calculateSalahTimes'), 'Expected live prayer calculation in salahSettingsPage.js');
+        assert(prefsSrc.includes('org.gnome.desktop.interface'), 'Expected clock-format observation in salahSettingsPage.js');
     });
 });
 

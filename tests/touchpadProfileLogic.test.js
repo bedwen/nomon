@@ -311,9 +311,8 @@ describe('Nomon Touchpad - Per-Application WM_CLASS Profiles', () => {
         );
 
         assert(
-            prefsSrc.includes('createAppProfilesGroup') &&
-            prefsSrc.includes("'app-profiles'"),
-            'prefs.js must wire createAppProfilesGroup and include app-profiles in RESET_KEYS'
+            prefsSrc.includes('fillManagerBridgePreferencesWindow('),
+            'touchpad/prefs.js must delegate to fillManagerBridgePreferencesWindow'
         );
 
         assert(

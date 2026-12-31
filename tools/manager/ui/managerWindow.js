@@ -564,6 +564,36 @@ export class NomonManagerWindow {
         this._callbacks?.onHubChanged?.(hubId);
     }
 
+    /**
+     * Switches to the Extensions hub, selects the requested extension when
+     * provided, and opens its embedded Settings view directly.
+     *
+     * @param {string|null} [uuid=null]
+     * @returns {boolean}
+     */
+    openExtensionSettings(uuid = null) {
+        this.setActiveHub('extensions');
+        if (uuid) {
+            const exists = this._extensions.some(ext => ext.uuid === uuid);
+            if (!exists)
+                return false;
+            this._selectedUuid = uuid;
+            this._callbacks?.onSelectExtension?.(uuid);
+            this._reconcileSidebarRows();
+        }
+        const ext = this._getSelectedExtension();
+        if (!ext || !hasEmbeddedSettingsPage(ext.uuid))
+            return false;
+        this._detailViewMode = 'settings';
+        if (this._settingsModeBtn && !this._settingsModeBtn.active)
+            this._settingsModeBtn.active = true;
+        this._mountEmbeddedSettingsPage(ext);
+        this._detailStack?.set_visible_child_name('settings');
+        if (this._splitView?.collapsed)
+            this._splitView.show_content = true;
+        return true;
+    }
+
     getActiveHub() {
         if (this._hubStack?.get_visible_child_name)
             return this._hubStack.get_visible_child_name() || this._activeHub;

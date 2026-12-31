@@ -386,36 +386,26 @@ describe('Wave C - Architecture, Single-Source-of-Truth & Modularity Contracts',
 
         const [logicSrc, prefsSrc] = await Promise.all([
             readTextFile('extensions/island/logic/pillCustomizationLogic.js'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
         ]);
 
         assert(!/from\s+['"]gi:\/\//.test(logicSrc), 'logic/pillCustomizationLogic.js must not import gi://');
         assert(!/from\s+['"]\.\.\/ui\//.test(logicSrc), 'logic/pillCustomizationLogic.js must not import ../ui/');
         assert(!/from\s+['"]\.\.\/services\//.test(logicSrc), 'logic/pillCustomizationLogic.js must not import ../services/');
 
-        assert(!prefsSrc.includes('PILL_ITEM_LABELS'), 'prefs.js must not duplicate PILL_ITEM_LABELS');
+        assert(!prefsSrc.includes('PILL_ITEM_LABELS'), 'islandSettingsPage.js must not duplicate PILL_ITEM_LABELS');
         assert(
-            prefsSrc.includes("from './logic/pillCustomizationLogic.js'"),
-            'prefs.js must import canonical pill item metadata from ./logic/pillCustomizationLogic.js'
+            prefsSrc.includes("from '../../logic/pillCustomizationModel.js'"),
+            'islandSettingsPage.js must reuse canonical pill customization model'
         );
         assert(!prefsSrc.includes('gi://St') && !prefsSrc.includes('gi://Clutter'),
-            'prefs.js must remain free of GNOME Shell St/Clutter imports');
-        assert(prefsSrc.includes('_bindPillToggleConstraints('),
-            'prefs.js must synchronize show-workspace-indicator and show-system-stats with pill-items constraints');
-        assert(prefsSrc.includes('canAddPillItem(') && prefsSrc.includes('canRemovePillItem('),
-            'prefs.js must enforce 6-item cap and 1-item floor sensitivity on pill toggle switches');
-        assert(
-            /settings\.bind\(\s*'micro-pill-mode',\s*expandOnHoverRow,\s*'sensitive',\s*Gio\.SettingsBindFlags\.GET\s*\|\s*Gio\.SettingsBindFlags\.INVERT_BOOLEAN\s*\)/.test(prefsSrc),
-            'prefs.js must dim expand-on-hover when micro-pill-mode is active'
-        );
-        assert(
-            /settings\.bind\(\s*'top-hugging-mode',\s*compactHeightRow,\s*'sensitive',\s*Gio\.SettingsBindFlags\.GET\s*\|\s*Gio\.SettingsBindFlags\.INVERT_BOOLEAN\s*\)/.test(prefsSrc),
-            'prefs.js must dim compact-height when top-hugging-mode is active'
-        );
-        assert(
-            prefsSrc.includes('When disabled, scrolling adjusts system volume.'),
-            'prefs.js must clarify scroll-wheel fallback to volume control in workspace-scroll-switch subtitle'
-        );
+            'islandSettingsPage.js must remain free of GNOME Shell St/Clutter imports');
+        assert(prefsSrc.includes("tracker.connect(settings, 'changed::micro-pill-mode'"),
+            'islandSettingsPage.js must dim expand-on-hover when micro-pill-mode is active');
+        assert(prefsSrc.includes("tracker.connect(settings, 'changed::top-hugging-mode'"),
+            'islandSettingsPage.js must dim compact-height when top-hugging-mode is active');
+        assert(prefsSrc.includes("'workspace-scroll-switch'"),
+            'islandSettingsPage.js must expose workspace-scroll-switch');
     });
 
     test('PillDragController and WorkspaceIndicatorWidget extract duplicated mechanics cleanly', async () => {

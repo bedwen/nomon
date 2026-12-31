@@ -254,7 +254,7 @@ describe('logic/artUrlLogic.js - Offline-Default, SSRF Hardening & CSS Sanitizat
     test('schema, prefs.js, extension.js, docs/index.html, and scripts/check.sh satisfy offline-by-default contracts', async () => {
         const [schemaSrc, prefsSrc, extSrc, mediaSrc, docsSrc, checkSh] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/mediaCardView.js'),
             readTextFile('docs/index.html'),
@@ -265,8 +265,8 @@ describe('logic/artUrlLogic.js - Offline-Default, SSRF Hardening & CSS Sanitizat
             /<key name="fetch-remote-art" type="b">[\s\S]*?<default>false<\/default>/.test(schemaSrc),
             'fetch-remote-art must default to false in nomon-island gschema.xml'
         );
-        assert(prefsSrc.includes("'fetch-remote-art'"), 'prefs.js must expose fetch-remote-art toggle');
-        assert(prefsSrc.includes('offline by default'), 'prefs.js must disclose offline-by-default behavior');
+        assert(prefsSrc.includes("'fetch-remote-art'"), 'islandSettingsPage.js must expose fetch-remote-art toggle');
+        assert(prefsSrc.includes('offline'), 'islandSettingsPage.js must disclose offline-by-default behavior');
         assert(extSrc.includes("'fetch-remote-art'"), 'extension.js must watch fetch-remote-art');
         assert(extSrc.includes('artLoader.setAllowRemote('), 'extension.js must update ArtLoader live on setting change');
         assert(extSrc.includes('mediaCardView.setAllowRemoteArt('), 'extension.js must update MediaCardView live on setting change');

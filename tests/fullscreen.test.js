@@ -945,7 +945,7 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     test('expand-on-hover defaults to false, stays opt-in in prefs, and never expands during fullscreen edge-reveal', async () => {
         const [schemaSrc, prefsSrc, interactSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
             readTextFile('extensions/island/ui/islandInteractionController.js'),
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
@@ -955,7 +955,7 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'expand-on-hover must default to false in gschema.xml'
         );
         assert(prefsSrc.includes("'expand-on-hover'"),
-            'prefs.js must keep the expand-on-hover opt-in toggle');
+            'islandSettingsPage.js must keep the expand-on-hover opt-in toggle');
         assert(interactSrc.includes('inFullscreen: this._reveal.fullscreenState.effectiveFullscreenHiding'),
             'IslandInteractionController must pass fullscreen hiding state to canHoverExpand()');
         assert(interactSrc.includes('fullscreenPeek: this._reveal.fullscreenState.isRevealed'),
@@ -1004,7 +1004,7 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
     test('always-visible fullscreen clarity, slim top-hugging mode, and zero-struts contracts are wired end-to-end', async () => {
         const [schemaSrc, prefsSrc, extSrc, shellSrc, geomSrc, barrierSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
             readTextFile('extensions/island/ui/islandGeometry.js'),
@@ -1022,13 +1022,11 @@ describe('Island Fullscreen, Menu Anchoring & Workspace Scrollbar Contracts', ()
             'top-hugging-mode must default to false in gschema.xml'
         );
 
-        // Prefs clarity & top-margin dimming
+        // Embedded Manager settings page clarity & top-margin dimming
         assert(prefsSrc.includes("'top-hugging-mode'"),
-            'prefs.js must expose top-hugging-mode switch row');
-        assert(prefsSrc.includes('Gio.SettingsBindFlags.INVERT_BOOLEAN'),
-            'prefs.js must dim top-margin spin row when top-hugging-mode is enabled');
-        assert(prefsSrc.includes('always visible above fullscreen windows without reserving workspace space'),
-            'prefs.js must clarify always-visible fullscreen behavior without reserving workspace space');
+            'islandSettingsPage.js must expose top-hugging-mode');
+        assert(prefsSrc.includes("'changed::top-hugging-mode'"),
+            'islandSettingsPage.js must update top-margin sensitivity on top-hugging-mode changes');
 
         // Extension watcher & IslandGeometryCalculator wiring
         assert(extSrc.includes("'top-hugging-mode'"),

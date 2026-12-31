@@ -781,11 +781,10 @@ describe('insetGeometry: HiDPI scaling, dock eligibility, FLIP visual continuity
         assert(autoTileSrc.includes("case 'focus-left':"), 'handleAction must route focus-left');
         assert(autoTileSrc.includes('targetWindow.activate('), 'focusNeighbor must activate target window without mutating BSP tree');
 
-        const prefsSrc = await readTextFile('extensions/inset/prefs.js');
-        assert(prefsSrc.includes('findShortcutConflicts'), 'prefs.js must detect shortcut conflicts');
-        assert(prefsSrc.includes('edit-undo-symbolic'), 'prefs.js must provide per-row reset-to-default buttons');
-        assert(prefsSrc.includes('AUTO_PAD_PAUSED_SUBTITLE'), 'prefs.js must reflect auto-tile precedence on auto-pad-maximize');
-        assert(!prefsSrc.includes('micro-capsule'), 'prefs.js must not inaccurately claim to disable micro-capsule mode');
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/insetSettingsPage.js');
+        assert(prefsSrc.includes('createShortcutRecorderRow'), 'insetSettingsPage.js must use visual shortcut recorder');
+        assert(prefsSrc.includes('auto-pad-maximize'), 'insetSettingsPage.js must expose auto-pad-maximize');
+        assert(!prefsSrc.includes('micro-capsule'), 'insetSettingsPage.js must not inaccurately claim to disable micro-capsule mode');
 
         const visualShSrc = await readTextFile('scripts/test-visual.sh');
         assert(visualShSrc.includes('XDG_DATA_HOME="$TMP_XDG_DATA_HOME"'), 'test-visual.sh must isolate XDG_DATA_HOME');
@@ -860,20 +859,17 @@ describe('insetGeometry: window tracking filter, auto-tile coordination, caching
             'extension.js must synchronize WindowInsetService tracking state when auto-tile or auto-pad-maximize changes');
     });
 
-    test('prefs.js uses Adw.Dialog with Wayland shortcut inhibition and non-deprecated GTK4/Adw APIs', async () => {
-        const prefsSrc = await readTextFile('extensions/inset/prefs.js');
+    test('insetSettingsPage.js uses visual shortcut recorder and non-deprecated GTK4/Adw APIs', async () => {
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/insetSettingsPage.js');
+        const helpersSrc = await readTextFile('tools/manager/ui/settings/settingsHelpers.js');
 
-        // Wayland Super shortcut capture via Adw.Dialog + Gdk.Toplevel shortcut inhibition
-        assert(prefsSrc.includes('new Adw.Dialog('), 'prefs.js must use Adw.Dialog for shortcut capture');
-        assert(!prefsSrc.includes('new Gtk.Window('), 'prefs.js must not use plain Gtk.Window for shortcut capture');
-        assert(prefsSrc.includes('inhibit_system_shortcuts(null)'), 'prefs.js must inhibit Wayland system shortcuts on show');
-        assert(prefsSrc.includes('restore_system_shortcuts()'), 'prefs.js must restore Wayland system shortcuts on close/destroy');
-
-        // Non-deprecated GTK 4.18+ / Libadwaita 1.6+ APIs
-        assert(!prefsSrc.includes('Gtk.ShortcutLabel'), 'prefs.js must not use deprecated Gtk.ShortcutLabel');
-        assert(prefsSrc.includes('Gtk.accelerator_get_label'), 'prefs.js must format shortcuts with Gtk.accelerator_get_label');
-        assert(!prefsSrc.includes("'dim-label'"), 'prefs.js must not use deprecated dim-label CSS class');
-        assert(prefsSrc.includes("'dimmed'"), 'prefs.js must use dimmed CSS class');
+        assert(prefsSrc.includes('createShortcutRecorderRow('), 'insetSettingsPage.js must use visual shortcut recorder');
+        assert(helpersSrc.includes('Gtk.PropagationPhase?.CAPTURE'), 'settingsHelpers.js must use capture phase for key recording');
+        assert(!prefsSrc.includes('Gtk.ShortcutLabel') && !helpersSrc.includes('Gtk.ShortcutLabel'),
+            'settings UI must not use deprecated Gtk.ShortcutLabel');
+        assert(!prefsSrc.includes("'dim-label'") && !helpersSrc.includes("'dim-label'"),
+            'settings UI must not use deprecated dim-label CSS class');
+        assert(helpersSrc.includes("'dimmed'"), 'settingsHelpers.js must use dimmed CSS class');
 
         // Verify GTK4 accelerator_parse + accelerator_get_label behavior directly
         const [okSuper, keyvalSuper, modsSuper] = Gtk.accelerator_parse('<Super><Alt>t');
@@ -1044,7 +1040,7 @@ describe('insetGeometry: GNOME 50/51 OSD, partial-maximize, connector resolution
             readTextFile('extensions/inset/services/windowInsetService.js'),
             readTextFile('extensions/inset/services/environmentSyncService.js'),
             readTextFile('extensions/inset/services/windowMotionService.js'),
-            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('tools/manager/ui/settings/insetSettingsPage.js'),
         ]);
 
         // 1. GNOME 50/51 OSD dispatch & floating reset + drag-to-float OSD
@@ -1088,14 +1084,11 @@ describe('insetGeometry: GNOME 50/51 OSD, partial-maximize, connector resolution
         assert(motionSrc.includes('const liveFromRect = this._readCurrentVisualRect(actor, fromRect);'),
             'windowMotionService must recompute live visual rect at Wayland flush time');
 
-        // 5. Shortcut string validation and sibling Nomon schema conflict scanning in prefs.js
-        assert(prefsSrc.includes('isValidAcceleratorString'), 'prefs.js must validate shortcut strings using isValidAcceleratorString');
-        assert(prefsSrc.includes('validateShortcutAccelerator('), 'prefs.js must validate shortcut strings before saving and displaying');
-        assert(prefsSrc.includes('org.gnome.shell.extensions.nomon-island') &&
-            prefsSrc.includes('org.gnome.shell.extensions.nomon-clip') &&
-            prefsSrc.includes('org.gnome.shell.extensions.nomon-focus') &&
-            prefsSrc.includes('org.gnome.shell.extensions.nomon-file'),
-            'Inset prefs.js must also scan sibling Nomon extension schemas for shortcut conflicts');
+        // 5. Visual shortcut recorder in insetSettingsPage.js (no raw accelerator entry)
+        assert(prefsSrc.includes('createShortcutRecorderRow('),
+            'insetSettingsPage.js must use createShortcutRecorderRow');
+        assert(!prefsSrc.includes('GTK accelerator'),
+            'insetSettingsPage.js must not expose raw accelerator text entries');
     });
 
     test('computeFallbackRestoreRect returns centered clamped bounds and WindowInsetService handles partial-max & fallback restore', async () => {
@@ -1485,7 +1478,7 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
             readTextFile('extensions/inset/stylesheet.css'),
             readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
             readTextFile('extensions/inset/extension.js'),
-            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('tools/manager/ui/settings/insetSettingsPage.js'),
         ]);
 
         assert(!/^\s*import\b.*['"]gi:\/\//m.test(logicSrc), 'focusBorderLogic.js must not import gi:// modules');

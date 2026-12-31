@@ -331,7 +331,7 @@ describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
     test('schema, prefs, MicroCapsuleView, IslandShell, extension, CSS, and visual scenario wire micro-pill-mode cleanly', async () => {
         const [schemaSrc, prefsSrc, microSrc, wsWidgetSrc, shellSrc, geomSrc, revealSrc, extSrc, cssSrc, visualSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
             readTextFile('extensions/island/ui/microCapsuleView.js'),
             readTextFile('extensions/island/ui/workspaceIndicatorWidget.js'),
             readTextFile('extensions/island/ui/islandShell.js'),
@@ -348,9 +348,9 @@ describe('Micro-Capsule Mode - End-to-End Integration Contracts', () => {
             'micro-pill-mode must default to false in gschema.xml'
         );
 
-        // Preferences switch row
+        // Embedded Manager settings control
         assert(prefsSrc.includes("'micro-pill-mode'"),
-            'prefs.js must expose a switch row for micro-pill-mode');
+            'islandSettingsPage.js must expose micro-pill-mode');
 
         // Dedicated MicroCapsuleView uses shared WorkspaceIndicatorWidget, status priority, disposed guards, and accessible_name
         assert(microSrc.includes('WorkspaceIndicatorWidget') && wsWidgetSrc.includes('computeCompactDotWindow('),

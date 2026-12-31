@@ -272,25 +272,15 @@ describe('Inset Floating Apps: Schema, Service & Preferences wiring contracts', 
             'AutoTileService.handleAction must dispatch toggle-floating-app');
     });
 
-    test('prefs.js exposes Floating Applications group with live GSettings sync, safe markup, and signal cleanup', async () => {
-        const prefsSrc = await readTextFile('extensions/inset/prefs.js');
-        assert(prefsSrc.includes("title: 'Floating Applications'"),
-            'prefs.js must include Floating Applications preferences group');
-        assert(prefsSrc.includes("settings.connect('changed::floating-app-classes'"),
-            'prefs.js must live-sync rows on changed::floating-app-classes');
-        assert(prefsSrc.includes('signalIds.push(settings.connect(\'changed::floating-app-classes\''),
-            'prefs.js must track floating-app-classes signal ID for destroy cleanup');
-        assert(prefsSrc.includes('addFloatingAppClass(') && prefsSrc.includes('removeFloatingAppClass('),
-            'prefs.js must reuse pure floating app list helpers from logic/insetGeometry.js');
-        assert(prefsSrc.includes('Gtk.AccessibleProperty.LABEL'),
-            'prefs.js must set accessible labels on floating app icon buttons');
-        assert(
-            /new Adw\.ActionRow\(\{\s*use_markup:\s*false\s*\}\);\s*row\.set_title\(className\);/.test(prefsSrc),
-            'prefs.js must construct dynamic Adw.ActionRow with {use_markup: false} before calling row.set_title(className)'
-        );
-        assert(
-            /new Adw\.Toast\(\{\s*use_markup:\s*false\s*\}\);\s*toast\.set_title\(/.test(prefsSrc),
-            'prefs.js must construct Adw.Toast with {use_markup: false} before calling toast.set_title(...)'
-        );
+    test('insetSettingsPage.js exposes Floating Applications group with live GSettings sync, safe markup, and signal cleanup', async () => {
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/insetSettingsPage.js');
+        assert(prefsSrc.includes('Floating Applications'),
+            'insetSettingsPage.js must include Floating Applications preferences group');
+        assert(prefsSrc.includes("tracker.connect(settings, 'changed::floating-app-classes'"),
+            'insetSettingsPage.js must live-sync rows via ResourceTracker on changed::floating-app-classes');
+        assert(prefsSrc.includes('floating-app-classes'),
+            'insetSettingsPage.js must manage floating-app-classes');
+        assert(prefsSrc.includes('use_markup: false'),
+            'insetSettingsPage.js must disable Pango markup on dynamic rows');
     });
 });

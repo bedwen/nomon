@@ -887,7 +887,7 @@ describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error su
         const [serviceSrc, extSrc, prefsSrc, schemaSrc] = await Promise.all([
             readTextFile('extensions/clip/services/virtualPasteService.js'),
             readTextFile('extensions/clip/extension.js'),
-            readTextFile('extensions/clip/prefs.js'),
+            readTextFile('tools/manager/ui/settings/clipSettingsPage.js'),
             readTextFile('extensions/clip/schemas/org.gnome.shell.extensions.nomon-clip.gschema.xml'),
         ]);
 
@@ -1126,15 +1126,14 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
             false
         );
 
-        const prefsSrc = await readTextFile('extensions/clip/prefs.js');
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/clipSettingsPage.js');
         assert(
-            prefsSrc.includes('validateAccelerator(') && prefsSrc.includes('Gtk.accelerator_parse('),
-            'prefs.js must validate shortcut input using validateAccelerator and Gtk.accelerator_parse'
+            prefsSrc.includes('createShortcutRecorderRow(') && prefsSrc.includes("'toggle-clip-shortcut'"),
+            'clipSettingsPage.js must use visual shortcut recorder for toggle-clip-shortcut'
         );
         assert(
-            prefsSrc.includes("shortcutRow.add_css_class('error')") &&
-            prefsSrc.includes("shortcutRow.remove_css_class('error')"),
-            'prefs.js must surface invalid shortcut feedback via error CSS class and toast'
+            !prefsSrc.includes('GTK accelerator'),
+            'clipSettingsPage.js must not use raw accelerator text entry fields'
         );
     });
 

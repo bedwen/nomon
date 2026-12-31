@@ -1,0 +1,210 @@
+/**
+ * tools/manager/ui/settings/shelfSettingsPage.js
+ *
+ * Embedded GTK 4 / Libadwaita settings page for Nomon Shelf in Nomon Manager.
+ * Bound strictly to existing GSettings keys on `org.gnome.shell.extensions.nomon-shelf`
+ * (and reads `toggle-shelf-shortcut` from `org.gnome.shell.extensions.nomon-island`
+ * via the injected `onGetExtensionSettings` callback).
+ *
+ * Pure UI layer: zero ../services/ imports, zero synchronous I/O, zero raw
+ * accelerator text entry fields, all signals tracked via ResourceTracker.
+ */
+
+import Adw from 'gi://Adw?version=1';
+import Gtk from 'gi://Gtk?version=4.0';
+
+import {
+    bindComboRow,
+    bindSpinRow,
+    bindSwitchRow,
+    createShortcutRecorderRow,
+    createUnavailableSettingsPage,
+    safeGetInt,
+} from './settingsHelpers.js';
+
+const PAGE_TITLE = 'Nomon Shelf Settings';
+
+const OVERFLOW_OPTIONS = [
+    {id: 'fifo', label: 'Replace oldest unpinned item (FIFO)'},
+    {id: 'reject', label: 'Reject drop when full'},
+];
+
+const AUTO_EXPIRE_OPTIONS = [
+    {minutes: 0, label: 'Off'},
+    {minutes: 15, label: '15 min'},
+    {minutes: 60, label: '1 hour'},
+    {minutes: 1440, label: '24 hours'},
+];
+
+/**
+ * Builds the embedded Libadwaita preferences page for `org.gnome.shell.extensions.nomon-shelf`.
+ *
+ * @param {object} options
+ * @param {object|null} [options.extension]
+ * @param {object|null} [options.settings]
+ * @param {import('../../../../shared/lifecycle.js').ResourceTracker} options.tracker
+ * @param {object} [options.callbacks={}]
+ * @returns {{widget: Adw.PreferencesPage|Adw.StatusPage, title: string}}
+ */
+export function buildShelfSettingsPage({extension, settings, tracker, callbacks = {}} = {}) {
+    if (!settings) {
+        return {
+            widget: createUnavailableSettingsPage(extension?.name || 'Nomon Shelf'),
+            title: PAGE_TITLE,
+        };
+    }
+
+    const page = new Adw.PreferencesPage({
+        title: PAGE_TITLE,
+        icon_name: 'folder-drag-accept-symbolic',
+    });
+
+    // 1. Capacity & Overflow
+    const capacityGroup = new Adw.PreferencesGroup({
+        title: 'Capacity &amp; Overflow',
+        description: 'Configure how many staging slots appear and how full-shelf drops behave.',
+    });
+
+    const slotCountRow = new Adw.SpinRow({
+        title: 'Staging Slots',
+        subtitle: 'Number of slots available when dropping items onto Nomon Island (3 to 8).',
+        use_markup: false,
+        digits: 0,
+        adjustment: new Gtk.Adjustment({
+            lower: 3,
+            upper: 8,
+            step_increment: 1,
+            page_increment: 1,
+            value: safeGetInt(settings, 'slot-count', 5),
+        }),
+    });
+    bindSpinRow(tracker, slotCountRow, settings, 'slot-count');
+    capacityGroup.add(slotCountRow);
+
+    const overflowRow = new Adw.ComboRow({
+        title: 'When Shelf Is Full',
+        subtitle: 'Choose whether new drops replace the oldest unpinned item or are rejected.',
+        use_markup: false,
+    });
+    bindComboRow(tracker, overflowRow, settings, 'overflow-policy', OVERFLOW_OPTIONS);
+    capacityGroup.add(overflowRow);
+    page.add(capacityGroup);
+
+    // 2. Drag-Out & Offline Storage
+    const behaviorGroup = new Adw.PreferencesGroup({
+        title: 'Drag-Out &amp; Offline Storage',
+        description: 'All staged items stay strictly offline with owner-only local permissions.',
+    });
+
+    const removeOnDragOutRow = new Adw.SwitchRow({
+        title: 'Remove Item on Drag-Out',
+        subtitle: 'Clear unpinned slots after dragging out to another app. Holding Shift always copies.',
+        use_markup: false,
+    });
+    bindSwitchRow(tracker, removeOnDragOutRow, settings, 'remove-on-drag-out');
+    behaviorGroup.add(removeOnDragOutRow);
+
+    const maxImageRow = new Adw.SpinRow({
+        title: 'Maximum Cached Image Size (MB)',
+        subtitle: 'Upper byte limit for locally cached PNG and JPEG image drops (1 to 25 MB).',
+        use_markup: false,
+        digits: 0,
+        adjustment: new Gtk.Adjustment({
+            lower: 1,
+            upper: 25,
+            step_increment: 1,
+            page_increment: 5,
+            value: safeGetInt(settings, 'max-image-size-mb', 10),
+        }),
+    });
+    bindSpinRow(tracker, maxImageRow, settings, 'max-image-size-mb');
+    behaviorGroup.add(maxImageRow);
+
+    const persistRow = new Adw.SwitchRow({
+        title: 'Persist Items Across Sessions',
+        subtitle: 'Save staged items locally in owner-only storage so they survive logouts.',
+        use_markup: false,
+    });
+    bindSwitchRow(tracker, persistRow, settings, 'persist-items');
+    behaviorGroup.add(persistRow);
+
+    const autoExpireRow = new Adw.ComboRow({
+        title: 'Auto-expire unpinned items',
+        subtitle: 'Automatically clear unpinned items after the selected time. Pinned items are never expired.',
+        use_markup: false,
+        model: Gtk.StringList.new(AUTO_EXPIRE_OPTIONS.map(o => o.label)),
+    });
+    let syncingExpire = false;
+    const syncAutoExpireFromSettings = () => {
+        syncingExpire = true;
+        try {
+            const current = safeGetInt(settings, 'auto-expire-minutes', 0);
+            const idx = Math.max(0, AUTO_EXPIRE_OPTIONS.findIndex(o => o.minutes === current));
+            if (typeof autoExpireRow.set_selected === 'function')
+                autoExpireRow.set_selected(idx);
+            else
+                autoExpireRow.selected = idx;
+        } finally {
+            syncingExpire = false;
+        }
+    };
+    syncAutoExpireFromSettings();
+    tracker.connect(autoExpireRow, 'notify::selected', () => {
+        if (syncingExpire)
+            return;
+        const idx = typeof autoExpireRow.get_selected === 'function'
+            ? autoExpireRow.get_selected()
+            : autoExpireRow.selected;
+        const opt = AUTO_EXPIRE_OPTIONS[idx];
+        if (opt && safeGetInt(settings, 'auto-expire-minutes', 0) !== opt.minutes)
+            settings.set_int?.('auto-expire-minutes', opt.minutes);
+    });
+    if (typeof settings.connect === 'function') {
+        tracker.connect(settings, 'changed::auto-expire-minutes', () => {
+            if (!tracker.disposed)
+                syncAutoExpireFromSettings();
+        });
+    }
+    behaviorGroup.add(autoExpireRow);
+    page.add(behaviorGroup);
+
+    // 3. Keyboard Shortcut (owned visually by Shelf; stored on Nomon Island schema)
+    const shortcutGroup = new Adw.PreferencesGroup({
+        title: 'Keyboard Shortcut',
+        description: 'Click the shortcut button to record a new key combination (Esc cancels, Backspace clears).',
+    });
+
+    const islandSettings = callbacks?.onGetExtensionSettings?.({uuid: 'island@nomon.local'}) ?? null;
+    const hasIslandShelfKey = Boolean(
+        islandSettings &&
+        (
+            typeof islandSettings.settings_schema?.has_key !== 'function' ||
+            islandSettings.settings_schema.has_key('toggle-shelf-shortcut')
+        )
+    );
+
+    if (hasIslandShelfKey) {
+        shortcutGroup.add(createShortcutRecorderRow({
+            tracker,
+            title: 'Toggle Nomon Shelf',
+            subtitle: 'Global shortcut to open or close the floating Nomon Shelf drawer beneath the pill.',
+            settings: islandSettings,
+            key: 'toggle-shelf-shortcut',
+            defaultBinding: '<Super><Alt>s',
+            onShortcutChanged: callbacks?.onShortcutChanged ?? null,
+        }));
+    } else {
+        shortcutGroup.add(new Adw.ActionRow({
+            title: 'Toggle Nomon Shelf',
+            subtitle: 'Install Nomon Island to configure the global Shelf drawer shortcut.',
+            use_markup: false,
+        }));
+    }
+
+    page.add(shortcutGroup);
+
+    return {
+        widget: page,
+        title: PAGE_TITLE,
+    };
+}

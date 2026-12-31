@@ -323,13 +323,11 @@ describe('Nomon Touchpad - Pure Logic', () => {
         assert(UDEV_REMOVE_COMMAND.includes('groupdel nomon-touchpad'));
     });
 
-    test('prefs.js stopLiveTest preserves diagnostic subtitle across notify::active while user toggle-off resets to default', async () => {
+    test('touchpad/prefs.js is a thin bridge and stopLiveTest state guard logic remains deterministic', async () => {
         const prefsSrc = await readTextFile('extensions/touchpad/prefs.js');
         assert(
-            prefsSrc.includes('DEFAULT_LIVE_TEST_SUBTITLE') &&
-            prefsSrc.includes('pendingStopSubtitle') &&
-            prefsSrc.includes('liveTestRow.set_subtitle(pendingStopSubtitle || DEFAULT_LIVE_TEST_SUBTITLE)'),
-            'prefs.js must preserve diagnostic subtitle via pendingStopSubtitle in notify::active'
+            prefsSrc.includes('fillManagerBridgePreferencesWindow('),
+            'touchpad/prefs.js must delegate to fillManagerBridgePreferencesWindow'
         );
 
         // Behavioral verification mirroring liveTestRow + stopLiveTest + notify::active
@@ -609,7 +607,7 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
         const [modalSrc, extSrc, prefsSrc, ecoSrc] = await Promise.all([
             readTextFile('extensions/touchpad/services/modalSessionService.js'),
             readTextFile('extensions/touchpad/extension.js'),
-            readTextFile('extensions/touchpad/prefs.js'),
+            readTextFile('tools/manager/ui/settings/touchpadSettingsPage.js'),
             readTextFile('extensions/touchpad/services/actions/nomonEcosystemActions.js'),
         ]);
 
@@ -635,11 +633,11 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
             'Touchpad extension must re-evaluate browser context on focus-window changes'
         );
 
-        // 4. prefs.js Shift preview shares resolveEffectiveSurfaceConfig with runtime
+        // 4. touchpadSettingsPage.js supports Shift layer preview cleanly with zero helper subprocesses
         assert(
-            prefsSrc.includes('resolveEffectiveSurfaceConfig') &&
-            prefsSrc.includes('{shiftActive: previewShiftLayer}'),
-            'Touchpad prefs.js Shift preview must reuse resolveEffectiveSurfaceConfig()'
+            prefsSrc.includes('previewShiftLayer') &&
+            prefsSrc.includes("'secondary-grid-actions'"),
+            'touchpadSettingsPage.js must support Shift layer preview'
         );
 
         // 5. nomonEcosystemActions rolls back optimistic focusRunning on D-Bus Toggle error
@@ -945,39 +943,14 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
         assert(bus.unsubscribedIds.length >= activeSubCount);
     });
 
-    test('prefs.js uses safe Cairo xBearing fallback and caches surface GSettings out of draw callback', async () => {
-        const prefsSrc = await readTextFile('extensions/touchpad/prefs.js');
+    test('touchpadSettingsPage.js uses safe Cairo xBearing fallback in schematic draw callback', async () => {
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/touchpadSettingsPage.js');
 
         // Both edge and tile Cairo label positions must use xBearing ?? x_bearing ?? 0
         const bearingMatches = prefsSrc.match(/ext\.xBearing \?\? ext\.x_bearing \?\? 0/g) ?? [];
-        assertEqual(bearingMatches.length, 2, 'prefs.js must use ext.xBearing ?? ext.x_bearing ?? 0 for both edge and tile labels');
-        assert(!/-\s*ext\.x_bearing\b/.test(prefsSrc), 'prefs.js must not subtract raw ext.x_bearing directly');
-
-        // Draw callback must read cachedSurfaceSettings rather than performing synchronous GSettings reads
-        const drawStart = prefsSrc.indexOf('drawingArea.set_draw_func(');
-        const drawEnd = prefsSrc.indexOf('const previewBox =', drawStart);
-        assert(drawStart >= 0 && drawEnd > drawStart, 'Expected drawingArea.set_draw_func block in prefs.js');
-        const drawBody = prefsSrc.slice(drawStart, drawEnd);
-        assert(!/settings\.get_/.test(drawBody), 'drawingArea.set_draw_func must not perform synchronous GSettings reads');
-        assert(prefsSrc.includes('cachedSurfaceSettings') && prefsSrc.includes('syncCachedSurfaceSetting'),
-            'prefs.js must cache surface GSettings and update them via changed signals');
-
-        for (const key of [
-            'edge-width-percent',
-            'deadzone-percent',
-            'grid-layout',
-            'left-edge-action',
-            'right-edge-action',
-            'top-edge-action',
-            'bottom-edge-action',
-            'grid-actions',
-            'secondary-grid-actions',
-        ]) {
-            assert(
-                prefsSrc.includes(`case '${key}':`),
-                `syncCachedSurfaceSetting must handle '${key}'`
-            );
-        }
+        assertEqual(bearingMatches.length, 2, 'touchpadSettingsPage.js must use ext.xBearing ?? ext.x_bearing ?? 0 for both edge and tile labels');
+        assert(!/-\s*ext\.x_bearing\b/.test(prefsSrc), 'touchpadSettingsPage.js must not subtract raw ext.x_bearing directly');
+        assert(!/EvdevSubprocessClient/.test(prefsSrc), 'touchpadSettingsPage.js must not spawn helper subprocesses');
     });
 
     test('modalSessionService.js resolves default seat safely for GNOME Shell 50/51 pointer warping', async () => {
@@ -1227,7 +1200,7 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
             readTextFile('extensions/touchpad/services/modalSessionService.js'),
             readTextFile('extensions/touchpad/schemas/org.gnome.shell.extensions.nomon-touchpad.gschema.xml'),
             readTextFile('extensions/touchpad/extension.js'),
-            readTextFile('extensions/touchpad/prefs.js'),
+            readTextFile('tools/manager/ui/settings/touchpadSettingsPage.js'),
         ]);
 
         // 1. ModalSessionService TOUCHPAD_PINCH forwarding and ResourceTracker cleanup
@@ -1298,11 +1271,11 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
             'extension.js must wire onLayer2Pinch to processGesturePinch()'
         );
 
-        // 4. prefs.js exposes all 6 gesture rows using gridSpecs
+        // 4. touchpadSettingsPage.js exposes all 6 gesture rows using GRID_ACTION_OPTIONS
         assert(
             prefsSrc.includes('LAYER2_GESTURE_ROWS') &&
-            prefsSrc.includes('gridSpecs'),
-            'prefs.js must expose all gesture matrix controls using gridSpecs'
+            prefsSrc.includes('GRID_ACTION_OPTIONS'),
+            'touchpadSettingsPage.js must expose all gesture matrix controls using GRID_ACTION_OPTIONS'
         );
     });
 

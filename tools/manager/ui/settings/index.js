@@ -7,15 +7,23 @@
 
 import {buildClipSettingsPage} from './clipSettingsPage.js';
 import {buildFileSettingsPage} from './fileSettingsPage.js';
+import {buildFocusSettingsPage} from './focusSettingsPage.js';
 import {buildInsetSettingsPage} from './insetSettingsPage.js';
 import {buildIslandSettingsPage} from './islandSettingsPage.js';
+import {buildSalahSettingsPage} from './salahSettingsPage.js';
 import {createUnavailableSettingsPage} from './settingsHelpers.js';
+import {buildShelfSettingsPage} from './shelfSettingsPage.js';
+import {buildTouchpadSettingsPage} from './touchpadSettingsPage.js';
 
 const SETTINGS_BUILDERS = Object.freeze({
     'island@nomon.local': buildIslandSettingsPage,
     'inset@nomon.local': buildInsetSettingsPage,
     'file@nomon.local': buildFileSettingsPage,
     'clip@nomon.local': buildClipSettingsPage,
+    'focus@nomon.local': buildFocusSettingsPage,
+    'shelf@nomon.local': buildShelfSettingsPage,
+    'salah@nomon.local': buildSalahSettingsPage,
+    'touchpad@nomon.local': buildTouchpadSettingsPage,
 });
 
 export const EMBEDDED_SETTINGS_UUIDS = Object.freeze(Object.keys(SETTINGS_BUILDERS));

@@ -1201,10 +1201,10 @@ describe('Nomon File - triggerPolicy & layering', () => {
             'nautilusScriptService must not invoke unisolated python3 -c'
         );
 
-        const prefsSrc = await readTextFile('extensions/file/prefs.js');
+        const prefsSrc = await readTextFile('tools/manager/ui/settings/fileSettingsPage.js');
         assert(
-            prefsSrc.includes('syncEnabled(') && prefsSrc.includes('changed::nautilus-integration-enabled'),
-            'prefs.js must synchronize Nautilus script state on settings reset and changes'
+            prefsSrc.includes('onSyncNautilusIntegration') && prefsSrc.includes("'nautilus-integration-enabled'"),
+            'fileSettingsPage.js must wire nautilus-integration-enabled to onSyncNautilusIntegration'
         );
     });
 

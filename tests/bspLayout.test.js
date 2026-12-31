@@ -815,7 +815,7 @@ describe('bspLayout: promote to primary and temporary zoom (monocle)', () => {
             readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
             readTextFile('extensions/inset/services/autoTileService.js'),
             readTextFile('extensions/inset/services/insetKeybindingService.js'),
-            readTextFile('extensions/inset/prefs.js'),
+            readTextFile('tools/manager/ui/settings/insetSettingsPage.js'),
         ]);
 
         const expectedDefaults = [
@@ -838,6 +838,6 @@ describe('bspLayout: promote to primary and temporary zoom (monocle)', () => {
         assert(autoTileSrc.includes('zoomedLeafId: nextZoomedId'), 'AutoTileService must pass zoomedLeafId to computeBspRects()');
         assert(autoTileSrc.includes('_clearZoomForWindowId('), 'AutoTileService must clear zoom when zoomed window closes or floats');
         assert(keybindingSrc.includes('AUTO_TILE_KEYBINDING_KEYS'), 'InsetKeybindingService must register AUTO_TILE_KEYBINDING_KEYS');
-        assert(prefsSrc.includes('AUTO_TILE_KEYBINDING_KEYS'), 'prefs.js must render shortcut rows for AUTO_TILE_KEYBINDING_KEYS');
+        assert(prefsSrc.includes('AUTO_TILE_SHORTCUTS'), 'insetSettingsPage.js must render shortcut rows for AUTO_TILE_SHORTCUTS');
     });
 });

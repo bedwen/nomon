@@ -250,21 +250,23 @@ describe('ui/pillCustomizationLogic.js - Add, Remove, Reorder, Insert & Slot Lim
 
 describe('Island Pill Customization - Integration, Lifecycle & Accessibility Contracts', () => {
     test('schema and prefs.js persist and reset pill-items cleanly', async () => {
-        const [schemaSrc, prefsSrc] = await Promise.all([
+        const [schemaSrc, prefsSrc, pillDialogSrc, managerSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
-            readTextFile('extensions/island/prefs.js'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
+            readTextFile('tools/manager/ui/pillEditorDialog.js'),
+            readTextFile('tools/manager.js'),
         ]);
 
         assert(
             /<key name="pill-items" type="as">[\s\S]*?<default>\['workspace', 'media', 'clock', 'notifications', 'battery'\]<\/default>/.test(schemaSrc),
             'Schema must define pill-items (as) with safe default compact pill layout'
         );
-        assert(prefsSrc.includes("const PILL_ITEMS_KEY = 'pill-items';"),
-            'prefs.js must reference pill-items schema key');
-        assert(prefsSrc.includes("'Reset Pill Layout'"),
-            'prefs.js must provide a Reset Pill Layout button');
-        assert(prefsSrc.includes('settings.reset(PILL_ITEMS_KEY)'),
-            'prefs.js must reset pill-items when clicking Reset Pill Layout');
+        assert(prefsSrc.includes("'pill-items'") && prefsSrc.includes('onOpenPillEditor'),
+            'islandSettingsPage.js must reference pill-items and delegate editing to onOpenPillEditor');
+        assert(pillDialogSrc.includes("label: 'Reset'") && pillDialogSrc.includes('onResetItems'),
+            'pillEditorDialog.js must provide a Reset button wired to onResetItems');
+        assert(managerSrc.includes("settings.reset('pill-items')"),
+            'tools/manager.js must reset pill-items when clicking Reset in PillEditorDialog');
     });
 
     test('expandedView.js, pillEditorView.js, compactView.js, islandShell.js, dndService.js, and extension.js satisfy GNOME Shell 50 & lifecycle contracts', async () => {
@@ -281,21 +283,24 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             readTextFile('extensions/island/test-visual-scenario.sh'),
         ]);
 
-        // ExpandedView: pencil edit button next to Settings with accessible_name and active Done state
-        assert(expandedSrc.includes("'document-edit-symbolic'"),
-            'ExpandedView must render a pencil edit button (document-edit-symbolic)');
-        assert(expandedSrc.includes("'object-select-symbolic'"),
-            'ExpandedView must switch edit button icon to Done state when active');
-        assert(expandedSrc.includes("'Customize compact pill'"),
-            'ExpandedView edit button must set accessible_name');
-        assert(expandedSrc.includes("'Finish customizing compact pill'"),
-            'ExpandedView edit button must update accessible_name in active Edit Mode');
-        assert(expandedSrc.includes('nomon-island-icon-btn-active'),
-            'ExpandedView must toggle active CSS state on the edit button');
+        // ExpandedView: edit pencil button moved to Nomon Manager; setEditMode/crossfade remain safe
+        assert(!expandedSrc.includes("'document-edit-symbolic'"),
+            'ExpandedView header must not render the moved pencil edit button');
         assert(expandedSrc.includes('setEditMode(enabled'),
             'ExpandedView must expose setEditMode()');
         assert(expandedSrc.includes('this._bodyStack') && expandedSrc.includes('this._animator.crossfadeViews('),
             'ExpandedView must crossfade between normal sections and editor section inside a BinLayout stack');
+        const [managerSrc, detailSectionsSrc, pillDialogSrc] = await Promise.all([
+            readTextFile('tools/manager.js'),
+            readTextFile('tools/manager/ui/detailSections.js'),
+            readTextFile('tools/manager/ui/pillEditorDialog.js'),
+        ]);
+        assert(detailSectionsSrc.includes('Customize Compact Pill') && detailSectionsSrc.includes('onOpenPillEditor'),
+            'Nomon Manager detailSections must expose Customize Compact Pill row for Island');
+        assert(managerSrc.includes('_handleOpenPillEditor') && managerSrc.includes('showPillEditorDialog'),
+            'Nomon Manager app must wire _handleOpenPillEditor to showPillEditorDialog');
+        assert(pillDialogSrc.includes('showPillEditorDialog') && pillDialogSrc.includes('movePillItem'),
+            'Nomon Manager must provide Libadwaita PillEditorDialog with reorder controls');
         assert(editorSrc.includes('this._tooltip?.attach(') && editorSrc.includes('scope: this._contentScope'),
             'PillEditorView must attach hover/focus tooltips to icon-only buttons with scoped cleanup for dynamic chips');
         assert(editorSrc.includes('_selectItem(id)') && editorSrc.includes('_syncSelectionState()'),
@@ -401,6 +406,30 @@ describe('Island Pill Customization - Integration, Lifecycle & Accessibility Con
             'test-visual-scenario.sh must exercise the Edit Mode reorder button');
         assert(visualSrc.includes('Add Do Not Disturb to compact pill'),
             'test-visual-scenario.sh must select a universally functional quick icon from the picker');
+    });
+
+    test('tools/manager/logic/pillCustomizationModel.js sanitizes, reorders, adds, removes, and formats pill items', async () => {
+        const model = await import('../tools/manager/logic/pillCustomizationModel.js');
+        assertDeepEqual(model.sanitizePillItems(null), [...model.DEFAULT_PILL_ITEMS]);
+        assertDeepEqual(model.sanitizePillItems(['clock', 'invalid', 'clock']), ['clock']);
+
+        const moved = model.movePillItem(['workspace', 'clock', 'battery'], 0, 2);
+        assertEqual(moved.changed, true);
+        assertDeepEqual(moved.items, ['clock', 'battery', 'workspace']);
+
+        const added = model.addPillItem(['workspace', 'clock'], 'wifi');
+        assertEqual(added.changed, true);
+        assertDeepEqual(added.items, ['workspace', 'clock', 'wifi']);
+
+        const removed = model.removePillItem(['workspace', 'clock'], 'workspace');
+        assertEqual(removed.changed, true);
+        assertDeepEqual(removed.items, ['clock']);
+
+        const blockedMin = model.removePillItem(['clock'], 'clock');
+        assertEqual(blockedMin.changed, false);
+        assertEqual(blockedMin.reason, 'min');
+
+        assertEqual(model.formatPillItemsSummary(['workspace', 'clock']), 'Workspaces · Clock');
     });
 });
 
