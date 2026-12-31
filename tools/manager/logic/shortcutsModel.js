@@ -23,6 +23,12 @@ export const MANAGER_SHORTCUTS = Object.freeze([
         bindings: Object.freeze(['<Control>question', 'F1']),
     }),
     Object.freeze({
+        key: 'manager-appearance',
+        label: 'Appearance',
+        description: 'Open the appearance and theme customization dialog.',
+        bindings: Object.freeze(['<Control>comma']),
+    }),
+    Object.freeze({
         key: 'manager-back',
         label: 'Navigate back',
         description: 'Return to the extension list in compact layout.',

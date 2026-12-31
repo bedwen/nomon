@@ -226,10 +226,10 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
     });
 
     const fileBridgeRow = new Adw.SwitchRow({
-        title: 'Drop & Transform (Shelf ↔ File)',
-        subtitle: 'Show the Transform in Nomon File action for staged files and images.',
         use_markup: false,
     });
+    fileBridgeRow.title = 'Drop & Transform (Shelf ↔ File)';
+    fileBridgeRow.subtitle = 'Show the Transform in Nomon File action for staged files and images.';
     bindSwitchRow(tracker, fileBridgeRow, settings, 'synergy-file-bridge');
     synergyGroup.add(fileBridgeRow);
 

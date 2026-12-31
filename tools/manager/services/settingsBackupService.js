@@ -12,6 +12,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {mapWithConcurrency, readTextFile, writeTextFile} from '../../../shared/async.js';
+import {ResourceTracker} from '../../../shared/lifecycle.js';
 import {
     NOMON_SCHEMA_PREFIX,
     formatManagerDisplayName,
@@ -432,6 +433,101 @@ export class SettingsBackupService {
         }
 
         return buildShortcutOverview({extensionEntries});
+    }
+
+    /**
+     * Subscribes to `changed` signals on all readable local `@nomon.local` extension
+     * GSettings schemas with debounce and automatic `ResourceTracker` cleanup.
+     * Silently skips unreadable schemas so callers gracefully fall back to manual refresh.
+     *
+     * @param {Array<object>} [extensions=[]]
+     * @param {() => void} [onChanged=null]
+     * @param {object} [options]
+     * @param {ResourceTracker|null} [options.tracker=null]
+     * @param {number} [options.debounceMs=150]
+     * @returns {{dispose: () => void, watchedCount: number}}
+     */
+    watchInstalledExtensionSettings(
+        extensions = [],
+        onChanged = null,
+        {tracker = null, debounceMs = 150} = {}
+    ) {
+        const watchScope = tracker ? tracker.createScope() : new ResourceTracker();
+        const retainedSettings = [];
+        const delayMs = Number.isFinite(debounceMs) && debounceMs >= 0 ? debounceMs : 150;
+        let debounceTimerId = 0;
+
+        const clearDebounce = () => {
+            if (debounceTimerId) {
+                watchScope.removeSource(debounceTimerId);
+                debounceTimerId = 0;
+            }
+        };
+
+        const scheduleNotify = () => {
+            if (watchScope.disposed || typeof onChanged !== 'function')
+                return;
+            clearDebounce();
+            debounceTimerId = watchScope.timeout(delayMs, () => {
+                debounceTimerId = 0;
+                if (!watchScope.disposed)
+                    onChanged();
+                return false;
+            });
+        };
+
+        if (Array.isArray(extensions)) {
+            const seenSchemas = new Set();
+            for (const ext of extensions) {
+                if (!ext?.installedOnDisk || !isValidNomonUuid(ext.uuid))
+                    continue;
+
+                const slug = ext.uuid.replace(/@nomon\.local$/i, '').toLowerCase();
+                const rawSchemaId =
+                    (typeof ext.settingsSchema === 'string' && ext.settingsSchema.trim()) ||
+                    (typeof ext.installedMeta?.['settings-schema'] === 'string' &&
+                        ext.installedMeta['settings-schema'].trim()) ||
+                    (typeof ext.repoMeta?.['settings-schema'] === 'string' &&
+                        ext.repoMeta['settings-schema'].trim()) ||
+                    `${NOMON_SCHEMA_PREFIX}${slug}`;
+
+                if (!isValidNomonSchemaId(rawSchemaId))
+                    continue;
+
+                const dedupeKey = `${ext.uuid}\0${rawSchemaId}`;
+                if (seenSchemas.has(dedupeKey))
+                    continue;
+                seenSchemas.add(dedupeKey);
+
+                const schemaDir = this.getSchemaDir(ext.uuid);
+                if (!schemaDir)
+                    continue;
+
+                try {
+                    const loaded = this._loadSchema(rawSchemaId, schemaDir);
+                    const settings = loaded?.settings ?? null;
+                    if (!settings || typeof settings.connect !== 'function')
+                        continue;
+
+                    watchScope.connect(settings, 'changed', () => {
+                        scheduleNotify();
+                    });
+                    retainedSettings.push(settings);
+                } catch {
+                    // Gracefully skip unreadable local schemas
+                }
+            }
+        }
+
+        watchScope.addCleanup(() => {
+            clearDebounce();
+            retainedSettings.length = 0;
+        });
+
+        return {
+            dispose: () => watchScope.dispose(),
+            watchedCount: retainedSettings.length,
+        };
     }
 
     /**
