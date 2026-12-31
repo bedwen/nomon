@@ -11,7 +11,9 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
 
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {DEFAULT_THEME_CONFIG} from '../shared/themeLogic.js';
@@ -56,6 +58,19 @@ import {
     describe,
     test,
 } from './harness.js';
+
+let _gtkDisplayChecked = false;
+let _gtkDisplayAvailable = false;
+
+function ensureGtkDisplay() {
+    if (!_gtkDisplayChecked) {
+        _gtkDisplayChecked = true;
+        _gtkDisplayAvailable = Gtk.init_check() && Gdk.Display.get_default() !== null;
+        if (_gtkDisplayAvailable && typeof Adw.init === 'function')
+            Adw.init();
+    }
+    return _gtkDisplayAvailable;
+}
 
 function createMockGSettings(initial = {}) {
     const store = new Map(Object.entries(initial));
@@ -362,8 +377,8 @@ describe('Nomon Manager Phase 1A - Embedded Settings Pages & Hubs', () => {
         assertEqual(hasEmbeddedSettingsPage('focus@nomon.local'), true);
         assertEqual(hasEmbeddedSettingsPage('unknown@nomon.local'), false);
 
-        if (typeof Adw.init === 'function')
-            Adw.init();
+        if (!ensureGtkDisplay())
+            return;
 
         const initialValues = {
             'island@nomon.local': {
@@ -433,8 +448,8 @@ describe('Nomon Manager Phase 1A - Embedded Settings Pages & Hubs', () => {
     });
 
     test('NomonManagerWindow creates and switches all five top-level hubs', () => {
-        if (typeof Adw.init === 'function')
-            Adw.init();
+        if (!ensureGtkDisplay())
+            return;
 
         const tracker = new ResourceTracker();
         const app = new Adw.Application({application_id: 'local.nomon.Manager.TestPhase1a'});

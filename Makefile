@@ -53,7 +53,7 @@ check:
 	@./scripts/check.sh
 
 test:
-	@gjs -m "$(ROOT_DIR)/tests/runner.js"
+	@GSETTINGS_BACKEND=memory gjs -m "$(ROOT_DIR)/tests/runner.js"
 
 ui:
 	@gjs -m "$(ROOT_DIR)/tools/manager.js" "$(ROOT_DIR)"
