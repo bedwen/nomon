@@ -107,6 +107,7 @@ export class QuickControlsSectionView {
         this._outputDrawerExpanded = false;
         this._drawerItemsScope = null;
         this._lastOutputsKey = '';
+        this._lastOutputsRef = null;
 
         this._inputs = [];
         this._activeInputId = null;
@@ -115,6 +116,7 @@ export class QuickControlsSectionView {
         this._inputDrawerExpanded = false;
         this._inputDrawerItemsScope = null;
         this._lastInputsKey = '';
+        this._lastInputsRef = null;
 
         this._btControlState = {
             hasAdapter: false,
@@ -146,6 +148,7 @@ export class QuickControlsSectionView {
         };
         this._wifiNetworks = [];
         this._wifiDrawerExpanded = false;
+        this._wifiDrawerDirty = false;
         this._wifiDrawerItemsScope = null;
         this._lastWifiKey = '';
 
@@ -568,6 +571,9 @@ export class QuickControlsSectionView {
         if (this._powerProfileDrawerExpanded)
             this.collapsePowerProfileDrawer({notify: false});
 
+        if (this._wifiDrawerDirty)
+            this._syncWifiDrawerContent();
+
         this._wifiDrawerExpanded = true;
         this._wifiDrawer.visible = true;
         this._wifiToggleBtn.add_style_class_name('nomon-island-wifi-toggle-btn-active');
@@ -760,6 +766,40 @@ export class QuickControlsSectionView {
         }
     }
 
+    _syncWifiDrawerContent() {
+        const controlState = this._wifiControlState;
+        const available = Boolean(controlState.available);
+        const enabled = Boolean(available && controlState.enabled);
+        const powerPending = Boolean(controlState.powerPending);
+        const scanning = Boolean(controlState.scanning);
+
+        const networks = enabled
+            ? prepareWifiNetworks(controlState.accessPoints, {
+                activeApPath: controlState.activeApPath,
+                activeSsid: controlState.activeSsid,
+                savedConnections: controlState.savedConnections,
+                pendingApPath: controlState.pendingApPath,
+                pendingConnectionPath: controlState.pendingConnectionPath,
+            })
+            : [];
+
+        const prevRowCount = Math.min(8, this._wifiNetworks.length);
+        const nextRowCount = Math.min(8, networks.length);
+        this._wifiNetworks = networks;
+        this._wifiDrawerDirty = false;
+
+        const wifiKey = `${available ? 1 : 0}|${enabled ? 1 : 0}|${powerPending ? 1 : 0}|${scanning ? 1 : 0}|` +
+            networks.slice(0, 8).map(n =>
+                `${n.path}:${n.ssid}:${n.strength}:${n.active ? 1 : 0}:${n.saved ? 1 : 0}:${n.protected ? 1 : 0}:${n.pending ? 1 : 0}`
+            ).join(';');
+        if (wifiKey !== this._lastWifiKey) {
+            this._lastWifiKey = wifiKey;
+            this._rebuildWifiDrawer();
+            return prevRowCount !== nextRowCount;
+        }
+        return false;
+    }
+
     updateWifi(controlState = {}) {
         if (this._destroyed || !isActorAlive(this.actor))
             return false;
@@ -779,18 +819,6 @@ export class QuickControlsSectionView {
             : '';
         const disconnectPending = Boolean(controlState?.disconnectPending);
 
-        const networks = enabled
-            ? prepareWifiNetworks(controlState?.accessPoints ?? [], {
-                activeApPath,
-                activeSsid,
-                savedConnections: controlState?.savedConnections ?? [],
-                pendingApPath,
-                pendingConnectionPath,
-            })
-            : [];
-
-        const prevRowCount = Math.min(8, this._wifiNetworks.length);
-        const nextRowCount = Math.min(8, networks.length);
         this._wifiControlState = {
             available,
             hardwareEnabled,
@@ -813,7 +841,6 @@ export class QuickControlsSectionView {
             pendingConnectionPath,
             disconnectPending,
         };
-        this._wifiNetworks = networks;
 
         this._wifiToggleBtn.visible = available;
         this._wifiToggleBtn.reactive = available;
@@ -822,19 +849,27 @@ export class QuickControlsSectionView {
         this._syncWifiToggleAccessibleName();
 
         let layoutChanged = false;
-        if (!available && this._wifiDrawerExpanded)
-            layoutChanged = this.collapseWifiDrawer({notify: false});
-
-        const wifiKey = `${available ? 1 : 0}|${enabled ? 1 : 0}|${powerPending ? 1 : 0}|${scanning ? 1 : 0}|` +
-            networks.slice(0, 8).map(n =>
-                `${n.path}:${n.ssid}:${n.strength}:${n.active ? 1 : 0}:${n.saved ? 1 : 0}:${n.protected ? 1 : 0}:${n.pending ? 1 : 0}`
-            ).join(';');
-        if (wifiKey !== this._lastWifiKey) {
-            this._lastWifiKey = wifiKey;
-            this._rebuildWifiDrawer();
-            if (this._wifiDrawerExpanded && prevRowCount !== nextRowCount)
+        if (!available) {
+            if (this._wifiDrawerExpanded)
+                layoutChanged = this.collapseWifiDrawer({notify: false});
+            this._wifiNetworks = [];
+            this._wifiDrawerDirty = false;
+            this._lastWifiKey = '';
+            this._disposeWifiDrawerItems();
+            if (this._syncLayout())
                 layoutChanged = true;
+            return layoutChanged;
         }
+
+        if (!this._wifiDrawerExpanded) {
+            this._wifiDrawerDirty = true;
+            if (this._syncLayout())
+                layoutChanged = true;
+            return layoutChanged;
+        }
+
+        if (this._syncWifiDrawerContent())
+            layoutChanged = true;
 
         if (this._syncLayout())
             layoutChanged = true;
@@ -1559,14 +1594,17 @@ export class QuickControlsSectionView {
         if (!hasMultiple && this._outputDrawerExpanded)
             layoutChanged = this.collapseOutputDrawer({notify: false});
 
-        const outputsKey = nextOutputs
-            .map(d => `${d.id}:${d.name}:${d.iconName}:${d.active ? 1 : 0}`)
-            .join('|');
-        if (outputsKey !== this._lastOutputsKey) {
-            this._lastOutputsKey = outputsKey;
-            this._rebuildOutputDrawer();
-            if (this._outputDrawerExpanded && prevOutputCount !== nextOutputs.length)
-                layoutChanged = true;
+        if (nextOutputs !== this._lastOutputsRef) {
+            const outputsKey = nextOutputs
+                .map(d => `${d.id}:${d.name}:${d.iconName}:${d.active ? 1 : 0}`)
+                .join('|');
+            this._lastOutputsRef = nextOutputs;
+            if (outputsKey !== this._lastOutputsKey) {
+                this._lastOutputsKey = outputsKey;
+                this._rebuildOutputDrawer();
+                if (this._outputDrawerExpanded && prevOutputCount !== nextOutputs.length)
+                    layoutChanged = true;
+            }
         }
 
         // Synchronize microphone mute button & input device switcher drawer
@@ -1595,14 +1633,17 @@ export class QuickControlsSectionView {
         if (!hasMultipleInputs && this._inputDrawerExpanded)
             layoutChanged = this.collapseInputDrawer({notify: false}) || layoutChanged;
 
-        const inputsKey = nextInputs
-            .map(d => `${d.id}:${d.name}:${d.iconName}:${d.active ? 1 : 0}`)
-            .join('|');
-        if (inputsKey !== this._lastInputsKey) {
-            this._lastInputsKey = inputsKey;
-            this._rebuildInputDrawer();
-            if (this._inputDrawerExpanded && prevInputCount !== nextInputs.length)
-                layoutChanged = true;
+        if (nextInputs !== this._lastInputsRef) {
+            const inputsKey = nextInputs
+                .map(d => `${d.id}:${d.name}:${d.iconName}:${d.active ? 1 : 0}`)
+                .join('|');
+            this._lastInputsRef = nextInputs;
+            if (inputsKey !== this._lastInputsKey) {
+                this._lastInputsKey = inputsKey;
+                this._rebuildInputDrawer();
+                if (this._inputDrawerExpanded && prevInputCount !== nextInputs.length)
+                    layoutChanged = true;
+            }
         }
 
         if (this._syncLayout())

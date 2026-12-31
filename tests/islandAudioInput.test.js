@@ -368,6 +368,92 @@ describe('2. services/volumeLogic.js - VolumeInputTracker Events & Switching', (
         assertEqual(emptyTracker.setInputDevice(1), false);
         tracker.dispose();
     });
+
+    test('caches getSnapshot() references across unchanged calls and invalidates on topology, active, and default source mutations', () => {
+        const tracker = new ResourceTracker();
+        const controlScope = tracker.createScope();
+
+        let micDesc = 'Internal Microphone';
+        const devInternal = {
+            get_id: () => 11,
+            get_description: () => micDesc,
+            get_origin: () => 'Built-in Audio Analog Stereo',
+            get_icon_name: () => 'audio-input-microphone-symbolic',
+        };
+        const devUsbMic = createMockInputDevice({
+            id: 12,
+            description: 'USB Podcast Mic',
+            origin: '',
+            iconName: 'audio-card-symbolic',
+        });
+
+        const source1 = {name: 'source1'};
+        const source2 = {name: 'source2'};
+        const control = new MockInputMixerControl({
+            sources: [source1],
+            defaultSource: source1,
+            devicesById: new Map([[11, devInternal]]),
+            streamToDevice: new Map([
+                [source1, devInternal],
+                [source2, devUsbMic],
+            ]),
+        });
+
+        const inputTracker = new VolumeInputTracker(control, controlScope, () => {});
+
+        // Consecutive getSnapshot() calls return exact same frozen snapshot and array references
+        const snap1 = inputTracker.getSnapshot();
+        const snap2 = inputTracker.getSnapshot();
+        assert(snap1 === snap2, 'Unchanged getSnapshot() must return cached snapshot reference');
+        assert(snap1.inputs === snap2.inputs, 'Unchanged getSnapshot() must return cached inputs array reference');
+        assert(Object.isFrozen(snap1), 'Cached input snapshot should be frozen');
+        assert(Object.isFrozen(snap1.inputs), 'Cached inputs array should be frozen');
+        assert(Object.isFrozen(snap1.inputs[0]), 'Cached input device entries should be frozen');
+
+        // syncFromDefaultSource() with unchanged descriptor and active ID preserves cache
+        inputTracker.syncFromDefaultSource();
+        const snapAfterNoopSync = inputTracker.getSnapshot();
+        assert(snapAfterNoopSync === snap1, 'No-op syncFromDefaultSource() must not invalidate cached snapshot');
+        assert(snapAfterNoopSync.inputs === snap1.inputs, 'No-op syncFromDefaultSource() must preserve inputs reference');
+
+        // input-added invalidates cache
+        control.addDevice(devUsbMic);
+        control.emit('input-added', 12);
+        const snapAfterAdd = inputTracker.getSnapshot();
+        assert(snapAfterAdd !== snap1, 'input-added must invalidate cached snapshot');
+        assert(snapAfterAdd.inputs !== snap1.inputs, 'input-added must produce a new inputs array reference');
+        assert(inputTracker.getSnapshot() === snapAfterAdd, 'Subsequent getSnapshot() after add must be cached');
+
+        // active-input-update invalidates cache
+        control.emit('active-input-update', 12);
+        const snapAfterActive = inputTracker.getSnapshot();
+        assert(snapAfterActive !== snapAfterAdd, 'active-input-update must invalidate cached snapshot');
+        assert(snapAfterActive.inputs !== snapAfterAdd.inputs, 'active-input-update must produce a new inputs array reference');
+        assertEqual(snapAfterActive.activeInputId, 12);
+
+        // syncFromDefaultSource() changing active device invalidates cache
+        control.setDefaultSource(source1);
+        inputTracker.syncFromDefaultSource();
+        const snapAfterDefaultSwitch = inputTracker.getSnapshot();
+        assert(snapAfterDefaultSwitch !== snapAfterActive, 'syncFromDefaultSource() changing active ID must invalidate cache');
+        assertEqual(snapAfterDefaultSwitch.activeInputId, 11);
+
+        // syncFromDefaultSource() changing descriptor fields invalidates cache
+        micDesc = 'Studio Array Mic';
+        inputTracker.syncFromDefaultSource();
+        const snapAfterDescChange = inputTracker.getSnapshot();
+        assert(snapAfterDescChange !== snapAfterDefaultSwitch, 'syncFromDefaultSource() changing descriptor fields must invalidate cache');
+        assertEqual(snapAfterDescChange.activeInputName, 'Studio Array Mic');
+
+        // input-removed invalidates cache
+        control.removeDevice(12);
+        control.emit('input-removed', 12);
+        const snapAfterRemove = inputTracker.getSnapshot();
+        assert(snapAfterRemove !== snapAfterDescChange, 'input-removed must invalidate cached snapshot');
+        assertEqual(snapAfterRemove.inputs.length, 1);
+
+        tracker.dispose();
+    });
 });
 
 describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contracts', () => {
@@ -395,10 +481,11 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
     });
 
     test('quickControlsSectionView.js, extension.js, and stylesheet.css wire mic controls and drawer mutual exclusion', async () => {
-        const [viewSrc, extSrc, cssSrc] = await Promise.all([
+        const [viewSrc, extSrc, cssSrc, inputLogicSrc] = await Promise.all([
             readTextFile('extensions/island/ui/quickControlsSectionView.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
+            readTextFile('extensions/island/logic/audioInputLogic.js'),
         ]);
 
         // QuickControlsSectionView microphone mute action, capsule sliders, Night Light toggle, and input drawer
@@ -420,6 +507,12 @@ describe('3. VolumeService, QuickControlsSectionView, extension.js & CSS Contrac
             'QuickControlsSectionView must toggle muted styling class on mic mute button');
         assert(viewSrc.includes('buildMicMuteAccessibleName(') && viewSrc.includes('buildInputToggleAccessibleName('),
             'QuickControlsSectionView must keep accessible names updated for mic controls');
+        assert(viewSrc.includes('nextInputs !== this._lastInputsRef'),
+            'QuickControlsSectionView.updateVolume() must short-circuit unchanged inputs array references');
+        assert(inputLogicSrc.includes("new Intl.Collator(undefined, {sensitivity: 'base'})"),
+            'audioInputLogic.js must use a shared module-level Intl.Collator for sorting');
+        assert(!inputLogicSrc.includes('.localeCompare('),
+            'audioInputLogic.js must not invoke per-comparison localeCompare');
 
         // extension.js wiring
         assert(extSrc.includes('onToggleMicMute: () => volumeService?.toggleMicMute()'),

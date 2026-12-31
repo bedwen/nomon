@@ -10,6 +10,8 @@ export const DEFAULT_INPUT_ICON = 'audio-input-microphone-symbolic';
 export const DEFAULT_INPUT_NAME = 'Audio Input';
 export const MIC_MUTED_ICON = 'microphone-sensitivity-muted-symbolic';
 
+const DEVICE_NAME_COLLATOR = new Intl.Collator(undefined, {sensitivity: 'base'});
+
 const KNOWN_INPUT_SYMBOLIC_ICONS = new Set([
     'audio-input-microphone-symbolic',
     'audio-headset-symbolic',
@@ -170,7 +172,7 @@ export function buildInputDeviceList(rawDevices, activeInputId = null) {
 
     const list = Array.from(byId.values());
     list.sort((a, b) => {
-        const cmp = a.name.localeCompare(b.name, undefined, {sensitivity: 'base'});
+        const cmp = DEVICE_NAME_COLLATOR.compare(a.name, b.name);
         if (cmp !== 0)
             return cmp;
         return a.id - b.id;

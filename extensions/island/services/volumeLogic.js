@@ -189,6 +189,17 @@ function readDeviceDescriptor(device, fallbackId = null) {
     return {id, description, origin, iconName};
 }
 
+function descriptorsEqual(a, b) {
+    if (a === b)
+        return true;
+    if (!a || !b)
+        return false;
+    return a.id === b.id &&
+        a.description === b.description &&
+        a.origin === b.origin &&
+        a.iconName === b.iconName;
+}
+
 /**
  * Tracks Gvc.MixerControl audio output devices and active output selection
  * via a scoped ResourceTracker (zero polling, directly unit-testable in GJS).
@@ -201,6 +212,7 @@ export class VolumeOutputTracker {
         this._isDisposed = isDisposed;
         this._devices = new Map();
         this._activeOutputId = null;
+        this._cachedSnapshot = null;
 
         if (!this._control || this._isDisposed(this._control) || !this._scope)
             return;
@@ -222,9 +234,15 @@ export class VolumeOutputTracker {
         return Boolean(this._control) && !this._isDisposed(this._control) && !this._scope?.disposed;
     }
 
+    _invalidateSnapshot() {
+        this._cachedSnapshot = null;
+    }
+
     _seedExistingOutputs() {
         if (!this._isControlAlive())
             return;
+
+        this._invalidateSnapshot();
 
         try {
             const sinks = typeof this._control.get_sinks === 'function'
@@ -279,6 +297,7 @@ export class VolumeOutputTracker {
             return;
 
         this._devices.set(descriptor.id, descriptor);
+        this._invalidateSnapshot();
         this._onChange?.();
     }
 
@@ -292,6 +311,7 @@ export class VolumeOutputTracker {
         if (this._activeOutputId === id)
             this._activeOutputId = null;
 
+        this._invalidateSnapshot();
         this._onChange?.();
     }
 
@@ -314,6 +334,7 @@ export class VolumeOutputTracker {
         }
 
         this._activeOutputId = nextId;
+        this._invalidateSnapshot();
         this._onChange?.();
     }
 
@@ -333,8 +354,15 @@ export class VolumeOutputTracker {
                 : null;
             const descriptor = readDeviceDescriptor(activeDevice);
             if (descriptor) {
-                this._devices.set(descriptor.id, descriptor);
-                this._activeOutputId = descriptor.id;
+                const existing = this._devices.get(descriptor.id);
+                const descriptorChanged = !descriptorsEqual(existing, descriptor);
+                const activeChanged = this._activeOutputId !== descriptor.id;
+                if (descriptorChanged)
+                    this._devices.set(descriptor.id, descriptor);
+                if (activeChanged)
+                    this._activeOutputId = descriptor.id;
+                if (descriptorChanged || activeChanged)
+                    this._invalidateSnapshot();
             }
         } catch {
             // Ignore transient lookup errors
@@ -342,14 +370,22 @@ export class VolumeOutputTracker {
     }
 
     getSnapshot() {
+        if (this._cachedSnapshot)
+            return this._cachedSnapshot;
+
         const outputs = buildOutputDeviceList(this._devices.values(), this._activeOutputId);
+        for (const item of outputs)
+            Object.freeze(item);
+        Object.freeze(outputs);
+
         const summary = resolveActiveOutputSummary(outputs, this._activeOutputId);
-        return {
+        this._cachedSnapshot = Object.freeze({
             activeOutputId: summary.activeOutputId,
             activeOutputName: summary.activeOutputName,
             activeOutputIcon: summary.activeOutputIcon || DEFAULT_OUTPUT_ICON,
             outputs,
-        };
+        });
+        return this._cachedSnapshot;
     }
 
     setOutputDevice(deviceId) {
@@ -388,6 +424,7 @@ export class VolumeInputTracker {
         this._isDisposed = isDisposed;
         this._devices = new Map();
         this._activeInputId = null;
+        this._cachedSnapshot = null;
 
         if (!this._control || this._isDisposed(this._control) || !this._scope)
             return;
@@ -409,9 +446,15 @@ export class VolumeInputTracker {
         return Boolean(this._control) && !this._isDisposed(this._control) && !this._scope?.disposed;
     }
 
+    _invalidateSnapshot() {
+        this._cachedSnapshot = null;
+    }
+
     _seedExistingInputs() {
         if (!this._isControlAlive())
             return;
+
+        this._invalidateSnapshot();
 
         try {
             const sources = typeof this._control.get_sources === 'function'
@@ -466,6 +509,7 @@ export class VolumeInputTracker {
             return;
 
         this._devices.set(descriptor.id, descriptor);
+        this._invalidateSnapshot();
         this._onChange?.();
     }
 
@@ -479,6 +523,7 @@ export class VolumeInputTracker {
         if (this._activeInputId === id)
             this._activeInputId = null;
 
+        this._invalidateSnapshot();
         this._onChange?.();
     }
 
@@ -501,6 +546,7 @@ export class VolumeInputTracker {
         }
 
         this._activeInputId = nextId;
+        this._invalidateSnapshot();
         this._onChange?.();
     }
 
@@ -520,8 +566,15 @@ export class VolumeInputTracker {
                 : null;
             const descriptor = readDeviceDescriptor(activeDevice);
             if (descriptor) {
-                this._devices.set(descriptor.id, descriptor);
-                this._activeInputId = descriptor.id;
+                const existing = this._devices.get(descriptor.id);
+                const descriptorChanged = !descriptorsEqual(existing, descriptor);
+                const activeChanged = this._activeInputId !== descriptor.id;
+                if (descriptorChanged)
+                    this._devices.set(descriptor.id, descriptor);
+                if (activeChanged)
+                    this._activeInputId = descriptor.id;
+                if (descriptorChanged || activeChanged)
+                    this._invalidateSnapshot();
             }
         } catch {
             // Ignore transient lookup errors
@@ -529,14 +582,22 @@ export class VolumeInputTracker {
     }
 
     getSnapshot() {
+        if (this._cachedSnapshot)
+            return this._cachedSnapshot;
+
         const inputs = buildInputDeviceList(this._devices.values(), this._activeInputId);
+        for (const item of inputs)
+            Object.freeze(item);
+        Object.freeze(inputs);
+
         const summary = resolveActiveInputSummary(inputs, this._activeInputId);
-        return {
+        this._cachedSnapshot = Object.freeze({
             activeInputId: summary.activeInputId,
             activeInputName: summary.activeInputName,
             activeInputIcon: summary.activeInputIcon || DEFAULT_INPUT_ICON,
             inputs,
-        };
+        });
+        return this._cachedSnapshot;
     }
 
     setInputDevice(deviceId) {

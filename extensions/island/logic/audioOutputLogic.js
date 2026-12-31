@@ -8,6 +8,8 @@
 export const DEFAULT_OUTPUT_ICON = 'audio-speakers-symbolic';
 export const DEFAULT_OUTPUT_NAME = 'Audio Output';
 
+const DEVICE_NAME_COLLATOR = new Intl.Collator(undefined, {sensitivity: 'base'});
+
 const KNOWN_SYMBOLIC_ICONS = new Set([
     'audio-headphones-symbolic',
     'audio-headset-symbolic',
@@ -151,7 +153,7 @@ export function buildOutputDeviceList(rawDevices, activeOutputId = null) {
 
     const list = Array.from(byId.values());
     list.sort((a, b) => {
-        const cmp = a.name.localeCompare(b.name, undefined, {sensitivity: 'base'});
+        const cmp = DEVICE_NAME_COLLATOR.compare(a.name, b.name);
         if (cmp !== 0)
             return cmp;
         return a.id - b.id;
