@@ -22,6 +22,7 @@ import {
     DEFAULT_MEDIA_ACCENT_COLOR,
     buildMediaAccentStyles,
     normalizeHexColor,
+    resolveCompactAudioIcon,
 } from '../logic/mediaAccentLogic.js';
 import {
     MAX_COMPACT_WORKSPACE_DOTS,
@@ -78,17 +79,12 @@ export class CompactView {
         onFocusToggle,
         tooltip = null,
         bluetoothIconPath = null,
+        bluetoothMutedIconPath = null,
     } = {}) {
         this._tracker = tracker;
         this._tooltip = tooltip;
-        this._btGicon = null;
-        if (typeof bluetoothIconPath === 'string' && bluetoothIconPath.length > 0) {
-            try {
-                this._btGicon = Gio.FileIcon.new(Gio.File.new_for_path(bluetoothIconPath));
-            } catch {
-                this._btGicon = null;
-            }
-        }
+        this._btGicon = this._loadFileIcon(bluetoothIconPath);
+        this._btMutedGicon = this._loadFileIcon(bluetoothMutedIconPath);
         this._pillItems = [...DEFAULT_PILL_ITEMS];
         this._pillItemSet = new Set(this._pillItems);
         this._statsEnabled = false;
@@ -161,8 +157,19 @@ export class CompactView {
         this._applyPillItemOrder();
         this._syncAllItemVisibility();
         this._syncMediaBadgeIcon();
+        this._syncBluetoothBadgeIcon();
         this._syncBluetoothBadgeVisibility();
         this._syncMediaAccentStyles();
+    }
+
+    _loadFileIcon(path) {
+        if (typeof path !== 'string' || path.length === 0)
+            return null;
+        try {
+            return Gio.FileIcon.new(Gio.File.new_for_path(path));
+        } catch {
+            return null;
+        }
     }
 
     _isAlive() {
@@ -292,26 +299,36 @@ export class CompactView {
         return Boolean(this._pillItemSet.has('media') && this._mediaHasPlayer);
     }
 
-    _applyBluetoothIcon(iconWidget) {
+    _applyBluetoothIcon(iconWidget, muted = this._volumeMuted) {
         if (!iconWidget || isObjectDisposed(iconWidget))
             return;
-        if (this._btGicon) {
+        const resolved = resolveCompactAudioIcon({bluetoothConnected: true, muted});
+        const gicon = resolved.muted ? this._btMutedGicon : this._btGicon;
+        if (gicon) {
             iconWidget.icon_name = null;
-            iconWidget.gicon = this._btGicon;
+            iconWidget.gicon = gicon;
         } else {
             iconWidget.gicon = null;
-            iconWidget.icon_name = 'bluetooth-active-symbolic';
+            iconWidget.icon_name = resolved.iconName;
         }
+    }
+
+    _syncBluetoothBadgeIcon() {
+        this._applyBluetoothIcon(this._btIcon, this._volumeMuted);
     }
 
     _syncMediaBadgeIcon() {
         if (isObjectDisposed(this._activityIcon))
             return;
-        if (this._btConnected) {
-            this._applyBluetoothIcon(this._activityIcon);
+        const resolved = resolveCompactAudioIcon({
+            bluetoothConnected: this._btConnected,
+            muted: this._volumeMuted,
+        });
+        if (resolved.kind === 'bluetooth') {
+            this._applyBluetoothIcon(this._activityIcon, resolved.muted);
         } else {
             this._activityIcon.gicon = null;
-            this._activityIcon.icon_name = 'audio-speakers-symbolic';
+            this._activityIcon.icon_name = resolved.iconName;
         }
     }
 
@@ -335,6 +352,7 @@ export class CompactView {
         const styles = buildMediaAccentStyles(this._mediaAccentColor, {
             dark: this._isDarkTheme,
             paused,
+            muted: this._volumeMuted,
         });
         if (!isObjectDisposed(this._mediaAmbientA))
             this._mediaAmbientA.set_style(styles.ambientAStyle);
@@ -373,6 +391,7 @@ export class CompactView {
         this._btConnected = nextConnected;
         this._btCount = nextCount;
         this._syncMediaBadgeIcon();
+        this._syncBluetoothBadgeIcon();
         const standaloneChanged = this._syncBluetoothBadgeVisibility();
 
         const label = nextConnected
@@ -501,7 +520,7 @@ export class CompactView {
         });
         this._activityIcon = new St.Icon({
             style_class: 'nomon-island-dot-icon',
-            icon_name: 'audio-speakers-symbolic',
+            icon_name: 'audio-volume-high-symbolic',
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
             x_expand: true,
@@ -959,6 +978,7 @@ export class CompactView {
 
         const nextAvailable = Boolean(available);
         const prevVisible = this._volumeBtn.visible;
+        const prevMuted = this._volumeMuted;
         this._volumeAvailable = nextAvailable;
         this._volumeMuted = Boolean(muted);
         this._volumeBtn.reactive = nextAvailable;
@@ -979,6 +999,12 @@ export class CompactView {
                 this._volumeBtn.add_style_class_name('nomon-island-pill-quick-btn-muted');
             else
                 this._volumeBtn.remove_style_class_name('nomon-island-pill-quick-btn-muted');
+        }
+
+        if (prevMuted !== this._volumeMuted) {
+            this._syncMediaBadgeIcon();
+            this._syncBluetoothBadgeIcon();
+            this._syncMediaAccentStyles();
         }
 
         const nextVisible = this._pillItemSet.has('volume');

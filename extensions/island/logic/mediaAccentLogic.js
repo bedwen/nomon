@@ -1,9 +1,10 @@
 /**
  * logic/mediaAccentLogic.js
  *
- * Pure, dependency-free color validation, WCAG contrast selection, and
- * inline St CSS style builders for the Nomon Island compact media badge,
- * ambient pill glow, and standalone Bluetooth capsule.
+ * Pure, dependency-free color validation, WCAG contrast selection, compact
+ * audio icon resolution, and inline St CSS style builders for the Nomon
+ * Island compact media badge, ambient pill glow, and standalone Bluetooth
+ * indicator.
  *
  * Zero GI imports so this module can be unit-tested directly in GJS.
  */
@@ -12,6 +13,13 @@ export const DEFAULT_MEDIA_ACCENT_COLOR = '#78aeed';
 
 const HEX6_RE = /^#[0-9a-f]{6}$/;
 const HEX3_RE = /^#[0-9a-f]{3}$/;
+const DARK_PILL_BG_RGB = {r: 10, g: 10, b: 12};
+const LIGHT_PILL_BG_RGB = {r: 245, g: 245, b: 247};
+const DARK_ICON_WHITE = '#ffffff';
+const LIGHT_ICON_INK = '#1d1d1f';
+const DARK_MUTED_ICON_COLOR = 'rgba(255, 255, 255, 0.78)';
+const LIGHT_MUTED_ICON_COLOR = 'rgba(29, 29, 31, 0.72)';
+const MIN_ICON_CONTRAST_RATIO = 4.5;
 
 function clampChannel(value) {
     if (!Number.isFinite(value))
@@ -65,16 +73,28 @@ export function rgbToHex(r, g, b) {
     return `#${channelToHex(r)}${channelToHex(g)}${channelToHex(b)}`;
 }
 
+function computeRelativeLuminance({r, g, b}) {
+    return (
+        0.2126 * linearizeSrgb(r) +
+        0.7152 * linearizeSrgb(g) +
+        0.0722 * linearizeSrgb(b)
+    );
+}
+
+function computeContrastRatio(rgbA, rgbB) {
+    const lumA = computeRelativeLuminance(rgbA);
+    const lumB = computeRelativeLuminance(rgbB);
+    const lighter = Math.max(lumA, lumB);
+    const darker = Math.min(lumA, lumB);
+    return (lighter + 0.05) / (darker + 0.05);
+}
+
 /**
  * Picks a high-contrast foreground icon color (`#0a0a0c` or `#ffffff`)
  * against the supplied background hex color using WCAG relative luminance.
  */
 export function computeContrastInkColor(hex) {
-    const {r, g, b} = parseHexRgb(hex);
-    const luminance =
-        0.2126 * linearizeSrgb(r) +
-        0.7152 * linearizeSrgb(g) +
-        0.0722 * linearizeSrgb(b);
+    const luminance = computeRelativeLuminance(parseHexRgb(hex));
     return luminance > 0.36 ? '#0a0a0c' : '#ffffff';
 }
 
@@ -147,10 +167,74 @@ export function deriveSecondaryGlowRgb({r, g, b}) {
 }
 
 /**
- * Builds inline St CSS strings for the compact media capsule ambient layers,
- * circular status badge/icon, and standalone Bluetooth badge.
+ * Adjusts an accent hex color so a bare symbolic icon keeps readable WCAG AA
+ * contrast (>= 4.5:1) against the dark or light compact pill surface while
+ * harmonizing with the media ambient glow.
  */
-export function buildMediaAccentStyles(rawColor, {dark = true, paused = false} = {}) {
+export function computeReadableAccentInkColor(rawColor, {dark = true} = {}) {
+    const color = normalizeHexColor(rawColor);
+    const rgb = parseHexRgb(color);
+    const surface = dark ? DARK_PILL_BG_RGB : LIGHT_PILL_BG_RGB;
+    const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+
+    if (hsl.s < 0.06)
+        return dark ? DARK_ICON_WHITE : LIGHT_ICON_INK;
+
+    if (computeContrastRatio(rgb, surface) >= MIN_ICON_CONTRAST_RATIO)
+        return color;
+
+    let low = dark ? hsl.l : 0.14;
+    let high = dark ? 0.92 : hsl.l;
+    let bestRgb = hslToRgb(hsl.h, Math.max(0.25, hsl.s), dark ? 0.92 : 0.14);
+
+    for (let i = 0; i < 16; i += 1) {
+        const mid = (low + high) / 2;
+        const candidate = hslToRgb(hsl.h, hsl.s, mid);
+        const ratio = computeContrastRatio(candidate, surface);
+        if (ratio >= MIN_ICON_CONTRAST_RATIO) {
+            bestRgb = candidate;
+            if (dark)
+                high = mid;
+            else
+                low = mid;
+        } else if (dark) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+
+    if (computeContrastRatio(bestRgb, surface) < MIN_ICON_CONTRAST_RATIO)
+        return dark ? DARK_ICON_WHITE : LIGHT_ICON_INK;
+
+    return rgbToHex(bestRgb.r, bestRgb.g, bestRgb.b);
+}
+
+/**
+ * Resolves the compact pill audio icon kind and fallback symbolic icon name
+ * for speaker vs Bluetooth output in unmuted and muted states.
+ */
+export function resolveCompactAudioIcon({bluetoothConnected = false, muted = false} = {}) {
+    const isMuted = Boolean(muted);
+    if (bluetoothConnected) {
+        return {
+            kind: 'bluetooth',
+            muted: isMuted,
+            iconName: isMuted ? 'bluetooth-disabled-symbolic' : 'bluetooth-active-symbolic',
+        };
+    }
+    return {
+        kind: 'speaker',
+        muted: isMuted,
+        iconName: isMuted ? 'audio-volume-muted-symbolic' : 'audio-volume-high-symbolic',
+    };
+}
+
+/**
+ * Builds inline St CSS strings for the compact media capsule ambient layers,
+ * bare media icon, and standalone Bluetooth indicator.
+ */
+export function buildMediaAccentStyles(rawColor, {dark = true, paused = false, muted = false} = {}) {
     const color = normalizeHexColor(rawColor);
     const primary = parseHexRgb(color);
     const secondary = deriveSecondaryGlowRgb(primary);
@@ -158,7 +242,6 @@ export function buildMediaAccentStyles(rawColor, {dark = true, paused = false} =
     const aEnd = '0.03';
     const bStart = '0.03';
     const bEnd = dark ? '0.22' : '0.16';
-    const btAlpha = dark ? '0.20' : '0.15';
 
     const ambientAStyle =
         `border-radius: 999px; background-gradient-direction: horizontal; ` +
@@ -170,16 +253,19 @@ export function buildMediaAccentStyles(rawColor, {dark = true, paused = false} =
         `background-gradient-start: rgba(${secondary.r}, ${secondary.g}, ${secondary.b}, ${bStart}); ` +
         `background-gradient-end: rgba(${secondary.r}, ${secondary.g}, ${secondary.b}, ${bEnd});`;
 
-    const badgeStyle = paused
-        ? `background-color: ${dark ? '#ffd60a' : '#b57600'};`
-        : `background-color: ${color};`;
+    const cleanInk = dark ? DARK_ICON_WHITE : LIGHT_ICON_INK;
+    const mutedInk = dark ? DARK_MUTED_ICON_COLOR : LIGHT_MUTED_ICON_COLOR;
 
-    const iconStyle = paused
-        ? `color: ${dark ? '#0a0a0c' : '#ffffff'};`
-        : `color: ${computeContrastInkColor(color)};`;
+    const badgeStyle = 'background-color: transparent;';
+    let iconColor = cleanInk;
+    if (muted)
+        iconColor = mutedInk;
+    else if (!paused)
+        iconColor = computeReadableAccentInkColor(color, {dark});
+    const iconStyle = `color: ${iconColor};`;
 
-    const btBadgeStyle = `background-color: rgba(${primary.r}, ${primary.g}, ${primary.b}, ${btAlpha});`;
-    const btIconStyle = `color: ${color};`;
+    const btBadgeStyle = 'background-color: transparent;';
+    const btIconStyle = `color: ${muted ? mutedInk : cleanInk};`;
 
     return {
         color,

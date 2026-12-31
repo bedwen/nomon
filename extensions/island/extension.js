@@ -135,6 +135,11 @@ export default class DynamicIslandExtension extends Extension {
                 'icons',
                 'nomon-bluetooth-symbolic.svg',
             ]),
+            bluetoothMutedIconPath: GLib.build_filenamev([
+                this.path,
+                'icons',
+                'nomon-bluetooth-muted-symbolic.svg',
+            ]),
             onStopRecording: () => {
                 shell?.cancelHoverTimers();
                 recordingService?.stop();

@@ -61,8 +61,10 @@ import {
     DEFAULT_MEDIA_ACCENT_COLOR,
     buildMediaAccentStyles,
     computeContrastInkColor,
+    computeReadableAccentInkColor,
     normalizeHexColor,
     parseHexRgb,
+    resolveCompactAudioIcon,
     rgbToHex,
 } from '../extensions/island/logic/mediaAccentLogic.js';
 import {IslandInteractionController} from '../extensions/island/ui/islandInteractionController.js';
@@ -1741,26 +1743,81 @@ describe('6. Bluetooth Connection State, Leading Capsule Padding & Rounded Media
         assert(activeDark.ambientAStyle.includes('border-radius: 999px;'));
         assert(activeDark.ambientAStyle.includes('rgba(255, 85, 170, 0.28)'));
         assert(activeDark.ambientBStyle.includes('border-radius: 999px;'));
-        assert(activeDark.badgeStyle.includes('background-color: #ff55aa;'));
-        assert(activeDark.btBadgeStyle.includes('rgba(255, 85, 170, 0.20)'));
-        assert(activeDark.btIconStyle.includes('color: #ff55aa;'));
+        assertEqual(activeDark.badgeStyle, 'background-color: transparent;');
+        assertEqual(activeDark.iconStyle, 'color: #ff55aa;');
+        assertEqual(activeDark.btBadgeStyle, 'background-color: transparent;');
+        assertEqual(activeDark.btIconStyle, 'color: #ffffff;');
 
         const pausedDark = buildMediaAccentStyles('#ff55aa', {dark: true, paused: true});
-        assert(pausedDark.badgeStyle.includes('#ffd60a'));
-        assert(pausedDark.iconStyle.includes('#0a0a0c'));
+        assertEqual(pausedDark.badgeStyle, 'background-color: transparent;');
+        assert(!pausedDark.badgeStyle.includes('#ffd60a') && !pausedDark.badgeStyle.includes('#b57600'));
+        assertEqual(pausedDark.iconStyle, 'color: #ffffff;');
+        assertEqual(pausedDark.btBadgeStyle, 'background-color: transparent;');
+        assertEqual(pausedDark.btIconStyle, 'color: #ffffff;');
+
+        const mutedPlayingDark = buildMediaAccentStyles('#ff55aa', {dark: true, paused: false, muted: true});
+        assertEqual(mutedPlayingDark.badgeStyle, 'background-color: transparent;');
+        assertEqual(mutedPlayingDark.iconStyle, 'color: rgba(255, 255, 255, 0.78);');
+        assertEqual(mutedPlayingDark.btBadgeStyle, 'background-color: transparent;');
+        assertEqual(mutedPlayingDark.btIconStyle, 'color: rgba(255, 255, 255, 0.78);');
 
         const activeLight = buildMediaAccentStyles('#1c71d8', {dark: false, paused: false});
         assert(activeLight.ambientAStyle.includes('rgba(28, 113, 216, 0.22)'));
-        assert(activeLight.btBadgeStyle.includes('rgba(28, 113, 216, 0.15)'));
-        assert(activeLight.iconStyle.includes('#ffffff'));
+        assertEqual(activeLight.badgeStyle, 'background-color: transparent;');
+        assertEqual(activeLight.iconStyle, `color: ${computeReadableAccentInkColor('#1c71d8', {dark: false})};`);
+        assertEqual(activeLight.btBadgeStyle, 'background-color: transparent;');
+        assertEqual(activeLight.btIconStyle, 'color: #1d1d1f;');
+
+        const pausedLight = buildMediaAccentStyles('#1c71d8', {dark: false, paused: true});
+        assertEqual(pausedLight.badgeStyle, 'background-color: transparent;');
+        assertEqual(pausedLight.iconStyle, 'color: #1d1d1f;');
+        assertEqual(pausedLight.btIconStyle, 'color: #1d1d1f;');
+
+        const mutedPlayingLight = buildMediaAccentStyles('#1c71d8', {dark: false, paused: false, muted: true});
+        assertEqual(mutedPlayingLight.iconStyle, 'color: rgba(29, 29, 31, 0.72);');
+        assertEqual(mutedPlayingLight.btIconStyle, 'color: rgba(29, 29, 31, 0.72);');
+
+        // Readable accent ink preserves high-contrast accents and adjusts low-contrast extremes
+        assertEqual(computeReadableAccentInkColor('#78aeed', {dark: true}), '#78aeed');
+        assertEqual(computeReadableAccentInkColor('#000000', {dark: true}), '#ffffff');
+        assertEqual(computeReadableAccentInkColor('#ffffff', {dark: false}), '#1d1d1f');
+        const liftedDarkBlue = computeReadableAccentInkColor('#1a1040', {dark: true});
+        assert(liftedDarkBlue !== '#1a1040' && /^#[0-9a-f]{6}$/.test(liftedDarkBlue),
+            'computeReadableAccentInkColor must lift dark accents for dark pill readability');
+        const darkenedLightBlue = computeReadableAccentInkColor('#78aeed', {dark: false});
+        assert(darkenedLightBlue !== '#78aeed' && /^#[0-9a-f]{6}$/.test(darkenedLightBlue),
+            'computeReadableAccentInkColor must darken pastel accents for light pill readability');
+
+        // Pure compact audio icon resolver covers speaker & Bluetooth in unmuted and muted states
+        assertDeepEqual(resolveCompactAudioIcon({bluetoothConnected: false, muted: false}), {
+            kind: 'speaker',
+            muted: false,
+            iconName: 'audio-volume-high-symbolic',
+        });
+        assertDeepEqual(resolveCompactAudioIcon({bluetoothConnected: false, muted: true}), {
+            kind: 'speaker',
+            muted: true,
+            iconName: 'audio-volume-muted-symbolic',
+        });
+        assertDeepEqual(resolveCompactAudioIcon({bluetoothConnected: true, muted: false}), {
+            kind: 'bluetooth',
+            muted: false,
+            iconName: 'bluetooth-active-symbolic',
+        });
+        assertDeepEqual(resolveCompactAudioIcon({bluetoothConnected: true, muted: true}), {
+            kind: 'bluetooth',
+            muted: true,
+            iconName: 'bluetooth-disabled-symbolic',
+        });
     });
 
-    test('media accent color preference, bare Bluetooth SVG, and unified media badge contracts', async () => {
-        const [schemaSrc, prefsSrc, helpersSrc, svgSrc, compactSrc, extSrc, cssSrc] = await Promise.all([
+    test('media accent color preference, bare Bluetooth SVGs, muted audio sync, and transparent badge contracts', async () => {
+        const [schemaSrc, prefsSrc, helpersSrc, svgSrc, mutedSvgSrc, compactSrc, extSrc, cssSrc] = await Promise.all([
             readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
             readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
             readTextFile('tools/manager/ui/settings/settingsHelpers.js'),
             readTextFile('extensions/island/icons/nomon-bluetooth-symbolic.svg'),
+            readTextFile('extensions/island/icons/nomon-bluetooth-muted-symbolic.svg'),
             readTextFile('extensions/island/ui/compactView.js'),
             readTextFile('extensions/island/extension.js'),
             readTextFile('extensions/island/stylesheet.css'),
@@ -1783,28 +1840,48 @@ describe('6. Bluetooth Connection State, Leading Capsule Padding & Rounded Media
             'nomon-bluetooth-symbolic.svg must be a valid 16x16 symbolic SVG'
         );
         assert(
+            mutedSvgSrc.includes('<svg') &&
+            mutedSvgSrc.includes('viewBox="0 0 16 16"') &&
+            mutedSvgSrc.includes('<path') &&
+            mutedSvgSrc.includes('fill="#2e3436"'),
+            'nomon-bluetooth-muted-symbolic.svg must be a valid 16x16 symbolic SVG matching nomon-bluetooth-symbolic.svg style'
+        );
+        assert(
             compactSrc.includes('this._activityDot.add_child(this._activityIcon)') &&
-            compactSrc.includes("'audio-speakers-symbolic'") &&
+            compactSrc.includes('bluetoothMutedIconPath') &&
+            compactSrc.includes('resolveCompactAudioIcon(') &&
+            compactSrc.includes("'audio-volume-high-symbolic'") &&
+            compactSrc.includes('_syncBluetoothBadgeIcon()') &&
+            compactSrc.includes('if (prevMuted !== this._volumeMuted)') &&
             compactSrc.includes('this._btConnected && !this._isMediaPillVisible()') &&
             compactSrc.includes('setMediaAccentColor(') &&
             compactSrc.includes('setThemeState(') &&
             compactSrc.includes('themeState?.isLight !== true'),
-            'CompactView must embed BT/speaker icon inside enlarged media badge, hide duplicate standalone BT badge, and read ThemeService isLight flag'
+            'CompactView must wire bare speaker/Bluetooth icons, reflect mute state on both media and standalone BT icons, and read ThemeService isLight flag'
         );
         assert(
             extSrc.includes("'nomon-bluetooth-symbolic.svg'") &&
+            extSrc.includes("'nomon-bluetooth-muted-symbolic.svg'") &&
             extSrc.includes("compactView.setMediaAccentColor(") &&
             extSrc.includes('compactView.setThemeState(themeState)') &&
             extSrc.includes("'media-ambient-color'"),
-            'extension.js must wire bundled BT icon, initial accent color, theme sync, and live setting watcher'
+            'extension.js must wire bundled BT and muted BT icons, initial accent color, theme sync, and live setting watcher'
         );
         const dotRuleMatch = cssSrc.match(/\.nomon-island-dot\s*\{[^}]*\}/);
+        const dotPausedRuleMatch = cssSrc.match(/\.nomon-island-dot-paused\s*\{[^}]*\}/);
+        const btBadgeRuleMatch = cssSrc.match(/\.nomon-island-bt-badge\s*\{[^}]*\}/);
         assert(
             dotRuleMatch !== null &&
+            dotRuleMatch[0].includes('background-color: transparent;') &&
             !dotRuleMatch[0].includes('#30d158') &&
+            dotPausedRuleMatch !== null &&
+            dotPausedRuleMatch[0].includes('background-color: transparent;') &&
+            !dotPausedRuleMatch[0].includes('#ffd60a') &&
+            btBadgeRuleMatch !== null &&
+            btBadgeRuleMatch[0].includes('background-color: transparent;') &&
             cssSrc.includes('.nomon-island-dot-icon') &&
             !cssSrc.includes('rgba(52, 199, 89,'),
-            'stylesheet.css must style .nomon-island-dot-icon and replace hardcoded green media glow'
+            'stylesheet.css must use transparent backgrounds for .nomon-island-dot, .nomon-island-dot-paused, and .nomon-island-bt-badge'
         );
     });
 
