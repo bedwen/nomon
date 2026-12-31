@@ -92,7 +92,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
         fallbackBinary: null,
         label: 'Ghostscript',
         packageHint: 'ghostscript',
-        purpose: 'PDF compression with -dSAFER sandbox',
+        purpose: 'PDF compression and page image export with -dSAFER sandbox',
     }),
     Object.freeze({
         id: 'zip',
@@ -427,6 +427,24 @@ export function buildMenuSlices(
                 tool: 'qpdf',
                 enabled: hasQpdf,
                 missingPackage: hasQpdf ? null : 'qpdf',
+            },
+            {
+                id: 'pdf-to-png',
+                label: 'Export PNG Pages',
+                action: 'render-pdf-images',
+                targetExt: 'png',
+                tool: 'gs',
+                enabled: hasGs,
+                missingPackage: hasGs ? null : 'ghostscript',
+            },
+            {
+                id: 'pdf-to-jpg',
+                label: 'Export JPG Pages',
+                action: 'render-pdf-images',
+                targetExt: 'jpg',
+                tool: 'gs',
+                enabled: hasGs,
+                missingPackage: hasGs ? null : 'ghostscript',
             }
         );
     } else if (info.allMedia) {

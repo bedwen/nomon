@@ -26,6 +26,10 @@ const VIDEO_COMPRESS_PRESETS = Object.freeze({
 });
 const ALLOWED_CONVERT_FORMATS = new Set(['pdf', 'docx', 'odt', 'png', 'jpg', 'webp', 'mp4', 'webm', 'mp3', 'wav', 'gif']);
 const ALLOWED_ROTATE_DEGREES = new Set([90, -90, 180]);
+const ALLOWED_PDF_IMAGE_FORMATS = new Set(['png', 'jpg']);
+
+export const DEFAULT_PDF_RENDER_DPI = 150;
+export const DEFAULT_PDF_JPEG_QUALITY = 90;
 
 export const MAX_ARCHIVE_ENTRIES = 10000;
 export const DEFAULT_MAX_EXTRACT_BYTES = 512 * 1024 * 1024;
@@ -745,6 +749,57 @@ export function buildPdfRotate({inputPath, stagingOut, degrees, availableTools})
 }
 
 /**
+ * Builds a hardened Ghostscript (`gs -dSAFER`) command that renders each PDF
+ * page into numbered PNG or JPG files (`page-001.<ext>`, ...) inside an
+ * isolated output directory.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath
+ * @param {string} params.stagingDir
+ * @param {'png'|'jpg'} [params.targetExt='png']
+ * @param {Record<string, boolean>} params.availableTools
+ * @returns {{strategy: 'render-pdf-images', argv: string[], stagingDir: string, outputTemplate: string, targetExt: 'png'|'jpg', tool: 'gs'}}
+ */
+export function buildPdfRenderImages({inputPath, stagingDir, targetExt = 'png', availableTools}) {
+    assertSafePath(inputPath, 'inputPath');
+    assertSafePath(stagingDir, 'stagingDir');
+
+    if (!availableTools?.gs)
+        throw new Error('Ghostscript (gs) is required to export PDF pages as images.');
+
+    const fmt = String(targetExt || '').toLowerCase();
+    if (!ALLOWED_PDF_IMAGE_FORMATS.has(fmt))
+        throw new Error(`Unsupported PDF image export format: ${targetExt}. Allowed values are png or jpg.`);
+
+    const outputTemplate = joinStaging(stagingDir, `page-%03d.${fmt}`);
+    const deviceArgs = fmt === 'png'
+        ? ['-sDEVICE=png16m']
+        : ['-sDEVICE=jpeg', `-dJPEGQ=${DEFAULT_PDF_JPEG_QUALITY}`];
+
+    const argv = wrapWithNice([
+        'gs',
+        '-dSAFER',
+        '-dBATCH',
+        '-dNOPAUSE',
+        '-dQUIET',
+        `-r${DEFAULT_PDF_RENDER_DPI}`,
+        ...deviceArgs,
+        `-sOutputFile=${outputTemplate}`,
+        '--',
+        inputPath,
+    ], availableTools);
+
+    return {
+        strategy: 'render-pdf-images',
+        argv,
+        stagingDir,
+        outputTemplate,
+        targetExt: /** @type {'png'|'jpg'} */ (fmt),
+        tool: 'gs',
+    };
+}
+
+/**
  * Builds a multi-file PDF merge plan using `qpdf` for PDFs, image-to-PDF when
  * all inputs are images, or a staged mixed pipeline (image -> intermediate PDF
  * -> `qpdf` merge) preserving exact input order for mixed PDF + image inputs.
@@ -1360,6 +1415,12 @@ export function buildActionPlan({
         return buildVideoMute({inputPath: first, stagingOut, availableTools});
     case 'split-pdf':
         return buildPdfSplit({inputPath: first, stagingDir, availableTools});
+    case 'render-pdf-images':
+        return buildPdfRenderImages({inputPath: first, stagingDir, targetExt: action.targetExt ?? 'png', availableTools});
+    case 'pdf-to-png':
+        return buildPdfRenderImages({inputPath: first, stagingDir, targetExt: 'png', availableTools});
+    case 'pdf-to-jpg':
+        return buildPdfRenderImages({inputPath: first, stagingDir, targetExt: 'jpg', availableTools});
     case 'rotate-pdf':
         return buildPdfRotate({inputPath: first, stagingOut, degrees: action.degrees, availableTools});
     case 'rotate-image':

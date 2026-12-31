@@ -30,6 +30,7 @@ import {isCancellationError, sanitizeSubprocessError, sanitizeUserErrorMessage} 
 import {
     buildExtractOutputDir,
     buildOutputPath,
+    buildPdfImagesOutputDir,
     buildSplitOutputDir,
     isSafeOutputPath,
     joinPath,
@@ -1264,6 +1265,81 @@ export class FileProcessorService {
             };
         }
 
+        if (plan.strategy === 'render-pdf-images') {
+            await ensureDirectoryAsync(plan.stagingDir, cancellable, 0o700);
+            const res = await execCommand(plan.argv, {cancellable, timeoutMs});
+            if (!res.ok || res.exitStatus !== 0)
+                throw new Error(sanitizeSubprocessError(plan.tool, res));
+
+            const expectedExt = `.${plan.targetExt}`;
+            const stagedEntries = await listDirectoryWithSizesAsync(plan.stagingDir, cancellable);
+            const pageEntries = stagedEntries
+                .filter(entry => entry.name.toLowerCase().endsWith(expectedExt))
+                .sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'}));
+
+            if (pageEntries.length === 0)
+                throw new Error(`No exported page images were produced (${plan.tool}).`);
+
+            for (const entry of pageEntries) {
+                if (entry.size <= 0)
+                    throw new Error(`Generated page image is empty (${entry.name}).`);
+            }
+
+            const takenSet = await getTakenSet();
+            const targetDir = buildPdfImagesOutputDir({
+                inputPath: itemPath,
+                outputDir,
+                targetExt: plan.targetExt,
+                existingNames: takenSet,
+            });
+
+            if (!isSafeOutputPath(targetDir, allInputPaths))
+                throw new Error('Refused unsafe output directory to protect original files.');
+
+            const reservedPageNames = new Set();
+            const pageCopyJobs = pageEntries.map(entry => {
+                const stagedPagePath = joinPath(plan.stagingDir, entry.name);
+                const finalPagePath = joinPath(targetDir, entry.name);
+                if (reservedPageNames.has(entry.name) || !isSafeOutputPath(finalPagePath, allInputPaths))
+                    throw new Error('Refused unsafe output path to protect original files.');
+                reservedPageNames.add(entry.name);
+                return {stagedPagePath, finalPagePath};
+            });
+
+            await ensureDirectoryAsync(targetDir, cancellable);
+            let itemOutputs;
+            try {
+                itemOutputs = await mapWithConcurrency(
+                    pageCopyJobs,
+                    COPY_CONCURRENCY,
+                    async (job, _idx, workerCancellable) => {
+                        const srcFile = Gio.File.new_for_path(job.stagedPagePath);
+                        const dstFile = Gio.File.new_for_path(job.finalPagePath);
+                        await srcFile.copy_async(
+                            dstFile,
+                            Gio.FileCopyFlags.NONE,
+                            GLib.PRIORITY_DEFAULT,
+                            workerCancellable,
+                            null
+                        );
+                        return job.finalPagePath;
+                    },
+                    {cancellable, failFast: true}
+                );
+            } catch (err) {
+                await deletePathRecursiveAsync(targetDir).catch(() => {});
+                throw err;
+            }
+
+            takenSet.add(extractFileMetadata(targetDir).basename);
+            return {
+                strategy: 'render-pdf-images',
+                targetDir,
+                targetExt: plan.targetExt,
+                outputPaths: itemOutputs,
+            };
+        }
+
         if (plan.stagedInputCopy) {
             const src = Gio.File.new_for_path(itemPath);
             const dst = Gio.File.new_for_path(plan.stagedInputCopy);
@@ -1648,6 +1724,21 @@ export class FileProcessorService {
                         };
                     }
 
+                    if (singleRes.strategy === 'render-pdf-images') {
+                        const dirName = extractFileMetadata(singleRes.targetDir).basename;
+                        const pageWord = singleRes.outputPaths.length === 1 ? 'page' : 'pages';
+                        const fmtLabel = String(singleRes.targetExt || action.targetExt || 'png').toUpperCase();
+                        return {
+                            ok: true,
+                            outputPaths: singleRes.outputPaths,
+                            targetDir: singleRes.targetDir,
+                            succeeded: 1,
+                            failed: 0,
+                            errors: [],
+                            message: `Exported ${singleRes.outputPaths.length} ${fmtLabel} ${pageWord} to ${dirName}`,
+                        };
+                    }
+
                     const finalName = extractFileMetadata(singleRes.finalPath).basename;
                     return {
                         ok: true,
@@ -1726,6 +1817,8 @@ export class FileProcessorService {
                         message = `Saved ${outputPaths.length} rotated images`;
                     else if (action.action === 'split-pdf')
                         message = `Split ${succeeded} PDFs into ${outputPaths.length} pages`;
+                    else if (action.action === 'render-pdf-images')
+                        message = `Exported ${outputPaths.length} pages from ${succeeded} PDFs`;
                     else if (action.action === 'extract-archive')
                         message = `Extracted ${outputPaths.length} archives`;
                     else

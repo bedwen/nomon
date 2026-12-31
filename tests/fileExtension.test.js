@@ -47,6 +47,7 @@ import {
     buildMediaConvert,
     buildMergePdf,
     buildPdfCompress,
+    buildPdfRenderImages,
     buildPdfRotate,
     buildPdfSplit,
     buildStripMetadata,
@@ -55,6 +56,7 @@ import {
 } from '../extensions/file/logic/commandBuilder.js';
 import {
     buildOutputPath,
+    buildPdfImagesOutputDir,
     buildSplitOutputDir,
     isSafeOutputPath,
     joinPath,
@@ -1948,27 +1950,29 @@ describe('Nomon File - PDF Split/Rotate, Image Rotate & Post-Action Reveal/Copy'
         assertEqual(firstEnabled.missingPackage, null);
         assertDeepEqual(
             firstEnabled.subActions.map(s => s.label),
-            ['Split Pages', 'Rotate 90° CW', 'Rotate 90° CCW', 'Rotate 180°']
+            ['Split Pages', 'Rotate 90° CW', 'Rotate 90° CCW', 'Rotate 180°', 'Export PNG Pages', 'Export JPG Pages']
         );
         assertDeepEqual(
             firstEnabled.subActions.map(s => s.action),
-            ['split-pdf', 'rotate-pdf', 'rotate-pdf', 'rotate-pdf']
+            ['split-pdf', 'rotate-pdf', 'rotate-pdf', 'rotate-pdf', 'render-pdf-images', 'render-pdf-images']
         );
         assertDeepEqual(
-            firstEnabled.subActions.slice(1).map(s => s.degrees),
+            firstEnabled.subActions.slice(1, 4).map(s => s.degrees),
             [90, -90, 180]
         );
-        assert(firstEnabled.subActions.every(s => s.enabled === true && s.tool === 'qpdf'));
+        assert(firstEnabled.subActions.slice(0, 4).every(s => s.enabled === true && s.tool === 'qpdf'));
+        assert(firstEnabled.subActions.slice(4).every(s => s.enabled === false && s.tool === 'gs' && s.missingPackage === 'ghostscript'));
 
-        const withoutQpdf = buildMenuSlices(['/docs/report.pdf'], {});
-        const firstDisabled = withoutQpdf[0];
+        const withoutTools = buildMenuSlices(['/docs/report.pdf'], {});
+        const firstDisabled = withoutTools[0];
         assertEqual(firstDisabled.enabled, false);
         assertEqual(firstDisabled.missingPackage, 'qpdf');
-        assertEqual(firstDisabled.subActions.length, 4);
-        assert(firstDisabled.subActions.every(s => s.enabled === false && s.missingPackage === 'qpdf'));
+        assertEqual(firstDisabled.subActions.length, 6);
+        assert(firstDisabled.subActions.slice(0, 4).every(s => s.enabled === false && s.missingPackage === 'qpdf'));
+        assert(firstDisabled.subActions.slice(4).every(s => s.enabled === false && s.missingPackage === 'ghostscript'));
 
-        // Multi-PDF still shows Merge PDF slice and does not offer single-PDF split
-        const multiPdf = buildMenuSlices(['/docs/a.pdf', '/docs/b.pdf'], {qpdf: true});
+        // Multi-PDF still shows Merge PDF slice and does not offer single-PDF split or image export
+        const multiPdf = buildMenuSlices(['/docs/a.pdf', '/docs/b.pdf'], {qpdf: true, gs: true});
         assert(multiPdf.some(s => s.id === 'merge' && s.enabled));
         assertEqual(multiPdf[0].subActions.length, 0);
     });
@@ -3415,6 +3419,385 @@ describe('Nomon File - Batch Processing, Cancellation, Drop Coords/HiDPI & Error
             );
             assertEqual(await readTextFile(mkvPath), 'ORIGINAL-MKV-BYTES');
             assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released');
+        } finally {
+            tracker.dispose();
+            await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());
+        }
+    });
+});
+
+describe('Nomon File - Offline PDF-to-PNG & PDF-to-JPG Export (Ghostscript -dSAFER)', () => {
+    test('toolCapabilities enables pdf-to-png and pdf-to-jpg only when gs is available', () => {
+        const withGsOnly = buildMenuSlices(['/docs/report.pdf'], {gs: true});
+        const pdfSliceGsOnly = withGsOnly[0];
+        assertEqual(pdfSliceGsOnly.id, 'convert');
+        assertEqual(pdfSliceGsOnly.label, 'PDF');
+        assertEqual(pdfSliceGsOnly.enabled, true);
+        assertEqual(pdfSliceGsOnly.missingPackage, null);
+
+        const pngSub = pdfSliceGsOnly.subActions.find(s => s.id === 'pdf-to-png');
+        const jpgSub = pdfSliceGsOnly.subActions.find(s => s.id === 'pdf-to-jpg');
+        assertDeepEqual(pngSub, {
+            id: 'pdf-to-png',
+            label: 'Export PNG Pages',
+            action: 'render-pdf-images',
+            targetExt: 'png',
+            tool: 'gs',
+            enabled: true,
+            missingPackage: null,
+        });
+        assertDeepEqual(jpgSub, {
+            id: 'pdf-to-jpg',
+            label: 'Export JPG Pages',
+            action: 'render-pdf-images',
+            targetExt: 'jpg',
+            tool: 'gs',
+            enabled: true,
+            missingPackage: null,
+        });
+
+        // Without gs, both export actions are disabled with missingPackage: 'ghostscript'
+        const withoutGs = buildMenuSlices(['/docs/report.pdf'], {qpdf: true});
+        const pngDisabled = withoutGs[0].subActions.find(s => s.id === 'pdf-to-png');
+        const jpgDisabled = withoutGs[0].subActions.find(s => s.id === 'pdf-to-jpg');
+        assertEqual(pngDisabled.enabled, false);
+        assertEqual(pngDisabled.missingPackage, 'ghostscript');
+        assertEqual(jpgDisabled.enabled, false);
+        assertEqual(jpgDisabled.missingPackage, 'ghostscript');
+
+        // Multi-PDF selection does not expose single-PDF export actions
+        const multiPdf = buildMenuSlices(['/docs/a.pdf', '/docs/b.pdf'], {gs: true});
+        assertEqual(multiPdf[0].subActions.length, 0);
+    });
+
+    test('buildPdfImagesOutputDir produces collision-safe <stem>-pages-png and <stem>-pages-jpg directories', () => {
+        assertEqual(
+            buildPdfImagesOutputDir({
+                inputPath: '/docs/report.pdf',
+                targetExt: 'png',
+                existingNames: ['report.pdf'],
+            }),
+            '/docs/report-pages-png'
+        );
+        assertEqual(
+            buildPdfImagesOutputDir({
+                inputPath: '/docs/report.pdf',
+                targetExt: 'png',
+                existingNames: ['report.pdf', 'report-pages-png', 'report-pages-png_2'],
+            }),
+            '/docs/report-pages-png_3'
+        );
+        assertEqual(
+            buildPdfImagesOutputDir({
+                inputPath: '/docs/My Report (2026).pdf',
+                targetExt: 'jpg',
+                existingNames: ['My Report (2026).pdf', 'My Report (2026)-pages-jpg'],
+            }),
+            '/docs/My Report (2026)-pages-jpg_2'
+        );
+        assertEqual(
+            buildPdfImagesOutputDir({
+                inputPath: '/docs/-leading-dash.pdf',
+                targetExt: 'png',
+                existingNames: [],
+            }),
+            '/docs/-leading-dash-pages-png'
+        );
+        assertThrows(() => buildPdfImagesOutputDir({
+            inputPath: '/docs/report.pdf',
+            targetExt: 'bmp',
+        }), 'Unsupported PDF image export format');
+    });
+
+    test('commandBuilder builds shell-free gs -dSAFER argv for PNG/JPG and guards special/dash filenames', () => {
+        const pngPlan = buildPdfRenderImages({
+            inputPath: '/docs/My Report (v2).pdf',
+            stagingDir: '/tmp/stage',
+            targetExt: 'png',
+            availableTools: {gs: true, nice: true},
+        });
+        assertEqual(pngPlan.strategy, 'render-pdf-images');
+        assertEqual(pngPlan.tool, 'gs');
+        assertEqual(pngPlan.targetExt, 'png');
+        assertEqual(pngPlan.outputTemplate, '/tmp/stage/page-%03d.png');
+        assertDeepEqual(pngPlan.argv, [
+            'nice', '-n', '10',
+            'gs',
+            '-dSAFER',
+            '-dBATCH',
+            '-dNOPAUSE',
+            '-dQUIET',
+            '-r150',
+            '-sDEVICE=png16m',
+            '-sOutputFile=/tmp/stage/page-%03d.png',
+            '--',
+            '/docs/My Report (v2).pdf',
+        ]);
+
+        const jpgPlan = buildPdfRenderImages({
+            inputPath: '/docs/-leading-dash $pecial #1.pdf',
+            stagingDir: '/tmp/stage',
+            targetExt: 'jpg',
+            availableTools: {gs: true},
+        });
+        assertEqual(jpgPlan.strategy, 'render-pdf-images');
+        assertEqual(jpgPlan.tool, 'gs');
+        assertEqual(jpgPlan.targetExt, 'jpg');
+        assertDeepEqual(jpgPlan.argv, [
+            'gs',
+            '-dSAFER',
+            '-dBATCH',
+            '-dNOPAUSE',
+            '-dQUIET',
+            '-r150',
+            '-sDEVICE=jpeg',
+            '-dJPEGQ=90',
+            '-sOutputFile=/tmp/stage/page-%03d.jpg',
+            '--',
+            '/docs/-leading-dash $pecial #1.pdf',
+        ]);
+        const termIdx = jpgPlan.argv.indexOf('--');
+        assert(termIdx !== -1 && jpgPlan.argv[termIdx + 1] === '/docs/-leading-dash $pecial #1.pdf');
+
+        // Relative leading-dash filename is also positioned strictly after `--`
+        const relDashPlan = buildActionPlan({
+            action: {action: 'render-pdf-images', targetExt: 'png'},
+            inputPaths: ['-evil-flag.pdf'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.png',
+            availableTools: {gs: true},
+        });
+        assertEqual(relDashPlan.argv.includes('-dSAFER'), true);
+        assertEqual(relDashPlan.argv[relDashPlan.argv.indexOf('--') + 1], '-evil-flag.pdf');
+
+        // Alias dispatch works for pdf-to-png and pdf-to-jpg
+        const aliasJpg = buildActionPlan({
+            action: {action: 'pdf-to-jpg'},
+            inputPaths: ['/docs/a.pdf'],
+            stagingDir: '/tmp/stage',
+            profileDir: '',
+            stagingOut: '/tmp/stage/output.jpg',
+            availableTools: {gs: true},
+        });
+        assertEqual(aliasJpg.targetExt, 'jpg');
+        assert(aliasJpg.argv.includes('-sDEVICE=jpeg') && aliasJpg.argv.includes('-dJPEGQ=90'));
+
+        assertThrows(() => buildPdfRenderImages({
+            inputPath: '/docs/a.pdf',
+            stagingDir: '/tmp/stage',
+            targetExt: 'png',
+            availableTools: {},
+        }), 'Ghostscript (gs) is required');
+
+        assertThrows(() => buildPdfRenderImages({
+            inputPath: '/docs/a.pdf',
+            stagingDir: '/tmp/stage',
+            targetExt: 'gif',
+            availableTools: {gs: true},
+        }), 'Unsupported PDF image export format');
+
+        assertThrows(() => buildPdfRenderImages({
+            inputPath: '/docs/../escape.pdf',
+            stagingDir: '/tmp/stage',
+            targetExt: 'png',
+            availableTools: {gs: true},
+        }), 'parent directory traversal');
+    });
+
+    test('FileProcessorService render-pdf-images exports pages to collision-safe subfolder, notifies count/folder, and cleans up on failure/cancellation', async () => {
+        const {
+            FileProcessorService,
+            cleanupTempDirs,
+        } = await import('../extensions/file/services/fileProcessorService.js');
+
+        const baseTmp = GLib.dir_make_tmp('nomon-file-pdf-img-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const pdfPath = GLib.build_filenamev([baseTmp, 'slides.pdf']);
+            GLib.file_set_contents(pdfPath, '%PDF-1.4\n% mock slides\n');
+
+            const fakeSettings = {
+                get_int: key => (key === 'command-timeout-seconds' ? 30 : 256),
+                get_string: () => '_edited',
+                get_boolean: () => true,
+            };
+            const fakeDetector = {
+                detectAsync: async () => ({gs: true}),
+            };
+
+            const seenStageDirs = [];
+            const mockGsExec = async argv => {
+                assert(argv.includes('-dSAFER'), 'gs invocation must include -dSAFER');
+                const outArg = argv.find(a => a.startsWith('-sOutputFile='));
+                assert(Boolean(outArg), 'gs invocation must include -sOutputFile=');
+                const templatePath = outArg.slice('-sOutputFile='.length);
+                const stageDir = GLib.path_get_dirname(templatePath);
+                seenStageDirs.push(stageDir);
+                const ext = templatePath.endsWith('.jpg') ? 'jpg' : 'png';
+                for (const num of [2, 1, 3]) {
+                    const fileName = `page-${String(num).padStart(3, '0')}.${ext}`;
+                    GLib.file_set_contents(GLib.build_filenamev([stageDir, fileName]), `IMG-${ext}-${num}`);
+                }
+                return {ok: true, exitStatus: 0, stdout: '', stderr: ''};
+            };
+
+            const processor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: mockGsExec,
+            });
+
+            // 1. Export PNG pages into slides-pages-png
+            const pngRes = await processor.executeAction(
+                {id: 'pdf-to-png', action: 'render-pdf-images', targetExt: 'png', tool: 'gs'},
+                [pdfPath]
+            );
+            assertEqual(pngRes.ok, true);
+            assertEqual(pngRes.message, 'Exported 3 PNG pages to slides-pages-png');
+            const pngDir = GLib.build_filenamev([baseTmp, 'slides-pages-png']);
+            assertEqual(pngRes.targetDir, pngDir);
+            assertDeepEqual(pngRes.outputPaths, [
+                GLib.build_filenamev([pngDir, 'page-001.png']),
+                GLib.build_filenamev([pngDir, 'page-002.png']),
+                GLib.build_filenamev([pngDir, 'page-003.png']),
+            ]);
+
+            // 2. Collision creates slides-pages-png_2
+            const pngRes2 = await processor.executeAction(
+                {id: 'pdf-to-png', action: 'render-pdf-images', targetExt: 'png', tool: 'gs'},
+                [pdfPath]
+            );
+            assertEqual(pngRes2.ok, true);
+            assertEqual(pngRes2.message, 'Exported 3 PNG pages to slides-pages-png_2');
+            assertEqual(pngRes2.targetDir, GLib.build_filenamev([baseTmp, 'slides-pages-png_2']));
+
+            // 3. Export JPG pages into slides-pages-jpg
+            const jpgRes = await processor.executeAction(
+                {id: 'pdf-to-jpg', action: 'render-pdf-images', targetExt: 'jpg', tool: 'gs'},
+                [pdfPath]
+            );
+            assertEqual(jpgRes.ok, true);
+            assertEqual(jpgRes.message, 'Exported 3 JPG pages to slides-pages-jpg');
+            const jpgDir = GLib.build_filenamev([baseTmp, 'slides-pages-jpg']);
+            assertDeepEqual(jpgRes.outputPaths, [
+                GLib.build_filenamev([jpgDir, 'page-001.jpg']),
+                GLib.build_filenamev([jpgDir, 'page-002.jpg']),
+                GLib.build_filenamev([jpgDir, 'page-003.jpg']),
+            ]);
+
+            // All staging dirs cleaned up
+            for (const dir of seenStageDirs)
+                assertEqual(Gio.File.new_for_path(dir).query_exists(null), false, `Staging dir leaked: ${dir}`);
+
+            // 4. gs failure cleans up staging dir and never creates destination subfolder
+            let failedStageDir = '';
+            const failProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector, {
+                execCommand: async argv => {
+                    const outArg = argv.find(a => a.startsWith('-sOutputFile='));
+                    failedStageDir = GLib.path_get_dirname(outArg.slice('-sOutputFile='.length));
+                    GLib.file_set_contents(GLib.build_filenamev([failedStageDir, 'page-001.png']), 'PARTIAL');
+                    return {ok: false, exitStatus: 1, stdout: '', stderr: 'Error: /syntaxerror in --pdf--'};
+                },
+            });
+
+            let failErr = null;
+            try {
+                await failProcessor.executeAction(
+                    {id: 'pdf-to-png', action: 'render-pdf-images', targetExt: 'png', tool: 'gs'},
+                    [pdfPath]
+                );
+            } catch (err) {
+                failErr = err;
+            }
+            assert(failErr !== null, 'Failed gs export must reject');
+            assertEqual(Gio.File.new_for_path(failedStageDir).query_exists(null), false, 'Failed staging dir must be removed');
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([baseTmp, 'slides-pages-png_3'])).query_exists(null),
+                false,
+                'Failed gs export must not leave a destination folder'
+            );
+
+            // 5. Cancellation during copy cleans up partial destination subfolder cleanly
+            const cancelDuringCopy = new Gio.Cancellable();
+            const origCopyAsync = Gio.File.prototype.copy_async;
+            let copyCalls = 0;
+            Gio.File.prototype.copy_async = function (...args) {
+                copyCalls++;
+                if (copyCalls === 2)
+                    cancelDuringCopy.cancel();
+                return origCopyAsync.apply(this, args);
+            };
+            let copyCancelErr = null;
+            try {
+                await processor.executeAction(
+                    {id: 'pdf-to-png', action: 'render-pdf-images', targetExt: 'png', tool: 'gs'},
+                    [pdfPath],
+                    {cancellable: cancelDuringCopy}
+                );
+            } catch (err) {
+                copyCancelErr = err;
+            } finally {
+                Gio.File.prototype.copy_async = origCopyAsync;
+            }
+            assert(copyCancelErr !== null, 'Cancelled copy phase must reject');
+            assertEqual(
+                Gio.File.new_for_path(GLib.build_filenamev([baseTmp, 'slides-pages-png_3'])).query_exists(null),
+                false,
+                'Cancelled copy phase must remove partial destination folder'
+            );
+
+            // 6. Real Ghostscript end-to-end check when gs is installed
+            if (GLib.find_program_in_path('gs')) {
+                const realPdfPath = GLib.build_filenamev([baseTmp, '-real multi page.pdf']);
+                const minimalTwoPagePdf = [
+                    '%PDF-1.4',
+                    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+                    '2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj',
+                    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] >> endobj',
+                    '4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] >> endobj',
+                    'xref',
+                    '0 5',
+                    '0000000000 65535 f ',
+                    '0000000009 00000 n ',
+                    '0000000058 00000 n ',
+                    '0000000125 00000 n ',
+                    '0000000192 00000 n ',
+                    'trailer << /Size 5 /Root 1 0 R >>',
+                    'startxref',
+                    '259',
+                    '%%EOF',
+                    '',
+                ].join('\n');
+                GLib.file_set_contents(realPdfPath, minimalTwoPagePdf);
+
+                const realProcessor = new FileProcessorService(tracker, fakeSettings, fakeDetector);
+                const realPng = await realProcessor.executeAction(
+                    {id: 'pdf-to-png', action: 'render-pdf-images', targetExt: 'png', tool: 'gs'},
+                    [realPdfPath]
+                );
+                assertEqual(realPng.ok, true);
+                assertEqual(realPng.outputPaths.length, 2);
+                assertEqual(realPng.message, 'Exported 2 PNG pages to -real multi page-pages-png');
+                for (const p of realPng.outputPaths) {
+                    const [ok, bytes] = GLib.file_get_contents(p);
+                    assertEqual(ok, true);
+                    assert(bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50, `Expected valid PNG header for ${p}`);
+                }
+
+                const realJpg = await realProcessor.executeAction(
+                    {id: 'pdf-to-jpg', action: 'render-pdf-images', targetExt: 'jpg', tool: 'gs'},
+                    [realPdfPath]
+                );
+                assertEqual(realJpg.ok, true);
+                assertEqual(realJpg.outputPaths.length, 2);
+                assertEqual(realJpg.message, 'Exported 2 JPG pages to -real multi page-pages-jpg');
+                for (const p of realJpg.outputPaths) {
+                    const [ok, bytes] = GLib.file_get_contents(p);
+                    assertEqual(ok, true);
+                    assert(bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8, `Expected valid JPEG header for ${p}`);
+                }
+            }
+
+            assertEqual(tracker._cancellables.size, 0, 'All cancellables must be released after pdf image export tests');
         } finally {
             tracker.dispose();
             await cleanupTempDirs([baseTmp], GLib.get_tmp_dir());

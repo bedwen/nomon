@@ -189,6 +189,38 @@ export function buildSplitOutputDir({
     return joinPath(dir, chosenName);
 }
 
+const ALLOWED_PDF_IMAGE_DIR_EXTS = new Set(['png', 'jpg']);
+
+/**
+ * Builds a collision-free subdirectory path beside the input PDF for
+ * exported page images: `<stem>-pages-png`, `<stem>-pages-png_2`,
+ * `<stem>-pages-jpg`, `<stem>-pages-jpg_2`, etc.
+ *
+ * @param {object} params
+ * @param {string} params.inputPath Primary input PDF path.
+ * @param {string} [params.outputDir] Parent directory (defaults to input file's directory).
+ * @param {'png'|'jpg'} [params.targetExt='png'] Image format suffix.
+ * @param {Iterable<string>} [params.existingNames=[]] Existing entries in outputDir.
+ * @returns {string} Absolute collision-free subdirectory path.
+ */
+export function buildPdfImagesOutputDir({
+    inputPath,
+    outputDir,
+    targetExt = 'png',
+    existingNames = [],
+}) {
+    const fmt = sanitizeExtension(targetExt);
+    if (!ALLOWED_PDF_IMAGE_DIR_EXTS.has(fmt))
+        throw new Error(`Unsupported PDF image export format: ${targetExt}. Allowed values are png or jpg.`);
+
+    return buildSplitOutputDir({
+        inputPath,
+        outputDir,
+        existingNames,
+        suffix: `-pages-${fmt}`,
+    });
+}
+
 const ARCHIVE_COMPOUND_EXT_RE = /\.(tar\.gz|tar\.bz2|tar\.xz|tar\.zst|zip|tar|tgz|tbz2|txz)$/i;
 
 /**
