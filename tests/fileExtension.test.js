@@ -1642,6 +1642,35 @@ describe('shared/popupModal.js - Modal Lifecycle, Positioning & Animations', () 
         assertEqual(lastEase.scale_x, 1);
         assertEqual(lastEase.duration, 180);
 
+        // Rapid re-entry interrupting an in-flight close preserves intermediate opacity and scale
+        lastEase = null;
+        actor.visible = true;
+        actor.opacity = 128;
+        scale = [0.95, 0.95];
+        animatePopupOpen(actor, {St: FakeSt, Clutter: FAKE_CLUTTER, openScale: 0.86, duration: 180});
+        assertEqual(actor.opacity, 128, 'rapid re-entry must not reset intermediate opacity to 0');
+        assertDeepEqual(scale, [0.95, 0.95], 'rapid re-entry must not reset intermediate scale to openScale');
+        assertEqual(lastEase.opacity, 255);
+        assertEqual(lastEase.scale_x, 1);
+        assertEqual(lastEase.scale_y, 1);
+        assertEqual(lastEase.duration, 180);
+
+        // Visible but fully transparent actor still resets scale for fresh open
+        actor.visible = true;
+        actor.opacity = 0;
+        scale = [0.95, 0.95];
+        animatePopupOpen(actor, {St: FakeSt, Clutter: FAKE_CLUTTER, openScale: 0.86, duration: 180});
+        assertEqual(actor.opacity, 0);
+        assertDeepEqual(scale, [0.86, 0.86], 'fully transparent actor must reset scale on open');
+
+        // Hidden actor with stale non-zero opacity still resets opacity and scale
+        actor.visible = false;
+        actor.opacity = 180;
+        scale = [0.95, 0.95];
+        animatePopupOpen(actor, {St: FakeSt, Clutter: FAKE_CLUTTER, openScale: 0.86, duration: 180});
+        assertEqual(actor.opacity, 0, 'hidden actor must reset opacity to 0 on open');
+        assertDeepEqual(scale, [0.86, 0.86], 'hidden actor must reset scale to openScale on open');
+
         // Close while visible flips back to true before onComplete -> must not hide
         let isVis = true;
         animatePopupClose(actor, {

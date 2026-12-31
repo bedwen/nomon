@@ -268,12 +268,18 @@ export function animatePopupOpen(
     if (!actor)
         return;
 
+    const wasVisibleWithOpacity = Boolean(actor.visible) &&
+        typeof actor.opacity === 'number' &&
+        actor.opacity > 0;
+
     actor.remove_all_transitions?.();
     actor.show?.();
 
     if (areAnimationsEnabled(St) && typeof actor.ease === 'function') {
-        actor.opacity = 0;
-        actor.set_scale?.(openScale, openScale);
+        if (!wasVisibleWithOpacity) {
+            actor.opacity = 0;
+            actor.set_scale?.(openScale, openScale);
+        }
         const easeParams = {
             opacity: 255,
             scale_x: 1,

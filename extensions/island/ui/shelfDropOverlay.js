@@ -86,6 +86,7 @@ export class ShelfDropOverlay {
         readSelectionDndPayload = null,
         prefetchSelectionDndPayload = null,
         cancelActiveTransfer = null,
+        getDuration = null,
         getPointerModifiers = () => {
             const pointer = typeof globalThis.global?.get_pointer === 'function'
                 ? globalThis.global.get_pointer()
@@ -110,6 +111,8 @@ export class ShelfDropOverlay {
         this._readSelectionDndPayloadFn = readSelectionDndPayload;
         this._prefetchSelectionDndPayloadFn = prefetchSelectionDndPayload;
         this._cancelActiveTransferFn = cancelActiveTransfer;
+        this._getDuration = typeof getDuration === 'function' ? getDuration : null;
+        this._drawerAnimGeneration = 0;
         this._getPointerModifiers = getPointerModifiers;
 
         this._machine = new ShelfDragStateMachine();
@@ -978,22 +981,49 @@ export class ShelfDropOverlay {
         }
     }
 
+    _resolveDuration(baseMs) {
+        if (typeof this._getDuration === 'function')
+            return Math.max(0, Math.round(Number(this._getDuration(baseMs)) || 0));
+        try {
+            const settings = St.Settings?.get?.();
+            if (settings && typeof settings.enable_animations === 'boolean' && !settings.enable_animations)
+                return 0;
+        } catch {
+            // Default to animations enabled when St.Settings is unavailable
+        }
+        return baseMs;
+    }
+
     _showDrawer() {
         if (!isActorAlive(this._drawer))
             return;
+        this._drawerAnimGeneration += 1;
+        const wasVisibleWithOpacity = Boolean(this._drawer.visible) &&
+            typeof this._drawer.opacity === 'number' &&
+            this._drawer.opacity > 0;
         const offsetY = Math.round(-6 * getScaleFactor(this._drawer));
+        const duration = this._resolveDuration(DRAWER_ANIM_MS);
         this._drawer.remove_all_transitions();
         this._drawer.visible = true;
-        this._drawer.opacity = 0;
-        this._drawer.scale_x = 0.94;
-        this._drawer.scale_y = 0.94;
-        this._drawer.translation_y = offsetY;
+        if (duration <= 0) {
+            this._drawer.opacity = 255;
+            this._drawer.scale_x = 1.0;
+            this._drawer.scale_y = 1.0;
+            this._drawer.translation_y = 0;
+            return;
+        }
+        if (!wasVisibleWithOpacity) {
+            this._drawer.opacity = 0;
+            this._drawer.scale_x = 0.94;
+            this._drawer.scale_y = 0.94;
+            this._drawer.translation_y = offsetY;
+        }
         this._drawer.ease({
             opacity: 255,
             scale_x: 1.0,
             scale_y: 1.0,
             translation_y: 0,
-            duration: DRAWER_ANIM_MS,
+            duration,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
         });
     }
@@ -1001,17 +1031,29 @@ export class ShelfDropOverlay {
     _hideDrawer() {
         if (!isActorAlive(this._drawer))
             return;
+        const gen = ++this._drawerAnimGeneration;
         const offsetY = Math.round(-6 * getScaleFactor(this._drawer));
+        const duration = this._resolveDuration(DRAWER_ANIM_MS);
         this._drawer.remove_all_transitions();
+        if (duration <= 0) {
+            this._drawer.opacity = 0;
+            this._drawer.scale_x = 0.94;
+            this._drawer.scale_y = 0.94;
+            this._drawer.translation_y = offsetY;
+            this._drawer.visible = false;
+            return;
+        }
         this._drawer.ease({
             opacity: 0,
             scale_x: 0.94,
             scale_y: 0.94,
             translation_y: offsetY,
-            duration: DRAWER_ANIM_MS,
+            duration,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
-                if (isActorAlive(this._drawer) && !this._machine.active)
+                if (isActorAlive(this._drawer) &&
+                    this._drawerAnimGeneration === gen &&
+                    !this._machine.active)
                     this._drawer.visible = false;
             },
         });

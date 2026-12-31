@@ -26,9 +26,10 @@ import {getScaleFactor, isActorAlive} from './viewUtils.js';
 const TOOLTIP_FADE_MS = 110;
 
 export class HoverTooltipController {
-    constructor(tracker, {delayMs = TOOLTIP_DELAY_MS} = {}) {
+    constructor(tracker, {delayMs = TOOLTIP_DELAY_MS, getDuration = null} = {}) {
         this._scope = tracker.createScope();
         this._delayMs = delayMs;
+        this._getDuration = typeof getDuration === 'function' ? getDuration : null;
         this._showTimer = 0;
         this._pendingActor = null;
         this._activeActor = null;
@@ -181,6 +182,19 @@ export class HoverTooltipController {
         return Main.layoutManager?.primaryMonitor ?? null;
     }
 
+    _resolveDuration(baseMs) {
+        if (typeof this._getDuration === 'function')
+            return Math.max(0, Math.round(Number(this._getDuration(baseMs)) || 0));
+        try {
+            const settings = St.Settings?.get?.();
+            if (settings && typeof settings.enable_animations === 'boolean' && !settings.enable_animations)
+                return 0;
+        } catch {
+            // Default to animations enabled when St.Settings is unavailable
+        }
+        return baseMs;
+    }
+
     _showForActor(actor, resolveText) {
         if (this._destroyed || !isActorAlive(actor))
             return;
@@ -225,13 +239,20 @@ export class HoverTooltipController {
         });
 
         label.set_position(x, y);
-        label.opacity = 0;
-        label.visible = true;
         this._activeActor = actor;
 
+        const duration = this._resolveDuration(TOOLTIP_FADE_MS);
+        if (duration <= 0) {
+            label.opacity = 255;
+            label.visible = true;
+            return;
+        }
+
+        label.opacity = 0;
+        label.visible = true;
         label.ease({
             opacity: 255,
-            duration: TOOLTIP_FADE_MS,
+            duration,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
         });
     }

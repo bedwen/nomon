@@ -1041,9 +1041,10 @@ describe('5. Stage-2 Island Bug Fixes & UX Polish', () => {
             'CompactView must attach hover tooltips to compact quick icon buttons');
         assert(shellSrc.includes('this._tooltip?.hide()') && shellSrc.includes('clearPushQueue()'),
             'IslandShell must hide tooltips on transitions/teardown and expose clearPushQueue()');
-        assert(extSrc.includes('new HoverTooltipController(this._tracker)') &&
+        assert(extSrc.includes('new HoverTooltipController(this._tracker, {') &&
+            extSrc.includes('getDuration: baseMs => animator.duration(baseMs)') &&
             extSrc.includes('shell?.clearPushQueue?.()'),
-            'extension.js must instantiate HoverTooltipController and clear push queue when notifications clear');
+            'extension.js must instantiate HoverTooltipController with animator.duration and clear push queue when notifications clear');
     });
 
     test('remaining Island fixes: ClockService 12h/24h, transient notifications, banner dismiss, tooltip focus, and Wayland prefs shortcut capture', async () => {
@@ -2228,6 +2229,94 @@ describe('GPU Wakeup, Mixed-DPI Scaling & Panel/Menu Restore Fixes', () => {
             restoreBlock.includes('boxPointer.setSourceAlignment?.(sourceAlignment)'),
             '_restoreAnchor must restore saved sourceAlignment'
         );
+    });
+
+    test('Island motion compliance: HoverTooltipController & ShelfDropOverlay getDuration wiring, rapid re-entry guard, and blur-free workspace dots', async () => {
+        const [extSrc, tooltipSrc, overlaySrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/ui/tooltipController.js'),
+            readTextFile('extensions/island/ui/shelfDropOverlay.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        // 1. extension.js initializes IslandAnimator before HoverTooltipController and injects getDuration into both controllers
+        const animatorIdx = extSrc.indexOf('new IslandAnimator(');
+        const tooltipIdx = extSrc.indexOf('new HoverTooltipController(');
+        const overlayIdx = extSrc.indexOf('new ShelfDropOverlay(');
+        assert(animatorIdx > 0 && tooltipIdx > animatorIdx && overlayIdx > animatorIdx,
+            'extension.js must initialize IslandAnimator before HoverTooltipController and ShelfDropOverlay');
+
+        const tooltipBlock = extSrc.slice(tooltipIdx, tooltipIdx + 220);
+        const overlayBlock = extSrc.slice(overlayIdx, extSrc.indexOf('osdDropletView = new OsdDropletView', overlayIdx));
+        assert(tooltipBlock.includes('getDuration: baseMs => animator.duration(baseMs)'),
+            'extension.js must wire animator.duration into HoverTooltipController');
+        assert(overlayBlock.includes('getDuration: baseMs => animator.duration(baseMs)'),
+            'extension.js must wire animator.duration into ShelfDropOverlay');
+
+        // 2. HoverTooltipController respects getDuration and St.Settings fallback
+        assert(tooltipSrc.includes('getDuration = null'),
+            'HoverTooltipController constructor must accept optional getDuration callback');
+        assert(tooltipSrc.includes('_resolveDuration(baseMs)') &&
+            tooltipSrc.includes('St.Settings?.get?.()') &&
+            tooltipSrc.includes('settings.enable_animations'),
+            'HoverTooltipController must resolve duration with safe St.Settings fallback');
+
+        const tooltipShowIdx = tooltipSrc.indexOf('\n    _showForActor(');
+        const tooltipHideIdx = tooltipSrc.indexOf('\n    hide()', tooltipShowIdx);
+        assert(tooltipShowIdx > 0 && tooltipHideIdx > tooltipShowIdx);
+        const tooltipShowBlock = tooltipSrc.slice(tooltipShowIdx, tooltipHideIdx);
+        assert(tooltipShowBlock.includes('const duration = this._resolveDuration(TOOLTIP_FADE_MS);') &&
+            tooltipShowBlock.includes('if (duration <= 0)') &&
+            tooltipShowBlock.includes('label.opacity = 255;') &&
+            tooltipShowBlock.includes('label.visible = true;') &&
+            !tooltipShowBlock.includes('duration: TOOLTIP_FADE_MS'),
+            'HoverTooltipController._showForActor must snap immediately when duration <= 0 and ease with computed duration');
+
+        // 3. ShelfDropOverlay respects getDuration, preserves in-flight state on rapid re-entry, guards interrupted hide, and stays Gio-free
+        assert(!overlaySrc.includes("from 'gi://Gio'"),
+            'ShelfDropOverlay must remain free of gi://Gio imports');
+        assert(overlaySrc.includes('getDuration = null') &&
+            overlaySrc.includes('_resolveDuration(baseMs)') &&
+            overlaySrc.includes('St.Settings?.get?.()') &&
+            overlaySrc.includes('settings.enable_animations'),
+            'ShelfDropOverlay must accept getDuration and resolve duration with safe St.Settings fallback');
+
+        const showDrawerIdx = overlaySrc.indexOf('\n    _showDrawer()');
+        const hideDrawerIdx = overlaySrc.indexOf('\n    _hideDrawer()');
+        const readPayloadIdx = overlaySrc.indexOf('\n    _readSelectionDndPayload(', hideDrawerIdx);
+        assert(showDrawerIdx > 0 && hideDrawerIdx > showDrawerIdx && readPayloadIdx > hideDrawerIdx);
+
+        const showDrawerBlock = overlaySrc.slice(showDrawerIdx, hideDrawerIdx);
+        const hideDrawerBlock = overlaySrc.slice(hideDrawerIdx, readPayloadIdx);
+
+        const visCheckPos = showDrawerBlock.indexOf('wasVisibleWithOpacity');
+        const removeTransPos = showDrawerBlock.indexOf('remove_all_transitions()');
+        assert(visCheckPos > 0 && removeTransPos > visCheckPos,
+            '_showDrawer must check visibility and opacity before remove_all_transitions()');
+        assert(showDrawerBlock.includes('const duration = this._resolveDuration(DRAWER_ANIM_MS);') &&
+            showDrawerBlock.includes('if (duration <= 0)') &&
+            showDrawerBlock.includes('if (!wasVisibleWithOpacity)') &&
+            !showDrawerBlock.includes('duration: DRAWER_ANIM_MS'),
+            '_showDrawer must handle zero-duration snap, preserve in-flight transforms on rapid re-entry, and use computed duration');
+
+        assert(hideDrawerBlock.includes('const duration = this._resolveDuration(DRAWER_ANIM_MS);') &&
+            hideDrawerBlock.includes('if (duration <= 0)') &&
+            hideDrawerBlock.includes('this._drawer.visible = false;') &&
+            hideDrawerBlock.includes('this._drawerAnimGeneration === gen') &&
+            hideDrawerBlock.includes('!this._machine.active') &&
+            !hideDrawerBlock.includes('duration: DRAWER_ANIM_MS'),
+            '_hideDrawer must handle zero-duration snap, use computed duration, and guard onComplete against interrupted hides');
+
+        // 4. Island stylesheet removes width-transition blur on micro/workspace dots while keeping status dot color transition
+        const microDotRule = cssSrc.match(/\.nomon-island-micro-dot\s*\{[^}]*\}/);
+        const workspaceDotRule = cssSrc.match(/\.nomon-island-workspace-dot\s*\{[^}]*\}/);
+        const microStatusDotRule = cssSrc.match(/\.nomon-island-micro-status-dot\s*\{[^}]*\}/);
+        assert(microDotRule && !microDotRule[0].includes('transition-duration'),
+            '.nomon-island-micro-dot must not declare transition-duration (avoids width-transition texture blur)');
+        assert(workspaceDotRule && !workspaceDotRule[0].includes('transition-duration'),
+            '.nomon-island-workspace-dot must not declare transition-duration (avoids width-transition texture blur)');
+        assert(microStatusDotRule && microStatusDotRule[0].includes('transition-duration: 140ms;'),
+            '.nomon-island-micro-status-dot color-only transition must remain intact');
     });
 });
 
