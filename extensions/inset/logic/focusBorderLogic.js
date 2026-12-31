@@ -15,6 +15,13 @@ export const DEFAULT_FOCUS_BORDER_WIDTH = 2;
 export const MIN_FOCUS_BORDER_WIDTH = 1;
 export const MAX_FOCUS_BORDER_WIDTH = 8;
 
+export const FLOATING_FOCUS_BORDER_RADIUS = 12;
+export const TILED_FOCUS_BORDER_RADIUS = 4;
+export const MAXIMIZED_FOCUS_BORDER_RADIUS = 0;
+
+export const FOCUS_BORDER_STROKE_ALPHA = 0.72;
+export const FOCUS_BORDER_GLOW_ALPHA = 0.24;
+
 const MIN_SCALE_FACTOR = 1;
 const MAX_SCALE_FACTOR = 4;
 
@@ -70,6 +77,60 @@ export function rgbToHex(r, g, b) {
         return clamped.toString(16).padStart(2, '0');
     };
     return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+/**
+ * Converts a CSS hex color string (#RGB or #RRGGBB) and alpha [0, 1] into an
+ * `rgba(r, g, b, alpha)` string suitable for St CSS.
+ */
+export function hexToRgba(color, alpha = 1) {
+    const hex = normalizeFocusBorderColor(color);
+    const r = Number.parseInt(hex.slice(1, 3), 16);
+    const g = Number.parseInt(hex.slice(3, 5), 16);
+    const b = Number.parseInt(hex.slice(5, 7), 16);
+    const clampedAlpha = Number.isFinite(alpha)
+        ? Math.min(1, Math.max(0, alpha))
+        : 1;
+    const formattedAlpha = Number(clampedAlpha.toFixed(3));
+    return `rgba(${r}, ${g}, ${b}, ${formattedAlpha})`;
+}
+
+/**
+ * Resolves the corner radius in logical pixels for the focus border overlay,
+ * adapting to sharp tiled/snapped or maximized GTK4 windows vs rounded
+ * floating windows.
+ */
+export function resolveFocusBorderCornerRadius({
+    isTiled = false,
+    isMaximized = false,
+} = {}) {
+    if (isMaximized)
+        return MAXIMIZED_FOCUS_BORDER_RADIUS;
+    if (isTiled)
+        return TILED_FOCUS_BORDER_RADIUS;
+    return FLOATING_FOCUS_BORDER_RADIUS;
+}
+
+/**
+ * Builds the inline St CSS style string for the focus border widget with a
+ * soft translucent accent border, subtle outer glow, inner highlight, and
+ * adaptive corner radius.
+ */
+export function buildFocusBorderStyle({
+    borderWidth = DEFAULT_FOCUS_BORDER_WIDTH,
+    borderColor = DEFAULT_FOCUS_BORDER_COLOR,
+    cornerRadius = FLOATING_FOCUS_BORDER_RADIUS,
+} = {}) {
+    const safeWidth = Number.isFinite(borderWidth) && borderWidth >= 1
+        ? Math.round(borderWidth)
+        : DEFAULT_FOCUS_BORDER_WIDTH;
+    const safeRadius = Number.isFinite(cornerRadius) && cornerRadius >= 0
+        ? Math.round(cornerRadius)
+        : FLOATING_FOCUS_BORDER_RADIUS;
+    const strokeColor = hexToRgba(borderColor, FOCUS_BORDER_STROKE_ALPHA);
+    const glowColor = hexToRgba(borderColor, FOCUS_BORDER_GLOW_ALPHA);
+
+    return `border-width: ${safeWidth}px; border-color: ${strokeColor}; border-radius: ${safeRadius}px; box-shadow: 0 0 8px 0 ${glowColor}, inset 0 0 0 1px rgba(255, 255, 255, 0.10);`;
 }
 
 /**

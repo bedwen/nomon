@@ -21,13 +21,19 @@ import {readTextFile} from '../shared/async.js';
 import {
     DEFAULT_FOCUS_BORDER_COLOR,
     DEFAULT_FOCUS_BORDER_WIDTH,
+    FLOATING_FOCUS_BORDER_RADIUS,
+    MAXIMIZED_FOCUS_BORDER_RADIUS,
     MAX_FOCUS_BORDER_WIDTH,
     MIN_FOCUS_BORDER_WIDTH,
+    TILED_FOCUS_BORDER_RADIUS,
+    buildFocusBorderStyle,
     clampFocusBorderWidth,
     computeFocusBorderGeometry,
     computeFocusBorderState,
+    hexToRgba,
     isFocusBorderEligible,
     normalizeFocusBorderColor,
+    resolveFocusBorderCornerRadius,
     rgbToHex,
 } from '../extensions/inset/logic/focusBorderLogic.js';
 import {
@@ -1779,7 +1785,215 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
             getStageScaleFactor: () => 1,
             onFocusBorderChange: state => emissions3.push(state),
         });
-        assert(emissions3[emissions3.length - 1] !== null, 'Plain mock settings without connect must work safely');
+        assertEqual(emissions3[emissions3.length - 1] !== null, true, 'Plain mock settings without connect must work safely');
         tracker3.dispose();
+    });
+
+    test('hexToRgba, resolveFocusBorderCornerRadius, and buildFocusBorderStyle produce refined adaptive focus border styling', () => {
+        assertEqual(hexToRgba('#78aeed', 0.72), 'rgba(120, 174, 237, 0.72)');
+        assertEqual(hexToRgba('#abc', 0.5), 'rgba(170, 187, 204, 0.5)');
+        assertEqual(hexToRgba('invalid', 2), 'rgba(120, 174, 237, 1)');
+        assertEqual(hexToRgba('#000000', -1), 'rgba(0, 0, 0, 0)');
+
+        assertEqual(resolveFocusBorderCornerRadius({isTiled: false, isMaximized: false}), FLOATING_FOCUS_BORDER_RADIUS);
+        assertEqual(resolveFocusBorderCornerRadius({isTiled: true, isMaximized: false}), TILED_FOCUS_BORDER_RADIUS);
+        assertEqual(resolveFocusBorderCornerRadius({isTiled: true, isMaximized: true}), MAXIMIZED_FOCUS_BORDER_RADIUS);
+        assertEqual(resolveFocusBorderCornerRadius({isTiled: false, isMaximized: true}), MAXIMIZED_FOCUS_BORDER_RADIUS);
+
+        const tiledStyle = buildFocusBorderStyle({
+            borderWidth: 2,
+            borderColor: '#78aeed',
+            cornerRadius: TILED_FOCUS_BORDER_RADIUS,
+        });
+        assert(tiledStyle.includes('border-width: 2px;'));
+        assert(tiledStyle.includes('border-color: rgba(120, 174, 237, 0.72);'));
+        assert(tiledStyle.includes(`border-radius: ${TILED_FOCUS_BORDER_RADIUS}px;`));
+        assert(tiledStyle.includes('box-shadow: 0 0 8px 0 rgba(120, 174, 237, 0.24)'));
+        assert(!tiledStyle.includes('#78aeed'), 'Inline style must use soft translucent rgba instead of flat hex');
+    });
+
+    test('FocusBorderOverlay attaches to global.window_group below shell chrome and stacks above focused MetaWindowActor', async () => {
+        const [overlaySrc, cssSrc, extSrc] = await Promise.all([
+            readTextFile('extensions/inset/ui/focusBorderOverlay.js'),
+            readTextFile('extensions/inset/stylesheet.css'),
+            readTextFile('extensions/inset/extension.js'),
+        ]);
+
+        assert(
+            overlaySrc.includes('globalThis.global?.window_group'),
+            'FocusBorderOverlay must attach to global.window_group'
+        );
+        assert(
+            !overlaySrc.includes('Main.layoutManager?.uiGroup') && !overlaySrc.includes('this._getUiGroup'),
+            'FocusBorderOverlay must NOT attach to Main.layoutManager.uiGroup'
+        );
+        assert(
+            overlaySrc.includes('windowGroup.set_child_above_sibling(actor, windowActor)'),
+            'FocusBorderOverlay must stack directly above focused windowActor in window_group'
+        );
+        assert(
+            overlaySrc.includes('windowActor.get_parent?.() === windowGroup'),
+            'FocusBorderOverlay must verify windowActor parent before calling set_child_above_sibling'
+        );
+        assert(
+            overlaySrc.includes('nomon-inset-focus-border-tiled'),
+            'FocusBorderOverlay must toggle tiled style class for sharp tiled window corners'
+        );
+        assert(
+            cssSrc.includes('.nomon-inset-focus-border-tiled'),
+            'stylesheet.css must define .nomon-inset-focus-border-tiled'
+        );
+        assert(
+            cssSrc.includes('box-shadow:'),
+            'stylesheet.css must include subtle box-shadow styling on focus border'
+        );
+        assert(
+            extSrc.includes('isWindowTiled:'),
+            'extension.js must wire isWindowTiled into FocusBorderService'
+        );
+    });
+
+    test('FocusBorderService emits windowActor, tracks display restacked, and propagates tiled corner radius', async () => {
+        const [{default: GLib}, {ResourceTracker}, {FocusBorderService}] = await Promise.all([
+            import('gi://GLib'),
+            import('../shared/lifecycle.js'),
+            import('../extensions/inset/services/focusBorderService.js'),
+        ]);
+
+        const flushIdle = () => new Promise(resolve => {
+            GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+
+        const createEmitter = () => {
+            const handlers = new Map();
+            let nextId = 1;
+            return {
+                connect(signal, cb) {
+                    const id = nextId++;
+                    handlers.set(id, {signal, cb});
+                    return id;
+                },
+                disconnect(id) {
+                    handlers.delete(id);
+                },
+                emit(signal, ...args) {
+                    for (const entry of [...handlers.values()]) {
+                        if (entry.signal === signal)
+                            entry.cb(this, ...args);
+                    }
+                },
+            };
+        };
+
+        const tracker = new ResourceTracker();
+        const mockWindowActor = {id: 'window-actor-1'};
+        let tiledFlag = true;
+        const win = {
+            ...createEmitter(),
+            minimized: false,
+            fullscreen: false,
+            maximized_horizontally: false,
+            maximized_vertically: false,
+            get_window_type: () => 0,
+            is_on_all_workspaces: () => true,
+            get_monitor: () => 0,
+            get_frame_rect: () => ({x: 8, y: 40, width: 620, height: 672}),
+            get_compositor_private: () => mockWindowActor,
+        };
+        const display = {
+            ...createEmitter(),
+            get_focus_window: () => win,
+        };
+        const settings = {
+            settings_schema: {has_key: () => true},
+            get_boolean: key => key === 'focus-border-enabled',
+            get_int: () => 2,
+            get_string: () => '#78aeed',
+        };
+        const emissions = [];
+
+        new FocusBorderService(tracker, settings, {
+            display,
+            workspaceManager: null,
+            layoutManager: null,
+            overview: {...createEmitter(), visible: false},
+            normalWindowType: 0,
+            getStageScaleFactor: () => 1,
+            isWindowTiled: () => tiledFlag,
+            onFocusBorderChange: state => emissions.push(state),
+        });
+
+        assertEqual(emissions.length, 1);
+        assertEqual(emissions[0].windowActor, mockWindowActor, 'Emitted state must include focused windowActor');
+        assertEqual(emissions[0].isTiled, true);
+        assertEqual(emissions[0].cornerRadius, TILED_FOCUS_BORDER_RADIUS);
+
+        // Restack triggers a coalesced sync so overlay re-stacks above windowActor
+        emissions.length = 0;
+        tiledFlag = false;
+        display.emit('restacked');
+        display.emit('restacked');
+        assertEqual(emissions.length, 0, 'Restacked bursts should coalesce on idle');
+        await flushIdle();
+        assertEqual(emissions.length, 1);
+        assertEqual(emissions[0].windowActor, mockWindowActor);
+        assertEqual(emissions[0].isTiled, false);
+        assertEqual(emissions[0].cornerRadius, FLOATING_FOCUS_BORDER_RADIUS);
+
+        // Maximized transition updates corner radius immediately
+        win.maximized_horizontally = true;
+        win.maximized_vertically = true;
+        win.emit('notify::maximized-horizontally');
+        assertEqual(emissions[emissions.length - 1].isMaximized, true);
+        assertEqual(emissions[emissions.length - 1].cornerRadius, MAXIMIZED_FOCUS_BORDER_RADIUS);
+
+        tracker.dispose();
+    });
+
+    test('shouldRestoreOnMaximize guards against premature restore before padded bounds are confirmed and WindowInsetService settles async Mutter 51 unmaximize', async () => {
+        // Unconfirmed padded bounds must NEVER trigger fallback restore (prevents 960x516 jump)
+        assertEqual(
+            shouldRestoreOnMaximize({
+                isPaddedMaximized: true,
+                hasObservedUnmaximized: true,
+                hasConfirmedPaddedBounds: false,
+                elapsedMs: 1000,
+            }),
+            false
+        );
+        assertEqual(
+            shouldRestoreOnMaximize({
+                isPaddedMaximized: true,
+                hasObservedUnmaximized: true,
+                hasConfirmedPaddedBounds: true,
+                elapsedMs: 400,
+            }),
+            true
+        );
+
+        const serviceSrc = await readTextFile('extensions/inset/services/windowInsetService.js');
+        assert(
+            serviceSrc.includes('hasConfirmedPaddedBounds: Boolean(meta?.confirmedPaddedBounds)'),
+            'WindowInsetService must pass hasConfirmedPaddedBounds to shouldRestoreOnMaximize'
+        );
+        assert(
+            serviceSrc.includes('_attachPostUnmaximizeSettle('),
+            'WindowInsetService must attach bounded post-unmaximize settle watcher'
+        );
+        assert(
+            serviceSrc.includes('this._clearSettleScope(metaWindow)'),
+            'WindowInsetService must clear post-unmaximize settle scope on grab-op-begin, untrack, and fullscreen'
+        );
+        assert(
+            serviceSrc.includes('MAX_POST_UNMAXIMIZE_SETTLE_REAPPLIES'),
+            'WindowInsetService must bound post-unmaximize settle retries to prevent infinite loops'
+        );
+        assert(
+            serviceSrc.includes('fromFirstFrame && this._paddedMaximized.has(metaWindow)'),
+            'WindowInsetService first-frame handler must recover unconfirmed auto-padded windows'
+        );
     });
 });

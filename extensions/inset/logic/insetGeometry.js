@@ -513,10 +513,11 @@ export const PAD_MAXIMIZE_TOGGLE_COOLDOWN_MS = 350;
 export function shouldRestoreOnMaximize({
     isPaddedMaximized = false,
     hasObservedUnmaximized = false,
+    hasConfirmedPaddedBounds = true,
     elapsedMs = 0,
     minToggleDelayMs = PAD_MAXIMIZE_TOGGLE_COOLDOWN_MS,
 } = {}) {
-    if (!isPaddedMaximized || !hasObservedUnmaximized)
+    if (!isPaddedMaximized || !hasObservedUnmaximized || !hasConfirmedPaddedBounds)
         return false;
     const threshold = Number.isFinite(minToggleDelayMs) && minToggleDelayMs >= 0
         ? minToggleDelayMs
