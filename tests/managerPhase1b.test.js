@@ -11,7 +11,9 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
 
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
@@ -250,6 +252,14 @@ describe('Nomon Manager Phase 1B - CLI Routing & Prefs Bridge Helper', () => {
     });
 });
 
+function ensureAdwDisplayReady() {
+    if (!Gtk.init_check() || !Gdk.Display.get_default())
+        return false;
+    if (typeof Adw.init === 'function')
+        Adw.init();
+    return true;
+}
+
 describe('Nomon Manager Phase 1B - All 8 Embedded Settings Pages', () => {
     test('registry exposes all 8 @nomon.local extensions', () => {
         assertEqual(EMBEDDED_SETTINGS_UUIDS.length, 8);
@@ -259,8 +269,8 @@ describe('Nomon Manager Phase 1B - All 8 Embedded Settings Pages', () => {
     });
 
     test('focus, shelf, salah, and touchpad settings pages build, handle shelf shortcut delegation, and dispose cleanly', () => {
-        if (typeof Adw.init === 'function')
-            Adw.init();
+        if (!ensureAdwDisplayReady())
+            return;
 
         const islandSettings = createMockGSettings({
             'toggle-shelf-shortcut': ['<Super><Alt>s'],
@@ -391,8 +401,8 @@ describe('Nomon Manager Phase 1B - All 8 Embedded Settings Pages', () => {
     });
 
     test('NomonManagerWindow.openExtensionSettings switches directly to the embedded settings view', () => {
-        if (typeof Adw.init === 'function')
-            Adw.init();
+        if (!ensureAdwDisplayReady())
+            return;
 
         const tracker = new ResourceTracker();
         const app = new Adw.Application({application_id: 'local.nomon.Manager.TestPhase1b'});
