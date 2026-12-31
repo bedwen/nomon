@@ -9,6 +9,7 @@
  * relayouts, Wayland unmaximize confirmation, and re-entrancy protection.
  */
 
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -35,6 +36,7 @@ import {
     promoteLeafToPrimary,
     reconcileTree,
     removeLeaf,
+    resizeLeafByEdges,
     resolveBspDropTarget,
     resolveNextZoomedLeafId,
     rotateSplitForLeaf,
@@ -61,14 +63,17 @@ import {
     toggleFloatingAppClass,
 } from '../logic/insetGeometry.js';
 import {applyProfileGaps} from '../logic/workspaceProfileLogic.js';
+import {DEFAULT_MODIFIER_MASKS} from '../logic/snapLayoutPresets.js';
 import {
     InsetGapSettingsReader,
     extractEligibilityInfo,
     extractWindowClassInfo,
     getMonitorScale,
+    getWindowResizeEdges,
     isWindowAnyMaximized,
     isWindowMoveGrab,
     isWindowMoveOrResizeGrab,
+    isWindowResizeGrab,
     scheduleUnmaximizeConfirm,
     unmaximizeWindow,
 } from './insetWindowUtils.js';
@@ -123,6 +128,12 @@ export class AutoTileService {
         this._draggedWindow = null;
         this._draggedWindowId = null;
         this._activeBspDrop = null;
+        this._resizeScope = null;
+        this._resizedWindow = null;
+        this._resizedWindowId = null;
+        this._resizeEdges = null;
+        this._resizeTreeKey = null;
+        this._resizeLastRect = null;
         this._layoutTimerId = 0;
         this._confirmTimerId = 0;
         this._applyingLayout = false;
@@ -136,8 +147,10 @@ export class AutoTileService {
 
         this._tracker.connect(this._settings, 'changed::auto-tile', () => {
             this._autoTileEnabled = Boolean(this._settings.get_boolean('auto-tile'));
-            if (!this._autoTileEnabled)
+            if (!this._autoTileEnabled) {
                 this._cancelBspDrag();
+                this._cancelBspResize();
+            }
         });
 
         if (!this._settings.settings_schema || this._settings.settings_schema.has_key('drag-snap-enabled')) {
@@ -164,6 +177,7 @@ export class AutoTileService {
 
         this._tracker.addCleanup(() => {
             this._cancelBspDrag();
+            this._cancelBspResize();
             this._cancelScheduledRelayout();
             this._cancelConfirmTimer();
             this._applyingLayout = false;
@@ -236,6 +250,14 @@ export class AutoTileService {
                 return;
 
             if (this._isWindowInAnyTree(id)) {
+                if (
+                    isWindowResizeGrab(grabOp, Meta.GrabOp) &&
+                    !this._isFloatOverrideModifierHeld()
+                ) {
+                    this._startBspResize(metaWindow, id, getWindowResizeEdges(grabOp, Meta.GrabOp));
+                    return;
+                }
+
                 this._clearZoomForWindowId(id);
                 this._forcedTiledWindowIds.delete(id);
                 if (!this._isWindowClassExcluded(metaWindow))
@@ -247,6 +269,22 @@ export class AutoTileService {
         });
 
         scope.connect(this._display, 'grab-op-end', (_display, metaWindow) => {
+            if (metaWindow && metaWindow === this._resizedWindow) {
+                const resizedId = this._resizedWindowId;
+                if (this.isEnabled() && !isObjectDisposed(metaWindow))
+                    this._updateBspResizeFromWindow(metaWindow, {applyNeighbors: false});
+                this._cancelBspResize();
+
+                if (
+                    this.isEnabled() &&
+                    !isObjectDisposed(metaWindow) &&
+                    resizedId !== null &&
+                    this._isWindowInAnyTree(resizedId)
+                )
+                    this.scheduleRelayout({immediate: true});
+                return;
+            }
+
             if (!metaWindow || metaWindow !== this._draggedWindow)
                 return;
 
@@ -282,23 +320,27 @@ export class AutoTileService {
 
         scope.connect(this._display, 'workareas-changed', () => {
             this._dragSession?.invalidate();
+            this._cancelBspResize();
             if (this.isEnabled())
                 this.scheduleRelayout();
         });
 
         scope.connect(this._layoutManager, 'monitors-changed', () => {
             this._dragSession?.invalidate();
+            this._cancelBspResize();
             if (this.isEnabled())
                 this.scheduleRelayout();
         });
 
         if (this._workspaceManager) {
             scope.connect(this._workspaceManager, 'active-workspace-changed', () => {
+                this._cancelBspResize();
                 if (this.isEnabled())
                     this.scheduleRelayout();
             });
             scope.connect(this._workspaceManager, 'workspace-removed', () => {
                 this._dragSession?.invalidate();
+                this._cancelBspResize();
                 this._trees.clear();
                 this._zoomedWindowIds.clear();
                 if (this.isEnabled())
@@ -350,6 +392,7 @@ export class AutoTileService {
 
     _detachEnabledListeners() {
         this._cancelBspDrag();
+        this._cancelBspResize();
         this._cancelConfirmTimer();
         this._clearWindowScopes();
         if (this._enabledScope) {
@@ -638,6 +681,213 @@ export class AutoTileService {
             this._onBspDropPreviewChange?.(null);
     }
 
+    _isFloatOverrideModifierHeld() {
+        const [, , modifierState] = this._readPointer();
+        if (!Number.isFinite(modifierState) || modifierState === 0)
+            return false;
+        const shiftMask = Clutter?.ModifierType?.SHIFT_MASK ?? DEFAULT_MODIFIER_MASKS.SHIFT_MASK;
+        return Boolean(modifierState & shiftMask);
+    }
+
+    _findTreeKeyForWindow(metaWindow, windowId) {
+        const workspace = this._getActiveWorkspace();
+        if (workspace) {
+            const wsIndex = workspace.index?.() ?? 0;
+            try {
+                const monitorIndex = metaWindow.get_monitor?.();
+                if (Number.isInteger(monitorIndex) && monitorIndex >= 0) {
+                    const candidateKey = `${wsIndex}:${monitorIndex}`;
+                    const candidateTree = this._trees.get(candidateKey);
+                    if (candidateTree && containsLeaf(candidateTree, windowId))
+                        return candidateKey;
+                }
+            } catch {
+                // Fall through to full tree scan
+            }
+        }
+
+        for (const [key, tree] of this._trees.entries()) {
+            if (containsLeaf(tree, windowId))
+                return key;
+        }
+        return null;
+    }
+
+    _startBspResize(metaWindow, windowId, edges) {
+        this._cancelBspResize();
+        this._cancelBspDrag();
+        if (this._tracker.disposed || !this.isEnabled() || isObjectDisposed(metaWindow))
+            return;
+
+        const treeKey = this._findTreeKeyForWindow(metaWindow, windowId);
+        if (!treeKey)
+            return;
+
+        this._resizedWindow = metaWindow;
+        this._resizedWindowId = windowId;
+        this._resizeEdges = edges;
+        this._resizeTreeKey = treeKey;
+        this._resizeLastRect = null;
+        this._resizeScope = this._tracker.createScope();
+
+        const tree = this._trees.get(treeKey) ?? null;
+        const isZoomed = this._zoomedWindowIds.has(treeKey);
+        if (!tree || tree.type === 'leaf' || isZoomed)
+            return;
+
+        this._resizeScope.timeout(BSP_DRAG_POLL_INTERVAL_MS, () => {
+            if (!this._resizedWindow)
+                return false;
+            this._pollBspResize();
+            return Boolean(this._resizedWindow);
+        });
+    }
+
+    _cancelBspResize() {
+        this._resizedWindow = null;
+        this._resizedWindowId = null;
+        this._resizeEdges = null;
+        this._resizeTreeKey = null;
+        this._resizeLastRect = null;
+        if (this._resizeScope) {
+            const scope = this._resizeScope;
+            this._resizeScope = null;
+            scope.dispose();
+        }
+    }
+
+    _pollBspResize() {
+        if (
+            this._tracker.disposed ||
+            !this.isEnabled() ||
+            !this._resizedWindow ||
+            isObjectDisposed(this._resizedWindow) ||
+            this._resizedWindowId === null
+        ) {
+            this._cancelBspResize();
+            return;
+        }
+
+        if (this._applyingLayout)
+            return;
+
+        this._updateBspResizeFromWindow(this._resizedWindow, {applyNeighbors: true});
+    }
+
+    _updateBspResizeFromWindow(metaWindow, {applyNeighbors = true} = {}) {
+        const treeKey = this._resizeTreeKey;
+        const windowId = this._resizedWindowId;
+        const edges = this._resizeEdges;
+        if (!treeKey || windowId === null || !edges)
+            return false;
+
+        const tree = this._trees.get(treeKey) ?? null;
+        if (!tree || tree.type === 'leaf' || !containsLeaf(tree, windowId))
+            return false;
+
+        if (this._zoomedWindowIds.has(treeKey))
+            return false;
+
+        let frame = null;
+        try {
+            frame = metaWindow.get_frame_rect();
+        } catch {
+            return false;
+        }
+        if (!frame)
+            return false;
+
+        const targetRect = {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        };
+
+        if (
+            applyNeighbors &&
+            this._resizeLastRect &&
+            this._resizeLastRect.x === targetRect.x &&
+            this._resizeLastRect.y === targetRect.y &&
+            this._resizeLastRect.width === targetRect.width &&
+            this._resizeLastRect.height === targetRect.height
+        )
+            return false;
+
+        const [, monitorPart] = treeKey.split(':');
+        let monitorIndex = Number.parseInt(monitorPart, 10);
+        if (!Number.isInteger(monitorIndex) || monitorIndex < 0) {
+            try {
+                monitorIndex = metaWindow.get_monitor?.() ?? -1;
+            } catch {
+                monitorIndex = -1;
+            }
+        }
+        if (!Number.isInteger(monitorIndex) || monitorIndex < 0)
+            return false;
+
+        const gaps = this._readGapSettings();
+        const effectiveGaps = resolveEffectiveGaps(gaps, {
+            tiledWindowCount: listLeafIds(tree).length,
+        });
+        const layoutInfo = this._getMonitorLayoutInfo(monitorIndex, effectiveGaps);
+        if (!layoutInfo)
+            return false;
+
+        const nextTree = resizeLeafByEdges(
+            tree,
+            windowId,
+            layoutInfo.innerRect,
+            layoutInfo.innerGap,
+            targetRect,
+            edges
+        );
+        this._resizeLastRect = targetRect;
+        if (nextTree === tree)
+            return false;
+
+        this._trees.set(treeKey, nextTree);
+        if (!applyNeighbors)
+            return true;
+
+        const workspace = this._getActiveWorkspace();
+        if (!workspace || isObjectDisposed(workspace))
+            return true;
+
+        let windows = [];
+        try {
+            windows = workspace.list_windows?.() ?? [];
+        } catch {
+            return true;
+        }
+
+        const windowById = new Map();
+        for (const win of windows) {
+            if (!win || isObjectDisposed(win))
+                continue;
+            const winId = getWindowId(win);
+            if (winId !== null)
+                windowById.set(winId, win);
+        }
+
+        const rects = computeBspRects(nextTree, layoutInfo.innerRect, layoutInfo.innerGap);
+        this._applyingLayout = true;
+        try {
+            for (const [id, rect] of rects.entries()) {
+                if (id === windowId)
+                    continue;
+                const neighbor = windowById.get(id);
+                if (!neighbor || isObjectDisposed(neighbor))
+                    continue;
+                this._applyFrameRect(neighbor, rect, {animate: false});
+            }
+        } finally {
+            this._applyingLayout = false;
+        }
+
+        return true;
+    }
+
     _pollBspDrag() {
         if (
             this._tracker.disposed ||
@@ -911,6 +1161,8 @@ export class AutoTileService {
     _untrackWindow(metaWindow) {
         if (metaWindow === this._draggedWindow)
             this._cancelBspDrag();
+        if (metaWindow === this._resizedWindow)
+            this._cancelBspResize();
         const id = getWindowId(metaWindow);
         if (id !== null) {
             this._clearZoomForWindowId(id);

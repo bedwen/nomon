@@ -68,6 +68,60 @@ export function isWindowMoveGrab(grabOp, grabOpEnum = null) {
     return moveOps.includes(grabOp);
 }
 
+const EMPTY_RESIZE_EDGES = Object.freeze({
+    left: false,
+    right: false,
+    top: false,
+    bottom: false,
+});
+
+/**
+ * Maps a `Meta.GrabOp` value to `{left, right, top, bottom}` boolean edge flags
+ * for interactive mouse (`RESIZING_*`) and keyboard (`KEYBOARD_RESIZING_*`)
+ * resize grabs. Returns all-false flags for non-resize grabs or when
+ * `grabOpEnum` is unavailable.
+ */
+export function getWindowResizeEdges(grabOp, grabOpEnum = null) {
+    if (!isWindowMoveOrResizeGrab(grabOp, grabOpEnum) || !grabOpEnum)
+        return {...EMPTY_RESIZE_EDGES};
+
+    const matches = (...keys) => keys.some(key => {
+        const value = grabOpEnum[key];
+        return value !== undefined && grabOp === value;
+    });
+
+    if (matches('KEYBOARD_RESIZING_UNKNOWN'))
+        return {left: true, right: true, top: true, bottom: true};
+
+    const left = matches(
+        'RESIZING_W', 'RESIZING_NW', 'RESIZING_SW',
+        'KEYBOARD_RESIZING_W', 'KEYBOARD_RESIZING_NW', 'KEYBOARD_RESIZING_SW'
+    );
+    const right = matches(
+        'RESIZING_E', 'RESIZING_NE', 'RESIZING_SE',
+        'KEYBOARD_RESIZING_E', 'KEYBOARD_RESIZING_NE', 'KEYBOARD_RESIZING_SE'
+    );
+    const top = matches(
+        'RESIZING_N', 'RESIZING_NW', 'RESIZING_NE',
+        'KEYBOARD_RESIZING_N', 'KEYBOARD_RESIZING_NW', 'KEYBOARD_RESIZING_NE'
+    );
+    const bottom = matches(
+        'RESIZING_S', 'RESIZING_SW', 'RESIZING_SE',
+        'KEYBOARD_RESIZING_S', 'KEYBOARD_RESIZING_SW', 'KEYBOARD_RESIZING_SE'
+    );
+
+    return {left, right, top, bottom};
+}
+
+/**
+ * Returns true when `grabOp` represents an interactive window resize grab
+ * (`RESIZING_*` or `KEYBOARD_RESIZING_*`).
+ */
+export function isWindowResizeGrab(grabOp, grabOpEnum = null) {
+    const edges = getWindowResizeEdges(grabOp, grabOpEnum);
+    return edges.left || edges.right || edges.top || edges.bottom;
+}
+
 /**
  * Returns true if `metaWindow` is maximized horizontally, vertically, or both.
  */

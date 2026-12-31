@@ -616,6 +616,245 @@ export function adjustSplitRatio(
     return visit(root).node;
 }
 
+function resolveSplitBounds(totalSpan, gap, minSegment) {
+    const safeSpan = Math.max(1, Math.round(totalSpan));
+    const safeGap = Math.max(0, Math.round(Number.isFinite(gap) ? gap : 0));
+    const minEach = Math.min(Math.max(1, Math.round(minSegment)), Math.floor(safeSpan / 2));
+    const maxGap = Math.max(0, safeSpan - 2 * minEach);
+    const effectiveGap = Math.min(safeGap, maxGap);
+    const usable = Math.max(2, safeSpan - effectiveGap);
+    return {safeSpan, minEach, effectiveGap, usable};
+}
+
+function findLeafPathWithRects(root, leafId, rootRect, innerGap, minWidth, minHeight) {
+    const path = [];
+
+    const visit = (node, rect) => {
+        if (!node)
+            return false;
+
+        if (node.type === 'leaf')
+            return node.id === leafId;
+
+        if (node.orientation === SPLIT_ORIENTATIONS.VERTICAL) {
+            const split = splitDimension(rect.y, rect.height, innerGap, node.ratio, minHeight);
+            const firstRect = {
+                x: rect.x,
+                y: split.first.start,
+                width: rect.width,
+                height: split.first.size,
+            };
+            path.push({node, rect, side: 'first'});
+            if (visit(node.first, firstRect))
+                return true;
+            path.pop();
+
+            const secondRect = {
+                x: rect.x,
+                y: split.second.start,
+                width: rect.width,
+                height: split.second.size,
+            };
+            path.push({node, rect, side: 'second'});
+            if (visit(node.second, secondRect))
+                return true;
+            path.pop();
+            return false;
+        }
+
+        const split = splitDimension(rect.x, rect.width, innerGap, node.ratio, minWidth);
+        const firstRect = {
+            x: split.first.start,
+            y: rect.y,
+            width: split.first.size,
+            height: rect.height,
+        };
+        path.push({node, rect, side: 'first'});
+        if (visit(node.first, firstRect))
+            return true;
+        path.pop();
+
+        const secondRect = {
+            x: split.second.start,
+            y: rect.y,
+            width: split.second.size,
+            height: rect.height,
+        };
+        path.push({node, rect, side: 'second'});
+        if (visit(node.second, secondRect))
+            return true;
+        path.pop();
+        return false;
+    };
+
+    return visit(root, rootRect) ? path : null;
+}
+
+function updateRatioAtPathDepth(root, path, targetDepth, nextRatio) {
+    const rebuild = (node, depth) => {
+        if (depth === targetDepth)
+            return createSplit(node.orientation, node.first, node.second, nextRatio);
+
+        const step = path[depth];
+        if (step.side === 'first') {
+            const nextFirst = rebuild(node.first, depth + 1);
+            return nextFirst === node.first
+                ? node
+                : createSplit(node.orientation, nextFirst, node.second, node.ratio);
+        }
+
+        const nextSecond = rebuild(node.second, depth + 1);
+        return nextSecond === node.second
+            ? node
+            : createSplit(node.orientation, node.first, nextSecond, node.ratio);
+    };
+
+    return rebuild(root, 0);
+}
+
+/**
+ * Computes updated BSP split ratios for `leafId` given a target frame
+ * rectangle `targetRect` and active dragged `edges` (`{left, right, top, bottom}`).
+ *
+ * Edge-to-ancestor mapping:
+ * - `right`  -> nearest horizontal ancestor where `leafId` is in `first`
+ * - `left`   -> nearest horizontal ancestor where `leafId` is in `second`
+ * - `bottom` -> nearest vertical ancestor where `leafId` is in `first`
+ * - `top`    -> nearest vertical ancestor where `leafId` is in `second`
+ *
+ * Outer workspace boundary edges with no matching ancestor split are safely
+ * ignored. Ratios are clamped strictly to `[MIN_SPLIT_RATIO, MAX_SPLIT_RATIO]`
+ * while respecting `minWidth` and `minHeight`. Returns a new immutable tree,
+ * or the original `root` unchanged if no ratio changes.
+ */
+export function resizeLeafByEdges(
+    root,
+    leafId,
+    innerRect,
+    innerGap = 0,
+    targetRect = null,
+    edges = null,
+    {
+        minWidth = MIN_WINDOW_WIDTH,
+        minHeight = MIN_WINDOW_HEIGHT,
+    } = {}
+) {
+    if (
+        !root ||
+        root.type === 'leaf' ||
+        leafId === null ||
+        leafId === undefined ||
+        !innerRect ||
+        !Number.isFinite(innerRect.x) ||
+        !Number.isFinite(innerRect.y) ||
+        !Number.isFinite(innerRect.width) ||
+        !Number.isFinite(innerRect.height) ||
+        innerRect.width <= 0 ||
+        innerRect.height <= 0 ||
+        !targetRect ||
+        !Number.isFinite(targetRect.x) ||
+        !Number.isFinite(targetRect.y) ||
+        !Number.isFinite(targetRect.width) ||
+        !Number.isFinite(targetRect.height) ||
+        !edges ||
+        (!edges.left && !edges.right && !edges.top && !edges.bottom)
+    )
+        return root;
+
+    const safeRootRect = {
+        x: Math.round(innerRect.x),
+        y: Math.round(innerRect.y),
+        width: Math.round(innerRect.width),
+        height: Math.round(innerRect.height),
+    };
+
+    const edgeSpecs = [
+        {
+            active: Boolean(edges.left),
+            orientation: SPLIT_ORIENTATIONS.HORIZONTAL,
+            side: 'second',
+            minSegment: minWidth,
+            computeDesiredFirst: (rect, effectiveGap) => targetRect.x - rect.x - effectiveGap,
+        },
+        {
+            active: Boolean(edges.right),
+            orientation: SPLIT_ORIENTATIONS.HORIZONTAL,
+            side: 'first',
+            minSegment: minWidth,
+            computeDesiredFirst: rect => (targetRect.x + targetRect.width) - rect.x,
+        },
+        {
+            active: Boolean(edges.top),
+            orientation: SPLIT_ORIENTATIONS.VERTICAL,
+            side: 'second',
+            minSegment: minHeight,
+            computeDesiredFirst: (rect, effectiveGap) => targetRect.y - rect.y - effectiveGap,
+        },
+        {
+            active: Boolean(edges.bottom),
+            orientation: SPLIT_ORIENTATIONS.VERTICAL,
+            side: 'first',
+            minSegment: minHeight,
+            computeDesiredFirst: rect => (targetRect.y + targetRect.height) - rect.y,
+        },
+    ];
+
+    let nextRoot = root;
+
+    for (const spec of edgeSpecs) {
+        if (!spec.active)
+            continue;
+
+        const path = findLeafPathWithRects(
+            nextRoot,
+            leafId,
+            safeRootRect,
+            innerGap,
+            minWidth,
+            minHeight
+        );
+        if (!path)
+            return root;
+
+        let matchDepth = -1;
+        for (let i = path.length - 1; i >= 0; i--) {
+            const step = path[i];
+            if (step.node.orientation === spec.orientation && step.side === spec.side) {
+                matchDepth = i;
+                break;
+            }
+        }
+
+        if (matchDepth < 0)
+            continue;
+
+        const {node, rect} = path[matchDepth];
+        const totalSpan = spec.orientation === SPLIT_ORIENTATIONS.VERTICAL
+            ? rect.height
+            : rect.width;
+        const {minEach, effectiveGap, usable} = resolveSplitBounds(
+            totalSpan,
+            innerGap,
+            spec.minSegment
+        );
+
+        const desiredFirst = spec.computeDesiredFirst(rect, effectiveGap);
+        const maxFirst = Math.max(minEach, usable - minEach);
+        const clampedFirst = clamp(desiredFirst, minEach, maxFirst);
+        const rawRatio = clampedFirst / usable;
+        const nextRatio = Math.round(
+            clamp(rawRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO) * 1e6
+        ) / 1e6;
+
+        if (nextRatio === node.ratio)
+            continue;
+
+        nextRoot = updateRatioAtPathDepth(nextRoot, path, matchDepth, nextRatio);
+    }
+
+    return nextRoot;
+}
+
 /**
  * Recursively resets all split nodes in `root` to `DEFAULT_SPLIT_RATIO` (0.5),
  * returning a new immutable tree (or the original `root` if already equalized).
