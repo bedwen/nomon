@@ -938,6 +938,31 @@ export function resolveSelectBehavior({autoPaste = false, shiftPressed = false} 
  */
 export function formatSelectFooterHint(autoPaste = false) {
     return Boolean(autoPaste)
-        ? 'Enter Paste · Shift+Enter Copy'
-        : 'Enter Copy · Shift+Enter Paste';
+        ? 'Enter Paste · Shift Copy'
+        : 'Enter Copy · Shift Paste';
+}
+
+/**
+ * Formats a concise single-line contextual footer hint bar tailored to the
+ * active palette mode (`list`, `preview`, or `edit`).
+ *
+ * @param {object} [options]
+ * @param {'list'|'preview'|'edit'} [options.mode='list']
+ * @param {boolean} [options.autoPaste=false]
+ * @param {boolean} [options.editable=true]
+ * @returns {string}
+ */
+export function formatContextualFooterHint({
+    mode = 'list',
+    autoPaste = false,
+    editable = true,
+} = {}) {
+    if (mode === 'edit')
+        return 'Ctrl+Enter Save · Esc Cancel';
+    if (mode === 'preview') {
+        return editable
+            ? 'Ctrl+Space Close · F2 Edit · Esc Back'
+            : 'Ctrl+Space Close · Ctrl+P Pin · Esc Back';
+    }
+    return `${formatSelectFooterHint(autoPaste)} · Ctrl+Space Preview · F2 Edit · Esc Close`;
 }

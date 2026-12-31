@@ -103,6 +103,37 @@
     font-weight: 600;
 }
 
+.nomon-clip-chips-container {
+    spacing: 4px;
+}
+
+.nomon-clip-chips-nav-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    color: rgba(245, 245, 247, 0.84);
+    icon-size: 12px;
+}
+
+.nomon-clip-chips-nav-btn:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+}
+
+.nomon-clip-chips-nav-btn:active {
+    background-color: rgba(255, 255, 255, 0.24);
+}
+
+.nomon-clip-chips-nav-btn:focus {
+    border-color: rgba(120, 174, 237, 0.95);
+    box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.45);
+}
+
 .nomon-clip-chips-scroll {
     background-color: transparent;
 }
@@ -261,13 +292,19 @@
     color: rgba(245, 245, 247, 0.72);
 }
 
+.nomon-clip-row-pin-indicator {
+    icon-size: 13px;
+    color: #78aeed;
+    padding: 0 4px;
+}
+
 .nomon-clip-row-actions {
     spacing: 4px;
 }
 
 .nomon-clip-row-btn {
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 999px;
     width: 26px;
     height: 26px;
@@ -283,6 +320,12 @@
     color: #f5f5f7;
 }
 
+.nomon-clip-row-btn:focus {
+    border-color: rgba(120, 174, 237, 0.95);
+    box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.45);
+    color: #ffffff;
+}
+
 .nomon-clip-row-btn-delete:hover {
     background-color: rgba(255, 69, 58, 0.22);
     color: #ff453a;
@@ -294,6 +337,12 @@
 
 .nomon-clip-item-selected .nomon-clip-row-btn:hover {
     background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.nomon-clip-item-selected .nomon-clip-row-btn:focus {
+    border-color: rgba(120, 174, 237, 0.95);
+    box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.55);
     color: #ffffff;
 }
 
@@ -336,8 +385,8 @@
     background-color: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 14px;
-    padding: 10px;
-    spacing: 8px;
+    padding: 8px 10px;
+    spacing: 6px;
 }
 
 .nomon-clip-detail-header {
@@ -400,12 +449,12 @@
 }
 
 .nomon-clip-transform-scroll {
-    max-height: 36px;
+    max-height: 30px;
 }
 
 .nomon-clip-transform-bar,
 .nomon-clip-color-action-bar {
-    spacing: 6px;
+    spacing: 5px;
 }
 
 .nomon-clip-transform-btn,
@@ -413,9 +462,9 @@
     background-color: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 999px;
-    padding: 3px 10px;
+    padding: 2px 8px;
     color: #f5f5f7;
-    font-size: 8pt;
+    font-size: 7.5pt;
     font-weight: 600;
 }
 
@@ -504,8 +553,8 @@
 
 .nomon-clip-footer {
     border-top: 1px solid rgba(255, 255, 255, 0.06);
-    padding-top: 8px;
-    spacing: 4px;
+    padding-top: 6px;
+    spacing: 0;
 }
 
 .nomon-clip-footer-row {

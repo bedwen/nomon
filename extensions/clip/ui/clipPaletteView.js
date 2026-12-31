@@ -43,7 +43,12 @@ import {
     isValidLocalImagePath,
     resolveItemPreviewModel,
 } from '../logic/imagePreview.js';
-import {computePaletteRect} from '../logic/paletteGeometry.js';
+import {
+    DEFAULT_PALETTE_HEIGHT,
+    computeDetailPanelBudget,
+    computeHorizontalOverflow,
+    computePaletteRect,
+} from '../logic/paletteGeometry.js';
 import {
     computeRowReconciliationPlan,
     computeRowSignature,
@@ -52,7 +57,7 @@ import {
 import {
     QUICK_TEXT_TRANSFORMS,
     applyTextTransform,
-    formatSelectFooterHint,
+    formatContextualFooterHint,
     getContextualTransforms,
     isTransformableClipKind,
 } from '../logic/textTransformLogic.js';
@@ -206,6 +211,11 @@ export class ClipPaletteView {
         this._uriCache = new Map();
         this._previewCache = new WeakMap();
         this._lastWorkArea = null;
+        this._logicalPaletteHeight = DEFAULT_PALETTE_HEIGHT;
+        this._detailImageBaseStyle = null;
+        this._chipsLeftBtn = null;
+        this._chipsRightBtn = null;
+        this._footerHint = null;
         this._shelfButtons = [];
         this._shelfBridgeAvailable = false;
         this._chipButtons = new Map();
@@ -306,7 +316,27 @@ export class ClipPaletteView {
         }));
         this._root.add_child(this._incognitoBanner);
 
-        // Filter chip bar (horizontally scrollable on narrow screens without overflow)
+        // Filter chip bar with horizontal overflow indicators on narrow screens
+        const chipsContainer = new St.BoxLayout({
+            style_class: 'nomon-clip-chips-container',
+            orientation: Clutter.Orientation.HORIZONTAL,
+            x_expand: true,
+        });
+        this._chipsLeftBtn = new St.Button({
+            style_class: 'nomon-clip-chips-nav-btn',
+            accessible_name: 'Scroll filter tabs left',
+            can_focus: true,
+            track_hover: true,
+            reactive: true,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+            child: new St.Icon({icon_name: 'go-previous-symbolic', icon_size: 12}),
+        });
+        this._tracker.connect(this._chipsLeftBtn, 'clicked', () => {
+            this._scrollChipsBy(-1);
+        });
+        chipsContainer.add_child(this._chipsLeftBtn);
+
         this._chipsScroll = new St.ScrollView({
             style_class: 'nomon-clip-chips-scroll',
             hscrollbar_policy: St.PolicyType.EXTERNAL,
@@ -343,7 +373,31 @@ export class ClipPaletteView {
             this._tabButtons.push(btn);
         }
         this._chipsScroll.set_child(chipsRow);
-        this._root.add_child(this._chipsScroll);
+        chipsContainer.add_child(this._chipsScroll);
+
+        this._chipsRightBtn = new St.Button({
+            style_class: 'nomon-clip-chips-nav-btn',
+            accessible_name: 'Scroll filter tabs right',
+            can_focus: true,
+            track_hover: true,
+            reactive: true,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+            child: new St.Icon({icon_name: 'go-next-symbolic', icon_size: 12}),
+        });
+        this._tracker.connect(this._chipsRightBtn, 'clicked', () => {
+            this._scrollChipsBy(1);
+        });
+        chipsContainer.add_child(this._chipsRightBtn);
+
+        const chipsHadj = this._chipsScroll.hadjustment;
+        if (chipsHadj) {
+            this._tracker.connect(chipsHadj, 'notify::value', () => this._syncChipScrollIndicators());
+            this._tracker.connect(chipsHadj, 'notify::upper', () => this._syncChipScrollIndicators());
+            this._tracker.connect(chipsHadj, 'notify::page-size', () => this._syncChipScrollIndicators());
+        }
+
+        this._root.add_child(chipsContainer);
 
         // Scrollable list container
         this._scrollView = new St.ScrollView({
@@ -565,51 +619,24 @@ export class ClipPaletteView {
 
         this._root.add_child(this._detailPanel);
 
-        // Footer hint bar
+        // Contextual single-line footer hint bar
         const footer = new St.BoxLayout({
             style_class: 'nomon-clip-footer',
             orientation: Clutter.Orientation.VERTICAL,
         });
-        const footerPrimaryRow = new St.BoxLayout({
+        const footerRow = new St.BoxLayout({
             style_class: 'nomon-clip-footer-row',
             orientation: Clutter.Orientation.HORIZONTAL,
+            x_expand: true,
         });
-        this._primaryHint = new St.Label({
+        this._footerHint = new St.Label({
             style_class: 'nomon-clip-hint',
-            text: formatSelectFooterHint(false),
+            text: formatContextualFooterHint({mode: 'list', autoPaste: false}),
+            x_expand: true,
         });
-        footerPrimaryRow.add_child(this._primaryHint);
-        footerPrimaryRow.add_child(new St.Label({
-            style_class: 'nomon-clip-hint',
-            text: 'Ctrl+1-9 Quick',
-        }));
-        footerPrimaryRow.add_child(new St.Label({
-            style_class: 'nomon-clip-hint',
-            text: 'Ctrl+Space Preview',
-        }));
-        footer.add_child(footerPrimaryRow);
-
-        const footerSecondaryRow = new St.BoxLayout({
-            style_class: 'nomon-clip-footer-row',
-            orientation: Clutter.Orientation.HORIZONTAL,
-        });
-        footerSecondaryRow.add_child(new St.Label({
-            style_class: 'nomon-clip-hint',
-            text: 'F2 Edit',
-        }));
-        footerSecondaryRow.add_child(new St.Label({
-            style_class: 'nomon-clip-hint',
-            text: 'Ctrl+P Pin',
-        }));
-        footerSecondaryRow.add_child(new St.Label({
-            style_class: 'nomon-clip-hint',
-            text: 'Ctrl+Del Del',
-        }));
-        footerSecondaryRow.add_child(new St.Label({
-            style_class: 'nomon-clip-hint',
-            text: 'Esc Close',
-        }));
-        footer.add_child(footerSecondaryRow);
+        this._footerHint.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        footerRow.add_child(this._footerHint);
+        footer.add_child(footerRow);
         this._root.add_child(footer);
 
         // Wire signals
@@ -647,11 +674,104 @@ export class ClipPaletteView {
     _applyLayout(workArea) {
         if (!this._root || !workArea)
             return;
+        const scaleFactor = this._getScaleFactor();
         const rect = computePaletteRect(workArea, {
-            scaleFactor: this._getScaleFactor(),
+            scaleFactor,
         });
+        const safeScale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+        this._logicalPaletteHeight = Math.round(rect.height / safeScale);
         this._root.set_position(rect.x, rect.y);
         this._root.set_size(rect.width, rect.height);
+        this._syncDetailPanelBudget();
+        this._syncChipScrollIndicators();
+    }
+
+    _syncDetailPanelBudget() {
+        const hasActionBar = Boolean(
+            this._detailTransformScroll?.visible || this._detailColorActionBar?.visible
+        );
+        const mode = this._panelMode === 'edit' ? 'edit' : 'preview';
+        const budget = computeDetailPanelBudget({
+            paletteHeight: this._logicalPaletteHeight,
+            incognito: this._incognito,
+            hasActionBar,
+            mode,
+        });
+        try {
+            if (this._detailPreviewScroll)
+                this._detailPreviewScroll.set_style(`max-height: ${budget.detailScrollMaxHeight}px;`);
+            if (this._detailEditScroll)
+                this._detailEditScroll.set_style(`max-height: ${budget.detailScrollMaxHeight}px;`);
+            if (this._detailImage && this._detailImageBaseStyle) {
+                this._detailImage.set_style(
+                    `${this._detailImageBaseStyle} height: ${budget.detailImageMaxHeight}px; min-height: ${budget.detailImageMaxHeight}px;`
+                );
+            }
+            if (this._scrollView) {
+                this._scrollView.set_style(
+                    this._panelMode !== null ? `min-height: ${budget.listMinHeight}px;` : null
+                );
+            }
+        } catch {
+            // Headless safety
+        }
+    }
+
+    _syncFooterHint() {
+        if (!this._footerHint)
+            return;
+        const panelItem = this._panelMode !== null ? this._getPanelItem() : null;
+        const editable = panelItem ? isEditableClipKind(panelItem.kind) : true;
+        const mode = this._panelMode === 'edit'
+            ? 'edit'
+            : this._panelMode === 'preview'
+                ? 'preview'
+                : 'list';
+        this._footerHint.set_text(formatContextualFooterHint({
+            mode,
+            autoPaste: this._autoPaste,
+            editable,
+        }));
+    }
+
+    _syncChipScrollIndicators() {
+        if (!this._chipsScroll || !this._chipsLeftBtn || !this._chipsRightBtn)
+            return;
+        try {
+            const adj = this._chipsScroll.hadjustment;
+            if (!adj) {
+                this._chipsLeftBtn.visible = false;
+                this._chipsRightBtn.visible = false;
+                return;
+            }
+            const overflow = computeHorizontalOverflow({
+                value: adj.value,
+                upper: adj.upper,
+                pageSize: adj.page_size,
+                lower: adj.lower,
+            });
+            this._chipsLeftBtn.visible = overflow.canScrollLeft;
+            this._chipsRightBtn.visible = overflow.canScrollRight;
+        } catch {
+            // Headless safety
+        }
+    }
+
+    _scrollChipsBy(direction) {
+        if (!this._chipsScroll)
+            return;
+        try {
+            const adj = this._chipsScroll.hadjustment;
+            if (!adj || adj.page_size <= 0)
+                return;
+            const step = Math.max(80, Math.round(adj.page_size * 0.6));
+            const maxVal = Math.max(adj.lower, adj.upper - adj.page_size);
+            const nextVal = Math.max(adj.lower, Math.min(maxVal, adj.value + direction * step));
+            adj.set_value(nextVal);
+            this._syncChipScrollIndicators();
+        } catch {
+            // Headless safety
+        }
     }
 
     _onScaleFactorChanged() {
@@ -802,16 +922,19 @@ export class ClipPaletteView {
                 pathToFileUri: imagePath => this._cachedPathToFileUri(imagePath),
             });
             if (preview.type === 'image') {
+                this._detailImageBaseStyle = preview.style;
                 this._detailImage.set_style(preview.style);
                 this._detailImage.visible = true;
                 this._detailImageFallback.visible = false;
             } else {
+                this._detailImageBaseStyle = null;
                 this._detailImage.set_style(null);
                 this._detailImage.visible = false;
                 this._detailImageFallback.visible = true;
             }
             this._detailImageMeta.set_text(formatImageDimensionsMeta(item));
         } else {
+            this._detailImageBaseStyle = null;
             this._detailImageBox.visible = false;
             this._detailImage.set_style(null);
             this._detailPreviewScroll.visible = true;
@@ -833,6 +956,8 @@ export class ClipPaletteView {
         }
 
         this._detailPanel.visible = true;
+        this._syncDetailPanelBudget();
+        this._syncFooterHint();
     }
 
     _togglePreviewPanel(item) {
@@ -944,10 +1069,13 @@ export class ClipPaletteView {
             this._detailColorActionBar.visible = false;
         this._detailPreviewScroll.visible = false;
         this._detailImageBox.visible = false;
+        this._detailImageBaseStyle = null;
         this._detailImage.set_style(null);
         this._detailEditScroll.visible = true;
         this._editEntry.set_text(item.text || '');
         this._detailPanel.visible = true;
+        this._syncDetailPanelBudget();
+        this._syncFooterHint();
 
         try {
             this._editEntry.grab_key_focus();
@@ -967,6 +1095,7 @@ export class ClipPaletteView {
         if (this._detailImageBox)
             this._detailImageBox.visible = false;
         if (this._detailImage) {
+            this._detailImageBaseStyle = null;
             this._detailImage.set_style(null);
             this._detailImage.visible = false;
         }
@@ -982,6 +1111,8 @@ export class ClipPaletteView {
         this._transformScope = null;
         this._colorActionScope?.dispose();
         this._colorActionScope = null;
+        this._syncDetailPanelBudget();
+        this._syncFooterHint();
         if (refocusSearch)
             this._focusSearchEntry();
     }
@@ -1169,11 +1300,12 @@ export class ClipPaletteView {
             this._incognitoBtn.add_style_class_name('nomon-clip-icon-btn-active');
         else
             this._incognitoBtn.remove_style_class_name('nomon-clip-icon-btn-active');
+        this._syncDetailPanelBudget();
     }
 
     setAutoPasteLabel(autoPaste) {
         this._autoPaste = Boolean(autoPaste);
-        this._primaryHint.set_text(formatSelectFooterHint(this._autoPaste));
+        this._syncFooterHint();
     }
 
     setShelfBridgeAvailable(available) {
@@ -1201,6 +1333,7 @@ export class ClipPaletteView {
                 adj.set_value(Math.max(0, box.x1));
             else if (box.x2 > cur + page)
                 adj.set_value(Math.max(0, box.x2 - page));
+            this._syncChipScrollIndicators();
         } catch {
             // Headless safety
         }
@@ -1553,12 +1686,13 @@ export class ClipPaletteView {
         entry.previewLabel.set_text(item.preview || item.text || '');
         entry.metaLabel.set_text(formatMeta(item));
 
-        // Update pin button state
+        // Update pin button state and resting pin indicator
         if (item.pinned)
             entry.pinBtn.add_style_class_name('nomon-clip-row-btn-pinned');
         else
             entry.pinBtn.remove_style_class_name('nomon-clip-row-btn-pinned');
         entry.pinBtn.accessible_name = item.pinned ? 'Unpin item' : 'Pin item';
+        this._syncRowActionVisibility(entry);
 
         // Update shelf bridge visibility
         if (entry.shelfBtn)
@@ -1704,6 +1838,11 @@ export class ClipPaletteView {
             previewUri,
             previewLabel,
             metaLabel,
+            pinIndicator: null,
+            actionsBox: null,
+            actionButtons: [],
+            hovered: false,
+            focusWithin: false,
             pinBtn: null,
             shelfBtn: null,
         };
@@ -1721,17 +1860,30 @@ export class ClipPaletteView {
         });
         row.add_child(itemMain);
 
-        // Row action buttons (isolated sibling of itemMain)
+        // Compact resting pinned indicator (shown only when pinned and row actions are hidden)
+        const pinIndicator = new St.Icon({
+            icon_name: 'view-pin-symbolic',
+            style_class: 'nomon-clip-row-pin-indicator',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: Boolean(item.pinned),
+        });
+        row.add_child(pinIndicator);
+        entry.pinIndicator = pinIndicator;
+
+        // Row action buttons (revealed on selected, hovered, or focused row; keyboard-focusable)
         const actions = new St.BoxLayout({
             style_class: 'nomon-clip-row-actions',
             orientation: Clutter.Orientation.HORIZONTAL,
             y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
         });
+        const actionButtons = [];
 
         const previewBtn = new St.Button({
             style_class: 'nomon-clip-row-btn',
             accessible_name: 'Toggle full preview',
-            can_focus: false,
+            can_focus: true,
+            track_hover: true,
             reactive: true,
             child: new St.Icon({icon_name: 'view-reveal-symbolic', icon_size: 14}),
         });
@@ -1741,12 +1893,14 @@ export class ClipPaletteView {
             this._togglePreviewPanel(entry.item);
         });
         actions.add_child(previewBtn);
+        actionButtons.push(previewBtn);
 
         if (isEditableClipKind(item.kind)) {
             const editBtn = new St.Button({
                 style_class: 'nomon-clip-row-btn',
                 accessible_name: 'Edit item',
-                can_focus: false,
+                can_focus: true,
+                track_hover: true,
                 reactive: true,
                 child: new St.Icon({icon_name: 'document-edit-symbolic', icon_size: 14}),
             });
@@ -1756,6 +1910,7 @@ export class ClipPaletteView {
                 this._openEditPanel(entry.item);
             });
             actions.add_child(editBtn);
+            actionButtons.push(editBtn);
         }
 
         const pinBtn = new St.Button({
@@ -1763,7 +1918,8 @@ export class ClipPaletteView {
                 ? 'nomon-clip-row-btn nomon-clip-row-btn-pinned'
                 : 'nomon-clip-row-btn',
             accessible_name: item.pinned ? 'Unpin item' : 'Pin item',
-            can_focus: false,
+            can_focus: true,
+            track_hover: true,
             reactive: true,
             child: new St.Icon({icon_name: 'view-pin-symbolic', icon_size: 14}),
         });
@@ -1771,12 +1927,14 @@ export class ClipPaletteView {
             this._callbacks.onTogglePin?.(entry.item);
         });
         actions.add_child(pinBtn);
+        actionButtons.push(pinBtn);
         entry.pinBtn = pinBtn;
 
         const shelfBtn = new St.Button({
             style_class: 'nomon-clip-row-btn nomon-clip-shelf-btn',
             accessible_name: 'Send to Shelf',
-            can_focus: false,
+            can_focus: true,
+            track_hover: true,
             reactive: true,
             visible: this._shelfBridgeAvailable,
             child: new St.Icon({icon_name: 'document-send-symbolic', icon_size: 14}),
@@ -1787,13 +1945,15 @@ export class ClipPaletteView {
             this._callbacks.onSendToShelf?.(entry.item);
         });
         actions.add_child(shelfBtn);
+        actionButtons.push(shelfBtn);
         entry.shelfBtn = shelfBtn;
 
         if (item.kind === 'files' || item.kind === 'image') {
             const sendBtn = new St.Button({
                 style_class: 'nomon-clip-row-btn',
                 accessible_name: 'Open with Nomon File',
-                can_focus: false,
+                can_focus: true,
+                track_hover: true,
                 reactive: true,
                 child: new St.Icon({icon_name: 'document-save-symbolic', icon_size: 14}),
             });
@@ -1801,12 +1961,14 @@ export class ClipPaletteView {
                 this._callbacks.onSendToNomonFile?.(entry.item);
             });
             actions.add_child(sendBtn);
+            actionButtons.push(sendBtn);
         }
 
         const delBtn = new St.Button({
             style_class: 'nomon-clip-row-btn nomon-clip-row-btn-delete',
             accessible_name: 'Delete item',
-            can_focus: false,
+            can_focus: true,
+            track_hover: true,
             reactive: true,
             child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 14}),
         });
@@ -1814,10 +1976,61 @@ export class ClipPaletteView {
             this._callbacks.onDeleteItem?.(entry.item);
         });
         actions.add_child(delBtn);
+        actionButtons.push(delBtn);
+
+        entry.actionsBox = actions;
+        entry.actionButtons = actionButtons;
+
+        rowScope.connect(row, 'notify::hover', () => {
+            entry.hovered = Boolean(row.hover);
+            this._syncRowActionVisibility(entry);
+        });
+        for (const btn of actionButtons) {
+            rowScope.connect(btn, 'key-focus-in', () => {
+                entry.focusWithin = true;
+                this._syncRowActionVisibility(entry);
+            });
+            rowScope.connect(btn, 'key-focus-out', () => {
+                entry.focusWithin = entry.actionButtons.some(
+                    actionBtn => Boolean(actionBtn.has_key_focus?.())
+                );
+                this._syncRowActionVisibility(entry);
+            });
+        }
 
         row.add_child(actions);
 
         return entry;
+    }
+
+    _syncRowActionVisibility(entry) {
+        if (!entry || entry.scope.disposed)
+            return;
+        const isSelected = entry.index === this._selectedIndex;
+        const isActive = isSelected || entry.hovered || entry.focusWithin;
+        if (entry.actionsBox)
+            entry.actionsBox.visible = isActive;
+        if (entry.pinIndicator)
+            entry.pinIndicator.visible = Boolean(entry.item?.pinned) && !isActive;
+    }
+
+    _focusSelectedRowActions() {
+        const entry = this._renderedEntries[this._selectedIndex];
+        if (!entry || entry.scope.disposed) {
+            this._focusSearchEntry();
+            return;
+        }
+        this._syncRowActionVisibility(entry);
+        const firstFocusable = entry.actionButtons.find(btn => btn && btn.visible && btn.can_focus);
+        if (!firstFocusable) {
+            this._focusSearchEntry();
+            return;
+        }
+        try {
+            firstFocusable.grab_key_focus();
+        } catch {
+            this._focusSearchEntry();
+        }
     }
 
     _scrollSelectedIntoView() {
@@ -1849,6 +2062,8 @@ export class ClipPaletteView {
             else
                 row.remove_style_class_name('nomon-clip-item-selected');
         }
+        for (const entry of this._renderedEntries)
+            this._syncRowActionVisibility(entry);
         if (scrollIntoView)
             this._scrollSelectedIntoView();
     }
@@ -1894,7 +2109,12 @@ export class ClipPaletteView {
             return Clutter.EVENT_STOP;
         }
 
-        if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+        if (sym === Clutter.KEY_Tab) {
+            this._focusSelectedRowActions();
+            return Clutter.EVENT_STOP;
+        }
+
+        if (sym === Clutter.KEY_ISO_Left_Tab) {
             this._focusSearchEntry();
             return Clutter.EVENT_STOP;
         }
@@ -2072,6 +2292,8 @@ export class ClipPaletteView {
         this._clearIcon = null;
         this._clearConfirmLabel = null;
         this._incognitoBanner = null;
+        this._chipsLeftBtn = null;
+        this._chipsRightBtn = null;
         this._chipsScroll = null;
         this._scrollView = null;
         this._listBox = null;
@@ -2089,11 +2311,12 @@ export class ClipPaletteView {
         this._detailPreviewText = null;
         this._detailImageBox = null;
         this._detailImage = null;
+        this._detailImageBaseStyle = null;
         this._detailImageFallback = null;
         this._detailImageMeta = null;
         this._detailEditScroll = null;
         this._editEntry = null;
-        this._primaryHint = null;
+        this._footerHint = null;
         this._lastWorkArea = null;
         this._rowActors = [];
         this._shelfButtons = [];

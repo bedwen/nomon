@@ -57,7 +57,19 @@ import {
     togglePinItem,
     updateClipItemText,
 } from '../extensions/clip/logic/clipStore.js';
-import {computePaletteRect} from '../extensions/clip/logic/paletteGeometry.js';
+import {
+    DEFAULT_PALETTE_HEIGHT,
+    DEFAULT_PALETTE_WIDTH,
+    MAX_DETAIL_IMAGE_HEIGHT,
+    MAX_DETAIL_SCROLL_HEIGHT,
+    MIN_DETAIL_IMAGE_HEIGHT,
+    MIN_DETAIL_SCROLL_HEIGHT,
+    MIN_LIST_HEIGHT,
+    MIN_VISIBLE_LIST_ROWS,
+    computeDetailPanelBudget,
+    computeHorizontalOverflow,
+    computePaletteRect,
+} from '../extensions/clip/logic/paletteGeometry.js';
 import {
     normalizeAccelerator,
     resolveKeybindingConflict,
@@ -104,6 +116,7 @@ import {
     TRANSFORMABLE_CLIP_KINDS,
     applyTextTransform,
     computeTextByteLength,
+    formatContextualFooterHint,
     formatSelectFooterHint,
     isTransformableClipKind,
     lowercaseText,
@@ -238,25 +251,100 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
     });
 
     test('computePaletteRect centers and clamps within small monitor work areas', () => {
+        assertEqual(DEFAULT_PALETTE_WIDTH, 560);
+        assertEqual(DEFAULT_PALETTE_HEIGHT, 620);
+
         const rect = computePaletteRect({x: 0, y: 28, width: 1920, height: 1052});
-        assertEqual(rect.width, 480);
-        assertEqual(rect.height, 540);
-        assertEqual(rect.x, 720);
-        assertEqual(rect.y, 284);
+        assertEqual(rect.width, 560);
+        assertEqual(rect.height, 620);
+        assertEqual(rect.x, 680);
+        assertEqual(rect.y, 244);
 
         const small = computePaletteRect({x: 0, y: 0, width: 400, height: 320});
         assert(small.width <= 400 - 32);
         assert(small.height <= 320 - 32);
 
         const hidpi = computePaletteRect({x: 0, y: 56, width: 3840, height: 2104}, {scaleFactor: 2});
-        assertEqual(hidpi.width, 960);
-        assertEqual(hidpi.height, 1080);
-        assertEqual(hidpi.x, 1440);
-        assertEqual(hidpi.y, 568);
+        assertEqual(hidpi.width, 1120);
+        assertEqual(hidpi.height, 1240);
+        assertEqual(hidpi.x, 1360);
+        assertEqual(hidpi.y, 488);
 
         const smallHidpi = computePaletteRect({x: 0, y: 0, width: 800, height: 640}, {scaleFactor: 2});
         assert(smallHidpi.width <= 800 - 64);
         assert(smallHidpi.height <= 640 - 64);
+    });
+
+    test('computeDetailPanelBudget preserves at least 3 visible rows with preview, action bar, and incognito banner open', () => {
+        const worstCaseDefault = computeDetailPanelBudget({
+            paletteHeight: DEFAULT_PALETTE_HEIGHT,
+            incognito: true,
+            hasActionBar: true,
+            mode: 'preview',
+        });
+        assert(worstCaseDefault.listMinHeight >= MIN_LIST_HEIGHT);
+        assert(worstCaseDefault.remainingListHeight >= MIN_LIST_HEIGHT);
+        assert(worstCaseDefault.visibleListRows >= MIN_VISIBLE_LIST_ROWS);
+        assert(worstCaseDefault.detailScrollMaxHeight >= MIN_DETAIL_SCROLL_HEIGHT);
+        assert(worstCaseDefault.detailScrollMaxHeight <= MAX_DETAIL_SCROLL_HEIGHT);
+        assert(worstCaseDefault.detailImageMaxHeight >= MIN_DETAIL_IMAGE_HEIGHT);
+        assert(worstCaseDefault.detailImageMaxHeight <= MAX_DETAIL_IMAGE_HEIGHT);
+
+        // Compact display height (e.g. 540px) shrinks detail scroll to protect 3+ rows
+        const compact = computeDetailPanelBudget({
+            paletteHeight: 540,
+            incognito: true,
+            hasActionBar: true,
+            mode: 'preview',
+        });
+        assert(compact.remainingListHeight >= MIN_LIST_HEIGHT);
+        assert(compact.visibleListRows >= MIN_VISIBLE_LIST_ROWS);
+        assert(compact.detailScrollMaxHeight < worstCaseDefault.detailScrollMaxHeight);
+
+        // Without incognito or action bar, detail preview can use full max height
+        const relaxed = computeDetailPanelBudget({
+            paletteHeight: DEFAULT_PALETTE_HEIGHT,
+            incognito: false,
+            hasActionBar: false,
+            mode: 'preview',
+        });
+        assertEqual(relaxed.detailScrollMaxHeight, MAX_DETAIL_SCROLL_HEIGHT);
+        assert(relaxed.visibleListRows >= MIN_VISIBLE_LIST_ROWS);
+
+        // Edit mode does not reserve transform bar overhead
+        const editBudget = computeDetailPanelBudget({
+            paletteHeight: 540,
+            incognito: true,
+            hasActionBar: true,
+            mode: 'edit',
+        });
+        assert(editBudget.detailScrollMaxHeight > compact.detailScrollMaxHeight);
+
+        // Invalid height falls back to DEFAULT_PALETTE_HEIGHT safely
+        const fallback = computeDetailPanelBudget({paletteHeight: NaN, incognito: true, hasActionBar: true});
+        assertEqual(fallback.detailScrollMaxHeight, worstCaseDefault.detailScrollMaxHeight);
+    });
+
+    test('computeHorizontalOverflow tracks filter chip scroll bounds accurately', () => {
+        // Fits cleanly at 560px desktop width
+        assertDeepEqual(
+            computeHorizontalOverflow({value: 0, upper: 460, pageSize: 520}),
+            {overflowing: false, canScrollLeft: false, canScrollRight: false}
+        );
+
+        // Narrow viewport overflowing at start, middle, and end
+        assertDeepEqual(
+            computeHorizontalOverflow({value: 0, upper: 520, pageSize: 380}),
+            {overflowing: true, canScrollLeft: false, canScrollRight: true}
+        );
+        assertDeepEqual(
+            computeHorizontalOverflow({value: 70, upper: 520, pageSize: 380}),
+            {overflowing: true, canScrollLeft: true, canScrollRight: true}
+        );
+        assertDeepEqual(
+            computeHorizontalOverflow({value: 140, upper: 520, pageSize: 380}),
+            {overflowing: true, canScrollLeft: true, canScrollRight: false}
+        );
     });
 
     test('resolveKeybindingConflict claims colliding accelerators and restores cleanly without duplicates', () => {
@@ -305,7 +393,7 @@ describe('Nomon Clip - clipStore & paletteGeometry', () => {
     test('all St.Button instances in clipPaletteView define accessible_name', async () => {
         const src = await readTextFile('extensions/clip/ui/clipPaletteView.js');
         const buttonBlocks = [...src.matchAll(/new\s+St\.Button\(\{[\s\S]*?\}\)/g)];
-        assertEqual(buttonBlocks.length, 15, 'Expected 15 St.Button instances in clipPaletteView.js');
+        assertEqual(buttonBlocks.length, 17, 'Expected 17 St.Button instances in clipPaletteView.js');
         for (const match of buttonBlocks)
             assert(match[0].includes('accessible_name:'), `St.Button missing accessible_name:\n${match[0]}`);
     });
@@ -2507,8 +2595,29 @@ describe('Nomon Clip - Shift+Enter Auto-Paste Inversion & Quick Text Transforms'
             inverted: true,
         });
 
-        assertEqual(formatSelectFooterHint(false), 'Enter Copy · Shift+Enter Paste');
-        assertEqual(formatSelectFooterHint(true), 'Enter Paste · Shift+Enter Copy');
+        assertEqual(formatSelectFooterHint(false), 'Enter Copy · Shift Paste');
+        assertEqual(formatSelectFooterHint(true), 'Enter Paste · Shift Copy');
+
+        assertEqual(
+            formatContextualFooterHint({mode: 'list', autoPaste: false}),
+            'Enter Copy · Shift Paste · Ctrl+Space Preview · F2 Edit · Esc Close'
+        );
+        assertEqual(
+            formatContextualFooterHint({mode: 'list', autoPaste: true}),
+            'Enter Paste · Shift Copy · Ctrl+Space Preview · F2 Edit · Esc Close'
+        );
+        assertEqual(
+            formatContextualFooterHint({mode: 'preview', editable: true}),
+            'Ctrl+Space Close · F2 Edit · Esc Back'
+        );
+        assertEqual(
+            formatContextualFooterHint({mode: 'preview', editable: false}),
+            'Ctrl+Space Close · Ctrl+P Pin · Esc Back'
+        );
+        assertEqual(
+            formatContextualFooterHint({mode: 'edit'}),
+            'Ctrl+Enter Save · Esc Cancel'
+        );
     });
 
     test('clipPaletteView, clipController, extension, and stylesheet satisfy Shift+Enter and quick transform bar contracts', async () => {
@@ -2519,12 +2628,29 @@ describe('Nomon Clip - Shift+Enter Auto-Paste Inversion & Quick Text Transforms'
             readTextFile('extensions/clip/stylesheet.css'),
         ]);
 
-        // Shift+Enter modifier forwarding and dynamic footer hint
+        // Shift+Enter modifier forwarding and contextual single-line footer hint
         assert(
             viewSrc.includes('Clutter.ModifierType.SHIFT_MASK') &&
             viewSrc.includes('onSelectItem?.(item, {invertAutoPaste: shift})') &&
-            viewSrc.includes('formatSelectFooterHint('),
-            'clipPaletteView must forward Shift modifier as invertAutoPaste and format dynamic footer hint'
+            viewSrc.includes('formatContextualFooterHint(') &&
+            viewSrc.includes('_syncFooterHint('),
+            'clipPaletteView must forward Shift modifier as invertAutoPaste and format contextual footer hint'
+        );
+
+        // Adaptive detail budget, chip overflow indicators, and decluttered focusable row actions
+        assert(
+            viewSrc.includes('computeDetailPanelBudget(') &&
+            viewSrc.includes('computeHorizontalOverflow(') &&
+            viewSrc.includes("style_class: 'nomon-clip-chips-nav-btn'") &&
+            viewSrc.includes("style_class: 'nomon-clip-row-pin-indicator'") &&
+            viewSrc.includes('_syncRowActionVisibility('),
+            'clipPaletteView must wire detail height budgeting, chip overflow indicators, and decluttered focusable row actions'
+        );
+        assert(
+            cssSrc.includes('.nomon-clip-chips-nav-btn:focus') &&
+            cssSrc.includes('.nomon-clip-row-pin-indicator') &&
+            cssSrc.includes('.nomon-clip-row-btn:focus'),
+            'stylesheet.css must style chip nav buttons, resting pin indicator, and row button focus rings'
         );
 
         // Quick transform bar in detail preview panel with ResourceTracker scope signal cleanup
