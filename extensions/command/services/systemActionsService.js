@@ -39,7 +39,7 @@ export class SystemActionsService {
         this._cancellable = tracker.createCancellable();
         this._themeService = themeService ?? new ThemeConfigService(tracker, {
             autoLoad: true,
-            watchFile: false,
+            watchFile: true,
         });
         this._disposed = false;
 

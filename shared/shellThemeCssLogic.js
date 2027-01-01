@@ -785,7 +785,10 @@ function buildCommandOverrideCss(resolvedTheme) {
     const borderWidth = isHc ? '2px' : '1px';
     const focusShadow = `inset 0 0 0 2px ${c.focusRing}`;
     const accentTint = accentAlpha(c, isLight ? 0.16 : 0.22);
+    const accentHoverTint = accentAlpha(c, isLight ? 0.22 : 0.28);
     const accentBorder = accentAlpha(c, isLight ? 0.55 : 0.65);
+    const dangerTint = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.14 : 0.22);
+    const dangerBorder = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.55 : 0.65);
 
     return `/* Generated runtime theme overrides for Nomon Command */
 .nomon-command-palette {
@@ -811,6 +814,10 @@ function buildCommandOverrideCss(resolvedTheme) {
     selection-background-color: ${c.activeBg};
 }
 
+.nomon-command-search StLabel.hint-text {
+    color: ${c.inkMuted};
+}
+
 .nomon-command-search-icon,
 .nomon-command-row-subtitle,
 .nomon-command-empty-subtitle,
@@ -832,6 +839,11 @@ function buildCommandOverrideCss(resolvedTheme) {
     border-color: ${accentBorder};
 }
 
+.nomon-command-row-selected:hover {
+    background-color: ${accentHoverTint};
+    border-color: ${accentBorder};
+}
+
 .nomon-command-row-title,
 .nomon-command-row-icon,
 .nomon-command-empty-title {
@@ -845,16 +857,50 @@ function buildCommandOverrideCss(resolvedTheme) {
     color: ${c.inkSecondary};
 }
 
+.nomon-command-hint-chip:hover {
+    background-color: ${c.surfaceControlHover};
+    color: ${c.inkPrimary};
+}
+
 .nomon-command-hint-chip-active {
     background-color: ${c.activeBg};
     border-color: ${c.activeBg};
     color: ${c.inkOnActive};
 }
 
+.nomon-command-row-selected .nomon-command-row-badge {
+    background-color: ${accentTint};
+    border-color: ${accentBorder};
+    color: ${isHc ? c.inkPrimary : c.focusAccent};
+}
+
 .nomon-command-prefix-pill {
     background-color: ${accentTint};
     border-color: ${accentBorder};
     color: ${c.focusAccent};
+}
+
+.nomon-command-status-bar {
+    background-color: ${c.surfaceControl};
+    border: ${borderWidth} solid ${c.borderCard};
+    color: ${c.inkPrimary};
+}
+
+.nomon-command-status-bar-success {
+    background-color: ${accentTint};
+    border-color: ${accentBorder};
+    color: ${isHc ? c.inkPrimary : c.focusAccent};
+}
+
+.nomon-command-status-bar-error {
+    background-color: ${dangerTint};
+    border-color: ${dangerBorder};
+    color: ${c.semanticDanger};
+}
+
+.nomon-command-status-icon,
+.nomon-command-status-label {
+    color: inherit;
 }
 `;
 }

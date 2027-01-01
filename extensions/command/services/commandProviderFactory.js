@@ -56,7 +56,10 @@ export function createCommandProviderRegistry({
                 copyText: evalRes.formatted,
                 score: 1200,
                 execute: () => {
-                    appWindowService.copyText(evalRes.formatted);
+                    const copied = appWindowService.copyText(evalRes.formatted) !== false;
+                    return copied
+                        ? {ok: true, message: `Copied ${evalRes.formatted} to clipboard`, keepOpen: true}
+                        : {ok: false, message: 'Failed to copy calculation result to clipboard', keepOpen: true};
                 },
             }];
         },
@@ -82,7 +85,10 @@ export function createCommandProviderRegistry({
                 copyText: conv.formattedDisplay,
                 score: 1180,
                 execute: () => {
-                    appWindowService.copyText(conv.formattedDisplay);
+                    const copied = appWindowService.copyText(conv.formattedDisplay) !== false;
+                    return copied
+                        ? {ok: true, message: `Copied ${conv.formattedDisplay} to clipboard`, keepOpen: true}
+                        : {ok: false, message: 'Failed to copy unit conversion to clipboard', keepOpen: true};
                 },
             }];
         },
@@ -115,7 +121,10 @@ export function createCommandProviderRegistry({
                     badge: 'Window',
                     score: parsed.term ? score : 220,
                     execute: () => {
-                        appWindowService.activateWindow(win.window);
+                        const activated = appWindowService.activateWindow(win.window) !== false;
+                        return activated
+                            ? {ok: true, message: '', keepOpen: false}
+                            : {ok: false, message: `Failed to switch to "${win.title}"`, keepOpen: true};
                     },
                 });
             }
@@ -150,7 +159,10 @@ export function createCommandProviderRegistry({
                     badge: 'App',
                     score: parsed.term ? score : 120,
                     execute: () => {
-                        appWindowService.launchApp(entry.app);
+                        const launched = appWindowService.launchApp(entry.app) !== false;
+                        return launched
+                            ? {ok: true, message: '', keepOpen: false}
+                            : {ok: false, message: `Failed to launch "${entry.name}"`, keepOpen: true};
                     },
                 });
             }
@@ -183,7 +195,35 @@ export function createCommandProviderRegistry({
                     iconName: act.iconName,
                     badge: 'System',
                     score: parsed.term ? score : 150,
-                    execute: () => act.run(),
+                    execute: async () => {
+                        const res = await act.run();
+                        if (act.id === 'system:toggle-theme') {
+                            if (res && typeof res === 'object' && res.ok) {
+                                const targetLabel = res.nextMode === 'light' ? 'Light' : 'Dark';
+                                return {
+                                    ok: true,
+                                    message: `Switched Nomon theme to ${targetLabel}`,
+                                    keepOpen: true,
+                                };
+                            }
+                            return {
+                                ok: false,
+                                message: 'Failed to switch Nomon theme',
+                                keepOpen: true,
+                            };
+                        }
+                        const ok = (res && typeof res === 'object' && typeof res.ok === 'boolean')
+                            ? res.ok
+                            : res !== false;
+                        if (!ok) {
+                            return {
+                                ok: false,
+                                message: `Failed to run "${act.title}"`,
+                                keepOpen: true,
+                            };
+                        }
+                        return {ok: true, message: '', keepOpen: false};
+                    },
                 });
             }
             return items;
@@ -213,7 +253,16 @@ export function createCommandProviderRegistry({
                     iconName: 'alarm-symbolic',
                     badge: 'Focus',
                     score: 960,
-                    execute: () => companions.focusStartWithDuration(mins, tag),
+                    execute: async () => {
+                        const ok = (await companions.focusStartWithDuration(mins, tag)) !== false;
+                        return ok
+                            ? {
+                                ok: true,
+                                message: tag ? `Started ${mins}m Focus (${tag})` : `Started ${mins}m Focus session`,
+                                keepOpen: true,
+                            }
+                            : {ok: false, message: 'Failed to start Nomon Focus session', keepOpen: true};
+                    },
                 });
             }
 
@@ -224,7 +273,12 @@ export function createCommandProviderRegistry({
                     subtitle: 'Start a new Pomodoro session in Nomon Focus',
                     iconName: 'media-playback-start-symbolic',
                     keywords: ['focus', 'pomodoro', 'start', 'timer'],
-                    execute: () => companions.focusStart(''),
+                    execute: async () => {
+                        const ok = (await companions.focusStart('')) !== false;
+                        return ok
+                            ? {ok: true, message: 'Started Nomon Focus session', keepOpen: true}
+                            : {ok: false, message: 'Failed to start Nomon Focus session', keepOpen: true};
+                    },
                 },
                 {
                     id: 'focus:toggle',
@@ -232,7 +286,12 @@ export function createCommandProviderRegistry({
                     subtitle: 'Toggle the active Nomon Focus timer',
                     iconName: 'media-playback-pause-symbolic',
                     keywords: ['focus', 'pause', 'resume', 'toggle', 'timer'],
-                    execute: () => companions.focusToggle(),
+                    execute: async () => {
+                        const ok = (await companions.focusToggle()) !== false;
+                        return ok
+                            ? {ok: true, message: 'Toggled Nomon Focus timer', keepOpen: true}
+                            : {ok: false, message: 'Failed to toggle Nomon Focus timer', keepOpen: true};
+                    },
                 },
                 {
                     id: 'focus:stop',
@@ -240,7 +299,12 @@ export function createCommandProviderRegistry({
                     subtitle: 'Stop and reset the current Nomon Focus session',
                     iconName: 'media-playback-stop-symbolic',
                     keywords: ['focus', 'stop', 'reset', 'timer'],
-                    execute: () => companions.focusStop(),
+                    execute: async () => {
+                        const ok = (await companions.focusStop()) !== false;
+                        return ok
+                            ? {ok: true, message: 'Stopped Nomon Focus session', keepOpen: true}
+                            : {ok: false, message: 'Failed to stop Nomon Focus session', keepOpen: true};
+                    },
                 },
                 {
                     id: 'focus:skip',
@@ -248,7 +312,12 @@ export function createCommandProviderRegistry({
                     subtitle: 'Skip to the next break or focus phase',
                     iconName: 'media-skip-forward-symbolic',
                     keywords: ['focus', 'skip', 'next', 'break'],
-                    execute: () => companions.focusSkip(),
+                    execute: async () => {
+                        const ok = (await companions.focusSkip()) !== false;
+                        return ok
+                            ? {ok: true, message: 'Skipped Nomon Focus phase', keepOpen: true}
+                            : {ok: false, message: 'Failed to skip Nomon Focus phase', keepOpen: true};
+                    },
                 },
             ];
 
@@ -296,7 +365,12 @@ export function createCommandProviderRegistry({
                     iconName: 'list-add-symbolic',
                     badge: 'Shelf',
                     score: term ? stageScore : 125,
-                    execute: () => companions.shelfAddFromClipboard(-1),
+                    execute: async () => {
+                        const ok = (await companions.shelfAddFromClipboard(-1)) !== false;
+                        return ok
+                            ? {ok: true, message: 'Staged clipboard to Nomon Shelf', keepOpen: true}
+                            : {ok: false, message: 'Failed to stage clipboard to Nomon Shelf', keepOpen: true};
+                    },
                 });
             }
 
@@ -323,7 +397,12 @@ export function createCommandProviderRegistry({
                         iconName: 'folder-documents-symbolic',
                         badge: 'Shelf',
                         score: term ? score : 120,
-                        execute: () => companions.shelfActivateItem(entry.id),
+                        execute: async () => {
+                            const ok = (await companions.shelfActivateItem(entry.id)) !== false;
+                            return ok
+                                ? {ok: true, message: `Activated "${label}" from Nomon Shelf`, keepOpen: true}
+                                : {ok: false, message: `Failed to activate "${label}" from Nomon Shelf`, keepOpen: true};
+                        },
                     });
                 }
             }
@@ -355,7 +434,12 @@ export function createCommandProviderRegistry({
                     iconName: 'edit-paste-symbolic',
                     badge: 'Clip',
                     score: matchScore,
-                    execute: () => companions.clipActivateEntry(entry.id),
+                    execute: async () => {
+                        const ok = (await companions.clipActivateEntry(entry.id)) !== false;
+                        return ok
+                            ? {ok: true, message: 'Restored entry to clipboard', keepOpen: true}
+                            : {ok: false, message: 'Failed to restore clipboard entry', keepOpen: true};
+                    },
                 };
             });
         },
@@ -379,7 +463,12 @@ export function createCommandProviderRegistry({
                 iconName: 'folder-open-symbolic',
                 badge: 'File',
                 score: 980,
-                execute: () => companions.fileOpenForUris([uri]),
+                execute: async () => {
+                    const ok = (await companions.fileOpenForUris([uri])) !== false;
+                    return ok
+                        ? {ok: true, message: '', keepOpen: false}
+                        : {ok: false, message: 'Failed to open path in Nomon File', keepOpen: true};
+                },
             }];
         },
     });

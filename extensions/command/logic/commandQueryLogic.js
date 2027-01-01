@@ -295,6 +295,28 @@ export function scoreCandidateFields(queryTerm, {title = '', subtitle = '', keyw
     return best;
 }
 
+const COMPANION_CATEGORIES = Object.freeze(new Set([
+    COMMAND_CATEGORIES.CLIP,
+    COMMAND_CATEGORIES.SHELF,
+    COMMAND_CATEGORIES.FOCUS,
+    COMMAND_CATEGORIES.FILE,
+]));
+
+const ARGUMENT_PREFIX_HINTS = Object.freeze({
+    [COMMAND_CATEGORIES.CALCULATOR]: Object.freeze({
+        title: 'Inline Calculator',
+        subtitle: 'Type an expression, e.g. "= 128 * 1.18" or "= sqrt(144) + 8".',
+    }),
+    [COMMAND_CATEGORIES.UNITS]: Object.freeze({
+        title: 'Unit Converter',
+        subtitle: 'Type a conversion, e.g. "u: 42 km to mi" or "u: 21 c to f".',
+    }),
+    [COMMAND_CATEGORIES.FILE]: Object.freeze({
+        title: 'Nomon File',
+        subtitle: 'Type a local file path or URI, e.g. "fl: ~/Documents/report.pdf".',
+    }),
+});
+
 /**
  * Returns the short display label for a command category.
  *
@@ -305,4 +327,79 @@ export function getCategoryLabel(category) {
     if (typeof category !== 'string')
         return 'Action';
     return CATEGORY_LABELS[category] ?? 'Action';
+}
+
+/**
+ * Resolves a contextual empty-state title and subtitle for the command palette
+ * when no results are returned.
+ *
+ * - Empty query -> idle prompt
+ * - Prefix for a disabled provider or unavailable companion -> clear explanation
+ * - Argument-expecting prefixes (`=`, `u:`, `fl:`) with an empty term -> usage example hint
+ * - Other prefixes with an empty term -> category-specific empty prompt
+ * - General non-empty query -> no-matches message
+ *
+ * @param {string|object|null|undefined} parsedOrRawQuery
+ * @param {object} [options]
+ * @param {Iterable<string>|null} [options.activeCategories=null]
+ * @returns {{title: string, subtitle: string, kind: 'idle'|'hint'|'disabled'|'empty'}}
+ */
+export function resolveCommandEmptyState(parsedOrRawQuery, {activeCategories = null} = {}) {
+    const parsed = (parsedOrRawQuery && typeof parsedOrRawQuery === 'object' && 'trimmed' in parsedOrRawQuery)
+        ? parsedOrRawQuery
+        : parseCommandQuery(parsedOrRawQuery);
+
+    if (parsed.isEmpty) {
+        return {
+            title: 'Nomon Command',
+            subtitle: 'Start typing to launch apps, switch windows, calculate, or run actions.',
+            kind: 'idle',
+        };
+    }
+
+    const activeSet = activeCategories instanceof Set
+        ? activeCategories
+        : (Array.isArray(activeCategories) ? new Set(activeCategories) : null);
+
+    if (parsed.category) {
+        const label = getCategoryLabel(parsed.category);
+        const prefixText = parsed.prefix || `${parsed.category}:`;
+
+        if (activeSet !== null && !activeSet.has(parsed.category)) {
+            if (COMPANION_CATEGORIES.has(parsed.category)) {
+                return {
+                    title: `Nomon ${label} is unavailable`,
+                    subtitle: `Enable the Nomon ${label} extension and its Command bridge to use "${prefixText}".`,
+                    kind: 'disabled',
+                };
+            }
+            return {
+                title: `${label} provider is disabled`,
+                subtitle: `Enable ${label} in Nomon Command settings to use "${prefixText}".`,
+                kind: 'disabled',
+            };
+        }
+
+        if (!parsed.term) {
+            const argHint = ARGUMENT_PREFIX_HINTS[parsed.category];
+            if (argHint) {
+                return {
+                    title: argHint.title,
+                    subtitle: argHint.subtitle,
+                    kind: 'hint',
+                };
+            }
+            return {
+                title: `No ${label.toLowerCase()} items available`,
+                subtitle: `Type a search term after "${prefixText}" to filter ${label.toLowerCase()} results.`,
+                kind: 'empty',
+            };
+        }
+    }
+
+    return {
+        title: `No matches for "${parsed.trimmed}"`,
+        subtitle: 'Try another term, arithmetic expression, or unit conversion.',
+        kind: 'empty',
+    };
 }
