@@ -22,27 +22,32 @@ export function normalizeClockFormat(value) {
     return value === CLOCK_FORMAT_12H ? CLOCK_FORMAT_12H : CLOCK_FORMAT_24H;
 }
 
+const N_ = s => s;
+const identity = s => s;
+
 /**
  * Formats an hour (0-23) and minute (0-59) pair according to the clock format.
  *
  * @param {number} hours24
  * @param {number} minutes
  * @param {string} [clockFormat='24h']
+ * @param {(text: string) => string} [t]
  * @returns {string}
  */
-export function formatPrayerTimeParts(hours24, minutes, clockFormat = CLOCK_FORMAT_24H) {
+export function formatPrayerTimeParts(hours24, minutes, clockFormat = CLOCK_FORMAT_24H, t = identity) {
     if (
         typeof hours24 !== 'number' || !Number.isFinite(hours24) ||
         typeof minutes !== 'number' || !Number.isFinite(minutes)
     )
         return UNCONFIGURED_TIME_LABEL;
 
+    const translate = typeof t === 'function' ? t : identity;
     const h = ((Math.trunc(hours24) % 24) + 24) % 24;
     const m = ((Math.trunc(minutes) % 60) + 60) % 60;
     const mm = String(m).padStart(2, '0');
 
     if (normalizeClockFormat(clockFormat) === CLOCK_FORMAT_12H) {
-        const period = h >= 12 ? 'PM' : 'AM';
+        const period = h >= 12 ? translate(N_('PM')) : translate(N_('AM'));
         const h12 = h % 12 || 12;
         return `${h12}:${mm} ${period}`;
     }
@@ -56,10 +61,13 @@ export function formatPrayerTimeParts(hours24, minutes, clockFormat = CLOCK_FORM
  * otherwise uses the host's local timezone via `Date`.
  *
  * @param {number} epochMs
- * @param {{clockFormat?: string, utcOffsetMinutes?: number | null}} [options]
+ * @param {{clockFormat?: string, utcOffsetMinutes?: number | null, t?: (text: string) => string}} [options]
  * @returns {string}
  */
-export function formatPrayerTime(epochMs, {clockFormat = CLOCK_FORMAT_24H, utcOffsetMinutes = null} = {}) {
+export function formatPrayerTime(
+    epochMs,
+    {clockFormat = CLOCK_FORMAT_24H, utcOffsetMinutes = null, t = identity} = {}
+) {
     if (typeof epochMs !== 'number' || !Number.isFinite(epochMs))
         return UNCONFIGURED_TIME_LABEL;
 
@@ -67,11 +75,11 @@ export function formatPrayerTime(epochMs, {clockFormat = CLOCK_FORMAT_24H, utcOf
 
     if (typeof utcOffsetMinutes === 'number' && Number.isFinite(utcOffsetMinutes)) {
         const shifted = new Date(roundedMs + utcOffsetMinutes * 60_000);
-        return formatPrayerTimeParts(shifted.getUTCHours(), shifted.getUTCMinutes(), clockFormat);
+        return formatPrayerTimeParts(shifted.getUTCHours(), shifted.getUTCMinutes(), clockFormat, t);
     }
 
     const localDate = new Date(roundedMs);
-    return formatPrayerTimeParts(localDate.getHours(), localDate.getMinutes(), clockFormat);
+    return formatPrayerTimeParts(localDate.getHours(), localDate.getMinutes(), clockFormat, t);
 }
 
 /**
@@ -80,10 +88,11 @@ export function formatPrayerTime(epochMs, {clockFormat = CLOCK_FORMAT_24H, utcOf
  *
  * @param {number} epochMs
  * @param {string} [clockFormat='24h']
+ * @param {(text: string) => string} [t]
  * @returns {string}
  */
-export function formatLocalPrayerTime(epochMs, clockFormat = CLOCK_FORMAT_24H) {
-    return formatPrayerTime(epochMs, {clockFormat});
+export function formatLocalPrayerTime(epochMs, clockFormat = CLOCK_FORMAT_24H, t = identity) {
+    return formatPrayerTime(epochMs, {clockFormat, t});
 }
 
 function hasSchemaKey(settings, key) {

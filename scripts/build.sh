@@ -48,6 +48,16 @@ else
     nomon_get_uuid() {
         sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' -- "$1/metadata.json" | head -n 1
     }
+    nomon_json_get_string() {
+        local json_file="$1"
+        local field="$2"
+        [[ -f "$json_file" ]] || return 1
+        if command -v jq >/dev/null 2>&1; then
+            jq -r --arg k "$field" '.[$k] // empty' -- "$json_file" 2>/dev/null || true
+        else
+            sed -nE "s/.*\"${field}\"[[:space:]]*:[[:space:]]*\"([^\"]+)\".*/\\1/p" -- "$json_file" | head -n 1
+        fi
+    }
     nomon_is_experimental() {
         local meta="$1/metadata.json"
         [[ -f "$meta" ]] || return 1
@@ -239,6 +249,47 @@ bundle_shared_modules() {
     done
 }
 
+compile_translations() {
+    local ext_dir="$1"
+    local out_dir="$2"
+    local slug="$3"
+
+    # Remove raw po/ sources from built output; only compiled locale/*.mo files are shipped.
+    rm -rf -- "$out_dir/po"
+
+    if [[ ! -d "$ext_dir/po" ]] || ! compgen -G "$ext_dir/po/*.po" > /dev/null; then
+        return 0
+    fi
+
+    local domain
+    domain="$(nomon_json_get_string "$ext_dir/metadata.json" "gettext-domain")"
+    if [[ -z "$domain" ]]; then
+        nomon_log_error "extensions/$slug has po/*.po files but metadata.json does not declare \"gettext-domain\"."
+        return 1
+    fi
+
+    local LC_ALL=C
+    if [[ "$domain" == *".."* || "$domain" == *"/"* || ! "$domain" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        nomon_log_error "invalid gettext-domain in $slug/metadata.json: '$domain'"
+        return 1
+    fi
+
+    nomon_require_cmd "msgfmt" "Install GNU gettext to compile translations in extensions/$slug/po/." || return 1
+
+    local po_file lang mo_dir
+    for po_file in "$ext_dir/po"/*.po; do
+        [[ -f "$po_file" ]] || continue
+        lang="$(basename -- "$po_file" .po)"
+        if [[ -z "$lang" || "$lang" == *".."* || "$lang" == *"/"* || ! "$lang" =~ ^[A-Za-z0-9_@.-]+$ ]]; then
+            nomon_log_error "invalid locale filename in extensions/$slug/po/: $(basename -- "$po_file")"
+            return 1
+        fi
+        mo_dir="$out_dir/locale/$lang/LC_MESSAGES"
+        mkdir -p -- "$mo_dir"
+        msgfmt --output-file="$mo_dir/${domain}.mo" -- "$po_file"
+    done
+}
+
 build_one() {
     local ext_dir="$1"
     local slug
@@ -288,6 +339,9 @@ build_one() {
         glib-compile-schemas "$out_dir/schemas"
     fi
 
+    # Compile gettext .po translation catalogs if present
+    compile_translations "$ext_dir" "$out_dir" "$slug" || return 1
+
     echo "Built: $slug -> dist/$uuid"
 
     if [[ "$MODE" == "install" ]]; then
@@ -307,7 +361,7 @@ build_one() {
             local entry_name
             entry_name="$(basename -- "$entry")"
             if [[ -d "$entry" ]]; then
-                if [[ "$entry_name" != "schemas" && "$entry_name" != "po" && "$entry_name" != "locale" ]]; then
+                if [[ "$entry_name" != "schemas" && "$entry_name" != "po" ]]; then
                     extra_args+=(--extra-source="$entry_name")
                 fi
             elif [[ -f "$entry" && "$entry_name" == *.js && "$entry_name" != "extension.js" && "$entry_name" != "prefs.js" ]]; then

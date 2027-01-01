@@ -1,0 +1,542 @@
+# French translations for nomon-salah package.
+# Copyright (C) 2027 Nomon Contributors
+# This file is distributed under the same license as the nomon-salah package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: nomon-salah\n"
+"Report-Msgid-Bugs-To: https://github.com/bedwen/nomon/issues\n"
+"POT-Creation-Date: 2027-01-01 13:52+0000\n"
+"PO-Revision-Date: 2027-01-01 14:00+0000\n"
+"Last-Translator: Nomon Contributors\n"
+"Language-Team: French\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#: extensions/salah/prefs.js:20
+msgid "Nomon Salah Settings"
+msgstr "Paramètres de Nomon Salah"
+
+#: extensions/salah/prefs.js:21
+msgid ""
+"Choose a built-in city or custom coordinates, calculation method, live "
+"prayer preview, reminders, and offsets in Nomon Manager."
+msgstr ""
+"Choisissez une ville intégrée ou des coordonnées personnalisées, la méthode "
+"de calcul, l’aperçu en direct des prières, les rappels et les décalages dans "
+"Nomon Manager."
+
+#: extensions/salah/services/salahNotificationService.js:19
+msgid "Unmute Now"
+msgstr "Rétablir le son maintenant"
+
+#: extensions/salah/services/salahNotificationService.js:102
+msgid "Nomon Salah"
+msgstr "Nomon Salah"
+
+#: extensions/salah/services/salahNotificationService.js:120
+msgid "{body} · Silent Mode active"
+msgstr "{body} · Mode silencieux actif"
+
+#: shared/salah/hijriCalendar.js:14
+msgid "Muharram"
+msgstr "Mouharram"
+
+#: shared/salah/hijriCalendar.js:15
+msgid "Safar"
+msgstr "Safar"
+
+#: shared/salah/hijriCalendar.js:16
+msgid "Rabi al-Awwal"
+msgstr "Rabi al-Awwal"
+
+#: shared/salah/hijriCalendar.js:17
+msgid "Rabi al-Thani"
+msgstr "Rabi al-Thani"
+
+#: shared/salah/hijriCalendar.js:18
+msgid "Jumada al-Ula"
+msgstr "Joumada al-Oula"
+
+#: shared/salah/hijriCalendar.js:19
+msgid "Jumada al-Thani"
+msgstr "Joumada al-Thania"
+
+#: shared/salah/hijriCalendar.js:20
+msgid "Rajab"
+msgstr "Rajab"
+
+#: shared/salah/hijriCalendar.js:21
+msgid "Shaban"
+msgstr "Chaabane"
+
+#: shared/salah/hijriCalendar.js:22
+msgid "Ramadan"
+msgstr "Ramadan"
+
+#: shared/salah/hijriCalendar.js:23
+msgid "Shawwal"
+msgstr "Chawwal"
+
+#: shared/salah/hijriCalendar.js:24
+msgid "Dhu al-Qadah"
+msgstr "Dhou al-Qi’da"
+
+#: shared/salah/hijriCalendar.js:25
+msgid "Dhu al-Hijjah"
+msgstr "Dhou al-Hijja"
+
+#: shared/salah/hijriCalendar.js:29
+msgid "Sun"
+msgstr "Dim"
+
+#: shared/salah/hijriCalendar.js:29
+msgid "Mon"
+msgstr "Lun"
+
+#: shared/salah/hijriCalendar.js:29
+msgid "Tue"
+msgstr "Mar"
+
+#: shared/salah/hijriCalendar.js:29
+msgid "Wed"
+msgstr "Mer"
+
+#: shared/salah/hijriCalendar.js:29
+msgid "Thu"
+msgstr "Jeu"
+
+#: shared/salah/hijriCalendar.js:29
+msgid "Fri"
+msgstr "Ven"
+
+#: shared/salah/hijriCalendar.js:29
+msgid "Sat"
+msgstr "Sam"
+
+#: shared/salah/hijriCalendar.js:33
+msgid "Jan"
+msgstr "Janv."
+
+#: shared/salah/hijriCalendar.js:33
+msgid "Feb"
+msgstr "Févr."
+
+#: shared/salah/hijriCalendar.js:33
+msgid "Mar"
+msgstr "Mars"
+
+#: shared/salah/hijriCalendar.js:33
+msgid "Apr"
+msgstr "Avr."
+
+#: shared/salah/hijriCalendar.js:33 shared/salah/timetableExportLogic.js:40
+msgid "May"
+msgstr "Mai"
+
+#: shared/salah/hijriCalendar.js:33
+msgid "Jun"
+msgstr "Juin"
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Jul"
+msgstr "Juil."
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Aug"
+msgstr "Août"
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Sep"
+msgstr "Sept."
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Oct"
+msgstr "Oct."
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Nov"
+msgstr "Nov."
+
+#: shared/salah/hijriCalendar.js:34
+msgid "Dec"
+msgstr "Déc."
+
+#: shared/salah/hijriCalendar.js:57
+msgid "AH"
+msgstr "H"
+
+#: shared/salah/salahCityPresets.js:13
+msgid "Custom Coordinates"
+msgstr "Coordonnées personnalisées"
+
+#: shared/salah/salahCoordinatesLogic.js:75
+msgid ""
+"Select a city or apply valid non-zero coordinates below to enable prayer "
+"time calculation."
+msgstr ""
+"Sélectionnez une ville ou appliquez des coordonnées non nulles valides "
+"ci-dessous pour activer le calcul des horaires de prière."
+
+#: shared/salah/salahCoordinatesLogic.js:83
+msgid "Calculate offline prayer times and reminders for your saved location."
+msgstr ""
+"Calculer les horaires de prière hors ligne et les rappels pour votre "
+"emplacement enregistré."
+
+#: shared/salah/salahCoordinatesLogic.js:100
+#: shared/salah/salahCoordinatesLogic.js:109
+msgid "{label} is required."
+msgstr "{label} est requis."
+
+#: shared/salah/salahCoordinatesLogic.js:117
+msgid "{label} must be a valid decimal number."
+msgstr "{label} doit être un nombre décimal valide."
+
+#: shared/salah/salahCoordinatesLogic.js:126
+msgid "{label} must be a finite number."
+msgstr "{label} doit être un nombre fini."
+
+#: shared/salah/salahCoordinatesLogic.js:134
+msgid "{label} must be between {min} and {max}."
+msgstr "{label} doit être compris entre {min} et {max}."
+
+#: shared/salah/salahCoordinatesLogic.js:157
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:12
+msgid "Latitude"
+msgstr "Latitude"
+
+#: shared/salah/salahCoordinatesLogic.js:163
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:18
+msgid "Longitude"
+msgstr "Longitude"
+
+#: shared/salah/salahFormatLogic.js:50
+msgid "PM"
+msgstr "PM"
+
+#: shared/salah/salahFormatLogic.js:50
+msgid "AM"
+msgstr "AM"
+
+#: shared/salah/salahReminderLogic.js:22
+#: shared/salah/timetableExportLogic.js:24
+msgid "Fajr"
+msgstr "Fajr"
+
+#: shared/salah/salahReminderLogic.js:23
+#: shared/salah/timetableExportLogic.js:25
+msgid "Sunrise"
+msgstr "Lever du soleil"
+
+#: shared/salah/salahReminderLogic.js:24
+#: shared/salah/timetableExportLogic.js:26
+msgid "Dhuhr"
+msgstr "Dhouhr"
+
+#: shared/salah/salahReminderLogic.js:25
+#: shared/salah/timetableExportLogic.js:27
+msgid "Asr"
+msgstr "Asr"
+
+#: shared/salah/salahReminderLogic.js:26
+#: shared/salah/timetableExportLogic.js:28
+msgid "Maghrib"
+msgstr "Maghrib"
+
+#: shared/salah/salahReminderLogic.js:27
+#: shared/salah/timetableExportLogic.js:29
+msgid "Isha"
+msgstr "Icha"
+
+#: shared/salah/salahReminderLogic.js:90
+msgid "{prayer} in {minutes} min"
+msgstr "{prayer} dans {minutes} min"
+
+#: shared/salah/salahReminderLogic.js:93
+msgid "{prayer} prayer begins at {time}."
+msgstr "La prière de {prayer} commence à {time}."
+
+#: shared/salah/salahReminderLogic.js:111
+msgid "{prayer} Prayer Time"
+msgstr "Heure de la prière de {prayer}"
+
+#: shared/salah/salahReminderLogic.js:113
+msgid "It is now time for {prayer} ({time})."
+msgstr "C’est maintenant l’heure de {prayer} ({time})."
+
+#: shared/salah/timetableExportLogic.js:22
+msgid "Date"
+msgstr "Date"
+
+#: shared/salah/timetableExportLogic.js:23
+msgid "Hijri"
+msgstr "Hégirien"
+
+#: shared/salah/timetableExportLogic.js:36
+msgid "January"
+msgstr "Janvier"
+
+#: shared/salah/timetableExportLogic.js:37
+msgid "February"
+msgstr "Février"
+
+#: shared/salah/timetableExportLogic.js:38
+msgid "March"
+msgstr "Mars"
+
+#: shared/salah/timetableExportLogic.js:39
+msgid "April"
+msgstr "Avril"
+
+#: shared/salah/timetableExportLogic.js:41
+msgid "June"
+msgstr "Juin"
+
+#: shared/salah/timetableExportLogic.js:42
+msgid "July"
+msgstr "Juillet"
+
+#: shared/salah/timetableExportLogic.js:43
+msgid "August"
+msgstr "Août"
+
+#: shared/salah/timetableExportLogic.js:44
+msgid "September"
+msgstr "Septembre"
+
+#: shared/salah/timetableExportLogic.js:45
+msgid "October"
+msgstr "Octobre"
+
+#: shared/salah/timetableExportLogic.js:46
+msgid "November"
+msgstr "Novembre"
+
+#: shared/salah/timetableExportLogic.js:47
+msgid "December"
+msgstr "Décembre"
+
+#: shared/salah/timetableExportLogic.js:409
+msgid "Nomon Salah Prayer Times"
+msgstr "Horaires de prière Nomon Salah"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:6
+msgid "Location configured"
+msgstr "Emplacement configuré"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:7
+msgid ""
+"Whether the user has explicitly configured latitude and longitude "
+"coordinates for offline prayer time calculation."
+msgstr ""
+"Indique si l’utilisateur a explicitement configuré les coordonnées de "
+"latitude et de longitude pour le calcul hors ligne des horaires de prière."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:13
+msgid "Observer latitude in decimal degrees (positive North, negative South)."
+msgstr ""
+"Latitude de l’observateur en degrés décimaux (positif au nord, négatif au "
+"sud)."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:19
+msgid "Observer longitude in decimal degrees (positive East, negative West)."
+msgstr ""
+"Longitude de l’observateur en degrés décimaux (positif à l’est, négatif à "
+"l’ouest)."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:24
+msgid "Elevation (meters)"
+msgstr "Altitude (mètres)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:25
+msgid ""
+"Observer elevation above sea level in meters, applied to sunrise and sunset "
+"horizon dip."
+msgstr ""
+"Altitude de l’observateur au-dessus du niveau de la mer en mètres, appliquée "
+"à la dépression de l’horizon au lever et au coucher du soleil."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:29
+msgid "Calculation method"
+msgstr "Méthode de calcul"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:30
+msgid "Preset astronomical calculation method identifier."
+msgstr "Identifiant de la méthode de calcul astronomique prédéfinie."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:34
+msgid "Asr calculation rule"
+msgstr "Règle de calcul de l’Asr"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:35
+msgid "Shadow ratio rule for Asr prayer: STANDARD (1x) or HANAFI (2x)."
+msgstr ""
+"Règle du rapport d’ombre pour la prière de l’Asr : STANDARD (1x) ou HANAFI "
+"(2x)."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:39
+msgid "High-latitude adjustment rule"
+msgstr "Règle d’ajustement pour les hautes latitudes"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:40
+msgid ""
+"Fallback rule used when astronomical twilight angles are not reached at high "
+"latitudes."
+msgstr ""
+"Règle de secours utilisée lorsque les angles du crépuscule astronomique ne "
+"sont pas atteints aux hautes latitudes."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:44
+msgid "Rounding mode"
+msgstr "Mode d’arrondi"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:45
+msgid ""
+"Minute rounding mode applied to computed prayer times: NEAREST, UP, DOWN, or "
+"NONE."
+msgstr ""
+"Mode d’arrondi des minutes appliqué aux horaires calculés : NEAREST, UP, "
+"DOWN ou NONE."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:50
+msgid "Hijri date adjustment"
+msgstr "Ajustement de la date hégirienne"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:51
+msgid "Day offset applied to the tabular Hijri calendar date (-1 to +1 day)."
+msgstr ""
+"Décalage en jours appliqué à la date du calendrier hégirien tabulaire (-1 à "
+"+1 jour)."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:55
+msgid "Enable pre-prayer reminders"
+msgstr "Activer les rappels avant la prière"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:56
+msgid "Send a desktop notification before each of the five daily prayers."
+msgstr ""
+"Envoyer une notification de bureau avant chacune des cinq prières "
+"quotidiennes."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:61
+msgid "Reminder lead time (minutes)"
+msgstr "Délai de rappel (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:62
+msgid ""
+"Number of minutes before a prayer starts to send the pre-prayer reminder "
+"notification."
+msgstr ""
+"Nombre de minutes avant le début d’une prière pour envoyer la notification "
+"de rappel."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:66
+msgid "Notify at prayer time"
+msgstr "Notifier à l’heure de la prière"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:67
+msgid "Send a desktop notification when each prayer time begins."
+msgstr "Envoyer une notification de bureau au début de chaque prière."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:71
+msgid "Notification sound"
+msgstr "Son de notification"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:72
+msgid ""
+"Play the system completion sound when a prayer reminder or prayer time "
+"notification fires."
+msgstr ""
+"Jouer le son système de fin lors d’une notification de rappel ou d’heure de "
+"prière."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:76
+msgid "Silent prayer mode"
+msgstr "Mode prière silencieux"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:77
+msgid ""
+"Temporarily mute system output audio and optionally pause playing media when "
+"a prayer time begins."
+msgstr ""
+"Couper temporairement le son système et éventuellement mettre en pause les "
+"médias en cours au début d’une prière."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:82
+msgid "Silent mode duration (minutes)"
+msgstr "Durée du mode silencieux (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:83
+msgid ""
+"Duration in minutes before system audio is automatically restored after "
+"prayer time starts."
+msgstr ""
+"Durée en minutes avant le rétablissement automatique du son système après le "
+"début de la prière."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:87
+msgid "Pause media during silent prayer mode"
+msgstr "Mettre en pause les médias pendant le mode silencieux"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:88
+msgid ""
+"Send a pause command to active MPRIS media players when silent prayer mode "
+"activates."
+msgstr ""
+"Envoyer une commande de pause aux lecteurs multimédias MPRIS actifs lors de "
+"l’activation du mode silencieux."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:93
+msgid "Fajr offset (minutes)"
+msgstr "Décalage du Fajr (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:94
+msgid "User minute offset added to the calculated Fajr time."
+msgstr "Décalage personnalisé en minutes ajouté à l’heure calculée du Fajr."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:99
+msgid "Sunrise offset (minutes)"
+msgstr "Décalage du lever du soleil (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:100
+msgid "User minute offset added to the calculated Sunrise time."
+msgstr ""
+"Décalage personnalisé en minutes ajouté à l’heure calculée du lever du "
+"soleil."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:105
+msgid "Dhuhr offset (minutes)"
+msgstr "Décalage du Dhouhr (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:106
+msgid "User minute offset added to the calculated Dhuhr time."
+msgstr "Décalage personnalisé en minutes ajouté à l’heure calculée du Dhouhr."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:111
+msgid "Asr offset (minutes)"
+msgstr "Décalage de l’Asr (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:112
+msgid "User minute offset added to the calculated Asr time."
+msgstr "Décalage personnalisé en minutes ajouté à l’heure calculée de l’Asr."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:117
+msgid "Maghrib offset (minutes)"
+msgstr "Décalage du Maghrib (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:118
+msgid "User minute offset added to the calculated Maghrib time."
+msgstr ""
+"Décalage personnalisé en minutes ajouté à l’heure calculée du Maghrib."
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:123
+msgid "Isha offset (minutes)"
+msgstr "Décalage de l’Icha (minutes)"
+
+#: extensions/salah/schemas/org.gnome.shell.extensions.nomon-salah.gschema.xml:124
+msgid "User minute offset added to the calculated Isha time."
+msgstr "Décalage personnalisé en minutes ajouté à l’heure calculée de l’Icha."

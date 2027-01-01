@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<schemalist>
+<schemalist gettext-domain="nomon-salah">
   <schema id="org.gnome.shell.extensions.nomon-salah" path="/org/gnome/shell/extensions/nomon-salah/">
     <key name="location-configured" type="b">
       <default>false</default>

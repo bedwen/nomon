@@ -13,35 +13,38 @@ import {
     formatPrayerTime,
     normalizeClockFormat,
 } from './salahFormatLogic.js';
-import {SALAH_LABELS} from './salahReminderLogic.js';
+import {getSalahLabel} from './salahReminderLogic.js';
+
+const N_ = s => s;
+const identity = s => s;
 
 export const TIMETABLE_COLUMNS = Object.freeze([
-    'Date',
-    'Hijri',
-    'Fajr',
-    'Sunrise',
-    'Dhuhr',
-    'Asr',
-    'Maghrib',
-    'Isha',
+    N_('Date'),
+    N_('Hijri'),
+    N_('Fajr'),
+    N_('Sunrise'),
+    N_('Dhuhr'),
+    N_('Asr'),
+    N_('Maghrib'),
+    N_('Isha'),
 ]);
 
 export const DEFAULT_ICS_PROD_ID = '-//Nomon//Nomon Salah//EN';
 export const DEFAULT_ICS_EVENT_DURATION_MINUTES = 15;
 
 export const FULL_GREGORIAN_MONTHS = Object.freeze([
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
+    N_('January'),
+    N_('February'),
+    N_('March'),
+    N_('April'),
+    N_('May'),
+    N_('June'),
+    N_('July'),
+    N_('August'),
+    N_('September'),
+    N_('October'),
+    N_('November'),
+    N_('December'),
 ]);
 
 const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
@@ -84,10 +87,13 @@ export function formatIsoDate(year, month, day) {
  *
  * @param {number} year
  * @param {number} month 1..12
+ * @param {(text: string) => string} [t]
  * @returns {string}
  */
-export function formatMonthYearTitle(year, month) {
-    const monthName = FULL_GREGORIAN_MONTHS[month - 1] ?? String(month);
+export function formatMonthYearTitle(year, month, t = identity) {
+    const translate = typeof t === 'function' ? t : identity;
+    const rawMonth = FULL_GREGORIAN_MONTHS[month - 1];
+    const monthName = rawMonth ? translate(rawMonth) : String(month);
     return `${monthName} ${year}`;
 }
 
@@ -127,10 +133,12 @@ export function buildMonthlyTimetable({
     clockFormat = CLOCK_FORMAT_24H,
     getTimezoneOffsetMinutes = null,
     hijriAdjustment = undefined,
+    t = identity,
 } = {}) {
     if (!calcConfig || typeof calcConfig !== 'object')
         throw new TypeError('calcConfig must be an object');
 
+    const translate = typeof t === 'function' ? t : identity;
     const totalDays = getDaysInMonth(year, month);
     const normalizedClockFormat = normalizeClockFormat(clockFormat);
     const effectiveHijriAdj = Number.isFinite(hijriAdjustment)
@@ -140,7 +148,7 @@ export function buildMonthlyTimetable({
     const rows = [];
 
     for (let day = 1; day <= totalDays; day++) {
-        const hijri = gregorianToHijri(year, month, day, effectiveHijriAdj);
+        const hijri = gregorianToHijri(year, month, day, effectiveHijriAdj, translate);
         const isRamadan = typeof calcConfig.isRamadan === 'boolean'
             ? calcConfig.isRamadan
             : hijri.month === 9;
@@ -183,6 +191,7 @@ export function buildMonthlyTimetable({
                 times[id] = formatPrayerTime(timestamps[id], {
                     clockFormat: normalizedClockFormat,
                     utcOffsetMinutes: instantOffset,
+                    t: translate,
                 });
             }
         }
@@ -192,7 +201,7 @@ export function buildMonthlyTimetable({
             month,
             day,
             isoDate: formatIsoDate(year, month, day),
-            gregorianDate: formatGregorianDate(year, month, day),
+            gregorianDate: formatGregorianDate(year, month, day, translate),
             hijriDate: hijri.formatted,
             hijri,
             utcOffsetMinutes: dayUtcOffsetMinutes,
@@ -241,9 +250,10 @@ export function escapeCsvCell(value) {
  * @param {Array<object>} rows
  * @returns {string}
  */
-export function serializeTimetableCsv(rows) {
+export function serializeTimetableCsv(rows, {t = identity} = {}) {
+    const translate = typeof t === 'function' ? t : identity;
     const list = Array.isArray(rows) ? rows : [];
-    const lines = [TIMETABLE_COLUMNS.map(escapeCsvCell).join(',')];
+    const lines = [TIMETABLE_COLUMNS.map(col => escapeCsvCell(translate(col))).join(',')];
 
     for (const row of list) {
         if (!row || typeof row !== 'object')
@@ -377,8 +387,10 @@ export function serializeTimetableIcs(
         prodId = DEFAULT_ICS_PROD_ID,
         dtStamp = null,
         eventDurationMinutes = DEFAULT_ICS_EVENT_DURATION_MINUTES,
+        t = identity,
     } = {}
 ) {
+    const translate = typeof t === 'function' ? t : identity;
     const list = Array.isArray(rows) ? rows : [];
     const safeProdId = sanitizeIcsToken(prodId, DEFAULT_ICS_PROD_ID);
     const safeTimeZone = sanitizeIcsToken(timeZone, '');
@@ -394,7 +406,7 @@ export function serializeTimetableIcs(
         `PRODID:${safeProdId}`,
         'CALSCALE:GREGORIAN',
         'METHOD:PUBLISH',
-        'X-WR-CALNAME:Nomon Salah Prayer Times',
+        `X-WR-CALNAME:${escapeIcsText(translate(N_('Nomon Salah Prayer Times')))}`,
     ];
 
     if (safeTimeZone)
@@ -423,7 +435,7 @@ export function serializeTimetableIcs(
                 continue;
 
             const endMs = startMs + durationMs;
-            const label = SALAH_LABELS[id] ?? id;
+            const label = getSalahLabel(id, translate);
             const uid = `nomon-salah-${isoDate}-${id}@nomon.local`;
             const description = hijriDate
                 ? `${label} (${gregorianDate} / ${hijriDate})`

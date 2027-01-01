@@ -570,6 +570,7 @@ fi
 # 4. Validate metadata.json files (gjs -> jq -> python3 fallback) and check for duplicate UUIDs
 declare -A SEEN_UUIDS=()
 declare -A DECLARED_EXT_SCHEMAS=()
+declare -A DECLARED_EXT_DOMAINS=()
 while IFS= read -r -d '' meta; do
     rel="${meta#"$ROOT_DIR"/}"
     ext_slug="$(basename "$(dirname "$meta")")"
@@ -577,19 +578,32 @@ while IFS= read -r -d '' meta; do
 
     uuid=""
     settings_schema=""
+    gettext_domain=""
     if command -v jq >/dev/null 2>&1; then
         uuid="$(jq -r '.uuid // empty' "$meta" 2>/dev/null || true)"
         settings_schema="$(jq -r '."settings-schema" // empty' "$meta" 2>/dev/null || true)"
+        gettext_domain="$(jq -r '."gettext-domain" // empty' "$meta" 2>/dev/null || true)"
     elif command -v python3 >/dev/null 2>&1; then
         uuid="$(python3 -I -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('uuid', ''))" "$meta" 2>/dev/null || true)"
         settings_schema="$(python3 -I -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('settings-schema', ''))" "$meta" 2>/dev/null || true)"
+        gettext_domain="$(python3 -I -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('gettext-domain', ''))" "$meta" 2>/dev/null || true)"
     else
         uuid="$(sed -nE 's/.*"uuid"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
         settings_schema="$(sed -nE 's/.*"settings-schema"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
+        gettext_domain="$(sed -nE 's/.*"gettext-domain"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta" | head -n 1)"
     fi
 
     if [[ -n "$settings_schema" ]]; then
         DECLARED_EXT_SCHEMAS["$ext_slug"]="$settings_schema"
+    fi
+
+    if [[ -n "$gettext_domain" ]]; then
+        if [[ "$gettext_domain" == *".."* || "$gettext_domain" == *"/"* || ! "$gettext_domain" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "[ERROR] Invalid gettext-domain \"$gettext_domain\" in $rel"
+            ERRORS=$((ERRORS + 1))
+        else
+            DECLARED_EXT_DOMAINS["$ext_slug"]="$gettext_domain"
+        fi
     fi
 
     if [[ -n "$uuid" ]]; then
@@ -602,13 +616,16 @@ while IFS= read -r -d '' meta; do
     fi
 done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type f -name 'metadata.json' -print0 2>/dev/null | sort -z)
 
-# 5. Validate GSettings XML schemas, check for duplicate schema IDs/paths, and cross-check metadata settings-schema
+# 5. Validate GSettings XML schemas, check for duplicate schema IDs/paths, and cross-check metadata settings-schema & gettext-domain
 declare -A SEEN_SCHEMA_IDS=()
 declare -A SEEN_SCHEMA_PATHS=()
 declare -A EXT_SCHEMA_IDS=()
+declare -A EXT_HAS_SCHEMAS=()
+declare -A EXT_SCHEMA_DOMAINS=()
 while IFS= read -r -d '' schema_dir; do
     ext_slug="$(basename "$(dirname "$schema_dir")")"
     if compgen -G "$schema_dir/*.xml" > /dev/null; then
+        EXT_HAS_SCHEMAS["$ext_slug"]=1
         if command -v glib-compile-schemas >/dev/null 2>&1; then
             if ! glib-compile-schemas --strict --dry-run "$schema_dir" > "$TMP_MATCHES" 2>&1; then
                 echo "[ERROR] Invalid GSettings schema: ${schema_dir#"$ROOT_DIR"/}"
@@ -628,25 +645,37 @@ while IFS= read -r -d '' schema_dir; do
 import sys, xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
+    root_domain = root.attrib.get("gettext-domain", "")
     for elem in root.iter("schema"):
         sid = elem.attrib.get("id", "")
         spath = elem.attrib.get("path", "")
-        print(f"{sid}\t{spath}")
+        sdom = elem.attrib.get("gettext-domain", root_domain)
+        print(f"{sid}\t{spath}\t{sdom}")
 except Exception:
     sys.exit(0)
 ' "$xml_file" 2>/dev/null || true)"
             else
                 schema_pairs="$(awk '
-                    BEGIN { in_tag = 0; buf = "" }
+                    BEGIN { in_tag = 0; tag_type = ""; buf = ""; root_dom = "" }
                     {
                         line = $0
                         while (length(line) > 0) {
                             if (!in_tag) {
-                                pos = index(line, "<schema")
-                                if (pos == 0) break
-                                line = substr(line, pos)
-                                in_tag = 1
-                                buf = ""
+                                pos_sl = index(line, "<schemalist")
+                                pos_sc = index(line, "<schema")
+                                if (pos_sl > 0 && (pos_sc == 0 || pos_sl <= pos_sc)) {
+                                    line = substr(line, pos_sl)
+                                    in_tag = 1
+                                    tag_type = "schemalist"
+                                    buf = ""
+                                } else if (pos_sc > 0) {
+                                    line = substr(line, pos_sc)
+                                    in_tag = 1
+                                    tag_type = "schema"
+                                    buf = ""
+                                } else {
+                                    break
+                                }
                             }
                             end_pos = index(line, ">")
                             if (end_pos == 0) {
@@ -656,18 +685,25 @@ except Exception:
                             buf = buf " " substr(line, 1, end_pos)
                             line = substr(line, end_pos + 1)
                             in_tag = 0
-                            sid = ""; spath = ""
-                            if (match(buf, /id="[^"]+"/))
-                                sid = substr(buf, RSTART + 4, RLENGTH - 5)
-                            if (match(buf, /path="[^"]+"/))
-                                spath = substr(buf, RSTART + 6, RLENGTH - 7)
-                            if (sid != "" || spath != "")
-                                printf "%s\t%s\n", sid, spath
+                            if (tag_type == "schemalist") {
+                                if (match(buf, /gettext-domain="[^"]+"/))
+                                    root_dom = substr(buf, RSTART + 16, RLENGTH - 17)
+                            } else {
+                                sid = ""; spath = ""; sdom = root_dom
+                                if (match(buf, /id="[^"]+"/))
+                                    sid = substr(buf, RSTART + 4, RLENGTH - 5)
+                                if (match(buf, /path="[^"]+"/))
+                                    spath = substr(buf, RSTART + 6, RLENGTH - 7)
+                                if (match(buf, /gettext-domain="[^"]+"/))
+                                    sdom = substr(buf, RSTART + 16, RLENGTH - 17)
+                                if (sid != "" || spath != "" || sdom != "")
+                                    printf "%s\t%s\t%s\n", sid, spath, sdom
+                            }
                         }
                     }' "$xml_file")"
             fi
 
-            while IFS=$'\t' read -r sid spath; do
+            while IFS=$'\t' read -r sid spath sdom; do
                 if [[ -n "$sid" ]]; then
                     EXT_SCHEMA_IDS["${ext_slug}::${sid}"]="$xml_rel"
                     if [[ -n "${SEEN_SCHEMA_IDS[$sid]+x}" ]]; then
@@ -685,6 +721,14 @@ except Exception:
                         SEEN_SCHEMA_PATHS["$spath"]="$xml_rel"
                     fi
                 fi
+                if [[ -n "$sdom" ]]; then
+                    if [[ -n "${EXT_SCHEMA_DOMAINS[$ext_slug]+x}" && "${EXT_SCHEMA_DOMAINS[$ext_slug]}" != "$sdom" ]]; then
+                        echo "[ERROR] Conflicting GSettings gettext-domain values in $xml_rel: \"${EXT_SCHEMA_DOMAINS[$ext_slug]}\" vs \"$sdom\""
+                        ERRORS=$((ERRORS + 1))
+                    else
+                        EXT_SCHEMA_DOMAINS["$ext_slug"]="$sdom"
+                    fi
+                fi
             done <<< "$schema_pairs"
         done
     fi
@@ -697,6 +741,49 @@ for ext_slug in "${!DECLARED_EXT_SCHEMAS[@]}"; do
         ERRORS=$((ERRORS + 1))
     fi
 done
+
+for ext_slug in "${!DECLARED_EXT_DOMAINS[@]}"; do
+    declared_dom="${DECLARED_EXT_DOMAINS[$ext_slug]}"
+    if [[ -n "${EXT_HAS_SCHEMAS[$ext_slug]+x}" ]]; then
+        schema_dom="${EXT_SCHEMA_DOMAINS[$ext_slug]:-}"
+        if [[ "$schema_dom" != "$declared_dom" ]]; then
+            echo "[ERROR] gettext-domain mismatch: extensions/$ext_slug/metadata.json declares \"$declared_dom\" but extensions/$ext_slug/schemas/*.xml declares \"${schema_dom:-<none>}\""
+            ERRORS=$((ERRORS + 1))
+        fi
+    fi
+done
+
+for ext_slug in "${!EXT_SCHEMA_DOMAINS[@]}"; do
+    schema_dom="${EXT_SCHEMA_DOMAINS[$ext_slug]}"
+    if [[ -z "${DECLARED_EXT_DOMAINS[$ext_slug]+x}" ]]; then
+        echo "[ERROR] gettext-domain mismatch: extensions/$ext_slug/schemas/*.xml declares \"$schema_dom\" but extensions/$ext_slug/metadata.json does not declare \"gettext-domain\""
+        ERRORS=$((ERRORS + 1))
+    fi
+done
+
+# 5b. Validate gettext translation catalogs (extensions/*/po/*.po) when present
+while IFS= read -r -d '' po_dir; do
+    ext_slug="$(basename "$(dirname "$po_dir")")"
+    if compgen -G "$po_dir/*.po" > /dev/null; then
+        if [[ -z "${DECLARED_EXT_DOMAINS[$ext_slug]+x}" ]]; then
+            echo "[ERROR] Translation catalogs present in extensions/$ext_slug/po/ but extensions/$ext_slug/metadata.json does not declare \"gettext-domain\""
+            ERRORS=$((ERRORS + 1))
+        fi
+        if command -v msgfmt >/dev/null 2>&1; then
+            for po_file in "$po_dir"/*.po; do
+                [[ -f "$po_file" ]] || continue
+                po_rel="${po_file#"$ROOT_DIR"/}"
+                if ! msgfmt --check --output-file=/dev/null -- "$po_file" > "$TMP_MATCHES" 2>&1; then
+                    echo "[ERROR] Invalid gettext catalog ($po_rel):"
+                    cat "$TMP_MATCHES"
+                    ERRORS=$((ERRORS + 1))
+                fi
+            done
+        else
+            missing_tool_issue "Skipping gettext catalog validation (msgfmt is not installed): ${po_dir#"$ROOT_DIR"/}"
+        fi
+    fi
+done < <(find "$ROOT_DIR/extensions" -maxdepth 2 -type d -name 'po' -print0 2>/dev/null | sort -z)
 
 # 6. Validate extension stylesheet.css files (balanced braces, closed comments, .nomon-<slug>- prefix scoping)
 while IFS= read -r -d '' css_file; do

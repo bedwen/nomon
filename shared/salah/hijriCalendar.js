@@ -7,28 +7,31 @@
 
 import {julianDay} from './solarAstronomy.js';
 
+const N_ = s => s;
+const identity = s => s;
+
 export const HIJRI_MONTH_NAMES = Object.freeze([
-    'Muharram',
-    'Safar',
-    'Rabi al-Awwal',
-    'Rabi al-Thani',
-    'Jumada al-Ula',
-    'Jumada al-Thani',
-    'Rajab',
-    'Shaban',
-    'Ramadan',
-    'Shawwal',
-    'Dhu al-Qadah',
-    'Dhu al-Hijjah',
+    N_('Muharram'),
+    N_('Safar'),
+    N_('Rabi al-Awwal'),
+    N_('Rabi al-Thani'),
+    N_('Jumada al-Ula'),
+    N_('Jumada al-Thani'),
+    N_('Rajab'),
+    N_('Shaban'),
+    N_('Ramadan'),
+    N_('Shawwal'),
+    N_('Dhu al-Qadah'),
+    N_('Dhu al-Hijjah'),
 ]);
 
 export const GREGORIAN_WEEKDAYS = Object.freeze([
-    'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat',
+    N_('Sun'), N_('Mon'), N_('Tue'), N_('Wed'), N_('Thu'), N_('Fri'), N_('Sat'),
 ]);
 
 export const GREGORIAN_MONTHS = Object.freeze([
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    N_('Jan'), N_('Feb'), N_('Mar'), N_('Apr'), N_('May'), N_('Jun'),
+    N_('Jul'), N_('Aug'), N_('Sep'), N_('Oct'), N_('Nov'), N_('Dec'),
 ]);
 
 /**
@@ -36,7 +39,8 @@ export const GREGORIAN_MONTHS = Object.freeze([
  * tabular Islamic (Hijri) calendar with an optional integer day adjustment
  * (-1..+1) for local sighting alignment.
  */
-export function gregorianToHijri(year, month, day, dayAdjustment = 0) {
+export function gregorianToHijri(year, month, day, dayAdjustment = 0, t = identity) {
+    const translate = typeof t === 'function' ? t : identity;
     const jdn = Math.floor(julianDay(year, month, day, 12)) + Math.trunc(dayAdjustment);
     const l = jdn - 1948440 + 10632;
     const n = Math.floor((l - 1) / 10631);
@@ -48,14 +52,16 @@ export function gregorianToHijri(year, month, day, dayAdjustment = 0) {
     const hMonth = Math.floor((24 * l3) / 709);
     const hDay = l3 - Math.floor((709 * hMonth) / 24);
     const hYear = 30 * n + j - 30;
-    const monthName = HIJRI_MONTH_NAMES[hMonth - 1] ?? '';
+    const rawMonthName = HIJRI_MONTH_NAMES[hMonth - 1] ?? '';
+    const monthName = rawMonthName ? translate(rawMonthName) : '';
+    const era = translate(N_('AH'));
 
     return {
         year: hYear,
         month: hMonth,
         day: hDay,
         monthName,
-        formatted: `${hDay} ${monthName} ${hYear} AH`,
+        formatted: `${hDay} ${monthName} ${hYear} ${era}`,
     };
 }
 
@@ -63,9 +69,12 @@ export function gregorianToHijri(year, month, day, dayAdjustment = 0) {
  * Formats a Gregorian calendar date as a concise readable string,
  * e.g. "Sun, 20 Dec 2026".
  */
-export function formatGregorianDate(year, month, day) {
+export function formatGregorianDate(year, month, day, t = identity) {
+    const translate = typeof t === 'function' ? t : identity;
     const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-    const weekdayName = GREGORIAN_WEEKDAYS[weekday] ?? '';
-    const monthName = GREGORIAN_MONTHS[month - 1] ?? '';
+    const rawWeekday = GREGORIAN_WEEKDAYS[weekday] ?? '';
+    const rawMonth = GREGORIAN_MONTHS[month - 1] ?? '';
+    const weekdayName = rawWeekday ? translate(rawWeekday) : '';
+    const monthName = rawMonth ? translate(rawMonth) : '';
     return `${weekdayName}, ${day} ${monthName} ${year}`;
 }
