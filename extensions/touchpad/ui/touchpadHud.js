@@ -177,12 +177,13 @@ export class TouchpadHud {
         header.add_child(this._valuePill);
         header.add_child(this._badgeLabel);
 
-        // Thin GPU-scaled header level progress bar
+        // Thin GPU-scaled header level progress bar (always visible with opacity 0 so its 11 px height stays reserved)
         this._levelTrack = new St.Widget({
             style_class: 'nomon-touchpad-level-track',
             layout_manager: new Clutter.BinLayout(),
             x_expand: true,
-            visible: false,
+            visible: true,
+            opacity: 0,
         });
         this._levelFill = new St.Widget({
             style_class: 'nomon-touchpad-level-fill',
@@ -192,6 +193,29 @@ export class TouchpadHud {
         this._levelFill.set_pivot_point(0.0, 0.5);
         this._levelFill.scale_x = 0;
         this._levelTrack.add_child(this._levelFill);
+
+        // Lightweight fallback notice banner (hidden in normal Layer 1 and Gesture sessions)
+        this._fallbackBanner = new St.BoxLayout({
+            orientation: Clutter.Orientation.HORIZONTAL,
+            style_class: 'nomon-touchpad-fallback-banner',
+            y_align: Clutter.ActorAlign.CENTER,
+            x_expand: true,
+            visible: false,
+        });
+        this._fallbackIcon = new St.Icon({
+            icon_name: 'dialog-warning-symbolic',
+            style_class: 'nomon-touchpad-fallback-icon',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._fallbackLabel = new St.Label({
+            text: '',
+            style_class: 'nomon-touchpad-fallback-label',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._fallbackBanner.add_child(this._fallbackIcon);
+        this._fallbackBanner.add_child(this._fallbackLabel);
+        this._lastFallbackText = '';
 
         // Touchpad surface canvas (sized for active monitor HiDPI scale before first show)
         this._surface = new St.Widget({
@@ -214,6 +238,7 @@ export class TouchpadHud {
 
         this.actor.add_child(header);
         this.actor.add_child(this._levelTrack);
+        this.actor.add_child(this._fallbackBanner);
         this.actor.add_child(this._surface);
 
         Main.layoutManager.addChrome(this.actor, {
@@ -265,6 +290,30 @@ export class TouchpadHud {
             return;
         this._contextTag = typeof tag === 'string' ? tag.trim() : '';
         this._syncBadgeText();
+    }
+
+    /**
+     * Show or hide the lightweight fallback status banner beneath the header.
+     * Hidden in normal Layer 1 and Gesture-mode sessions.
+     *
+     * @param {string|null|undefined} text
+     */
+    setFallbackNotice(text) {
+        if (this._disposed || !this._fallbackBanner || !this._fallbackLabel)
+            return;
+        const normalized = typeof text === 'string' ? text.trim() : '';
+        if (normalized === this._lastFallbackText)
+            return;
+        this._lastFallbackText = normalized;
+        if (normalized) {
+            this._fallbackLabel.set_text(normalized);
+            this._fallbackBanner.show();
+        } else {
+            this._fallbackLabel.set_text('');
+            this._fallbackBanner.hide();
+        }
+        if (this._visible)
+            this._positionOnMonitor();
     }
 
     /**
@@ -583,6 +632,9 @@ export class TouchpadHud {
             return;
 
         const wasVisible = this._visible;
+        const wasVisibleWithOpacity = Boolean(this.actor.visible) &&
+            typeof this.actor.opacity === 'number' &&
+            this.actor.opacity > 0;
         this._layer = layer === 2 ? 2 : 1;
         this._visualVisible = Boolean(visualVisible);
         this._syncBadgeText();
@@ -605,7 +657,7 @@ export class TouchpadHud {
             return;
         }
 
-        if (!wasVisible) {
+        if (!wasVisibleWithOpacity) {
             this.actor.remove_all_transitions();
             this.actor.opacity = 0;
             this.actor.set_scale(HIDDEN_SCALE, HIDDEN_SCALE);
@@ -613,7 +665,7 @@ export class TouchpadHud {
 
         this.actor.show();
 
-        if (wasVisible && this.actor.opacity === 255)
+        if (wasVisible && wasVisibleWithOpacity && this.actor.opacity === 255)
             return;
 
         if (this._animationsEnabled()) {
@@ -644,10 +696,11 @@ export class TouchpadHud {
         this.actor.remove_all_transitions();
         this._fingerDot.hide();
         this._fingerDotCache.visible = false;
-        this._levelTrack?.hide();
+        if (this._levelTrack)
+            this._levelTrack.opacity = 0;
         this._headerCache.levelVisible = false;
 
-        if (this._animationsEnabled() && this.actor.visible) {
+        if (this._animationsEnabled() && this.actor.visible && this.actor.opacity > 0) {
             this.actor.ease({
                 opacity: 0,
                 scale_x: HIDDEN_SCALE,
@@ -786,6 +839,10 @@ export class TouchpadHud {
         this._badgeLabel = null;
         this._levelTrack = null;
         this._levelFill = null;
+        this._fallbackBanner = null;
+        this._fallbackIcon = null;
+        this._fallbackLabel = null;
+        this._lastFallbackText = '';
     }
 
     /** @private */

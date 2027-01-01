@@ -8,6 +8,7 @@
  * - NomonManagerApp diagnostics copy flows and detailSections error recovery UI state
  */
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {
@@ -23,8 +24,18 @@ import {
     redactHomePaths,
 } from '../tools/manager/logic/diagnosticsLogic.js';
 import {EXT_STATE, mergeAndSortExtensions} from '../tools/manager/logic/extensionModel.js';
+import {
+    TOUCHPAD_UDEV_GROUP_NAME,
+    TOUCHPAD_UDEV_INSTALL_COMMAND,
+    TOUCHPAD_UDEV_RULE_PATH,
+    formatTouchpadDiagnostics,
+} from '../tools/manager/logic/touchpadDiagnosticsLogic.js';
 import {ShellDbusService} from '../tools/manager/services/shellDbusService.js';
 import {SystemInfoService} from '../tools/manager/services/systemInfoService.js';
+import {
+    TouchpadDiagnosticsService,
+    parseTouchpadProbeStdout,
+} from '../tools/manager/services/touchpadDiagnosticsService.js';
 import {NomonManagerApp} from '../tools/manager.js';
 import {syncHeroSection} from '../tools/manager/ui/detailSections.js';
 
@@ -431,5 +442,168 @@ describe('Nomon Manager - Diagnostics Copy Flows & Error Recovery UI Contracts',
         assert(detailSrc.includes("label: 'Disable Extension'"), 'detailSections.js adds Disable Extension button');
 
         assert(sidebarSrc.includes("label: 'Copy System Diagnostics'"), 'sidebarPane.js adds Copy System Diagnostics menu item');
+    });
+});
+
+describe('Nomon Manager - Touchpad Async Setup Diagnostics', () => {
+    test('formatTouchpadDiagnostics() translates ok, permission-denied, pending relogin, no-touchpad, missing-helper, timeout, and error states', () => {
+        const ok = formatTouchpadDiagnostics({
+            ruleInstalled: true,
+            inGroup: true,
+            helperFound: true,
+            probe: {status: 'ok', accessible: true, deviceName: 'ELAN Precision Touchpad'},
+        });
+        assertEqual(ok.status, 'ok');
+        assertEqual(ok.tone, 'success');
+        assertEqual(ok.needsSetup, false);
+        assert(ok.detail.includes('ELAN Precision Touchpad'), 'ok detail includes detected device name');
+        assertEqual(ok.setupCommand, TOUCHPAD_UDEV_INSTALL_COMMAND);
+
+        const permDenied = formatTouchpadDiagnostics({
+            ruleInstalled: false,
+            inGroup: false,
+            helperFound: true,
+            probe: {status: 'permission-denied', accessible: false},
+        });
+        assertEqual(permDenied.status, 'permission-denied');
+        assertEqual(permDenied.tone, 'warning');
+        assertEqual(permDenied.needsSetup, true);
+        assert(permDenied.title.includes('Permission'), 'permission-denied has clear title');
+
+        const pendingRelogin = formatTouchpadDiagnostics({
+            ruleInstalled: true,
+            inGroup: false,
+            pendingRelogin: true,
+            helperFound: true,
+            probe: {status: 'permission-denied', accessible: false},
+        });
+        assertEqual(pendingRelogin.status, 'permission-denied');
+        assertEqual(pendingRelogin.needsSetup, false);
+        assert(pendingRelogin.title.includes('Log Out'), 'pending relogin instructs user to log out and back in');
+
+        const noTp = formatTouchpadDiagnostics({
+            ruleInstalled: true,
+            inGroup: true,
+            helperFound: true,
+            probe: {status: 'no-touchpad', accessible: false},
+        });
+        assertEqual(noTp.status, 'no-touchpad');
+        assertEqual(noTp.needsSetup, false);
+        assert(noTp.detail.includes('Gesture mode'), 'no-touchpad mentions Gesture mode');
+
+        const missingHelper = formatTouchpadDiagnostics({
+            ruleInstalled: true,
+            inGroup: true,
+            helperFound: false,
+            probe: {status: 'missing-helper', accessible: false},
+        });
+        assertEqual(missingHelper.status, 'missing-helper');
+        assertEqual(missingHelper.tone, 'error');
+
+        const timeout = formatTouchpadDiagnostics({
+            ruleInstalled: true,
+            inGroup: true,
+            helperFound: true,
+            probe: {status: 'timeout', accessible: false},
+        });
+        assertEqual(timeout.status, 'timeout');
+        assertEqual(timeout.tone, 'warning');
+
+        const err = formatTouchpadDiagnostics({
+            ruleInstalled: false,
+            inGroup: false,
+            helperFound: true,
+            probe: {status: 'error', accessible: false, errorDetail: 'python3 unavailable'},
+        });
+        assertEqual(err.status, 'error');
+        assertEqual(err.tone, 'error');
+        assert(err.detail.includes('python3 unavailable'), 'error state surfaces errorDetail');
+    });
+
+    test('TouchpadDiagnosticsService runs async rule, group, and one-shot probe checks with cancellation and timeout handling', async () => {
+        const parsed = parseTouchpadProbeStdout(
+            '{"type":"ready","version":1}\n{"type":"probe","foundNodes":3,"accessible":true,"deviceName":"Test Pad","reason":"ok","aspectRatio":1.6}\n'
+        );
+        assertEqual(parsed.deviceName, 'Test Pad');
+        assertEqual(parsed.reason, 'ok');
+
+        // 1. Healthy physical setup
+        const okService = new TouchpadDiagnosticsService({
+            helperCandidates: ['/opt/touchpad/evdev_helper.py'],
+            checkFileExists: async path =>
+                path === TOUCHPAD_UDEV_RULE_PATH || path === '/opt/touchpad/evdev_helper.py',
+            exec: async argv => {
+                if (argv[0] === 'id' && argv[1] === '-nG')
+                    return {ok: true, stdout: `users wheel ${TOUCHPAD_UDEV_GROUP_NAME}\n`, stderr: ''};
+                return {ok: false, stdout: '', stderr: ''};
+            },
+            runHelperProbe: async () => ({
+                ok: true,
+                stdout: '{"type":"ready","version":1}\n{"type":"probe","foundNodes":2,"accessible":true,"deviceName":"Synaptics Touchpad","reason":"ok","aspectRatio":1.62}\n',
+                stderr: '',
+                timedOut: false,
+            }),
+        });
+
+        const okRes = await okService.diagnose();
+        assertEqual(okRes.ruleInstalled, true);
+        assertEqual(okRes.inGroup, true);
+        assertEqual(okRes.helperFound, true);
+        assertEqual(okRes.probe.status, 'ok');
+        assertEqual(okRes.probe.accessible, true);
+        assertEqual(okRes.probe.deviceName, 'Synaptics Touchpad');
+
+        // 2. Pending relogin + permission-denied
+        const reloginService = new TouchpadDiagnosticsService({
+            helperCandidates: ['/opt/touchpad/evdev_helper.py'],
+            checkFileExists: async () => true,
+            getUserName: () => 'sampleuser',
+            exec: async argv => {
+                if (argv.length === 2)
+                    return {ok: true, stdout: 'users wheel\n', stderr: ''};
+                return {ok: true, stdout: `users wheel ${TOUCHPAD_UDEV_GROUP_NAME}\n`, stderr: ''};
+            },
+            runHelperProbe: async () => ({
+                ok: true,
+                stdout: '{"type":"probe","foundNodes":2,"accessible":false,"deviceName":null,"reason":"permission-denied"}\n',
+                stderr: '',
+                timedOut: false,
+            }),
+        });
+        const reloginRes = await reloginService.diagnose();
+        assertEqual(reloginRes.inGroup, false);
+        assertEqual(reloginRes.pendingRelogin, true);
+        assertEqual(reloginRes.probe.status, 'permission-denied');
+
+        // 3. Missing helper script
+        const missingService = new TouchpadDiagnosticsService({
+            helperCandidates: ['/nonexistent/evdev_helper.py'],
+            checkFileExists: async () => false,
+            exec: async () => ({ok: true, stdout: 'users\n', stderr: ''}),
+        });
+        const missingRes = await missingService.diagnose();
+        assertEqual(missingRes.helperFound, false);
+        assertEqual(missingRes.probe.status, 'missing-helper');
+
+        // 4. Probe timeout
+        const timeoutService = new TouchpadDiagnosticsService({
+            helperCandidates: ['/opt/touchpad/evdev_helper.py'],
+            checkFileExists: async () => true,
+            exec: async () => ({ok: true, stdout: `${TOUCHPAD_UDEV_GROUP_NAME}\n`, stderr: ''}),
+            runHelperProbe: async () => ({ok: false, stdout: '', stderr: '', timedOut: true}),
+        });
+        const timeoutRes = await timeoutService.diagnose();
+        assertEqual(timeoutRes.probe.status, 'timeout');
+
+        // 5. Pre-cancelled Gio.Cancellable rejects cleanly with CANCELLED
+        const cancellable = new Gio.Cancellable();
+        cancellable.cancel();
+        let caughtCancelled = false;
+        try {
+            await okService.diagnose({cancellable});
+        } catch (err) {
+            caughtCancelled = Boolean(err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED));
+        }
+        assertEqual(caughtCancelled, true, 'Cancelled diagnose() must reject with Gio.IOErrorEnum.CANCELLED');
     });
 });

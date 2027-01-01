@@ -22,6 +22,7 @@ import {
     dispatchGestureEvents,
     expandRelatedActionIds,
 } from './logic/hudSyncLogic.js';
+import {resolvePhysicalFallbackFeedback} from './logic/modeFeedbackLogic.js';
 import {
     isBrowserWmClass,
     parseAppProfiles,
@@ -243,6 +244,7 @@ export default class NomonTouchpadExtension extends Extension {
             this._activation?.forceClose();
             this._evdev?.stopCapture();
             this._modal?.close();
+            this._hud?.setFallbackNotice?.(null);
             this._hud?.hide();
             this._gesture?.reset();
             this._lastFeedback = null;
@@ -267,15 +269,15 @@ export default class NomonTouchpadExtension extends Extension {
             this._lastResolvedLayer = 2;
 
             const isExplicitPhysical = this._cachedSettings?.inputMode === 'physical';
-            const fallbackFeedback = isExplicitPhysical
-                ? {
-                    iconName: 'dialog-warning-symbolic',
-                    label: 'Gesture Mode Fallback',
-                    valueText: reason === 'timeout' ? 'Timed out' : 'Permissions',
-                }
-                : null;
+            const decision = resolvePhysicalFallbackFeedback({
+                inputMode: this._cachedSettings?.inputMode ?? 'auto',
+                reason,
+                showHud: Boolean(this._cachedSettings?.showHud),
+            });
+            const fallbackFeedback = isExplicitPhysical ? decision.hudFeedback : null;
 
             if (this._modal?.isOpen) {
+                this._hud.setFallbackNotice?.(decision.shouldShowBanner ? decision.bannerText : null);
                 this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
                 if (fallbackFeedback) {
                     this._lastFeedback = fallbackFeedback;
@@ -286,12 +288,13 @@ export default class NomonTouchpadExtension extends Extension {
                 }
             }
 
-            if (isExplicitPhysical && !this._physicalFallbackNotified) {
+            if (isExplicitPhysical && decision.shouldNotify && !this._physicalFallbackNotified) {
                 this._physicalFallbackNotified = true;
                 try {
                     Main.notify?.(
-                        'Nomon Touchpad — Gesture Mode Fallback',
-                        'Physical surface capture is unavailable; switched to Gesture mode. Open Touchpad Settings → Permissions in Nomon Manager to review udev access.'
+                        decision.notificationTitle || 'Nomon Touchpad — Gesture Mode Fallback',
+                        decision.notificationBody ||
+                            'Physical surface capture is unavailable; switched to Gesture mode. Open Touchpad Settings → Permissions in Nomon Manager to review udev access.'
                     );
                 } catch {
                     // Notification service unavailable
@@ -358,20 +361,30 @@ export default class NomonTouchpadExtension extends Extension {
                 clearHandshakeTimer();
                 this._awaitingPhysicalStatus = false;
                 const nextLayer = status?.layer === 1 ? 1 : 2;
-                this._layer = nextLayer;
-                this._lastResolvedLayer = nextLayer;
                 const probeDecision = this._autoProbeCache.recordStatus(this._cachedSettings.inputMode, status);
                 if (probeDecision.shouldTerminateHelper)
                     this._evdev?.terminateHelper();
                 if (Number.isFinite(status?.aspectRatio))
                     this._hud.setSurfaceAspectRatio(status.aspectRatio);
+                if (nextLayer === 2 && this._cachedSettings?.inputMode !== 'gesture') {
+                    handlePhysicalFallback(status?.reason || 'error');
+                    if (this._modal.isOpen)
+                        syncHudStates();
+                    return;
+                }
+                this._layer = nextLayer;
+                this._lastResolvedLayer = nextLayer;
+                this._hud?.setFallbackNotice?.(null);
                 if (this._modal.isOpen) {
                     this._hud.show(this._layer, {visualVisible: this._cachedSettings.showHud});
                     syncHudStates();
                 }
             },
-            onError: () => {
-                handlePhysicalFallback('error');
+            onError: reason => {
+                if (typeof reason === 'string' && reason.trim())
+                    handlePhysicalFallback(reason);
+                else
+                    handlePhysicalFallback('error');
             },
         });
 
@@ -459,6 +472,7 @@ export default class NomonTouchpadExtension extends Extension {
             this._layer = startupLayer;
             this._awaitingPhysicalStatus = shouldUseEvdev;
 
+            this._hud.setFallbackNotice?.(null);
             this._hud.setLayer(this._layer);
             applyActiveLayout({syncStates: false});
             this._hud.show(this._layer, {visualVisible: this._cachedSettings.showHud});
@@ -539,11 +553,15 @@ export default class NomonTouchpadExtension extends Extension {
             this._activation.setMode(this._settings.get_string('activation-mode'));
             if (key !== 'show-hud')
                 applyActiveLayout();
-            if (key === 'input-mode' && this._cachedSettings.inputMode === 'gesture') {
-                clearHandshakeTimer();
-                this._awaitingPhysicalStatus = false;
-                this._layer = 2;
-                this._evdev.terminateHelper();
+            if (key === 'input-mode') {
+                this._physicalFallbackNotified = false;
+                this._hud?.setFallbackNotice?.(null);
+                if (this._cachedSettings.inputMode === 'gesture') {
+                    clearHandshakeTimer();
+                    this._awaitingPhysicalStatus = false;
+                    this._layer = 2;
+                    this._evdev.terminateHelper();
+                }
             }
         });
 

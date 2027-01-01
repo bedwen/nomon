@@ -256,6 +256,74 @@ describe('Tabbed Touchpad & Inset Embedded Settings Pages', () => {
         assertEqual(settings._listenerCount(), 0, 'Expected zero leaked Touchpad GSettings listeners');
     });
 
+    test('Touchpad Permissions tab runs async setup diagnostics via callbacks and copies manual command', async () => {
+        if (!ensureAdwDisplayReady())
+            return;
+
+        const tracker = new ResourceTracker();
+        const settings = createMockGSettings({
+            'toggle-touchpad-shortcut': ['<Super>z'],
+            'input-mode': 'physical',
+            'activation-mode': 'hybrid',
+            'show-hud': true,
+            'grid-layout': '2x2',
+            'grid-actions': ['mic-mute', 'screenshot', 'night-light', 'media-play-pause'],
+        });
+
+        let diagCalls = 0;
+        let copiedPayload = null;
+        const built = buildExtensionSettingsPage({
+            uuid: 'touchpad@nomon.local',
+            extension: makeExt('touchpad@nomon.local', 'Nomon Touchpad'),
+            settings,
+            tracker,
+            callbacks: {
+                onRunTouchpadDiagnostics: async () => {
+                    diagCalls += 1;
+                    return {
+                        ruleInstalled: false,
+                        inGroup: false,
+                        pendingRelogin: false,
+                        helperFound: true,
+                        probe: {
+                            status: 'permission-denied',
+                            accessible: false,
+                            deviceName: null,
+                            foundNodes: 2,
+                        },
+                    };
+                },
+                onCopyText: (text, toast) => {
+                    copiedPayload = {text, toast};
+                },
+            },
+        });
+
+        const stack = findWidgets(built.widget, w => w instanceof Adw.ViewStack)[0];
+        const permissionsChild = getStackPages(stack).find(p => p.name === 'permissions').child;
+        const buttons = findWidgets(permissionsChild, w => w instanceof Gtk.Button);
+        const checkBtn = buttons.find(b => b.label === 'Check Setup');
+        const copyBtn = buttons.find(b => b.label === 'Copy Command');
+        assert(Boolean(checkBtn), 'Expected Check Setup button in Permissions tab');
+        assert(Boolean(copyBtn), 'Expected Copy Command button in Permissions tab');
+
+        checkBtn.emit('clicked');
+        await Promise.resolve();
+        await Promise.resolve();
+
+        assertEqual(diagCalls, 1, 'Check Setup button must invoke callbacks.onRunTouchpadDiagnostics');
+        const statusRows = findRowsByTitle(permissionsChild, 'Permission Setup Needed');
+        assertEqual(statusRows.length, 1, 'Status row must update to formatted permission-denied label');
+        const manualExpander = findRowsByTitle(permissionsChild, 'Manual Setup Command')[0];
+        assertEqual(manualExpander.expanded, true, 'Manual Setup Command expander should auto-expand when setup is needed');
+
+        copyBtn.emit('clicked');
+        assert(copiedPayload && copiedPayload.text.includes('70-nomon-touchpad.rules'), 'Copy Command must copy udev setup command');
+
+        tracker.dispose();
+        assertEqual(settings._listenerCount(), 0);
+    });
+
     test('Inset settings page organizes 7 groups into 3 focused tabs starting on Layout & Gaps', () => {
         if (!ensureAdwDisplayReady())
             return;

@@ -12,9 +12,16 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {NOMON_COLORS} from '../../../../shared/designTokens.js';
+import {
+    TOUCHPAD_UDEV_GROUP_NAME,
+    TOUCHPAD_UDEV_INSTALL_COMMAND,
+    TOUCHPAD_UDEV_RULE_PATH,
+    formatTouchpadDiagnostics,
+} from '../../logic/touchpadDiagnosticsLogic.js';
 import {parseColorToRgba, roundedRectPath} from '../../previews/cairoHelpers.js';
 import {
     bindComboRow,
@@ -30,8 +37,8 @@ import {
 
 const PAGE_TITLE = 'Nomon Touchpad Settings';
 const MAX_GRID_TILES = 9;
-const UDEV_RULE_PATH = '/etc/udev/rules.d/70-nomon-touchpad.rules';
-const UDEV_GROUP_NAME = 'nomon-touchpad';
+const UDEV_RULE_PATH = TOUCHPAD_UDEV_RULE_PATH;
+const UDEV_GROUP_NAME = TOUCHPAD_UDEV_GROUP_NAME;
 
 const INPUT_MODE_OPTIONS = [
     {id: 'gesture', label: 'Zero-Root Gestures (Pure GJS)'},
@@ -716,7 +723,162 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         }
     }
 
-    // 4. Read-Only Permissions Disclosure
+    // 4. Physical Surface Setup Diagnostics (async via Manager callbacks; zero ../services/ imports)
+    const diagnosticsGroup = new Adw.PreferencesGroup({
+        title: 'Physical Surface Setup Diagnostics',
+        description: 'Verify the optional read-only udev rule, group membership, and one-shot hardware probe without modifying system files.',
+    });
+
+    const checkBtn = new Gtk.Button({
+        label: 'Check Setup',
+        valign: Gtk.Align.CENTER,
+        css_classes: ['suggested-action'],
+    });
+    const checkRow = new Adw.ActionRow({
+        title: 'Verify Physical Surface Setup',
+        subtitle: 'Run a read-only async check for udev permissions and touchpad access.',
+        title_lines: 2,
+        subtitle_lines: 4,
+        use_markup: false,
+    });
+    checkRow.add_suffix(checkBtn);
+    checkRow.activatable_widget = checkBtn;
+    diagnosticsGroup.add(checkRow);
+
+    const statusIcon = new Gtk.Image({
+        icon_name: 'dialog-information-symbolic',
+        valign: Gtk.Align.CENTER,
+    });
+    const statusRow = new Adw.ActionRow({
+        title: 'Not checked yet',
+        subtitle: 'Click Check Setup to inspect udev rule status, nomon-touchpad group membership, and touchpad probe output.',
+        title_lines: 2,
+        subtitle_lines: 6,
+        use_markup: false,
+    });
+    statusRow.add_prefix(statusIcon);
+    diagnosticsGroup.add(statusRow);
+
+    const manualSetupExpander = new Adw.ExpanderRow({
+        title: 'Manual Setup Command',
+        subtitle: 'Inspect and copy the read-only udev setup command to run in a terminal. Nomon never runs sudo or pkexec.',
+        use_markup: false,
+    });
+    const copyCmdBtn = new Gtk.Button({
+        label: 'Copy Command',
+        valign: Gtk.Align.CENTER,
+    });
+    const commandRow = new Adw.ActionRow({
+        title: 'Install Read-Only udev Rule',
+        title_lines: 2,
+        subtitle_lines: 8,
+        use_markup: false,
+    });
+    commandRow.set_use_markup?.(false);
+    commandRow.subtitle = TOUCHPAD_UDEV_INSTALL_COMMAND;
+    commandRow.add_suffix(copyCmdBtn);
+    commandRow.activatable_widget = copyCmdBtn;
+    manualSetupExpander.add_row(commandRow);
+    diagnosticsGroup.add(manualSetupExpander);
+
+    let diagScope = null;
+    let diagSeq = 0;
+
+    const applyDiagnosticsView = formatted => {
+        statusRow.title = formatted.title;
+        statusRow.subtitle = formatted.detail;
+        statusIcon.icon_name = formatted.iconName;
+        if (formatted.needsSetup)
+            manualSetupExpander.expanded = true;
+    };
+
+    const runDiagnostics = () => {
+        if (tracker.disposed)
+            return;
+
+        diagScope?.dispose();
+        diagScope = null;
+
+        if (typeof callbacks?.onRunTouchpadDiagnostics !== 'function') {
+            applyDiagnosticsView(formatTouchpadDiagnostics({
+                ruleInstalled: false,
+                inGroup: false,
+                helperFound: true,
+                probe: {
+                    status: 'error',
+                    accessible: false,
+                    errorDetail: 'Diagnostics service is unavailable in this view.',
+                },
+            }));
+            return;
+        }
+
+        const seq = ++diagSeq;
+        const scope = tracker.createScope();
+        diagScope = scope;
+        const cancellable = scope.createCancellable();
+
+        checkBtn.sensitive = false;
+        checkBtn.label = 'Checking…';
+        statusIcon.icon_name = 'system-search-symbolic';
+        statusRow.title = 'Checking setup…';
+        statusRow.subtitle = 'Verifying udev rule, nomon-touchpad group membership, and one-shot hardware probe…';
+
+        Promise.resolve(callbacks.onRunTouchpadDiagnostics(cancellable))
+            .then(result => {
+                if (tracker.disposed || scope.disposed || seq !== diagSeq)
+                    return;
+                applyDiagnosticsView(formatTouchpadDiagnostics(result));
+            })
+            .catch(err => {
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    return;
+                if (tracker.disposed || scope.disposed || seq !== diagSeq)
+                    return;
+                const detail = err?.message ? String(err.message) : String(err ?? 'Unknown error');
+                applyDiagnosticsView(formatTouchpadDiagnostics({
+                    ruleInstalled: false,
+                    inGroup: false,
+                    helperFound: true,
+                    probe: {
+                        status: 'error',
+                        accessible: false,
+                        errorDetail: detail,
+                    },
+                }));
+            })
+            .finally(() => {
+                scope.dispose();
+                if (diagScope === scope)
+                    diagScope = null;
+                if (!tracker.disposed && seq === diagSeq) {
+                    checkBtn.sensitive = true;
+                    checkBtn.label = 'Check Setup';
+                }
+            });
+    };
+
+    tracker.connect(checkBtn, 'clicked', () => runDiagnostics());
+    tracker.connect(copyCmdBtn, 'clicked', () => {
+        if (typeof callbacks?.onCopyText === 'function') {
+            callbacks.onCopyText(TOUCHPAD_UDEV_INSTALL_COMMAND, 'Setup command copied to clipboard');
+            return;
+        }
+        try {
+            copyCmdBtn.get_display?.()?.get_clipboard?.()?.set?.(TOUCHPAD_UDEV_INSTALL_COMMAND);
+        } catch {
+            // Clipboard unavailable in headless tests
+        }
+    });
+    tracker.addCleanup(() => {
+        diagSeq += 1;
+        diagScope?.dispose();
+        diagScope = null;
+    });
+
+    permissionsPage.add(diagnosticsGroup);
+
+    // 5. Read-Only Permissions Disclosure
     const permissionsGroup = new Adw.PreferencesGroup({
         title: 'Read-Only Permissions Disclosure',
         description: 'Nomon Touchpad works zero-root in Gesture mode. Physical Surface mode uses an optional read-only udev rule.',

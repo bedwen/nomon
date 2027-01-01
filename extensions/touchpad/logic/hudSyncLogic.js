@@ -313,11 +313,11 @@ export function syncHeaderDisplayState(actors, cache, next) {
                 cache.levelScale = clampedScale;
             }
             if (!cache.levelVisible) {
-                actors.levelTrack.show();
+                actors.levelTrack.opacity = 255;
                 cache.levelVisible = true;
             }
         } else if (cache.levelVisible) {
-            actors.levelTrack.hide();
+            actors.levelTrack.opacity = 0;
             cache.levelVisible = false;
         }
     }

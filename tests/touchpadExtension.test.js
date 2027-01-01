@@ -43,6 +43,10 @@ import {
     syncHeaderDisplayState,
     syncTileMetaState,
 } from '../extensions/touchpad/logic/hudSyncLogic.js';
+import {
+    normalizeFallbackReason,
+    resolvePhysicalFallbackFeedback,
+} from '../extensions/touchpad/logic/modeFeedbackLogic.js';
 import {MotionCoalescer} from '../extensions/touchpad/logic/motionCoalescerLogic.js';
 import {createDesktopToggleActions} from '../extensions/touchpad/services/actions/desktopToggleActions.js';
 import {
@@ -429,6 +433,83 @@ describe('TouchpadHud chrome & click-through invariants', () => {
             /onStopped:\s*\(\)\s*=>\s*\{[\s\S]*?this\.actor\.hide\(\)/.test(hideBody),
             'TouchpadHud.hide() must use onStopped to guarantee actor.hide() even if interrupted'
         );
+
+        // Part A invariants: rapid re-entry opacity guard, blind-mode skip, and fixed 11 px _levelTrack reservation
+        assert(
+            /this\._levelTrack\s*=\s*new\s+St\.Widget\s*\(\{[\s\S]*?visible:\s*true[\s\S]*?opacity:\s*0/.test(hudSrc),
+            'TouchpadHud._levelTrack must initialize with visible: true and opacity: 0 to reserve its 11 px height'
+        );
+        assert(
+            showBody.includes('const wasVisibleWithOpacity = Boolean(this.actor.visible)') &&
+            showBody.includes('this.actor.opacity > 0') &&
+            showBody.includes('if (!wasVisibleWithOpacity)'),
+            'TouchpadHud.show() must guard opacity/scale reset with wasVisibleWithOpacity to prevent rapid re-entry flicker'
+        );
+        assert(
+            hideBody.includes('this.actor.opacity > 0'),
+            'TouchpadHud.hide() must gate fade-out animation on this.actor.opacity > 0 so blind mode hides immediately'
+        );
+        assert(
+            hideBody.includes('this._levelTrack.opacity = 0') && !hideBody.includes('this._levelTrack?.hide()'),
+            'TouchpadHud.hide() must zero _levelTrack opacity instead of hiding the actor'
+        );
+        assert(
+            hudSrc.includes('setFallbackNotice(text)'),
+            'TouchpadHud must expose setFallbackNotice() for lightweight fallback banner feedback'
+        );
+    });
+
+    test('modeFeedbackLogic resolves physical fallback reasons, gates notifications on showHud, and stays silent in gesture/auto modes', () => {
+        // Gesture mode never fires any fallback banner or notification
+        const gestureRes = resolvePhysicalFallbackFeedback({
+            inputMode: 'gesture',
+            reason: 'permission-denied',
+            showHud: false,
+        });
+        assertEqual(gestureRes.shouldShowBanner, false);
+        assertEqual(gestureRes.shouldNotify, false);
+        assertEqual(gestureRes.hudFeedback, null);
+
+        // Auto mode stays silent on expected fallback
+        const autoRes = resolvePhysicalFallbackFeedback({
+            inputMode: 'auto',
+            reason: 'no-touchpad',
+            showHud: false,
+        });
+        assertEqual(autoRes.shouldShowBanner, false);
+        assertEqual(autoRes.shouldNotify, false);
+
+        // Physical mode with showHud: true -> HUD banner shown, no duplicate system notification
+        const physPermHud = resolvePhysicalFallbackFeedback({
+            inputMode: 'physical',
+            reason: 'permission-denied',
+            showHud: true,
+        });
+        assertEqual(physPermHud.normalizedReason, 'permission-denied');
+        assertEqual(physPermHud.shouldShowBanner, true);
+        assertEqual(physPermHud.shouldNotify, false);
+        assert(physPermHud.bannerText.includes('Permission denied'), 'permission-denied banner must explain cause');
+        assertEqual(physPermHud.hudFeedback.valueText, 'Permissions');
+
+        // Physical mode with showHud: false -> requests rate-limited system notification
+        const physNoHud = resolvePhysicalFallbackFeedback({
+            inputMode: 'physical',
+            reason: 'no-touchpad',
+            showHud: false,
+        });
+        assertEqual(physNoHud.normalizedReason, 'no-touchpad');
+        assertEqual(physNoHud.shouldShowBanner, true);
+        assertEqual(physNoHud.shouldNotify, true);
+        assert(physNoHud.notificationBody.includes('Permissions'), 'notification must direct user to Permissions');
+
+        // Aliases & all documented fallback reasons normalize properly
+        assertEqual(normalizeFallbackReason('timeout'), 'handshake-timeout');
+        assertEqual(normalizeFallbackReason('capture-failed'), 'spawn-failed');
+        assertEqual(normalizeFallbackReason('device-disconnected'), 'device-disconnected');
+        assertEqual(normalizeFallbackReason('helper-exited'), 'helper-exited');
+        assertEqual(normalizeFallbackReason('spawn-failed'), 'spawn-failed');
+        assertEqual(normalizeFallbackReason('handshake-timeout'), 'handshake-timeout');
+        assertEqual(normalizeFallbackReason('unknown-code'), 'error');
     });
 });
 
@@ -1490,7 +1571,9 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
         assertEqual(counts.removeClass, 0, 'Identical tile state must not repeat remove_style_class_name');
         assertEqual(counts.setIcon, 1, 'Identical tile icon must not repeat set_icon_name');
 
-        // Header display diff-checking
+        // Header display diff-checking (levelTrack uses opacity 0 / 255 to reserve fixed 11 px height)
+        let levelTrackOpacity = 0;
+        let levelTrackOpacityWrites = 0;
         const headerActors = {
             headerIcon: {set_icon_name: () => counts.setIcon++},
             titleLabel: {set_text: () => counts.setText++},
@@ -1500,6 +1583,13 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
                 hide: () => counts.hide++,
             },
             levelTrack: {
+                get opacity() {
+                    return levelTrackOpacity;
+                },
+                set opacity(val) {
+                    levelTrackOpacity = val;
+                    levelTrackOpacityWrites++;
+                },
                 show: () => counts.show++,
                 hide: () => counts.hide++,
             },
@@ -1516,10 +1606,32 @@ describe('Nomon Touchpad - Upgraded Profiles, Ecosystem & Gestures', () => {
 
         const display = {iconName: 'audio-volume-high-symbolic', titleText: 'Volume', valueText: '75%', level: 0.75};
         syncHeaderDisplayState(headerActors, headerCache, display);
+        assertEqual(levelTrackOpacity, 255, 'Active level must set levelTrack.opacity to 255');
+        assertEqual(levelTrackOpacityWrites, 1, 'Activating level should write levelTrack.opacity once');
+        assertEqual(headerCache.levelVisible, true);
         const snapCounts = {...counts};
         syncHeaderDisplayState(headerActors, headerCache, display);
         syncHeaderDisplayState(headerActors, headerCache, display);
         assertDeepEqual(counts, snapCounts, 'Repeated identical updateSnapshot header display must perform zero St mutations');
+        assertEqual(levelTrackOpacityWrites, 1, 'Repeated identical level display must not rewrite levelTrack.opacity');
+
+        // Clearing level sets opacity back to 0 without calling hide()
+        syncHeaderDisplayState(headerActors, headerCache, {
+            iconName: 'audio-volume-high-symbolic',
+            titleText: 'Volume',
+            valueText: '',
+            level: null,
+        });
+        assertEqual(levelTrackOpacity, 0, 'Clearing level must set levelTrack.opacity to 0');
+        assertEqual(levelTrackOpacityWrites, 2, 'Clearing level should write levelTrack.opacity once');
+        assertEqual(headerCache.levelVisible, false);
+        syncHeaderDisplayState(headerActors, headerCache, {
+            iconName: 'audio-volume-high-symbolic',
+            titleText: 'Volume',
+            valueText: '',
+            level: null,
+        });
+        assertEqual(levelTrackOpacityWrites, 2, 'Repeated null level must not rewrite levelTrack.opacity');
 
         // Finger dot diff-checking
         const fingerDot = {
