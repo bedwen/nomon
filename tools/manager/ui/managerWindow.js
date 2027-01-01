@@ -592,10 +592,10 @@ export class NomonManagerWindow {
         if (!ext || !hasEmbeddedSettingsPage(ext.uuid))
             return false;
         this._detailViewMode = 'settings';
-        if (this._settingsModeBtn && !this._settingsModeBtn.active)
-            this._settingsModeBtn.active = true;
-        this._mountEmbeddedSettingsPage(ext);
-        this._detailStack?.set_visible_child_name('settings');
+        const mounted = this._mountEmbeddedSettingsPage(ext);
+        if (this._embeddedSettingsContainer)
+            this._embeddedSettingsContainer.visible = mounted;
+        this._detailStack?.set_visible_child_name('detail');
         if (this._splitView?.collapsed)
             this._splitView.show_content = true;
         return true;
@@ -953,7 +953,7 @@ export class NomonManagerWindow {
         this._listBox = sidebar.listBox;
 
         this._splitView.set_sidebar(sidebar.page);
-        this._splitView.set_content(this._buildDetailPage(previewRegistry));
+        this._splitView.set_content(this._buildDetailPage(previewRegistry, narrowBreakpoint));
 
         this._hubStack.add_titled_with_icon(
             this._splitView,
@@ -1179,52 +1179,21 @@ export class NomonManagerWindow {
             target.grab_focus?.();
     }
 
-    _buildDetailPage(previewRegistry) {
+    _buildDetailPage(previewRegistry, narrowBreakpoint = null) {
         const toolbarView = new Adw.ToolbarView({
             top_bar_style: Adw.ToolbarStyle.FLAT,
             css_classes: ['nomon-manager-detail-pane'],
         });
 
+        // Only reveal the detail HeaderBar in collapsed narrow mode (for the Back button)
+        // so desktop view has a single unified top bar without stacked chrome.
         const header = new Adw.HeaderBar({
             show_start_title_buttons: false,
             show_end_title_buttons: false,
+            visible: false,
             css_classes: ['nomon-manager-headerbar'],
         });
-        this._detailModeBox = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 4,
-            valign: Gtk.Align.CENTER,
-            visible: false,
-            css_classes: ['nomon-manager-detail-mode-toggle'],
-        });
-        this._overviewModeBtn = new Gtk.ToggleButton({
-            label: 'Overview',
-            active: true,
-            css_classes: ['flat'],
-        });
-        setButtonAccessibleLabel(this._overviewModeBtn, 'Overview', 'View extension overview and controls');
-        this._settingsModeBtn = new Gtk.ToggleButton({
-            label: 'Settings',
-            group: this._overviewModeBtn,
-            css_classes: ['flat'],
-        });
-        setButtonAccessibleLabel(this._settingsModeBtn, 'Settings', 'Configure embedded extension settings');
-        this._tracker.connect(this._overviewModeBtn, 'toggled', () => {
-            if (this._overviewModeBtn.active) {
-                this._detailViewMode = 'overview';
-                this._detailStack?.set_visible_child_name('detail');
-            }
-        });
-        this._tracker.connect(this._settingsModeBtn, 'toggled', () => {
-            if (this._settingsModeBtn.active) {
-                this._detailViewMode = 'settings';
-                this._mountEmbeddedSettingsPage(this._getSelectedExtension());
-                this._detailStack?.set_visible_child_name('settings');
-            }
-        });
-        this._detailModeBox.append(this._overviewModeBtn);
-        this._detailModeBox.append(this._settingsModeBtn);
-        header.set_title_widget(this._detailModeBox);
+        narrowBreakpoint?.add_setter?.(header, 'visible', true);
         toolbarView.add_top_bar(header);
 
         this._offlineBanner = new Adw.Banner({
@@ -1295,16 +1264,27 @@ export class NomonManagerWindow {
         });
         this._detailStack.add_named(this._emptyDetailPage, 'empty');
 
-        const prefsPage = new Adw.PreferencesPage();
+        const detailContentBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 20,
+            css_classes: ['nomon-manager-detail-content'],
+        });
+        const detailClamp = new Adw.Clamp({
+            maximum_size: 680,
+            tightening_threshold: 520,
+            child: detailContentBox,
+        });
+        const detailScrolled = new Gtk.ScrolledWindow({
+            hscrollbar_policy: Gtk.PolicyType.NEVER,
+            vexpand: true,
+            child: detailClamp,
+        });
         const getSelectedExtension = () => this._getSelectedExtension();
 
-        // 1. Mini GNOME Desktop Vector Preview Card
-        const previewGroup = new Adw.PreferencesGroup();
+        // Keep PreviewCard initialized for theme/lifecycle parity without crowding the top fold
         this._previewCard = new PreviewCard(previewRegistry, this._themeState);
-        previewGroup.add(this._previewCard.widget);
-        prefsPage.add(previewGroup);
 
-        // 2. Hero Metadata & Error Details Card
+        // 1. Clean Hero Metadata Header + inline primary action & overflow menu
         const hero = buildHeroSection({
             tracker: this._tracker,
             getSelectedExtension,
@@ -1324,9 +1304,101 @@ export class NomonManagerWindow {
         this._errorCopyDiagBtn = hero.errorCopyDiagBtn;
         this._errorViewLogsBtn = hero.errorViewLogsBtn;
         this._errorDisableBtn = hero.errorDisableBtn;
-        prefsPage.add(hero.group);
 
-        // 3. Extension Controls Group (Enable/Disable + Open Preferences)
+        // Primary Install/Update button directly in the Hero header
+        this._installBtn = new Gtk.Button({
+            label: 'Install',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['suggested-action', 'nomon-manager-action-btn'],
+        });
+        this._tracker.connect(this._installBtn, 'clicked', () => {
+            const ext = getSelectedExtension();
+            if (ext)
+                this._callbacks.onInstallExtension?.(ext);
+        });
+        hero.heroActionsBox.append(this._installBtn);
+
+        // Overflow menu (⋮) for secondary/destructive actions (Pill Editor, Reset, Uninstall)
+        const heroMoreBtn = new Gtk.MenuButton({
+            icon_name: 'view-more-symbolic',
+            tooltip_text: 'Extension actions',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat', 'nomon-manager-action-btn'],
+        });
+        setButtonAccessibleLabel(heroMoreBtn, 'Extension actions', 'More actions for this extension');
+        const heroMorePopover = new Gtk.Popover();
+        const heroMoreBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 2,
+            margin_top: 4,
+            margin_bottom: 4,
+            margin_start: 4,
+            margin_end: 4,
+        });
+
+        this._pillEditorBtn = new Gtk.Button({
+            label: 'Customize Compact Pill…',
+            halign: Gtk.Align.FILL,
+            visible: false,
+            css_classes: ['flat', 'nomon-manager-menu-item'],
+        });
+        this._tracker.connect(this._pillEditorBtn, 'clicked', () => {
+            heroMorePopover.popdown();
+            const ext = getSelectedExtension();
+            if (ext)
+                this._callbacks.onOpenPillEditor?.(ext);
+        });
+        heroMoreBox.append(this._pillEditorBtn);
+
+        this._openPrefsBtn = new Gtk.Button({
+            label: 'Open Preferences…',
+            halign: Gtk.Align.FILL,
+            visible: false,
+            css_classes: ['flat', 'nomon-manager-menu-item'],
+        });
+        this._tracker.connect(this._openPrefsBtn, 'clicked', () => {
+            heroMorePopover.popdown();
+            const ext = getSelectedExtension();
+            if (ext)
+                this._callbacks.onOpenPrefs?.(ext);
+        });
+        heroMoreBox.append(this._openPrefsBtn);
+
+        this._resetSettingsBtn = new Gtk.Button({
+            label: 'Reset Settings to Defaults',
+            halign: Gtk.Align.FILL,
+            css_classes: ['flat', 'nomon-manager-menu-item'],
+        });
+        this._tracker.connect(this._resetSettingsBtn, 'clicked', () => {
+            heroMorePopover.popdown();
+            const ext = getSelectedExtension();
+            if (ext)
+                this._callbacks.onResetExtensionSettings?.(ext);
+        });
+        heroMoreBox.append(this._resetSettingsBtn);
+
+        this._uninstallBtn = new Gtk.Button({
+            label: 'Uninstall',
+            halign: Gtk.Align.FILL,
+            css_classes: ['flat', 'nomon-manager-menu-item', 'nomon-manager-destructive-menu-item'],
+        });
+        this._tracker.connect(this._uninstallBtn, 'clicked', () => {
+            heroMorePopover.popdown();
+            const ext = getSelectedExtension();
+            if (ext)
+                this._callbacks.onUninstallExtension?.(ext);
+        });
+        heroMoreBox.append(this._uninstallBtn);
+
+        heroMorePopover.set_child(heroMoreBox);
+        heroMoreBtn.set_popover(heroMorePopover);
+        this._heroMoreBtn = heroMoreBtn;
+        hero.heroActionsBox.append(heroMoreBtn);
+
+        detailContentBox.append(hero.group);
+
+        // Off-canvas state rows retained for Pango escaping & model-sync contracts
+        // (toggle lives in the sidebar; primary/destructive actions live in the hero bar)
         this._enableSwitchRow = new Adw.SwitchRow({
             title: 'Enabled',
             use_markup: false,
@@ -1342,28 +1414,9 @@ export class NomonManagerWindow {
             enableSwitchRow: this._enableSwitchRow,
         });
         this._prefsRow = controls.prefsRow;
-        this._openPrefsBtn = controls.openPrefsBtn;
         this._pillEditorRow = controls.pillEditorRow;
-        this._pillEditorBtn = controls.pillEditorBtn;
         this._resetSettingsRow = controls.resetSettingsRow;
-        this._resetSettingsBtn = controls.resetSettingsBtn;
-        const logs = buildLogsRow({
-            tracker: this._tracker,
-            getSelectedExtension,
-            onShowLogs: ext => this._callbacks.onShowLogs?.(ext),
-        });
-        this._logsRow = logs.row;
-        this._logsBtn = logs.button;
-        controls.group.add(this._logsRow);
-        prefsPage.add(controls.group);
 
-        // Quick Settings preview group (Island & Salah highlights)
-        const quickSettings = buildQuickSettingsSection();
-        this._quickSettingsGroup = quickSettings.group;
-        this._quickSettingsRow = quickSettings.row;
-        prefsPage.add(this._quickSettingsGroup);
-
-        // 4. Repository Package Group (Install/Update + Uninstall)
         this._installRow = new Adw.ActionRow({
             title: 'Install from Repository',
             subtitle: '',
@@ -1377,12 +1430,24 @@ export class NomonManagerWindow {
             installRow: this._installRow,
         });
         this._repoGroup = repo.group;
-        this._installBtn = repo.installBtn;
         this._uninstallRow = repo.uninstallRow;
-        this._uninstallBtn = repo.uninstallBtn;
-        prefsPage.add(repo.group);
 
-        // 5. Offline CLI Dependencies & Security Updates Group
+        // 2. Inline Embedded Preferences (replaces separate Overview | Settings tabs)
+        this._embeddedSettingsContainer = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            hexpand: true,
+            visible: false,
+            css_classes: ['nomon-manager-inline-settings'],
+        });
+        detailContentBox.append(this._embeddedSettingsContainer);
+
+        // 3. Quick Settings preview group (Island & Salah highlights)
+        const quickSettings = buildQuickSettingsSection();
+        this._quickSettingsGroup = quickSettings.group;
+        this._quickSettingsRow = quickSettings.row;
+        detailContentBox.append(this._quickSettingsGroup);
+
+        // 4. Offline CLI Dependencies & Security Updates Group
         const deps = buildDependencySection({
             tracker: this._tracker,
             getSelectedExtension,
@@ -1392,21 +1457,28 @@ export class NomonManagerWindow {
         this._depsGroup = deps.group;
         this._depsUpdatesBtn = deps.updatesBtn;
         this._depsRefreshBtn = deps.refreshBtn;
-        prefsPage.add(deps.group);
+        detailContentBox.append(deps.group);
 
-        // 6. Optional Architecture & Permissions Disclosure Group
+        // 5. Optional Architecture & Permissions Disclosure Group
         const security = buildSecurityNoticeSection();
         this._securityNoticeGroup = security.group;
-        prefsPage.add(security.group);
+        detailContentBox.append(security.group);
 
-        this._detailStack.add_named(prefsPage, 'detail');
-
-        this._embeddedSettingsContainer = new Gtk.Box({
-            orientation: Gtk.Orientation.VERTICAL,
-            hexpand: true,
-            vexpand: true,
+        // 6. Quiet Diagnostics Section (single-line chevron row for Extension Logs)
+        const diagnosticsGroup = new Adw.PreferencesGroup({
+            title: 'Diagnostics',
         });
-        this._detailStack.add_named(this._embeddedSettingsContainer, 'settings');
+        const logs = buildLogsRow({
+            tracker: this._tracker,
+            getSelectedExtension,
+            onShowLogs: ext => this._callbacks.onShowLogs?.(ext),
+        });
+        this._logsRow = logs.row;
+        this._logsBtn = logs.button;
+        diagnosticsGroup.add(this._logsRow);
+        detailContentBox.append(diagnosticsGroup);
+
+        this._detailStack.add_named(detailScrolled, 'detail');
 
         toolbarView.set_content(this._detailStack);
 
@@ -1625,6 +1697,12 @@ export class NomonManagerWindow {
             this._disposeSettingsPage();
             return false;
         }
+        // Disable nested scrolling so inline PreferencesPage expands inside the unified detail scroll
+        const innerScroll = built.widget.get_first_child?.();
+        if (innerScroll && typeof innerScroll.set_policy === 'function') {
+            innerScroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER);
+            innerScroll.set_propagate_natural_height?.(true);
+        }
         this._embeddedSettingsContainer.append(built.widget);
         return true;
     }
@@ -1633,8 +1711,8 @@ export class NomonManagerWindow {
         const ext = this._getSelectedExtension();
         if (!ext) {
             this._disposeSettingsPage();
-            if (this._detailModeBox)
-                this._detailModeBox.visible = false;
+            if (this._embeddedSettingsContainer)
+                this._embeddedSettingsContainer.visible = false;
             if (this._hasInitialRender === false)
                 return;
             this._emptyDetailPage.description = this._shellConnected
@@ -1645,21 +1723,16 @@ export class NomonManagerWindow {
         }
 
         const hasSettings = hasEmbeddedSettingsPage(ext.uuid);
-        if (this._detailModeBox)
-            this._detailModeBox.visible = hasSettings;
-
-        if (!hasSettings) {
-            this._detailViewMode = 'overview';
-            if (this._overviewModeBtn && !this._overviewModeBtn.active)
-                this._overviewModeBtn.active = true;
-            this._disposeSettingsPage();
-            this._detailStack.set_visible_child_name('detail');
-        } else if (this._detailViewMode === 'settings') {
-            this._mountEmbeddedSettingsPage(ext);
-            this._detailStack.set_visible_child_name('settings');
+        if (hasSettings) {
+            const mounted = this._mountEmbeddedSettingsPage(ext);
+            if (this._embeddedSettingsContainer)
+                this._embeddedSettingsContainer.visible = mounted;
         } else {
-            this._detailStack.set_visible_child_name('detail');
+            this._disposeSettingsPage();
+            if (this._embeddedSettingsContainer)
+                this._embeddedSettingsContainer.visible = false;
         }
+        this._detailStack.set_visible_child_name('detail');
         this._previewCard.setExtension(ext);
 
         syncQuickSettingsSection(
@@ -1728,6 +1801,14 @@ export class NomonManagerWindow {
             bulkPackageBusy: this._isBulkPackageBusy(),
             pendingToggle: this._pendingToggles.has(ext.uuid),
         });
+
+        // Keep overflow menu item visibility aligned with inline settings & extension state
+        if (this._openPrefsBtn)
+            this._openPrefsBtn.visible = !hasSettings;
+        if (this._pillEditorBtn)
+            this._pillEditorBtn.visible = Boolean(this._pillEditorRow?.visible);
+        if (this._resetSettingsBtn && !busyActions?.has('resetSettings'))
+            this._resetSettingsBtn.set_label?.('Reset Settings to Defaults');
 
         this._syncDependencyGroup(ext);
         const nextSecurityUuid = ext?.uuid ?? null;

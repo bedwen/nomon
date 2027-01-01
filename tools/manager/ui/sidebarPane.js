@@ -11,6 +11,7 @@ import Pango from 'gi://Pango';
 
 import {
     SIDEBAR_FILTERS,
+    shouldShowStatusPill,
 } from '../logic/extensionModel.js';
 import {
     applyBadgePill,
@@ -384,6 +385,43 @@ export function removeSidebarRow(listBox, rowMap, uuid) {
     rowMap.delete(uuid);
 }
 
+const STATUS_DOT_TONE_CLASSES = [
+    'nomon-manager-status-dot-error',
+    'nomon-manager-status-dot-warning',
+    'nomon-manager-status-dot-neutral',
+];
+
+function syncStatusDot(dot, status) {
+    if (!dot)
+        return;
+    const visible = shouldShowStatusPill(status);
+    if (dot.visible !== visible)
+        dot.visible = visible;
+    if (!visible)
+        return;
+
+    const targetClass = `nomon-manager-status-dot-${status.tone || 'neutral'}`;
+    if (dot._nomonDotTone !== targetClass) {
+        for (const cls of STATUS_DOT_TONE_CLASSES) {
+            if (cls !== targetClass)
+                dot.remove_css_class?.(cls);
+        }
+        dot.add_css_class?.(targetClass);
+        dot._nomonDotTone = targetClass;
+    }
+
+    const tooltip = status.detail
+        ? `${status.label} — ${status.detail}`
+        : status.label;
+    if (dot._nomonDotTooltip !== tooltip) {
+        dot._nomonDotTooltip = tooltip;
+        if (typeof dot.set_tooltip_text === 'function')
+            dot.set_tooltip_text(tooltip);
+        else
+            dot.tooltip_text = tooltip;
+    }
+}
+
 /**
  * Creates a sidebar Gtk.ListBoxRow for an extension with scoped switch signal tracking.
  *
@@ -407,9 +445,9 @@ export function createSidebarRow(ext, {listScope, pendingToggles, onToggleExtens
         hexpand: true,
     });
 
-    const textCol = new Gtk.Box({
-        orientation: Gtk.Orientation.VERTICAL,
-        spacing: 4,
+    const titleRow = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 8,
         hexpand: true,
         valign: Gtk.Align.CENTER,
     });
@@ -422,35 +460,41 @@ export function createSidebarRow(ext, {listScope, pendingToggles, onToggleExtens
         ellipsize: Pango.EllipsizeMode.END,
         css_classes: ['nomon-manager-row-title'],
     });
-    textCol.append(titleLabel);
+    titleRow.append(titleLabel);
 
-    const metaRow = new Gtk.Box({
-        orientation: Gtk.Orientation.HORIZONTAL,
-        spacing: 6,
+    const badgePill = new Gtk.Label({
+        visible: false,
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-badge-pill'],
     });
+    applyBadgePill(badgePill, ext.badgeLabel);
+    titleRow.append(badgePill);
 
+    const statusDot = new Gtk.Box({
+        width_request: 7,
+        height_request: 7,
+        halign: Gtk.Align.CENTER,
+        valign: Gtk.Align.CENTER,
+        visible: false,
+        css_classes: ['nomon-manager-status-dot'],
+    });
+    syncStatusDot(statusDot, ext.status);
+    titleRow.append(statusDot);
+
+    // Retained off-tree for status/version model parity without cluttering sidebar rows
     const statusPill = new Gtk.Label({
         visible: false,
         css_classes: ['nomon-manager-pill'],
     });
     applyStatusPill(statusPill, ext.status);
-    metaRow.append(statusPill);
-
-    const badgePill = new Gtk.Label({
-        visible: false,
-        css_classes: ['nomon-manager-badge-pill'],
-    });
-    applyBadgePill(badgePill, ext.badgeLabel);
-    metaRow.append(badgePill);
 
     const versionLabel = new Gtk.Label({
         label: ext.versionLabel,
+        visible: false,
         css_classes: ['nomon-manager-row-meta'],
     });
-    metaRow.append(versionLabel);
 
-    textCol.append(metaRow);
-    root.append(textCol);
+    root.append(titleRow);
 
     const quickSwitch = new Gtk.Switch({
         active: ext.status.isActive,
@@ -467,6 +511,7 @@ export function createSidebarRow(ext, {listScope, pendingToggles, onToggleExtens
         row,
         scope: rowScope,
         titleLabel,
+        statusDot,
         statusPill,
         badgePill,
         versionLabel,
@@ -509,6 +554,7 @@ export function updateSidebarRow(entry, ext, {
         entry.titleLabel.set_label(displayName);
 
     applyStatusPill(entry.statusPill, ext.status);
+    syncStatusDot(entry.statusDot, ext.status);
     applyBadgePill(entry.badgePill, ext.badgeLabel);
 
     if (entry.versionLabel.get_label?.() !== ext.versionLabel)

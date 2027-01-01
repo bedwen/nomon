@@ -120,7 +120,7 @@ window.nomon-manager-window.tiled-left {
 .nomon-manager-sidebar-list > row.nomon-manager-ext-row {
     border-radius: ${radii.card}px;
     margin-bottom: ${spacing.chipGap}px;
-    padding: 10px 12px;
+    padding: 9px 12px;
     background-color: transparent;
     border: ${borderWidth} solid transparent;
     transition: background-color ${motion.stateMs}ms ease, border-color ${motion.stateMs}ms ease;
@@ -161,6 +161,24 @@ window.nomon-manager-window.tiled-left {
     color: ${colors.inkMuted};
     font-size: 8.5pt;
     font-weight: 400;
+}
+
+.nomon-manager-status-dot {
+    border-radius: 999px;
+    min-width: 7px;
+    min-height: 7px;
+}
+
+.nomon-manager-status-dot-warning {
+    background-color: ${colors.semanticWarning};
+}
+
+.nomon-manager-status-dot-error {
+    background-color: ${colors.semanticDanger};
+}
+
+.nomon-manager-status-dot-neutral {
+    background-color: ${colors.inkMuted};
 }
 
 .nomon-manager-pill {
@@ -216,10 +234,27 @@ window.nomon-manager-window.tiled-left {
 }
 
 .nomon-manager-hero-card {
-    background-color: ${colors.surfaceCard};
-    border: ${borderWidth} solid ${colors.borderCard};
-    border-radius: ${radii.compact}px;
-    padding: 16px 18px;
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 6px 2px 4px 2px;
+}
+
+.nomon-manager-detail-content {
+    padding: 20px 24px 28px 24px;
+}
+
+.nomon-manager-inline-settings {
+    margin: 0;
+    padding: 0;
+}
+
+.nomon-manager-inline-settings preferencesgroup {
+    margin-bottom: 18px;
+}
+
+.nomon-manager-destructive-menu-item {
+    color: ${colors.semanticDanger};
 }
 
 .nomon-manager-window .boxed-list {

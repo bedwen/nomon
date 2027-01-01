@@ -52,34 +52,48 @@ export function buildHeroSection({
 
     const heroHeader = new Gtk.Box({
         orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 10,
+    });
+    const heroTitleGroup = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
         spacing: 8,
+        hexpand: true,
+        valign: Gtk.Align.CENTER,
     });
     const heroName = new Gtk.Label({
         label: '',
         xalign: 0,
-        hexpand: true,
         ellipsize: Pango.EllipsizeMode.END,
         css_classes: ['nomon-manager-hero-title'],
-    });
-    const heroBadgePill = new Gtk.Label({
-        visible: false,
-        valign: Gtk.Align.CENTER,
-        css_classes: ['nomon-manager-badge-pill'],
     });
     const heroVersionPill = new Gtk.Label({
         label: 'v1',
         valign: Gtk.Align.CENTER,
         css_classes: ['nomon-manager-version-pill'],
     });
+    const heroBadgePill = new Gtk.Label({
+        visible: false,
+        valign: Gtk.Align.CENTER,
+        css_classes: ['nomon-manager-badge-pill'],
+    });
     const heroStatusPill = new Gtk.Label({
         visible: false,
         valign: Gtk.Align.CENTER,
         css_classes: ['nomon-manager-pill'],
     });
-    heroHeader.append(heroName);
-    heroHeader.append(heroBadgePill);
-    heroHeader.append(heroVersionPill);
-    heroHeader.append(heroStatusPill);
+    heroTitleGroup.append(heroName);
+    heroTitleGroup.append(heroVersionPill);
+    heroTitleGroup.append(heroBadgePill);
+    heroTitleGroup.append(heroStatusPill);
+
+    const heroActionsBox = new Gtk.Box({
+        orientation: Gtk.Orientation.HORIZONTAL,
+        spacing: 6,
+        valign: Gtk.Align.CENTER,
+    });
+
+    heroHeader.append(heroTitleGroup);
+    heroHeader.append(heroActionsBox);
     heroBox.append(heroHeader);
 
     const heroUuid = new Gtk.Label({
@@ -103,6 +117,7 @@ export function buildHeroSection({
         label: '',
         xalign: 0,
         wrap: true,
+        visible: false,
         css_classes: ['nomon-manager-row-meta'],
     });
     heroBox.append(heroStatusDetail);
@@ -194,6 +209,7 @@ export function buildHeroSection({
 
     return {
         group: heroGroup,
+        heroActionsBox,
         heroName,
         heroBadgePill,
         heroVersionPill,
@@ -232,9 +248,13 @@ export function syncHeroSection(
     applyBadgePill(widgets.heroBadgePill, ext.badgeLabel);
     setLabelIfChanged(widgets.heroVersionPill, ext.versionLabel);
     applyStatusPill(widgets.heroStatusPill, ext.status);
+    if (widgets.heroStatusPill && !ext.status?.hasError)
+        widgets.heroStatusPill.visible = false;
     setLabelIfChanged(widgets.heroUuid, ext.uuid);
     setLabelIfChanged(widgets.heroDescription, ext.description);
     setLabelIfChanged(widgets.heroStatusDetail, busyState ? busyState.detail : ext.status.detail);
+    if (widgets.heroStatusDetail)
+        widgets.heroStatusDetail.visible = Boolean(busyState);
 
     const hasError = Boolean(ext.status?.hasError);
     widgets.errorBox.visible = hasError;
@@ -569,6 +589,8 @@ export function syncRepoPackageSection(widgets, ext, {
 
     if (widgets.installRow)
         widgets.installRow.visible = showInstallRow;
+    if (widgets.installBtn)
+        widgets.installBtn.visible = showInstallRow;
 
     if (showInstallRow) {
         const installLabel = ext.installedOnDisk ? 'Update' : 'Install';
@@ -586,6 +608,8 @@ export function syncRepoPackageSection(widgets, ext, {
     }
 
     widgets.uninstallRow.visible = showUninstallRow;
+    if (widgets.uninstallBtn)
+        widgets.uninstallBtn.visible = showUninstallRow;
     if (showUninstallRow) {
         widgets.uninstallRow.subtitle = showInstallRow
             ? 'Removes installed files from your local GNOME Shell extensions folder.'
@@ -680,22 +704,21 @@ export function syncSecurityNoticeSection(group, existingRows, ext, previousUuid
 export function buildLogsRow({tracker, getSelectedExtension, onShowLogs}) {
     const row = new Adw.ActionRow({
         title: 'Extension Logs',
-        subtitle: 'Inspect recent GNOME Shell journal entries for this extension.',
+        activatable: true,
         use_markup: false,
     });
-    const button = new Gtk.Button({
-        label: 'View Logs',
+    const chevron = new Gtk.Image({
+        icon_name: 'go-next-symbolic',
         valign: Gtk.Align.CENTER,
-        css_classes: ['nomon-manager-action-btn'],
+        css_classes: ['dimmed'],
     });
-    tracker.connect(button, 'clicked', () => {
+    row.add_suffix(chevron);
+    tracker.connect(row, 'activated', () => {
         const ext = getSelectedExtension?.();
         if (ext)
             onShowLogs?.(ext);
     });
-    row.add_suffix(button);
-    row.set_activatable_widget(button);
-    return {row, button};
+    return {row, button: null};
 }
 
 /**
