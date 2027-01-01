@@ -78,15 +78,26 @@ function removeDirRecursive(dirPath) {
         let info;
         while ((info = enumerator.next_file(null)) !== null) {
             const child = GLib.build_filenamev([dirPath, info.get_name()]);
-            if (info.get_file_type() === Gio.FileType.DIRECTORY)
+            if (info.get_file_type() === Gio.FileType.DIRECTORY) {
                 removeDirRecursive(child);
-            else
-                Gio.File.new_for_path(child).delete(null);
+            } else {
+                try {
+                    Gio.File.new_for_path(child).delete(null);
+                } catch (e) {
+                    if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                        throw e;
+                }
+            }
         }
     } finally {
         enumerator.close(null);
     }
-    dir.delete(null);
+    try {
+        dir.delete(null);
+    } catch (e) {
+        if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            throw e;
+    }
 }
 
 describe('Phase 4 - Nomon Clip smart transforms & contextual actions', () => {
@@ -418,6 +429,7 @@ describe('Phase 4 - Nomon Shelf opt-in TTL & clear-on-logout', () => {
     test('ShelfManagerService clearUnpinnedOnLogout removes only unpinned items and persists pinned items', async () => {
         const tmpDir = GLib.dir_make_tmp('nomon-shelf-logout-XXXXXX');
         const tracker = new ResourceTracker();
+        let manager = null;
         try {
             const storage = new ShelfStorageService({baseDir: tmpDir});
             const settings = {
@@ -426,12 +438,13 @@ describe('Phase 4 - Nomon Shelf opt-in TTL & clear-on-logout', () => {
                 get_boolean: key => key === 'persist-items' || key === 'clear-on-logout',
             };
 
-            const manager = new ShelfManagerService(tracker, settings, storage);
+            manager = new ShelfManagerService(tracker, settings, storage);
             await manager._persistPromise;
 
             const u = manager.addText('ephemeral note');
             const p = manager.addText('pinned note');
             manager.togglePin(p.item.id);
+            await manager._persistPromise;
             assertEqual(manager.getState().clearOnLogout, true);
             assertEqual(manager.getState().items.find(i => i.id === u.item.id).expiresLabel, 'Clears on logout');
             assertEqual(manager.getState().items.find(i => i.id === p.item.id).expiresLabel, 'Pinned');
@@ -444,6 +457,7 @@ describe('Phase 4 - Nomon Shelf opt-in TTL & clear-on-logout', () => {
             assertDeepEqual(persisted.map(i => i.id), [p.item.id]);
         } finally {
             tracker.dispose();
+            await manager?._persistPromise?.catch(() => {});
             removeDirRecursive(tmpDir);
         }
     });

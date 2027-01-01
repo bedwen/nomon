@@ -42,8 +42,18 @@ import {
 export const MIN_REFRESH_DELAY_SEC = 1;
 export const MAX_REFRESH_DELAY_SEC = 3600;
 const MS_PER_MINUTE = 60_000;
+const US_PER_MINUTE = 60_000_000;
 const DESKTOP_INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
 const CLOCK_FORMAT_KEY = 'clock-format';
+const LOGIN1_BUS_NAME = 'org.freedesktop.login1';
+const LOGIN1_IFACE = 'org.freedesktop.login1.Manager';
+const LOGIN1_PATH = '/org/freedesktop/login1';
+const LOGIN1_PREPARE_FOR_SLEEP_SIGNAL = 'PrepareForSleep';
+const TIMEDATE1_BUS_NAME = 'org.freedesktop.timedate1';
+const TIMEDATE1_IFACE = 'org.freedesktop.timedate1';
+const TIMEDATE1_PATH = '/org/freedesktop/timedate1';
+const DBUS_PROPERTIES_IFACE = 'org.freedesktop.DBus.Properties';
+const PROPERTIES_CHANGED_SIGNAL = 'PropertiesChanged';
 
 const WATCHED_KEYS = [
     'location-configured',
@@ -180,13 +190,41 @@ export function computeNextSalahRefreshSec({
     return Math.min(MAX_REFRESH_DELAY_SEC, Math.max(MIN_REFRESH_DELAY_SEC, delaySec));
 }
 
+/**
+ * Computes the local UTC offset in minutes for a specific UTC epoch millisecond
+ * timestamp via `GLib.DateTime`, reflecting runtime system timezone changes and
+ * DST transition days without relying on JS `Date`'s cached process timezone.
+ *
+ * @param {number} epochMs
+ * @returns {number | null}
+ */
+export function getLocalUtcOffsetMinutes(epochMs) {
+    if (typeof epochMs !== 'number' || !Number.isFinite(epochMs))
+        return null;
+    try {
+        const dt = GLib.DateTime.new_from_unix_local(Math.round(epochMs / 1000));
+        if (!dt)
+            return null;
+        const offsetMinutes = dt.get_utc_offset() / US_PER_MINUTE;
+        return Number.isFinite(offsetMinutes) ? Math.round(offsetMinutes) : null;
+    } catch {
+        return null;
+    }
+}
+
 export class SalahStateService {
     constructor(
         tracker,
         settings,
         notificationService,
         onChange,
-        {interfaceSettings = undefined, getNow = null, t = s => s} = {}
+        {
+            interfaceSettings = undefined,
+            getNow = null,
+            getUtcOffsetMinutes = null,
+            systemBus = undefined,
+            t = s => s,
+        } = {}
     ) {
         this._tracker = tracker;
         this._settings = settings;
@@ -196,6 +234,9 @@ export class SalahStateService {
         this._getNow = typeof getNow === 'function'
             ? getNow
             : () => GLib.DateTime.new_now_local();
+        this._getUtcOffsetMinutes = typeof getUtcOffsetMinutes === 'function'
+            ? getUtcOffsetMinutes
+            : getLocalUtcOffsetMinutes;
         this._interfaceSettings = interfaceSettings !== undefined
             ? interfaceSettings
             : this._loadInterfaceSettings();
@@ -224,6 +265,8 @@ export class SalahStateService {
             });
         }
 
+        this._subscribeSystemSignals(systemBus);
+
         this._tracker.addCleanup(() => {
             this._disposed = true;
             this._timerId = 0;
@@ -231,11 +274,109 @@ export class SalahStateService {
             this._lastSerializedState = null;
             this._interfaceSettings = null;
             this._getNow = null;
+            this._getUtcOffsetMinutes = null;
             this._onChange = null;
             this._notificationService = null;
         });
 
         this.refresh();
+    }
+
+    _subscribeSystemSignals(systemBus) {
+        let bus = systemBus;
+        if (bus === undefined) {
+            try {
+                bus = Gio.DBus.system;
+            } catch {
+                return;
+            }
+        }
+        if (!bus || typeof bus.signal_subscribe !== 'function')
+            return;
+
+        const subIds = [];
+        const addSub = id => {
+            if (id)
+                subIds.push(id);
+        };
+
+        try {
+            addSub(bus.signal_subscribe(
+                LOGIN1_BUS_NAME,
+                LOGIN1_IFACE,
+                LOGIN1_PREPARE_FOR_SLEEP_SIGNAL,
+                LOGIN1_PATH,
+                null,
+                Gio.DBusSignalFlags.NONE,
+                (_conn, _sender, _path, _iface, _signal, params) => {
+                    if (this._disposed)
+                        return;
+                    let goingToSleep = true;
+                    try {
+                        const unpacked = params?.deepUnpack?.();
+                        if (Array.isArray(unpacked) && unpacked.length > 0)
+                            goingToSleep = Boolean(unpacked[0]);
+                    } catch {
+                        return;
+                    }
+                    if (!goingToSleep)
+                        this.refresh();
+                }
+            ));
+        } catch {
+            // systemd-logind or system D-Bus unavailable; fall back to adaptive timer
+        }
+
+        try {
+            addSub(bus.signal_subscribe(
+                TIMEDATE1_BUS_NAME,
+                DBUS_PROPERTIES_IFACE,
+                PROPERTIES_CHANGED_SIGNAL,
+                TIMEDATE1_PATH,
+                null,
+                Gio.DBusSignalFlags.NONE,
+                (_conn, _sender, _path, _iface, _signal, params) => {
+                    if (this._disposed)
+                        return;
+                    let ifaceName = '';
+                    let changedProps = null;
+                    let invalidatedProps = null;
+                    try {
+                        const unpacked = params?.deepUnpack?.();
+                        if (!Array.isArray(unpacked) || unpacked.length < 2)
+                            return;
+                        [ifaceName, changedProps, invalidatedProps] = unpacked;
+                    } catch {
+                        return;
+                    }
+                    if (ifaceName !== TIMEDATE1_IFACE)
+                        return;
+                    const timezoneChanged =
+                        (changedProps && typeof changedProps === 'object' &&
+                            Object.prototype.hasOwnProperty.call(changedProps, 'Timezone')) ||
+                        (Array.isArray(invalidatedProps) && invalidatedProps.includes('Timezone'));
+                    if (timezoneChanged) {
+                        this._scheduleCache = null;
+                        this.refresh();
+                    }
+                }
+            ));
+        } catch {
+            // systemd-timedated or system D-Bus unavailable; fall back to adaptive timer
+        }
+
+        if (subIds.length > 0) {
+            this._tracker.addCleanup(() => {
+                for (const id of subIds) {
+                    try {
+                        bus.signal_unsubscribe?.(id);
+                    } catch {
+                        // Already unsubscribed or bus closed
+                    }
+                }
+                subIds.length = 0;
+            });
+        }
     }
 
     getState() {
@@ -490,7 +631,17 @@ export class SalahStateService {
         }
 
         const clockFormat = this._clockFormat;
-        const formatTime = ms => formatLocalPrayerTime(ms, clockFormat, this._t);
+        const formatTime = ms => {
+            if (typeof ms !== 'number' || !Number.isFinite(ms))
+                return UNCONFIGURED_TIME_LABEL;
+            let offsetMinutes = null;
+            try {
+                offsetMinutes = this._getUtcOffsetMinutes?.(ms) ?? null;
+            } catch {
+                offsetMinutes = null;
+            }
+            return formatLocalPrayerTime(ms, clockFormat, offsetMinutes, this._t);
+        };
         let notificationPrayerTimes = null;
 
         if (todayTimes) {

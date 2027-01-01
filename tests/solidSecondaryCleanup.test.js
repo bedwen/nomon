@@ -482,6 +482,21 @@ describe('Salah - Shared Sliding Window & Formatting/Config Single Source of Tru
         const formatted12 = formatLocalPrayerTime(sampleMs, '12h');
         assert(/^\d{2}:\d{2}$/.test(formatted24), `Expected HH:MM, got ${formatted24}`);
         assert(/^\d{1,2}:\d{2} (AM|PM)$/.test(formatted12), `Expected H:MM AM/PM, got ${formatted12}`);
+        assertEqual(formatLocalPrayerTime(sampleMs, '24h', 0), '12:30');
+        assertEqual(formatLocalPrayerTime(sampleMs, '24h', 120), '14:30');
+        assertEqual(formatLocalPrayerTime(sampleMs, '12h', -300), '7:30 AM');
+        assertEqual(formatLocalPrayerTime(sampleMs, '12h', 330), '6:00 PM');
+        assertEqual(
+            formatLocalPrayerTime(sampleMs, '12h', 120, s => (s === 'PM' ? 'AFTERNOON' : s)),
+            '2:30 AFTERNOON'
+        );
+        assertEqual(formatLocalPrayerTime(null, '24h', 60), '--:--');
+        assertEqual(formatLocalPrayerTime(Number.NaN, '12h', 60), '--:--');
+        assert(
+            formatLocalPrayerTime(sampleMs, '12h', s => (s === 'AM' || s === 'PM' ? 'MERIDIEM' : s))
+                .endsWith(' MERIDIEM'),
+            '3-argument translation callback overload must remain backward-compatible'
+        );
 
         const mockSettings = {
             get_double: key => (key === 'latitude' ? 41.0082 : 28.9784),
