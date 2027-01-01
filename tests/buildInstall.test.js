@@ -452,7 +452,7 @@ describe('Release Extension Zips Workflow Security', () => {
         }
     });
 
-    test('updates-changelog.yml uses per-PR concurrency, retries with jitter, scopes contents: write, and validates docs before push', () => {
+    test('updates-changelog.yml uses per-PR/per-push concurrency, retries with jitter, scopes contents: write, and validates docs before push', () => {
         const wf = readRepoFile('.github', 'workflows', 'updates-changelog.yml');
         const jobsIdx = wf.indexOf('\njobs:');
         assert(jobsIdx > 0, 'Expected jobs: section in updates-changelog.yml');
@@ -462,8 +462,8 @@ describe('Release Extension Zips Workflow Security', () => {
         assert(header.includes('permissions:\n  contents: read'), 'Top-level permissions in updates-changelog.yml must be contents: read');
         assert(!header.includes('contents: write'), 'Top-level permissions in updates-changelog.yml must not grant contents: write');
         assert(
-            header.includes('concurrency:\n  group: updates-changelog-pr-${{ github.event.pull_request.number }}\n  cancel-in-progress: false'),
-            'updates-changelog.yml must scope concurrency.group per PR with cancel-in-progress: false'
+            header.includes("concurrency:\n  group: updates-changelog-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('push-{0}', github.sha) }}\n  cancel-in-progress: false"),
+            'updates-changelog.yml must scope concurrency.group per PR and per push with cancel-in-progress: false'
         );
         assert(
             !wf.includes('updates-changelog-main'),
@@ -472,6 +472,10 @@ describe('Release Extension Zips Workflow Security', () => {
         assert(/timeout-minutes:\s*\d+/.test(jobBody), 'update-changelog job must declare timeout-minutes');
         assert(jobBody.includes('contents: write'), 'update-changelog job must scope contents: write');
         assert(jobBody.includes('pull-requests: read'), 'update-changelog job must scope pull-requests: read');
+        assert(
+            jobBody.includes("github.actor != 'github-actions[bot]'"),
+            'update-changelog-direct-push job must skip github-actions[bot] to prevent infinite push loops'
+        );
 
         const maxAttemptsMatch = jobBody.match(/MAX_ATTEMPTS=(\d+)/);
         assert(
@@ -492,21 +496,29 @@ describe('Release Extension Zips Workflow Security', () => {
             );
         }
 
-        const jqIdx = jobBody.indexOf("jq -e 'type == \"object\" and (.entries | type == \"array\") and (.totalCount | type == \"number\")' docs/updates.json");
-        const archiveJqIdx = jobBody.indexOf("jq -e 'type == \"array\"' docs/updates-archive.json");
-        const validateIdx = jobBody.indexOf('node scripts/update-changelog.mjs --validate docs/updates.json');
-        const validateArchiveIdx = jobBody.indexOf('node scripts/update-changelog.mjs --validate docs/updates-archive.json');
-        const checkDocsIdx = jobBody.indexOf('node scripts/check-docs.mjs');
-        const addIdx = jobBody.indexOf('git add -A -- docs/updates.json docs/updates-archive.json');
-        const commitIdx = jobBody.indexOf('git commit -m');
-        assert(
-            jqIdx > 0 && archiveJqIdx > 0 && validateIdx > 0 && validateArchiveIdx > 0 && checkDocsIdx > 0 && addIdx > 0 && commitIdx > 0,
-            'Expected JSON, archive, changelog, staging, and site integrity validation steps'
-        );
-        assert(
-            jqIdx < commitIdx && archiveJqIdx < commitIdx && validateIdx < commitIdx && validateArchiveIdx < commitIdx && checkDocsIdx < commitIdx && addIdx < commitIdx,
-            'All docs/updates.json, docs/updates-archive.json, and site validations must run before git commit'
-        );
+        const directJobIdx = jobBody.indexOf('\n  update-changelog-direct-push:');
+        assert(directJobIdx > 0, 'Expected update-changelog-direct-push job in updates-changelog.yml');
+        const jobSections = [
+            {name: 'update-changelog', body: jobBody.slice(0, directJobIdx)},
+            {name: 'update-changelog-direct-push', body: jobBody.slice(directJobIdx)},
+        ];
+        for (const {name, body} of jobSections) {
+            const jqIdx = body.indexOf("jq -e 'type == \"object\" and (.entries | type == \"array\") and (.totalCount | type == \"number\")' docs/updates.json");
+            const archiveJqIdx = body.indexOf("jq -e 'type == \"array\"' docs/updates-archive.json");
+            const validateIdx = body.search(/node scripts\/update-changelog\.mjs --validate (?:--file )?docs\/updates\.json/);
+            const validateArchiveIdx = body.search(/node scripts\/update-changelog\.mjs --validate (?:--file )?docs\/updates-archive\.json/);
+            const checkDocsIdx = body.indexOf('node scripts/check-docs.mjs');
+            const addIdx = body.indexOf('git add -A -- docs/updates.json docs/updates-archive.json');
+            const commitIdx = body.indexOf('git commit -m');
+            assert(
+                jqIdx > 0 && archiveJqIdx > 0 && validateIdx > 0 && validateArchiveIdx > 0 && checkDocsIdx > 0 && addIdx > 0 && commitIdx > 0,
+                `Expected JSON, archive, changelog, staging, and site integrity validation steps in ${name}`
+            );
+            assert(
+                jqIdx < commitIdx && archiveJqIdx < commitIdx && validateIdx < commitIdx && validateArchiveIdx < commitIdx && checkDocsIdx < commitIdx && addIdx < commitIdx,
+                `All docs/updates.json, docs/updates-archive.json, and site validations must run before git commit in ${name}`
+            );
+        }
     });
 
     test('scripts/build.sh fails explicitly on missing direct or transitive lib/shared/*.js imports', async () => {

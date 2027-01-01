@@ -147,6 +147,12 @@ const RAW_HTML_TAG_NAMES = new Set([
 const RAW_HTML_TAG_REGEX = /<\/?([a-z][a-z0-9]*)(?=[\s/>])[^>]*>/gi;
 const RAW_HTML_COMMENT_REGEX = /<!--/;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+const BOT_AUTHOR_PATTERN = /\[bot\]$/i;
+const MERGE_COMMIT_SUBJECT_PATTERN = /^Merge\s+(?:pull request|branch|remote-tracking branch)\b/i;
+const PR_SUFFIX_SUBJECT_PATTERN = /\(#\d+\)\s*$/;
+const CONVENTIONAL_DIRECT_FEAT_PATTERN = /^feat(?:\(([^)]+)\))?(!)?:\s+(.+)$/i;
+const CONVENTIONAL_DIRECT_SITE_DOCS_PATTERN = /^docs\((site|website)\)(!)?:\s+(.+)$/i;
 
 /**
  * Returns true if the text contains a known raw HTML/SVG tag or HTML comment
@@ -670,11 +676,160 @@ export function parseReleaseNote(prBody, context = {}) {
 }
 
 /**
- * Normalizes an update entry object while preserving optional `starred` and `pr` metadata.
+ * Normalizes an optional git commit SHA (7–40 hex chars) to lowercase.
+ *
+ * @param {unknown} value
+ * @returns {string | undefined}
+ */
+export function normalizeCommitSha(value) {
+    if (typeof value !== 'string')
+        return undefined;
+    const trimmed = value.trim();
+    if (!COMMIT_SHA_PATTERN.test(trimmed))
+        return undefined;
+    return trimmed.toLowerCase();
+}
+
+function getCommitDedupeKey(sha) {
+    const normalized = normalizeCommitSha(sha);
+    return normalized ? normalized.slice(0, 7) : undefined;
+}
+
+/**
+ * Resolves a concise area title from a conventional commit scope list
+ * (e.g. `island,inset` -> `Island & Inset`, `clip,file,shelf` -> `Clip, File & Shelf`,
+ * `site` -> `Website`, `synergy` -> `Nomon Suite`).
+ *
+ * @param {string} rawScope
+ * @returns {string | null}
+ */
+function inferAreaTitleFromScope(rawScope) {
+    if (typeof rawScope !== 'string' || !rawScope.trim())
+        return null;
+
+    const tokens = rawScope
+        .split(/[,/+]+/)
+        .map(part => part.trim().toLowerCase())
+        .filter(Boolean);
+
+    if (tokens.length === 0)
+        return null;
+
+    if (tokens.includes('synergy') || tokens.includes('suite'))
+        return 'Nomon Suite';
+
+    const areas = [];
+    const seen = new Set();
+    for (const token of tokens) {
+        const slug = token === 'site' ? 'website' : token;
+        if (AREA_DISPLAY_NAMES.has(slug) && !seen.has(slug)) {
+            seen.add(slug);
+            areas.push(AREA_DISPLAY_NAMES.get(slug));
+        }
+    }
+
+    if (areas.length === 1)
+        return areas[0];
+    if (areas.length === 2)
+        return `${areas[0]} & ${areas[1]}`;
+    if (areas.length === 3)
+        return `${areas[0]}, ${areas[1]} & ${areas[2]}`;
+    if (areas.length > 3)
+        return 'Nomon Suite';
+
+    return null;
+}
+
+/**
+ * Extracts user-facing changelog entries from a direct-to-`main` commit.
+ * Skips automation bots, merge commits, squash-merged PR commits (`(#123)`),
+ * internal-only file changes, and non-feature commit types (`chore`, `ci`,
+ * `test`, `refactor`, `style`, `build`, `fix`, `revert`, non-site `docs`).
+ *
+ * If the commit body includes a `## Release Note` section, it is parsed with
+ * `parseReleaseNotes()`. Otherwise, conventional `feat(...)` and `docs(site)`
+ * subjects are converted into a clean, bounded changelog entry.
+ *
+ * @param {{
+ *   sha?: string,
+ *   subject?: string,
+ *   body?: string,
+ *   author?: string,
+ *   changedFiles?: string[],
+ * }} commit
+ * @returns {Array<{ title: string, description: string }>}
+ */
+export function parseDirectCommitNotes(commit = {}) {
+    const author = cleanSingleLine(commit?.author);
+    if (author && BOT_AUTHOR_PATTERN.test(author))
+        return [];
+
+    const subject = cleanSingleLine(commit?.subject);
+    if (!subject)
+        return [];
+    if (MERGE_COMMIT_SUBJECT_PATTERN.test(subject) || PR_SUFFIX_SUBJECT_PATTERN.test(subject))
+        return [];
+
+    const changedFiles = Array.isArray(commit?.changedFiles) ? commit.changedFiles : [];
+    if (isInternalOnlyChange(changedFiles))
+        return [];
+
+    const body = typeof commit?.body === 'string' ? commit.body : '';
+    if (body.trim()) {
+        const explicitNotes = parseReleaseNotes(body, {prTitle: subject, changedFiles});
+        if (explicitNotes.length > 0)
+            return explicitNotes;
+    }
+
+    let scope = '';
+    let summary = '';
+    const featMatch = CONVENTIONAL_DIRECT_FEAT_PATTERN.exec(subject);
+    if (featMatch) {
+        scope = featMatch[1] || '';
+        summary = featMatch[3] || '';
+    } else {
+        const siteDocsMatch = CONVENTIONAL_DIRECT_SITE_DOCS_PATTERN.exec(subject);
+        if (!siteDocsMatch)
+            return [];
+        scope = siteDocsMatch[1] || 'website';
+        summary = siteDocsMatch[3] || '';
+    }
+
+    const strippedSummary = stripInlineMarkdown(summary);
+    if (!strippedSummary || PLACEHOLDER_PATTERNS.some(rx => rx.test(strippedSummary)))
+        return [];
+
+    const capitalized = strippedSummary[0].toUpperCase() + strippedSummary.slice(1);
+    const description = truncateDescription(ensureTerminalPunctuation(capitalized), MAX_DESCRIPTION_LENGTH);
+    if (
+        description.length < MIN_DESCRIPTION_LENGTH ||
+        TRAILING_ELLIPSIS_PATTERN.test(description) ||
+        containsRawHtmlTag(description) ||
+        scanOpsecViolations(description).length > 0
+    )
+        return [];
+
+    const title = truncateTitle(
+        inferAreaTitleFromScope(scope) || inferAreaTitle(changedFiles, subject),
+        MAX_TITLE_LENGTH
+    );
+    if (
+        title.length < MIN_TITLE_LENGTH ||
+        TRAILING_ELLIPSIS_PATTERN.test(title) ||
+        containsRawHtmlTag(title) ||
+        scanOpsecViolations(title).length > 0
+    )
+        return [];
+
+    return [{title, description}];
+}
+
+/**
+ * Normalizes an update entry object while preserving optional `starred`, `pr`, and `commit` metadata.
  *
  * @param {object} item
  * @param {{ truncate?: boolean }} [options]
- * @returns {{ date: string, title: string, description: string, starred?: boolean, pr?: number }}
+ * @returns {{ date: string, title: string, description: string, starred?: boolean, pr?: number, commit?: string }}
  */
 function normalizeUpdateEntry(item, {truncate = false} = {}) {
     const out = {
@@ -690,22 +845,32 @@ function normalizeUpdateEntry(item, {truncate = false} = {}) {
         out.starred = true;
     if (Number.isInteger(item?.pr) && item.pr > 0)
         out.pr = item.pr;
+    const normalizedCommit = normalizeCommitSha(item?.commit);
+    if (normalizedCommit !== undefined)
+        out.commit = normalizedCommit;
     return out;
 }
 
 const CLI_VALUE_OPTIONS = new Set([
+    'file',
     'updates',
     'date',
     'pr-number',
     'pr-title',
     'pr-body',
     'pr-body-file',
+    'commit-sha',
+    'commit-subject',
+    'commit-body',
+    'commit-body-file',
+    'commit-author',
     'files',
     'files-file',
 ]);
 
 const CLI_BOOLEAN_FLAGS = new Set([
     'apply',
+    'apply-commit',
     'validate',
     'help',
 ]);
@@ -786,7 +951,7 @@ export function parseCliArgs(argv) {
  * @param {{ checkExistingPr?: boolean }} [options]
  * @returns {{ entries: Array<{ date: string, title: string, description: string, starred?: boolean, pr?: number }>, changed: boolean, action: 'inserted' | 'merged' | 'unchanged' }}
  */
-function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
+function upsertSingleEntry(entries, newEntry, {checkExistingPr = true, checkExistingCommit = true} = {}) {
     const list = Array.isArray(entries)
         ? entries.map(item => normalizeUpdateEntry(item))
         : [];
@@ -794,9 +959,13 @@ function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
     const incoming = normalizeUpdateEntry(newEntry, {truncate: true});
     const targetKey = incoming.title.toLowerCase();
     const incomingLower = incoming.description.toLowerCase();
+    const incomingCommitKey = getCommitDedupeKey(incoming.commit);
 
     const samePrIndex = checkExistingPr && incoming.pr !== undefined
         ? list.findIndex(item => item.pr === incoming.pr)
+        : -1;
+    const sameCommitIndex = checkExistingCommit && incomingCommitKey !== undefined
+        ? list.findIndex(item => getCommitDedupeKey(item.commit) === incomingCommitKey)
         : -1;
     const sameContentIndex = list.findIndex(
         item => item.title.toLowerCase() === targetKey && item.description.toLowerCase() === incomingLower
@@ -810,7 +979,7 @@ function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
     let action = 'inserted';
     let changed = true;
 
-    if (samePrIndex !== -1 || sameContentIndex !== -1) {
+    if (samePrIndex !== -1 || sameCommitIndex !== -1 || sameContentIndex !== -1) {
         action = 'unchanged';
         changed = false;
     } else if (sameDaySameTitleIndices.some(idx => {
@@ -841,6 +1010,8 @@ function upsertSingleEntry(entries, newEntry, {checkExistingPr = true} = {}) {
                 merged.starred = true;
             if (incoming.pr !== undefined && merged.pr === undefined)
                 merged.pr = incoming.pr;
+            if (incoming.commit !== undefined && merged.commit === undefined)
+                merged.commit = incoming.commit;
             list[mergeIndex] = merged;
             action = 'merged';
         } else {
@@ -950,9 +1121,13 @@ export function upsertUpdateEntries(entries, newEntries) {
 
     const initialEntries = Array.isArray(entries) ? entries : [];
     const existingPrs = new Set();
+    const existingCommits = new Set();
     for (const entry of initialEntries) {
         if (Number.isInteger(entry?.pr) && entry.pr > 0)
             existingPrs.add(entry.pr);
+        const commitKey = getCommitDedupeKey(entry?.commit);
+        if (commitKey !== undefined)
+            existingCommits.add(commitKey);
     }
 
     let current = initialEntries;
@@ -962,11 +1137,15 @@ export function upsertUpdateEntries(entries, newEntries) {
     // Apply in reverse order so newly inserted entries preserve their original top-to-bottom order
     for (let i = coalesced.length - 1; i >= 0; i--) {
         const item = coalesced[i];
-        if (item.pr !== undefined && existingPrs.has(item.pr)) {
+        const itemCommitKey = getCommitDedupeKey(item.commit);
+        if (
+            (item.pr !== undefined && existingPrs.has(item.pr)) ||
+            (itemCommitKey !== undefined && existingCommits.has(itemCommitKey))
+        ) {
             actions.unshift({title: item.title, date: item.date, action: 'unchanged'});
             continue;
         }
-        const res = upsertSingleEntry(current, item, {checkExistingPr: false});
+        const res = upsertSingleEntry(current, item, {checkExistingPr: false, checkExistingCommit: false});
         current = res.entries;
         if (res.changed)
             anyChanged = true;
@@ -1155,9 +1334,10 @@ export function validateUpdatesData(data, options = {}) {
         };
     }
 
-    const allowedKeys = new Set(['date', 'title', 'description', 'starred', 'pr']);
+    const allowedKeys = new Set(['date', 'title', 'description', 'starred', 'pr', 'commit']);
     const seenEntries = new Set();
     const seenPrTitles = new Set();
+    const seenCommitTitles = new Set();
     let prevDate = null;
 
     combinedEntries.forEach((entry, index) => {
@@ -1172,13 +1352,16 @@ export function validateUpdatesData(data, options = {}) {
                 errors.push(`${prefix}: unexpected property "${key}".`);
         }
 
-        const {date, title, description, starred, pr} = entry;
+        const {date, title, description, starred, pr, commit} = entry;
 
         if (starred !== undefined && typeof starred !== 'boolean')
             errors.push(`${prefix}: "starred" must be a boolean.`);
 
         if (pr !== undefined && (!Number.isInteger(pr) || pr <= 0))
             errors.push(`${prefix}: "pr" must be a positive integer.`);
+
+        if (commit !== undefined && (typeof commit !== 'string' || !/^[0-9a-f]{7,40}$/.test(commit)))
+            errors.push(`${prefix}: "commit" must be a lowercase 7-40 character hexadecimal SHA.`);
 
         if (!isValidIsoDate(date)) {
             errors.push(`${prefix}: "date" must be a valid YYYY-MM-DD calendar date.`);
@@ -1236,6 +1419,14 @@ export function validateUpdatesData(data, options = {}) {
             if (seenPrTitles.has(prTitleKey))
                 errors.push(`${prefix}: duplicate entry for PR #${pr} and "${title.trim()}".`);
             seenPrTitles.add(prTitleKey);
+        }
+
+        const commitKey = getCommitDedupeKey(commit);
+        if (commitKey !== undefined && typeof title === 'string' && title.trim()) {
+            const commitTitleKey = `${commitKey}::${title.trim().toLowerCase()}`;
+            if (seenCommitTitles.has(commitTitleKey))
+                errors.push(`${prefix}: duplicate entry for commit ${commitKey} and "${title.trim()}".`);
+            seenCommitTitles.add(commitTitleKey);
         }
     });
 
