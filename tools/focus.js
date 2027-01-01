@@ -16,7 +16,13 @@ import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
 import {computeFocusStats, toLocalDateKey} from '../shared/focusSessionsLogic.js';
-import {FOCUS_PHASES, FOCUS_STATUS, getPhaseLabel} from '../shared/focusTimerLogic.js';
+import {
+    FOCUS_PHASES,
+    FOCUS_STATUS,
+    FOCUS_TIMER_SETTINGS_KEYS,
+    getPhaseLabel,
+    readFocusTimerConfig,
+} from '../shared/focusTimerLogic.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {ThemeConfigService} from '../shared/themeConfigService.js';
 import {
@@ -35,6 +41,12 @@ import {
     normalizeSetupValues,
     shouldShowFirstRunSetup,
 } from './focus/logic/focusSetupLogic.js';
+import {
+    SHORTCUT_ACTIONS,
+    resolveFocusShortcutAction,
+    shouldConfirmWindowClose,
+} from './focus/logic/focusShortcutLogic.js';
+import {serializeTagStoreState} from './focus/logic/focusTagLogic.js';
 import {AmbientAudioService} from './focus/services/ambientAudioService.js';
 import {FocusDbusClient} from './focus/services/focusDbusClient.js';
 import {FocusSessionFileService} from './focus/services/focusSessionFileService.js';
@@ -122,6 +134,8 @@ export class NomonFocusApp {
         this._lastDbusState = null;
         this._reloadCancellable = null;
         this._reloadCoalesceId = 0;
+        this._allowClose = false;
+        this._lastSavedTagStateJson = null;
 
         this._app = new Adw.Application({
             application_id: 'local.nomon.Focus',
@@ -167,44 +181,77 @@ export class NomonFocusApp {
         if (!gtkWin)
             return;
 
+        this._tracker.connect(gtkWin, 'close-request', () => {
+            if (this._allowClose)
+                return false;
+            const localStatus = this._localTimer?.getState?.()?.status ?? FOCUS_STATUS.IDLE;
+            if (!shouldConfirmWindowClose({
+                usingDbus: this._isUsingDbus(),
+                timerStatus: localStatus,
+            })) {
+                return false;
+            }
+            window.presentCloseConfirmDialog?.({
+                onConfirm: () => {
+                    this._allowClose = true;
+                    window.close();
+                },
+            });
+            return true;
+        });
+
         const keyController = new Gtk.EventControllerKey();
         this._tracker.connect(keyController, 'key-pressed', (_ctrl, keyval, _keycode, state) => {
-            if (window.isSetupDialogOpen())
-                return false;
-
             const mods = state & Gtk.accelerator_get_default_mod_mask();
-            if (mods !== 0)
+            const key = keyval === Gdk.KEY_Escape
+                ? 'escape'
+                : (keyval === Gdk.KEY_space ? 'space' : '');
+            if (!key)
                 return false;
 
-            if (keyval === Gdk.KEY_Escape) {
-                if (window.isDurationPopoverOpen()) {
-                    window.dismissDurationPopover();
-                    return true;
-                }
-                if (window.isTagPopoverOpen()) {
-                    window.dismissTagPopover();
-                    return true;
-                }
-                if (window.getActiveTab?.() === 'stats') {
-                    window.setActiveTab('timer');
-                    return true;
-                }
-                return false;
-            }
+            const activeTab = window.getActiveTab?.() === 'stats' ? 'stats' : 'timer';
+            const decision = resolveFocusShortcutAction({
+                key,
+                hasModifiers: mods !== 0,
+                setupDialogOpen: window.isSetupDialogOpen(),
+                closeConfirmOpen: Boolean(window.isCloseConfirmOpen?.()),
+                durationPopoverOpen: window.isDurationPopoverOpen(),
+                tagPopoverOpen: window.isTagPopoverOpen(),
+                mainMenuOpen: Boolean(window.isMainMenuOpen?.()),
+                dropdownOpen: Boolean(window.isDropdownOpen?.()),
+                suggestionVisible: Boolean(window.isPrayerSuggestionVisible?.()),
+                activeTab,
+                interactiveControlFocused: Boolean(
+                    window.isInteractiveControlFocused?.() ?? window.isTextInputFocused()
+                ),
+                timerStatus: this._currentTimerStatus,
+            });
 
-            if (keyval === Gdk.KEY_space) {
-                if (
-                    window.isDurationPopoverOpen() ||
-                    window.isTagPopoverOpen() ||
-                    window.isTextInputFocused()
-                ) {
-                    return false;
-                }
+            switch (decision.action) {
+            case SHORTCUT_ACTIONS.DISMISS_DURATION_POPOVER:
+                window.dismissDurationPopover();
+                return true;
+            case SHORTCUT_ACTIONS.DISMISS_TAG_POPOVER:
+                window.dismissTagPopover();
+                return true;
+            case SHORTCUT_ACTIONS.DISMISS_MAIN_MENU:
+                window.dismissMainMenu?.();
+                return true;
+            case SHORTCUT_ACTIONS.DISMISS_DROPDOWN:
+                window.dismissDropdown?.();
+                return true;
+            case SHORTCUT_ACTIONS.DISMISS_SUGGESTION:
+                window.hidePrayerSuggestion?.();
+                return true;
+            case SHORTCUT_ACTIONS.SWITCH_TO_TIMER_TAB:
+                window.setActiveTab('timer');
+                return true;
+            case SHORTCUT_ACTIONS.TOGGLE_TIMER:
                 this._toggleTimer(window.selectedTag);
                 return true;
+            default:
+                return decision.handled;
             }
-
-            return false;
         });
         gtkWin.add_controller(keyController);
     }
@@ -466,7 +513,7 @@ export class NomonFocusApp {
                 );
                 this._window?.setDailyGoalSessions(this._dailyGoalSessions);
             });
-            for (const key of ['focus-duration-min', 'short-break-min', 'long-break-min']) {
+            for (const key of FOCUS_TIMER_SETTINGS_KEYS) {
                 this._tracker.connect(this._settings, `changed::${key}`, () => {
                     const config = this._readLocalTimerConfig();
                     this._localTimer?.updateConfig(config);
@@ -599,14 +646,20 @@ export class NomonFocusApp {
                     'switch phase',
                     () => this._activeTimer?.setPhase(phase)
                 ),
-                onSetTag: tag => this._invokeTimerAction(
-                    'update tag',
-                    () => this._activeTimer?.setTag(tag)
-                ),
+                onSetTag: tag => {
+                    const result = this._invokeTimerAction(
+                        'update tag',
+                        () => this._activeTimer?.setTag(tag)
+                    );
+                    this._persistTagState();
+                    return result;
+                },
                 onTagFilterChanged: () => {},
-                onTagRemoved: () => {},
-                onTagsChanged: tags => {
-                    this._tagStore?.saveTags(tags);
+                onTagRemoved: () => {
+                    this._persistTagState();
+                },
+                onTagsChanged: (tags, hiddenTags) => {
+                    this._persistTagState({tags, hiddenTags});
                 },
                 onSwitchToShellTimer: () => this._switchToShellTimer(),
                 onKeepLocalTimer: () => this._keepLocalTimer(),
@@ -657,14 +710,35 @@ export class NomonFocusApp {
         this._window.present();
     }
 
+    _persistTagState(explicitState = null) {
+        if (!this._tagStore || this._tracker?.disposed)
+            return;
+        const nextState = explicitState
+            ? {
+                tags: explicitState.tags,
+                hiddenTags: explicitState.hiddenTags ?? this._window?.getHiddenTags?.() ?? [],
+            }
+            : this._window?.getTagStoreState?.();
+        if (!nextState)
+            return;
+        const serialized = serializeTagStoreState(nextState);
+        if (serialized === this._lastSavedTagStateJson)
+            return;
+        this._lastSavedTagStateJson = serialized;
+        this._tagStore.saveTagState(nextState);
+    }
+
     _loadCustomTags() {
         if (!this._tagStore || this._tracker.disposed)
             return;
         const cancellable = this._tracker.createCancellable();
-        this._tagStore.loadTags(cancellable)
-            .then(tags => {
-                if (!this._tracker.disposed && !cancellable.is_cancelled() && Array.isArray(tags) && tags.length > 0)
-                    this._window?.setCustomTags(tags);
+        this._tagStore.loadTagState(cancellable)
+            .then(state => {
+                if (this._tracker.disposed || cancellable.is_cancelled() || !state)
+                    return;
+                this._lastSavedTagStateJson = serializeTagStoreState(state);
+                if (state.tags.length > 0 || state.hiddenTags.length > 0)
+                    this._window?.setTagState(state);
             })
             .catch(() => {})
             .finally(() => {
@@ -716,12 +790,7 @@ export class NomonFocusApp {
     }
 
     _readLocalTimerConfig() {
-        const values = this._readSetupValues();
-        return {
-            focusDurationMin: values.focusDurationMin,
-            shortBreakMin: values.shortBreakMin,
-            longBreakMin: values.longBreakMin,
-        };
+        return readFocusTimerConfig(this._settings);
     }
 
     _readSetupValues() {

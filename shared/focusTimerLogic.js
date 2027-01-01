@@ -38,6 +38,16 @@ export const DEFAULT_FOCUS_CONFIG = Object.freeze({
     defaultTag: 'Deep Work',
 });
 
+export const FOCUS_TIMER_SETTINGS_KEYS = Object.freeze([
+    'focus-duration-min',
+    'short-break-min',
+    'long-break-min',
+    'sessions-before-long-break',
+    'auto-start-breaks',
+    'auto-start-focus',
+    'default-tag',
+]);
+
 const VALID_PHASES = new Set(Object.values(FOCUS_PHASES));
 
 function clampInt(value, min, max, fallback) {
@@ -87,6 +97,65 @@ export function normalizeFocusConfig(raw = {}) {
         autoStartFocus: Boolean(src.autoStartFocus),
         defaultTag: normalizeTag(src.defaultTag, DEFAULT_FOCUS_CONFIG.defaultTag),
     };
+}
+
+/**
+ * Reads all 7 timer configuration keys from a GSettings-like object and
+ * returns a normalized timer configuration. Falls back cleanly to defaults
+ * when settings are absent or individual keys are unavailable.
+ *
+ * @param {object|null|undefined} settings
+ * @returns {object}
+ */
+export function readFocusTimerConfig(settings) {
+    if (!settings)
+        return {...DEFAULT_FOCUS_CONFIG};
+
+    const schema = settings.settings_schema ?? null;
+    const hasKey = key => !schema || typeof schema.has_key !== 'function' || schema.has_key(key);
+
+    const readInt = (key, fallback) => {
+        if (!hasKey(key) || typeof settings.get_int !== 'function')
+            return fallback;
+        try {
+            return settings.get_int(key);
+        } catch {
+            return fallback;
+        }
+    };
+
+    const readBool = (key, fallback) => {
+        if (!hasKey(key) || typeof settings.get_boolean !== 'function')
+            return fallback;
+        try {
+            return settings.get_boolean(key);
+        } catch {
+            return fallback;
+        }
+    };
+
+    const readString = (key, fallback) => {
+        if (!hasKey(key) || typeof settings.get_string !== 'function')
+            return fallback;
+        try {
+            return settings.get_string(key);
+        } catch {
+            return fallback;
+        }
+    };
+
+    return normalizeFocusConfig({
+        focusDurationMin: readInt('focus-duration-min', DEFAULT_FOCUS_CONFIG.focusDurationMin),
+        shortBreakMin: readInt('short-break-min', DEFAULT_FOCUS_CONFIG.shortBreakMin),
+        longBreakMin: readInt('long-break-min', DEFAULT_FOCUS_CONFIG.longBreakMin),
+        sessionsBeforeLongBreak: readInt(
+            'sessions-before-long-break',
+            DEFAULT_FOCUS_CONFIG.sessionsBeforeLongBreak
+        ),
+        autoStartBreaks: readBool('auto-start-breaks', DEFAULT_FOCUS_CONFIG.autoStartBreaks),
+        autoStartFocus: readBool('auto-start-focus', DEFAULT_FOCUS_CONFIG.autoStartFocus),
+        defaultTag: readString('default-tag', DEFAULT_FOCUS_CONFIG.defaultTag),
+    });
 }
 
 /**
@@ -428,12 +497,21 @@ export function advanceTimerState(
 
 /**
  * Skips the current phase without logging a completed focus session.
+ * When skipping from an active (`running` or `paused`) state, transitions to
+ * `running` if the relevant auto-start preference is enabled, or `paused`
+ * otherwise so desktop capsules stay visible. Skipping from `idle` stays `idle`.
  *
  * @param {object} state
  * @param {object} [config]
+ * @param {object} [options]
+ * @param {string} [options.nowIso]
  * @returns {{state: object}}
  */
-export function skipPhaseState(state, config = DEFAULT_FOCUS_CONFIG) {
+export function skipPhaseState(
+    state,
+    config = DEFAULT_FOCUS_CONFIG,
+    {nowIso = new Date().toISOString()} = {}
+) {
     const cfg = normalizeFocusConfig(config);
     const current = state ?? createInitialTimerState(cfg);
     const currentPhase = isValidPhase(current.phase) ? current.phase : FOCUS_PHASES.FOCUS;
@@ -444,17 +522,24 @@ export function skipPhaseState(state, config = DEFAULT_FOCUS_CONFIG) {
             : FOCUS_PHASES.SHORT_BREAK)
         : FOCUS_PHASES.FOCUS;
     const totalSec = getPhaseDurationSec(nextPhase, cfg);
+    const isActive = current.status === FOCUS_STATUS.RUNNING || current.status === FOCUS_STATUS.PAUSED;
+    const shouldAutoStart = currentPhase === FOCUS_PHASES.FOCUS
+        ? cfg.autoStartBreaks
+        : cfg.autoStartFocus;
+    const nextStatus = isActive
+        ? (shouldAutoStart ? FOCUS_STATUS.RUNNING : FOCUS_STATUS.PAUSED)
+        : FOCUS_STATUS.IDLE;
 
     return {
         state: {
-            status: FOCUS_STATUS.IDLE,
+            status: nextStatus,
             phase: nextPhase,
             remainingSec: totalSec,
             totalSec,
             completedSessions,
             sessionsUntilLongBreak: computeSessionsUntilLongBreak(completedSessions, cfg),
             tag: normalizeTag(current.tag, cfg.defaultTag),
-            startedAtIso: null,
+            startedAtIso: nextStatus === FOCUS_STATUS.RUNNING ? nowIso : null,
         },
     };
 }

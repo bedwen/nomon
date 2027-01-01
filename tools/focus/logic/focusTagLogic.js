@@ -79,6 +79,69 @@ export function normalizeCustomTags(rawTags) {
 }
 
 /**
+ * Normalizes a list of hidden/removed custom tags (same sanitization and
+ * default-tag exclusion rules as custom tags).
+ *
+ * @param {unknown} rawTags
+ * @returns {string[]}
+ */
+export function normalizeHiddenTags(rawTags) {
+    return normalizeCustomTags(rawTags);
+}
+
+/**
+ * Normalizes a complete tag store state `{tags, hiddenTags}`, ensuring no
+ * tag appears in both lists (`tags` takes precedence when re-added).
+ *
+ * @param {object} [rawState]
+ * @returns {{tags: string[], hiddenTags: string[]}}
+ */
+export function normalizeTagStoreState(rawState = {}) {
+    const src = rawState && typeof rawState === 'object' ? rawState : {};
+    const tags = normalizeCustomTags(src.tags);
+    const activeKeys = new Set(tags.map(tag => tag.toLowerCase()));
+    const hiddenTags = normalizeHiddenTags(src.hiddenTags).filter(
+        tag => !activeKeys.has(tag.toLowerCase())
+    );
+    return {tags, hiddenTags};
+}
+
+/**
+ * Merges historical session tags into the current visible tag list while
+ * skipping any user-removed/hidden legacy tags (case-insensitively).
+ *
+ * @param {string[]} currentTags
+ * @param {unknown[]} sessionTags
+ * @param {string[]} [hiddenTags=[]]
+ * @returns {{tags: string[], changed: boolean}}
+ */
+export function mergeSessionTags(currentTags, sessionTags, hiddenTags = []) {
+    const base = Array.isArray(currentTags) ? [...currentTags] : [...DEFAULT_FOCUS_TAGS];
+    if (!Array.isArray(sessionTags) || sessionTags.length === 0)
+        return {tags: base, changed: false};
+
+    const existingKeys = new Set(base.map(tag => String(tag).toLowerCase()));
+    const hiddenKeys = new Set(
+        normalizeHiddenTags(hiddenTags).map(tag => tag.toLowerCase())
+    );
+    let changed = false;
+
+    for (const raw of sessionTags) {
+        const clean = sanitizeFocusTag(raw);
+        if (!clean)
+            continue;
+        const key = clean.toLowerCase();
+        if (existingKeys.has(key) || hiddenKeys.has(key))
+            continue;
+        existingKeys.add(key);
+        base.push(clean);
+        changed = true;
+    }
+
+    return {tags: base, changed};
+}
+
+/**
  * Serializes custom tags to a versioned JSON payload.
  *
  * @param {unknown} rawTags
@@ -92,6 +155,22 @@ export function serializeCustomTags(rawTags) {
 }
 
 /**
+ * Serializes custom tags and hidden/removed legacy session tags to a
+ * versioned JSON payload.
+ *
+ * @param {object} [rawState]
+ * @returns {string}
+ */
+export function serializeTagStoreState(rawState = {}) {
+    const {tags, hiddenTags} = normalizeTagStoreState(rawState);
+    return `${JSON.stringify({
+        version: 1,
+        tags,
+        hiddenTags,
+    }, null, 2)}\n`;
+}
+
+/**
  * Parses a persisted custom tags JSON payload. Supports both `{version, tags}`
  * objects and plain string arrays; returns `[]` on invalid input.
  *
@@ -99,16 +178,31 @@ export function serializeCustomTags(rawTags) {
  * @returns {string[]}
  */
 export function deserializeCustomTags(rawJson) {
+    return deserializeTagStoreState(rawJson).tags;
+}
+
+/**
+ * Parses a persisted tag store JSON payload into `{tags, hiddenTags}`.
+ * Supports legacy string arrays, `{version, tags}`, and `{version, tags, hiddenTags}`.
+ *
+ * @param {unknown} rawJson
+ * @returns {{tags: string[], hiddenTags: string[]}}
+ */
+export function deserializeTagStoreState(rawJson) {
     if (typeof rawJson !== 'string' || !rawJson.trim())
-        return [];
+        return {tags: [], hiddenTags: []};
     try {
         const parsed = JSON.parse(rawJson);
         if (Array.isArray(parsed))
-            return normalizeCustomTags(parsed);
-        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.tags))
-            return normalizeCustomTags(parsed.tags);
-        return [];
+            return {tags: normalizeCustomTags(parsed), hiddenTags: []};
+        if (parsed && typeof parsed === 'object') {
+            return normalizeTagStoreState({
+                tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+                hiddenTags: Array.isArray(parsed.hiddenTags) ? parsed.hiddenTags : [],
+            });
+        }
+        return {tags: [], hiddenTags: []};
     } catch {
-        return [];
+        return {tags: [], hiddenTags: []};
     }
 }
