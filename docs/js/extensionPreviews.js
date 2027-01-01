@@ -403,7 +403,7 @@ export function renderCommandInteractive(container, state, {onChange, showToast,
  filters.setAttribute('aria-label', 'Command categories');
  const list = document.createElement('div');
  list.className = 'cmd-list';
- list.setAttribute('role', 'list');
+ list.setAttribute('role', 'group');
  list.setAttribute('aria-label', 'Command palette results');
  const renderRows = () => {
   list.textContent = '';
@@ -421,7 +421,6 @@ export function renderCommandInteractive(container, state, {onChange, showToast,
    const active = state.commandSelectedId === it.id;
    const row = document.createElement('button');
    row.type = 'button';
-   row.setAttribute('role', 'listitem');
    row.className = `cmd-row${active ? ' is-selected' : ''}`;
    row.setAttribute('aria-pressed', String(active));
    const tag = document.createElement('span');
