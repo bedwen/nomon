@@ -1798,6 +1798,7 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
         assert(settingsSrc.includes('buildCitySelectorOptions'), 'salahSettingsPage.js must use buildCitySelectorOptions');
         assert(settingsSrc.includes('findCityPresetByCoordinates'), 'salahSettingsPage.js must pre-select matching city preset');
         assert(settingsSrc.includes('enable_search: true'), 'City picker Adw.ComboRow must be searchable');
+        assert(settingsSrc.includes('Gtk.StringObject.$gtype'), 'Gtk.PropertyExpression.new must pass Gtk.StringObject.$gtype GType');
         assert(settingsSrc.includes('evaluateEnableToggleState'), 'salahSettingsPage.js must guard Enable toggle with evaluateEnableToggleState');
         assert(
             !settingsSrc.includes("bindSwitchRow(tracker, enabledRow, settings, 'location-configured')"),

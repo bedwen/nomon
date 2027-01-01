@@ -781,8 +781,8 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         ? Gtk.StringList.new(cityOptions.map(opt => opt.label))
         : null;
     const cityExpression =
-        typeof Gtk.PropertyExpression?.new === 'function' && Gtk.StringObject
-            ? Gtk.PropertyExpression.new(Gtk.StringObject, null, 'string')
+        typeof Gtk.PropertyExpression?.new === 'function' && Gtk.StringObject?.$gtype
+            ? Gtk.PropertyExpression.new(Gtk.StringObject.$gtype, null, 'string')
             : null;
     const cityRowProps = {
         title: 'City',
