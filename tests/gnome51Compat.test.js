@@ -300,4 +300,29 @@ describe('GNOME Shell 51.2 / GTK 4.24 / Libadwaita 1.10 Compatibility', () => {
         assert(checkedDynamicToasts >= 1, `Expected at least 1 dynamic Adw.Toast call, found ${checkedDynamicToasts}`);
         assertEqual(violations.length, 0, `Dynamic Adw.Toast calls missing use_markup: false:\n${violations.join('\n')}`);
     });
+
+    test('no extension, shared module, or tool references removed Clutter geometry types (Point/Vertex/Rect/Size)', async () => {
+        const [extFiles, sharedFiles, toolFiles] = await Promise.all([
+            collectJsFiles('extensions'),
+            collectJsFiles('shared'),
+            collectJsFiles('tools'),
+        ]);
+        const allFiles = [...extFiles, ...sharedFiles, ...toolFiles].sort();
+        const removedClutterRe = /\bClutter\.(?:Point|Vertex|Rect|Size)\b/;
+        const violations = [];
+
+        for (const filePath of allFiles) {
+            const src = await readTextFile(filePath);
+            // Strip line and block comments so explanatory comments do not false-positive
+            const stripped = src
+                .replace(/\/\*[\s\S]*?\*\//g, '')
+                .replace(/\/\/[^\n]*/g, '');
+            const match = stripped.match(removedClutterRe);
+            if (match)
+                violations.push(`${filePath}: uses removed ${match[0]} (use actor.set_pivot_point(x, y) or Graphene types)`);
+        }
+
+        assert(allFiles.length > 0, 'Expected JavaScript source files under extensions/, shared/, and tools/');
+        assertEqual(violations.length, 0, `Removed Clutter geometry types found:\n${violations.join('\n')}`);
+    });
 });
