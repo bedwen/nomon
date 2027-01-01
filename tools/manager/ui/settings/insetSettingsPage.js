@@ -33,6 +33,14 @@ const AUTO_PAD_PAUSED_SUBTITLE =
     'Paused while Auto-tile windows is enabled (auto-tiling manages all normal windows).';
 const AUTO_PAD_INSET_OFF_SUBTITLE =
     'Paused while Inset framing is disabled.';
+const RESPECT_DOCK_ACTIVE_SUBTITLE =
+    'Keep padded and tiled windows clear of an active auto-hiding or intellihide dock.';
+const RESPECT_DOCK_PINNED_SUBTITLE =
+    'Unavailable while Disable dock auto-hide is enabled (a fixed dock already reserves screen edge area).';
+const DOCK_CLEARANCE_ACTIVE_SUBTITLE =
+    'Override clearance along an active floating dock edge (0 = auto-detect; ignored for fixed or disabled docks).';
+const DOCK_CLEARANCE_PINNED_SUBTITLE =
+    'Unavailable while Disable dock auto-hide is enabled (a fixed dock already reserves screen edge area).';
 
 const SNAP_LAYOUT_PRESET_OPTIONS = Object.freeze([
     Object.freeze({id: '2x2', label: '2×2 Grid'}),
@@ -493,12 +501,25 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     });
     behaviorGroup.add(islandClearanceRow);
 
+    const disableDockAutoHideRow = createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'disable-dock-autohide',
+        title: 'Disable dock auto-hide',
+        subtitle: 'Pin an auto-hiding dock in fixed mode while Inset framing is enabled, restoring your dock setting when turned off.',
+        onChanged: () => {
+            if (initialized)
+                syncSensitivity();
+        },
+    });
+    behaviorGroup.add(disableDockAutoHideRow);
+
     const respectDockRow = createBoundSwitchRow({
         tracker,
         settings,
         key: 'respect-dock-gap',
         title: 'Respect floating dock gap',
-        subtitle: 'Keep padded and tiled windows clear of an active auto-hiding or intellihide dock.',
+        subtitle: RESPECT_DOCK_ACTIVE_SUBTITLE,
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -511,7 +532,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         settings,
         key: 'dock-clearance',
         title: 'Dock clearance (px)',
-        subtitle: 'Override clearance along an active floating dock edge (0 = auto-detect; ignored for fixed or disabled docks).',
+        subtitle: DOCK_CLEARANCE_ACTIVE_SUBTITLE,
         lower: 0,
         upper: 160,
         step: 2,
@@ -685,6 +706,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         const insetEnabled = safeGetBoolean(settings, 'inset-enabled', true);
         const autoTileActive = safeGetBoolean(settings, 'auto-tile', false);
         const respectIsland = safeGetBoolean(settings, 'respect-island-top-gap', true);
+        const disableDockAutoHide = safeGetBoolean(settings, 'disable-dock-autohide', false);
         const respectDock = safeGetBoolean(settings, 'respect-dock-gap', true);
         const dragSnapEnabled = safeGetBoolean(settings, 'drag-snap-enabled', true);
         const focusBorderEnabled = safeGetBoolean(settings, 'focus-border-enabled', true);
@@ -699,8 +721,17 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
 
         respectIslandRow.sensitive = insetEnabled;
         islandClearanceRow.sensitive = insetEnabled && respectIsland;
-        respectDockRow.sensitive = insetEnabled;
-        dockClearanceRow.sensitive = insetEnabled && respectDock;
+        disableDockAutoHideRow.sensitive = insetEnabled;
+        const floatingDockControlsActive = insetEnabled && !disableDockAutoHide;
+        respectDockRow.sensitive = floatingDockControlsActive;
+        dockClearanceRow.sensitive = floatingDockControlsActive && respectDock;
+        if (disableDockAutoHide) {
+            respectDockRow.subtitle = RESPECT_DOCK_PINNED_SUBTITLE;
+            dockClearanceRow.subtitle = DOCK_CLEARANCE_PINNED_SUBTITLE;
+        } else {
+            respectDockRow.subtitle = RESPECT_DOCK_ACTIVE_SUBTITLE;
+            dockClearanceRow.subtitle = DOCK_CLEARANCE_ACTIVE_SUBTITLE;
+        }
 
         topGapRow.sensitive = insetEnabled;
         bottomGapRow.sensitive = insetEnabled;

@@ -81,28 +81,49 @@ export default class NomonInsetExtension extends Extension {
         });
 
         const getEnvironmentClearances = () => environmentSync.getDetectedClearances();
-        const motionService = new WindowMotionService(this._tracker);
-        const animateWindow = (metaWindow, fromRect, toRect) =>
-            motionService.animateWindow(metaWindow, fromRect, toRect);
-
         const snapPreviewOverlay = new SnapPreviewOverlay(this._tracker);
         const snapZoneOverlay = new SnapZoneOverlay(this._tracker);
         const focusBorderOverlay = new FocusBorderOverlay(this._tracker);
 
+        let activeFocusWindowActor = null;
+        let focusBorderService = null;
+
         const onFocusBorderChange = state => {
-            if (state)
+            if (state) {
+                activeFocusWindowActor = state.windowActor ?? null;
                 focusBorderOverlay.show(state);
-            else
+            } else {
+                activeFocusWindowActor = null;
                 focusBorderOverlay.hide();
+            }
         };
 
-        const focusBorderService = new FocusBorderService(this._tracker, this._settings, {
+        focusBorderService = new FocusBorderService(this._tracker, this._settings, {
             onFocusBorderChange,
             isWindowTiled: metaWindow => Boolean(
                 autoTileService?.isWindowTiled?.(metaWindow) ||
                 windowInsetService?.isWindowManaged?.(metaWindow)
             ),
         });
+
+        const motionService = new WindowMotionService(this._tracker, {
+            onFlipStart: event => {
+                if (!event?.windowActor || event.windowActor !== activeFocusWindowActor)
+                    return;
+                // Synchronize overlay target geometry immediately before applying
+                // the inverse FLIP transform so there is never a 1-frame jump.
+                focusBorderService?.sync();
+                if (event.windowActor === activeFocusWindowActor)
+                    focusBorderOverlay.applyFlipTransform(event);
+            },
+            onFlipStop: event => {
+                if (!event?.windowActor || event.windowActor !== activeFocusWindowActor)
+                    return;
+                focusBorderOverlay.clearFlipTransform();
+            },
+        });
+        const animateWindow = (metaWindow, fromRect, toRect) =>
+            motionService.animateWindow(metaWindow, fromRect, toRect);
 
         const onSnapPreviewChange = (rect, opts) => {
             if (rect)

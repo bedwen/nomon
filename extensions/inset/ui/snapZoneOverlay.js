@@ -13,20 +13,37 @@
  * - Full deterministic cleanup via ResourceTracker.
  */
 
-import Clutter from 'gi://Clutter';
-import St from 'gi://St';
+const Clutter = await import('gi://Clutter').then(m => m.default).catch(() => null);
+const St = await import('gi://St').then(m => m.default).catch(() => null);
+const Main = await import('resource:///org/gnome/shell/ui/main.js').catch(() => null);
 
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-
-import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+const {isObjectDisposed} = await import('../lib/shared/lifecycle.js')
+    .catch(() => import('../../../shared/lifecycle.js'));
+const {areAnimationsEnabled} = await import('../lib/shared/popupModal.js')
+    .catch(() => import('../../../shared/popupModal.js'));
 
 const FADE_IN_MS = 110;
 const FADE_OUT_MS = 90;
+const DEFAULT_EASE_OUT_QUAD = 11;
 
 export class SnapZoneOverlay {
-    constructor(tracker, {uiGroup = null} = {}) {
+    constructor(tracker, {
+        uiGroup = null,
+        animationsEnabled = null,
+        createContainer = null,
+        createTile = null,
+    } = {}) {
         this._tracker = tracker;
         this._uiGroupOverride = uiGroup;
+        this._animationsEnabledOverride = typeof animationsEnabled === 'function'
+            ? animationsEnabled
+            : null;
+        this._createContainerOverride = typeof createContainer === 'function'
+            ? createContainer
+            : null;
+        this._createTileOverride = typeof createTile === 'function'
+            ? createTile
+            : null;
         this._container = null;
         this._tileMap = new Map(); // zone.id -> {actor, label}
         this._layoutKey = '';
@@ -36,6 +53,12 @@ export class SnapZoneOverlay {
         this._tracker.addCleanup(() => {
             this.destroy();
         });
+    }
+
+    _animationsEnabled() {
+        if (this._animationsEnabledOverride)
+            return Boolean(this._animationsEnabledOverride());
+        return areAnimationsEnabled(St);
     }
 
     _getUiGroup() {
@@ -52,15 +75,17 @@ export class SnapZoneOverlay {
         if (!uiGroup || isObjectDisposed(uiGroup))
             return null;
 
-        this._container = new St.Widget({
-            style_class: 'nomon-inset-zone-overlay',
-            layout_manager: new Clutter.FixedLayout(),
-            reactive: false,
-            can_focus: false,
-            track_hover: false,
-            visible: false,
-            opacity: 0,
-        });
+        this._container = this._createContainerOverride
+            ? this._createContainerOverride()
+            : new St.Widget({
+                style_class: 'nomon-inset-zone-overlay',
+                layout_manager: new Clutter.FixedLayout(),
+                reactive: false,
+                can_focus: false,
+                track_hover: false,
+                visible: false,
+                opacity: 0,
+            });
 
         // Attach to uiGroup without reserving struts (affectsStruts: false).
         uiGroup.add_child(this._container);
@@ -99,24 +124,32 @@ export class SnapZoneOverlay {
             if (!zone?.rect || zone.rect.width <= 0 || zone.rect.height <= 0)
                 continue;
 
-            const label = new St.Label({
-                style_class: 'nomon-inset-zone-label',
-                text: zone.label ?? '',
-                x_align: Clutter.ActorAlign.CENTER,
-                y_align: Clutter.ActorAlign.CENTER,
-                reactive: false,
-                can_focus: false,
-            });
+            let label;
+            let tile;
+            if (this._createTileOverride) {
+                const created = this._createTileOverride(zone);
+                tile = created?.actor ?? created;
+                label = created?.label ?? null;
+            } else {
+                label = new St.Label({
+                    style_class: 'nomon-inset-zone-label',
+                    text: zone.label ?? '',
+                    x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
+                    reactive: false,
+                    can_focus: false,
+                });
 
-            const tile = new St.Bin({
-                style_class: 'nomon-inset-zone-tile',
-                child: label,
-                x_align: Clutter.ActorAlign.CENTER,
-                y_align: Clutter.ActorAlign.CENTER,
-                reactive: false,
-                can_focus: false,
-                track_hover: false,
-            });
+                tile = new St.Bin({
+                    style_class: 'nomon-inset-zone-tile',
+                    child: label,
+                    x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
+                    reactive: false,
+                    can_focus: false,
+                    track_hover: false,
+                });
+            }
 
             tile.set_position(Math.round(zone.rect.x), Math.round(zone.rect.y));
             tile.set_size(Math.round(zone.rect.width), Math.round(zone.rect.height));
@@ -164,15 +197,23 @@ export class SnapZoneOverlay {
             uiGroup.set_child_above_sibling(container, null);
 
         if (!this._visible) {
+            const wasVisibleWithOpacity = Boolean(container.visible) &&
+                typeof container.opacity === 'number' &&
+                container.opacity > 0;
             this._visible = true;
             container.remove_all_transitions?.();
-            container.opacity = 0;
             container.visible = true;
-            container.ease({
-                opacity: 255,
-                duration: FADE_IN_MS,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            });
+            if (this._animationsEnabled() && typeof container.ease === 'function') {
+                if (!wasVisibleWithOpacity)
+                    container.opacity = 0;
+                container.ease({
+                    opacity: 255,
+                    duration: FADE_IN_MS,
+                    mode: Clutter?.AnimationMode?.EASE_OUT_QUAD ?? DEFAULT_EASE_OUT_QUAD,
+                });
+            } else {
+                container.opacity = 255;
+            }
         }
     }
 
@@ -187,15 +228,20 @@ export class SnapZoneOverlay {
             return;
 
         container.remove_all_transitions?.();
-        container.ease({
-            opacity: 0,
-            duration: FADE_OUT_MS,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            onStopped: () => {
-                if (!this._visible && container && !isObjectDisposed(container))
-                    container.visible = false;
-            },
-        });
+        if (this._animationsEnabled() && typeof container.ease === 'function') {
+            container.ease({
+                opacity: 0,
+                duration: FADE_OUT_MS,
+                mode: Clutter?.AnimationMode?.EASE_OUT_QUAD ?? DEFAULT_EASE_OUT_QUAD,
+                onStopped: () => {
+                    if (!this._visible && container && !isObjectDisposed(container))
+                        container.visible = false;
+                },
+            });
+        } else {
+            container.opacity = 0;
+            container.visible = false;
+        }
     }
 
     destroy() {

@@ -267,6 +267,7 @@ describe('Tabbed Touchpad & Inset Embedded Settings Pages', () => {
             'auto-tile': false,
             'respect-island-top-gap': true,
             'island-top-clearance': 0,
+            'disable-dock-autohide': false,
             'respect-dock-gap': true,
             'dock-clearance': 0,
             'top-gap': 8,
@@ -315,6 +316,30 @@ describe('Tabbed Touchpad & Inset Embedded Settings Pages', () => {
         assertEqual(layoutGroups.length, 4, 'Layout & Gaps tab should hold 4 layout/gap groups');
         assertEqual(profileGroups.length, 2, 'Profiles & Floating Apps tab should hold 2 groups');
         assertEqual(shortcutGroups.length, 1, 'Shortcuts tab should hold 1 group');
+
+        // Verify disable-dock-autohide dynamically updates sensitivity & subtitles
+        const switchRows = findWidgets(pages[0].child, w => w instanceof Adw.SwitchRow);
+        const spinRows = findWidgets(pages[0].child, w => w instanceof Adw.SpinRow);
+        const disableDockRow = switchRows.find(r => r.title === 'Disable dock auto-hide');
+        const respectDockRow = switchRows.find(r => r.title === 'Respect floating dock gap');
+        const dockClearanceRow = spinRows.find(r => r.title === 'Dock clearance (px)');
+        assert(disableDockRow && respectDockRow && dockClearanceRow, 'Expected dock preference rows');
+
+        assertEqual(disableDockRow.sensitive, true);
+        assertEqual(respectDockRow.sensitive, true);
+        assertEqual(dockClearanceRow.sensitive, true);
+        assert(respectDockRow.subtitle.includes('auto-hiding'), 'Expected active floating dock subtitle');
+
+        settings.set_boolean('disable-dock-autohide', true);
+        assertEqual(respectDockRow.sensitive, false, 'respect-dock-gap must be insensitive when dock auto-hide is disabled');
+        assertEqual(dockClearanceRow.sensitive, false, 'dock-clearance must be insensitive when dock auto-hide is disabled');
+        assert(respectDockRow.subtitle.includes('Unavailable while Disable dock auto-hide is enabled'), 'Expected pinned dock subtitle on respect-dock-gap');
+        assert(dockClearanceRow.subtitle.includes('Unavailable while Disable dock auto-hide is enabled'), 'Expected pinned dock subtitle on dock-clearance');
+
+        settings.set_boolean('disable-dock-autohide', false);
+        assertEqual(respectDockRow.sensitive, true);
+        assertEqual(dockClearanceRow.sensitive, true);
+        assert(respectDockRow.subtitle.includes('auto-hiding'), 'Expected active subtitle restored when dock auto-hide override is off');
 
         tracker.dispose();
         assertEqual(settings._listenerCount(), 0, 'Expected zero leaked Inset GSettings listeners');

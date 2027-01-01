@@ -12,20 +12,33 @@
  * - Full deterministic cleanup via ResourceTracker.
  */
 
-import Clutter from 'gi://Clutter';
-import St from 'gi://St';
+const Clutter = await import('gi://Clutter').then(m => m.default).catch(() => null);
+const St = await import('gi://St').then(m => m.default).catch(() => null);
+const Main = await import('resource:///org/gnome/shell/ui/main.js').catch(() => null);
 
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-
-import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+const {isObjectDisposed} = await import('../lib/shared/lifecycle.js')
+    .catch(() => import('../../../shared/lifecycle.js'));
+const {areAnimationsEnabled} = await import('../lib/shared/popupModal.js')
+    .catch(() => import('../../../shared/popupModal.js'));
 
 const FADE_IN_MS = 110;
 const FADE_OUT_MS = 90;
+const DEFAULT_EASE_OUT_QUAD = 11;
 
 export class SnapPreviewOverlay {
-    constructor(tracker, {uiGroup = null} = {}) {
+    constructor(tracker, {
+        uiGroup = null,
+        animationsEnabled = null,
+        createActor = null,
+    } = {}) {
         this._tracker = tracker;
         this._uiGroupOverride = uiGroup;
+        this._animationsEnabledOverride = typeof animationsEnabled === 'function'
+            ? animationsEnabled
+            : null;
+        this._createActorOverride = typeof createActor === 'function'
+            ? createActor
+            : null;
         this._actor = null;
         this._label = null;
         this._visible = false;
@@ -36,6 +49,12 @@ export class SnapPreviewOverlay {
         this._tracker.addCleanup(() => {
             this.destroy();
         });
+    }
+
+    _animationsEnabled() {
+        if (this._animationsEnabledOverride)
+            return Boolean(this._animationsEnabledOverride());
+        return areAnimationsEnabled(St);
     }
 
     _getUiGroup() {
@@ -52,28 +71,34 @@ export class SnapPreviewOverlay {
         if (!uiGroup || isObjectDisposed(uiGroup))
             return null;
 
-        this._label = new St.Label({
-            style_class: 'nomon-inset-snap-label',
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-            x_expand: true,
-            y_expand: true,
-            reactive: false,
-            can_focus: false,
-            visible: false,
-        });
+        if (this._createActorOverride) {
+            const created = this._createActorOverride();
+            this._actor = created?.actor ?? created;
+            this._label = created?.label ?? null;
+        } else {
+            this._label = new St.Label({
+                style_class: 'nomon-inset-snap-label',
+                x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER,
+                x_expand: true,
+                y_expand: true,
+                reactive: false,
+                can_focus: false,
+                visible: false,
+            });
 
-        this._actor = new St.Bin({
-            style_class: 'nomon-inset-snap-preview',
-            child: this._label,
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-            reactive: false,
-            can_focus: false,
-            track_hover: false,
-            visible: false,
-            opacity: 0,
-        });
+            this._actor = new St.Bin({
+                style_class: 'nomon-inset-snap-preview',
+                child: this._label,
+                x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER,
+                reactive: false,
+                can_focus: false,
+                track_hover: false,
+                visible: false,
+                opacity: 0,
+            });
+        }
 
         // Attach to uiGroup without reserving struts (affectsStruts: false).
         this._currentVariant = 'default';
@@ -141,15 +166,23 @@ export class SnapPreviewOverlay {
             uiGroup.set_child_above_sibling(actor, null);
 
         if (!this._visible) {
+            const wasVisibleWithOpacity = Boolean(actor.visible) &&
+                typeof actor.opacity === 'number' &&
+                actor.opacity > 0;
             this._visible = true;
             actor.remove_all_transitions?.();
-            actor.opacity = 0;
             actor.visible = true;
-            actor.ease({
-                opacity: 255,
-                duration: FADE_IN_MS,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            });
+            if (this._animationsEnabled() && typeof actor.ease === 'function') {
+                if (!wasVisibleWithOpacity)
+                    actor.opacity = 0;
+                actor.ease({
+                    opacity: 255,
+                    duration: FADE_IN_MS,
+                    mode: Clutter?.AnimationMode?.EASE_OUT_QUAD ?? DEFAULT_EASE_OUT_QUAD,
+                });
+            } else {
+                actor.opacity = 255;
+            }
         }
     }
 
@@ -164,15 +197,20 @@ export class SnapPreviewOverlay {
             return;
 
         actor.remove_all_transitions?.();
-        actor.ease({
-            opacity: 0,
-            duration: FADE_OUT_MS,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            onStopped: () => {
-                if (!this._visible && actor && !isObjectDisposed(actor))
-                    actor.visible = false;
-            },
-        });
+        if (this._animationsEnabled() && typeof actor.ease === 'function') {
+            actor.ease({
+                opacity: 0,
+                duration: FADE_OUT_MS,
+                mode: Clutter?.AnimationMode?.EASE_OUT_QUAD ?? DEFAULT_EASE_OUT_QUAD,
+                onStopped: () => {
+                    if (!this._visible && actor && !isObjectDisposed(actor))
+                        actor.visible = false;
+                },
+            });
+        } else {
+            actor.opacity = 0;
+            actor.visible = false;
+        }
     }
 
     destroy() {

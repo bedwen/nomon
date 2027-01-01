@@ -108,6 +108,11 @@
       <summary>Nomon Island top clearance</summary>
       <description>Override top clearance in pixels on the primary monitor when Nomon Island is active. Set to 0 to auto-detect from Nomon Island.</description>
     </key>
+    <key name="disable-dock-autohide" type="b">
+      <default>false</default>
+      <summary>Disable dock auto-hide while Inset is enabled</summary>
+      <description>Temporarily pin an auto-hiding dock in fixed mode while Inset framing is enabled, restoring your previous dock setting when turned off.</description>
+    </key>
     <key name="respect-dock-gap" type="b">
       <default>true</default>
       <summary>Respect floating dock clearance</summary>
