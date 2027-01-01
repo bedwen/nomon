@@ -366,13 +366,15 @@ export function clampWheelPosition(pointerX, pointerY, canvasSize, workArea, pad
  * When inside a submenu (`hoveredSubIndex >= 0` on a slice with `subActions`),
  * `escape`, `backspace`, and `left` navigate back to the root ring instead of
  * dismissing the menu or trapping keyboard focus. At the root ring, `escape`
- * dismisses the menu and `left` moves to the previous root slice.
+ * dismisses the menu, `left` moves to the previous root slice, and `right`
+ * enters the submenu (`enter-submenu`) when the focused slice has at least one
+ * enabled sub-action (otherwise advancing to the next root slice).
  *
  * @param {{activeSliceIndex: number, hoveredSubIndex: number, busy?: boolean}} state
  * @param {'escape'|'backspace'|'left'|'right'|'up'|'down'|'tab'|'shift-tab'|'activate'|'other'} key
- * @param {Array<{subActions?: Array<object>}>} slices
+ * @param {Array<{enabled?: boolean, subActions?: Array<{enabled?: boolean}>}>} slices
  * @returns {{
- *   type: 'dismiss'|'exit-submenu'|'select-slice'|'select-sub'|'activate'|'noop'|'propagate',
+ *   type: 'dismiss'|'enter-submenu'|'exit-submenu'|'select-slice'|'select-sub'|'activate'|'noop'|'propagate',
  *   sliceIndex?: number,
  *   subIndex?: number,
  * }}
@@ -384,7 +386,8 @@ export function resolveRadialKeyAction(state, key, slices = []) {
     const slice = activeSliceIndex >= 0 && activeSliceIndex < slices.length
         ? slices[activeSliceIndex]
         : null;
-    const subCount = Array.isArray(slice?.subActions) ? slice.subActions.length : 0;
+    const subActions = Array.isArray(slice?.subActions) ? slice.subActions : [];
+    const subCount = subActions.length;
     const inSubmenu = subCount > 0 && hoveredSubIndex >= 0 && hoveredSubIndex < subCount;
 
     if (key === 'escape') {
@@ -409,6 +412,17 @@ export function resolveRadialKeyAction(state, key, slices = []) {
             ? slices.length - 1
             : (activeSliceIndex - 1 + slices.length) % slices.length;
         return {type: 'select-slice', sliceIndex: prev, subIndex: -1};
+    }
+
+    if (key === 'right' && !inSubmenu && slice && slice.enabled !== false) {
+        const firstEnabledSubIndex = subActions.findIndex(s => Boolean(s) && s.enabled !== false);
+        if (firstEnabledSubIndex !== -1) {
+            return {
+                type: 'enter-submenu',
+                sliceIndex: activeSliceIndex,
+                subIndex: firstEnabledSubIndex,
+            };
+        }
     }
 
     if (key === 'tab' || key === 'right' || key === 'down') {
@@ -441,4 +455,53 @@ export function resolveRadialKeyAction(state, key, slices = []) {
         return {type: 'activate'};
 
     return {type: 'propagate'};
+}
+
+/**
+ * Resolves the radial wheel tooltip text and warning style for the active
+ * slice and optional hovered/focused sub-action.
+ *
+ * @param {object|null|undefined} slice
+ * @param {{hoveredSubIndex?: number, keyboardFocus?: boolean}} [options]
+ * @returns {{text: string, isWarn: boolean}}
+ */
+export function resolveRadialTooltip(slice, {hoveredSubIndex = -1, keyboardFocus = false} = {}) {
+    if (!slice)
+        return {text: '', isWarn: false};
+
+    const subActions = Array.isArray(slice.subActions) ? slice.subActions : [];
+    if (hoveredSubIndex >= 0 && hoveredSubIndex < subActions.length) {
+        const sub = subActions[hoveredSubIndex];
+        if (!sub.enabled && sub.missingPackage)
+            return {text: `Install ${sub.missingPackage}`, isWarn: true};
+        return {text: `${slice.label} → ${sub.label}`, isWarn: false};
+    }
+
+    if (!slice.enabled && slice.missingPackage)
+        return {text: `Missing: ${slice.missingPackage}`, isWarn: true};
+
+    if (subActions.length > 0) {
+        const hasEnabledSub = subActions.some(s => Boolean(s) && s.enabled !== false);
+        if (keyboardFocus && hasEnabledSub) {
+            if (slice.directAction && slice.enabled)
+                return {text: `Enter: ${slice.directAction.label} · → Options`, isWarn: false};
+            return {
+                text: slice.id === 'recipes'
+                    ? 'Press → or Enter for recipes'
+                    : 'Press → or Enter for options',
+                isWarn: false,
+            };
+        }
+        return {
+            text: slice.id === 'recipes'
+                ? 'Move outward to choose recipe'
+                : 'Move outward to choose format',
+            isWarn: false,
+        };
+    }
+
+    if (slice.directAction)
+        return {text: slice.directAction.label, isWarn: false};
+
+    return {text: '', isWarn: false};
 }

@@ -43,6 +43,7 @@ import {
     normalizeScaleFactor,
     polarToCartesian,
     resolveRadialKeyAction,
+    resolveRadialTooltip,
 } from '../logic/radialGeometry.js';
 import {extractFileMetadata} from '../logic/uriParser.js';
 
@@ -288,30 +289,13 @@ export class RadialMenuView {
     }
 
     _updateTooltip() {
-        let text = '';
-        let isWarn = false;
-
-        if (this._activeSliceIndex >= 0 && this._activeSliceIndex < this._slices.length) {
-            const slice = this._slices[this._activeSliceIndex];
-            if (this._hoveredSubIndex >= 0 && this._hoveredSubIndex < slice.subActions.length) {
-                const sub = slice.subActions[this._hoveredSubIndex];
-                if (!sub.enabled && sub.missingPackage) {
-                    text = `Install ${sub.missingPackage}`;
-                    isWarn = true;
-                } else {
-                    text = `${slice.label} → ${sub.label}`;
-                }
-            } else if (!slice.enabled && slice.missingPackage) {
-                text = `Missing: ${slice.missingPackage}`;
-                isWarn = true;
-            } else if (slice.subActions.length > 0) {
-                text = slice.id === 'recipes'
-                    ? 'Move outward to choose recipe'
-                    : 'Move outward to choose format';
-            } else if (slice.directAction) {
-                text = slice.directAction.label;
-            }
-        }
+        const slice = this._activeSliceIndex >= 0 && this._activeSliceIndex < this._slices.length
+            ? this._slices[this._activeSliceIndex]
+            : null;
+        const {text, isWarn} = resolveRadialTooltip(slice, {
+            hoveredSubIndex: this._hoveredSubIndex,
+            keyboardFocus: this._keyboardFocus,
+        });
 
         if (!text) {
             this._tooltip.hide();
@@ -634,6 +618,14 @@ export class RadialMenuView {
         switch (action.type) {
         case 'dismiss':
             this._onDismiss?.();
+            return Clutter.EVENT_STOP;
+        case 'enter-submenu':
+            this._activeSliceIndex = action.sliceIndex;
+            this._updateSubArcForSlice(action.sliceIndex);
+            this._hoveredSubIndex = action.subIndex;
+            this._keyboardFocus = true;
+            this._updateTooltip();
+            this._canvas.queue_repaint();
             return Clutter.EVENT_STOP;
         case 'exit-submenu':
             this._hoveredSubIndex = -1;

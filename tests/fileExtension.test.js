@@ -94,6 +94,7 @@ import {
     normalizeScaleFactor,
     resolveDropStageCoords,
     resolveRadialKeyAction,
+    resolveRadialTooltip,
 } from '../extensions/file/logic/radialGeometry.js';
 import {
     MAX_DBUS_URIS,
@@ -1175,6 +1176,143 @@ describe('Nomon File - triggerPolicy & layering', () => {
         assert(viewSrc.includes('Clutter.KEY_Escape'), 'radialMenuView must handle Clutter.KEY_Escape');
         assert(viewSrc.includes('Clutter.KEY_BackSpace'), 'radialMenuView must handle Clutter.KEY_BackSpace');
         assert(viewSrc.includes('Clutter.KEY_Left'), 'radialMenuView must handle Clutter.KEY_Left');
+    });
+
+    test('radial keyboard Right enters submenu for slices with enabled subActions and advances otherwise', async () => {
+        const slices = [
+            {
+                id: 'convert',
+                label: 'Convert',
+                enabled: true,
+                directAction: null,
+                subActions: [
+                    {id: 'pdf', label: 'PDF', enabled: false, missingPackage: 'imagemagick'},
+                    {id: 'png', label: 'PNG', enabled: true},
+                    {id: 'webp', label: 'WEBP', enabled: true},
+                ],
+            },
+            {
+                id: 'compress',
+                label: 'Compress',
+                enabled: true,
+                directAction: {id: 'compress-web', label: 'Compress', action: 'compress-image', enabled: true},
+                subActions: [
+                    {id: 'web', label: 'Web', enabled: true},
+                    {id: 'half', label: '50%', enabled: true},
+                ],
+            },
+            {
+                id: 'sha256',
+                label: 'SHA-256',
+                enabled: true,
+                directAction: {id: 'sha256', label: 'Copy SHA-256', action: 'sha256', enabled: true},
+                subActions: [],
+            },
+            {
+                id: 'archive',
+                label: 'Archive',
+                enabled: false,
+                missingPackage: 'zip or tar+zstd',
+                directAction: null,
+                subActions: [
+                    {id: 'archive-zip', label: 'ZIP', enabled: false, missingPackage: 'zip'},
+                    {id: 'archive-tar-zst', label: 'TAR.ZST', enabled: false, missingPackage: 'tar + zstd'},
+                ],
+            },
+        ];
+
+        // Main ring: Right on Compress (directAction + enabled subActions) enters submenu at first enabled sub-action
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 1, hoveredSubIndex: -1, busy: false}, 'right', slices),
+            {type: 'enter-submenu', sliceIndex: 1, subIndex: 0}
+        );
+
+        // Main ring: Right skips disabled leading sub-actions and focuses the first enabled one
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 0, hoveredSubIndex: -1, busy: false}, 'right', slices),
+            {type: 'enter-submenu', sliceIndex: 0, subIndex: 1}
+        );
+
+        // Main ring: Right on slice without subActions advances to next main slice
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 2, hoveredSubIndex: -1, busy: false}, 'right', slices),
+            {type: 'select-slice', sliceIndex: 3, subIndex: -1}
+        );
+
+        // Main ring: Right on slice with only disabled subActions advances to next main slice
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 3, hoveredSubIndex: -1, busy: false}, 'right', slices),
+            {type: 'select-slice', sliceIndex: 0, subIndex: -1}
+        );
+
+        // Main ring: Right with no slice focused selects the first main slice
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: -1, hoveredSubIndex: -1, busy: false}, 'right', slices),
+            {type: 'select-slice', sliceIndex: 0, subIndex: -1}
+        );
+
+        // Main ring: Tab, Down, Shift+Tab, and Up navigate main slices without entering submenus
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 1, hoveredSubIndex: -1, busy: false}, 'tab', slices),
+            {type: 'select-slice', sliceIndex: 2, subIndex: -1}
+        );
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 1, hoveredSubIndex: -1, busy: false}, 'down', slices),
+            {type: 'select-slice', sliceIndex: 2, subIndex: -1}
+        );
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 1, hoveredSubIndex: -1, busy: false}, 'shift-tab', slices),
+            {type: 'select-slice', sliceIndex: 0, subIndex: -1}
+        );
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 1, hoveredSubIndex: -1, busy: false}, 'up', slices),
+            {type: 'select-slice', sliceIndex: 0, subIndex: -1}
+        );
+
+        // Main ring: Enter/Space keeps triggering activate (directAction on Compress)
+        assertDeepEqual(
+            resolveRadialKeyAction({activeSliceIndex: 1, hoveredSubIndex: -1, busy: false}, 'activate', slices),
+            {type: 'activate'}
+        );
+
+        // Inside Compress submenu: Left, Backspace, and Escape exit back to parent Compress slice
+        for (const backKey of ['left', 'backspace', 'escape']) {
+            assertDeepEqual(
+                resolveRadialKeyAction({activeSliceIndex: 1, hoveredSubIndex: 0, busy: false}, backKey, slices),
+                {type: 'exit-submenu', sliceIndex: 1, subIndex: -1}
+            );
+        }
+
+        // Tooltip hints: keyboard focus on Compress shows both Enter default action and Right submenu hint
+        assertDeepEqual(
+            resolveRadialTooltip(slices[1], {hoveredSubIndex: -1, keyboardFocus: true}),
+            {text: 'Enter: Compress · → Options', isWarn: false}
+        );
+        // Mouse hover on Compress preserves existing pointer copy
+        assertDeepEqual(
+            resolveRadialTooltip(slices[1], {hoveredSubIndex: -1, keyboardFocus: false}),
+            {text: 'Move outward to choose format', isWarn: false}
+        );
+        // Keyboard focus on submenu-only slice shows keyboard hint
+        assertDeepEqual(
+            resolveRadialTooltip(slices[0], {hoveredSubIndex: -1, keyboardFocus: true}),
+            {text: 'Press → or Enter for options', isWarn: false}
+        );
+        // Keyboard focus inside submenu shows active sub-action label
+        assertDeepEqual(
+            resolveRadialTooltip(slices[1], {hoveredSubIndex: 1, keyboardFocus: true}),
+            {text: 'Compress → 50%', isWarn: false}
+        );
+        // Missing tool warning takes precedence
+        assertDeepEqual(
+            resolveRadialTooltip(slices[3], {hoveredSubIndex: -1, keyboardFocus: true}),
+            {text: 'Missing: zip or tar+zstd', isWarn: true}
+        );
+
+        // Verify radialMenuView wires enter-submenu and resolveRadialTooltip
+        const viewSrc = await readTextFile('extensions/file/ui/radialMenuView.js');
+        assert(viewSrc.includes("case 'enter-submenu':"), 'radialMenuView must handle enter-submenu action');
+        assert(viewSrc.includes('resolveRadialTooltip'), 'radialMenuView must delegate tooltip formatting to resolveRadialTooltip');
     });
 
     test('triggerService caches GSettings and nautilusScriptService uses owner-only 0o700 permissions', async () => {
