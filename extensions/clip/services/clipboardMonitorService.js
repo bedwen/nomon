@@ -22,7 +22,13 @@ import {
     formatPreviewText,
     preparePasteText,
 } from '../logic/clipClassifier.js';
-import {computeSimpleHash, MAX_MEMORY_IMAGE_BYTES} from '../logic/clipStore.js';
+import {
+    MAX_MEMORY_IMAGE_BYTES,
+    computeSimpleHash,
+    getImageExtensionForMime,
+    resolveImageMime,
+    selectSupportedImageMime,
+} from '../logic/clipStore.js';
 import {selectTextMimeCandidates, shouldIgnoreCapture} from '../logic/privacyFilter.js';
 
 let sharedAsyncPromise = null;
@@ -543,9 +549,10 @@ export class ClipboardMonitorService {
             return;
         }
 
-        // 1. Prefer PNG image payload if advertised
-        if (mimeTypes.includes('image/png')) {
-            const bytes = await this._getContentAsync('image/png', maxImageBytes);
+        // 1. Prefer supported image payload if advertised (PNG > JPEG > WebP)
+        const imageMime = selectSupportedImageMime(mimeTypes);
+        if (imageMime) {
+            const bytes = await this._getContentAsync(imageMime, maxImageBytes);
             if (isStale() || !bytes)
                 return;
             const size = bytes.get_size();
@@ -566,7 +573,8 @@ export class ClipboardMonitorService {
                 return;
             const id = generateItemId();
             const persistHistory = this._settings.get_boolean('persist-history');
-            const imageFile = persistHistory ? `${hash}.png` : null;
+            const ext = getImageExtensionForMime(imageMime);
+            const imageFile = persistHistory ? `${hash}${ext}` : null;
             if (persistHistory && !incognito) {
                 await this._storage.saveImageBytes(imageFile, bytes, this._cancellable);
                 if (isStale())
@@ -585,6 +593,7 @@ export class ClipboardMonitorService {
                 colorValue: null,
                 host: null,
                 imageFile,
+                imageMime,
                 imageBytes: persistHistory ? null : bytes,
                 imageWidth: 0,
                 imageHeight: 0,
@@ -709,8 +718,9 @@ export class ClipboardMonitorService {
             }
             if (this._tracker.disposed || !bytes)
                 return false;
+            const imageMime = resolveImageMime(item.imageMime, item.imageFile);
             this._ignoreNextOwnerChange = true;
-            this._clipboard.set_content(clipboardType, 'image/png', bytes);
+            this._clipboard.set_content(clipboardType, imageMime, bytes);
             return true;
         }
 

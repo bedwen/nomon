@@ -35,9 +35,11 @@ import {
     preparePasteText,
 } from '../extensions/clip/logic/clipClassifier.js';
 import {
+    DEFAULT_IMAGE_MIME,
     MAX_MEMORY_IMAGE_BYTES,
     MAX_PINNED_IMAGE_BYTES,
     MAX_PINNED_IMAGES,
+    SUPPORTED_IMAGE_MIME_TYPES,
     VALID_TABS,
     ClipSearchCache,
     addClipItem,
@@ -47,12 +49,16 @@ import {
     enforceImageMemoryBudget,
     filterClipItems,
     findOrphanImageFiles,
+    getImageExtensionForMime,
+    inferImageMimeFromFilename,
     isEditableClipKind,
     removeClipItem,
     resolveEmptyStateDetails,
     resolveEmptyStateMessage,
+    resolveImageMime,
     resolveNextTabIndex,
     resolveQuickSelectIndex,
+    selectSupportedImageMime,
     serializeHistory,
     togglePinItem,
     updateClipItemText,
@@ -108,6 +114,7 @@ import {
     VirtualPasteController,
     buildPasteKeySequence,
     formatAutoPasteStatus,
+    isNonQwertyLatinLayout,
     normalizeVirtualPasteError,
 } from '../extensions/clip/logic/virtualPaste.js';
 import {
@@ -995,8 +1002,16 @@ describe('Nomon Clip - virtualPaste (evdev keycodes, lifecycle cleanup, error su
             readTextFile('extensions/clip/schemas/org.gnome.shell.extensions.nomon-clip.gschema.xml'),
         ]);
 
-        assert(!serviceSrc.includes('notify_keyval'), 'virtualPasteService must not use layout-dependent notify_keyval');
+        assert(!serviceSrc.includes('notify_keyval'), 'virtualPasteService must not call notify_keyval directly');
         assert(serviceSrc.includes('VirtualPasteController'), 'virtualPasteService must delegate to VirtualPasteController');
+        assert(
+            serviceSrc.includes('Main.inputSourceManager?.currentSource?.xkbId'),
+            'virtualPasteService must inject active XKB layout provider'
+        );
+        assert(
+            serviceSrc.includes('keyvalV: Clutter.KEY_v'),
+            'virtualPasteService must inject Clutter.KEY_v keyval'
+        );
         assert(serviceSrc.includes('isObjectDisposed'), 'virtualPasteService must pass isObjectDisposed');
         assert(serviceSrc.includes('console.warn'), 'virtualPasteService must log warnings via console.warn');
 
@@ -1304,7 +1319,7 @@ describe('Nomon Clip - Storage Hardening, Bounded Capture & UX Polish', () => {
             'clipboardMonitorService must retain in-memory GLib.Bytes when persist-history is false'
         );
         assert(
-            monitorSrc.includes('const imageFile = persistHistory ? `${hash}.png` : null;'),
+            monitorSrc.includes('const imageFile = persistHistory ? `${hash}${ext}` : null;'),
             'clipboardMonitorService must avoid bogus imageFile paths when persist-history is false'
         );
         assert(
@@ -3483,5 +3498,454 @@ describe('Nomon Clip - Unified Keyboard Focus Cycle & Synchronous Search Flush',
         const firstFlushIdx = onKeyPressSrc.indexOf('this._flushPendingSearch();');
         assert(editGuardIdx !== -1 && firstFlushIdx !== -1 && editGuardIdx < firstFlushIdx,
             'Inline edit mode guard must precede all item shortcuts and search flushes');
+    });
+});
+
+describe('Nomon Clip - Layout-Aware Virtual Paste & Multi-MIME Images', () => {
+    const KEY_STATES = {RELEASED: 0, PRESSED: 1};
+    const KEYVAL_V = 0x0076;
+
+    function createManualTracker() {
+        let nextId = 1;
+        const timers = new Map();
+        const cleanups = [];
+        let disposed = false;
+
+        return {
+            get disposed() {
+                return disposed;
+            },
+            timeout(_ms, cb) {
+                if (disposed)
+                    return 0;
+                const id = nextId++;
+                timers.set(id, cb);
+                return id;
+            },
+            removeSource(id) {
+                return timers.delete(id);
+            },
+            addCleanup(fn) {
+                if (disposed) {
+                    fn();
+                    return;
+                }
+                cleanups.push(fn);
+            },
+            flushTimers() {
+                const entries = Array.from(timers.entries());
+                timers.clear();
+                for (const [, cb] of entries) {
+                    if (!disposed)
+                        cb();
+                }
+            },
+            dispose() {
+                if (disposed)
+                    return;
+                disposed = true;
+                timers.clear();
+                for (let i = cleanups.length - 1; i >= 0; i--)
+                    cleanups[i]();
+                cleanups.length = 0;
+            },
+        };
+    }
+
+    function createMockDevice({withKeyval = true} = {}) {
+        const keyCalls = [];
+        const keyvalCalls = [];
+        const device = {
+            get keyCalls() {
+                return keyCalls;
+            },
+            get keyvalCalls() {
+                return keyvalCalls;
+            },
+            notify_key(timeUs, keycode, state) {
+                keyCalls.push({timeUs, keycode, state});
+            },
+            run_dispose() {},
+        };
+        if (withKeyval) {
+            device.notify_keyval = (timeUs, keyval, state) => {
+                keyvalCalls.push({timeUs, keyval, state});
+            };
+        }
+        return device;
+    }
+
+    test('isNonQwertyLatinLayout classifies non-QWERTY Latin layouts while preserving physical keycodes for QWERTY and non-Latin scripts', () => {
+        // Non-QWERTY Latin layouts that relocate 'v'
+        for (const id of [
+            'tr+f',
+            'TR+F',
+            'tr+f_alt',
+            'us+dvorak',
+            'us+dvorak-intl',
+            'us+dvp',
+            'gb+dvorak',
+            'us+workman',
+            'us+workman-intl',
+            'fr+bepo',
+            'fr+bepo_latin9',
+            'de+neo',
+            'de+neo_base',
+            'dvorak',
+            'workman',
+            'bepo',
+            'neo',
+        ]) {
+            assertEqual(isNonQwertyLatinLayout(id), true, `Expected ${id} to be classified as non-QWERTY Latin`);
+        }
+
+        // QWERTY / QWERTZ / AZERTY / Colemak / Cyrillic / Greek / Arabic / unknown
+        for (const id of [
+            'us',
+            'us+intl',
+            'us+colemak',
+            'tr',
+            'tr+q',
+            'de',
+            'de+neo_qwerty',
+            'fr',
+            'gb',
+            'ru',
+            'ru+phonetic',
+            'ua',
+            'bg',
+            'gr',
+            'ara',
+            'il',
+            'unknown',
+            '',
+            '   ',
+            null,
+            undefined,
+        ]) {
+            assertEqual(isNonQwertyLatinLayout(id), false, `Expected ${String(id)} to keep physical EVDEV_KEY_V`);
+        }
+    });
+
+    test('buildPasteKeySequence emits keyval for v only when useKeyval and valid keyvalV are set', () => {
+        const keyvalSeq = buildPasteKeySequence(100000, {
+            useShift: true,
+            useKeyval: true,
+            keyvalV: KEYVAL_V,
+        });
+        assertDeepEqual(keyvalSeq, [
+            {timeUs: 100000, keycode: EVDEV_KEY_LEFTCTRL, pressed: true},
+            {timeUs: 105000, keycode: EVDEV_KEY_LEFTSHIFT, pressed: true},
+            {timeUs: 110000, keyval: KEYVAL_V, pressed: true},
+            {timeUs: 115000, keyval: KEYVAL_V, pressed: false},
+            {timeUs: 120000, keycode: EVDEV_KEY_LEFTSHIFT, pressed: false},
+            {timeUs: 125000, keycode: EVDEV_KEY_LEFTCTRL, pressed: false},
+        ]);
+
+        // Missing or invalid keyvalV falls back to physical EVDEV_KEY_V
+        const fallbackSeq = buildPasteKeySequence(100000, {
+            useShift: false,
+            useKeyval: true,
+            keyvalV: null,
+        });
+        assertDeepEqual(fallbackSeq, [
+            {timeUs: 100000, keycode: EVDEV_KEY_LEFTCTRL, pressed: true},
+            {timeUs: 110000, keycode: EVDEV_KEY_V, pressed: true},
+            {timeUs: 115000, keycode: EVDEV_KEY_V, pressed: false},
+            {timeUs: 125000, keycode: EVDEV_KEY_LEFTCTRL, pressed: false},
+        ]);
+    });
+
+    test('VirtualPasteController adapts between notify_key and notify_keyval based on active XKB layout and falls back safely', () => {
+        const tracker = createManualTracker();
+        let activeLayout = 'us';
+        let activeWmClass = 'org.gnome.TextEditor';
+        let device = createMockDevice({withKeyval: true});
+
+        const controller = new VirtualPasteController({
+            tracker,
+            getSeat: () => ({create_virtual_device: () => device}),
+            getMonotonicTimeUs: () => 500000,
+            getFocusWmClass: () => activeWmClass,
+            getActiveXkbLayout: () => activeLayout,
+            keyvalV: KEYVAL_V,
+            isObjectDisposed: () => false,
+            keyDeviceType: 1,
+            keyStates: KEY_STATES,
+            isTerminalWmClass,
+        });
+
+        // 1. QWERTY ('us') and Cyrillic ('ru') use physical EVDEV_KEY_V via notify_key
+        for (const layout of ['us', 'ru', 'gr', 'ara']) {
+            device.keyCalls.length = 0;
+            device.keyvalCalls.length = 0;
+            activeLayout = layout;
+            controller.schedulePaste();
+            tracker.flushTimers();
+
+            assertEqual(device.keyvalCalls.length, 0, `${layout} must not invoke notify_keyval`);
+            assertDeepEqual(device.keyCalls, [
+                {timeUs: 500000, keycode: EVDEV_KEY_LEFTCTRL, state: 1},
+                {timeUs: 510000, keycode: EVDEV_KEY_V, state: 1},
+                {timeUs: 515000, keycode: EVDEV_KEY_V, state: 0},
+                {timeUs: 525000, keycode: EVDEV_KEY_LEFTCTRL, state: 0},
+            ]);
+        }
+
+        // 2. Non-QWERTY Latin layouts use notify_key for modifiers and notify_keyval for 'v'
+        for (const layout of ['tr+f', 'us+dvorak', 'us+workman', 'fr+bepo', 'de+neo']) {
+            device.keyCalls.length = 0;
+            device.keyvalCalls.length = 0;
+            activeLayout = layout;
+            activeWmClass = 'org.gnome.TextEditor';
+            controller.schedulePaste();
+            tracker.flushTimers();
+
+            assertDeepEqual(device.keyCalls, [
+                {timeUs: 500000, keycode: EVDEV_KEY_LEFTCTRL, state: 1},
+                {timeUs: 525000, keycode: EVDEV_KEY_LEFTCTRL, state: 0},
+            ], `${layout} must keep notify_key for Ctrl`);
+            assertDeepEqual(device.keyvalCalls, [
+                {timeUs: 510000, keyval: KEYVAL_V, state: 1},
+                {timeUs: 515000, keyval: KEYVAL_V, state: 0},
+            ], `${layout} must send notify_keyval for v`);
+        }
+
+        // 3. Terminal window on Turkish F sends Ctrl+Shift via notify_key and v via notify_keyval
+        device.keyCalls.length = 0;
+        device.keyvalCalls.length = 0;
+        activeLayout = 'tr+f';
+        activeWmClass = 'Ptyxis';
+        controller.schedulePaste();
+        tracker.flushTimers();
+
+        assertDeepEqual(device.keyCalls, [
+            {timeUs: 500000, keycode: EVDEV_KEY_LEFTCTRL, state: 1},
+            {timeUs: 505000, keycode: EVDEV_KEY_LEFTSHIFT, state: 1},
+            {timeUs: 520000, keycode: EVDEV_KEY_LEFTSHIFT, state: 0},
+            {timeUs: 525000, keycode: EVDEV_KEY_LEFTCTRL, state: 0},
+        ]);
+        assertDeepEqual(device.keyvalCalls, [
+            {timeUs: 510000, keyval: KEYVAL_V, state: 1},
+            {timeUs: 515000, keyval: KEYVAL_V, state: 0},
+        ]);
+
+        // 4. Fallback to EVDEV_KEY_V when device.notify_keyval is unavailable
+        controller.releaseDevice();
+        device = createMockDevice({withKeyval: false});
+        activeWmClass = 'org.gnome.TextEditor';
+        activeLayout = 'us+dvorak';
+        controller.schedulePaste();
+        tracker.flushTimers();
+
+        assertDeepEqual(device.keyCalls, [
+            {timeUs: 500000, keycode: EVDEV_KEY_LEFTCTRL, state: 1},
+            {timeUs: 510000, keycode: EVDEV_KEY_V, state: 1},
+            {timeUs: 515000, keycode: EVDEV_KEY_V, state: 0},
+            {timeUs: 525000, keycode: EVDEV_KEY_LEFTCTRL, state: 0},
+        ]);
+
+        // 5. Fallback to EVDEV_KEY_V when getActiveXkbLayout throws
+        const throwingTracker = createManualTracker();
+        const throwingDevice = createMockDevice({withKeyval: true});
+        const throwingController = new VirtualPasteController({
+            tracker: throwingTracker,
+            getSeat: () => ({create_virtual_device: () => throwingDevice}),
+            getMonotonicTimeUs: () => 500000,
+            getFocusWmClass: () => 'org.gnome.TextEditor',
+            getActiveXkbLayout: () => {
+                throw new Error('inputSourceManager unavailable');
+            },
+            keyvalV: KEYVAL_V,
+            isObjectDisposed: () => false,
+            keyDeviceType: 1,
+            keyStates: KEY_STATES,
+            isTerminalWmClass,
+        });
+        throwingController.schedulePaste();
+        throwingTracker.flushTimers();
+        assertEqual(throwingDevice.keyvalCalls.length, 0);
+        assertEqual(throwingDevice.keyCalls.length, 4);
+
+        tracker.dispose();
+        throwingTracker.dispose();
+    });
+
+    test('clipStore image MIME helpers prioritize PNG > JPEG > WebP, map extensions, and round-trip history', () => {
+        assertDeepEqual(SUPPORTED_IMAGE_MIME_TYPES, ['image/png', 'image/jpeg', 'image/webp']);
+        assertEqual(DEFAULT_IMAGE_MIME, 'image/png');
+
+        assertEqual(selectSupportedImageMime(['image/webp', 'image/jpeg', 'image/png']), 'image/png');
+        assertEqual(selectSupportedImageMime(['image/webp', 'IMAGE/JPEG']), 'image/jpeg');
+        assertEqual(selectSupportedImageMime(['text/plain', 'image/webp']), 'image/webp');
+        assertEqual(selectSupportedImageMime(['text/plain', 'image/gif']), null);
+        assertEqual(selectSupportedImageMime(null), null);
+
+        assertEqual(getImageExtensionForMime('image/png'), '.png');
+        assertEqual(getImageExtensionForMime('image/jpeg'), '.jpg');
+        assertEqual(getImageExtensionForMime('image/webp'), '.webp');
+        assertEqual(getImageExtensionForMime('image/unknown'), '.png');
+
+        assertEqual(inferImageMimeFromFilename('abc.png'), 'image/png');
+        assertEqual(inferImageMimeFromFilename('abc.jpg'), 'image/jpeg');
+        assertEqual(inferImageMimeFromFilename('abc.JPEG'), 'image/jpeg');
+        assertEqual(inferImageMimeFromFilename('abc.webp'), 'image/webp');
+        assertEqual(inferImageMimeFromFilename('notes.txt'), null);
+
+        assertEqual(resolveImageMime('image/webp', 'abc.png'), 'image/webp');
+        assertEqual(resolveImageMime('invalid/type', 'abc.jpg'), 'image/jpeg');
+        assertEqual(resolveImageMime(null, 'abc.jpeg'), 'image/jpeg');
+        assertEqual(resolveImageMime(undefined, 'abc.webp'), 'image/webp');
+        assertEqual(resolveImageMime(null, null), 'image/png');
+
+        // deserializeHistory round-trips image/jpeg, image/webp, and legacy entries
+        const raw = serializeHistory([
+            {id: 'img-jpg', kind: 'image', hash: 'h-jpg', imageFile: 'h-jpg.jpg', imageMime: 'image/jpeg'},
+            {id: 'img-webp', kind: 'image', hash: 'h-webp', imageFile: 'h-webp.webp', imageMime: 'image/webp'},
+            {id: 'img-legacy-jpg', kind: 'image', hash: 'h-ljpg', imageFile: 'h-ljpg.jpeg'},
+            {id: 'img-legacy-default', kind: 'image', hash: 'h-ldef', imageFile: null},
+            {id: 'img-bad-mime', kind: 'image', hash: 'h-bad', imageFile: 'h-bad.webp', imageMime: 'text/html'},
+            {id: 'txt-1', kind: 'text', text: 'hello', hash: 'h-txt'},
+        ]);
+        const loaded = deserializeHistory(raw);
+        assertEqual(loaded.length, 6);
+        assertEqual(loaded.find(i => i.id === 'img-jpg').imageMime, 'image/jpeg');
+        assertEqual(loaded.find(i => i.id === 'img-webp').imageMime, 'image/webp');
+        assertEqual(loaded.find(i => i.id === 'img-legacy-jpg').imageMime, 'image/jpeg');
+        assertEqual(loaded.find(i => i.id === 'img-legacy-default').imageMime, 'image/png');
+        assertEqual(loaded.find(i => i.id === 'img-bad-mime').imageMime, 'image/webp');
+        assertEqual(loaded.find(i => i.id === 'txt-1').imageMime, null);
+    });
+
+    test('findOrphanImageFiles cleans up unreferenced .png, .jpg, .jpeg, and .webp files while skipping active and unsafe entries', () => {
+        const activeItems = [
+            {id: '1', kind: 'image', imageFile: 'keep.png'},
+            {id: '2', kind: 'image', imageFile: 'keep.jpg'},
+            {id: '3', kind: 'image', imageFile: 'keep.webp'},
+        ];
+        const disk = [
+            'keep.png',
+            'keep.jpg',
+            'keep.webp',
+            'stale.png',
+            'stale.jpg',
+            'stale.jpeg',
+            'stale.webp',
+            'notes.txt',
+            'history.json',
+            '../escape.jpg',
+            'sub/nested.webp',
+            'bad\0name.jpeg',
+        ];
+        assertDeepEqual(
+            findOrphanImageFiles(disk, activeItems),
+            ['stale.jpeg', 'stale.jpg', 'stale.png', 'stale.webp']
+        );
+    });
+
+    test('ClipboardMonitorService captures and restores JPEG and WebP images with matching extensions and MIME types', async () => {
+        const {ClipboardMonitorService} = await import('../extensions/clip/services/clipboardMonitorService.js');
+        const tracker = new ResourceTracker();
+
+        const jpegPayload = new GLib.Bytes(new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]));
+        const webpPayload = new GLib.Bytes(new Uint8Array([0x52, 0x49, 0x46, 0x46, 5, 6, 7, 8]));
+        const pngPayload = new GLib.Bytes(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 9, 10, 11, 12]));
+
+        const captured = [];
+        const savedFiles = [];
+        const setContentCalls = [];
+        let advertisedMimes = [];
+        let currentPayload = null;
+
+        const fakeSettings = {
+            get_boolean(key) {
+                if (key === 'persist-history')
+                    return true;
+                return false;
+            },
+            get_strv() {
+                return [];
+            },
+            get_int(key) {
+                if (key === 'max-image-bytes')
+                    return 10 * 1024 * 1024;
+                return 256 * 1024;
+            },
+        };
+
+        const fakeStorage = {
+            async saveImageBytes(filename, bytes) {
+                savedFiles.push({filename, size: bytes.get_size()});
+                return filename;
+            },
+            async loadImageBytes(filename) {
+                if (filename.endsWith('.jpg') || filename.endsWith('.jpeg'))
+                    return jpegPayload;
+                if (filename.endsWith('.webp'))
+                    return webpPayload;
+                return pngPayload;
+            },
+        };
+
+        const fakeClipboard = {
+            get_mimetypes() {
+                return advertisedMimes;
+            },
+            set_content(type, mime, bytes) {
+                setContentCalls.push({type, mime, size: bytes.get_size()});
+            },
+        };
+
+        const service = new ClipboardMonitorService(tracker, fakeSettings, fakeStorage, {
+            onItemCaptured: item => captured.push(item),
+            clipboard: fakeClipboard,
+        });
+        service._getMimeTypes = () => advertisedMimes;
+        service._getContentAsync = async () => currentPayload;
+
+        // 1. Capture JPEG-only clipboard payload
+        advertisedMimes = ['image/jpeg'];
+        currentPayload = jpegPayload;
+        await service._captureCurrentClipboard(service._captureSeq);
+
+        assertEqual(captured.length, 1);
+        assertEqual(captured[0].kind, 'image');
+        assertEqual(captured[0].imageMime, 'image/jpeg');
+        assert(captured[0].imageFile.endsWith('.jpg'), 'JPEG image must persist with .jpg extension');
+        assertEqual(savedFiles[0].filename, captured[0].imageFile);
+
+        // 2. Capture WebP-only clipboard payload
+        advertisedMimes = ['image/webp'];
+        currentPayload = webpPayload;
+        await service._captureCurrentClipboard(service._captureSeq);
+
+        assertEqual(captured.length, 2);
+        assertEqual(captured[1].kind, 'image');
+        assertEqual(captured[1].imageMime, 'image/webp');
+        assert(captured[1].imageFile.endsWith('.webp'), 'WebP image must persist with .webp extension');
+        assertEqual(savedFiles[1].filename, captured[1].imageFile);
+
+        // 3. Restore JPEG, WebP, and legacy extension-only image items with matching MIME types
+        assertEqual(await service.restoreToClipboard(captured[0]), true);
+        assertEqual(setContentCalls[0].mime, 'image/jpeg');
+
+        assertEqual(await service.restoreToClipboard(captured[1]), true);
+        assertEqual(setContentCalls[1].mime, 'image/webp');
+
+        assertEqual(await service.restoreToClipboard({
+            id: 'legacy-webp',
+            kind: 'image',
+            imageFile: 'legacy.webp',
+        }), true);
+        assertEqual(setContentCalls[2].mime, 'image/webp');
+
+        assertEqual(await service.restoreToClipboard({
+            id: 'legacy-png',
+            kind: 'image',
+            imageFile: 'legacy.png',
+        }), true);
+        assertEqual(setContentCalls[3].mime, 'image/png');
+
+        tracker.dispose();
     });
 });
