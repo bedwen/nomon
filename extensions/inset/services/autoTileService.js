@@ -35,6 +35,7 @@ import {
     listLeafIds,
     promoteLeafToPrimary,
     reconcileTree,
+    remapWorkspaceTreesOnRemoval,
     removeLeaf,
     resizeLeafByEdges,
     resolveBspDropTarget,
@@ -338,11 +339,16 @@ export class AutoTileService {
                 if (this.isEnabled())
                     this.scheduleRelayout();
             });
-            scope.connect(this._workspaceManager, 'workspace-removed', () => {
+            scope.connect(this._workspaceManager, 'workspace-removed', (_workspaceManager, removedIndex) => {
                 this._dragSession?.invalidate();
                 this._cancelBspResize();
-                this._trees.clear();
-                this._zoomedWindowIds.clear();
+                if (Number.isInteger(removedIndex) && removedIndex >= 0) {
+                    this._trees = remapWorkspaceTreesOnRemoval(this._trees, removedIndex);
+                    this._zoomedWindowIds = remapWorkspaceTreesOnRemoval(this._zoomedWindowIds, removedIndex);
+                } else {
+                    this._trees.clear();
+                    this._zoomedWindowIds.clear();
+                }
                 if (this.isEnabled())
                     this.scheduleRelayout();
             });

@@ -243,6 +243,45 @@ function sanitizeWorkArea(workArea) {
 }
 
 /**
+ * Resolves the top panel's reserved logical height in pixels.
+ *
+ * When valid `monitor` and `workArea` coordinates are available, computes
+ * `topStrut = workArea.y - monitor.y`:
+ * - If `topStrut <= 0` (e.g. bottom or side panel layouts with zero top strut),
+ *   returns `0` directly without falling back to `panelBox.height` or default.
+ * - Otherwise returns `Math.round(topStrut / safeScale)`.
+ *
+ * Only falls back to a visible, top-aligned `panelBox.height` or
+ * `DEFAULT_TOP_PANEL_HEIGHT_PX` when `monitor` or `workArea` cannot be read.
+ */
+export function resolveTopPanelLogicalHeight({
+    monitor = null,
+    workArea = null,
+    panelBox = null,
+    scaleFactor = 1,
+} = {}) {
+    const safeScale = sanitizeScaleFactor(scaleFactor);
+    const hasMonitorY = Boolean(monitor && typeof monitor === 'object' && Number.isFinite(monitor.y));
+    const hasWorkAreaY = Boolean(workArea && typeof workArea === 'object' && Number.isFinite(workArea.y));
+
+    if (hasMonitorY && hasWorkAreaY) {
+        const topStrut = workArea.y - monitor.y;
+        if (topStrut <= 0)
+            return 0;
+        return Math.round(topStrut / safeScale);
+    }
+
+    if (panelBox && typeof panelBox === 'object' && panelBox.visible !== false) {
+        const referenceTop = hasMonitorY ? monitor.y : 0;
+        const isTopAligned = !Number.isFinite(panelBox.y) || panelBox.y <= referenceTop + 1;
+        if (isTopAligned && Number.isFinite(panelBox.height) && panelBox.height > 0)
+            return Math.round(panelBox.height / safeScale);
+    }
+
+    return DEFAULT_TOP_PANEL_HEIGHT_PX;
+}
+
+/**
  * Computes Nomon Island's vertical clearance from its layout settings.
  *
  * - Floating default (`hideTopPanel = true`, `topHuggingMode = false`,
@@ -550,6 +589,57 @@ export function computeFallbackRestoreRect(
     const height = Math.min(safeArea.height, Math.max(safeMinH, Math.round(safeArea.height * safeRatio)));
     const x = Math.round(safeArea.x + (safeArea.width - width) / 2);
     const y = Math.round(safeArea.y + (safeArea.height - height) / 2);
+
+    return {x, y, width, height};
+}
+
+/**
+ * Clamps a window rectangle strictly inside `workArea`, constraining width and
+ * height to `[minWidth..workArea.width]` and `[minHeight..workArea.height]`
+ * (bounded by `workArea` dimensions).
+ *
+ * When a valid `sourceWorkArea` is provided, preserves the rectangle's relative
+ * offset from `sourceWorkArea` before clamping `x` and `y` inside `workArea`.
+ * Returns `null` if `rect` or `workArea` is invalid.
+ */
+export function clampRectToWorkArea(
+    rect,
+    workArea,
+    {
+        sourceWorkArea = null,
+        minWidth = MIN_WINDOW_WIDTH,
+        minHeight = MIN_WINDOW_HEIGHT,
+    } = {}
+) {
+    const safeArea = sanitizeWorkArea(workArea);
+    const safeRect = sanitizeWorkArea(rect);
+    if (!safeArea || !safeRect)
+        return null;
+
+    const safeMinW = Math.min(
+        safeArea.width,
+        Math.max(1, Math.round(Number.isFinite(minWidth) ? minWidth : MIN_WINDOW_WIDTH))
+    );
+    const safeMinH = Math.min(
+        safeArea.height,
+        Math.max(1, Math.round(Number.isFinite(minHeight) ? minHeight : MIN_WINDOW_HEIGHT))
+    );
+
+    const width = clamp(safeRect.width, safeMinW, safeArea.width);
+    const height = clamp(safeRect.height, safeMinH, safeArea.height);
+
+    const safeSource = sanitizeWorkArea(sourceWorkArea);
+    const candidateX = safeSource
+        ? safeArea.x + (safeRect.x - safeSource.x)
+        : safeRect.x;
+    const candidateY = safeSource
+        ? safeArea.y + (safeRect.y - safeSource.y)
+        : safeRect.y;
+
+    const maxX = safeArea.x + safeArea.width - width;
+    const maxY = safeArea.y + safeArea.height - height;
+    const x = clamp(candidateX, safeArea.x, maxX);
+    const y = clamp(candidateY, safeArea.y, maxY);
 
     return {x, y, width, height};
 }

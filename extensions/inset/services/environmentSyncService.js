@@ -26,6 +26,7 @@ import {
     computeDockClearance,
     computeIslandClearance,
     resolveDockPreferredMonitor,
+    resolveTopPanelLogicalHeight,
 } from '../logic/insetGeometry.js';
 import {getMonitorScale} from './insetWindowUtils.js';
 
@@ -264,26 +265,33 @@ export class EnvironmentSyncService {
             stageScaleFactor: this._readStageScaleFactor(),
         });
 
+        let workArea = null;
         try {
-            const workArea = Main.layoutManager?.getWorkAreaForMonitor?.(primaryIndex);
-            if (workArea && monitor && Number.isFinite(workArea.y) && Number.isFinite(monitor.y)) {
-                const topStrut = workArea.y - monitor.y;
-                if (topStrut > 0)
-                    return Math.round(topStrut / scaleFactor);
+            workArea = Main.layoutManager?.getWorkAreaForMonitor?.(primaryIndex) ?? null;
+        } catch {
+            workArea = null;
+        }
+
+        let panelBox = null;
+        try {
+            const rawPanelBox = Main.layoutManager?.panelBox ?? null;
+            if (rawPanelBox) {
+                panelBox = {
+                    y: rawPanelBox.y,
+                    height: rawPanelBox.height,
+                    visible: rawPanelBox.visible,
+                };
             }
         } catch {
-            // Fall through to panelBox / default height
+            panelBox = null;
         }
 
-        try {
-            const panelHeight = Main.layoutManager?.panelBox?.height;
-            if (Number.isFinite(panelHeight) && panelHeight > 0)
-                return Math.round(panelHeight / scaleFactor);
-        } catch {
-            // Fall through to default height
-        }
-
-        return DEFAULT_TOP_PANEL_HEIGHT_PX;
+        return resolveTopPanelLogicalHeight({
+            monitor,
+            workArea,
+            panelBox,
+            scaleFactor,
+        });
     }
 
     /**
