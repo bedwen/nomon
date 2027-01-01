@@ -9,7 +9,14 @@
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {formatPillItemsSummary} from '../../logic/pillCustomizationModel.js';
+import {
+    DEFAULT_PILL_ITEMS,
+    MAX_PILL_ITEMS,
+    addPillItem,
+    formatPillItemsSummary,
+    removePillItem,
+    sanitizePillItems,
+} from '../../logic/pillCustomizationModel.js';
 import {setButtonAccessibleLabel} from '../uiHelpers.js';
 import {
     bindComboRow,
@@ -19,6 +26,7 @@ import {
     createIntSpinRow,
     createShortcutRecorderRow,
     createUnavailableSettingsPage,
+    hasSchemaKey,
     safeGetBoolean,
     safeGetDouble,
     safeGetString,
@@ -97,6 +105,57 @@ function animationValueToDisplay(value) {
 function animationDisplayToValue(speed) {
     const numeric = Number.isFinite(speed) ? speed : 1.0;
     return +(1 / Math.max(0.5, Math.min(2.0, numeric))).toFixed(2);
+}
+
+function syncPillItemForToggle(settings, itemId, key, enabled, insertIndex) {
+    if (!hasSchemaKey(settings, 'pill-items') || typeof settings.set_strv !== 'function')
+        return;
+
+    const currentItems = sanitizePillItems(safeGetStrv(settings, 'pill-items', DEFAULT_PILL_ITEMS));
+    if (enabled) {
+        if (currentItems.includes(itemId))
+            return;
+        if (currentItems.length >= MAX_PILL_ITEMS) {
+            if (typeof settings.set_boolean === 'function') {
+                try {
+                    settings.set_boolean(key, false);
+                } catch {
+                    // Read-only or invalid key
+                }
+            }
+            return;
+        }
+        const nextItems = insertIndex === 0
+            ? sanitizePillItems([itemId, ...currentItems])
+            : addPillItem(currentItems, itemId).items;
+        try {
+            settings.set_strv('pill-items', nextItems);
+        } catch {
+            // Read-only or invalid key
+        }
+        return;
+    }
+
+    if (!currentItems.includes(itemId))
+        return;
+
+    const removed = removePillItem(currentItems, itemId);
+    if (!removed.changed) {
+        if (typeof settings.set_boolean === 'function') {
+            try {
+                settings.set_boolean(key, true);
+            } catch {
+                // Read-only or invalid key
+            }
+        }
+        return;
+    }
+
+    try {
+        settings.set_strv('pill-items', removed.items);
+    } catch {
+        // Read-only or invalid key
+    }
 }
 
 /**
@@ -492,6 +551,30 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
         });
     }
 
+    let pillToggleReady = false;
+    let syncingPillToggle = false;
+    const syncToggleToPillItems = (itemId, key, active, insertIndex) => {
+        if (!pillToggleReady || syncingPillToggle)
+            return;
+        syncingPillToggle = true;
+        try {
+            syncPillItemForToggle(settings, itemId, key, Boolean(active), insertIndex);
+        } finally {
+            syncingPillToggle = false;
+        }
+    };
+
+    modulesGroup.add(createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'show-workspace-indicator',
+        title: 'Show Workspace Indicator',
+        subtitle: 'Display the active workspace indicator inside the compact pill.',
+        onChanged: active => {
+            syncToggleToPillItems('workspace', 'show-workspace-indicator', active, 0);
+        },
+    }));
+
     const workspaceStyleRow = new Adw.ComboRow({
         title: 'Workspace Indicator Style',
         subtitle: 'Display workspaces as dots or numbered indicators.',
@@ -499,6 +582,18 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
     });
     bindComboRow(tracker, workspaceStyleRow, settings, 'workspace-indicator-style', WORKSPACE_INDICATOR_STYLE_OPTIONS);
     modulesGroup.add(workspaceStyleRow);
+
+    modulesGroup.add(createBoundSwitchRow({
+        tracker,
+        settings,
+        key: 'show-system-stats',
+        title: 'Show System Stats',
+        subtitle: 'Display live CPU and memory usage inside the compact pill.',
+        onChanged: active => {
+            syncToggleToPillItems('stats', 'show-system-stats', active, -1);
+        },
+    }));
+    pillToggleReady = true;
 
     modulesGroup.add(createBoundSwitchRow({
         tracker,
