@@ -880,6 +880,26 @@ describe('6. Per-Application Audio Mixer - Integration & UI Contracts', () => {
         // QuickControlsSectionView UI drawer, mutual exclusion, syncing guard, and height accounting
         assert(quickCtrlSrc.includes('this._appMixerToggleBtn'), 'QuickControlsSectionView must define _appMixerToggleBtn');
         assert(quickCtrlSrc.includes('this._appMixerDrawer'), 'QuickControlsSectionView must define _appMixerDrawer');
+        assert(
+            quickCtrlSrc.includes("style_class: 'nomon-island-ctrl-btn nomon-island-quick-side-btn nomon-island-app-mixer-toggle-btn'") &&
+            quickCtrlSrc.includes('child: this._appMixerToggleIcon'),
+            'QuickControlsSectionView must render _appMixerToggleBtn with a single icon child and matching side-button classes'
+        );
+        const appMixerToggleCssMatch = cssSrc.match(/\.nomon-island-app-mixer-toggle-btn\s*\{([^}]*)\}/);
+        assert(appMixerToggleCssMatch !== null, 'stylesheet.css must define .nomon-island-app-mixer-toggle-btn block');
+        assert(
+            appMixerToggleCssMatch[1].includes('min-width: 16px;') &&
+            appMixerToggleCssMatch[1].includes('min-height: 16px;') &&
+            appMixerToggleCssMatch[1].includes('padding: 6px;'),
+            '.nomon-island-app-mixer-toggle-btn must match .nomon-island-quick-side-btn sizing (16px + 6px padding = 28px)'
+        );
+        const appMixerIconCssMatch = cssSrc.match(/\.nomon-island-app-mixer-toggle-icon\s*\{([^}]*)\}/);
+        assert(
+            appMixerIconCssMatch !== null && appMixerIconCssMatch[1].includes('icon-size: 15px;'),
+            '.nomon-island-app-mixer-toggle-icon must match .nomon-island-quick-icon size (15px)'
+        );
+        const panDownCount = (quickCtrlSrc.match(/icon_name:\s*'pan-down-symbolic'/g) || []).length;
+        assertEqual(panDownCount, 1, 'QuickControlsSectionView must render only a single pan-down-symbolic icon (for output switcher)');
         assert(quickCtrlSrc.includes('this._syncingAppStreamIds'), 'QuickControlsSectionView must guard slider feedback loops with _syncingAppStreamIds');
         assert(quickCtrlSrc.includes('_syncAppMixerRowsInPlace()'), 'QuickControlsSectionView must update app mixer rows in place on volume/mute changes');
         assert(quickCtrlSrc.includes('buildAppStreamStructureKey('), 'QuickControlsSectionView must rebuild rows only when stream structure changes');
