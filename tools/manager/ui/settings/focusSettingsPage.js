@@ -307,7 +307,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
     // 5. Keyboard Shortcut
     const shortcutGroup = new Adw.PreferencesGroup({
         title: 'Keyboard Shortcut',
-        description: 'Click the shortcut button to record a new key combination (Esc cancels, Backspace clears).',
+        description: 'Use Set, Reset, or Clear to configure the global Focus shortcut.',
     });
     shortcutGroup.add(createShortcutRecorderRow({
         tracker,
@@ -316,6 +316,7 @@ export function buildFocusSettingsPage({extension, settings, tracker, callbacks 
         settings,
         key: 'toggle-focus-shortcut',
         defaultBinding: '<Super><Alt>f',
+        excludeSchemaId: 'org.gnome.shell.extensions.nomon-focus',
         onShortcutChanged: callbacks?.onShortcutChanged ?? null,
     }));
     page.add(shortcutGroup);

@@ -298,6 +298,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         settings,
         key: 'toggle-touchpad-shortcut',
         defaultBinding: '<Super>z',
+        excludeSchemaId: 'org.gnome.shell.extensions.nomon-touchpad',
         onShortcutChanged: callbacks?.onShortcutChanged ?? null,
     }));
 

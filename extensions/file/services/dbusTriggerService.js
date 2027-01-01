@@ -78,6 +78,10 @@ const DBUS_INTERFACE_XML = `
       <arg type="as" direction="in" name="uris"/>
       <arg type="s" direction="in" name="optionsJson"/>
     </method>
+    <method name="OpenForUrisWithStatus">
+      <arg type="as" direction="in" name="uris"/>
+      <arg type="s" direction="out" name="resultJson"/>
+    </method>
     <method name="Close"/>
   </interface>
 </node>
@@ -180,6 +184,56 @@ export class DbusTriggerService {
         } catch {
             // Invocation already settled
         }
+    }
+
+    OpenForUrisWithStatusAsync([uris], invocation) {
+        const settle = payload => {
+            try {
+                const json = JSON.stringify(payload);
+                invocation?.return_value?.(new GLib.Variant('(s)', [json]));
+            } catch {
+                // Invocation already settled
+            }
+        };
+
+        const now = typeof this._nowFn === 'function'
+            ? this._nowFn()
+            : Math.floor(GLib.get_monotonic_time() / 1000);
+        const cooldownMs = typeof this._cooldownMs === 'number'
+            ? this._cooldownMs
+            : OPEN_FOR_URIS_COOLDOWN_MS;
+        const lastOpenAtMs = typeof this._lastOpenAtMs === 'number'
+            ? this._lastOpenAtMs
+            : -Infinity;
+        if (cooldownMs > 0 && (now - lastOpenAtMs) < cooldownMs) {
+            settle({ok: false, reason: 'cooldown'});
+            return;
+        }
+
+        const safeUris = sanitizeDbusUris(uris);
+        if (safeUris.length === 0) {
+            settle({ok: false, reason: 'no-files'});
+            return;
+        }
+
+        this._lastOpenAtMs = now;
+        Promise.resolve(this._onOpenForUris?.(safeUris, {
+            stageBackToShelf: false,
+            suppressEmptyNotification: true,
+        }))
+            .then(result => {
+                if (result && typeof result === 'object' && typeof result.ok === 'boolean') {
+                    settle({
+                        ok: result.ok,
+                        reason: typeof result.reason === 'string' ? result.reason : '',
+                    });
+                } else {
+                    settle({ok: true, reason: ''});
+                }
+            })
+            .catch(() => {
+                settle({ok: false, reason: 'file-unavailable'});
+            });
     }
 
     Close() {

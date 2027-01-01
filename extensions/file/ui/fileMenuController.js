@@ -118,11 +118,17 @@ export class FileMenuController {
             ? [pointerX, pointerY]
             : global.get_pointer();
 
+        if (!Array.isArray(uris) || uris.length === 0)
+            return {ok: false, reason: 'no-files'};
+
         this._pendingOptions = {
             stageBackToShelf: Boolean(options?.stageBackToShelf),
         };
         const filePaths = await this._deps.resolveUris(uris);
-        await this.openForFiles(filePaths, px, py);
+        return this.openForFiles(filePaths, px, py, {
+            source: 'dbus',
+            suppressEmptyNotification: Boolean(options?.suppressEmptyNotification),
+        });
     }
 
     _cancelActiveOperation() {
@@ -149,16 +155,24 @@ export class FileMenuController {
         this._deps.onNotify?.(message);
     }
 
-    async openForFiles(filePaths, pointerX, pointerY) {
+    async openForFiles(filePaths, pointerX, pointerY, options = {}) {
         if (this._tracker.disposed)
-            return;
+            return {ok: false, reason: 'disposed'};
+
+        const source = options?.source ?? 'clipboard';
+        const suppressEmptyNotification = Boolean(options?.suppressEmptyNotification);
 
         this._dropCapsule.hide();
         const files = Array.isArray(filePaths) ? filePaths.filter(Boolean) : [];
         if (files.length === 0) {
             this.close();
-            this._deps.onNotify?.('Copy one or more files first, or drag them onto the drop capsule.');
-            return;
+            if (!suppressEmptyNotification) {
+                const emptyMessage = source === 'dbus'
+                    ? 'The selected files could not be found on disk.'
+                    : 'Copy one or more files first, or drag them onto the drop capsule.';
+                this._deps.onNotify?.(emptyMessage);
+            }
+            return {ok: false, reason: source === 'dbus' ? 'missing-files' : 'no-files'};
         }
 
         // Ensure any previous in-flight operation is cancelled before opening a fresh menu
@@ -170,7 +184,7 @@ export class FileMenuController {
 
         const availableTools = await this._deps.detectTools();
         if (this._tracker.disposed || this._openToken !== openToken)
-            return;
+            return {ok: false, reason: 'cancelled'};
 
         const presets = this._deps.getPresets();
         const slices = buildMenuSlices(this._currentFiles, availableTools, presets);
@@ -181,6 +195,17 @@ export class FileMenuController {
         );
         if (recipesSlice)
             slices.push(recipesSlice);
+
+        const hasActionableSlice = Array.isArray(slices) && slices.some(
+            slice => slice && (slice.enabled || Boolean(slice.missingPackage))
+        );
+        if (!hasActionableSlice) {
+            this.close();
+            if (!suppressEmptyNotification)
+                this._deps.onNotify?.('No supported actions are available for this file type.');
+            return {ok: false, reason: 'no-matching-action'};
+        }
+
         const workArea = this._getWorkAreaAt(pointerX, pointerY);
 
         this._radialView.open({
@@ -191,6 +216,7 @@ export class FileMenuController {
             slices,
         });
         this._modal.acquire();
+        return {ok: true, reason: ''};
     }
 
     async _handleSelectAction(action) {

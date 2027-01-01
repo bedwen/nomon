@@ -9,6 +9,12 @@
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {
+    bytesToKilobytes,
+    bytesToMegabytes,
+    kilobytesToBytes,
+    megabytesToBytes,
+} from '../../../../shared/shortcutConflictLogic.js';
 import {setButtonAccessibleLabel} from '../uiHelpers.js';
 import {
     bindSpinRow,
@@ -62,6 +68,7 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
         settings,
         key: 'toggle-clip-shortcut',
         defaultBinding: '<Super>v',
+        excludeSchemaId: 'org.gnome.shell.extensions.nomon-clip',
         onShortcutChanged: callbacks?.onShortcutChanged ?? null,
     });
     shortcutGroup.add(toggleShortcutRow);
@@ -139,31 +146,39 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
     behaviorGroup.add(maxHistoryRow);
 
     const maxTextBytesRow = new Adw.SpinRow({
-        title: 'Maximum Text Size (Bytes)',
-        subtitle: 'Ignore text payloads larger than this limit to protect memory and local storage.',
+        title: 'Maximum Text Size (KB)',
+        subtitle: 'Ignore copied text larger than this limit to protect memory and local storage (4 KB to 1024 KB).',
+        digits: 0,
         adjustment: new Gtk.Adjustment({
-            lower: 4096,
-            upper: 1048576,
-            step_increment: 4096,
-            page_increment: 65536,
+            lower: 4,
+            upper: 1024,
+            step_increment: 4,
+            page_increment: 64,
         }),
         use_markup: false,
     });
-    bindSpinRow(tracker, maxTextBytesRow, settings, 'max-text-bytes');
+    bindSpinRow(tracker, maxTextBytesRow, settings, 'max-text-bytes', {
+        toDisplay: bytesToKilobytes,
+        fromDisplay: kilobytesToBytes,
+    });
     behaviorGroup.add(maxTextBytesRow);
 
     const maxImageBytesRow = new Adw.SpinRow({
-        title: 'Maximum Image Size (Bytes)',
-        subtitle: 'Ignore clipboard images larger than this limit to protect memory and local storage.',
+        title: 'Maximum Image Size (MB)',
+        subtitle: 'Ignore copied images larger than this limit to protect memory and local storage (0.25 MB to 20 MB).',
+        digits: 2,
         adjustment: new Gtk.Adjustment({
-            lower: 262144,
-            upper: 20971520,
-            step_increment: 262144,
-            page_increment: 1048576,
+            lower: 0.25,
+            upper: 20,
+            step_increment: 0.25,
+            page_increment: 1,
         }),
         use_markup: false,
     });
-    bindSpinRow(tracker, maxImageBytesRow, settings, 'max-image-bytes');
+    bindSpinRow(tracker, maxImageBytesRow, settings, 'max-image-bytes', {
+        toDisplay: bytesToMegabytes,
+        fromDisplay: megabytesToBytes,
+    });
     behaviorGroup.add(maxImageBytesRow);
 
     // 3. Privacy & Security
@@ -182,15 +197,15 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
     privacyGroup.add(incognitoRow);
 
     const ignoredAppsExpander = new Adw.ExpanderRow({
-        title: 'Advanced: Ignored Applications',
-        subtitle: 'Application class IDs excluded from clipboard capture when protection is enabled.',
+        title: 'Ignored Applications',
+        subtitle: 'Applications excluded from clipboard history when password manager protection is enabled.',
         expanded: false,
         use_markup: false,
     });
 
     const ignorePwManagersRow = new Adw.SwitchRow({
         title: 'Ignore Password Managers',
-        subtitle: 'Skip clipboard items flagged as sensitive or copied from ignored application class IDs.',
+        subtitle: 'Skip sensitive clipboard items and anything copied from ignored applications.',
         use_markup: false,
     });
     bindSwitchRow(tracker, ignorePwManagersRow, settings, 'ignore-password-managers', {
@@ -203,7 +218,7 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
     privacyGroup.add(ignoredAppsExpander);
 
     const addEntryRow = new Adw.EntryRow({
-        title: 'Add Application Class ID',
+        title: 'Add Ignored Application',
         use_markup: false,
     });
     const addButton = new Gtk.Button({
@@ -214,8 +229,8 @@ export function buildClipSettingsPage({extension, settings, tracker, callbacks =
     });
     setButtonAccessibleLabel(
         addButton,
-        'Add application class ID',
-        'Append an application window class ID to the ignored list'
+        'Add ignored application',
+        'Add an application name or identifier to the ignored list'
     );
     addEntryRow.add_suffix(addButton);
     ignoredAppsExpander.add_row(addEntryRow);

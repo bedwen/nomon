@@ -78,6 +78,7 @@ import './phase4SmartTransformsRecipesTtl.test.js';
 import './phase5HeatmapAndSilentMode.test.js';
 import './commandExtension.test.js';
 import './tabbedSettingsAndFallback.test.js';
+import './sharedShortcutAndHandoff.test.js';
 
 const loop = new GLib.MainLoop(null, false);
 let exitCode = 1;

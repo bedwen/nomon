@@ -16,6 +16,7 @@ import {
     createBoundSwitchRow,
     createColorActionRow,
     createIntSpinRow,
+    createShortcutGroupController,
     createShortcutRecorderRow,
     createUnavailableSettingsPage,
     safeGetBoolean,
@@ -426,7 +427,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     // 1. Behavior & Clearances
     const behaviorGroup = new Adw.PreferencesGroup({
         title: 'Behavior &amp; Clearances',
-        description: 'Configure Inset framing, edge-to-edge tiling, and clearances without reserving workspace struts.',
+        description: 'Configure Inset framing, edge-to-edge tiling, and screen-edge clearances without shrinking the usable desktop area.',
     });
     layoutPage.add(behaviorGroup);
 
@@ -594,7 +595,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     // 3. Drag & Snap
     const dragSnapGroup = new Adw.PreferencesGroup({
         title: 'Drag &amp; Snap',
-        description: 'Configure live edge and corner snap previews, modifier-triggered multi-zone overlays, and smart BSP drag-to-tile.',
+        description: 'Configure live edge and corner snap previews, modifier-triggered multi-zone overlays, and smart drag-to-tile.',
     });
     layoutPage.add(dragSnapGroup);
 
@@ -603,7 +604,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         settings,
         key: 'drag-snap-enabled',
         title: 'Enable smart drag-to-snap',
-        subtitle: 'Show live snap previews near monitor edges and corners, enable the multi-zone overlay, and split or swap BSP tiles on drop.',
+        subtitle: 'Show live snap previews near monitor edges and corners, enable the multi-zone overlay, and split or swap tiled windows on drop.',
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -639,7 +640,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         settings,
         key: 'focus-border-enabled',
         title: 'Show active window focus border',
-        subtitle: 'Draw a border around the currently focused window without reserving workspace struts.',
+        subtitle: 'Draw a border around the currently focused window without shrinking the usable desktop area.',
         onChanged: () => {
             if (initialized)
                 syncSensitivity();
@@ -652,7 +653,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         settings,
         key: 'focus-border-auto-tile-only',
         title: 'Only show when auto-tiling is active',
-        subtitle: 'Display the focus border only while automatic BSP window tiling is enabled.',
+        subtitle: 'Display the focus border only while automatic window tiling is enabled.',
     });
     focusBorderGroup.add(focusBorderAutoTileOnlyRow);
 
@@ -720,7 +721,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     // 4b. Workspace Profiles
     const profilesGroup = new Adw.PreferencesGroup({
         title: 'Workspace Profiles',
-        description: 'Save reusable BSP layout templates, apply them instantly, or bind them to workspaces.',
+        description: 'Save reusable window layout templates, apply them instantly, or bind them to workspaces.',
     });
     profilesPage.add(profilesGroup);
 
@@ -986,7 +987,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     // 5. Floating Applications
     const floatingAppsGroup = new Adw.PreferencesGroup({
         title: 'Floating Applications',
-        description: 'Exclude specific applications from automatic BSP tiling. Changes apply immediately.',
+        description: 'Exclude specific applications from automatic window tiling. Changes apply immediately.',
     });
     profilesPage.add(floatingAppsGroup);
 
@@ -1186,7 +1187,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     // 6. Keyboard Shortcuts
     const shortcutsGroup = new Adw.PreferencesGroup({
         title: 'Keyboard Shortcuts',
-        description: 'Click any shortcut button to record a new key combination (Esc cancels, Backspace clears).',
+        description: 'Use Set, Reset, or Clear to manage tiling shortcuts with live conflict checks.',
     });
     shortcutsPage.add(shortcutsGroup);
 
@@ -1194,9 +1195,13 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         ? callbacks.onShortcutChanged
         : null;
 
+    const shortcutEntries = [];
+    let shortcutController = null;
+    const refreshInsetConflicts = () => shortcutController?.refreshConflicts();
+
     const autoTileExpander = new Adw.ExpanderRow({
         title: 'Auto-Tiling Shortcuts',
-        subtitle: `${AUTO_TILE_SHORTCUTS.length} shortcuts for BSP auto-tiling, focus, resizing, and floating rules`,
+        subtitle: `${AUTO_TILE_SHORTCUTS.length} shortcuts for automatic tiling, focus, resizing, and floating rules`,
         use_markup: false,
     });
     for (const spec of AUTO_TILE_SHORTCUTS) {
@@ -1206,6 +1211,9 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
             settings,
             key: spec.key,
             defaultBinding: spec.defaultBinding,
+            excludeSchemaId: 'org.gnome.shell.extensions.nomon-inset',
+            groupEntries: shortcutEntries,
+            onGroupChange: refreshInsetConflicts,
             onShortcutChanged,
         }));
     }
@@ -1223,6 +1231,9 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
             settings,
             key: spec.key,
             defaultBinding: spec.defaultBinding,
+            excludeSchemaId: 'org.gnome.shell.extensions.nomon-inset',
+            groupEntries: shortcutEntries,
+            onGroupChange: refreshInsetConflicts,
             onShortcutChanged,
         }));
     }
@@ -1240,10 +1251,18 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
             settings,
             key: spec.key,
             defaultBinding: spec.defaultBinding,
+            excludeSchemaId: 'org.gnome.shell.extensions.nomon-inset',
+            groupEntries: shortcutEntries,
+            onGroupChange: refreshInsetConflicts,
             onShortcutChanged,
         }));
     }
     shortcutsGroup.add(profileShortcutsExpander);
+
+    shortcutController = createShortcutGroupController({
+        entries: shortcutEntries,
+        excludeSchemaId: 'org.gnome.shell.extensions.nomon-inset',
+    });
 
     return {
         widget: container,

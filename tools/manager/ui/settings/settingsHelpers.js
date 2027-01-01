@@ -11,12 +11,16 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {
+    createShortcutGroupController,
+    createShortcutRow,
+} from '../../../../shared/shortcutPrefs.js';
+import {
     evaluateCapturedKey,
     normalizeAccelerator,
 } from '../../logic/shortcutsModel.js';
 import {setButtonAccessibleLabel} from '../uiHelpers.js';
 
-const RECORDING_PROMPT = 'Press shortcut…';
+export {createShortcutGroupController};
 
 export function hasSchemaKey(settings, key) {
     if (!settings)
@@ -554,8 +558,72 @@ function formatBindingsDisplay(bindings) {
 }
 
 /**
- * Creates a visual keyboard shortcut recorder `Adw.ActionRow` bound to a
- * GSettings string-array (`as`) keybinding key. Never renders a raw text entry.
+ * Attaches a CAPTURE-phase `Gtk.EventControllerKey` to `target` using
+ * `evaluateCapturedKey` for inline shortcut recording.
+ *
+ * @param {object} options
+ * @param {Gtk.Widget} options.target
+ * @param {() => void} [options.onCancel]
+ * @param {() => void} [options.onClear]
+ * @param {(accelerator: string) => void} [options.onCapture]
+ * @returns {() => void}
+ */
+export function attachShortcutKeyCapture({
+    target,
+    onCancel = null,
+    onClear = null,
+    onCapture = null,
+}) {
+    if (!target || typeof Gtk.EventControllerKey !== 'function')
+        return () => {};
+
+    const controller = new Gtk.EventControllerKey();
+    if (Gtk.PropagationPhase?.CAPTURE !== undefined && typeof controller.set_propagation_phase === 'function')
+        controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
+
+    const signalId = controller.connect('key-pressed', (_ctrl, keyval, _keycode, state) => {
+        const keyName = typeof Gdk.keyval_name === 'function' ? Gdk.keyval_name(keyval) : '';
+        const modifiers = extractModifiersFromGdkState(state);
+        const result = evaluateCapturedKey({keyName, modifiers});
+
+        if (result.status === 'ignore')
+            return true;
+        if (result.status === 'cancel') {
+            onCancel?.();
+            return true;
+        }
+        if (result.status === 'clear') {
+            onClear?.();
+            return true;
+        }
+        if (result.status === 'captured' && result.accelerator) {
+            onCapture?.(result.accelerator);
+            return true;
+        }
+        return true;
+    });
+
+    target.add_controller?.(controller);
+    return () => {
+        try {
+            if (signalId)
+                controller.disconnect(signalId);
+        } catch {
+            // Already disconnected
+        }
+        try {
+            target.remove_controller?.(controller);
+        } catch {
+            // Target already destroyed
+        }
+    };
+}
+
+/**
+ * Creates a visual keyboard shortcut `Adw.ActionRow` backed by
+ * `shared/shortcutPrefs.js` (`createShortcutRow` + `createShortcutGroupController`)
+ * with interactive Set capture, Reset, Clear, and live sibling + GNOME/Nomon
+ * conflict detection. Never renders a raw text entry.
  */
 export function createShortcutRecorderRow({
     tracker,
@@ -564,180 +632,53 @@ export function createShortcutRecorderRow({
     settings,
     key,
     defaultBinding = null,
+    excludeSchemaId = null,
+    excludeKey = null,
+    groupEntries = null,
+    onGroupChange = null,
     onShortcutChanged = null,
 }) {
     const row = new Adw.ActionRow({
-        title,
-        subtitle,
         use_markup: false,
     });
 
-    const suffixBox = new Gtk.Box({
-        orientation: Gtk.Orientation.HORIZONTAL,
-        spacing: 6,
-        valign: Gtk.Align.CENTER,
+    let controller = null;
+    const resolvedSchemaId = excludeSchemaId
+        ?? settings?.schema_id
+        ?? settings?.settings_schema?.get_id?.()
+        ?? null;
+
+    const entry = createShortcutRow({
+        row,
+        settings,
+        key,
+        title,
+        subtitle,
+        tracker,
+        defaultBinding,
+        onChanged: nextBindings => {
+            if (Array.isArray(groupEntries))
+                onGroupChange?.();
+            else
+                controller?.refreshConflicts();
+            onShortcutChanged?.(nextBindings);
+        },
     });
 
-    const recordBtn = new Gtk.Button({
-        label: 'Unassigned',
-        valign: Gtk.Align.CENTER,
-        tooltip_text: 'Click to record a new shortcut (Esc cancels, Backspace clears)',
-        css_classes: ['nomon-manager-keycap', 'nomon-manager-keycap-btn'],
-    });
-
-    const resetBtn = new Gtk.Button({
-        icon_name: 'edit-undo-symbolic',
-        valign: Gtk.Align.CENTER,
-        tooltip_text: `Reset ${title} to default`,
-        css_classes: ['flat'],
-    });
-    setButtonAccessibleLabel(resetBtn, `Reset ${title}`, `Reset ${title} to default shortcut`);
-
-    suffixBox.append(recordBtn);
-    suffixBox.append(resetBtn);
-    row.add_suffix(suffixBox);
-
-    let captureController = null;
-    let captureTarget = null;
-    let captureSignalId = 0;
-
-    const readBindings = () => {
-        const current = safeGetStrv(settings, key, defaultBinding ? [defaultBinding] : []);
-        return current.filter(v => typeof v === 'string' && v.trim().length > 0);
-    };
-
-    const syncButtonLabel = () => {
-        const bindings = readBindings();
-        recordBtn.label = formatBindingsDisplay(bindings);
-        recordBtn.remove_css_class?.('nomon-manager-keycap-recording');
-        if (bindings.length === 0)
-            recordBtn.add_css_class?.('dimmed');
-        else
-            recordBtn.remove_css_class?.('dimmed');
-        setButtonAccessibleLabel(
-            recordBtn,
-            `${title}: ${recordBtn.label}`,
-            'Click to record a new shortcut (Esc cancels, Backspace clears)'
-        );
-    };
-
-    const stopRecording = () => {
-        if (captureTarget && captureController) {
-            try {
-                if (captureSignalId)
-                    captureController.disconnect(captureSignalId);
-            } catch {
-                // Already disconnected
-            }
-            try {
-                captureTarget.remove_controller(captureController);
-            } catch {
-                // Target already destroyed
-            }
-        }
-        captureController = null;
-        captureTarget = null;
-        captureSignalId = 0;
-        syncButtonLabel();
-    };
-
-    const writeBindings = bindings => {
-        if (!hasSchemaKey(settings, key) || typeof settings.set_strv !== 'function')
-            return;
-        try {
-            settings.set_strv(key, bindings);
-        } catch {
-            // Read-only key
-        }
-        onShortcutChanged?.(bindings);
-    };
-
-    const startRecording = () => {
-        stopRecording();
-        if (typeof Gtk.EventControllerKey !== 'function')
-            return;
-
-        recordBtn.label = RECORDING_PROMPT;
-        recordBtn.remove_css_class?.('dimmed');
-        recordBtn.add_css_class?.('nomon-manager-keycap-recording');
-
-        const controller = new Gtk.EventControllerKey();
-        if (Gtk.PropagationPhase?.CAPTURE !== undefined && typeof controller.set_propagation_phase === 'function')
-            controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
-
-        const target = (typeof row.get_root === 'function' ? row.get_root() : null) || recordBtn;
-        captureController = controller;
-        captureTarget = target;
-
-        captureSignalId = controller.connect('key-pressed', (_ctrl, keyval, _keycode, state) => {
-            const keyName = typeof Gdk.keyval_name === 'function' ? Gdk.keyval_name(keyval) : '';
-            const modifiers = extractModifiersFromGdkState(state);
-            const result = evaluateCapturedKey({keyName, modifiers});
-
-            if (result.status === 'ignore')
-                return true;
-
-            if (result.status === 'cancel') {
-                stopRecording();
-                return true;
-            }
-
-            if (result.status === 'clear') {
-                writeBindings([]);
-                stopRecording();
-                return true;
-            }
-
-            if (result.status === 'captured' && result.accelerator) {
-                writeBindings([result.accelerator]);
-                stopRecording();
-                return true;
-            }
-
-            return true;
-        });
-
-        target.add_controller?.(controller);
-    };
-
-    tracker.connect(recordBtn, 'clicked', () => {
-        if (captureController)
-            stopRecording();
-        else
-            startRecording();
-    });
-
-    tracker.connect(resetBtn, 'clicked', () => {
-        stopRecording();
-        if (!hasSchemaKey(settings, key))
-            return;
-        try {
-            if (typeof settings.reset === 'function')
-                settings.reset(key);
-            else if (typeof settings.set_strv === 'function')
-                settings.set_strv(key, defaultBinding ? [defaultBinding] : []);
-        } catch {
-            // Read-only key
-        }
-        const restored = readBindings();
-        syncButtonLabel();
-        onShortcutChanged?.(restored);
-    });
-
-    if (typeof settings?.connect === 'function') {
-        tracker.connect(settings, `changed::${key}`, () => {
-            if (!tracker.disposed && !captureController)
-                syncButtonLabel();
+    if (Array.isArray(groupEntries)) {
+        groupEntries.push(entry);
+    } else {
+        controller = createShortcutGroupController({
+            entries: [entry],
+            excludeSchemaId: resolvedSchemaId,
+            excludeKey,
         });
     }
 
-    tracker.addCleanup(() => {
-        stopRecording();
-    });
-
-    syncButtonLabel();
-    return row;
+    return entry.row;
 }
+
+export {formatBindingsDisplay};
 
 /**
  * Fallback status page shown when an extension's GSettings schema is not

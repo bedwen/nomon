@@ -544,3 +544,25 @@ export function preparePasteText(text, {stripTrailingNewline = true} = {}) {
         return text;
     return text.replace(/[\r\n]+$/, '');
 }
+
+/**
+ * Formats a structured Nomon File handoff reason into a distinct, actionable,
+ * plain-language user notification message without raw D-Bus errors.
+ *
+ * @param {string|null|undefined} reason
+ * @returns {string}
+ */
+export function formatNomonFileHandoffNotice(reason) {
+    switch (reason) {
+    case 'file-unavailable':
+        return 'Nomon File is not enabled. Enable the Nomon File extension to open files from clipboard history.';
+    case 'missing-files':
+        return 'The file could not be found. It may have been moved or deleted.';
+    case 'no-matching-action':
+        return 'No supported Nomon File actions are available for this file type.';
+    case 'no-files':
+        return 'This clipboard entry does not contain a local file or image.';
+    default:
+        return 'Could not open this item in Nomon File.';
+    }
+}
