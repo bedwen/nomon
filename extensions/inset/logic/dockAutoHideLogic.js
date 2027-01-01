@@ -17,6 +17,8 @@ export const DOCK_EXTENSION_UUIDS = Object.freeze([
     'dash-to-dock@micxgx.gmail.com',
 ]);
 
+export const DOCK_AUTOHIDE_PREF_KEY = 'disable-dock-autohide';
+
 export const DOCK_AUTOHIDE_KEYS = Object.freeze({
     DOCK_FIXED: 'dock-fixed',
     AUTOHIDE: 'autohide',
@@ -33,6 +35,17 @@ export const INTERNAL_INSET_STATE_KEYS = Object.freeze([
     DOCK_SAVED_STATE_KEYS.SAVED_DOCK_FIXED,
     DOCK_SAVED_STATE_KEYS.SAVED_AUTOHIDE,
 ]);
+
+/**
+ * Returns true only when both Inset framing and the optional dock-pinning
+ * preference (`disable-dock-autohide`) are enabled.
+ */
+export function shouldDisableDockAutoHide({
+    insetEnabled = true,
+    disableDockAutoHide = false,
+} = {}) {
+    return Boolean(insetEnabled && disableDockAutoHide);
+}
 
 /**
  * Returns true if the Dash to Dock / Ubuntu Dock GSettings snapshot indicates

@@ -79,12 +79,19 @@ function readWindowFrameRect(metaWindow) {
 }
 
 export class WindowMotionService {
-    constructor(tracker, {animationsEnabled = null, animationMode = null} = {}) {
+    constructor(tracker, {
+        animationsEnabled = null,
+        animationMode = null,
+        onFlipStart = null,
+        onFlipStop = null,
+    } = {}) {
         this._tracker = tracker;
         this._animationsEnabledOverride = typeof animationsEnabled === 'function'
             ? animationsEnabled
             : null;
         this._animationMode = animationMode ?? Clutter?.AnimationMode?.EASE_OUT_EXPO ?? 19;
+        this._onFlipStart = typeof onFlipStart === 'function' ? onFlipStart : null;
+        this._onFlipStop = typeof onFlipStop === 'function' ? onFlipStop : null;
         this._activeActors = new Set();
         this._actorBaseRects = new Map();
         this._actorGenerations = new Map();
@@ -100,12 +107,42 @@ export class WindowMotionService {
                 this._tracker.disconnect(actor, signalId);
             this._actorDestroyIds.clear();
 
-            for (const actor of this._activeActors)
+            for (const actor of this._activeActors) {
                 resetActorTransform(actor);
+                this._notifyFlipStop(actor);
+            }
             this._activeActors.clear();
             this._actorBaseRects.clear();
             this._actorGenerations.clear();
         });
+    }
+
+    _notifyFlipStart(actor, transform) {
+        if (!this._onFlipStart)
+            return;
+        try {
+            this._onFlipStart({
+                windowActor: actor,
+                translationX: transform.translationX,
+                translationY: transform.translationY,
+                scaleX: transform.scaleX,
+                scaleY: transform.scaleY,
+                duration: WINDOW_TRANSITION_DURATION_MS,
+                mode: this._animationMode,
+            });
+        } catch {
+            // Callback errors must not disrupt window motion transitions
+        }
+    }
+
+    _notifyFlipStop(actor) {
+        if (!this._onFlipStop)
+            return;
+        try {
+            this._onFlipStop({windowActor: actor});
+        } catch {
+            // Callback errors must not disrupt window motion transitions
+        }
     }
 
     _animationsEnabled() {
@@ -156,6 +193,9 @@ export class WindowMotionService {
 
         if (forceReset || (resetTransform && wasActive))
             resetActorTransform(actor);
+
+        if (wasActive || forceReset)
+            this._notifyFlipStop(actor);
     }
 
     _readCurrentVisualRect(actor, fromRect) {
@@ -232,6 +272,7 @@ export class WindowMotionService {
                 },
             });
 
+            this._notifyFlipStart(actor, transform);
             return true;
         } catch {
             this._cleanupActor(actor, {forceReset: true});

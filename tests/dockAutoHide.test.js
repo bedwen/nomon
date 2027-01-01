@@ -27,12 +27,14 @@ import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     DOCK_AUTOHIDE_KEYS,
+    DOCK_AUTOHIDE_PREF_KEY,
     DOCK_SAVED_STATE_KEYS,
     DOCK_SCHEMA_ID,
     createNegativeSchemaCache,
     isDockAutoHideActive,
     planDisableDockAutoHide,
     planRestoreDockAutoHide,
+    shouldDisableDockAutoHide,
     shouldRestoreOnDisable,
 } from '../extensions/inset/logic/dockAutoHideLogic.js';
 import {
@@ -97,6 +99,7 @@ class MockGSettings {
 function createInsetSettings(overrides = {}) {
     return new MockGSettings({
         'inset-enabled': true,
+        [DOCK_AUTOHIDE_PREF_KEY]: false,
         [DOCK_SAVED_STATE_KEYS.HAS_SAVED]: false,
         [DOCK_SAVED_STATE_KEYS.SAVED_DOCK_FIXED]: true,
         [DOCK_SAVED_STATE_KEYS.SAVED_AUTOHIDE]: false,
@@ -286,6 +289,14 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
         });
     });
 
+    test('shouldDisableDockAutoHide requires both insetEnabled and disableDockAutoHide', () => {
+        assertEqual(shouldDisableDockAutoHide({insetEnabled: true, disableDockAutoHide: true}), true);
+        assertEqual(shouldDisableDockAutoHide({insetEnabled: true, disableDockAutoHide: false}), false);
+        assertEqual(shouldDisableDockAutoHide({insetEnabled: false, disableDockAutoHide: true}), false);
+        assertEqual(shouldDisableDockAutoHide({insetEnabled: false, disableDockAutoHide: false}), false);
+        assertEqual(shouldDisableDockAutoHide(), false);
+    });
+
     test('shouldRestoreOnDisable skips lock-screen and unlock-dialog session transitions', () => {
         assertEqual(shouldRestoreOnDisable({sessionMode: 'user', isLocked: false}), true);
         assertEqual(shouldRestoreOnDisable({sessionMode: 'unlock-dialog', isLocked: false}), false);
@@ -294,9 +305,68 @@ describe('dockAutoHideLogic: Pure Planners & Session Mode Guards', () => {
 });
 
 describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
+    test('default disable-dock-autohide=false leaves floating dock untouched so respect-dock-gap works', () => {
+        const tracker = new ResourceTracker();
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: false,
+        });
+        const dockSettings = new MockGSettings({'dock-fixed': false, autohide: true});
+
+        new DockAutoHideService(tracker, insetSettings, {
+            openDockSettings: () => dockSettings,
+        });
+
+        assertEqual(dockSettings.get_boolean('dock-fixed'), false);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertEqual(dockSettings.writeLog.length, 0);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+
+        // Enabling disable-dock-autohide pins the dock and saves previous state
+        insetSettings.set_boolean(DOCK_AUTOHIDE_PREF_KEY, true);
+        assertEqual(dockSettings.get_boolean('dock-fixed'), true);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.SAVED_DOCK_FIXED), false);
+
+        // Disabling disable-dock-autohide while inset-enabled remains true restores dock-fixed
+        insetSettings.set_boolean(DOCK_AUTOHIDE_PREF_KEY, false);
+        assertEqual(dockSettings.get_boolean('dock-fixed'), false);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+
+        tracker.dispose();
+        assertEqual(insetSettings.activeHandlerCount, 0);
+    });
+
+    test('upgrade recovery restores previously saved dock state when disable-dock-autohide is false', () => {
+        const tracker = new ResourceTracker();
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: false,
+            [DOCK_SAVED_STATE_KEYS.HAS_SAVED]: true,
+            [DOCK_SAVED_STATE_KEYS.SAVED_DOCK_FIXED]: false,
+            [DOCK_SAVED_STATE_KEYS.SAVED_AUTOHIDE]: true,
+        });
+        const dockSettings = new MockGSettings({'dock-fixed': true, autohide: true});
+
+        new DockAutoHideService(tracker, insetSettings, {
+            openDockSettings: () => dockSettings,
+        });
+
+        assertEqual(dockSettings.get_boolean('dock-fixed'), false);
+        assertEqual(dockSettings.get_boolean('autohide'), true);
+        assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
+
+        tracker.dispose();
+    });
+
     test('auto-hide originally ON -> saved & disabled via dock-fixed only -> restored on Inset OFF and on disable()', () => {
         const tracker = new ResourceTracker();
-        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         const dockSettings = new MockGSettings({'dock-fixed': false, autohide: true});
 
         new DockAutoHideService(tracker, insetSettings, {
@@ -335,7 +405,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
 
     test('default Ubuntu state (dock-fixed: true, autohide: true) is treated as auto-hide INACTIVE and is a complete no-op', () => {
         const tracker = new ResourceTracker();
-        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         const dockSettings = new MockGSettings({'dock-fixed': true, autohide: true});
 
         new DockAutoHideService(tracker, insetSettings, {
@@ -359,7 +432,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
 
     test('auto-hide originally OFF (dock-fixed: true, autohide: false) -> untouched across enable, toggles, and disable', () => {
         const tracker = new ResourceTracker();
-        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         const dockSettings = new MockGSettings({'dock-fixed': true, autohide: false});
 
         new DockAutoHideService(tracker, insetSettings, {
@@ -380,7 +456,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
 
     test('fallback schema without dock-fixed manages autohide key directly', () => {
         const tracker = new ResourceTracker();
-        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         const dockSettings = new MockGSettings({autohide: true});
 
         new DockAutoHideService(tracker, insetSettings, {
@@ -401,7 +480,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
     test('missing Dash to Dock schema and non-writable keys are safe no-ops', () => {
         // Missing schema
         const tracker1 = new ResourceTracker();
-        const inset1 = createInsetSettings({'inset-enabled': true});
+        const inset1 = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         new DockAutoHideService(tracker1, inset1, {
             openDockSettings: () => null,
         });
@@ -411,7 +493,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
 
         // Non-writable keys
         const tracker2 = new ResourceTracker();
-        const inset2 = createInsetSettings({'inset-enabled': true});
+        const inset2 = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         const lockedDock = new MockGSettings(
             {'dock-fixed': false, autohide: true},
             {writableKeys: []}
@@ -426,7 +511,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
 
     test('lazily retries openDockSettings after late Dash to Dock installation and disables/restores auto-hide cleanly', () => {
         const tracker = new ResourceTracker();
-        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         let dockSettings = null;
         let openCalls = 0;
 
@@ -469,7 +557,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
 
     test('survives GNOME Shell restart/crash and lock-screen transitions without losing original dock state', () => {
         // Session 1: auto-hide originally ON, Inset enabled, then lock-screen disable()
-        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         const dockSettings = new MockGSettings({'dock-fixed': false, autohide: true});
         let locked = false;
 
@@ -506,15 +597,22 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
         assertEqual(insetSettings.get_boolean(DOCK_SAVED_STATE_KEYS.HAS_SAVED), false);
     });
 
-    test('schema defines internal dock auto-hide keys and prefs reset preserves them', async () => {
+    test('schema defines disable-dock-autohide and internal dock state keys, and insetSettingsPage exposes dynamic dock-gap controls', async () => {
         const [schemaSrc, prefsSrc] = await Promise.all([
             readTextFile('extensions/inset/schemas/org.gnome.shell.extensions.nomon-inset.gschema.xml'),
             readTextFile('tools/manager/ui/settings/insetSettingsPage.js'),
         ]);
 
+        assert(
+            /<key name="disable-dock-autohide" type="b">\s*<default>false<\/default>/.test(schemaSrc),
+            'schema must define disable-dock-autohide defaulting to false'
+        );
         assert(schemaSrc.includes('name="dock-autohide-saved" type="b"'), 'schema must define dock-autohide-saved');
         assert(schemaSrc.includes('name="dock-autohide-saved-dock-fixed" type="b"'), 'schema must define dock-autohide-saved-dock-fixed');
         assert(schemaSrc.includes('name="dock-autohide-saved-autohide" type="b"'), 'schema must define dock-autohide-saved-autohide');
+        assert(prefsSrc.includes("'disable-dock-autohide'"), 'insetSettingsPage.js must expose disable-dock-autohide');
+        assert(prefsSrc.includes('RESPECT_DOCK_PINNED_SUBTITLE'), 'insetSettingsPage.js must update respect-dock-gap subtitle when dock is pinned');
+        assert(prefsSrc.includes('DOCK_CLEARANCE_PINNED_SUBTITLE'), 'insetSettingsPage.js must update dock-clearance subtitle when dock is pinned');
         assert(!prefsSrc.includes('dock-autohide-saved'), 'insetSettingsPage.js must not expose internal dock auto-hide state keys');
     });
 
@@ -560,7 +658,10 @@ describe('DockAutoHideService: Full Lifecycle, Persistence & Safety', () => {
         };
 
         // Cycle 1: enable + multiple settings toggles + lock-screen disable
-        const insetSettings = createInsetSettings({'inset-enabled': true});
+        const insetSettings = createInsetSettings({
+            'inset-enabled': true,
+            [DOCK_AUTOHIDE_PREF_KEY]: true,
+        });
         const tracker1 = new ResourceTracker();
         new DockAutoHideService(tracker1, insetSettings, {
             openDockSettings,

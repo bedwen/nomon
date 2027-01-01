@@ -11,14 +11,19 @@
  *   immediately above the focused window's MetaWindowActor so it stays strictly
  *   below all shell chrome (Main.layoutManager.uiGroup).
  * - Updates geometry immediately via set_position() / set_size() and animates
- *   GPU-composited opacity only (never x/y/width/height via .ease()).
+ *   only GPU-composited properties (opacity, translation_x, translation_y,
+ *   scale_x, scale_y — never x/y/width/height via .ease()).
+ * - Respects St.Settings.get().enable_animations (reduced motion).
  * - Full deterministic cleanup via ResourceTracker.
  */
 
-import Clutter from 'gi://Clutter';
-import St from 'gi://St';
+const Clutter = await import('gi://Clutter').then(m => m.default).catch(() => null);
+const St = await import('gi://St').then(m => m.default).catch(() => null);
 
-import {isObjectDisposed} from '../lib/shared/lifecycle.js';
+const {isObjectDisposed} = await import('../lib/shared/lifecycle.js')
+    .catch(() => import('../../../shared/lifecycle.js'));
+const {areAnimationsEnabled} = await import('../lib/shared/popupModal.js')
+    .catch(() => import('../../../shared/popupModal.js'));
 import {
     DEFAULT_FOCUS_BORDER_COLOR,
     DEFAULT_FOCUS_BORDER_WIDTH,
@@ -28,13 +33,60 @@ import {
 } from '../logic/focusBorderLogic.js';
 
 const FADE_IN_MS = 90;
+const DEFAULT_EASE_OUT_QUAD = 11;
+const DEFAULT_EASE_OUT_EXPO = 19;
+const FLIP_TRANSITION_NAMES = [
+    'translation-x',
+    'translation-y',
+    'scale-x',
+    'scale-y',
+];
+
+function removeNamedTransitions(actor, names) {
+    if (!actor || isObjectDisposed(actor) || typeof actor.remove_transition !== 'function')
+        return;
+
+    for (const name of names) {
+        try {
+            actor.remove_transition(name);
+        } catch {
+            // Transition not active or actor destroyed
+        }
+    }
+}
+
+function resetFlipProperties(actor) {
+    if (!actor || isObjectDisposed(actor))
+        return;
+
+    try {
+        actor.translation_x = 0;
+        actor.translation_y = 0;
+        actor.scale_x = 1.0;
+        actor.scale_y = 1.0;
+    } catch {
+        // Actor already destroyed
+    }
+}
 
 export class FocusBorderOverlay {
-    constructor(tracker, {windowGroup = null} = {}) {
+    constructor(tracker, {
+        windowGroup = null,
+        animationsEnabled = null,
+        createActor = null,
+    } = {}) {
         this._tracker = tracker;
         this._windowGroupOverride = windowGroup;
+        this._animationsEnabledOverride = typeof animationsEnabled === 'function'
+            ? animationsEnabled
+            : null;
+        this._createActorOverride = typeof createActor === 'function'
+            ? createActor
+            : null;
         this._actor = null;
         this._visible = false;
+        this._windowActor = null;
+        this._flipGeneration = 0;
         this._lastRect = null;
         this._lastStyleKey = '';
         this._lastTiled = null;
@@ -42,6 +94,12 @@ export class FocusBorderOverlay {
         this._tracker.addCleanup(() => {
             this.destroy();
         });
+    }
+
+    _animationsEnabled() {
+        if (this._animationsEnabledOverride)
+            return Boolean(this._animationsEnabledOverride());
+        return areAnimationsEnabled(St);
     }
 
     _getWindowGroup() {
@@ -69,14 +127,16 @@ export class FocusBorderOverlay {
             return this._actor;
         }
 
-        this._actor = new St.Widget({
-            style_class: 'nomon-inset-focus-border',
-            reactive: false,
-            can_focus: false,
-            track_hover: false,
-            visible: false,
-            opacity: 0,
-        });
+        this._actor = this._createActorOverride
+            ? this._createActorOverride()
+            : new St.Widget({
+                style_class: 'nomon-inset-focus-border',
+                reactive: false,
+                can_focus: false,
+                track_hover: false,
+                visible: false,
+                opacity: 0,
+            });
 
         // Attach to window_group so the border always renders strictly below
         // shell chrome in Main.layoutManager.uiGroup and never reserves struts.
@@ -179,23 +239,114 @@ export class FocusBorderOverlay {
             this._lastRect = nextRect;
         }
 
-        this._stackAboveWindowActor(actor, state.windowActor ?? null);
+        const nextWindowActor = state.windowActor ?? null;
+        if (nextWindowActor !== this._windowActor) {
+            this.clearFlipTransform();
+            this._windowActor = nextWindowActor;
+        }
+
+        this._stackAboveWindowActor(actor, nextWindowActor);
 
         if (!this._visible) {
             this._visible = true;
-            actor.remove_all_transitions?.();
-            actor.opacity = 0;
+            removeNamedTransitions(actor, ['opacity']);
             actor.visible = true;
-            actor.ease({
-                opacity: 255,
-                duration: FADE_IN_MS,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            });
+            if (this._animationsEnabled() && typeof actor.ease === 'function') {
+                actor.opacity = 0;
+                actor.ease({
+                    opacity: 255,
+                    duration: FADE_IN_MS,
+                    mode: Clutter?.AnimationMode?.EASE_OUT_QUAD ?? DEFAULT_EASE_OUT_QUAD,
+                });
+            } else {
+                actor.opacity = 255;
+            }
         }
+    }
+
+    /**
+     * Applies a synchronized inverse GPU FLIP transform to the focus border
+     * actor so it glides smoothly alongside the focused window actor.
+     */
+    applyFlipTransform({
+        translationX = 0,
+        translationY = 0,
+        scaleX = 1.0,
+        scaleY = 1.0,
+        duration = 0,
+        mode = null,
+    } = {}) {
+        if (this._tracker.disposed || !this._visible)
+            return false;
+
+        const actor = this._actor;
+        if (!actor || isObjectDisposed(actor))
+            return false;
+
+        if (
+            !Number.isFinite(translationX) ||
+            !Number.isFinite(translationY) ||
+            !Number.isFinite(scaleX) ||
+            !Number.isFinite(scaleY) ||
+            !Number.isFinite(duration) ||
+            duration <= 0
+        ) {
+            this.clearFlipTransform();
+            return false;
+        }
+
+        if (!this._animationsEnabled() || typeof actor.ease !== 'function') {
+            this.clearFlipTransform();
+            return false;
+        }
+
+        const generation = ++this._flipGeneration;
+        try {
+            removeNamedTransitions(actor, FLIP_TRANSITION_NAMES);
+            actor.set_pivot_point?.(0, 0);
+            actor.translation_x = translationX;
+            actor.translation_y = translationY;
+            actor.scale_x = scaleX;
+            actor.scale_y = scaleY;
+
+            actor.ease({
+                translation_x: 0,
+                translation_y: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                duration,
+                mode: mode ?? Clutter?.AnimationMode?.EASE_OUT_EXPO ?? DEFAULT_EASE_OUT_EXPO,
+                onStopped: () => {
+                    if (this._flipGeneration !== generation)
+                        return;
+                    resetFlipProperties(actor);
+                },
+            });
+            return true;
+        } catch {
+            this.clearFlipTransform();
+            return false;
+        }
+    }
+
+    /**
+     * Immediately cancels any in-flight GPU FLIP transform on the focus border
+     * without disturbing its opacity transition.
+     */
+    clearFlipTransform() {
+        this._flipGeneration += 1;
+        const actor = this._actor;
+        if (!actor || isObjectDisposed(actor))
+            return;
+
+        removeNamedTransitions(actor, FLIP_TRANSITION_NAMES);
+        resetFlipProperties(actor);
     }
 
     hide() {
         this._lastRect = null;
+        this._windowActor = null;
+        this.clearFlipTransform();
         if (!this._visible)
             return;
 
@@ -204,13 +355,15 @@ export class FocusBorderOverlay {
         if (!actor || isObjectDisposed(actor))
             return;
 
-        actor.remove_all_transitions?.();
+        removeNamedTransitions(actor, ['opacity']);
         actor.opacity = 0;
         actor.visible = false;
     }
 
     destroy() {
         this._visible = false;
+        this._windowActor = null;
+        this._flipGeneration += 1;
         this._lastRect = null;
         this._lastStyleKey = '';
         this._lastTiled = null;
@@ -220,6 +373,8 @@ export class FocusBorderOverlay {
             return;
 
         try {
+            removeNamedTransitions(actor, ['opacity', ...FLIP_TRANSITION_NAMES]);
+            resetFlipProperties(actor);
             actor.remove_all_transitions?.();
             const parent = actor.get_parent?.();
             if (parent && !isObjectDisposed(parent))

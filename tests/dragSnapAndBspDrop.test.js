@@ -783,4 +783,137 @@ describe('Inset Drag-Snap & BSP Drop: move-grab filtering and architectural cont
             'SnapZoneOverlay.show must skip set_child_above_sibling when already visible and top-most'
         );
     });
+
+    test('SnapPreviewOverlay and SnapZoneOverlay honor reduced motion and preserve positive opacity on rapid re-entry', async () => {
+        const [{ResourceTracker}, {SnapPreviewOverlay}, {SnapZoneOverlay}] = await Promise.all([
+            import('../shared/lifecycle.js'),
+            import('../extensions/inset/ui/snapPreviewOverlay.js'),
+            import('../extensions/inset/ui/snapZoneOverlay.js'),
+        ]);
+
+        const createMockActor = () => {
+            const easeCalls = [];
+            let parent = null;
+            return {
+                visible: false,
+                opacity: 0,
+                style_class: '',
+                text: '',
+                easeCalls,
+                get_parent: () => parent,
+                _setParent: p => { parent = p; },
+                set_position() {},
+                set_size() {},
+                add_child(child) { child._setParent?.(this); },
+                remove_child(child) { child._setParent?.(null); },
+                remove_all_transitions() {},
+                ease(opts) { easeCalls.push(opts); },
+                destroy() {},
+            };
+        };
+
+        const createMockUiGroup = () => {
+            const children = [];
+            return {
+                add_child(c) { children.push(c); c._setParent?.(this); },
+                remove_child(c) {
+                    const i = children.indexOf(c);
+                    if (i >= 0) children.splice(i, 1);
+                    c._setParent?.(null);
+                },
+                get_last_child: () => children[children.length - 1] ?? null,
+                set_child_above_sibling() {},
+            };
+        };
+
+        // 1. SnapPreviewOverlay: rapid re-entry preserves positive opacity
+        const tracker1 = new ResourceTracker();
+        const previewActor = createMockActor();
+        const previewLabel = createMockActor();
+        const previewOverlay = new SnapPreviewOverlay(tracker1, {
+            uiGroup: createMockUiGroup(),
+            animationsEnabled: () => true,
+            createActor: () => ({actor: previewActor, label: previewLabel}),
+        });
+
+        previewOverlay.show({x: 0, y: 0, width: 960, height: 1080}, {label: 'Left Half'});
+        assertEqual(previewActor.visible, true);
+        assertEqual(previewActor.opacity, 0, 'initial show starts from opacity 0');
+        assertEqual(previewActor.easeCalls.length, 1);
+
+        // Simulate mid-fade-out (visible=true, opacity=170) then rapid show() re-entry
+        previewActor.opacity = 170;
+        previewOverlay.hide();
+        assertEqual(previewActor.easeCalls.length, 2);
+        previewOverlay.show({x: 960, y: 0, width: 960, height: 1080}, {label: 'Right Half'});
+        assertEqual(previewActor.opacity, 170, 'rapid re-entry must preserve positive opacity instead of resetting to 0');
+        assertEqual(previewActor.easeCalls.length, 3);
+        assertEqual(previewActor.easeCalls[2].opacity, 255);
+        tracker1.dispose();
+
+        // 2. SnapPreviewOverlay: reduced motion skips .ease() on show and hide
+        const tracker2 = new ResourceTracker();
+        const rmPreviewActor = createMockActor();
+        const rmPreview = new SnapPreviewOverlay(tracker2, {
+            uiGroup: createMockUiGroup(),
+            animationsEnabled: () => false,
+            createActor: () => ({actor: rmPreviewActor, label: createMockActor()}),
+        });
+        rmPreview.show({x: 0, y: 0, width: 960, height: 1080});
+        assertEqual(rmPreviewActor.visible, true);
+        assertEqual(rmPreviewActor.opacity, 255);
+        assertEqual(rmPreviewActor.easeCalls.length, 0, 'SnapPreviewOverlay.show() must skip .ease() under reduced motion');
+        rmPreview.hide();
+        assertEqual(rmPreviewActor.visible, false);
+        assertEqual(rmPreviewActor.opacity, 0);
+        assertEqual(rmPreviewActor.easeCalls.length, 0, 'SnapPreviewOverlay.hide() must skip .ease() under reduced motion');
+        tracker2.dispose();
+
+        // 3. SnapZoneOverlay: rapid re-entry preserves positive opacity
+        const sampleZones = [
+            {id: 'left', label: 'Left', rect: {x: 0, y: 0, width: 960, height: 1080}},
+            {id: 'right', label: 'Right', rect: {x: 960, y: 0, width: 960, height: 1080}},
+        ];
+        const tracker3 = new ResourceTracker();
+        const zoneContainer = createMockActor();
+        const zoneOverlay = new SnapZoneOverlay(tracker3, {
+            uiGroup: createMockUiGroup(),
+            animationsEnabled: () => true,
+            createContainer: () => zoneContainer,
+            createTile: () => ({actor: createMockActor(), label: createMockActor()}),
+        });
+
+        zoneOverlay.show(sampleZones, 'left');
+        assertEqual(zoneContainer.visible, true);
+        assertEqual(zoneContainer.opacity, 0);
+        assertEqual(zoneContainer.easeCalls.length, 1);
+
+        zoneContainer.opacity = 160;
+        zoneOverlay.hide();
+        assertEqual(zoneContainer.easeCalls.length, 2);
+        zoneOverlay.show(sampleZones, 'right');
+        assertEqual(zoneContainer.opacity, 160, 'SnapZoneOverlay rapid re-entry must preserve positive opacity');
+        assertEqual(zoneContainer.easeCalls.length, 3);
+        assertEqual(zoneContainer.easeCalls[2].opacity, 255);
+        tracker3.dispose();
+
+        // 4. SnapZoneOverlay: reduced motion skips .ease() on show and hide
+        const tracker4 = new ResourceTracker();
+        const rmZoneContainer = createMockActor();
+        const rmZone = new SnapZoneOverlay(tracker4, {
+            uiGroup: createMockUiGroup(),
+            animationsEnabled: () => false,
+            createContainer: () => rmZoneContainer,
+            createTile: () => ({actor: createMockActor(), label: createMockActor()}),
+        });
+        rmZone.show(sampleZones, 'left');
+        assertEqual(rmZoneContainer.visible, true);
+        assertEqual(rmZoneContainer.opacity, 255);
+        assertEqual(rmZoneContainer.easeCalls.length, 0, 'SnapZoneOverlay.show() must skip .ease() under reduced motion');
+        rmZone.hide();
+        assertEqual(rmZoneContainer.visible, false);
+        assertEqual(rmZoneContainer.opacity, 0);
+        assertEqual(rmZoneContainer.easeCalls.length, 0, 'SnapZoneOverlay.hide() must skip .ease() under reduced motion');
+        tracker4.dispose();
+    });
 });

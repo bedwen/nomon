@@ -1996,4 +1996,291 @@ describe('focusBorderLogic: eligibility, normalization, HiDPI geometry, and wiri
             'WindowInsetService first-frame handler must recover unconfirmed auto-padded windows'
         );
     });
+
+    test('WindowMotionService emits FLIP start, retarget, and stop callbacks with transform parameters', async () => {
+        const [{ResourceTracker}, {WINDOW_TRANSITION_DURATION_MS, WindowMotionService}] = await Promise.all([
+            import('../shared/lifecycle.js'),
+            import('../extensions/inset/services/windowMotionService.js'),
+        ]);
+
+        const createActor = () => {
+            let nextId = 1;
+            const listeners = new Map();
+            const easeCalls = [];
+            return {
+                translation_x: 0,
+                translation_y: 0,
+                scale_x: 1,
+                scale_y: 1,
+                easeCalls,
+                set_pivot_point() {},
+                remove_transition() {},
+                ease(opts) {
+                    easeCalls.push(opts);
+                },
+                connect(signal, cb) {
+                    const id = nextId++;
+                    listeners.set(id, {signal, cb});
+                    return id;
+                },
+                disconnect(id) {
+                    listeners.delete(id);
+                },
+                emit(signal) {
+                    for (const entry of [...listeners.values()]) {
+                        if (entry.signal === signal)
+                            entry.cb(this);
+                    }
+                },
+            };
+        };
+
+        const createWindow = (actor, frameRect) => ({
+            frameRect: {...frameRect},
+            get_compositor_private: () => actor,
+            get_frame_rect: () => ({...frameRect}),
+            connect: () => 1,
+            disconnect() {},
+        });
+
+        const tracker = new ResourceTracker();
+        const starts = [];
+        const stops = [];
+        const service = new WindowMotionService(tracker, {
+            animationsEnabled: () => true,
+            animationMode: 19,
+            onFlipStart: event => starts.push(event),
+            onFlipStop: event => stops.push(event),
+        });
+
+        const actor1 = createActor();
+        const win1 = createWindow(actor1, {x: 400, y: 0, width: 800, height: 600});
+        service.animateWindow(win1, {x: 0, y: 0, width: 400, height: 600}, {x: 400, y: 0, width: 800, height: 600});
+
+        assertEqual(starts.length, 1);
+        assertEqual(starts[0].windowActor, actor1);
+        assertEqual(starts[0].translationX, -400);
+        assertEqual(starts[0].translationY, 0);
+        assertEqual(starts[0].scaleX, 0.5);
+        assertEqual(starts[0].scaleY, 1);
+        assertEqual(starts[0].duration, WINDOW_TRANSITION_DURATION_MS);
+        assertEqual(starts[0].mode, 19);
+        assertEqual(stops.length, 0);
+
+        // Retarget mid-animation emits a new FLIP start
+        actor1.translation_x = -200;
+        actor1.scale_x = 0.75;
+        const win1Retarget = createWindow(actor1, {x: 800, y: 0, width: 800, height: 600});
+        service.animateWindow(win1Retarget, {x: 400, y: 0, width: 800, height: 600}, {x: 800, y: 0, width: 800, height: 600});
+        assertEqual(starts.length, 2);
+        assertEqual(starts[1].windowActor, actor1);
+        assertEqual(starts[1].duration, WINDOW_TRANSITION_DURATION_MS);
+
+        // Stale onStopped from first ease does not emit stop
+        actor1.easeCalls[0].onStopped();
+        assertEqual(stops.length, 0);
+
+        // Current onStopped emits stop
+        actor1.easeCalls[1].onStopped();
+        assertEqual(stops.length, 1);
+        assertEqual(stops[0].windowActor, actor1);
+
+        // Active transition stopped on tracker.dispose()
+        const actor2 = createActor();
+        const win2 = createWindow(actor2, {x: 200, y: 0, width: 600, height: 600});
+        service.animateWindow(win2, {x: 0, y: 0, width: 600, height: 600}, {x: 200, y: 0, width: 600, height: 600});
+        assertEqual(starts.length, 3);
+        tracker.dispose();
+        assertEqual(stops.length, 2);
+        assertEqual(stops[1].windowActor, actor2);
+    });
+
+    test('FocusBorderOverlay applies GPU FLIP transforms, separates opacity, clears on focus change/hide, and respects reduced motion', async () => {
+        const [{ResourceTracker}, {FocusBorderOverlay}] = await Promise.all([
+            import('../shared/lifecycle.js'),
+            import('../extensions/inset/ui/focusBorderOverlay.js'),
+        ]);
+
+        const createMockBorderActor = () => {
+            const easeCalls = [];
+            const removedTransitions = [];
+            let parent = null;
+            const actor = {
+                visible: false,
+                opacity: 0,
+                translation_x: 0,
+                translation_y: 0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                pivot: null,
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+                style: '',
+                easeCalls,
+                removedTransitions,
+                get_parent: () => parent,
+                _setParent: p => { parent = p; },
+                set_position(x, y) { this.x = x; this.y = y; },
+                set_size(w, h) { this.width = w; this.height = h; },
+                set_style(s) { this.style = s; },
+                add_style_class_name() {},
+                remove_style_class_name() {},
+                set_pivot_point(x, y) { this.pivot = [x, y]; },
+                remove_transition(name) { removedTransitions.push(name); },
+                remove_all_transitions() { removedTransitions.push('*'); },
+                ease(opts) { easeCalls.push(opts); },
+                destroy() {},
+            };
+            return actor;
+        };
+
+        const createMockWindowGroup = () => {
+            const children = [];
+            return {
+                children,
+                add_child(child) {
+                    children.push(child);
+                    child._setParent?.(this);
+                },
+                remove_child(child) {
+                    const idx = children.indexOf(child);
+                    if (idx >= 0)
+                        children.splice(idx, 1);
+                    child._setParent?.(null);
+                },
+                set_child_above_sibling() {},
+            };
+        };
+
+        // 1. Animations enabled: opacity fade-in and FLIP transform are separated
+        const tracker = new ResourceTracker();
+        const windowGroup = createMockWindowGroup();
+        const borderActor = createMockBorderActor();
+        const winActorA = {id: 'win-a', get_parent: () => windowGroup};
+        const winActorB = {id: 'win-b', get_parent: () => windowGroup};
+
+        const overlay = new FocusBorderOverlay(tracker, {
+            windowGroup,
+            animationsEnabled: () => true,
+            createActor: () => borderActor,
+        });
+
+        overlay.show({
+            rect: {x: 400, y: 0, width: 800, height: 600},
+            borderWidth: 2,
+            borderColor: '#78aeed',
+            windowActor: winActorA,
+            isTiled: true,
+        });
+
+        assertEqual(borderActor.visible, true);
+        assertEqual(borderActor.easeCalls.length, 1);
+        assertEqual(borderActor.easeCalls[0].opacity, 255);
+        assert(!borderActor.removedTransitions.includes('*'), 'show() must not call blanket remove_all_transitions()');
+
+        const applied = overlay.applyFlipTransform({
+            translationX: -400,
+            translationY: 0,
+            scaleX: 0.5,
+            scaleY: 1.0,
+            duration: 180,
+            mode: 19,
+        });
+        assertEqual(applied, true);
+        assertDeepEqual(borderActor.pivot, [0, 0]);
+        assertEqual(borderActor.translation_x, -400);
+        assertEqual(borderActor.scale_x, 0.5);
+        assertEqual(borderActor.easeCalls.length, 2);
+        assertEqual(borderActor.easeCalls[1].translation_x, 0);
+        assertEqual(borderActor.easeCalls[1].translation_y, 0);
+        assertEqual(borderActor.easeCalls[1].scale_x, 1.0);
+        assertEqual(borderActor.easeCalls[1].scale_y, 1.0);
+        assertEqual(borderActor.easeCalls[1].duration, 180);
+        assertEqual(borderActor.easeCalls[1].mode, 19);
+        assert(!('x' in borderActor.easeCalls[1]) && !('width' in borderActor.easeCalls[1]), 'FLIP must only animate GPU-composited properties');
+
+        // Switching focus to a different windowActor clears the active FLIP transform
+        overlay.show({
+            rect: {x: 0, y: 0, width: 400, height: 600},
+            borderWidth: 2,
+            borderColor: '#78aeed',
+            windowActor: winActorB,
+            isTiled: true,
+        });
+        assertEqual(borderActor.translation_x, 0);
+        assertEqual(borderActor.scale_x, 1.0);
+
+        // Stale onStopped from winActorA does not interfere after winActorB starts a new FLIP
+        overlay.applyFlipTransform({
+            translationX: 120,
+            translationY: 40,
+            scaleX: 1.2,
+            scaleY: 0.9,
+            duration: 180,
+            mode: 19,
+        });
+        borderActor.easeCalls[1].onStopped();
+        assertEqual(borderActor.translation_x, 120, 'stale FLIP onStopped must not reset newer FLIP');
+
+        // hide() clears FLIP transforms and hides actor
+        overlay.hide();
+        assertEqual(borderActor.translation_x, 0);
+        assertEqual(borderActor.translation_y, 0);
+        assertEqual(borderActor.scale_x, 1.0);
+        assertEqual(borderActor.scale_y, 1.0);
+        assertEqual(borderActor.visible, false);
+        tracker.dispose();
+
+        // 2. Reduced motion: animationsEnabled=false never calls .ease()
+        const rmTracker = new ResourceTracker();
+        const rmGroup = createMockWindowGroup();
+        const rmActor = createMockBorderActor();
+        const rmOverlay = new FocusBorderOverlay(rmTracker, {
+            windowGroup: rmGroup,
+            animationsEnabled: () => false,
+            createActor: () => rmActor,
+        });
+
+        rmOverlay.show({
+            rect: {x: 100, y: 50, width: 600, height: 400},
+            borderWidth: 2,
+            borderColor: '#78aeed',
+            windowActor: {id: 'win-rm', get_parent: () => rmGroup},
+        });
+        assertEqual(rmActor.visible, true);
+        assertEqual(rmActor.opacity, 255);
+        assertEqual(rmActor.easeCalls.length, 0, 'FocusBorderOverlay.show() must skip .ease() when animations are disabled');
+
+        const rmFlip = rmOverlay.applyFlipTransform({
+            translationX: -100,
+            translationY: 0,
+            scaleX: 0.8,
+            scaleY: 1.0,
+            duration: 180,
+            mode: 19,
+        });
+        assertEqual(rmFlip, false);
+        assertEqual(rmActor.easeCalls.length, 0, 'FocusBorderOverlay.applyFlipTransform() must skip .ease() when animations are disabled');
+        rmTracker.dispose();
+
+        // 3. Extension wiring contract & unidirectional layering
+        const [extSrc, overlaySrc] = await Promise.all([
+            readTextFile('extensions/inset/extension.js'),
+            readTextFile('extensions/inset/ui/focusBorderOverlay.js'),
+        ]);
+        assert(
+            extSrc.includes('onFlipStart:') && extSrc.includes('focusBorderOverlay.applyFlipTransform('),
+            'extension.js must bridge WindowMotionService onFlipStart to focusBorderOverlay.applyFlipTransform'
+        );
+        assert(
+            extSrc.includes('onFlipStop:') && extSrc.includes('focusBorderOverlay.clearFlipTransform('),
+            'extension.js must bridge WindowMotionService onFlipStop to focusBorderOverlay.clearFlipTransform'
+        );
+        assert(
+            !/from\s+['"]\.\.\/services\/|import\s*\(\s*['"]\.\.\/services\//.test(overlaySrc),
+            'focusBorderOverlay.js must never import from ../services/'
+        );
+    });
 });

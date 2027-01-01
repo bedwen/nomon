@@ -20,12 +20,14 @@ import Gio from 'gi://Gio';
 
 import {
     DOCK_AUTOHIDE_KEYS,
+    DOCK_AUTOHIDE_PREF_KEY,
     DOCK_EXTENSION_UUIDS,
     DOCK_SAVED_STATE_KEYS,
     DOCK_SCHEMA_ID,
     createNegativeSchemaCache,
     planDisableDockAutoHide,
     planRestoreDockAutoHide,
+    shouldDisableDockAutoHide,
     shouldRestoreOnDisable,
 } from '../logic/dockAutoHideLogic.js';
 
@@ -142,6 +144,11 @@ export class DockAutoHideService {
 
         if (this._insetSettings && hasKey(this._insetSettings, 'inset-enabled')) {
             this._tracker.connect(this._insetSettings, 'changed::inset-enabled', () => {
+                this.syncInsetState();
+            });
+        }
+        if (this._insetSettings && hasKey(this._insetSettings, DOCK_AUTOHIDE_PREF_KEY)) {
+            this._tracker.connect(this._insetSettings, `changed::${DOCK_AUTOHIDE_PREF_KEY}`, () => {
                 this.syncInsetState();
             });
         }
@@ -294,18 +301,24 @@ export class DockAutoHideService {
     }
 
     /**
-     * Synchronizes Dash to Dock / Ubuntu Dock auto-hide state with whether
-     * Nomon Inset framing is currently enabled.
+     * Synchronizes dock auto-hide state with whether both Nomon Inset framing
+     * and the optional `disable-dock-autohide` preference are enabled.
      */
-    syncInsetState(insetEnabled = undefined) {
+    syncInsetState(insetEnabled = undefined, disableDockAutoHide = undefined) {
         if (this._disposed || !this._insetSettings)
             return;
 
         const isInsetEnabled = insetEnabled !== undefined
             ? Boolean(insetEnabled)
             : safeGetBoolean(this._insetSettings, 'inset-enabled', true);
+        const isDisableDockAutoHideEnabled = disableDockAutoHide !== undefined
+            ? Boolean(disableDockAutoHide)
+            : safeGetBoolean(this._insetSettings, DOCK_AUTOHIDE_PREF_KEY, false);
 
-        if (isInsetEnabled)
+        if (shouldDisableDockAutoHide({
+            insetEnabled: isInsetEnabled,
+            disableDockAutoHide: isDisableDockAutoHideEnabled,
+        }))
             this._applyInsetEnabled();
         else
             this._restoreIfSaved();
