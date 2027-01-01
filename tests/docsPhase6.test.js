@@ -277,4 +277,73 @@ describe('Docs Phase 6 — UX, Interactive Previews, Brand Neutrality & CSP', ()
         assert(!/\.\/scripts\/install\.sh\b/.test(indexHtml), 'docs/index.html standalone install block must not rely on local ./scripts/install.sh');
         assert(indexHtml.includes('https://raw.githubusercontent.com/bedwen/nomon/main/scripts/install.sh'), 'Standalone install block must download install.sh from GitHub');
     });
+
+    test('guards Live Activity timer on reduced-motion and hidden tabs and listens for preference/visibility changes', () => {
+        const timerMatch = stagePreviewJs.match(/function ensureLiveActivityTimer\(\)\s*\{[\s\S]*?\n \}/);
+        assert(Boolean(timerMatch), 'stagePreview.js must define ensureLiveActivityTimer()');
+        const timerBody = timerMatch[0];
+
+        assert(
+            /const\s+shouldRun\s*=[\s\S]*state\.liveActivityActive[\s\S]*state\.liveActivityRunning[\s\S]*!prefersReducedMotion\(\)[\s\S]*!document\.hidden/.test(timerBody),
+            'ensureLiveActivityTimer() must gate shouldRun on liveActivityActive, liveActivityRunning, !prefersReducedMotion(), and !document.hidden'
+        );
+        assert(
+            /!shouldRun\s*&&\s*liveTimer[\s\S]*window\.clearInterval\(liveTimer\)[\s\S]*liveTimer\s*=\s*0/.test(timerBody),
+            'ensureLiveActivityTimer() must clear liveTimer and reset it to 0 when !shouldRun'
+        );
+        assert(
+            /setInterval\(\(\)\s*=>\s*\{[\s\S]*if\s*\([^)]*prefersReducedMotion\(\)[^)]*document\.hidden[^)]*\)\s*return;/.test(timerBody),
+            'ensureLiveActivityTimer() interval callback must re-check prefersReducedMotion() and document.hidden'
+        );
+
+        const bindMatch = stagePreviewJs.match(/function bindEvents\(\)\s*\{[\s\S]*?\n \}/);
+        assert(Boolean(bindMatch), 'stagePreview.js must define bindEvents()');
+        const bindBody = bindMatch[0];
+
+        assert(
+            bindBody.includes("document.addEventListener('visibilitychange', ensureLiveActivityTimer)"),
+            'bindEvents() must listen for document visibilitychange to update the Live Activity timer'
+        );
+        assert(
+            bindBody.includes("window.matchMedia('(prefers-reduced-motion: reduce)')"),
+            'bindEvents() must query prefers-reduced-motion media query'
+        );
+        assert(
+            bindBody.includes("addEventListener('change', ensureLiveActivityTimer)"),
+            'bindEvents() must register change listener on reduced-motion MediaQueryList'
+        );
+        assert(
+            bindBody.includes('addListener(ensureLiveActivityTimer)'),
+            'bindEvents() must provide addListener fallback for older browsers'
+        );
+    });
+
+    test('separates read and write phases in runWindowFlip() to avoid interleaved layout thrash', () => {
+        const flipMatch = stagePreviewJs.match(/function runWindowFlip\(applyLayoutClasses\)\s*\{[\s\S]*?\n \}/);
+        assert(Boolean(flipMatch), 'stagePreview.js must define runWindowFlip()');
+        const flipBody = flipMatch[0];
+
+        const applyIdx = flipBody.lastIndexOf('applyLayoutClasses();');
+        assert(applyIdx >= 0, 'runWindowFlip() must invoke applyLayoutClasses()');
+        const postApply = flipBody.slice(applyIdx);
+
+        const pendingIdx = postApply.indexOf('const pending = [];');
+        const readIdx = postApply.indexOf('el.getBoundingClientRect()');
+        const pushPendingIdx = postApply.indexOf('pending.push(');
+        const writeOriginIdx = postApply.indexOf("el.style.transformOrigin = 'top left'");
+        const writeTransitionIdx = postApply.indexOf("el.style.transition = 'none'");
+        const writeTransformIdx = postApply.indexOf('el.style.transform = `translate3d(');
+        const stageReflowIdx = postApply.indexOf('stage.getBoundingClientRect();');
+        const rafIdx = postApply.indexOf('window.requestAnimationFrame(');
+
+        assert(pendingIdx >= 0, 'runWindowFlip() must collect measured items into a pending array');
+        assert(readIdx > pendingIdx, 'runWindowFlip() must read el.getBoundingClientRect() during the read phase');
+        assert(pushPendingIdx > readIdx, 'runWindowFlip() must push measured deltas into pending');
+        assert(writeOriginIdx > pushPendingIdx, 'runWindowFlip() must apply el.style.transformOrigin after completing the read loop');
+        assert(postApply.indexOf('el.getBoundingClientRect()', writeOriginIdx) === -1, 'runWindowFlip() must not call el.getBoundingClientRect() after style writes begin');
+        assert(writeTransitionIdx > writeOriginIdx, 'runWindowFlip() must apply el.style.transition in the write loop');
+        assert(writeTransformIdx > writeTransitionIdx, 'runWindowFlip() must apply el.style.transform in the write loop');
+        assert(stageReflowIdx > writeTransformIdx, 'runWindowFlip() must preserve stage.getBoundingClientRect() after the write loop');
+        assert(rafIdx > stageReflowIdx, 'runWindowFlip() must preserve requestAnimationFrame transition flow');
+    });
 });

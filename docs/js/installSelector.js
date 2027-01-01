@@ -3,7 +3,7 @@ import {
  CORE_INSTALL_EXTS,
  EXPERIMENTAL_INSTALL_EXTS,
  INSTALL_CLONE_PREFIX,
-} from './presets.js?v=19';
+} from './presets.js?v=20';
 export function initInstallSelector() {
  const selector = document.getElementById('installSelector');
  const cmdEl = document.getElementById('installCmd');

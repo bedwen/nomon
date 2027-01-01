@@ -4,7 +4,7 @@ import {
  SHELF_TTL_OPTIONS,
  TOUCHPAD_EDGES,
  TOUCHPAD_GRID_ACTIONS,
-} from './presets.js?v=19';
+} from './presets.js?v=20';
 function formatTtlBadge(minutes) {
  if (minutes === -1)
   return 'On Logout';

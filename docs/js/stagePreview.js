@@ -11,13 +11,13 @@ import {
  MEDIA_TRACKS,
  POWER_PROFILES,
  SCENE_HINTS,
-} from './presets.js?v=19';
+} from './presets.js?v=20';
 import {
  replaceSvgChildren,
  setOverlayInteractivity,
  updateSvgIcon,
-} from './domHelpers.js?v=19';
-import {getPhaseLabelText} from './focusPreview.js?v=19';
+} from './domHelpers.js?v=20';
+import {getPhaseLabelText} from './focusPreview.js?v=20';
 export function createStageController({
  state,
  elements,
@@ -172,7 +172,7 @@ export function createStageController({
     firstRects.set(el, rect);
   }
   applyLayoutClasses();
-  const animated = [];
+  const pending = [];
   for (const el of winEls) {
    const first = firstRects.get(el);
    if (!first)
@@ -191,13 +191,17 @@ export function createStageController({
     Math.abs(sy - 1) < 0.005
    )
     continue;
+   pending.push({el, dx, dy, sx, sy});
+  }
+  if (pending.length === 0)
+   return;
+  const animated = [];
+  for (const {el, dx, dy, sx, sy} of pending) {
    el.style.transformOrigin = 'top left';
    el.style.transition = 'none';
    el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
    animated.push(el);
   }
-  if (animated.length === 0)
-   return;
   stage.getBoundingClientRect();
   flipRafId = window.requestAnimationFrame(() => {
    flipRafId = 0;
@@ -278,16 +282,20 @@ export function createStageController({
   }
  }
  function ensureLiveActivityTimer() {
-  if (state.liveActivityActive && state.liveActivityRunning && !liveTimer) {
+  const shouldRun = state.liveActivityActive &&
+   state.liveActivityRunning &&
+   !prefersReducedMotion() &&
+   !document.hidden;
+  if (shouldRun && !liveTimer) {
    liveTimer = window.setInterval(() => {
-    if (!state.liveActivityActive || !state.liveActivityRunning)
+    if (!state.liveActivityActive || !state.liveActivityRunning || prefersReducedMotion() || document.hidden)
      return;
     state.liveActivityProgress = state.liveActivityProgress >= 100
      ? 12
      : Math.min(100, state.liveActivityProgress + 6);
     renderLiveActivity();
    }, 1400);
-  } else if ((!state.liveActivityActive || !state.liveActivityRunning) && liveTimer) {
+  } else if (!shouldRun && liveTimer) {
    window.clearInterval(liveTimer);
    liveTimer = 0;
   }
@@ -1038,6 +1046,16 @@ export function createStageController({
      block: 'center',
     });
    });
+  }
+  document.addEventListener('visibilitychange', ensureLiveActivityTimer);
+  if (typeof window.matchMedia === 'function') {
+   const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+   if (reducedMotionQuery) {
+    if (typeof reducedMotionQuery.addEventListener === 'function')
+     reducedMotionQuery.addEventListener('change', ensureLiveActivityTimer);
+    else if (typeof reducedMotionQuery.addListener === 'function')
+     reducedMotionQuery.addListener(ensureLiveActivityTimer);
+   }
   }
  }
  return {
