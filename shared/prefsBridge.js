@@ -16,11 +16,95 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 
-import {isSafeRegularFileAsync} from './async.js';
+import {dbusCall, isSafeRegularFileAsync} from './async.js';
+import {
+    DEPENDENCY_STATUS,
+    buildDependencyBannerState,
+    classifyExtensionDependencyInfo,
+} from './extensionDependencyLogic.js';
 import {ResourceTracker} from './lifecycle.js';
 
 const NOMON_UUID_SUFFIX = '@nomon.local';
 const VALID_SLUG_RE = /^[a-z][a-z0-9-]*$/;
+const SHELL_EXTENSIONS_BUS = 'org.gnome.Shell.Extensions';
+const SHELL_EXTENSIONS_PATH = '/org/gnome/Shell';
+const SHELL_EXTENSIONS_IFACE = 'org.gnome.Shell.Extensions';
+const SHELL_EXTENSIONS_TIMEOUT_MS = 3000;
+
+/**
+ * Queries `org.gnome.Shell.Extensions.GetExtensionInfo` asynchronously and
+ * returns a classified dependency status without blocking or throwing.
+ *
+ * @param {string} uuid
+ * @param {object} [options]
+ * @param {Gio.Cancellable|null} [options.cancellable=null]
+ * @param {typeof dbusCall} [options.dbusCallFn=dbusCall]
+ * @returns {Promise<'enabled'|'disabled'|'not-installed'|'unavailable'>}
+ */
+export async function queryExtensionDependencyStatus(uuid, {
+    cancellable = null,
+    dbusCallFn = dbusCall,
+} = {}) {
+    if (typeof uuid !== 'string' || !uuid.trim())
+        return DEPENDENCY_STATUS.UNAVAILABLE;
+
+    try {
+        const reply = await dbusCallFn(
+            SHELL_EXTENSIONS_BUS,
+            SHELL_EXTENSIONS_PATH,
+            SHELL_EXTENSIONS_IFACE,
+            'GetExtensionInfo',
+            {
+                parameters: new GLib.Variant('(s)', [uuid.trim()]),
+                replyType: '(a{sv})',
+                timeoutMs: SHELL_EXTENSIONS_TIMEOUT_MS,
+                cancellable,
+            }
+        );
+        const unpacked = reply?.recursiveUnpack?.() ?? reply?.deepUnpack?.();
+        const info = Array.isArray(unpacked) ? unpacked[0] : unpacked;
+        return classifyExtensionDependencyInfo(info);
+    } catch {
+        return DEPENDENCY_STATUS.UNAVAILABLE;
+    }
+}
+
+/**
+ * Requests GNOME Shell to enable an installed extension asynchronously via
+ * `org.gnome.Shell.Extensions.EnableExtension`.
+ *
+ * @param {string} uuid
+ * @param {object} [options]
+ * @param {Gio.Cancellable|null} [options.cancellable=null]
+ * @param {typeof dbusCall} [options.dbusCallFn=dbusCall]
+ * @returns {Promise<boolean>}
+ */
+export async function enableShellExtensionAsync(uuid, {
+    cancellable = null,
+    dbusCallFn = dbusCall,
+} = {}) {
+    if (typeof uuid !== 'string' || !uuid.trim())
+        return false;
+
+    try {
+        const reply = await dbusCallFn(
+            SHELL_EXTENSIONS_BUS,
+            SHELL_EXTENSIONS_PATH,
+            SHELL_EXTENSIONS_IFACE,
+            'EnableExtension',
+            {
+                parameters: new GLib.Variant('(s)', [uuid.trim()]),
+                replyType: '(b)',
+                timeoutMs: SHELL_EXTENSIONS_TIMEOUT_MS,
+                cancellable,
+            }
+        );
+        const unpacked = reply?.deepUnpack?.();
+        return Boolean(Array.isArray(unpacked) ? unpacked[0] : unpacked);
+    } catch {
+        return false;
+    }
+}
 
 /**
  * Normalizes an extension slug or `<slug>@nomon.local` UUID into a validated
@@ -197,6 +281,9 @@ export async function launchNomonManager(target, {
  * @param {string} options.description
  * @param {string} [options.iconName='preferences-system-symbolic']
  * @param {string|null} [options.extensionPath=null]
+ * @param {{uuid: string, name?: string, dependentName?: string}|null} [options.dependency=null]
+ * @param {typeof queryExtensionDependencyStatus} [options.queryDependencyFn=queryExtensionDependencyStatus]
+ * @param {typeof enableShellExtensionAsync} [options.enableExtensionFn=enableShellExtensionAsync]
  */
 export function fillManagerBridgePreferencesWindow({
     window,
@@ -205,17 +292,32 @@ export function fillManagerBridgePreferencesWindow({
     description,
     iconName = 'preferences-system-symbolic',
     extensionPath = null,
+    dependency = null,
+    queryDependencyFn = queryExtensionDependencyStatus,
+    enableExtensionFn = enableShellExtensionAsync,
 }) {
     const tracker = new ResourceTracker();
     const safeSlug = normalizeExtensionSlug(slug) || 'island';
 
-    window.set_default_size?.(520, 420);
+    const hasDependency = Boolean(dependency && typeof dependency.uuid === 'string' && dependency.uuid.trim());
+    window.set_default_size?.(520, hasDependency ? 520 : 420);
     window.set_title?.(title);
 
     const page = new Adw.PreferencesPage({
         title,
         icon_name: iconName,
     });
+
+    let dependencyBanner = null;
+    if (hasDependency) {
+        dependencyBanner = new Adw.Banner({
+            use_markup: false,
+            revealed: false,
+        });
+        const bannerGroup = new Adw.PreferencesGroup();
+        bannerGroup.add(dependencyBanner);
+        page.add(bannerGroup);
+    }
 
     const contentBox = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
@@ -251,6 +353,7 @@ export function fillManagerBridgePreferencesWindow({
         title,
         description,
         child: contentBox,
+        css_classes: hasDependency ? ['compact'] : [],
     });
 
     const group = new Adw.PreferencesGroup();
@@ -262,6 +365,73 @@ export function fillManagerBridgePreferencesWindow({
         noticeLabel.label = message;
         noticeLabel.visible = Boolean(message);
     };
+
+    if (dependencyBanner && dependency) {
+        const depUuid = dependency.uuid.trim();
+        const depName = dependency.name || depUuid;
+        const dependentName = dependency.dependentName || title;
+        const depScope = tracker.createScope();
+        let enableInFlight = false;
+
+        const applyBanner = (status, enableFailed = false) => {
+            if (tracker.disposed)
+                return;
+            const state = buildDependencyBannerState(status, {
+                dependencyName: depName,
+                dependentName,
+                enableFailed,
+            });
+            dependencyBanner.set_title(state.title);
+            dependencyBanner.set_button_label(state.buttonLabel);
+            dependencyBanner.set_revealed(state.revealed);
+        };
+
+        const refreshDependencyStatus = () => {
+            if (tracker.disposed)
+                return;
+            const cancellable = depScope.createCancellable();
+            queryDependencyFn(depUuid, {cancellable})
+                .then(status => {
+                    if (!tracker.disposed && !cancellable.is_cancelled())
+                        applyBanner(status, false);
+                })
+                .catch(() => {
+                    if (!tracker.disposed)
+                        applyBanner(DEPENDENCY_STATUS.UNAVAILABLE, false);
+                });
+        };
+
+        tracker.connect(dependencyBanner, 'button-clicked', () => {
+            if (enableInFlight || tracker.disposed)
+                return;
+            enableInFlight = true;
+            const cancellable = depScope.createCancellable();
+            enableExtensionFn(depUuid, {cancellable})
+                .then(enabled => {
+                    if (tracker.disposed || cancellable.is_cancelled())
+                        return;
+                    if (enabled) {
+                        applyBanner(DEPENDENCY_STATUS.ENABLED, false);
+                        window.add_toast?.(new Adw.Toast({
+                            title: `Enabled ${depName}`,
+                            use_markup: false,
+                        }));
+                        refreshDependencyStatus();
+                    } else {
+                        applyBanner(DEPENDENCY_STATUS.DISABLED, true);
+                    }
+                })
+                .catch(() => {
+                    if (!tracker.disposed)
+                        applyBanner(DEPENDENCY_STATUS.DISABLED, true);
+                })
+                .finally(() => {
+                    enableInFlight = false;
+                });
+        });
+
+        refreshDependencyStatus();
+    }
 
     const launchScope = tracker.createScope();
     let launchInFlight = false;

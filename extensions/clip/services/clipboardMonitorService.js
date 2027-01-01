@@ -14,6 +14,8 @@ import Gio from 'gi://Gio';
 const Meta = await import('gi://Meta').then(m => m.default).catch(() => null);
 const St = await import('gi://St').then(m => m.default).catch(() => null);
 
+Gio._promisify(Gio.File.prototype, 'query_info_async', 'query_info_finish');
+
 import {
     classifyTextContent,
     formatGnomeCopiedFilesPayload,
@@ -145,12 +147,19 @@ export class ClipboardMonitorService {
      * @param {object} callbacks
      * @param {(item: object) => void} callbacks.onItemCaptured
      */
-    constructor(tracker, settings, storage, {onItemCaptured, clipboard = null} = {}) {
+    constructor(tracker, settings, storage, {
+        onItemCaptured,
+        clipboard = null,
+        dbusCallFn = null,
+        checkFileExistsFn = null,
+    } = {}) {
         this._tracker = tracker;
         this._settings = settings;
         this._storage = storage;
         this._onItemCaptured = onItemCaptured;
         this._clipboard = clipboard ?? St?.Clipboard?.get_default?.() ?? null;
+        this._dbusCallFn = typeof dbusCallFn === 'function' ? dbusCallFn : null;
+        this._checkFileExistsFn = typeof checkFileExistsFn === 'function' ? checkFileExistsFn : null;
         this._cancellable = this._tracker.createCancellable();
         this._transferCancellable = null;
         this._debounceTimerId = 0;
@@ -748,19 +757,59 @@ export class ClipboardMonitorService {
         return true;
     }
 
+    async _checkLocalUriExistsAsync(uri, cancellable = null) {
+        if (typeof uri !== 'string' || !uri.trim())
+            return false;
+
+        let localPath = null;
+        try {
+            const [filename] = GLib.filename_from_uri(uri.trim());
+            localPath = filename || null;
+        } catch {
+            return false;
+        }
+        if (!localPath)
+            return false;
+
+        if (this._checkFileExistsFn) {
+            try {
+                return Boolean(await this._checkFileExistsFn(localPath, cancellable));
+            } catch {
+                return false;
+            }
+        }
+
+        try {
+            const file = Gio.File.new_for_path(localPath);
+            await file.query_info_async(
+                'standard::type',
+                Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_DEFAULT,
+                cancellable
+            );
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     /**
      * Sends file or image URIs directly to Nomon File over typed session D-Bus
-     * (zero shell execution).
+     * (zero shell execution, async existence verification before handoff).
      *
      * @param {object} item
-     * @returns {Promise<boolean>}
+     * @param {Gio.Cancellable|null} [cancellable=null]
+     * @returns {Promise<{ok: boolean, reason: ''|'no-files'|'missing-files'|'no-matching-action'|'file-unavailable'}>}
      */
-    async openInNomonFile(item) {
+    async openInNomonFile(item, cancellable = null) {
+        if (!item || typeof item !== 'object')
+            return {ok: false, reason: 'no-files'};
+
         let uris = [];
         if (item.kind === 'files' && Array.isArray(item.uris) && item.uris.length > 0) {
-            uris = item.uris;
+            uris = item.uris.filter(u => typeof u === 'string' && u.trim().length > 0);
         } else if (item.kind === 'image' && item.imageFile) {
-            const path = this._storage.getImagePath(item.imageFile);
+            const path = this._storage?.getImagePath?.(item.imageFile);
             if (path) {
                 try {
                     uris = [GLib.filename_to_uri(path, null)];
@@ -771,24 +820,71 @@ export class ClipboardMonitorService {
         }
 
         if (uris.length === 0)
-            return false;
+            return {ok: false, reason: 'no-files'};
+
+        const effectiveCancellable = cancellable ?? this._cancellable;
+        const existingUris = [];
+        for (const uri of uris) {
+            if (this._tracker?.disposed || effectiveCancellable?.is_cancelled?.())
+                return {ok: false, reason: 'file-unavailable'};
+            if (await this._checkLocalUriExistsAsync(uri, effectiveCancellable))
+                existingUris.push(uri);
+        }
+
+        if (existingUris.length === 0)
+            return {ok: false, reason: 'missing-files'};
 
         try {
-            const {dbusCall} = await loadSharedAsync();
-            await dbusCall(
-                'org.nomon.File',
-                '/org/nomon/File',
-                'org.nomon.File',
-                'OpenForUris',
-                {
-                    parameters: new GLib.Variant('(as)', [uris]),
-                    timeoutMs: 3000,
-                    cancellable: this._cancellable,
+            const callDbus = this._dbusCallFn ?? (await loadSharedAsync()).dbusCall;
+            try {
+                const reply = await callDbus(
+                    'org.nomon.File',
+                    '/org/nomon/File',
+                    'org.nomon.File',
+                    'OpenForUrisWithStatus',
+                    {
+                        parameters: new GLib.Variant('(as)', [existingUris]),
+                        replyType: '(s)',
+                        timeoutMs: 3000,
+                        cancellable: effectiveCancellable,
+                    }
+                );
+                const unpacked = reply?.deepUnpack?.();
+                const rawJson = Array.isArray(unpacked) ? unpacked[0] : unpacked;
+                if (typeof rawJson === 'string' && rawJson.trim()) {
+                    try {
+                        const parsed = JSON.parse(rawJson);
+                        if (parsed && typeof parsed.ok === 'boolean') {
+                            return {
+                                ok: parsed.ok,
+                                reason: typeof parsed.reason === 'string' ? parsed.reason : '',
+                            };
+                        }
+                    } catch {
+                        // Fall through to ok if reply could not be parsed
+                    }
                 }
-            );
-            return true;
+                return {ok: true, reason: ''};
+            } catch (err) {
+                const msg = String(err?.message ?? err ?? '');
+                if (/UnknownMethod|no such method/i.test(msg)) {
+                    await callDbus(
+                        'org.nomon.File',
+                        '/org/nomon/File',
+                        'org.nomon.File',
+                        'OpenForUris',
+                        {
+                            parameters: new GLib.Variant('(as)', [existingUris]),
+                            timeoutMs: 3000,
+                            cancellable: effectiveCancellable,
+                        }
+                    );
+                    return {ok: true, reason: ''};
+                }
+                throw err;
+            }
         } catch {
-            return false;
+            return {ok: false, reason: 'file-unavailable'};
         }
     }
 }

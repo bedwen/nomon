@@ -280,11 +280,10 @@ export default class NomonFileExtension extends Extension {
         });
 
         new DbusTriggerService(this._tracker, {
-            onOpenForUris: (uris, options) => {
-                controller.openFromUris(uris, null, null, options).catch(err => {
-                    Main.notifyError('Nomon File', err?.message ?? String(err));
-                });
-            },
+            onOpenForUris: (uris, options) => controller.openFromUris(uris, null, null, options).catch(err => {
+                Main.notifyError('Nomon File', err?.message ?? String(err));
+                return {ok: false, reason: 'error'};
+            }),
             onClose: () => controller.close(),
         });
 

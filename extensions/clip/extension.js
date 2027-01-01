@@ -12,6 +12,7 @@ import {createDbusProxy, dbusCall} from './lib/shared/async.js';
 import {DbusCompanionBridge} from './lib/shared/dbusCompanionBridge.js';
 import {ResourceTracker} from './lib/shared/lifecycle.js';
 import {ShellThemeService} from './lib/shared/shellThemeService.js';
+import {formatNomonFileHandoffNotice} from './logic/clipClassifier.js';
 import {
     addClipItem,
     clearUnpinnedItems,
@@ -156,9 +157,9 @@ export default class NomonClipExtension extends Extension {
                 persistDebounced();
             },
             onSendToNomonFile: async item => {
-                const sent = await monitor.openInNomonFile(item);
-                if (!sent)
-                    Main.notify('Nomon Clip', 'Nomon File is not running or has no matching action.');
+                const res = await monitor.openInNomonFile(item, storageCancellable);
+                if (!res?.ok)
+                    Main.notify('Nomon Clip', formatNomonFileHandoffNotice(res?.reason));
             },
             isShelfBridgeAvailable: () => Boolean(shelfBridgeService?.isAvailable()),
             onSendToShelf: async item => {

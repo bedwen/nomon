@@ -35,7 +35,7 @@ export class FileKeybindingService {
                 KEYBINDING_NAME,
                 this._settings,
                 Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
-                Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+                Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP,
                 () => {
                     const [x, y] = global.get_pointer();
                     this._onToggle?.(x, y);
