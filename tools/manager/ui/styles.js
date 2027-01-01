@@ -164,21 +164,24 @@ window.nomon-manager-window.tiled-left {
 }
 
 .nomon-manager-status-dot {
-    border-radius: 999px;
-    min-width: 7px;
-    min-height: 7px;
+    min-width: 14px;
+    min-height: 14px;
 }
 
 .nomon-manager-status-dot-warning {
-    background-color: ${colors.semanticWarning};
+    color: ${colors.semanticWarning};
 }
 
 .nomon-manager-status-dot-error {
-    background-color: ${colors.semanticDanger};
+    color: ${colors.semanticDanger};
+}
+
+.nomon-manager-status-dot-update {
+    color: ${colors.focusAccent};
 }
 
 .nomon-manager-status-dot-neutral {
-    background-color: ${colors.inkMuted};
+    color: ${colors.inkMuted};
 }
 
 .nomon-manager-pill {

@@ -10,7 +10,13 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {
+    setAccessibleDescription,
+    setAccessibleLabel,
+    setAccessiblePressed,
+} from '../../../shared/gtkA11y.js';
+import {
     SIDEBAR_FILTERS,
+    hasExtensionUpdate,
     shouldShowStatusPill,
 } from '../logic/extensionModel.js';
 import {
@@ -217,10 +223,12 @@ export function buildSidebarPage({
     let activeFilter = 'all';
     const syncFilterChips = () => {
         for (const [id, btn] of filterButtons.entries()) {
-            if (id === activeFilter)
+            const isActive = id === activeFilter;
+            if (isActive)
                 btn.add_css_class('nomon-manager-filter-active');
             else
                 btn.remove_css_class('nomon-manager-filter-active');
+            setAccessiblePressed(btn, isActive);
         }
     };
     for (const f of SIDEBAR_FILTERS) {
@@ -388,19 +396,120 @@ export function removeSidebarRow(listBox, rowMap, uuid) {
 const STATUS_DOT_TONE_CLASSES = [
     'nomon-manager-status-dot-error',
     'nomon-manager-status-dot-warning',
+    'nomon-manager-status-dot-update',
     'nomon-manager-status-dot-neutral',
 ];
 
-function syncStatusDot(dot, status) {
+/**
+ * Resolves the symbolic icon, CSS tone class, and accessible status text for a sidebar row.
+ *
+ * @param {object|null|undefined} status
+ * @param {object|null|undefined} [ext=null]
+ * @returns {{
+ *   visible: boolean,
+ *   kind: 'error'|'warning'|'update'|'neutral'|null,
+ *   iconName: string|null,
+ *   toneClass: string|null,
+ *   label: string,
+ *   tooltip: string,
+ * }}
+ */
+export function resolveSidebarStatusIndicator(status, ext = null) {
+    if (status?.hasError || status?.tone === 'error') {
+        const label = status?.label || 'Error';
+        const tooltip = status?.detail ? `${label} — ${status.detail}` : label;
+        return {
+            visible: true,
+            kind: 'error',
+            iconName: 'dialog-error-symbolic',
+            toneClass: 'nomon-manager-status-dot-error',
+            label,
+            tooltip,
+        };
+    }
+
+    if (status?.tone === 'warning') {
+        const label = status?.label || 'Warning';
+        const tooltip = status?.detail ? `${label} — ${status.detail}` : label;
+        return {
+            visible: true,
+            kind: 'warning',
+            iconName: 'dialog-warning-symbolic',
+            toneClass: 'nomon-manager-status-dot-warning',
+            label,
+            tooltip,
+        };
+    }
+
+    if (hasExtensionUpdate(ext)) {
+        return {
+            visible: true,
+            kind: 'update',
+            iconName: 'software-update-available-symbolic',
+            toneClass: 'nomon-manager-status-dot-update',
+            label: 'Update Available',
+            tooltip: 'Update available from local repository',
+        };
+    }
+
+    if (shouldShowStatusPill(status)) {
+        const label = status?.label || 'Status';
+        const tooltip = status?.detail ? `${label} — ${status.detail}` : label;
+        return {
+            visible: true,
+            kind: 'neutral',
+            iconName: status?.key === 'offline' ? 'network-offline-symbolic' : 'dialog-information-symbolic',
+            toneClass: 'nomon-manager-status-dot-neutral',
+            label,
+            tooltip,
+        };
+    }
+
+    return {
+        visible: false,
+        kind: null,
+        iconName: null,
+        toneClass: null,
+        label: status?.label || '',
+        tooltip: '',
+    };
+}
+
+function syncSidebarRowAccessibility(row, displayName, status, ext = null) {
+    if (!row || !displayName)
+        return;
+    const indicator = resolveSidebarStatusIndicator(status, ext);
+    const statusParts = [];
+    if (status?.label)
+        statusParts.push(status.label);
+    if (indicator.kind === 'update' && !statusParts.includes(indicator.label))
+        statusParts.push(indicator.label);
+    const statusSummary = statusParts.join(', ');
+    const rowLabel = statusSummary ? `${displayName}, ${statusSummary}` : displayName;
+    setAccessibleLabel(row, rowLabel);
+    const description = indicator.tooltip || status?.detail || '';
+    if (description)
+        setAccessibleDescription(row, description);
+}
+
+export function syncStatusDot(dot, status, ext = null) {
     if (!dot)
         return;
-    const visible = shouldShowStatusPill(status);
-    if (dot.visible !== visible)
-        dot.visible = visible;
-    if (!visible)
+    const indicator = resolveSidebarStatusIndicator(status, ext);
+    if (dot.visible !== indicator.visible)
+        dot.visible = indicator.visible;
+    if (!indicator.visible)
         return;
 
-    const targetClass = `nomon-manager-status-dot-${status.tone || 'neutral'}`;
+    if (indicator.iconName && dot._nomonDotIcon !== indicator.iconName) {
+        dot._nomonDotIcon = indicator.iconName;
+        if (typeof dot.set_from_icon_name === 'function')
+            dot.set_from_icon_name(indicator.iconName);
+        else
+            dot.icon_name = indicator.iconName;
+    }
+
+    const targetClass = indicator.toneClass;
     if (dot._nomonDotTone !== targetClass) {
         for (const cls of STATUS_DOT_TONE_CLASSES) {
             if (cls !== targetClass)
@@ -410,9 +519,7 @@ function syncStatusDot(dot, status) {
         dot._nomonDotTone = targetClass;
     }
 
-    const tooltip = status.detail
-        ? `${status.label} — ${status.detail}`
-        : status.label;
+    const tooltip = indicator.tooltip;
     if (dot._nomonDotTooltip !== tooltip) {
         dot._nomonDotTooltip = tooltip;
         if (typeof dot.set_tooltip_text === 'function')
@@ -420,6 +527,8 @@ function syncStatusDot(dot, status) {
         else
             dot.tooltip_text = tooltip;
     }
+
+    setAccessibleLabel(dot, tooltip || indicator.label);
 }
 
 /**
@@ -470,16 +579,17 @@ export function createSidebarRow(ext, {listScope, pendingToggles, onToggleExtens
     applyBadgePill(badgePill, ext.badgeLabel);
     titleRow.append(badgePill);
 
-    const statusDot = new Gtk.Box({
-        width_request: 7,
-        height_request: 7,
+    const statusDot = new Gtk.Image({
+        pixel_size: 14,
         halign: Gtk.Align.CENTER,
         valign: Gtk.Align.CENTER,
         visible: false,
+        accessible_role: Gtk.AccessibleRole.IMG,
         css_classes: ['nomon-manager-status-dot'],
     });
-    syncStatusDot(statusDot, ext.status);
+    syncStatusDot(statusDot, ext.status, ext);
     titleRow.append(statusDot);
+    syncSidebarRowAccessibility(row, displayName, ext.status, ext);
 
     // Retained off-tree for status/version model parity without cluttering sidebar rows
     const statusPill = new Gtk.Label({
@@ -505,6 +615,7 @@ export function createSidebarRow(ext, {listScope, pendingToggles, onToggleExtens
             ? `Toggle ${displayName}`
             : ext.status.detail,
     });
+    setAccessibleLabel(quickSwitch, `Toggle ${displayName}`);
 
     const entry = {
         uuid: ext.uuid,
@@ -554,7 +665,8 @@ export function updateSidebarRow(entry, ext, {
         entry.titleLabel.set_label(displayName);
 
     applyStatusPill(entry.statusPill, ext.status);
-    syncStatusDot(entry.statusDot, ext.status);
+    syncStatusDot(entry.statusDot, ext.status, ext);
+    syncSidebarRowAccessibility(entry.row, displayName, ext.status, ext);
     applyBadgePill(entry.badgePill, ext.badgeLabel);
 
     if (entry.versionLabel.get_label?.() !== ext.versionLabel)
@@ -589,6 +701,7 @@ export function updateSidebarRow(entry, ext, {
 
     if (entry.quickSwitch.sensitive !== nextSensitive)
         entry.quickSwitch.sensitive = nextSensitive;
+    setAccessibleLabel(entry.quickSwitch, `Toggle ${displayName}`);
     if (entry._lastSwitchTooltip !== nextTooltip) {
         entry._lastSwitchTooltip = nextTooltip;
         if (typeof entry.quickSwitch.set_tooltip_text === 'function')

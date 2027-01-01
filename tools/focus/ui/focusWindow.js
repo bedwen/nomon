@@ -14,6 +14,13 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
 import {
+    setAccessibleLabel,
+    setAccessibleLabelledBy,
+    setAccessiblePressed,
+    setAccessibleSelected,
+    setButtonAccessibleLabel,
+} from '../../../shared/gtkA11y.js';
+import {
     DEFAULT_THEME_CONFIG,
     getThemeFingerprint,
     resolveEffectiveTheme,
@@ -215,6 +222,7 @@ export class NomonFocusWindow {
                 stack: this._stack,
                 policy: Adw.ViewSwitcherPolicy?.WIDE ?? 1,
             });
+            setAccessibleLabel(this._viewSwitcher, 'Focus views');
             headerBar.set_title_widget(this._viewSwitcher);
         }
 
@@ -722,6 +730,8 @@ export class NomonFocusWindow {
                 label: getPhaseLabel(phase),
                 css_classes: ['nomon-focus-chip'],
             });
+            setAccessibleLabel(btn, `${getPhaseLabel(phase)} phase`);
+            setAccessiblePressed(btn, phase === FOCUS_PHASES.FOCUS);
             this._tracker.connect(btn, 'clicked', () => this._callbacks.onSetPhase?.(phase));
             this._phaseButtons.set(phase, btn);
             phaseBar.append(btn);
@@ -744,6 +754,7 @@ export class NomonFocusWindow {
             tooltip_text: 'Reset Timer',
             css_classes: ['nomon-focus-secondary-btn'],
         });
+        setButtonAccessibleLabel(this._stopBtn, 'Reset timer', 'Reset Timer');
         this._tracker.connect(this._stopBtn, 'clicked', () => this._callbacks.onStop?.());
         controlsRow.append(this._stopBtn);
 
@@ -777,6 +788,7 @@ export class NomonFocusWindow {
             tooltip_text: 'Skip Phase',
             css_classes: ['nomon-focus-secondary-btn'],
         });
+        setButtonAccessibleLabel(this._skipBtn, 'Skip phase', 'Skip Phase');
         this._tracker.connect(this._skipBtn, 'clicked', () => this._callbacks.onSkip?.());
         controlsRow.append(this._skipBtn);
 
@@ -828,6 +840,7 @@ export class NomonFocusWindow {
             tooltip_text: 'Dismiss suggestion',
             css_classes: ['nomon-focus-secondary-btn'],
         });
+        setButtonAccessibleLabel(dismissPrayerBtn, 'Dismiss prayer suggestion', 'Dismiss suggestion');
         this._tracker.connect(dismissPrayerBtn, 'clicked', () => {
             this.hidePrayerSuggestion();
         });
@@ -1024,11 +1037,12 @@ export class NomonFocusWindow {
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 10,
         });
-        tagCard.append(new Gtk.Label({
+        const tagSectionLabel = new Gtk.Label({
             label: 'Session Tag',
             xalign: 0,
             css_classes: ['nomon-focus-section-title'],
-        }));
+        });
+        tagCard.append(tagSectionLabel);
 
         const triggerBox = new Gtk.Box({
             orientation: Gtk.Orientation.HORIZONTAL,
@@ -1082,6 +1096,7 @@ export class NomonFocusWindow {
             tooltip_text: 'Add tag',
             css_classes: ['nomon-focus-dropdown-add-btn'],
         });
+        setButtonAccessibleLabel(addBtn, 'Add custom tag', 'Add tag');
         this._tracker.connect(addBtn, 'clicked', () => this._addCustomTag());
         addRow.append(this._newTagEntry);
         addRow.append(addBtn);
@@ -1096,6 +1111,8 @@ export class NomonFocusWindow {
             halign: Gtk.Align.FILL,
             css_classes: ['nomon-focus-dropdown-btn'],
         });
+        setAccessibleLabelledBy(this._tagMenuBtn, tagSectionLabel);
+        setAccessibleLabel(this._tagMenuBtn, `Session tag: ${this._selectedTag}`);
         tagCard.append(this._tagMenuBtn);
 
         this._quickTagFlowBox = new Gtk.FlowBox({
@@ -1120,11 +1137,12 @@ export class NomonFocusWindow {
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 10,
         });
-        audioCard.append(new Gtk.Label({
+        const audioSectionLabel = new Gtk.Label({
             label: 'Ambient Sound',
             xalign: 0,
             css_classes: ['nomon-focus-section-title'],
-        }));
+        });
+        audioCard.append(audioSectionLabel);
 
         const presetRow = new Gtk.FlowBox({
             selection_mode: Gtk.SelectionMode.NONE,
@@ -1138,6 +1156,7 @@ export class NomonFocusWindow {
                 label: preset.label,
                 css_classes: ['nomon-focus-tag-chip'],
             });
+            setAccessibleLabel(btn, `Ambient sound: ${preset.label}`);
             this._tracker.connect(btn, 'clicked', () => {
                 const seq = ++this._presetSelectionSeq;
                 Promise.resolve(this._callbacks.onSelectPreset?.(preset.id))
@@ -1177,6 +1196,8 @@ export class NomonFocusWindow {
             }),
             draw_value: false,
         });
+        setAccessibleLabel(this._volumeScale, 'Ambient sound volume');
+        setAccessibleLabelledBy(this._volumeScale, audioSectionLabel);
         this._tracker.connect(this._volumeScale, 'value-changed', () => {
             this._callbacks.onVolumeChanged?.(this._volumeScale.get_value());
         });
@@ -1387,10 +1408,14 @@ export class NomonFocusWindow {
             label: 'Daily',
             css_classes: ['nomon-focus-chip', 'nomon-focus-chip-active'],
         });
+        setAccessibleLabel(this._dailyBtn, 'Daily focus chart');
+        setAccessiblePressed(this._dailyBtn, true);
         this._weeklyBtn = new Gtk.Button({
             label: 'Weekly',
             css_classes: ['nomon-focus-chip'],
         });
+        setAccessibleLabel(this._weeklyBtn, 'Weekly focus chart');
+        setAccessiblePressed(this._weeklyBtn, false);
         this._tracker.connect(this._dailyBtn, 'clicked', () => this._setChartGranularity('daily'));
         this._tracker.connect(this._weeklyBtn, 'clicked', () => this._setChartGranularity('weekly'));
         toggleBox.append(this._dailyBtn);
@@ -1429,11 +1454,15 @@ export class NomonFocusWindow {
             tooltip_text: 'Show last 4 weeks',
             css_classes: ['nomon-focus-chip'],
         });
+        setButtonAccessibleLabel(this._heatmap4wBtn, 'Show last 4 weeks', 'Show last 4 weeks');
+        setAccessiblePressed(this._heatmap4wBtn, false);
         this._heatmap12wBtn = new Gtk.Button({
             label: '12W',
             tooltip_text: 'Show last 12 weeks',
             css_classes: ['nomon-focus-chip', 'nomon-focus-chip-active'],
         });
+        setButtonAccessibleLabel(this._heatmap12wBtn, 'Show last 12 weeks', 'Show last 12 weeks');
+        setAccessiblePressed(this._heatmap12wBtn, true);
         this._tracker.connect(this._heatmap4wBtn, 'clicked', () => this._setHeatmapWeeks(4));
         this._tracker.connect(this._heatmap12wBtn, 'clicked', () => this._setHeatmapWeeks(12));
         spanToggleBox.append(this._heatmap4wBtn);
@@ -1560,10 +1589,12 @@ export class NomonFocusWindow {
         const activeId = matchDurationPreset(normalized);
 
         for (const [id, btn] of this._durationPresetButtons.entries()) {
-            if (id === activeId)
+            const isActive = id === activeId;
+            if (isActive)
                 btn.add_css_class('nomon-focus-tag-chip-active');
             else
                 btn.remove_css_class('nomon-focus-tag-chip-active');
+            setAccessiblePressed(btn, isActive);
         }
 
         if (this._customDurationBtn) {
@@ -1612,6 +1643,7 @@ export class NomonFocusWindow {
         this._selectedTag = resolved;
         if (this._tagMenuLabel)
             this._tagMenuLabel.set_label(resolved);
+        setAccessibleLabel(this._tagMenuBtn, `Session tag: ${resolved}`);
         this._rebuildTagMenu();
         if (emit)
             this._callbacks.onSetTag?.(resolved);
@@ -1665,6 +1697,7 @@ export class NomonFocusWindow {
             this._selectedTag = QUICK_TAGS[0];
             if (this._tagMenuLabel)
                 this._tagMenuLabel.set_label(this._selectedTag);
+            setAccessibleLabel(this._tagMenuBtn, `Session tag: ${this._selectedTag}`);
             changed = true;
         }
 
@@ -1707,6 +1740,7 @@ export class NomonFocusWindow {
             this._selectedTag = QUICK_TAGS[0];
             if (this._tagMenuLabel)
                 this._tagMenuLabel.set_label(this._selectedTag);
+            setAccessibleLabel(this._tagMenuBtn, `Session tag: ${this._selectedTag}`);
             this._callbacks.onSetTag?.(this._selectedTag);
         }
         this._rebuildTagMenu();
@@ -1729,10 +1763,8 @@ export class NomonFocusWindow {
                     ? ['nomon-focus-tag-pill', 'nomon-focus-tag-pill-active']
                     : ['nomon-focus-tag-pill'],
             });
-            pill.update_property(
-                [Gtk.AccessibleProperty.LABEL],
-                [`Select tag ${tag}`]
-            );
+            setAccessibleLabel(pill, `Select tag ${tag}`);
+            setAccessiblePressed(pill, isActive);
             this._tagMenuScope.connect(pill, 'clicked', () => {
                 this._selectTag(tag, true);
             });
@@ -1790,6 +1822,7 @@ export class NomonFocusWindow {
                     ? ['nomon-focus-dropdown-item', 'nomon-focus-dropdown-item-active']
                     : ['nomon-focus-dropdown-item'],
             });
+            setAccessibleSelected(btn, isActive);
             this._tagMenuScope.connect(btn, 'clicked', () => {
                 this._tagPopover?.popdown();
                 this._selectTag(tag, true);
@@ -1828,6 +1861,8 @@ export class NomonFocusWindow {
             this._heatmap12wBtn?.add_css_class('nomon-focus-chip-active');
             this._heatmap4wBtn?.remove_css_class('nomon-focus-chip-active');
         }
+        setAccessiblePressed(this._heatmap4wBtn, next === 4);
+        setAccessiblePressed(this._heatmap12wBtn, next !== 4);
         this._refreshHeatmapAndChart();
     }
 
@@ -1911,22 +1946,27 @@ export class NomonFocusWindow {
 
     _setChartGranularity(granularity) {
         this._chartGranularity = granularity;
-        if (granularity === 'daily') {
+        const isDaily = granularity === 'daily';
+        if (isDaily) {
             this._dailyBtn.add_css_class('nomon-focus-chip-active');
             this._weeklyBtn.remove_css_class('nomon-focus-chip-active');
         } else {
             this._weeklyBtn.add_css_class('nomon-focus-chip-active');
             this._dailyBtn.remove_css_class('nomon-focus-chip-active');
         }
+        setAccessiblePressed(this._dailyBtn, isDaily);
+        setAccessiblePressed(this._weeklyBtn, !isDaily);
         this._chart.update(this._getFilteredSessionsForStats(), this._chartGranularity);
     }
 
     _setActivePresetButton(presetId) {
         for (const [id, btn] of this._presetButtons.entries()) {
-            if (id === presetId)
+            const isActive = id === presetId;
+            if (isActive)
                 btn.add_css_class('nomon-focus-tag-chip-active');
             else
                 btn.remove_css_class('nomon-focus-tag-chip-active');
+            setAccessiblePressed(btn, isActive);
         }
     }
 
@@ -1968,10 +2008,12 @@ export class NomonFocusWindow {
         this._extendBtn.set_sensitive(isActive);
 
         for (const [phase, btn] of this._phaseButtons.entries()) {
-            if (phase === state.phase)
+            const isActive = phase === state.phase;
+            if (isActive)
                 btn.add_css_class('nomon-focus-chip-active');
             else
                 btn.remove_css_class('nomon-focus-chip-active');
+            setAccessiblePressed(btn, isActive);
         }
 
         const activeTag = (state.tag || 'Deep Work').trim() || 'Deep Work';
@@ -1992,8 +2034,11 @@ export class NomonFocusWindow {
             next ? 'audio-volume-high-symbolic' : 'audio-volume-muted-symbolic'
         );
         const label = next ? 'Mute completion sound' : 'Enable completion sound';
-        this._soundBtn.set_tooltip_text(next ? 'Mute Completion Sound' : 'Enable Completion Sound');
-        this._soundBtn.update_property([Gtk.AccessibleProperty.LABEL], [label]);
+        setButtonAccessibleLabel(
+            this._soundBtn,
+            label,
+            next ? 'Mute Completion Sound' : 'Enable Completion Sound'
+        );
         if (next)
             this._soundBtn.remove_css_class('nomon-focus-sound-muted');
         else

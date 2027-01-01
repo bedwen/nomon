@@ -12,6 +12,7 @@ import Gdk from 'gi://Gdk?version=4.0';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
+import {setAccessibleLabel} from '../../../shared/gtkA11y.js';
 import {
     DEFAULT_THEME_CONFIG,
     getThemeFingerprint,
@@ -82,6 +83,7 @@ import {
 } from './sidebarPane.js';
 import {buildManagerCssForTheme} from './styles.js';
 import {
+    getExtensionDisplayName,
     isWidgetDescendantOf,
     setButtonAccessibleLabel,
 } from './uiHelpers.js';
@@ -281,6 +283,10 @@ export class NomonManagerWindow {
         this._sidebarQuery = '';
         this._sidebarFilter = 'all';
         this._selectedUuid = null;
+        this._detailScrolled = null;
+        this._lastDetailScrollUuid = null;
+        this._detailEnableSwitch = null;
+        this._heroMorePopover = null;
         this._hasInitialRender = false;
         this._pendingToggles = new Set();
         this._pendingToggleTargets = new Map();
@@ -568,8 +574,8 @@ export class NomonManagerWindow {
                     this._pendingToggleFocus.set(uuid, 'sidebar-switch');
                 } else if (
                     uuid === this._selectedUuid &&
-                    this._enableSwitchRow &&
-                    isWidgetDescendantOf(focusWidget, this._enableSwitchRow)
+                    this._detailEnableSwitch &&
+                    isWidgetDescendantOf(focusWidget, this._detailEnableSwitch)
                 ) {
                     this._pendingToggleFocus.set(uuid, 'detail-switch');
                 }
@@ -612,11 +618,11 @@ export class NomonManagerWindow {
         }
 
         if (savedTarget === 'detail-switch') {
-            if (uuid !== this._selectedUuid || !this._enableSwitchRow?.sensitive)
+            if (uuid !== this._selectedUuid || !this._isLiveFocusable(this._detailEnableSwitch))
                 return;
-            if (!currentFocus || isWidgetDescendantOf(currentFocus, this._enableSwitchRow)) {
-                if (currentFocus !== this._enableSwitchRow)
-                    this._enableSwitchRow.grab_focus?.();
+            if (!currentFocus || isWidgetDescendantOf(currentFocus, this._detailEnableSwitch)) {
+                if (currentFocus !== this._detailEnableSwitch)
+                    this._detailEnableSwitch.grab_focus?.();
             }
         }
     }
@@ -1337,25 +1343,139 @@ export class NomonManagerWindow {
             this._focusSelectedSidebarRow();
     }
 
+    _isLiveFocusable(widget) {
+        if (!widget || typeof widget.grab_focus !== 'function')
+            return false;
+        if (widget === this._enableSwitchRow)
+            return false;
+
+        if (typeof widget.get_root === 'function') {
+            if (!widget.get_root())
+                return false;
+        } else if (typeof widget.get_parent === 'function' && widget !== this._window) {
+            if (!widget.get_parent())
+                return false;
+        }
+
+        if (typeof widget.is_visible === 'function') {
+            if (!widget.is_visible())
+                return false;
+        } else if (widget.visible === false || widget.get_visible?.() === false) {
+            return false;
+        }
+
+        if (typeof widget.is_sensitive === 'function') {
+            if (!widget.is_sensitive())
+                return false;
+        } else if (widget.sensitive === false || widget.get_sensitive?.() === false) {
+            return false;
+        }
+
+        let cursor = widget;
+        while (cursor) {
+            const isPopover =
+                cursor === this._heroMorePopover ||
+                (typeof Gtk.Popover === 'function' && cursor instanceof Gtk.Popover);
+            const cursorVisible = typeof cursor.get_visible === 'function'
+                ? cursor.get_visible()
+                : cursor.visible !== false;
+            if (!cursorVisible)
+                return false;
+            if (isPopover && !cursorVisible)
+                return false;
+            const cursorSensitive = typeof cursor.get_sensitive === 'function'
+                ? cursor.get_sensitive()
+                : cursor.sensitive !== false;
+            if (!cursorSensitive)
+                return false;
+            cursor = cursor.get_parent?.() ?? null;
+        }
+
+        return true;
+    }
+
+    _isInteractiveSettingsControl(widget) {
+        if (!widget)
+            return false;
+        if (widget._focusable === true)
+            return true;
+        if (
+            (typeof Gtk.Switch === 'function' && widget instanceof Gtk.Switch) ||
+            (typeof Gtk.Button === 'function' && widget instanceof Gtk.Button) ||
+            (typeof Gtk.ToggleButton === 'function' && widget instanceof Gtk.ToggleButton) ||
+            (typeof Gtk.CheckButton === 'function' && widget instanceof Gtk.CheckButton) ||
+            (typeof Gtk.Entry === 'function' && widget instanceof Gtk.Entry) ||
+            (typeof Gtk.SearchEntry === 'function' && widget instanceof Gtk.SearchEntry) ||
+            (typeof Gtk.SpinButton === 'function' && widget instanceof Gtk.SpinButton) ||
+            (typeof Gtk.DropDown === 'function' && widget instanceof Gtk.DropDown) ||
+            (typeof Gtk.Scale === 'function' && widget instanceof Gtk.Scale) ||
+            (typeof Adw.SwitchRow === 'function' && widget instanceof Adw.SwitchRow) ||
+            (typeof Adw.ComboRow === 'function' && widget instanceof Adw.ComboRow) ||
+            (typeof Adw.EntryRow === 'function' && widget instanceof Adw.EntryRow) ||
+            (typeof Adw.SpinRow === 'function' && widget instanceof Adw.SpinRow) ||
+            (typeof Adw.ActionRow === 'function' && widget instanceof Adw.ActionRow && Boolean(widget.activatable))
+        )
+            return true;
+        return Boolean(widget.can_focus === true && typeof widget.grab_focus === 'function');
+    }
+
+    _findFirstFocusableControl(root) {
+        if (!root)
+            return null;
+        const rootVisible = typeof root.get_visible === 'function'
+            ? root.get_visible()
+            : root.visible !== false;
+        if (!rootVisible)
+            return null;
+
+        let child = root.get_first_child?.() ?? null;
+        while (child) {
+            const isPopover =
+                child === this._heroMorePopover ||
+                (typeof Gtk.Popover === 'function' && child instanceof Gtk.Popover);
+            const childVisible = typeof child.get_visible === 'function'
+                ? child.get_visible()
+                : child.visible !== false;
+            if (childVisible && !isPopover) {
+                if (this._isInteractiveSettingsControl(child) && this._isLiveFocusable(child))
+                    return child;
+                const nested = this._findFirstFocusableControl(child);
+                if (nested)
+                    return nested;
+            }
+            child = child.get_next_sibling?.() ?? null;
+        }
+        return null;
+    }
+
     _focusDetailPane() {
         const candidates = [
-            this._enableSwitchRow?.sensitive ? this._enableSwitchRow : null,
-            this._openPrefsBtn?.sensitive ? this._openPrefsBtn : null,
-            this._resetSettingsRow?.sensitive && this._resetSettingsBtn?.sensitive
-                ? this._resetSettingsBtn
+            this._detailEnableSwitch,
+            this._installBtn,
+            this._heroMoreBtn,
+            this._embeddedSettingsContainer?.visible !== false
+                ? this._findFirstFocusableControl(this._embeddedSettingsContainer)
                 : null,
-            this._repoGroup?.visible && this._installRow?.visible !== false && this._installBtn?.sensitive
-                ? this._installBtn
-                : null,
-            this._repoGroup?.visible && this._uninstallRow?.visible && this._uninstallBtn?.sensitive
-                ? this._uninstallBtn
-                : null,
-            this._depsGroup?.visible && this._depsRefreshBtn?.sensitive ? this._depsRefreshBtn : null,
-            this._detailStack ?? null,
+            this._errorBox?.visible ? this._errorCopyDiagBtn : null,
+            this._errorBox?.visible ? this._errorViewLogsBtn : null,
+            this._errorBox?.visible ? this._errorDisableBtn : null,
+            this._depsGroup?.visible ? this._depsUpdatesBtn : null,
+            this._depsGroup?.visible ? this._depsRefreshBtn : null,
+            this._logsRow,
+            this._detailStack,
         ];
-        const target = candidates.find(Boolean) ?? null;
+        const target = candidates.find(widget => this._isLiveFocusable(widget)) ?? null;
         if (target && this._window?.get_focus?.() !== target)
             target.grab_focus?.();
+        return target;
+    }
+
+    _resetDetailScroll() {
+        const vadj = this._detailScrolled?.get_vadjustment?.() ?? this._detailScrolled?.vadjustment ?? null;
+        if (!vadj || typeof vadj.set_value !== 'function')
+            return;
+        const lower = typeof vadj.get_lower === 'function' ? vadj.get_lower() : (vadj.lower ?? 0);
+        vadj.set_value(lower);
     }
 
     _focusSelectedSidebarRow() {
@@ -1468,6 +1588,7 @@ export class NomonManagerWindow {
             vexpand: true,
             child: detailClamp,
         });
+        this._detailScrolled = detailScrolled;
         const getSelectedExtension = () => this._getSelectedExtension();
 
         // Keep PreviewCard initialized for theme/lifecycle parity without crowding the top fold
@@ -1493,6 +1614,25 @@ export class NomonManagerWindow {
         this._errorCopyDiagBtn = hero.errorCopyDiagBtn;
         this._errorViewLogsBtn = hero.errorViewLogsBtn;
         this._errorDisableBtn = hero.errorDisableBtn;
+
+        // Compact enable switch shown only in collapsed narrow layout (< 680sp)
+        this._detailEnableSwitch = new Gtk.Switch({
+            valign: Gtk.Align.CENTER,
+            visible: false,
+            css_classes: ['nomon-manager-narrow-enable-switch'],
+        });
+        narrowBreakpoint?.add_setter?.(this._detailEnableSwitch, 'visible', true);
+        this._tracker.connect(this._detailEnableSwitch, 'state-set', (_sw, desired) => {
+            if (this._suppressDetailSwitch)
+                return false;
+            const ext = getSelectedExtension();
+            if (!ext)
+                return false;
+            this._callbacks.onToggleExtension?.(ext, desired);
+            // Return true so GTK waits for the async GNOME Shell state update
+            return true;
+        });
+        hero.heroActionsBox.append(this._detailEnableSwitch);
 
         // Primary Install/Update button directly in the Hero header
         this._installBtn = new Gtk.Button({
@@ -1531,6 +1671,11 @@ export class NomonManagerWindow {
             visible: false,
             css_classes: ['flat', 'nomon-manager-menu-item'],
         });
+        setButtonAccessibleLabel(
+            this._pillEditorBtn,
+            'Customize Compact Pill',
+            'Reorder, add, or remove compact pill modules'
+        );
         this._tracker.connect(this._pillEditorBtn, 'clicked', () => {
             heroMorePopover.popdown();
             const ext = getSelectedExtension();
@@ -1545,6 +1690,7 @@ export class NomonManagerWindow {
             visible: false,
             css_classes: ['flat', 'nomon-manager-menu-item'],
         });
+        setButtonAccessibleLabel(this._openPrefsBtn, 'Open Preferences', 'Open extension preferences');
         this._tracker.connect(this._openPrefsBtn, 'clicked', () => {
             heroMorePopover.popdown();
             const ext = getSelectedExtension();
@@ -1558,6 +1704,11 @@ export class NomonManagerWindow {
             halign: Gtk.Align.FILL,
             css_classes: ['flat', 'nomon-manager-menu-item'],
         });
+        setButtonAccessibleLabel(
+            this._resetSettingsBtn,
+            'Reset Settings to Defaults',
+            'Restore all local extension preferences to their default values'
+        );
         this._tracker.connect(this._resetSettingsBtn, 'clicked', () => {
             heroMorePopover.popdown();
             const ext = getSelectedExtension();
@@ -1571,6 +1722,11 @@ export class NomonManagerWindow {
             halign: Gtk.Align.FILL,
             css_classes: ['flat', 'nomon-manager-menu-item', 'nomon-manager-destructive-menu-item'],
         });
+        setButtonAccessibleLabel(
+            this._uninstallBtn,
+            'Uninstall Extension',
+            'Remove installed files from your local GNOME Shell extensions folder'
+        );
         this._tracker.connect(this._uninstallBtn, 'clicked', () => {
             heroMorePopover.popdown();
             const ext = getSelectedExtension();
@@ -1581,6 +1737,7 @@ export class NomonManagerWindow {
 
         heroMorePopover.set_child(heroMoreBox);
         heroMoreBtn.set_popover(heroMorePopover);
+        this._heroMorePopover = heroMorePopover;
         this._heroMoreBtn = heroMoreBtn;
         hero.heroActionsBox.append(heroMoreBtn);
 
@@ -1836,6 +1993,11 @@ export class NomonManagerWindow {
 
         if (this._installAllBtn) {
             const installAllSensitive = !isUpdatingAll && !isInstallingAll && !perExtBusy && !toggleBusy;
+            setButtonAccessibleLabel(
+                this._installAllBtn,
+                'Install All Extensions',
+                'Build and install all repository extensions'
+            );
             const hasTextLabel = Boolean(
                 typeof this._installAllBtn.get_label === 'function' &&
                 this._installAllBtn.get_label()
@@ -2149,9 +2311,55 @@ export class NomonManagerWindow {
         return true;
     }
 
+    _syncDetailEnableSwitch(ext, busyActions) {
+        if (!this._detailEnableSwitch || !ext)
+            return;
+
+        const displayName = getExtensionDisplayName(ext);
+        const isPending = this._pendingToggles?.has(ext.uuid) ?? false;
+        const hasPendingTarget = isPending && (this._pendingToggleTargets?.has(ext.uuid) ?? false);
+        const targetActive = hasPendingTarget
+            ? this._pendingToggleTargets.get(ext.uuid)
+            : Boolean(ext.status?.isActive);
+        const isPackageBusy = Boolean(
+            this._isBulkPackageBusy() ||
+            busyActions?.has('install') ||
+            busyActions?.has('uninstall')
+        );
+        const canInteract = this._shellConnected && Boolean(ext.status?.canToggle);
+        const nextSensitive = canInteract && !isPending && !isPackageBusy;
+        const nextTooltip = canInteract
+            ? `Toggle ${displayName}`
+            : (this._shellConnected ? (ext.status?.detail || '') : 'GNOME Shell is unavailable.');
+
+        this._suppressDetailSwitch = true;
+        try {
+            if (!isPending || hasPendingTarget) {
+                if (this._detailEnableSwitch.active !== targetActive)
+                    this._detailEnableSwitch.active = targetActive;
+                if (this._detailEnableSwitch.state !== targetActive)
+                    this._detailEnableSwitch.state = targetActive;
+            }
+            if (this._detailEnableSwitch.sensitive !== nextSensitive)
+                this._detailEnableSwitch.sensitive = nextSensitive;
+        } finally {
+            this._suppressDetailSwitch = false;
+        }
+
+        if (this._lastDetailSwitchTooltip !== nextTooltip) {
+            this._lastDetailSwitchTooltip = nextTooltip;
+            if (typeof this._detailEnableSwitch.set_tooltip_text === 'function')
+                this._detailEnableSwitch.set_tooltip_text(nextTooltip || null);
+            else
+                this._detailEnableSwitch.tooltip_text = nextTooltip;
+        }
+        setAccessibleLabel(this._detailEnableSwitch, `Toggle ${displayName}`);
+    }
+
     _syncSelectedDetail() {
         const ext = this._getSelectedExtension();
         if (!ext) {
+            this._lastDetailScrollUuid = null;
             this._disposeSettingsPage();
             if (this._embeddedSettingsContainer)
                 this._embeddedSettingsContainer.visible = false;
@@ -2164,6 +2372,9 @@ export class NomonManagerWindow {
             return;
         }
 
+        const uuidChanged = this._lastDetailScrollUuid !== ext.uuid;
+        this._lastDetailScrollUuid = ext.uuid;
+
         const hasSettings = hasEmbeddedSettingsPage(ext.uuid);
         if (hasSettings) {
             const mounted = this._mountEmbeddedSettingsPage(ext);
@@ -2175,6 +2386,8 @@ export class NomonManagerWindow {
                 this._embeddedSettingsContainer.visible = false;
         }
         this._detailStack.set_visible_child_name('detail');
+        if (uuidChanged)
+            this._resetDetailScroll();
         this._previewCard.setExtension(ext);
 
         syncQuickSettingsSection(
@@ -2230,6 +2443,7 @@ export class NomonManagerWindow {
             bulkPackageBusy: this._isBulkPackageBusy(),
             pillSummary: this._callbacks?.onGetPillSummary?.(ext) ?? null,
         });
+        this._syncDetailEnableSwitch(ext, busyActions);
 
         syncRepoPackageSection({
             repoGroup: this._repoGroup,
