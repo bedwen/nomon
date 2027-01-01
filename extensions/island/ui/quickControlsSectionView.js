@@ -15,6 +15,12 @@ import St from 'gi://St';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {
+    APP_MUTED_ICON,
+    DEFAULT_APP_STREAM_ICON,
+    buildAppMixerToggleAccessibleName,
+    buildAppStreamStructureKey,
+} from '../logic/appMixerLogic.js';
+import {
     DEFAULT_INPUT_ICON,
     MIC_MUTED_ICON,
     buildInputToggleAccessibleName,
@@ -46,6 +52,7 @@ const FALLBACK_ROW_HEIGHT = 44;
 const FALLBACK_BRIGHTNESS_ROW_HEIGHT = 36;
 const FALLBACK_DRAWER_HEADER_GAP = 10;
 const FALLBACK_DRAWER_ITEM_HEIGHT = 32;
+const FALLBACK_APP_MIXER_ITEM_HEIGHT = 46;
 const DEFAULT_BRIGHTNESS_ICON = 'display-brightness-symbolic';
 const NIGHT_LIGHT_ICON = 'night-light-symbolic';
 
@@ -60,6 +67,10 @@ export class QuickControlsSectionView {
         onOutputDrawerChanged,
         onSelectInput,
         onInputDrawerChanged,
+        onSetAppVolume,
+        onToggleAppMute,
+        onAppMixerDrawerChanged,
+        showAppVolumeMixer = true,
         onToggleBluetoothPower,
         onToggleBluetoothDevice,
         onBluetoothDrawerChanged,
@@ -77,6 +88,10 @@ export class QuickControlsSectionView {
         this._onOutputDrawerChanged = onOutputDrawerChanged;
         this._onSelectInput = onSelectInput;
         this._onInputDrawerChanged = onInputDrawerChanged;
+        this._onSetAppVolume = onSetAppVolume;
+        this._onToggleAppMute = onToggleAppMute;
+        this._onAppMixerDrawerChanged = onAppMixerDrawerChanged;
+        this._showAppVolumeMixer = Boolean(showAppVolumeMixer);
         this._onToggleBluetoothPower = onToggleBluetoothPower;
         this._onToggleBluetoothDevice = onToggleBluetoothDevice;
         this._onBluetoothDrawerChanged = onBluetoothDrawerChanged;
@@ -91,6 +106,7 @@ export class QuickControlsSectionView {
         this._syncingVolume = false;
         this._syncingBrightness = false;
         this._volumeEnabled = true;
+        this._volumeAvailable = false;
         this._brightnessEnabled = false;
         this._brightnessAvailable = false;
         this._micAvailable = false;
@@ -117,6 +133,13 @@ export class QuickControlsSectionView {
         this._inputDrawerItemsScope = null;
         this._lastInputsKey = '';
         this._lastInputsRef = null;
+
+        this._appStreams = [];
+        this._appMixerDrawerExpanded = false;
+        this._appMixerDrawerItemsScope = null;
+        this._appStreamRows = new Map();
+        this._syncingAppStreamIds = new Set();
+        this._lastAppStreamsStructureKey = '';
 
         this._btControlState = {
             hasAdapter: false,
@@ -174,6 +197,7 @@ export class QuickControlsSectionView {
             this._destroyed = true;
             this._disposeDrawerItems();
             this._disposeInputDrawerItems();
+            this._disposeAppMixerDrawerItems();
             this._disposeBluetoothDrawerItems();
             this._disposeWifiDrawerItems();
             this._disposePowerProfileDrawerItems();
@@ -254,6 +278,22 @@ export class QuickControlsSectionView {
         this._tracker.connect(this._outputToggleBtn, 'clicked', () => this._toggleOutputDrawer());
         this._volumeCapsule.add_child(this._outputToggleBtn);
         this._volumeGroup.add_child(this._volumeCapsule);
+
+        this._appMixerToggleIcon = new St.Icon({
+            style_class: 'nomon-island-quick-icon nomon-island-app-mixer-toggle-icon',
+            icon_name: 'multimedia-volume-control-symbolic',
+        });
+        this._appMixerToggleBtn = new St.Button({
+            style_class: 'nomon-island-ctrl-btn nomon-island-quick-side-btn nomon-island-app-mixer-toggle-btn',
+            accessible_name: buildAppMixerToggleAccessibleName({expanded: false, count: 0}),
+            child: this._appMixerToggleIcon,
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._tracker.connect(this._appMixerToggleBtn, 'clicked', () => this._toggleAppMixerDrawer());
+        this._volumeGroup.add_child(this._appMixerToggleBtn);
         this._controlsRow.add_child(this._volumeGroup);
 
         // Compact microphone mute toggle + visible input device switcher chevron (when 2+ inputs exist)
@@ -322,6 +362,15 @@ export class QuickControlsSectionView {
             visible: false,
         });
         this.actor.add_child(this._inputDrawer);
+
+        // Collapsible inline per-application audio mixer drawer directly beneath the audio row
+        this._appMixerDrawer = new St.BoxLayout({
+            style_class: 'nomon-island-audio-drawer nomon-island-app-mixer-drawer',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+        this.actor.add_child(this._appMixerDrawer);
 
         // Brightness capsule slider + Night Light button on the right
         this._brightnessRow = new St.BoxLayout({
@@ -509,6 +558,8 @@ export class QuickControlsSectionView {
                 this.collapseOutputDrawer({notify: false});
             if (this._inputDrawerExpanded)
                 this.collapseInputDrawer({notify: false});
+            if (this._appMixerDrawerExpanded)
+                this.collapseAppMixerDrawer({notify: false});
             if (this._wifiDrawerExpanded)
                 this.collapseWifiDrawer({notify: false});
             if (this._powerProfileDrawerExpanded)
@@ -580,6 +631,8 @@ export class QuickControlsSectionView {
             this.collapseOutputDrawer({notify: false});
         if (this._inputDrawerExpanded)
             this.collapseInputDrawer({notify: false});
+        if (this._appMixerDrawerExpanded)
+            this.collapseAppMixerDrawer({notify: false});
         if (this._bluetoothDrawerExpanded)
             this.collapseBluetoothDrawer({notify: false});
         if (this._powerProfileDrawerExpanded)
@@ -920,6 +973,8 @@ export class QuickControlsSectionView {
                 this.collapseOutputDrawer({notify: false});
             if (this._inputDrawerExpanded)
                 this.collapseInputDrawer({notify: false});
+            if (this._appMixerDrawerExpanded)
+                this.collapseAppMixerDrawer({notify: false});
             if (this._bluetoothDrawerExpanded)
                 this.collapseBluetoothDrawer({notify: false});
             if (this._wifiDrawerExpanded)
@@ -1088,13 +1143,15 @@ export class QuickControlsSectionView {
     collapseDrawers({notify = false} = {}) {
         const audioCollapsed = this.collapseOutputDrawer({notify: false});
         const inputCollapsed = this.collapseInputDrawer({notify: false});
+        const appMixerCollapsed = this.collapseAppMixerDrawer({notify: false});
         const btCollapsed = this.collapseBluetoothDrawer({notify: false});
         const wifiCollapsed = this.collapseWifiDrawer({notify: false});
         const powerCollapsed = this.collapsePowerProfileDrawer({notify: false});
-        const changed = audioCollapsed || inputCollapsed || btCollapsed || wifiCollapsed || powerCollapsed;
+        const changed = audioCollapsed || inputCollapsed || appMixerCollapsed || btCollapsed || wifiCollapsed || powerCollapsed;
         if (changed && notify) {
             this._onOutputDrawerChanged?.(false);
             this._onInputDrawerChanged?.(false);
+            this._onAppMixerDrawerChanged?.(false);
             this._onBluetoothDrawerChanged?.(false);
             this._onWifiDrawerChanged?.(false);
             this._onPowerProfileDrawerChanged?.(false);
@@ -1276,6 +1333,8 @@ export class QuickControlsSectionView {
         if (!this._outputDrawerExpanded) {
             if (this._inputDrawerExpanded)
                 this.collapseInputDrawer({notify: false});
+            if (this._appMixerDrawerExpanded)
+                this.collapseAppMixerDrawer({notify: false});
             if (this._bluetoothDrawerExpanded)
                 this.collapseBluetoothDrawer({notify: false});
             if (this._wifiDrawerExpanded)
@@ -1411,6 +1470,8 @@ export class QuickControlsSectionView {
         if (!this._inputDrawerExpanded) {
             if (this._outputDrawerExpanded)
                 this.collapseOutputDrawer({notify: false});
+            if (this._appMixerDrawerExpanded)
+                this.collapseAppMixerDrawer({notify: false});
             if (this._bluetoothDrawerExpanded)
                 this.collapseBluetoothDrawer({notify: false});
             if (this._wifiDrawerExpanded)
@@ -1509,6 +1570,218 @@ export class QuickControlsSectionView {
         }
     }
 
+    _disposeAppMixerDrawerItems() {
+        if (this._appMixerDrawerItemsScope) {
+            this._appMixerDrawerItemsScope.dispose();
+            this._appMixerDrawerItemsScope = null;
+        }
+        this._appStreamRows.clear();
+        this._syncingAppStreamIds.clear();
+        if (isActorAlive(this._appMixerDrawer))
+            this._appMixerDrawer.destroy_all_children();
+    }
+
+    _syncAppMixerToggleAccessibleName() {
+        if (!isActorAlive(this._appMixerToggleBtn))
+            return;
+        this._appMixerToggleBtn.accessible_name = buildAppMixerToggleAccessibleName({
+            expanded: this._appMixerDrawerExpanded,
+            count: this._appStreams.length,
+        });
+    }
+
+    _syncAppMixerToggleVisibility() {
+        if (!isActorAlive(this._appMixerToggleBtn))
+            return false;
+        const shouldShow = Boolean(
+            this._volumeAvailable &&
+            this._showAppVolumeMixer &&
+            this._appStreams.length >= 1
+        );
+        const changed = this._appMixerToggleBtn.visible !== shouldShow;
+        this._appMixerToggleBtn.visible = shouldShow;
+        this._appMixerToggleBtn.reactive = shouldShow;
+        this._appMixerToggleBtn.can_focus = shouldShow;
+        this._syncAppMixerToggleAccessibleName();
+        return changed;
+    }
+
+    _toggleAppMixerDrawer() {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return;
+        if (!this._volumeEnabled || !this._volumeAvailable || !this._showAppVolumeMixer || this._appStreams.length === 0)
+            return;
+
+        if (!this._appMixerDrawerExpanded) {
+            if (this._outputDrawerExpanded)
+                this.collapseOutputDrawer({notify: false});
+            if (this._inputDrawerExpanded)
+                this.collapseInputDrawer({notify: false});
+            if (this._bluetoothDrawerExpanded)
+                this.collapseBluetoothDrawer({notify: false});
+            if (this._wifiDrawerExpanded)
+                this.collapseWifiDrawer({notify: false});
+            if (this._powerProfileDrawerExpanded)
+                this.collapsePowerProfileDrawer({notify: false});
+        }
+
+        this._appMixerDrawerExpanded = !this._appMixerDrawerExpanded;
+        this._appMixerDrawer.visible = this._appMixerDrawerExpanded;
+        if (this._appMixerDrawerExpanded)
+            this._appMixerToggleBtn.add_style_class_name('nomon-island-app-mixer-toggle-btn-active');
+        else
+            this._appMixerToggleBtn.remove_style_class_name('nomon-island-app-mixer-toggle-btn-active');
+
+        this._syncAppMixerToggleAccessibleName();
+        this._onAppMixerDrawerChanged?.(this._appMixerDrawerExpanded);
+    }
+
+    collapseAppMixerDrawer({notify = false} = {}) {
+        if (!this._appMixerDrawerExpanded)
+            return false;
+
+        this._appMixerDrawerExpanded = false;
+        if (!this._destroyed && isActorAlive(this._appMixerDrawer))
+            this._appMixerDrawer.visible = false;
+        if (!this._destroyed && isActorAlive(this._appMixerToggleBtn)) {
+            this._appMixerToggleBtn.remove_style_class_name('nomon-island-app-mixer-toggle-btn-active');
+            this._syncAppMixerToggleAccessibleName();
+        }
+        if (notify)
+            this._onAppMixerDrawerChanged?.(false);
+        return true;
+    }
+
+    _rebuildAppMixerDrawer() {
+        if (this._destroyed || !isActorAlive(this._appMixerDrawer))
+            return;
+
+        this._disposeAppMixerDrawerItems();
+        if (!this._showAppVolumeMixer || this._appStreams.length === 0)
+            return;
+
+        this._appMixerDrawerItemsScope = this._tracker.createScope();
+        for (const stream of this._appStreams) {
+            const row = new St.BoxLayout({
+                style_class: 'nomon-island-app-mixer-row',
+                orientation: Clutter.Orientation.VERTICAL,
+                x_expand: true,
+            });
+
+            const header = new St.BoxLayout({
+                style_class: 'nomon-island-app-mixer-row-header',
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            header.add_child(new St.Icon({
+                style_class: 'nomon-island-app-mixer-icon',
+                icon_name: stream.iconName || DEFAULT_APP_STREAM_ICON,
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+
+            const nameLabel = new St.Label({
+                style_class: 'nomon-island-app-mixer-label',
+                text: stream.name,
+                x_expand: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            header.add_child(nameLabel);
+
+            const muteIcon = new St.Icon({
+                style_class: 'nomon-island-app-mixer-mute-icon',
+                icon_name: stream.volumeIconName || APP_MUTED_ICON,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            const muteBtn = new St.Button({
+                style_class: stream.muted
+                    ? 'nomon-island-ctrl-btn nomon-island-app-mixer-mute-btn nomon-island-app-mixer-mute-btn-muted'
+                    : 'nomon-island-ctrl-btn nomon-island-app-mixer-mute-btn',
+                accessible_name: stream.muteAccessibleName,
+                child: muteIcon,
+                reactive: true,
+                can_focus: true,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            this._appMixerDrawerItemsScope.connect(muteBtn, 'clicked', () => {
+                this._onToggleAppMute?.(stream.id);
+            });
+            header.add_child(muteBtn);
+            row.add_child(header);
+
+            const slider = new Slider(stream.level);
+            slider.x_expand = true;
+            slider.y_align = Clutter.ActorAlign.CENTER;
+            slider.accessible_name = stream.sliderAccessibleName;
+            slider.add_style_class_name('nomon-island-slider');
+            slider.add_style_class_name('nomon-island-app-mixer-slider');
+            this._appMixerDrawerItemsScope.connect(slider, 'notify::value', () => {
+                if (this._syncingAppStreamIds.has(stream.id))
+                    return;
+                this._onSetAppVolume?.(stream.id, slider.value);
+            });
+            row.add_child(slider);
+
+            this._appStreamRows.set(stream.id, {row, slider, muteBtn, muteIcon});
+            this._appMixerDrawer.add_child(row);
+        }
+    }
+
+    _syncAppMixerRowsInPlace() {
+        if (this._destroyed || !isActorAlive(this._appMixerDrawer))
+            return;
+
+        for (const stream of this._appStreams) {
+            const refs = this._appStreamRows.get(stream.id);
+            if (!refs)
+                continue;
+            const {slider, muteBtn, muteIcon} = refs;
+            if (isActorAlive(slider)) {
+                this._syncingAppStreamIds.add(stream.id);
+                try {
+                    slider.value = stream.level;
+                } finally {
+                    this._syncingAppStreamIds.delete(stream.id);
+                }
+                slider.accessible_name = stream.sliderAccessibleName;
+            }
+            if (isActorAlive(muteIcon))
+                muteIcon.icon_name = stream.volumeIconName || APP_MUTED_ICON;
+            if (isActorAlive(muteBtn)) {
+                muteBtn.accessible_name = stream.muteAccessibleName;
+                if (stream.muted)
+                    muteBtn.add_style_class_name('nomon-island-app-mixer-mute-btn-muted');
+                else
+                    muteBtn.remove_style_class_name('nomon-island-app-mixer-mute-btn-muted');
+            }
+        }
+    }
+
+    setAppVolumeMixerEnabled(enabled) {
+        if (this._destroyed || !isActorAlive(this.actor))
+            return false;
+
+        const nextEnabled = Boolean(enabled);
+        if (this._showAppVolumeMixer === nextEnabled)
+            return false;
+
+        this._showAppVolumeMixer = nextEnabled;
+        let layoutChanged = this._syncAppMixerToggleVisibility();
+        if (!nextEnabled) {
+            if (this._appMixerDrawerExpanded)
+                layoutChanged = this.collapseAppMixerDrawer({notify: false}) || layoutChanged;
+            this._lastAppStreamsStructureKey = '';
+            this._disposeAppMixerDrawerItems();
+        } else if (this._appStreams.length > 0) {
+            this._lastAppStreamsStructureKey = buildAppStreamStructureKey(this._appStreams);
+            this._rebuildAppMixerDrawer();
+        }
+
+        if (this._syncLayout())
+            layoutChanged = true;
+        return layoutChanged;
+    }
+
     _syncLayout() {
         if (this._destroyed || !isActorAlive(this.actor))
             return false;
@@ -1534,6 +1807,8 @@ export class QuickControlsSectionView {
             drawerCollapsed = this.collapseOutputDrawer({notify: false});
         if (!showMic && this._inputDrawerExpanded)
             drawerCollapsed = this.collapseInputDrawer({notify: false}) || drawerCollapsed;
+        if ((!layout.showVolume || !this._showAppVolumeMixer || this._appStreams.length === 0) && this._appMixerDrawerExpanded)
+            drawerCollapsed = this.collapseAppMixerDrawer({notify: false}) || drawerCollapsed;
 
         const visible = hasAudioRow || hasDisplayRow || anySystemDrawerOpen;
         const changed =
@@ -1574,10 +1849,12 @@ export class QuickControlsSectionView {
         activeInputName = '',
         activeInputIcon = DEFAULT_INPUT_ICON,
         inputs = [],
+        appStreams = [],
     }) {
         if (this._destroyed || !isActorAlive(this.actor))
             return false;
 
+        this._volumeAvailable = Boolean(available);
         this._muteBtn.reactive = available;
         this._slider.reactive = available;
         this._muteIcon.icon_name = iconName;
@@ -1671,6 +1948,28 @@ export class QuickControlsSectionView {
             }
         }
 
+        // Synchronize per-application audio mixer toggle & drawer
+        const prevAppStreamCount = this._appStreams.length;
+        const nextAppStreams = Array.isArray(appStreams) ? appStreams : [];
+        const hasAppStreams = Boolean(available) && this._showAppVolumeMixer && nextAppStreams.length >= 1;
+        this._appStreams = nextAppStreams;
+
+        if (this._syncAppMixerToggleVisibility())
+            layoutChanged = true;
+
+        if (!hasAppStreams && this._appMixerDrawerExpanded)
+            layoutChanged = this.collapseAppMixerDrawer({notify: false}) || layoutChanged;
+
+        const nextStructureKey = hasAppStreams ? buildAppStreamStructureKey(nextAppStreams) : '';
+        if (nextStructureKey !== this._lastAppStreamsStructureKey) {
+            this._lastAppStreamsStructureKey = nextStructureKey;
+            this._rebuildAppMixerDrawer();
+            if (this._appMixerDrawerExpanded && prevAppStreamCount !== nextAppStreams.length)
+                layoutChanged = true;
+        } else if (hasAppStreams) {
+            this._syncAppMixerRowsInPlace();
+        }
+
         if (this._syncLayout())
             layoutChanged = true;
 
@@ -1746,6 +2045,9 @@ export class QuickControlsSectionView {
         } else if (this._inputDrawerExpanded && this._inputDrawer.visible) {
             fallback += FALLBACK_DRAWER_HEADER_GAP +
                 this._inputs.length * FALLBACK_DRAWER_ITEM_HEIGHT;
+        } else if (this._appMixerDrawerExpanded && this._appMixerDrawer.visible) {
+            fallback += FALLBACK_DRAWER_HEADER_GAP +
+                Math.max(1, this._appStreams.length) * FALLBACK_APP_MIXER_ITEM_HEIGHT;
         } else if (this._bluetoothDrawerExpanded && this._bluetoothDrawer.visible) {
             const btRows = Math.max(1, this._btPairedDevices.length) + 1;
             fallback += FALLBACK_DRAWER_HEADER_GAP + btRows * FALLBACK_DRAWER_ITEM_HEIGHT;

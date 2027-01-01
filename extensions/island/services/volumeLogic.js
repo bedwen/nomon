@@ -17,6 +17,10 @@
  */
 
 import {
+    buildAppStreamList,
+    clampAppStreamLevel,
+} from '../logic/appMixerLogic.js';
+import {
     DEFAULT_INPUT_ICON,
     buildInputDeviceList,
     resolveActiveInputSummary,
@@ -621,5 +625,392 @@ export class VolumeInputTracker {
         } catch {
             return false;
         }
+    }
+}
+
+const DEFAULT_APP_RESTORE_RATIO = 0.25;
+
+function readStreamId(stream, fallbackId = null) {
+    if (!stream)
+        return null;
+    const rawId = typeof stream.get_id === 'function' ? stream.get_id() : stream.id;
+    const id = typeof rawId === 'number' && Number.isFinite(rawId) ? rawId : fallbackId;
+    return typeof id === 'number' && Number.isFinite(id) ? id : null;
+}
+
+function isEventStream(stream) {
+    if (!stream)
+        return false;
+    if (typeof stream.is_event_stream === 'function')
+        return Boolean(stream.is_event_stream());
+    return Boolean(stream.is_event_stream ?? stream.isEventStream);
+}
+
+function readStreamVolume(stream) {
+    if (!stream)
+        return 0;
+    const raw = typeof stream.get_volume === 'function' ? stream.get_volume() : stream.volume;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+function readStreamMuted(stream) {
+    if (!stream)
+        return true;
+    const raw = typeof stream.get_is_muted === 'function' ? stream.get_is_muted() : stream.is_muted;
+    return Boolean(raw);
+}
+
+function readStreamDescriptor(stream, maxNorm, fallbackId = null) {
+    if (!stream)
+        return null;
+    const id = readStreamId(stream, fallbackId);
+    if (id === null)
+        return null;
+
+    const name = typeof stream.get_name === 'function'
+        ? stream.get_name()
+        : (stream.name ?? '');
+    const description = typeof stream.get_description === 'function'
+        ? stream.get_description()
+        : (stream.description ?? '');
+    const iconName = typeof stream.get_icon_name === 'function'
+        ? stream.get_icon_name()
+        : (stream.icon_name ?? stream.iconName ?? '');
+    const volume = readStreamVolume(stream);
+    const muted = readStreamMuted(stream);
+    const level = maxNorm > 0 ? clampAppStreamLevel(volume / maxNorm) : 0;
+
+    return {
+        id,
+        name,
+        description,
+        iconName,
+        level,
+        muted,
+        isEventStream: isEventStream(stream),
+        isSinkInput: true,
+    };
+}
+
+function defaultIsSinkInput(stream, control) {
+    if (!stream)
+        return false;
+    if (stream.isSinkInput !== undefined)
+        return Boolean(stream.isSinkInput);
+    if (control && typeof control.get_sink_inputs === 'function') {
+        try {
+            const sinkInputs = control.get_sink_inputs();
+            if (Array.isArray(sinkInputs)) {
+                const streamId = readStreamId(stream);
+                for (const item of sinkInputs) {
+                    if (item === stream)
+                        return true;
+                    if (streamId !== null && readStreamId(item) === streamId)
+                        return true;
+                }
+                return false;
+            }
+        } catch {
+            return false;
+        }
+    }
+    return false;
+}
+
+/**
+ * Tracks active Gvc.MixerSinkInput application playback streams via
+ * Gvc.MixerControl stream-added / stream-removed events and per-stream child
+ * ResourceTracker scopes (zero polling, zero signal leaks, unit-testable in GJS).
+ */
+export class VolumeAppMixerTracker {
+    constructor(control, controlScope, onChange, {
+        isDisposed = () => false,
+        isSinkInput = null,
+    } = {}) {
+        this._control = control;
+        this._scope = controlScope;
+        this._onChange = onChange;
+        this._isDisposed = isDisposed;
+        this._isSinkInput = typeof isSinkInput === 'function' ? isSinkInput : null;
+        this._streams = new Map();
+        this._cachedSnapshot = null;
+
+        if (!this._control || this._isDisposed(this._control) || !this._scope)
+            return;
+
+        this._scope.addCleanup(() => this._clearStreams());
+        this._scope.connect(this._control, 'stream-added', (_ctrl, id) => {
+            this._handleStreamAdded(id);
+        });
+        this._scope.connect(this._control, 'stream-removed', (_ctrl, id) => {
+            this._handleStreamRemoved(id);
+        });
+
+        this._seedExistingStreams();
+    }
+
+    _isControlAlive() {
+        return Boolean(this._control) && !this._isDisposed(this._control) && !this._scope?.disposed;
+    }
+
+    _invalidateSnapshot() {
+        this._cachedSnapshot = null;
+    }
+
+    _getMaxNorm() {
+        if (!this._isControlAlive())
+            return 0;
+        try {
+            const maxNorm = typeof this._control.get_vol_max_norm === 'function'
+                ? this._control.get_vol_max_norm()
+                : 0;
+            return typeof maxNorm === 'number' && Number.isFinite(maxNorm) && maxNorm > 0
+                ? maxNorm
+                : 0;
+        } catch {
+            return 0;
+        }
+    }
+
+    _isTrackableSinkInput(stream) {
+        if (!stream || this._isDisposed(stream))
+            return false;
+        if (isEventStream(stream))
+            return false;
+        if (this._isSinkInput)
+            return Boolean(this._isSinkInput(stream, this._control));
+        return defaultIsSinkInput(stream, this._control);
+    }
+
+    _clearStreams() {
+        for (const entry of this._streams.values())
+            entry.scope?.dispose();
+        this._streams.clear();
+        this._invalidateSnapshot();
+    }
+
+    _trackStream(stream, fallbackId = null) {
+        if (!this._isControlAlive() || !stream || this._isDisposed(stream))
+            return false;
+        if (isEventStream(stream))
+            return false;
+
+        const id = readStreamId(stream, fallbackId);
+        if (id === null)
+            return false;
+
+        const existing = this._streams.get(id);
+        if (existing) {
+            if (existing.stream === stream)
+                return false;
+            existing.scope?.dispose();
+            this._streams.delete(id);
+        }
+
+        const streamScope = this._scope.createScope();
+        const entry = {
+            id,
+            stream,
+            scope: streamScope,
+            lastNonZeroVolume: readStreamVolume(stream),
+        };
+
+        const handlePropChange = () => {
+            if (!this._isControlAlive() || this._isDisposed(stream))
+                return;
+            const currentVol = readStreamVolume(stream);
+            if (currentVol > 0)
+                entry.lastNonZeroVolume = currentVol;
+            this._invalidateSnapshot();
+            this._onChange?.();
+        };
+
+        if (typeof stream.connect === 'function') {
+            streamScope.connect(stream, 'notify::volume', handlePropChange);
+            streamScope.connect(stream, 'notify::is-muted', handlePropChange);
+            streamScope.connect(stream, 'notify::name', handlePropChange);
+            streamScope.connect(stream, 'notify::description', handlePropChange);
+            streamScope.connect(stream, 'notify::icon-name', handlePropChange);
+        }
+
+        this._streams.set(id, entry);
+        this._invalidateSnapshot();
+        return true;
+    }
+
+    _untrackStream(id) {
+        const entry = this._streams.get(id);
+        if (!entry)
+            return false;
+        entry.scope?.dispose();
+        this._streams.delete(id);
+        this._invalidateSnapshot();
+        return true;
+    }
+
+    _seedExistingStreams() {
+        if (!this._isControlAlive())
+            return false;
+
+        let changed = false;
+        try {
+            const sinkInputs = typeof this._control.get_sink_inputs === 'function'
+                ? this._control.get_sink_inputs()
+                : [];
+            if (Array.isArray(sinkInputs)) {
+                for (const stream of sinkInputs) {
+                    if (!stream || this._isDisposed(stream) || isEventStream(stream))
+                        continue;
+                    if (this._trackStream(stream))
+                        changed = true;
+                }
+            }
+        } catch {
+            // Ignore transient mixer errors during startup
+        }
+        return changed;
+    }
+
+    syncStreams() {
+        return this._seedExistingStreams();
+    }
+
+    _handleStreamAdded(id) {
+        if (!this._isControlAlive())
+            return;
+
+        let stream = null;
+        try {
+            stream = typeof this._control.lookup_stream_id === 'function'
+                ? this._control.lookup_stream_id(id)
+                : null;
+        } catch {
+            return;
+        }
+
+        if (!this._isTrackableSinkInput(stream))
+            return;
+
+        if (this._trackStream(stream, id))
+            this._onChange?.();
+    }
+
+    _handleStreamRemoved(id) {
+        if (!this._isControlAlive())
+            return;
+
+        if (!this._untrackStream(id))
+            return;
+
+        this._onChange?.();
+    }
+
+    getSnapshot() {
+        if (this._cachedSnapshot)
+            return this._cachedSnapshot;
+
+        const maxNorm = this._getMaxNorm();
+        const rawDescriptors = [];
+
+        for (const [id, entry] of this._streams.entries()) {
+            const stream = entry.stream;
+            if (!stream || this._isDisposed(stream))
+                continue;
+            const descriptor = readStreamDescriptor(stream, maxNorm, id);
+            if (descriptor)
+                rawDescriptors.push(descriptor);
+        }
+
+        const appStreams = buildAppStreamList(rawDescriptors);
+        for (const item of appStreams)
+            Object.freeze(item);
+        Object.freeze(appStreams);
+
+        this._cachedSnapshot = Object.freeze({appStreams});
+        return this._cachedSnapshot;
+    }
+
+    setStreamLevel(streamId, level) {
+        if (!this._isControlAlive())
+            return null;
+        if (typeof streamId !== 'number' || !Number.isFinite(streamId))
+            return null;
+        if (typeof level !== 'number' || !Number.isFinite(level))
+            return null;
+
+        const entry = this._streams.get(streamId);
+        const stream = entry?.stream ?? null;
+        if (!stream || this._isDisposed(stream))
+            return null;
+
+        const maxNorm = this._getMaxNorm();
+        if (!maxNorm)
+            return null;
+
+        const clamped = clampAppStreamLevel(level);
+        const targetVolume = Math.round(clamped * maxNorm);
+        const muted = targetVolume <= 0;
+
+        try {
+            if (muted) {
+                const currentVol = readStreamVolume(stream);
+                if (currentVol > 0)
+                    entry.lastNonZeroVolume = currentVol;
+                stream.volume = 0;
+                if (!readStreamMuted(stream))
+                    stream.change_is_muted?.(true);
+            } else {
+                entry.lastNonZeroVolume = targetVolume;
+                stream.volume = targetVolume;
+                if (readStreamMuted(stream))
+                    stream.change_is_muted?.(false);
+            }
+            stream.push_volume?.();
+        } catch {
+            return null;
+        }
+
+        this._invalidateSnapshot();
+        return {
+            id: streamId,
+            level: muted ? 0 : targetVolume / maxNorm,
+            muted,
+        };
+    }
+
+    toggleStreamMute(streamId) {
+        if (!this._isControlAlive())
+            return false;
+        if (typeof streamId !== 'number' || !Number.isFinite(streamId))
+            return false;
+
+        const entry = this._streams.get(streamId);
+        const stream = entry?.stream ?? null;
+        if (!stream || this._isDisposed(stream))
+            return false;
+
+        const nextMuted = !readStreamMuted(stream);
+        try {
+            if (nextMuted) {
+                const currentVol = readStreamVolume(stream);
+                if (currentVol > 0)
+                    entry.lastNonZeroVolume = currentVol;
+            } else if (readStreamVolume(stream) <= 0) {
+                const maxNorm = this._getMaxNorm();
+                if (maxNorm > 0) {
+                    const restored = entry.lastNonZeroVolume > 0
+                        ? Math.min(entry.lastNonZeroVolume, maxNorm)
+                        : Math.max(1, Math.round(maxNorm * DEFAULT_APP_RESTORE_RATIO));
+                    stream.volume = restored;
+                    stream.push_volume?.();
+                }
+            }
+            stream.change_is_muted?.(nextMuted);
+        } catch {
+            return false;
+        }
+
+        this._invalidateSnapshot();
+        return true;
     }
 }

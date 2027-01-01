@@ -27,11 +27,27 @@ import {
 import {readTextFile} from '../shared/async.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
 import {
+    APP_MUTED_ICON,
+    DEFAULT_APP_STREAM_ICON,
+    DEFAULT_APP_STREAM_NAME,
+    buildAppMixerToggleAccessibleName,
+    buildAppStreamList,
+    buildAppStreamMuteAccessibleName,
+    buildAppStreamSliderAccessibleName,
+    buildAppStreamStructureKey,
+    clampAppStreamLevel,
+    isValidAppStream,
+    normalizeAppStreamName,
+    resolveAppStreamIcon,
+    resolveAppStreamVolumeIcon,
+} from '../extensions/island/logic/appMixerLogic.js';
+import {
     COLOR_PLUGINS_SCHEMA,
     NIGHT_LIGHT_ENABLED_KEY,
     NightLightService,
 } from '../extensions/island/services/nightLightService.js';
 import {
+    VolumeAppMixerTracker,
     VolumeMixerCoordinator,
     hasQuickSettingsSlider,
 } from '../extensions/island/services/volumeLogic.js';
@@ -496,6 +512,352 @@ describe('3. Integration & Architecture Contracts (Audio Switcher + 50/50 Split 
         }
         assert(!cssSrc.includes('.nomon-island-workspace-heading'),
             'stylesheet.css must remove unused .nomon-island-workspace-heading rule');
+    });
+});
+
+class MockAppStream extends MockEmitter {
+    constructor({
+        id,
+        name = '',
+        description = '',
+        iconName = '',
+        volume = 32768,
+        muted = false,
+        isEventStream = false,
+        isSinkInput = true,
+    }) {
+        super();
+        this.id = id;
+        this.name = name;
+        this.description = description;
+        this.icon_name = iconName;
+        this.volume = volume;
+        this.is_muted = Boolean(muted);
+        this._isEventStream = Boolean(isEventStream);
+        this.isSinkInput = Boolean(isSinkInput);
+        this.pushCount = 0;
+        this.muteCalls = [];
+    }
+
+    get_id() {
+        return this.id;
+    }
+
+    get_name() {
+        return this.name;
+    }
+
+    get_description() {
+        return this.description;
+    }
+
+    get_icon_name() {
+        return this.icon_name;
+    }
+
+    is_event_stream() {
+        return this._isEventStream;
+    }
+
+    push_volume() {
+        this.pushCount += 1;
+        this.emit('notify::volume');
+    }
+
+    change_is_muted(muted) {
+        this.is_muted = Boolean(muted);
+        this.muteCalls.push(this.is_muted);
+        this.emit('notify::is-muted');
+    }
+}
+
+class MockAppMixerControl extends MockEmitter {
+    constructor({maxNorm = 65536, sinkInputs = []} = {}) {
+        super();
+        this._maxNorm = maxNorm;
+        this._streamsById = new Map();
+        this._sinkInputs = [];
+        for (const stream of sinkInputs)
+            this.registerStream(stream, {asSinkInput: stream.isSinkInput !== false});
+    }
+
+    get_vol_max_norm() {
+        return this._maxNorm;
+    }
+
+    get_sink_inputs() {
+        return [...this._sinkInputs];
+    }
+
+    lookup_stream_id(id) {
+        return this._streamsById.get(id) ?? null;
+    }
+
+    registerStream(stream, {asSinkInput = true} = {}) {
+        this._streamsById.set(stream.get_id(), stream);
+        if (asSinkInput && !this._sinkInputs.includes(stream))
+            this._sinkInputs.push(stream);
+    }
+
+    unregisterStream(id) {
+        const stream = this._streamsById.get(id);
+        this._streamsById.delete(id);
+        this._sinkInputs = this._sinkInputs.filter(s => s !== stream);
+    }
+}
+
+describe('4. Per-Application Audio Mixer - appMixerLogic.js', () => {
+    test('clampAppStreamLevel() and resolveAppStreamVolumeIcon() handle edge cases accurately', () => {
+        assertEqual(clampAppStreamLevel(-0.5), 0);
+        assertEqual(clampAppStreamLevel(0), 0);
+        assertEqual(clampAppStreamLevel(0.45), 0.45);
+        assertEqual(clampAppStreamLevel(1.8), 1);
+        assertEqual(clampAppStreamLevel(Number.NaN), 0);
+        assertEqual(clampAppStreamLevel(null), 0);
+
+        assertEqual(resolveAppStreamVolumeIcon(0.8, true), APP_MUTED_ICON);
+        assertEqual(resolveAppStreamVolumeIcon(0, false), APP_MUTED_ICON);
+        assertEqual(resolveAppStreamVolumeIcon(0.001, false), APP_MUTED_ICON);
+        assertEqual(resolveAppStreamVolumeIcon(0.2, false), 'audio-volume-low-symbolic');
+        assertEqual(resolveAppStreamVolumeIcon(0.5, false), 'audio-volume-medium-symbolic');
+        assertEqual(resolveAppStreamVolumeIcon(0.9, false), 'audio-volume-high-symbolic');
+    });
+
+    test('normalizeAppStreamName() and resolveAppStreamIcon() normalize labels and icons', () => {
+        assertEqual(normalizeAppStreamName('', ''), DEFAULT_APP_STREAM_NAME);
+        assertEqual(normalizeAppStreamName('  Music   Player  ', ''), 'Music Player');
+        assertEqual(normalizeAppStreamName('Playback', 'Podcast Client'), 'Podcast Client');
+        assertEqual(normalizeAppStreamName('', 'Voice Call'), 'Voice Call');
+        assertEqual(normalizeAppStreamName('Web Browser', 'Audio Stream'), 'Web Browser');
+
+        assertEqual(resolveAppStreamIcon({iconName: 'audio-speakers-symbolic'}), 'audio-speakers-symbolic');
+        assertEqual(resolveAppStreamIcon({iconName: '  web-browser  '}), 'web-browser');
+        assertEqual(resolveAppStreamIcon({iconName: ''}), DEFAULT_APP_STREAM_ICON);
+        assertEqual(resolveAppStreamIcon({iconName: '/usr/share/icon.png'}), DEFAULT_APP_STREAM_ICON);
+        assertEqual(resolveAppStreamIcon({iconName: 'bad icon name'}), DEFAULT_APP_STREAM_ICON);
+    });
+
+    test('isValidAppStream() and buildAppStreamList() filter event streams, deduplicate, and sort deterministically', () => {
+        assertEqual(isValidAppStream(null), false);
+        assertEqual(isValidAppStream({id: Number.NaN}), false);
+        assertEqual(isValidAppStream({id: 1, is_event_stream: true}), false);
+        assertEqual(isValidAppStream({id: 2, isEventStream: true}), false);
+        assertEqual(isValidAppStream({id: 3, isSinkInput: false}), false);
+        assertEqual(isValidAppStream({id: 4, name: 'Music Player'}), true);
+
+        const list = buildAppStreamList([
+            {id: 20, name: 'Voice Call', icon_name: 'call-start-symbolic', level: 1.4, is_muted: false},
+            {id: 10, name: 'Music Player', iconName: 'multimedia-player-symbolic', level: 0.5, muted: false},
+            {id: 30, name: 'System Sound', is_event_stream: true, level: 1.0, muted: false},
+            {id: 40, name: 'Monitor', isSinkInput: false, level: 0.8, muted: false},
+            {id: 15, name: 'Music Player', iconName: '', level: 0.75, muted: true},
+            {id: 10, name: 'Music Player', iconName: 'multimedia-player-symbolic', level: 0.6, muted: false},
+        ]);
+
+        assertEqual(list.length, 3);
+        assertDeepEqual(list.map(s => s.id), [10, 15, 20]);
+
+        assertEqual(list[0].name, 'Music Player');
+        assertEqual(list[0].level, 0.6);
+        assertEqual(list[0].percentage, 60);
+        assertEqual(list[0].muted, false);
+        assertEqual(list[0].volumeIconName, 'audio-volume-medium-symbolic');
+        assertEqual(list[0].muteAccessibleName, 'Mute Music Player');
+        assertEqual(list[0].sliderAccessibleName, 'Music Player volume 60%');
+
+        assertEqual(list[1].level, 0);
+        assertEqual(list[1].muted, true);
+        assertEqual(list[1].volumeIconName, APP_MUTED_ICON);
+        assertEqual(list[1].muteAccessibleName, 'Unmute Music Player');
+        assertEqual(list[1].sliderAccessibleName, 'Music Player volume muted');
+
+        assertEqual(list[2].level, 1);
+        assertEqual(list[2].percentage, 100);
+        assertEqual(list[2].volumeIconName, 'audio-volume-high-symbolic');
+
+        // Accessible helpers and structural key
+        assertEqual(buildAppMixerToggleAccessibleName({expanded: false, count: 0}), 'Show application audio mixer');
+        assertEqual(buildAppMixerToggleAccessibleName({expanded: false, count: 1}), 'Show application audio mixer (1 app playing)');
+        assertEqual(buildAppMixerToggleAccessibleName({expanded: true, count: 3}), 'Hide application audio mixer (3 apps playing)');
+        assertEqual(buildAppStreamMuteAccessibleName({name: 'Browser', muted: false}), 'Mute Browser');
+        assertEqual(buildAppStreamSliderAccessibleName({name: 'Browser', percentage: 42, muted: false}), 'Browser volume 42%');
+
+        const keyBefore = buildAppStreamStructureKey(list);
+        const listWithNewLevels = buildAppStreamList([
+            {id: 20, name: 'Voice Call', icon_name: 'call-start-symbolic', level: 0.2, is_muted: true},
+            {id: 10, name: 'Music Player', iconName: 'multimedia-player-symbolic', level: 0.1, muted: false},
+            {id: 15, name: 'Music Player', iconName: '', level: 0.9, muted: false},
+        ]);
+        assertEqual(buildAppStreamStructureKey(listWithNewLevels), keyBefore,
+            'Structure key must stay stable when only volume/mute states change');
+    });
+});
+
+describe('5. Per-Application Audio Mixer - VolumeAppMixerTracker', () => {
+    test('VolumeAppMixerTracker seeds sink inputs, filters event streams, reacts to events, and cleans up scopes with zero leaks', () => {
+        const tracker = new ResourceTracker();
+        const controlScope = tracker.createScope();
+        let changeCount = 0;
+
+        const music = new MockAppStream({
+            id: 101,
+            name: 'Music Player',
+            iconName: 'multimedia-player-symbolic',
+            volume: 32768,
+            muted: false,
+        });
+        const eventSound = new MockAppStream({
+            id: 102,
+            name: 'Bell',
+            volume: 65536,
+            isEventStream: true,
+        });
+        const control = new MockAppMixerControl({
+            maxNorm: 65536,
+            sinkInputs: [music, eventSound],
+        });
+
+        const appTracker = new VolumeAppMixerTracker(
+            control,
+            controlScope,
+            () => {
+                changeCount += 1;
+            }
+        );
+
+        // Initial seed: music tracked, event stream filtered out
+        assertEqual(control.handlerCount, 2, 'Should connect stream-added and stream-removed on control');
+        assertEqual(music.handlerCount, 5, 'Should connect 5 notify signals on tracked stream');
+        assertEqual(eventSound.handlerCount, 0, 'Event streams must never be tracked');
+
+        let snap = appTracker.getSnapshot();
+        assertEqual(snap.appStreams.length, 1);
+        assertEqual(snap.appStreams[0].id, 101);
+        assertEqual(snap.appStreams[0].percentage, 50);
+
+        // Adding a new sink input emits change and tracks its signals
+        const browser = new MockAppStream({
+            id: 103,
+            name: 'Web Browser',
+            iconName: 'web-browser-symbolic',
+            volume: 65536,
+            muted: false,
+        });
+        control.registerStream(browser, {asSinkInput: true});
+        control.emit('stream-added', 103);
+
+        assertEqual(changeCount, 1);
+        assertEqual(browser.handlerCount, 5);
+        snap = appTracker.getSnapshot();
+        assertDeepEqual(snap.appStreams.map(s => s.id), [101, 103]);
+
+        // Adding a non-sink-input stream (e.g. hardware sink) is ignored
+        const sinkStream = new MockAppStream({
+            id: 104,
+            name: 'Built-in Audio',
+            isSinkInput: false,
+        });
+        control.registerStream(sinkStream, {asSinkInput: false});
+        control.emit('stream-added', 104);
+        assertEqual(changeCount, 1);
+        assertEqual(sinkStream.handlerCount, 0);
+
+        // Property updates on tracked stream trigger change and update snapshot
+        browser.name = 'Browser Tab';
+        browser.emit('notify::name');
+        assertEqual(changeCount, 2);
+        snap = appTracker.getSnapshot();
+        assertEqual(snap.appStreams[0].name, 'Browser Tab');
+
+        // setStreamLevel() adjusts volume, mutes at 0, and unmutes above 0
+        const setRes = appTracker.setStreamLevel(101, 0.75);
+        assertEqual(setRes.muted, false);
+        assertEqual(music.volume, Math.round(0.75 * 65536));
+        assertEqual(music.pushCount, 1);
+
+        const muteRes = appTracker.setStreamLevel(101, 0);
+        assertEqual(muteRes.muted, true);
+        assertEqual(music.volume, 0);
+        assertEqual(music.is_muted, true);
+
+        // toggleStreamMute() unmutes and restores last non-zero volume (75%)
+        assertEqual(appTracker.toggleStreamMute(101), true);
+        assertEqual(music.is_muted, false);
+        assertEqual(music.volume, Math.round(0.75 * 65536));
+
+        // Removing a stream disposes its child ResourceTracker scope immediately
+        control.unregisterStream(103);
+        control.emit('stream-removed', 103);
+        assertEqual(browser.handlerCount, 0, 'Removed stream must have zero remaining signal handlers');
+        snap = appTracker.getSnapshot();
+        assertDeepEqual(snap.appStreams.map(s => s.id), [101]);
+
+        // Disposing parent tracker disconnects control and all remaining streams
+        const countBeforeDispose = changeCount;
+        tracker.dispose();
+        assertEqual(control.handlerCount, 0);
+        assertEqual(music.handlerCount, 0);
+        assertEqual(appTracker.setStreamLevel(101, 0.5), null);
+        assertEqual(appTracker.toggleStreamMute(101), false);
+        music.emit('notify::volume');
+        assertEqual(changeCount, countBeforeDispose);
+    });
+});
+
+describe('6. Per-Application Audio Mixer - Integration & UI Contracts', () => {
+    test('appMixerLogic.js, VolumeService, QuickControlsSectionView, extension.js, schema, Manager, and CSS satisfy contracts', async () => {
+        const [logicSrc, volumeSrc, quickCtrlSrc, extSrc, schemaSrc, managerSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/logic/appMixerLogic.js'),
+            readTextFile('extensions/island/services/volumeService.js'),
+            readTextFile('extensions/island/ui/quickControlsSectionView.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/schemas/org.gnome.shell.extensions.nomon-island.gschema.xml'),
+            readTextFile('tools/manager/ui/settings/islandSettingsPage.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        // Pure logic layer: zero GI/Shell imports
+        assert(!logicSrc.includes('gi://'), 'appMixerLogic.js must not import gi:// modules');
+        assert(!logicSrc.includes('resource:///'), 'appMixerLogic.js must not import resource:/// modules');
+
+        // VolumeService integration
+        assert(volumeSrc.includes('VolumeAppMixerTracker'), 'VolumeService must instantiate VolumeAppMixerTracker');
+        assert(volumeSrc.includes('...appMixerSnapshot'), 'VolumeService._emit() must include appStreams snapshot');
+        assert(volumeSrc.includes('setAppStreamLevel('), 'VolumeService must expose setAppStreamLevel()');
+        assert(volumeSrc.includes('toggleAppStreamMute('), 'VolumeService must expose toggleAppStreamMute()');
+
+        // QuickControlsSectionView UI drawer, mutual exclusion, syncing guard, and height accounting
+        assert(quickCtrlSrc.includes('this._appMixerToggleBtn'), 'QuickControlsSectionView must define _appMixerToggleBtn');
+        assert(quickCtrlSrc.includes('this._appMixerDrawer'), 'QuickControlsSectionView must define _appMixerDrawer');
+        assert(quickCtrlSrc.includes('this._syncingAppStreamIds'), 'QuickControlsSectionView must guard slider feedback loops with _syncingAppStreamIds');
+        assert(quickCtrlSrc.includes('_syncAppMixerRowsInPlace()'), 'QuickControlsSectionView must update app mixer rows in place on volume/mute changes');
+        assert(quickCtrlSrc.includes('buildAppStreamStructureKey('), 'QuickControlsSectionView must rebuild rows only when stream structure changes');
+        assert(quickCtrlSrc.includes('setAppVolumeMixerEnabled('), 'QuickControlsSectionView must expose setAppVolumeMixerEnabled()');
+        assert(quickCtrlSrc.includes('collapseAppMixerDrawer('), 'QuickControlsSectionView must expose collapseAppMixerDrawer()');
+        assert(quickCtrlSrc.includes('this._appMixerDrawerExpanded && this._appMixerDrawer.visible'),
+            'QuickControlsSectionView.getPreferredHeight() must account for _appMixerDrawer');
+
+        // Schema, extension.js, and Manager toggle
+        assert(schemaSrc.includes('name="show-app-volume-mixer"'), 'gschema.xml must define show-app-volume-mixer');
+        assert(extSrc.includes('onSetAppVolume:'), 'extension.js must wire onSetAppVolume');
+        assert(extSrc.includes('onToggleAppMute:'), 'extension.js must wire onToggleAppMute');
+        assert(extSrc.includes('onAppMixerDrawerChanged:'), 'extension.js must wire onAppMixerDrawerChanged');
+        assert(extSrc.includes("changedKey === 'show-app-volume-mixer'"), 'extension.js must listen for show-app-volume-mixer changes');
+        assert(managerSrc.includes("key: 'show-app-volume-mixer'"), 'islandSettingsPage.js must add show-app-volume-mixer switch row');
+
+        // Dark, light, and high-contrast CSS rules
+        for (const selector of [
+            '.nomon-island-app-mixer-toggle-btn',
+            '.nomon-island-app-mixer-drawer',
+            '.nomon-island-app-mixer-row',
+            '.nomon-island-app-mixer-mute-btn',
+            '.nomon-island-slider.nomon-island-app-mixer-slider',
+            '.nomon-island-theme-light .nomon-island-app-mixer-row',
+            '.nomon-island-theme-high-contrast .nomon-island-app-mixer-row',
+            '.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-row',
+        ]) {
+            assert(cssSrc.includes(selector), `stylesheet.css must define ${selector}`);
+        }
     });
 });
 

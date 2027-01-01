@@ -131,6 +131,11 @@
       <summary>Expanded island sections</summary>
       <description>Optional sections shown inside the expanded Nomon Island view. Active media, unread notifications, and active Focus timers appear automatically.</description>
     </key>
+    <key name="show-app-volume-mixer" type="b">
+      <default>true</default>
+      <summary>Show per-application audio mixer</summary>
+      <description>Shows a collapsible per-application audio mixer button in the expanded volume card whenever applications are playing audio.</description>
+    </key>
     <key name="fetch-remote-art" type="b">
       <default>false</default>
       <summary>Fetch remote album art</summary>

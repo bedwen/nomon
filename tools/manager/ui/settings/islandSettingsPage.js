@@ -524,6 +524,14 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
     modulesGroup.add(createBoundSwitchRow({
         tracker,
         settings,
+        key: 'show-app-volume-mixer',
+        title: 'Per-Application Audio Mixer',
+        subtitle: 'Show a collapsible mixer button in the volume card when applications are playing audio.',
+    }));
+
+    modulesGroup.add(createBoundSwitchRow({
+        tracker,
+        settings,
         key: 'fetch-remote-art',
         title: 'Fetch Remote Album Art',
         subtitle: 'Allow fetching remote HTTPS album art over the network; local artwork always loads offline.',

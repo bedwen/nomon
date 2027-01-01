@@ -17,6 +17,7 @@ import {
 } from '../logic/audioInputLogic.js';
 import {DEFAULT_OUTPUT_ICON} from '../logic/audioOutputLogic.js';
 import {
+    VolumeAppMixerTracker,
     VolumeInputTracker,
     VolumeMixerCoordinator,
     VolumeOutputTracker,
@@ -33,6 +34,7 @@ export class VolumeService {
         this._controlScope = null;
         this._outputTracker = null;
         this._inputTracker = null;
+        this._appMixerTracker = null;
         this._stream = null;
         this._streamScope = null;
         this._sourceStream = null;
@@ -47,6 +49,7 @@ export class VolumeService {
             this._unbindSourceStream();
             this._outputTracker = null;
             this._inputTracker = null;
+            this._appMixerTracker = null;
             this._controlScope?.dispose();
             this._controlScope = null;
             this._control = null;
@@ -87,6 +90,7 @@ export class VolumeService {
         this._controlScope.connect(this._control, 'state-changed', () => {
             this._bindDefaultSink({emit: false});
             this._bindDefaultSource({emit: false});
+            this._appMixerTracker?.syncStreams();
             this._emit();
         });
         this._outputTracker = new VolumeOutputTracker(
@@ -96,6 +100,12 @@ export class VolumeService {
             {isDisposed: isObjectDisposed}
         );
         this._inputTracker = new VolumeInputTracker(
+            this._control,
+            this._controlScope,
+            () => this._emit(),
+            {isDisposed: isObjectDisposed}
+        );
+        this._appMixerTracker = new VolumeAppMixerTracker(
             this._control,
             this._controlScope,
             () => this._emit(),
@@ -211,12 +221,19 @@ export class VolumeService {
         };
     }
 
+    _getAppMixerSnapshot() {
+        return this._appMixerTracker?.getSnapshot() ?? {
+            appStreams: [],
+        };
+    }
+
     _emit() {
         if (this._disposed)
             return;
 
         const outputSnapshot = this._getOutputSnapshot();
         const inputSnapshot = this._getInputSnapshot();
+        const appMixerSnapshot = this._getAppMixerSnapshot();
         const maxNorm = this._control && !isObjectDisposed(this._control)
             ? this._control.get_vol_max_norm()
             : 0;
@@ -276,7 +293,22 @@ export class VolumeService {
             ...outputSnapshot,
             ...micState,
             ...inputSnapshot,
+            ...appMixerSnapshot,
         });
+    }
+
+    setAppStreamLevel(streamId, level) {
+        if (this._disposed || !this._control || isObjectDisposed(this._control))
+            return null;
+
+        return this._appMixerTracker?.setStreamLevel(streamId, level) ?? null;
+    }
+
+    toggleAppStreamMute(streamId) {
+        if (this._disposed || !this._control || isObjectDisposed(this._control))
+            return false;
+
+        return Boolean(this._appMixerTracker?.toggleStreamMute(streamId));
     }
 
     setOutputDevice(deviceId) {
