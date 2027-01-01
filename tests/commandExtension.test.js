@@ -32,6 +32,11 @@ import {
     scoreCandidateFields,
 } from '../extensions/command/logic/commandQueryLogic.js';
 import {
+    computeCommandRowReconciliationPlan,
+    computeCommandRowSignature,
+    shouldResetCommandScroll,
+} from '../extensions/command/logic/commandRowReconciler.js';
+import {
     ProviderRegistry,
     clampMaxResults,
     normalizeExecutionResult,
@@ -45,6 +50,7 @@ import {
 } from '../extensions/command/logic/unitConverterLogic.js';
 import {createCommandProviderRegistry} from '../extensions/command/services/commandProviderFactory.js';
 import {ResourceTracker} from '../shared/lifecycle.js';
+import {animatePopupClose} from '../shared/popupModal.js';
 import {buildExtensionThemeOverrideCss} from '../shared/shellThemeCssLogic.js';
 import {resolveEffectiveTheme} from '../shared/themeLogic.js';
 import {EXTENSION_PRESETS} from '../tools/manager/logic/extensionModel.js';
@@ -809,6 +815,7 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
 
         const logicFiles = [
             'extensions/command/logic/commandQueryLogic.js',
+            'extensions/command/logic/commandRowReconciler.js',
             'extensions/command/logic/calculatorLogic.js',
             'extensions/command/logic/unitConverterLogic.js',
             'extensions/command/logic/providerRegistryLogic.js',
@@ -827,12 +834,32 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         assert(viewSrc.includes("accessible_name: 'Command search'"), 'CommandPaletteView search entry must set accessible_name');
         assert(viewSrc.includes('accessible_name: `Filter by '), 'CommandPaletteView category chips must set accessible_name');
         assert(viewSrc.includes('accessible_name: accessibleParts.join'), 'CommandPaletteView result rows must set accessible_name');
+        assert(viewSrc.includes('Atk.Role.DIALOG') && viewSrc.includes('Atk.Role.LIST_ITEM'), 'CommandPaletteView must declare Atk.Role values');
+        assert(viewSrc.includes('Atk.StateType.SELECTED'), 'CommandPaletteView must update Atk.StateType.SELECTED');
+        assert(!viewSrc.includes('NOMON_MOTION.fastMs'), 'CommandPaletteView must not reference undefined NOMON_MOTION.fastMs');
+        assert(viewSrc.includes('NOMON_MOTION.transitionMs'), 'CommandPaletteView must use NOMON_MOTION.transitionMs');
+        assert(!viewSrc.includes('get_vscroll_bar'), 'CommandPaletteView must not call removed get_vscroll_bar()');
+        assert(viewSrc.includes('this._scrollView?.vadjustment'), 'CommandPaletteView must scroll via this._scrollView?.vadjustment');
+        assert(!viewSrc.includes('destroy_all_children()'), 'CommandPaletteView must reconcile rows instead of calling destroy_all_children()');
+        assert(viewSrc.includes('computeCommandRowReconciliationPlan'), 'CommandPaletteView must use computeCommandRowReconciliationPlan');
+        assert(viewSrc.includes('set_child_at_index('), 'CommandPaletteView must reorder reused rows with set_child_at_index()');
+        assert(viewSrc.includes('this._root.set_width(width)'), 'CommandPaletteView must apply clamped width to root actor');
+        assert(viewSrc.includes('max-height:'), 'CommandPaletteView must clamp scroll view max-height to work area');
+        assert(viewSrc.includes('this._appIconCache'), 'CommandPaletteView must cache Gio.Icon by appId');
+        assert(viewSrc.includes('Clutter.KEY_Page_Up') && viewSrc.includes('Clutter.KEY_Page_Down'), 'CommandPaletteView must support Page_Up and Page_Down');
+        assert(viewSrc.includes('ctrlPressed && symbol === Clutter.KEY_Home'), 'CommandPaletteView must restrict Home list jump to Ctrl+Home');
+        assert(viewSrc.includes('ctrlPressed && symbol === Clutter.KEY_End'), 'CommandPaletteView must restrict End list jump to Ctrl+End');
+        assert(viewSrc.includes("'motion-event'") && viewSrc.includes('_pointerSelectionAllowed'), 'CommandPaletteView must guard hover selection with pointer movement');
+        assert(viewSrc.includes('onComplete:') && viewSrc.includes('this._clearResults()'), 'CommandPaletteView must clear stale rows after close completes');
 
         const controllerSrc = readRepoFile('extensions/command/ui/commandController.js');
         assert(controllerSrc.includes('PopupModalSession'), 'CommandController must use PopupModalSession');
         assert(!/from\s+['"]\.\.\/services\//.test(controllerSrc), 'CommandController must not import from ../services/');
         assert(!/onExecute\?\.\(item\)\)\.catch\(\(\) => \{\}\)/.test(controllerSrc), 'CommandController must not swallow onExecute errors');
         assert(controllerSrc.includes('this._tracker.timeout('), 'CommandController must schedule feedback auto-close via ResourceTracker.timeout');
+        assert(controllerSrc.includes('onActivate:') && controllerSrc.includes('_handleActivate('), 'CommandController must coordinate Enter activation with pending queries');
+        assert(controllerSrc.includes('_cancelScheduledQuery()'), 'CommandController must cancel pending debounce timer on Enter and close');
+        assert(controllerSrc.includes('INITIAL_QUERY_PREPARE_TIMEOUT_MS'), 'CommandController must prepare initial query with bounded timeout before open');
 
         const sysActionsSrc = readRepoFile('extensions/command/services/systemActionsService.js');
         assert(sysActionsSrc.includes('watchFile: true'), 'SystemActionsService must initialize ThemeConfigService with watchFile: true');
@@ -858,5 +885,138 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
             /new\s+Adw\.SpinRow\(\{[\s\S]*?adjustment:\s*new\s+Gtk\.Adjustment\(\{[\s\S]*?lower:\s*4[\s\S]*?upper:\s*20[\s\S]*?\}\)/m.test(settingsPageSrc),
             'commandSettingsPage.js must configure Gtk.Adjustment with lower: 4 and upper: 20 on Adw.SpinRow'
         );
+    });
+});
+
+describe('Nomon Command — Keyed Row Reconciler & Close Lifecycle (commandRowReconciler.js)', () => {
+    test('computeCommandRowSignature is deterministic and sensitive to visible row fields', () => {
+        assertEqual(computeCommandRowSignature(null), '');
+        assertEqual(computeCommandRowSignature(undefined), '');
+
+        const base = {
+            id: 'app:files',
+            title: 'Files',
+            subtitle: 'Browse local files',
+            badge: 'App',
+            category: COMMAND_CATEGORIES.APPS,
+            iconName: 'system-file-manager-symbolic',
+            appId: 'org.gnome.Nautilus.desktop',
+        };
+        const sigA = computeCommandRowSignature(base);
+        const sigB = computeCommandRowSignature({...base});
+        assertEqual(sigA, sigB);
+
+        assert(computeCommandRowSignature({...base, title: 'File Manager'}) !== sigA, 'title change must change signature');
+        assert(computeCommandRowSignature({...base, subtitle: 'Updated'}) !== sigA, 'subtitle change must change signature');
+        assert(computeCommandRowSignature({...base, badge: 'Window'}) !== sigA, 'badge change must change signature');
+        assert(computeCommandRowSignature({...base, category: COMMAND_CATEGORIES.WINDOWS}) !== sigA, 'category change must change signature');
+        assert(computeCommandRowSignature({...base, iconName: 'folder-symbolic'}) !== sigA, 'iconName change must change signature');
+        assert(computeCommandRowSignature({...base, appId: 'other.desktop'}) !== sigA, 'appId change must change signature');
+    });
+
+    test('computeCommandRowReconciliationPlan handles create, in-place reuse, update, reorder, and removal', () => {
+        const itemA = {id: 'a', title: 'Alpha', subtitle: 'First', badge: 'App', category: 'apps', iconName: 'a-symbolic'};
+        const itemB = {id: 'b', title: 'Beta', subtitle: 'Second', badge: 'App', category: 'apps', iconName: 'b-symbolic'};
+        const itemC = {id: 'c', title: 'Gamma', subtitle: 'Third', badge: 'Window', category: 'windows', iconName: 'c-symbolic'};
+
+        // Initial render creates all rows
+        const initial = computeCommandRowReconciliationPlan([], [itemA, itemB, itemC]);
+        assertDeepEqual(initial.removedIds, []);
+        assertEqual(initial.operations.length, 3);
+        assertDeepEqual(initial.operations.map(o => [o.id, o.action, o.changed, o.moved, o.index]), [
+            ['a', 'create', true, false, 0],
+            ['b', 'create', true, false, 1],
+            ['c', 'create', true, false, 2],
+        ]);
+
+        const prevRows = initial.operations.map(o => ({id: o.id, signature: o.signature}));
+
+        // Identical list reuses all rows without changes or moves
+        const same = computeCommandRowReconciliationPlan(prevRows, [itemA, itemB, itemC]);
+        assertDeepEqual(same.removedIds, []);
+        assertDeepEqual(same.operations.map(o => [o.id, o.action, o.changed, o.moved, o.index]), [
+            ['a', 'reuse', false, false, 0],
+            ['b', 'reuse', false, false, 1],
+            ['c', 'reuse', false, false, 2],
+        ]);
+
+        // Reorder C to top, update A's subtitle, remove B, add D
+        const itemAUpdated = {...itemA, subtitle: 'First (updated)'};
+        const itemD = {id: 'd', title: 'Delta', subtitle: 'Fourth', badge: 'System', category: 'system', iconName: 'd-symbolic'};
+        const mixed = computeCommandRowReconciliationPlan(prevRows, [itemC, itemAUpdated, itemD]);
+
+        assertDeepEqual(mixed.removedIds, ['b']);
+        assertDeepEqual(mixed.operations.map(o => [o.id, o.action, o.changed, o.moved, o.index]), [
+            ['c', 'reuse', false, true, 0],
+            ['a', 'reuse', true, true, 1],
+            ['d', 'create', true, false, 2],
+        ]);
+    });
+
+    test('shouldResetCommandScroll resets on initial render or query/category change and preserves otherwise', () => {
+        assertEqual(shouldResetCommandScroll(null, {query: '', category: null}), true);
+        assertEqual(shouldResetCommandScroll({query: 'fi', category: null}, {query: 'fil', category: null}), true);
+        assertEqual(shouldResetCommandScroll({query: 'term', category: null}, {query: 'term', category: 'windows'}), true);
+        assertEqual(shouldResetCommandScroll({query: 'term', category: 'windows'}, {query: 'term', category: 'windows'}), false);
+    });
+
+    test('animatePopupClose invokes onComplete only when popup remains hidden', () => {
+        let hidden = false;
+        let completed = 0;
+        let easeCallback = null;
+
+        const fakeActor = {
+            opacity: 255,
+            remove_all_transitions: () => {},
+            set_scale: () => {},
+            hide: () => {
+                hidden = true;
+            },
+            ease: params => {
+                easeCallback = params.onComplete;
+            },
+        };
+
+        // Animated close: completes while still closed
+        let visible = false;
+        animatePopupClose(fakeActor, {
+            St: {Settings: {get: () => ({enable_animations: true})}},
+            Clutter: {AnimationMode: {EASE_OUT_QUAD: 1}},
+            isVisible: () => visible,
+            onComplete: () => {
+                completed += 1;
+            },
+        });
+        assertEqual(completed, 0, 'onComplete must wait for close animation');
+        easeCallback();
+        assertEqual(hidden, true);
+        assertEqual(completed, 1);
+
+        // Animated close interrupted by reopen: must not invoke onComplete
+        hidden = false;
+        visible = true;
+        animatePopupClose(fakeActor, {
+            St: {Settings: {get: () => ({enable_animations: true})}},
+            Clutter: {AnimationMode: {EASE_OUT_QUAD: 1}},
+            isVisible: () => visible,
+            onComplete: () => {
+                completed += 1;
+            },
+        });
+        easeCallback();
+        assertEqual(hidden, false);
+        assertEqual(completed, 1);
+
+        // Animations disabled: invokes onComplete immediately when hidden
+        visible = false;
+        animatePopupClose(fakeActor, {
+            St: {Settings: {get: () => ({enable_animations: false})}},
+            isVisible: () => visible,
+            onComplete: () => {
+                completed += 1;
+            },
+        });
+        assertEqual(hidden, true);
+        assertEqual(completed, 2);
     });
 });
