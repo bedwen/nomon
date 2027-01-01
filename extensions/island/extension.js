@@ -20,6 +20,7 @@ import {ShellThemeService} from './lib/shared/shellThemeService.js';
 
 import {sanitizeExpandedSections} from './logic/expandedSectionsLogic.js';
 import {arePillItemListsEqual} from './logic/pillCustomizationLogic.js';
+import {formatShelfActionStatus} from './logic/shelfDropLogic.js';
 
 import {ArtLoader} from './services/artLoader.js';
 import {BatteryService} from './services/batteryService.js';
@@ -220,6 +221,7 @@ export default class DynamicIslandExtension extends Extension {
             SalahServiceClass: SalahExtensionService,
             ShelfServiceClass: ShelfExtensionService,
             createInsetView: (scope, {getService}) => new InsetControlsView(scope, {
+                tooltip,
                 onToggleInset: () => getService()?.toggle(),
                 onToggleAutoTile: () => getService()?.toggleAutoTile(),
             }),
@@ -255,12 +257,50 @@ export default class DynamicIslandExtension extends Extension {
                     if (!svc?.sendAllToFile)
                         return;
                     svc.sendAllToFile().then(result => {
-                        if (result?.ok)
-                            shell?.setExpanded(false);
-                    }).catch(() => {});
+                        const status = formatShelfActionStatus('sendToFile', result);
+                        if (result?.ok) {
+                            if (result.skippedCount > 0 && status)
+                                companions?.getView('shelf')?.showStatus?.(status);
+                            else
+                                shell?.setExpanded(false);
+                        } else if (status) {
+                            companions?.getView('shelf')?.showStatus?.(status);
+                        }
+                    }).catch(() => {
+                        const status = formatShelfActionStatus('sendToFile', {ok: false, reason: 'error'});
+                        if (status)
+                            companions?.getView('shelf')?.showStatus?.(status);
+                    });
                 },
-                onCopyAll: () => getService()?.copyAll?.().catch(() => {}),
-                onAddFromClipboard: (slotIndex = -1) => getService()?.addFromClipboard?.(slotIndex).catch(() => {}),
+                onCopyAll: () => {
+                    const svc = getService();
+                    if (!svc?.copyAll)
+                        return;
+                    svc.copyAll().then(result => {
+                        const status = formatShelfActionStatus('copyAll', result);
+                        if (status)
+                            companions?.getView('shelf')?.showStatus?.(status);
+                    }).catch(() => {
+                        const status = formatShelfActionStatus('copyAll', {ok: false, reason: 'error'});
+                        if (status)
+                            companions?.getView('shelf')?.showStatus?.(status);
+                    });
+                },
+                onAddFromClipboard: (slotIndex = -1) => {
+                    const svc = getService();
+                    if (!svc?.addFromClipboard)
+                        return;
+                    svc.addFromClipboard(slotIndex).then(result => {
+                        const status = formatShelfActionStatus('addFromClipboard', result);
+                        if (status)
+                            companions?.getView('shelf')?.showStatus?.(status);
+                    }).catch(() => {
+                        const status = formatShelfActionStatus('addFromClipboard', {ok: false, reason: 'error'});
+                        if (status)
+                            companions?.getView('shelf')?.showStatus?.(status);
+                    });
+                },
+                onStatusVisibilityChanged: () => shell?.relayout(true, 'resize'),
                 onRefreshStatus: () => getService()?.refreshFileStatus(),
                 onDropFileUri: (uri, slotIndex) => getService()?.addFileUri(uri, slotIndex),
                 onDropText: (text, slotIndex) => getService()?.addText(text, slotIndex),
@@ -353,22 +393,24 @@ export default class DynamicIslandExtension extends Extension {
         };
 
         const notificationsSection = new NotificationsSectionView(this._tracker, {
+            tooltip,
             onClearAll: () => {
                 shell?.clearPushQueue?.();
                 notificationService?.clearAll();
             },
             onOpenNotifications: openCalendarTray,
             onActivateNotification: activateNotification,
-            onDismissNotification: (item, groupItems) => {
-                if (Array.isArray(groupItems) && groupItems.length > 1)
-                    notificationService?.dismissGroup(groupItems);
-                else
-                    notificationService?.dismiss(item);
+            onDismissNotification: item => {
+                notificationService?.dismiss(item);
+            },
+            onDismissGroup: groupItems => {
+                notificationService?.dismissGroup(groupItems);
             },
             onActionNotification: (item, action) => {
                 if (item && action)
                     notificationService?.invokeAction(item, action);
             },
+            onLayoutChanged: () => shell?.relayout(true, 'resize'),
         });
         const pushBannerView = new NotificationBannerView(this._tracker, {
             onClick: item => activateNotification(item),

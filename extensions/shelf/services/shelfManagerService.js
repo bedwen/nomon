@@ -1156,38 +1156,41 @@ export class ShelfManagerService {
 
     async sendAllToNomonFile(externalCancellable = null) {
         if (this._disposed)
-            return {ok: false, count: 0, reason: 'disposed'};
+            return {ok: false, count: 0, skippedCount: 0, reason: 'disposed'};
         if (!this._synergyFileBridge)
-            return {ok: false, count: 0, reason: 'disabled'};
+            return {ok: false, count: 0, skippedCount: 0, reason: 'disabled'};
 
         const ownsCancellable = !externalCancellable;
         const cancellable = externalCancellable ?? this._tracker.createCancellable();
         try {
             const refreshed = await this._refreshFileStatusWithCancellable(cancellable);
             if (this._disposed || cancellable?.is_cancelled?.())
-                return {ok: false, count: 0, reason: 'cancelled'};
+                return {ok: false, count: 0, skippedCount: 0, reason: 'cancelled'};
             if (!refreshed && this._items.length === 0)
-                return {ok: false, count: 0, reason: 'empty'};
+                return {ok: false, count: 0, skippedCount: 0, reason: 'empty'};
 
+            const skippedCount = this._items.filter(
+                item => item && item.kind === ITEM_KINDS.FILE && item.missing
+            ).length;
             const resolveImagePath = imageFile => this._storage?.getImagePath?.(imageFile) ?? null;
             const uris = collectBatchFileUris(this._items, resolveImagePath, {maxUris: MAX_BATCH_FILE_URIS});
             if (uris.length === 0)
-                return {ok: false, count: 0, reason: 'no-files'};
+                return {ok: false, count: 0, skippedCount, reason: 'no-files'};
 
             if (typeof this._openInNomonFile !== 'function')
-                return {ok: false, count: 0, reason: 'file-unavailable'};
+                return {ok: false, count: 0, skippedCount, reason: 'file-unavailable'};
 
             const res = await this._openInNomonFile(uris, cancellable, {
                 stageBackToShelf: Boolean(this._synergyFileAutoStageOutput),
             });
             if (res && typeof res === 'object' && res.ok === false)
-                return {ok: false, count: 0, reason: res.reason || 'file-unavailable'};
+                return {ok: false, count: 0, skippedCount, reason: res.reason || 'file-unavailable'};
             if (res === false)
-                return {ok: false, count: 0, reason: 'file-unavailable'};
+                return {ok: false, count: 0, skippedCount, reason: 'file-unavailable'};
 
-            return {ok: true, count: uris.length, reason: ''};
+            return {ok: true, count: uris.length, skippedCount, reason: ''};
         } catch {
-            return {ok: false, count: 0, reason: 'file-unavailable'};
+            return {ok: false, count: 0, skippedCount: 0, reason: 'file-unavailable'};
         } finally {
             if (ownsCancellable)
                 this._tracker.releaseCancellable(cancellable);
@@ -1196,34 +1199,35 @@ export class ShelfManagerService {
 
     async copyAll(externalCancellable = null) {
         if (this._disposed)
-            return {ok: false, count: 0, reason: 'disposed'};
+            return {ok: false, count: 0, skippedCount: 0, reason: 'disposed'};
 
         const ownsCancellable = !externalCancellable;
         const cancellable = externalCancellable ?? this._tracker.createCancellable();
         try {
             await this._refreshFileStatusWithCancellable(cancellable);
             if (this._disposed || cancellable?.is_cancelled?.())
-                return {ok: false, count: 0, reason: 'cancelled'};
+                return {ok: false, count: 0, skippedCount: 0, reason: 'cancelled'};
 
+            const skippedCount = this._items.filter(item => item && item.missing).length;
             const resolveImagePath = imageFile => this._storage?.getImagePath?.(imageFile) ?? null;
             const plan = buildBatchCopyPlan(this._items, resolveImagePath);
             if (plan.mode === 'empty')
-                return {ok: false, count: 0, reason: 'empty'};
+                return {ok: false, count: 0, skippedCount, reason: 'empty'};
 
             if (plan.mode === 'files') {
                 let copiedNative = false;
                 if (typeof this._setClipboardFiles === 'function')
                     copiedNative = this._setClipboardFiles(plan.uris) !== false;
                 if (copiedNative)
-                    return {ok: true, count: plan.uris.length, reason: ''};
+                    return {ok: true, count: plan.uris.length, skippedCount, reason: ''};
                 if (typeof this._setClipboardText !== 'function')
-                    return {ok: false, count: 0, reason: 'clipboard-unavailable'};
+                    return {ok: false, count: 0, skippedCount, reason: 'clipboard-unavailable'};
                 this._setClipboardText(plan.text);
-                return {ok: true, count: plan.uris.length, reason: ''};
+                return {ok: true, count: plan.uris.length, skippedCount, reason: ''};
             }
 
             if (typeof this._setClipboardText !== 'function')
-                return {ok: false, count: 0, reason: 'clipboard-unavailable'};
+                return {ok: false, count: 0, skippedCount, reason: 'clipboard-unavailable'};
 
             this._setClipboardText(plan.text);
             const count = this._items.filter(item => {
@@ -1238,9 +1242,9 @@ export class ShelfManagerService {
                 return false;
             }).length;
 
-            return {ok: true, count, reason: ''};
+            return {ok: true, count, skippedCount, reason: ''};
         } catch {
-            return {ok: false, count: 0, reason: 'error'};
+            return {ok: false, count: 0, skippedCount: 0, reason: 'error'};
         } finally {
             if (ownsCancellable)
                 this._tracker.releaseCancellable(cancellable);

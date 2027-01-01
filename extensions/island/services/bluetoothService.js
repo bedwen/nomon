@@ -11,6 +11,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {mapBluezError} from '../logic/bluetoothLogic.js';
+
 const BLUEZ_BUS = 'org.bluez';
 const BLUEZ_ROOT_PATH = '/';
 const OBJECT_MANAGER_IFACE = 'org.freedesktop.DBus.ObjectManager';
@@ -118,6 +120,7 @@ export class BluetoothService {
         this._watchId = 0;
         this._lastSnapshot = null;
         this._lastControlKey = '';
+        this._lastError = null;
         this._disposed = false;
 
         this._tracker.addCleanup(() => {
@@ -508,6 +511,7 @@ export class BluetoothService {
             powered,
             adapterPending,
             devices,
+            lastError: this._lastError ? {...this._lastError} : null,
         };
     }
 
@@ -526,6 +530,7 @@ export class BluetoothService {
             return false;
 
         const targetPowered = Boolean(powered);
+        this._lastError = null;
         this._adapterPending.add(adapterPath);
         this._emitControl();
 
@@ -546,17 +551,28 @@ export class BluetoothService {
                         return;
                     try {
                         conn.call_finish(res);
+                        this._lastError = null;
                         if (this._adapters.has(adapterPath))
                             this._adapters.set(adapterPath, targetPowered);
-                    } catch {
+                    } catch (err) {
                         // Roll back to last known BlueZ state by leaving _adapters unchanged
+                        this._lastError = {
+                            message: mapBluezError(err, {action: 'power', powered: targetPowered}),
+                            devicePath: '',
+                            timestamp: Date.now(),
+                        };
                     }
                     this._emit();
                 }
             );
             return true;
-        } catch {
+        } catch (err) {
             this._adapterPending.delete(adapterPath);
+            this._lastError = {
+                message: mapBluezError(err, {action: 'power', powered: targetPowered}),
+                devicePath: '',
+                timestamp: Date.now(),
+            };
             this._emitControl();
             return false;
         }
@@ -579,6 +595,9 @@ export class BluetoothService {
         if (this._pendingDevices.has(path))
             return false;
 
+        const deviceName = this._devices.get(path)?.name || '';
+        const action = method === 'Disconnect' ? 'disconnect' : 'connect';
+        this._lastError = null;
         this._pendingDevices.add(path);
         this._emitControl();
 
@@ -599,6 +618,7 @@ export class BluetoothService {
                         return;
                     try {
                         conn.call_finish(res);
+                        this._lastError = null;
                         const prev = this._devices.get(path);
                         if (prev) {
                             this._devices.set(path, {
@@ -606,15 +626,25 @@ export class BluetoothService {
                                 connected: method === 'Connect',
                             });
                         }
-                    } catch {
+                    } catch (err) {
                         // Roll back to last known BlueZ state by leaving _devices unchanged
+                        this._lastError = {
+                            message: mapBluezError(err, {action, deviceName}),
+                            devicePath: path,
+                            timestamp: Date.now(),
+                        };
                     }
                     this._emit();
                 }
             );
             return true;
-        } catch {
+        } catch (err) {
             this._pendingDevices.delete(path);
+            this._lastError = {
+                message: mapBluezError(err, {action, deviceName}),
+                devicePath: path,
+                timestamp: Date.now(),
+            };
             this._emitControl();
             return false;
         }
@@ -624,7 +654,10 @@ export class BluetoothService {
         if (this._disposed || typeof this._onControlChange !== 'function')
             return;
         const control = this.getControlState();
-        const key = `${control.hasAdapter ? 1 : 0}|${control.adapterPath}|${control.powered ? 1 : 0}|${control.adapterPending ? 1 : 0}|` +
+        const errKey = control.lastError
+            ? `${control.lastError.timestamp}:${control.lastError.devicePath}:${control.lastError.message}`
+            : '';
+        const key = `${control.hasAdapter ? 1 : 0}|${control.adapterPath}|${control.powered ? 1 : 0}|${control.adapterPending ? 1 : 0}|${errKey}|` +
             control.devices.map(d => `${d.path}:${d.name}:${d.icon}:${d.connected ? 1 : 0}:${d.pending ? 1 : 0}`).join(';');
         if (key === this._lastControlKey)
             return;

@@ -24,8 +24,12 @@ import {ResourceTracker, isObjectDisposed} from '../shared/lifecycle.js';
 import {FULLSCREEN_PHASES} from '../extensions/island/logic/fullscreenPolicy.js';
 import {computeShrinkTransitionStart} from '../extensions/island/logic/motionMath.js';
 import {
+    MAX_EXPANDED_GROUP_CHILDREN,
+    MAX_VISIBLE_NOTIFICATION_ROWS,
+    computeNotificationOverflow,
     getNotificationGroupKey,
     groupNotificationsByApp,
+    resolveExpandedGroupKey,
 } from '../extensions/island/logic/notificationGroupingLogic.js';
 import {
     extractNotificationActions,
@@ -2317,6 +2321,125 @@ describe('GPU Wakeup, Mixed-DPI Scaling & Panel/Menu Restore Fixes', () => {
             '.nomon-island-workspace-dot must not declare transition-duration (avoids width-transition texture blur)');
         assert(microStatusDotRule && microStatusDotRule[0].includes('transition-duration: 140ms;'),
             '.nomon-island-micro-status-dot color-only transition must remain intact');
+    });
+});
+
+describe('12. Inline Notification Group Expansion, Safe Dismiss & Unified Topbar Polish', () => {
+    test('resolveExpandedGroupKey and computeNotificationOverflow accurately track hidden items', () => {
+        const makeItems = (appName, count) => Array.from({length: count}, (_, i) => ({
+            id: `${appName}-${i}`,
+            appName,
+            title: `Msg ${i}`,
+            body: `Body ${i}`,
+        }));
+
+        const singleGroup = groupNotificationsByApp(makeItems('chat.desktop', 4));
+        const key = singleGroup[0].key;
+
+        // Collapsed group of 4 shows 1 row -> 3 hidden notifications
+        assertEqual(resolveExpandedGroupKey(singleGroup, null), null);
+        assertEqual(computeNotificationOverflow({totalCount: 4, visibleGroups: singleGroup, expandedGroupKey: null}).overflowCount, 3);
+
+        // Expanded group of 4 shows 1 latest + 3 older children -> 0 hidden
+        assertEqual(resolveExpandedGroupKey(singleGroup, key), key);
+        assertEqual(computeNotificationOverflow({totalCount: 4, visibleGroups: singleGroup, expandedGroupKey: key}).overflowCount, 0);
+
+        // Group shrinking to 1 item automatically clears expandedKey
+        const shrunkGroup = groupNotificationsByApp(makeItems('chat.desktop', 1));
+        assertEqual(resolveExpandedGroupKey(shrunkGroup, key), null);
+        assertEqual(computeNotificationOverflow({totalCount: 1, visibleGroups: shrunkGroup, expandedGroupKey: null}).overflowCount, 0);
+
+        // Large group exceeding child pool cap reports remaining hidden items accurately
+        const bigGroup = groupNotificationsByApp(makeItems('mail.desktop', MAX_EXPANDED_GROUP_CHILDREN + 4));
+        assertEqual(
+            computeNotificationOverflow({
+                totalCount: MAX_EXPANDED_GROUP_CHILDREN + 4,
+                visibleGroups: bigGroup,
+                expandedGroupKey: bigGroup[0].key,
+            }).overflowCount,
+            3,
+            'Expanded group exceeding MAX_EXPANDED_GROUP_CHILDREN must include unshown older items in overflow'
+        );
+
+        // 4 distinct groups (3 visible + 1 unshown) with first group having 3 items
+        const manyGroups = groupNotificationsByApp([
+            ...makeItems('a.desktop', 3),
+            ...makeItems('b.desktop', 1),
+            ...makeItems('c.desktop', 1),
+            ...makeItems('d.desktop', 2),
+        ]);
+        const visibleThree = manyGroups.slice(0, MAX_VISIBLE_NOTIFICATION_ROWS);
+        assertEqual(MAX_VISIBLE_NOTIFICATION_ROWS, 3);
+        assertEqual(computeNotificationOverflow({totalCount: 7, visibleGroups: visibleThree, expandedGroupKey: null}).overflowCount, 4);
+        assertEqual(computeNotificationOverflow({totalCount: 7, visibleGroups: visibleThree, expandedGroupKey: manyGroups[0].key}).overflowCount, 2);
+    });
+
+    test('NotificationsSectionView, ExpandedUnifiedBar, InsetControlsView, and stylesheet.css uphold Part A contracts', async () => {
+        const [notifSrc, expandedSrc, insetSrc, extSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/notificationsSectionView.js'),
+            readTextFile('extensions/island/ui/expandedView.js'),
+            readTextFile('extensions/island/ui/insetControlsView.js'),
+            readTextFile('extensions/island/extension.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+
+        // NotificationsSectionView: pooled inline expansion, safe single dismiss, explicit Clear group
+        assert(!notifSrc.includes('destroy_all_children'),
+            'NotificationsSectionView must use pooled child slots without destroy_all_children');
+        assert(
+            notifSrc.includes('childSlots') &&
+            notifSrc.includes('clearGroupBtn') &&
+            notifSrc.includes('this._onDismissGroup?.(slot.groupItems)') &&
+            notifSrc.includes('this._onDismissNotification?.(slot.item)'),
+            'NotificationsSectionView must dismiss single item on row X and full group only via Clear group'
+        );
+        assert(
+            notifSrc.includes('computeNotificationOverflow(') &&
+            notifSrc.includes('resolveExpandedGroupKey('),
+            'NotificationsSectionView must use notificationGroupingLogic helpers for expansion and overflow'
+        );
+        assert(
+            extSrc.includes('notificationService?.dismiss(item)') &&
+            extSrc.includes('onDismissGroup: groupItems =>') &&
+            extSrc.includes('notificationService?.dismissGroup(groupItems)'),
+            'extensions/island/extension.js must wire separate single-notification and clear-group handlers'
+        );
+
+        // ExpandedUnifiedBar: caps WorkspaceSectionView max-width when both sections are visible
+        assert(
+            expandedSrc.includes('UNIFIED_LEFT_MAX_WIDTH_PX') &&
+            expandedSrc.includes('max-width: ${maxWidthPx}px;') &&
+            expandedSrc.includes('this._leftSection.actor.set_style(null)'),
+            'ExpandedUnifiedBar must cap left workspace section max-width when both sections are visible'
+        );
+
+        // InsetControlsView: Pango ellipsize + HoverTooltipController
+        assert(
+            insetSrc.includes('Pango.EllipsizeMode.END') &&
+            insetSrc.includes('tooltip?.attach'),
+            'InsetControlsView must ellipsize chip labels and attach tooltips'
+        );
+
+        // Stylesheet: HC unified bar border reset appears AFTER HC & Light+HC blocks
+        const hcResetIdx = cssSrc.indexOf('.nomon-island-theme-high-contrast .nomon-island-unified-bar .nomon-island-workspace-row');
+        const lightHcResetIdx = cssSrc.indexOf('.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-unified-bar .nomon-island-inset-card');
+        const lightHcBlockIdx = cssSrc.indexOf('.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-audio-drawer');
+        assert(hcResetIdx > 0 && lightHcResetIdx > hcResetIdx && lightHcBlockIdx > 0 && hcResetIdx > lightHcBlockIdx,
+            'High Contrast unified bar inner border reset must appear after Light+High Contrast bar border rules');
+
+        // Stylesheet: Light-theme active Inset button uses high-contrast #1d1d1f / #ffffff plus hover & focus
+        const lightActiveRule = cssSrc.match(/\.nomon-island-theme-light\s+\.nomon-island-inset-btn-active\s*\{[^}]*\}/);
+        assert(
+            lightActiveRule &&
+            lightActiveRule[0].includes('#1d1d1f') &&
+            lightActiveRule[0].includes('#ffffff'),
+            'Light-theme .nomon-island-inset-btn-active must use #1d1d1f background and #ffffff text'
+        );
+        assert(
+            cssSrc.includes('.nomon-island-theme-light .nomon-island-inset-btn-active:hover') &&
+            cssSrc.includes('.nomon-island-theme-light .nomon-island-inset-btn-active:focus'),
+            'Light-theme .nomon-island-inset-btn-active must define :hover and :focus rules'
+        );
     });
 });
 
