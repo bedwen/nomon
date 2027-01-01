@@ -1182,8 +1182,13 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
             if (!entry)
                 continue;
             entry.row.visible = true;
-            entry.timeLabel.label = times
-                ? formatLocalPrayerTime(times[id], clockFormat)
+            const epochMs = times?.[id];
+            entry.timeLabel.label = (typeof epochMs === 'number' && Number.isFinite(epochMs))
+                ? formatLocalPrayerTime(
+                    epochMs,
+                    clockFormat,
+                    getLocalTimezoneOffsetMinutes(year, month, day, epochMs)
+                )
                 : UNCONFIGURED_TIME_LABEL;
         }
     };

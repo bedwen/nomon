@@ -83,16 +83,26 @@ export function formatPrayerTime(
 }
 
 /**
- * Formats a UTC epoch millisecond timestamp into the host's local timezone
- * using the specified GNOME clock format ('12h' or '24h').
+ * Formats a UTC epoch millisecond timestamp into local prayer time using the
+ * specified GNOME clock format ('12h' or '24h').
+ * When `utcOffsetMinutes` is a finite number, formats using that explicit UTC
+ * offset instead of JS `Date`'s cached process timezone.
  *
  * @param {number} epochMs
  * @param {string} [clockFormat='24h']
+ * @param {number | null | ((text: string) => string)} [utcOffsetMinutes=null]
  * @param {(text: string) => string} [t]
  * @returns {string}
  */
-export function formatLocalPrayerTime(epochMs, clockFormat = CLOCK_FORMAT_24H, t = identity) {
-    return formatPrayerTime(epochMs, {clockFormat, t});
+export function formatLocalPrayerTime(
+    epochMs,
+    clockFormat = CLOCK_FORMAT_24H,
+    utcOffsetMinutes = null,
+    t = identity
+) {
+    if (typeof utcOffsetMinutes === 'function')
+        return formatPrayerTime(epochMs, {clockFormat, utcOffsetMinutes: null, t: utcOffsetMinutes});
+    return formatPrayerTime(epochMs, {clockFormat, utcOffsetMinutes, t});
 }
 
 function hasSchemaKey(settings, key) {

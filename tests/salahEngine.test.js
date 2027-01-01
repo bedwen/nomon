@@ -2127,3 +2127,327 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
         }
     });
 });
+
+describe('Salah Extension: Runtime Timezone Offset & System D-Bus Sleep/Timezone Sync', () => {
+    function createLondonMockSettings() {
+        const values = {
+            'location-configured': true,
+            'latitude': 51.5074,
+            'longitude': -0.1278,
+            'elevation-meters': 11,
+            'calculation-method': 'MWL',
+            'madhab': 'STANDARD',
+            'high-latitude-rule': 'AUTO',
+            'rounding-mode': 'NEAREST',
+            'hijri-adjustment': 0,
+            'reminder-enabled': true,
+            'reminder-minutes': 15,
+            'notify-at-time': true,
+            'sound-enabled': false,
+            'offset-fajr': 0,
+            'offset-sunrise': 0,
+            'offset-dhuhr': 0,
+            'offset-asr': 0,
+            'offset-maghrib': 0,
+            'offset-isha': 0,
+        };
+        return {
+            get_boolean: k => Boolean(values[k]),
+            get_double: k => Number(values[k]),
+            get_int: k => Number(values[k]),
+            get_string: k => String(values[k] ?? ''),
+            connect: () => 1,
+            disconnect: () => {},
+        };
+    }
+
+    function createMockSystemBus() {
+        let nextSubId = 100;
+        const subscriptions = new Map();
+        const unsubscribedIds = [];
+        return {
+            subscriptions,
+            unsubscribedIds,
+            signal_subscribe(sender, iface, member, path, arg0, flags, callback) {
+                const id = nextSubId++;
+                subscriptions.set(id, {id, sender, iface, member, path, arg0, flags, callback});
+                return id;
+            },
+            signal_unsubscribe(id) {
+                unsubscribedIds.push(id);
+                subscriptions.delete(id);
+            },
+            findSubscription(member) {
+                for (const sub of subscriptions.values()) {
+                    if (sub.member === member)
+                        return sub;
+                }
+                return null;
+            },
+        };
+    }
+
+    test('getLocalUtcOffsetMinutes handles invalid timestamps safely and returns finite offset for valid epochMs', async () => {
+        const {getLocalUtcOffsetMinutes} = await import('../extensions/salah/services/salahStateService.js');
+        assertEqual(getLocalUtcOffsetMinutes(null), null);
+        assertEqual(getLocalUtcOffsetMinutes(undefined), null);
+        assertEqual(getLocalUtcOffsetMinutes(Number.NaN), null);
+        assertEqual(getLocalUtcOffsetMinutes(Infinity), null);
+        assertEqual(getLocalUtcOffsetMinutes(-Infinity), null);
+
+        const sampleOffset = getLocalUtcOffsetMinutes(Date.UTC(2026, 5, 1, 12, 0, 0));
+        assert(
+            typeof sampleOffset === 'number' &&
+            Number.isInteger(sampleOffset) &&
+            sampleOffset >= -720 &&
+            sampleOffset <= 840,
+            `Expected valid integer UTC offset in minutes, got ${sampleOffset}`
+        );
+    });
+
+    test('SalahStateService reflects runtime timezone offset changes and per-timestamp DST transitions', async () => {
+        const {SalahStateService} = await import('../extensions/salah/services/salahStateService.js');
+        const GLib = (await import('gi://GLib')).default;
+
+        const tracker = new ResourceTracker();
+        try {
+            let activeOffsetMin = 0;
+            const nowSec = Math.floor(Date.UTC(2026, 2, 29, 10, 0, 0) / 1000);
+            const emitted = [];
+            const service = new SalahStateService(
+                tracker,
+                createLondonMockSettings(),
+                {evaluateAndNotify() {}, resetDeduplication() {}},
+                state => emitted.push(state),
+                {
+                    interfaceSettings: null,
+                    systemBus: null,
+                    getNow: () => GLib.DateTime.new_from_unix_utc(nowSec),
+                    getUtcOffsetMinutes: () => activeOffsetMin,
+                }
+            );
+
+            const utcTimes = calculateSalahTimes({
+                year: 2026,
+                month: 3,
+                day: 29,
+                latitude: 51.5074,
+                longitude: -0.1278,
+                elevationMeters: 11,
+                method: 'MWL',
+                madhab: 'STANDARD',
+                highLatitudeRule: 'AUTO',
+                rounding: 'NEAREST',
+            });
+
+            const dhuhrUtc0 = service.getState().prayers.find(p => p.id === 'dhuhr').time;
+            assertEqual(dhuhrUtc0, formatPrayerTime(utcTimes.dhuhr, {clockFormat: '24h', utcOffsetMinutes: 0}));
+
+            // Runtime timezone shift from UTC+0 to UTC+2 (e.g. moving to Athens)
+            activeOffsetMin = 120;
+            service.refresh();
+            const dhuhrUtc2 = service.getState().prayers.find(p => p.id === 'dhuhr').time;
+            assertEqual(dhuhrUtc2, formatPrayerTime(utcTimes.dhuhr, {clockFormat: '24h', utcOffsetMinutes: 120}));
+            assert(dhuhrUtc2 !== dhuhrUtc0, 'Runtime timezone offset change must immediately update formatted prayer times');
+
+            // Per-timestamp DST transition day: timestamps before 10:00 UTC use UTC+0, after use UTC+60
+            const splitMs = Date.UTC(2026, 2, 29, 10, 0, 0);
+            const dstTracker = new ResourceTracker();
+            try {
+                const dstService = new SalahStateService(
+                    dstTracker,
+                    createLondonMockSettings(),
+                    {evaluateAndNotify() {}, resetDeduplication() {}},
+                    () => {},
+                    {
+                        interfaceSettings: null,
+                        systemBus: null,
+                        getNow: () => GLib.DateTime.new_from_unix_utc(nowSec),
+                        getUtcOffsetMinutes: ms => (ms < splitMs ? 0 : 60),
+                    }
+                );
+                const fajrDst = dstService.getState().prayers.find(p => p.id === 'fajr').time;
+                const dhuhrDst = dstService.getState().prayers.find(p => p.id === 'dhuhr').time;
+                assertEqual(fajrDst, formatPrayerTime(utcTimes.fajr, {clockFormat: '24h', utcOffsetMinutes: 0}));
+                assertEqual(dhuhrDst, formatPrayerTime(utcTimes.dhuhr, {clockFormat: '24h', utcOffsetMinutes: 60}));
+            } finally {
+                dstTracker.dispose();
+            }
+        } finally {
+            tracker.dispose();
+        }
+    });
+
+    test('SalahStateService refreshes immediately on PrepareForSleep(false) and timedate1 Timezone change, and unsubscribes on dispose', async () => {
+        const {SalahStateService} = await import('../extensions/salah/services/salahStateService.js');
+        const GLib = (await import('gi://GLib')).default;
+
+        const tracker = new ResourceTracker();
+        const mockBus = createMockSystemBus();
+        let currentNowSec = Math.floor(Date.UTC(2026, 5, 1, 10, 0, 0) / 1000);
+        let activeOffsetMin = 0;
+        const emitted = [];
+
+        const service = new SalahStateService(
+            tracker,
+            createLondonMockSettings(),
+            {evaluateAndNotify() {}, resetDeduplication() {}},
+            state => emitted.push(state),
+            {
+                interfaceSettings: null,
+                systemBus: mockBus,
+                getNow: () => GLib.DateTime.new_from_unix_utc(currentNowSec),
+                getUtcOffsetMinutes: () => activeOffsetMin,
+            }
+        );
+
+        const sleepSub = mockBus.findSubscription('PrepareForSleep');
+        const tzSub = mockBus.findSubscription('PropertiesChanged');
+        assert(sleepSub !== null, 'Expected org.freedesktop.login1 PrepareForSleep subscription');
+        assertEqual(sleepSub.sender, 'org.freedesktop.login1');
+        assertEqual(sleepSub.iface, 'org.freedesktop.login1.Manager');
+        assertEqual(sleepSub.path, '/org/freedesktop/login1');
+        assert(tzSub !== null, 'Expected org.freedesktop.timedate1 PropertiesChanged subscription');
+        assertEqual(tzSub.sender, 'org.freedesktop.timedate1');
+        assertEqual(tzSub.iface, 'org.freedesktop.DBus.Properties');
+        assertEqual(tzSub.path, '/org/freedesktop/timedate1');
+        assertEqual(emitted.length, 1, 'Initial refresh should emit once');
+
+        // Going to sleep (true) must not refresh
+        currentNowSec += 120;
+        sleepSub.callback(
+            mockBus,
+            'org.freedesktop.login1',
+            '/org/freedesktop/login1',
+            'org.freedesktop.login1.Manager',
+            'PrepareForSleep',
+            new GLib.Variant('(b)', [true])
+        );
+        assertEqual(emitted.length, 1, 'PrepareForSleep(true) must not trigger refresh');
+
+        // Resuming from sleep (false) must refresh immediately
+        sleepSub.callback(
+            mockBus,
+            'org.freedesktop.login1',
+            '/org/freedesktop/login1',
+            'org.freedesktop.login1.Manager',
+            'PrepareForSleep',
+            new GLib.Variant('(b)', [false])
+        );
+        assertEqual(emitted.length, 2, 'PrepareForSleep(false) must trigger immediate refresh');
+
+        // Unrelated timedate1 property change (NTP) must not invalidate cache or refresh
+        const cacheBefore = service._scheduleCache;
+        tzSub.callback(
+            mockBus,
+            'org.freedesktop.timedate1',
+            '/org/freedesktop/timedate1',
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.freedesktop.timedate1',
+                {NTP: new GLib.Variant('b', true)},
+                [],
+            ])
+        );
+        assertEqual(service._scheduleCache, cacheBefore, 'Non-Timezone PropertiesChanged must keep schedule cache');
+        assertEqual(emitted.length, 2, 'Non-Timezone PropertiesChanged must not emit state');
+
+        // Timezone property change must invalidate schedule cache and refresh immediately
+        activeOffsetMin = 60;
+        tzSub.callback(
+            mockBus,
+            'org.freedesktop.timedate1',
+            '/org/freedesktop/timedate1',
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.freedesktop.timedate1',
+                {Timezone: new GLib.Variant('s', 'Europe/Vienna')},
+                [],
+            ])
+        );
+        assert(service._scheduleCache !== cacheBefore, 'Timezone change must invalidate and rebuild schedule cache');
+        assertEqual(emitted.length, 3, 'Timezone PropertiesChanged must trigger immediate refresh');
+
+        // Invalidated Timezone property must also invalidate cache and refresh
+        const cacheAfterFirstTz = service._scheduleCache;
+        activeOffsetMin = 120;
+        tzSub.callback(
+            mockBus,
+            'org.freedesktop.timedate1',
+            '/org/freedesktop/timedate1',
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.freedesktop.timedate1',
+                {},
+                ['Timezone'],
+            ])
+        );
+        assert(service._scheduleCache !== cacheAfterFirstTz, 'Invalidated Timezone must rebuild schedule cache');
+        assertEqual(emitted.length, 4, 'Invalidated Timezone must trigger immediate refresh');
+
+        // Disposal must unsubscribe both signal IDs
+        const sleepId = sleepSub.id;
+        const tzId = tzSub.id;
+        tracker.dispose();
+        assert(mockBus.unsubscribedIds.includes(sleepId), 'Dispose must unsubscribe PrepareForSleep');
+        assert(mockBus.unsubscribedIds.includes(tzId), 'Dispose must unsubscribe timedate1 PropertiesChanged');
+        assertEqual(mockBus.subscriptions.size, 0, 'All system D-Bus subscriptions must be cleaned up on dispose');
+
+        // Late signals arriving after dispose must be ignored safely
+        currentNowSec += 180;
+        sleepSub.callback(
+            mockBus,
+            'org.freedesktop.login1',
+            '/org/freedesktop/login1',
+            'org.freedesktop.login1.Manager',
+            'PrepareForSleep',
+            new GLib.Variant('(b)', [false])
+        );
+        tzSub.callback(
+            mockBus,
+            'org.freedesktop.timedate1',
+            '/org/freedesktop/timedate1',
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            new GLib.Variant('(sa{sv}as)', [
+                'org.freedesktop.timedate1',
+                {Timezone: new GLib.Variant('s', 'UTC')},
+                [],
+            ])
+        );
+        assertEqual(emitted.length, 4, 'Late signals after dispose must be ignored');
+    });
+
+    test('SalahStateService falls back gracefully when system D-Bus subscriptions fail', async () => {
+        const {SalahStateService} = await import('../extensions/salah/services/salahStateService.js');
+        const GLib = (await import('gi://GLib')).default;
+
+        const tracker = new ResourceTracker();
+        try {
+            const failingBus = {
+                signal_subscribe() {
+                    throw new Error('System D-Bus unavailable');
+                },
+                signal_unsubscribe() {},
+            };
+            const service = new SalahStateService(
+                tracker,
+                createLondonMockSettings(),
+                {evaluateAndNotify() {}, resetDeduplication() {}},
+                () => {},
+                {
+                    interfaceSettings: null,
+                    systemBus: failingBus,
+                    getNow: () => GLib.DateTime.new_from_unix_utc(Math.floor(Date.UTC(2026, 5, 1, 10, 0, 0) / 1000)),
+                    getUtcOffsetMinutes: () => 0,
+                }
+            );
+            assertEqual(service.getState().configured, true, 'Service must stay operational when system D-Bus throws');
+        } finally {
+            tracker.dispose();
+        }
+    });
+});
