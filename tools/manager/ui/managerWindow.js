@@ -88,6 +88,171 @@ import {
 
 const DEFAULT_APP_ICON_NAME = 'local.nomon.Manager';
 
+function normalizeSettingsSearchText(text) {
+    if (typeof text !== 'string' || !text)
+        return '';
+    return text
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .toLowerCase();
+}
+
+function disableNestedPreferencesScroll(widget) {
+    if (!widget)
+        return;
+    if (widget instanceof Adw.PreferencesPage) {
+        const innerScroll = widget.get_first_child?.();
+        if (innerScroll && typeof innerScroll.set_policy === 'function') {
+            innerScroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER);
+            innerScroll.set_propagate_natural_height?.(true);
+        }
+        return;
+    }
+    let child = widget.get_first_child?.();
+    while (child) {
+        disableNestedPreferencesScroll(child);
+        child = child.get_next_sibling?.();
+    }
+}
+
+function collectExpanderChildRows(expanderRow) {
+    const childRows = [];
+    const walkRevealer = widget => {
+        if (!widget)
+            return;
+        if (widget instanceof Adw.PreferencesRow) {
+            childRows.push(widget);
+            return;
+        }
+        let child = widget.get_first_child?.();
+        while (child) {
+            walkRevealer(child);
+            child = child.get_next_sibling?.();
+        }
+    };
+    const findRevealers = widget => {
+        if (!widget)
+            return;
+        if (widget instanceof Gtk.Revealer) {
+            walkRevealer(widget);
+            return;
+        }
+        let child = widget.get_first_child?.();
+        while (child) {
+            findRevealers(child);
+            child = child.get_next_sibling?.();
+        }
+    };
+    findRevealers(expanderRow);
+    return childRows;
+}
+
+function collectGroupRows(group) {
+    const rows = [];
+    const walk = widget => {
+        if (!widget)
+            return;
+        if (widget instanceof Adw.ExpanderRow) {
+            rows.push({
+                row: widget,
+                isExpander: true,
+                childRows: collectExpanderChildRows(widget),
+            });
+            return;
+        }
+        if (widget instanceof Adw.PreferencesRow) {
+            rows.push({
+                row: widget,
+                isExpander: false,
+                childRows: [],
+            });
+            return;
+        }
+        let child = widget.get_first_child?.();
+        while (child) {
+            walk(child);
+            child = child.get_next_sibling?.();
+        }
+    };
+    let child = group.get_first_child?.();
+    while (child) {
+        walk(child);
+        child = child.get_next_sibling?.();
+    }
+    return rows;
+}
+
+function collectPreferencesGroups(root) {
+    const groups = [];
+    const walk = widget => {
+        if (!widget)
+            return;
+        if (widget instanceof Adw.PreferencesGroup) {
+            groups.push({
+                group: widget,
+                rows: collectGroupRows(widget),
+            });
+            return;
+        }
+        let child = widget.get_first_child?.();
+        while (child) {
+            walk(child);
+            child = child.get_next_sibling?.();
+        }
+    };
+    walk(root);
+    return groups;
+}
+
+function findFirstViewStack(root) {
+    if (!root)
+        return null;
+    if (root instanceof Adw.ViewStack)
+        return root;
+    let child = root.get_first_child?.();
+    while (child) {
+        const found = findFirstViewStack(child);
+        if (found)
+            return found;
+        child = child.get_next_sibling?.();
+    }
+    return null;
+}
+
+function collectSettingsTree(root) {
+    const viewStack = findFirstViewStack(root);
+    if (viewStack) {
+        const tabs = [];
+        let child = viewStack.get_first_child?.();
+        while (child) {
+            const page = viewStack.get_page?.(child) ?? null;
+            const name = page?.name ?? page?.get_name?.() ?? null;
+            tabs.push({
+                child,
+                name,
+                page,
+                groups: collectPreferencesGroups(child),
+                matchCount: 0,
+            });
+            child = child.get_next_sibling?.();
+        }
+        return {viewStack, tabs};
+    }
+    return {
+        viewStack: null,
+        tabs: [{
+            child: root,
+            name: null,
+            page: null,
+            groups: collectPreferencesGroups(root),
+            matchCount: 0,
+        }],
+    };
+}
+
 export class NomonManagerWindow {
     /**
      * @param {object} options
@@ -148,6 +313,17 @@ export class NomonManagerWindow {
         this._detailViewMode = 'overview';
         this._settingsPageScope = null;
         this._settingsPageUuid = null;
+        this._settingsSearchEntry = null;
+        this._settingsSearchBox = null;
+        this._settingsSearchEmptyLabel = null;
+        this._settingsSearchWidget = null;
+        this._settingsSearchActive = false;
+        this._applyingSettingsSearch = false;
+        this._settingsSearchBaseVisible = new Map();
+        this._settingsSearchBaseExpanded = new Map();
+        this._settingsSearchObserved = new Set();
+        this._settingsSearchPreTabName = null;
+        this._settingsSearchAutoSwitchedTab = false;
         this._themeState = resolveThemeState(this._styleManager);
         this._applyingColorScheme = false;
         this._lastAppliedCss = null;
@@ -732,26 +908,20 @@ export class NomonManagerWindow {
             return this._appearanceDialog;
         }
 
-        const handle = showAppearanceDialog(this._window, {
+        let handle = null;
+        handle = showAppearanceDialog(this._window, {
             tracker: this._tracker,
             config: config ?? this._themeConfig,
             resolvedTheme: this._themeState,
             gnomeTheme: gnomeTheme ?? this._gnomeTheme,
             onUpdateConfig: nextCfg => onUpdateConfig?.(nextCfg),
             onResetConfig: () => onResetConfig?.(),
+            onClosed: () => {
+                if (this._appearanceDialog === handle)
+                    this._appearanceDialog = null;
+            },
         });
         this._appearanceDialog = handle;
-        const clearIfSame = () => {
-            if (this._appearanceDialog === handle)
-                this._appearanceDialog = null;
-        };
-        if (handle?.dialog && this._tracker) {
-            this._tracker.connect(handle.dialog, 'closed', clearIfSame);
-            this._tracker.connect(handle.dialog, 'close-request', () => {
-                clearIfSame();
-                return false;
-            });
-        }
         return handle;
     }
 
@@ -1087,6 +1257,7 @@ export class NomonManagerWindow {
         };
 
         addShortcut('<Control>r|F5', 'refresh');
+        addShortcut('<Control>f', 'search-settings');
         addShortcut('<Control>question|F1', 'shortcuts');
         addShortcut('<Control>comma', 'appearance');
         addShortcut('<Control>q|<Control>w', 'close');
@@ -1119,9 +1290,27 @@ export class NomonManagerWindow {
             return true;
         case 'back':
             return this.navigateBack();
+        case 'search-settings':
+            return this.focusSettingsSearch();
         default:
             return false;
         }
+    }
+
+    /**
+     * Focuses the in-page settings search entry when an embedded settings page
+     * is currently visible in the Extensions hub.
+     *
+     * @returns {boolean} True when the settings search entry was focused.
+     */
+    focusSettingsSearch() {
+        if (this._tracker?.disposed || !this._settingsSearchEntry || !this._settingsSearchBox?.visible)
+            return false;
+        if (this.getActiveHub() !== 'extensions')
+            return false;
+        this._settingsSearchEntry.grab_focus?.();
+        this._settingsSearchEntry.select_region?.(0, -1);
+        return true;
     }
 
     /**
@@ -1433,6 +1622,46 @@ export class NomonManagerWindow {
         this._uninstallRow = repo.uninstallRow;
 
         // 2. Inline Embedded Preferences (replaces separate Overview | Settings tabs)
+        this._settingsSearchBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 6,
+            hexpand: true,
+            visible: false,
+            css_classes: ['nomon-manager-settings-search'],
+        });
+        this._settingsSearchEntry = new Gtk.SearchEntry({
+            placeholder_text: 'Search settings… (Ctrl+F)',
+            hexpand: true,
+        });
+        this._settingsSearchEmptyLabel = new Gtk.Label({
+            label: 'No matching settings found.',
+            halign: Gtk.Align.CENTER,
+            margin_top: 12,
+            margin_bottom: 12,
+            visible: false,
+            css_classes: ['dimmed'],
+        });
+        this._settingsSearchBox.append(this._settingsSearchEntry);
+        this._settingsSearchBox.append(this._settingsSearchEmptyLabel);
+        detailContentBox.append(this._settingsSearchBox);
+
+        this._tracker.connect(this._settingsSearchEntry, 'search-changed', () => {
+            if (this._tracker?.disposed)
+                return;
+            const text = typeof this._settingsSearchEntry.get_text === 'function'
+                ? this._settingsSearchEntry.get_text()
+                : String(this._settingsSearchEntry.text ?? '');
+            this._applySettingsSearch(text);
+        });
+        this._tracker.connect(this._settingsSearchEntry, 'stop-search', () => {
+            if (this._tracker?.disposed)
+                return;
+            if (typeof this._settingsSearchEntry.set_text === 'function')
+                this._settingsSearchEntry.set_text('');
+            else
+                this._settingsSearchEntry.text = '';
+        });
+
         this._embeddedSettingsContainer = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             hexpand: true,
@@ -1656,7 +1885,219 @@ export class NomonManagerWindow {
         return this._extensions.find(ext => ext.uuid === this._selectedUuid) ?? null;
     }
 
+    _resetSettingsSearchState() {
+        this._settingsSearchActive = false;
+        this._applyingSettingsSearch = false;
+        this._settingsSearchWidget = null;
+        this._settingsSearchBaseVisible?.clear();
+        this._settingsSearchBaseExpanded?.clear();
+        this._settingsSearchObserved?.clear();
+        this._settingsSearchPreTabName = null;
+        this._settingsSearchAutoSwitchedTab = false;
+        if (this._settingsSearchEntry) {
+            const current = typeof this._settingsSearchEntry.get_text === 'function'
+                ? this._settingsSearchEntry.get_text()
+                : String(this._settingsSearchEntry.text ?? '');
+            if (current) {
+                if (typeof this._settingsSearchEntry.set_text === 'function')
+                    this._settingsSearchEntry.set_text('');
+                else
+                    this._settingsSearchEntry.text = '';
+            }
+        }
+        if (this._settingsSearchEmptyLabel)
+            this._settingsSearchEmptyLabel.visible = false;
+        if (this._settingsSearchBox)
+            this._settingsSearchBox.visible = false;
+    }
+
+    _ensureSettingsSearchObserved(widget) {
+        if (!widget || this._settingsSearchObserved.has(widget))
+            return;
+        if (!this._settingsPageScope || this._settingsPageScope.disposed)
+            return;
+        this._settingsSearchObserved.add(widget);
+        this._settingsPageScope.connect(widget, 'notify::visible', () => {
+            if (this._applyingSettingsSearch || this._tracker?.disposed)
+                return;
+            if (!this._settingsSearchActive)
+                return;
+            this._settingsSearchBaseVisible.set(widget, Boolean(widget.visible));
+            const text = typeof this._settingsSearchEntry?.get_text === 'function'
+                ? this._settingsSearchEntry.get_text()
+                : String(this._settingsSearchEntry?.text ?? '');
+            this._applySettingsSearch(text);
+        });
+    }
+
+    _applySettingsSearch(rawQuery) {
+        if (!this._settingsSearchWidget || this._applyingSettingsSearch)
+            return;
+
+        const query = String(rawQuery ?? '').trim().toLowerCase();
+        const tree = collectSettingsTree(this._settingsSearchWidget);
+
+        if (!query) {
+            if (this._settingsSearchActive) {
+                this._applyingSettingsSearch = true;
+                try {
+                    for (const tab of tree.tabs) {
+                        for (const groupEntry of tab.groups) {
+                            for (const rowEntry of groupEntry.rows) {
+                                if (this._settingsSearchBaseVisible.has(rowEntry.row))
+                                    rowEntry.row.visible = this._settingsSearchBaseVisible.get(rowEntry.row);
+                                if (rowEntry.isExpander) {
+                                    for (const childRow of rowEntry.childRows) {
+                                        if (this._settingsSearchBaseVisible.has(childRow))
+                                            childRow.visible = this._settingsSearchBaseVisible.get(childRow);
+                                    }
+                                    if (this._settingsSearchBaseExpanded.has(rowEntry.row))
+                                        rowEntry.row.expanded = this._settingsSearchBaseExpanded.get(rowEntry.row);
+                                }
+                            }
+                            if (this._settingsSearchBaseVisible.has(groupEntry.group))
+                                groupEntry.group.visible = this._settingsSearchBaseVisible.get(groupEntry.group);
+                        }
+                        if (tab.page) {
+                            tab.page.visible = true;
+                            if ('badge_number' in tab.page)
+                                tab.page.badge_number = 0;
+                        }
+                    }
+                    if (tree.viewStack && this._settingsSearchAutoSwitchedTab && this._settingsSearchPreTabName)
+                        tree.viewStack.set_visible_child_name?.(this._settingsSearchPreTabName);
+                    this._settingsSearchWidget.visible = true;
+                } finally {
+                    this._applyingSettingsSearch = false;
+                    this._settingsSearchActive = false;
+                    this._settingsSearchPreTabName = null;
+                    this._settingsSearchAutoSwitchedTab = false;
+                    this._settingsSearchBaseVisible.clear();
+                    this._settingsSearchBaseExpanded.clear();
+                }
+            }
+            if (this._settingsSearchEmptyLabel)
+                this._settingsSearchEmptyLabel.visible = false;
+            return;
+        }
+
+        if (!this._settingsSearchActive) {
+            this._settingsSearchPreTabName = tree.viewStack?.get_visible_child_name?.() ?? null;
+            this._settingsSearchAutoSwitchedTab = false;
+            this._settingsSearchActive = true;
+        }
+
+        const recordBaseVisibility = widget => {
+            if (!this._settingsSearchBaseVisible.has(widget))
+                this._settingsSearchBaseVisible.set(widget, Boolean(widget.visible));
+            this._ensureSettingsSearchObserved(widget);
+        };
+
+        for (const tab of tree.tabs) {
+            for (const groupEntry of tab.groups) {
+                recordBaseVisibility(groupEntry.group);
+                for (const rowEntry of groupEntry.rows) {
+                    recordBaseVisibility(rowEntry.row);
+                    if (rowEntry.isExpander) {
+                        if (!this._settingsSearchBaseExpanded.has(rowEntry.row))
+                            this._settingsSearchBaseExpanded.set(rowEntry.row, Boolean(rowEntry.row.expanded));
+                        for (const childRow of rowEntry.childRows)
+                            recordBaseVisibility(childRow);
+                    }
+                }
+            }
+        }
+
+        const rowMatches = row => {
+            const title = normalizeSettingsSearchText(row.title);
+            const subtitle = normalizeSettingsSearchText(row.subtitle);
+            return title.includes(query) || subtitle.includes(query);
+        };
+
+        this._applyingSettingsSearch = true;
+        try {
+            let totalMatches = 0;
+            let firstMatchingTabName = null;
+
+            for (const tab of tree.tabs) {
+                let tabMatches = 0;
+                for (const groupEntry of tab.groups) {
+                    const groupBaseVisible = this._settingsSearchBaseVisible.get(groupEntry.group) ?? true;
+                    let groupMatches = 0;
+
+                    for (const rowEntry of groupEntry.rows) {
+                        const rowBaseVisible = this._settingsSearchBaseVisible.get(rowEntry.row) ?? true;
+                        if (!rowBaseVisible) {
+                            rowEntry.row.visible = false;
+                            continue;
+                        }
+
+                        if (rowEntry.isExpander) {
+                            const selfMatches = rowMatches(rowEntry.row);
+                            let matchedChildren = 0;
+                            for (const childRow of rowEntry.childRows) {
+                                const childBaseVisible = this._settingsSearchBaseVisible.get(childRow) ?? true;
+                                const childMatched = childBaseVisible && (selfMatches || rowMatches(childRow));
+                                childRow.visible = childMatched;
+                                if (childMatched)
+                                    matchedChildren += 1;
+                            }
+                            const expMatched = selfMatches || matchedChildren > 0;
+                            rowEntry.row.visible = expMatched;
+                            if (matchedChildren > 0)
+                                rowEntry.row.expanded = true;
+                            else if (this._settingsSearchBaseExpanded.has(rowEntry.row))
+                                rowEntry.row.expanded = this._settingsSearchBaseExpanded.get(rowEntry.row);
+                            if (expMatched)
+                                groupMatches += Math.max(1, matchedChildren);
+                        } else {
+                            const matched = rowMatches(rowEntry.row);
+                            rowEntry.row.visible = matched;
+                            if (matched)
+                                groupMatches += 1;
+                        }
+                    }
+
+                    const showGroup = groupBaseVisible && groupMatches > 0;
+                    groupEntry.group.visible = showGroup;
+                    if (showGroup)
+                        tabMatches += groupMatches;
+                }
+
+                tab.matchCount = tabMatches;
+                totalMatches += tabMatches;
+                if (tabMatches > 0 && firstMatchingTabName === null && tab.name)
+                    firstMatchingTabName = tab.name;
+            }
+
+            if (tree.viewStack) {
+                const currentTabName = tree.viewStack.get_visible_child_name?.() ?? null;
+                for (const tab of tree.tabs) {
+                    if (!tab.page)
+                        continue;
+                    tab.page.visible = totalMatches === 0 ? true : tab.matchCount > 0;
+                    if ('badge_number' in tab.page)
+                        tab.page.badge_number = tab.matchCount;
+                }
+                if (firstMatchingTabName) {
+                    const currentTab = tree.tabs.find(t => t.name === currentTabName);
+                    if (!currentTab || currentTab.matchCount === 0) {
+                        tree.viewStack.set_visible_child_name?.(firstMatchingTabName);
+                        this._settingsSearchAutoSwitchedTab = true;
+                    }
+                }
+            }
+
+            this._settingsSearchWidget.visible = totalMatches > 0;
+            if (this._settingsSearchEmptyLabel)
+                this._settingsSearchEmptyLabel.visible = totalMatches === 0;
+        } finally {
+            this._applyingSettingsSearch = false;
+        }
+    }
+
     _disposeSettingsPage() {
+        this._resetSettingsSearchState();
         this._settingsPageScope?.dispose();
         this._settingsPageScope = null;
         this._settingsPageUuid = null;
@@ -1698,12 +2139,13 @@ export class NomonManagerWindow {
             return false;
         }
         // Disable nested scrolling so inline PreferencesPage expands inside the unified detail scroll
-        const innerScroll = built.widget.get_first_child?.();
-        if (innerScroll && typeof innerScroll.set_policy === 'function') {
-            innerScroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER);
-            innerScroll.set_propagate_natural_height?.(true);
-        }
+        disableNestedPreferencesScroll(built.widget);
         this._embeddedSettingsContainer.append(built.widget);
+        this._settingsSearchWidget = built.widget;
+        if (this._settingsSearchBox) {
+            const tree = collectSettingsTree(built.widget);
+            this._settingsSearchBox.visible = tree.tabs.some(tab => tab.groups.length > 0);
+        }
         return true;
     }
 

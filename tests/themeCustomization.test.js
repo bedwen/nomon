@@ -1328,4 +1328,106 @@ describe('Theme integration across Manager, Focus, and Shell extensions', () => 
             'Default and custom-accent fingerprints must differ'
         );
     });
+
+    test('buildExtensionThemeOverrideCss covers every color-bearing .nomon-island-* class in extensions/island/stylesheet.css', async () => {
+        const stylesheet = await readTextFile('extensions/island/stylesheet.css');
+        const stripped = stylesheet.replace(/\/\*[\s\S]*?\*\//g, '');
+        const colorPropRe = /(?:^|;|\s)(?:color|background-color|background|border-color|border|border-top-color|border-bottom-color|border-left-color|border-right-color|border-top|border-bottom|border-left|border-right|box-shadow|-barlevel-background-color|-barlevel-active-background-color|-barlevel-border-color|-barlevel-active-border-color|caret-color|selected-color|selection-background-color)\s*:\s*([^;]+)/gi;
+        const colorValRe = /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i;
+        const containerModifiers = new Set([
+            '.nomon-island-theme-light',
+            '.nomon-island-theme-high-contrast',
+            '.nomon-island-light',
+            '.nomon-island-high-contrast',
+        ]);
+
+        const colorBearingClasses = new Set();
+        const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+        let match;
+        while ((match = ruleRe.exec(stripped)) !== null) {
+            const [, selectorBlock, body] = match;
+            let hasColor = false;
+            colorPropRe.lastIndex = 0;
+            let propMatch;
+            while ((propMatch = colorPropRe.exec(body)) !== null) {
+                if (colorValRe.test(propMatch[1])) {
+                    hasColor = true;
+                    break;
+                }
+            }
+            if (!hasColor)
+                continue;
+            const classes = selectorBlock.match(/\.nomon-island-[A-Za-z0-9_-]+/g) ?? [];
+            for (const cls of classes) {
+                if (!containerModifiers.has(cls))
+                    colorBearingClasses.add(cls);
+            }
+        }
+
+        assert(colorBearingClasses.size > 200, `Expected >200 color-bearing Island classes, found ${colorBearingClasses.size}`);
+
+        const customTheme = resolveEffectiveTheme({
+            systemTheme: {dark: true, highContrast: false},
+            themeConfig: {
+                surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                accentMode: THEME_ACCENT_MODES.PRESET,
+                accentPreset: 'orange',
+                accentActiveControls: true,
+            },
+        });
+        const islandCss = buildExtensionThemeOverrideCss('island', customTheme);
+        assertScopedBalancedCss(islandCss, 'island');
+
+        const coveredClasses = new Set(islandCss.match(/\.nomon-island-[A-Za-z0-9_-]+/g) ?? []);
+        const missing = [...colorBearingClasses].filter(cls => !coveredClasses.has(cls)).sort();
+        assertDeepEqual(
+            missing,
+            [],
+            `Uncovered color-bearing .nomon-island-* classes in buildIslandOverrideCss: ${missing.join(', ')}`
+        );
+
+        // Verify active audio device icon & checkmark use inkOnActive while inactive rows use inkPrimary / focusAccent
+        assert(
+            islandCss.includes('.nomon-island-audio-device-btn-active.nomon-island-audio-device-btn-active.nomon-island-audio-device-btn-active.nomon-island-audio-device-btn-active .nomon-island-audio-device-icon') &&
+                islandCss.includes('.nomon-island-audio-device-btn-active.nomon-island-audio-device-btn-active.nomon-island-audio-device-btn-active.nomon-island-audio-device-btn-active .nomon-island-audio-device-check') &&
+                islandCss.includes(`color: ${customTheme.colors.inkOnActive};`),
+            'Active audio device icon and checkmark must use inkOnActive in runtime overrides'
+        );
+        assert(
+            stylesheet.includes('.nomon-island-audio-device-btn-active .nomon-island-audio-device-icon') &&
+                stylesheet.includes('.nomon-island-audio-device-btn-active .nomon-island-audio-device-check'),
+            'Static Island stylesheet must style active audio device icon and checkmark to inherit active foreground'
+        );
+    });
+
+    test('Light mode swatch CSS uses preset.light, Appearance dialog applies progressive disclosure and focus-out hex commit, and managerWindow avoids close-request on Adw.Dialog', async () => {
+        const lightCss = buildManagerCssForTheme({dark: false, highContrast: false});
+        for (const preset of ACCENT_PRESETS) {
+            assert(
+                lightCss.includes(`button.nomon-manager-swatch-${preset.id} {\n    background-color: ${preset.light};\n}`),
+                `Light mode Manager CSS must use preset.light (${preset.light}) for ${preset.id}`
+            );
+        }
+
+        const appearanceSrc = await readTextFile('tools/manager/ui/appearanceDialog.js');
+        assert(appearanceSrc.includes('surfaceGroup.visible = !syncing;'), 'appearanceDialog must hide surfaceGroup when syncing');
+        assert(appearanceSrc.includes('accentGroup.visible = !syncing;'), 'appearanceDialog must hide accentGroup when syncing');
+        assert(appearanceSrc.includes('customSurfaceRow.visible = isCustomSurface;'), 'appearanceDialog must only show customSurfaceRow for custom preset');
+        assert(appearanceSrc.includes('customAccentRow.visible = isCustomAccent;'), 'appearanceDialog must only show customAccentRow for custom accent');
+        assert(appearanceSrc.includes('swatchRow.sensitive = !syncing;'), 'appearanceDialog must keep swatch buttons clickable across accent modes');
+        assert(appearanceSrc.includes('Gtk.EventControllerFocus'), 'createColorPickerControl must attach Gtk.EventControllerFocus');
+        assert(appearanceSrc.includes("'leave'"), 'createColorPickerControl must commit hex on focus leave');
+        assert(appearanceSrc.includes('onClosed = null'), 'showAppearanceDialog must accept unified onClosed callback');
+
+        const winSrc = await readTextFile('tools/manager/ui/managerWindow.js');
+        const showMethodStart = winSrc.indexOf('showAppearanceDialog(');
+        const showMethodEnd = winSrc.indexOf('setThemeConfig(', showMethodStart);
+        assert(showMethodStart >= 0 && showMethodEnd > showMethodStart, 'Expected showAppearanceDialog method in managerWindow.js');
+        const showMethodBody = winSrc.slice(showMethodStart, showMethodEnd);
+        assert(showMethodBody.includes('onClosed:'), 'managerWindow.showAppearanceDialog must pass onClosed callback');
+        assert(
+            !showMethodBody.includes('close-request'),
+            'managerWindow.showAppearanceDialog must not connect unsupported close-request signal on Adw.Dialog'
+        );
+    });
 });

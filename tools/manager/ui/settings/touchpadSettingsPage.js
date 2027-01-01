@@ -220,10 +220,70 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         };
     }
 
-    const page = new Adw.PreferencesPage({
-        title: PAGE_TITLE,
+    const disableNestedScroll = prefPage => {
+        const innerScroll = prefPage.get_first_child?.();
+        if (innerScroll && typeof innerScroll.set_policy === 'function') {
+            innerScroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER);
+            innerScroll.set_propagate_natural_height?.(true);
+        }
+    };
+
+    const container = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+        hexpand: true,
+    });
+
+    const viewStack = new Adw.ViewStack({
+        hexpand: true,
+        vhomogeneous: false,
+    });
+
+    if (Adw.ViewSwitcher) {
+        const switcher = new Adw.ViewSwitcher({
+            stack: viewStack,
+            policy: Adw.ViewSwitcherPolicy?.AUTO ?? 0,
+            halign: Gtk.Align.CENTER,
+            margin_bottom: 4,
+        });
+        container.append(switcher);
+    }
+    container.append(viewStack);
+
+    const generalPage = new Adw.PreferencesPage({
+        title: 'General & Mode',
+        icon_name: 'preferences-system-symbolic',
+    });
+    const surfacePage = new Adw.PreferencesPage({
+        title: 'Surface & Grid',
         icon_name: 'input-touchpad-symbolic',
     });
+    const permissionsPage = new Adw.PreferencesPage({
+        title: 'Permissions',
+        icon_name: 'security-high-symbolic',
+    });
+    disableNestedScroll(generalPage);
+    disableNestedScroll(surfacePage);
+    disableNestedScroll(permissionsPage);
+
+    viewStack.add_titled_with_icon(
+        generalPage,
+        'general',
+        'General & Mode',
+        'preferences-system-symbolic'
+    );
+    viewStack.add_titled_with_icon(
+        surfacePage,
+        'surface',
+        'Surface & Grid',
+        'input-touchpad-symbolic'
+    );
+    viewStack.add_titled_with_icon(
+        permissionsPage,
+        'permissions',
+        'Permissions',
+        'security-high-symbolic'
+    );
 
     // 1. Input Mode & Activation
     const activationGroup = new Adw.PreferencesGroup({
@@ -352,7 +412,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         gestureExpander.add_row(row);
     }
     activationGroup.add(gestureExpander);
-    page.add(activationGroup);
+    generalPage.add(activationGroup);
 
     // 2. Surface Zone Preview (pure Cairo geometry — zero helper subprocesses)
     const previewGroup = new Adw.PreferencesGroup({
@@ -489,7 +549,7 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         drawingArea.queue_draw?.();
     });
     previewGroup.add(shiftPreviewRow);
-    page.add(previewGroup);
+    surfacePage.add(previewGroup);
 
     // 3. Edges & Action Grid Configurator
     const zoneGroup = new Adw.PreferencesGroup({
@@ -617,14 +677,18 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         shiftExpander.add_row(row);
     }
     zoneGroup.add(shiftExpander);
-    page.add(zoneGroup);
+    surfacePage.add(zoneGroup);
 
     const syncTileSensitivity = () => {
         const {count} = parseGridDimensions(safeGetString(settings, 'grid-layout', '2x3'));
         for (let i = 0; i < MAX_GRID_TILES; i++) {
-            primaryTiles[i].sensitive = i < count;
-            secondaryTiles[i].sensitive = i < count;
+            const active = i < count;
+            primaryTiles[i].visible = active;
+            primaryTiles[i].sensitive = active;
+            secondaryTiles[i].visible = active;
+            secondaryTiles[i].sensitive = active;
         }
+        shiftExpander.visible = count > 0;
     };
     syncTileSensitivity();
 
@@ -694,10 +758,10 @@ export function buildTouchpadSettingsPage({extension, settings, tracker, callbac
         }));
         permissionsGroup.add(row);
     }
-    page.add(permissionsGroup);
+    permissionsPage.add(permissionsGroup);
 
     return {
-        widget: page,
+        widget: container,
         title: PAGE_TITLE,
     };
 }

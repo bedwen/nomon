@@ -104,6 +104,7 @@ export default class NomonTouchpadExtension extends Extension {
         this._activeProfileId = null;
         this._lastFeedback = null;
         this._lastHoveredZoneKey = null;
+        this._physicalFallbackNotified = false;
         this._autoProbeCache = new AutoModeProbeCache();
         this._cachedSettings = {
             inputMode: this._settings.get_string('input-mode'),
@@ -259,6 +260,45 @@ export default class NomonTouchpadExtension extends Extension {
             }
         };
 
+        const handlePhysicalFallback = reason => {
+            clearHandshakeTimer();
+            this._awaitingPhysicalStatus = false;
+            this._layer = 2;
+            this._lastResolvedLayer = 2;
+
+            const isExplicitPhysical = this._cachedSettings?.inputMode === 'physical';
+            const fallbackFeedback = isExplicitPhysical
+                ? {
+                    iconName: 'dialog-warning-symbolic',
+                    label: 'Gesture Mode Fallback',
+                    valueText: reason === 'timeout' ? 'Timed out' : 'Permissions',
+                }
+                : null;
+
+            if (this._modal?.isOpen) {
+                this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
+                if (fallbackFeedback) {
+                    this._lastFeedback = fallbackFeedback;
+                    if (this._cachedSettings.showHud)
+                        this._hud.updateSnapshot(this._gesture.getSnapshot(), fallbackFeedback);
+                    else
+                        forwardFeedbackToIsland(fallbackFeedback);
+                }
+            }
+
+            if (isExplicitPhysical && !this._physicalFallbackNotified) {
+                this._physicalFallbackNotified = true;
+                try {
+                    Main.notify?.(
+                        'Nomon Touchpad — Gesture Mode Fallback',
+                        'Physical surface capture is unavailable; switched to Gesture mode. Open Touchpad Settings → Permissions in Nomon Manager to review udev access.'
+                    );
+                } catch {
+                    // Notification service unavailable
+                }
+            }
+        };
+
         this._actions = new ActionExecutorService(this._tracker, this._settings, {
             onRequestCloseModal: () => closeSession(),
             onDispatchKeyChord: sequence => this._modal?.dispatchKeyChord?.(sequence),
@@ -331,12 +371,7 @@ export default class NomonTouchpadExtension extends Extension {
                 }
             },
             onError: () => {
-                clearHandshakeTimer();
-                this._awaitingPhysicalStatus = false;
-                this._layer = 2;
-                this._lastResolvedLayer = 2;
-                if (this._modal.isOpen)
-                    this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
+                handlePhysicalFallback('error');
             },
         });
 
@@ -452,19 +487,13 @@ export default class NomonTouchpadExtension extends Extension {
             if (shouldUseEvdev) {
                 const started = this._evdev.startCapture();
                 if (!started) {
-                    this._awaitingPhysicalStatus = false;
-                    this._layer = 2;
-                    this._lastResolvedLayer = 2;
-                    this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
+                    handlePhysicalFallback('capture-failed');
                     return;
                 }
                 this._handshakeTimerId = this._tracker.timeout(PHYSICAL_HANDSHAKE_TIMEOUT_MS, () => {
                     this._handshakeTimerId = 0;
-                    if (this._awaitingPhysicalStatus && this._modal?.isOpen) {
-                        this._awaitingPhysicalStatus = false;
-                        this._layer = 2;
-                        this._hud.show(2, {visualVisible: this._cachedSettings.showHud});
-                    }
+                    if (this._awaitingPhysicalStatus && this._modal?.isOpen)
+                        handlePhysicalFallback('timeout');
                     return false;
                 });
             }
@@ -532,6 +561,7 @@ export default class NomonTouchpadExtension extends Extension {
             this._cachedSettings = null;
             this._lastFeedback = null;
             this._lastHoveredZoneKey = null;
+            this._physicalFallbackNotified = false;
             this._awaitingPhysicalStatus = false;
             this._shiftActive = false;
             this._browserContextActive = false;

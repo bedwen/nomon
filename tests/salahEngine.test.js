@@ -14,9 +14,21 @@ import {
     normalizeClockFormat,
 } from '../extensions/salah/logic/prayerFormatter.js';
 import {
+    CUSTOM_CITY_ID,
+    CUSTOM_CITY_LABEL,
+    SALAH_CITY_PRESETS,
+    buildCitySelectorOptions,
+    findCityPresetByCoordinates,
+    formatCityPresetLabel,
+    getCityPresetById,
+    searchCityPresets,
+} from '../extensions/salah/logic/salahCityPresets.js';
+import {
     buildScheduleCacheKey,
+    evaluateEnableToggleState,
     formatCoordinateText,
     hasConfiguredCoordinates,
+    hasValidNonZeroCoordinates,
     serializeIfChanged,
     validateCoordinateInput,
     validateCoordinatePair,
@@ -1650,5 +1662,150 @@ describe('Salah Extension: Monthly Timetable & Offline ICS/CSV Export', () => {
         assert(src.includes('new Gtk.FileDialog'), 'Expected Gtk.FileDialog for offline export');
         assert(src.includes('replace_contents_bytes_async'), 'Expected async file writing via replace_contents_bytes_async');
         assert(!src.includes('replace_contents('), 'Must not use synchronous replace_contents');
+    });
+});
+
+describe('Salah Extension: Offline Global City Presets & Consistent Onboarding', () => {
+    test('SALAH_CITY_PRESETS is a balanced, globally neutral, immutable catalog across all 6 continents', () => {
+        assert(Array.isArray(SALAH_CITY_PRESETS), 'SALAH_CITY_PRESETS must be an array');
+        assert(
+            SALAH_CITY_PRESETS.length >= 40 && SALAH_CITY_PRESETS.length <= 60,
+            `Expected 40-60 global cities, got ${SALAH_CITY_PRESETS.length}`
+        );
+        assert(Object.isFrozen(SALAH_CITY_PRESETS), 'SALAH_CITY_PRESETS must be frozen');
+
+        const ids = new Set();
+        const continents = new Map();
+        const countries = new Map();
+
+        for (const city of SALAH_CITY_PRESETS) {
+            assert(Object.isFrozen(city), `City preset ${city.id} must be frozen`);
+            assert(typeof city.id === 'string' && city.id.length > 0, 'City must have non-empty id');
+            assert(!ids.has(city.id), `Duplicate city id: ${city.id}`);
+            ids.add(city.id);
+
+            assert(typeof city.name === 'string' && city.name.length > 0, `City ${city.id} needs name`);
+            assert(typeof city.country === 'string' && city.country.length > 0, `City ${city.id} needs country`);
+            assert(typeof city.continent === 'string' && city.continent.length > 0, `City ${city.id} needs continent`);
+            assert(
+                hasValidNonZeroCoordinates(city.latitude, city.longitude),
+                `City ${city.id} has invalid coordinates (${city.latitude}, ${city.longitude})`
+            );
+            assert(
+                typeof city.elevationMeters === 'number' &&
+                Number.isFinite(city.elevationMeters) &&
+                city.elevationMeters >= 0 &&
+                city.elevationMeters <= 9000,
+                `City ${city.id} has invalid elevation: ${city.elevationMeters}`
+            );
+
+            continents.set(city.continent, (continents.get(city.continent) ?? 0) + 1);
+            countries.set(city.country, (countries.get(city.country) ?? 0) + 1);
+        }
+
+        const expectedContinents = ['Africa', 'Asia', 'Europe', 'North America', 'South America', 'Oceania'];
+        for (const continent of expectedContinents) {
+            assert(
+                (continents.get(continent) ?? 0) >= 6,
+                `Expected at least 6 cities in ${continent}, got ${continents.get(continent) ?? 0}`
+            );
+        }
+
+        for (const [country, count] of countries.entries()) {
+            assert(
+                count <= 3,
+                `Global catalog must stay balanced without single-country bias (${country} has ${count})`
+            );
+        }
+    });
+
+    test('city preset lookup, formatting, selector options, and coordinate matching work accurately offline', () => {
+        const london = getCityPresetById('london');
+        assert(london !== null, 'Expected london preset');
+        assertEqual(formatCityPresetLabel(london), 'London, United Kingdom');
+        assertEqual(formatCityPresetLabel(null), CUSTOM_CITY_LABEL);
+        assertEqual(getCityPresetById('nonexistent-city'), null);
+        assertEqual(getCityPresetById(''), null);
+
+        const options = buildCitySelectorOptions();
+        assertEqual(options.length, SALAH_CITY_PRESETS.length + 1);
+        assertEqual(options[0].id, CUSTOM_CITY_ID);
+        assertEqual(options[0].label, CUSTOM_CITY_LABEL);
+        assertEqual(options[0].city, null);
+
+        // Exact and near-tolerance coordinate matching
+        assertEqual(findCityPresetByCoordinates(london.latitude, london.longitude)?.id, 'london');
+        assertEqual(findCityPresetByCoordinates(london.latitude + 0.004, london.longitude - 0.004)?.id, 'london');
+        assertEqual(findCityPresetByCoordinates(london.latitude + 0.5, london.longitude), null);
+
+        // Origin (0, 0) and invalid values must never match a preset
+        assertEqual(findCityPresetByCoordinates(0, 0), null);
+        assertEqual(findCityPresetByCoordinates(NaN, 0), null);
+        assertEqual(findCityPresetByCoordinates(51.5, Infinity), null);
+
+        // Pure case-insensitive search by city, country, and continent
+        assert(searchCityPresets('tokyo').some(c => c.id === 'tokyo'), 'Search by city name');
+        assert(searchCityPresets('brazil').some(c => c.id === 'sao-paulo'), 'Search by country');
+        assert(searchCityPresets('oceania').length >= 6, 'Search by continent');
+        assertEqual(searchCityPresets('   ').length, SALAH_CITY_PRESETS.length, 'Empty query returns all presets');
+    });
+
+    test('evaluateEnableToggleState prevents enabling calculation at (0, 0) or invalid coordinates', () => {
+        assertEqual(hasValidNonZeroCoordinates(0, 0), false);
+        assertEqual(hasValidNonZeroCoordinates(91, 0), false);
+        assertEqual(hasValidNonZeroCoordinates(0, -181), false);
+        assertEqual(hasValidNonZeroCoordinates(NaN, 10), false);
+        assertEqual(hasValidNonZeroCoordinates(51.5074, -0.1278), true);
+
+        const unconfiguredOrigin = evaluateEnableToggleState(false, 0, 0);
+        assertEqual(unconfiguredOrigin.canEnable, false);
+        assertEqual(unconfiguredOrigin.active, false);
+        assertEqual(unconfiguredOrigin.sensitive, false);
+        assert(unconfiguredOrigin.subtitle.toLowerCase().includes('city'), 'Guidance subtitle should mention city');
+        assert(unconfiguredOrigin.subtitle.toLowerCase().includes('coordinates'), 'Guidance subtitle should mention coordinates');
+
+        // Even if GSettings had location-configured=true with (0, 0), toggle remains disabled and off
+        const staleOrigin = evaluateEnableToggleState(true, 0, 0);
+        assertEqual(staleOrigin.canEnable, false);
+        assertEqual(staleOrigin.active, false);
+        assertEqual(staleOrigin.sensitive, false);
+
+        const invalidCoords = evaluateEnableToggleState(true, 95, 10);
+        assertEqual(invalidCoords.canEnable, false);
+        assertEqual(invalidCoords.active, false);
+        assertEqual(invalidCoords.sensitive, false);
+
+        const validOff = evaluateEnableToggleState(false, 51.5074, -0.1278);
+        assertEqual(validOff.canEnable, true);
+        assertEqual(validOff.active, false);
+        assertEqual(validOff.sensitive, true);
+
+        const validOn = evaluateEnableToggleState(true, 51.5074, -0.1278);
+        assertEqual(validOn.canEnable, true);
+        assertEqual(validOn.active, true);
+        assertEqual(validOn.sensitive, true);
+    });
+
+    test('salahCityPresets modules remain pure JS and salahSettingsPage.js wires searchable picker, guarded toggle, and plain-language UI', async () => {
+        const [sharedPresetsSrc, extPresetsSrc, settingsSrc] = await Promise.all([
+            readTextFile('shared/salah/salahCityPresets.js'),
+            readTextFile('extensions/salah/logic/salahCityPresets.js'),
+            readTextFile('tools/manager/ui/settings/salahSettingsPage.js'),
+        ]);
+
+        assert(!sharedPresetsSrc.includes('gi://'), 'shared/salah/salahCityPresets.js must not import GI');
+        assert(!extPresetsSrc.includes('gi://'), 'extensions/salah/logic/salahCityPresets.js must not import GI');
+        assert(settingsSrc.includes('buildCitySelectorOptions'), 'salahSettingsPage.js must use buildCitySelectorOptions');
+        assert(settingsSrc.includes('findCityPresetByCoordinates'), 'salahSettingsPage.js must pre-select matching city preset');
+        assert(settingsSrc.includes('enable_search: true'), 'City picker Adw.ComboRow must be searchable');
+        assert(settingsSrc.includes('Gtk.StringObject.$gtype'), 'Gtk.PropertyExpression.new must pass Gtk.StringObject.$gtype GType');
+        assert(settingsSrc.includes('evaluateEnableToggleState'), 'salahSettingsPage.js must guard Enable toggle with evaluateEnableToggleState');
+        assert(
+            !settingsSrc.includes("bindSwitchRow(tracker, enabledRow, settings, 'location-configured')"),
+            'salahSettingsPage.js must not bind enabledRow directly without coordinate guard'
+        );
+        assert(settingsSrc.includes('new Adw.ExpanderRow'), 'salahSettingsPage.js must move technical details into a collapsible Adw.ExpanderRow');
+        assert(!settingsSrc.includes('solar ephemeris math'), 'Primary notice must avoid raw ephemeris jargon');
+        assert(!settingsSrc.includes('Auto (1/7 above 48 deg, else Midnight)'), 'Primary high-latitude option must use plain language');
     });
 });

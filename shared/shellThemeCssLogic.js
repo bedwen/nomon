@@ -72,6 +72,399 @@ export function boostCssSpecificity(css, slug) {
     );
 }
 
+/**
+ * Declarative semantic role registry for Nomon Island runtime CSS overrides.
+ * Every selector is strictly scoped to `.nomon-island-*` and mapped to a
+ * design-token role so newly added Island UI controls stay harmonized across
+ * dark, light, high-contrast, and custom accent/surface themes.
+ */
+export const ISLAND_SEMANTIC_ROLES = Object.freeze({
+    surfacesBase: Object.freeze([
+        '.nomon-island-pill',
+        '.nomon-island-pill-expanded',
+        '.nomon-island-pill-micro',
+    ]),
+    surfacesOverlay: Object.freeze([
+        '.nomon-island-tooltip',
+        '.nomon-island-osd-droplet',
+        '.nomon-island-shelf-drop-drawer',
+        '.nomon-island-shelf-preview-popover',
+        '.nomon-island-shelf-drag-ghost',
+        '.nomon-island-editor-drag-ghost',
+        '.nomon-island-push',
+        '.nomon-island-volume-feedback',
+    ]),
+    surfacesCard: Object.freeze([
+        '.nomon-island-card',
+        '.nomon-island-unified-bar',
+        '.nomon-island-media-card',
+        '.nomon-island-shelf-section',
+        '.nomon-island-quick-row',
+        '.nomon-island-quick-row-split',
+        '.nomon-island-inset-card',
+        '.nomon-island-focus-card',
+        '.nomon-island-salah-card',
+        '.nomon-island-workspace-row',
+        '.nomon-island-mini-actions-card',
+        '.nomon-island-mic-row',
+        '.nomon-island-app-mixer-row',
+        '.nomon-island-header-capsule',
+        '.nomon-island-shelf-slot',
+        '.nomon-island-shelf-slot-thumb',
+        '.nomon-island-shelf-slot-text-preview',
+        '.nomon-island-shelf-drop-slot',
+        '.nomon-island-shelf-drop-slot-filled',
+        '.nomon-island-shelf-preview-image',
+        '.nomon-island-editor-strip-scroll',
+        '.nomon-island-editor-reorder-bar',
+        '.nomon-island-notif-child-row',
+        '.nomon-island-art',
+        '.nomon-island-push-icon-box',
+        '.nomon-island-activity-pill',
+        '.nomon-island-shelf-status',
+    ]),
+    dividers: Object.freeze([
+        '.nomon-island-unified-divider',
+        '.nomon-island-quick-divider',
+        '.nomon-island-stats-separator',
+    ]),
+    topBorders: Object.freeze([
+        '.nomon-island-audio-drawer',
+        '.nomon-island-brightness-row-separated',
+    ]),
+    leftBorders: Object.freeze([
+        '.nomon-island-notif-group-drawer',
+    ]),
+    textPrimary: Object.freeze([
+        '.nomon-island-clock',
+        '.nomon-island-battery-icon',
+        '.nomon-island-battery-label',
+        '.nomon-island-header-date',
+        '.nomon-island-header-cap-icon',
+        '.nomon-island-workspace-badge-label',
+        '.nomon-island-media-title',
+        '.nomon-island-compact-track',
+        '.nomon-island-notif-heading',
+        '.nomon-island-notif-title',
+        '.nomon-island-notif-child-title',
+        '.nomon-island-notif-icon',
+        '.nomon-island-notif-badge-icon',
+        '.nomon-island-push-title',
+        '.nomon-island-push-icon',
+        '.nomon-island-shelf-title',
+        '.nomon-island-shelf-slot-label',
+        '.nomon-island-shelf-slot-icon',
+        '.nomon-island-shelf-drop-slot-icon',
+        '.nomon-island-shelf-drop-slot-label',
+        '.nomon-island-shelf-preview-title',
+        '.nomon-island-shelf-preview-body',
+        '.nomon-island-osd-droplet-icon',
+        '.nomon-island-osd-droplet-pct',
+        '.nomon-island-osd-droplet-status',
+        '.nomon-island-quick-icon',
+        '.nomon-island-quick-pct',
+        '.nomon-island-salah-hijri',
+        '.nomon-island-salah-time',
+        '.nomon-island-stat-value',
+        '.nomon-island-dot-icon',
+        '.nomon-island-art-icon',
+        '.nomon-island-volume-feedback-icon',
+        '.nomon-island-volume-feedback-label',
+        '.nomon-island-activity-icon',
+        '.nomon-island-activity-label',
+        '.nomon-island-activity-pct',
+        '.nomon-island-focus-pill-label',
+        '.nomon-island-player-switch-icon',
+        '.nomon-island-player-switch-label',
+        '.nomon-island-audio-device-icon',
+        '.nomon-island-app-mixer-icon',
+        '.nomon-island-app-mixer-label',
+        '.nomon-island-app-mixer-mute-icon',
+        '.nomon-island-wifi-drawer-title',
+        '.nomon-island-bluetooth-drawer-title',
+        '.nomon-island-wifi-refresh-icon',
+        '.nomon-island-editor-title',
+        '.nomon-island-editor-chip-icon',
+        '.nomon-island-editor-chip-label',
+        '.nomon-island-editor-picker-icon',
+        '.nomon-island-editor-picker-label',
+        '.nomon-island-editor-selected-label',
+        '.nomon-island-rec-icon',
+        '.nomon-island-rec-label',
+    ]),
+    textSecondary: Object.freeze([
+        '.nomon-island-workspace-pill',
+        '.nomon-island-inset-btn',
+        '.nomon-island-bt-icon',
+        '.nomon-island-bt-count',
+        '.nomon-island-keep-awake-icon',
+        '.nomon-island-night-light-icon',
+        '.nomon-island-player-switch-chevron',
+        '.nomon-island-wifi-lock-icon',
+        '.nomon-island-editor-picker-heading',
+        '.nomon-island-editor-picker-add-icon',
+    ]),
+    textMuted: Object.freeze([
+        '.nomon-island-media-artist',
+        '.nomon-island-media-time',
+        '.nomon-island-notif-body',
+        '.nomon-island-notif-child-body',
+        '.nomon-island-push-body',
+        '.nomon-island-shelf-count',
+        '.nomon-island-shelf-preview-footer',
+        '.nomon-island-salah-name',
+        '.nomon-island-stat-caption',
+        '.nomon-island-idle-note',
+        '.nomon-island-osd-droplet-muted',
+        '.nomon-island-pill-quick-btn-muted',
+        '.nomon-island-wifi-empty-label',
+        '.nomon-island-wifi-pending-label',
+        '.nomon-island-bluetooth-empty-label',
+        '.nomon-island-bluetooth-pending-label',
+        '.nomon-island-power-profile-pending-label',
+        '.nomon-island-editor-hint',
+    ]),
+    controlsNeutral: Object.freeze([
+        '.nomon-island-workspace-badge',
+        '.nomon-island-icon-btn',
+        '.nomon-island-ctrl-btn',
+        '.nomon-island-salah-slot',
+        '.nomon-island-salah-countdown',
+        '.nomon-island-salah-setup-btn',
+        '.nomon-island-wifi-power-btn',
+        '.nomon-island-bluetooth-power-btn',
+        '.nomon-island-audio-device-btn',
+        '.nomon-island-shelf-clear-btn',
+        '.nomon-island-shelf-action-btn',
+        '.nomon-island-focus-extend-btn',
+        '.nomon-island-focus-icon-btn',
+        '.nomon-island-focus-pill-btn',
+        '.nomon-island-header-cap-btn',
+        '.nomon-island-header-date-btn',
+        '.nomon-island-capsule-icon-btn',
+        '.nomon-island-quick-side-btn',
+        '.nomon-island-player-switch',
+        '.nomon-island-notif-clear',
+        '.nomon-island-notif-clear-group',
+        '.nomon-island-notif-count',
+        '.nomon-island-push-action-btn',
+        '.nomon-island-push-dismiss',
+        '.nomon-island-push-main',
+        '.nomon-island-shelf-slot-pin',
+        '.nomon-island-shelf-slot-remove',
+        '.nomon-island-editor-chip',
+        '.nomon-island-editor-chip-main',
+        '.nomon-island-editor-chip-remove',
+        '.nomon-island-editor-count',
+        '.nomon-island-editor-nudge-btn',
+        '.nomon-island-editor-picker-item',
+        '.nomon-island-editor-remove-btn',
+        '.nomon-island-editor-reset-btn',
+        '.nomon-island-rec-btn',
+        '.nomon-island-media-raisable',
+        '.nomon-island-keep-awake-badge',
+    ]),
+    controlsNeutralHover: Object.freeze([
+        '.nomon-island-workspace-badge',
+        '.nomon-island-icon-btn',
+        '.nomon-island-ctrl-btn',
+        '.nomon-island-workspace-pill',
+        '.nomon-island-inset-btn',
+        '.nomon-island-wifi-power-btn',
+        '.nomon-island-bluetooth-power-btn',
+        '.nomon-island-audio-device-btn',
+        '.nomon-island-shelf-clear-btn',
+        '.nomon-island-shelf-action-btn',
+        '.nomon-island-focus-extend-btn',
+        '.nomon-island-focus-icon-btn',
+        '.nomon-island-focus-pill-btn',
+        '.nomon-island-header-cap-btn',
+        '.nomon-island-header-date-btn',
+        '.nomon-island-capsule-icon-btn',
+        '.nomon-island-quick-side-btn',
+        '.nomon-island-player-switch',
+        '.nomon-island-notif-clear',
+        '.nomon-island-notif-clear-group',
+        '.nomon-island-notif-count',
+        '.nomon-island-notif-child-row',
+        '.nomon-island-push-action-btn',
+        '.nomon-island-push-dismiss',
+        '.nomon-island-push-main',
+        '.nomon-island-shelf-slot-pin',
+        '.nomon-island-shelf-slot-remove',
+        '.nomon-island-editor-chip-remove',
+        '.nomon-island-editor-nudge-btn',
+        '.nomon-island-editor-picker-item',
+        '.nomon-island-editor-remove-btn',
+        '.nomon-island-editor-reset-btn',
+        '.nomon-island-salah-setup-btn',
+        '.nomon-island-rec-btn',
+        '.nomon-island-media-raisable',
+    ]),
+    controlsDisabled: Object.freeze([
+        '.nomon-island-ctrl-btn-disabled',
+        '.nomon-island-inset-btn-disabled',
+        '.nomon-island-mini-action-btn-unavailable',
+        '.nomon-island-pill-quick-btn-unavailable',
+        '.nomon-island-editor-picker-item-disabled',
+        '.nomon-island-editor-nudge-disabled',
+    ]),
+    dotsNeutral: Object.freeze([
+        '.nomon-island-workspace-dot',
+        '.nomon-island-workspace-dot-edge',
+        '.nomon-island-micro-dot',
+        '.nomon-island-micro-dot-edge',
+        '.nomon-island-micro-status-dot',
+        '.nomon-island-focus-pill-paused',
+    ]),
+    progressTracks: Object.freeze([
+        '.nomon-island-osd-droplet-track',
+        '.nomon-island-activity-track',
+    ]),
+    progressFills: Object.freeze([
+        '.nomon-island-osd-droplet-fill',
+        '.nomon-island-activity-fill',
+        '.nomon-island-activity-indeterminate',
+        '.nomon-island-focus-pill-dot',
+        '.nomon-island-editor-drop-indicator',
+    ]),
+    activeButtons: Object.freeze([
+        '.nomon-island-micro-dot-active',
+        '.nomon-island-workspace-dot-active',
+        '.nomon-island-icon-btn-active',
+        '.nomon-island-workspace-pill-active',
+        '.nomon-island-mini-action-btn-active',
+        '.nomon-island-focus-btn-active',
+        '.nomon-island-ctrl-btn-primary',
+        '.nomon-island-output-toggle-btn-active',
+        '.nomon-island-input-toggle-btn-active',
+        '.nomon-island-app-mixer-toggle-btn-active',
+        '.nomon-island-wifi-toggle-btn-active',
+        '.nomon-island-power-profile-toggle-btn-active',
+        '.nomon-island-bluetooth-toggle-btn-active',
+        '.nomon-island-bluetooth-power-btn-active',
+        '.nomon-island-wifi-power-btn-active',
+        '.nomon-island-audio-device-btn-active',
+        '.nomon-island-night-light-btn-active',
+        '.nomon-island-notif-count-expanded',
+    ]),
+    activeButtonsHover: Object.freeze([
+        '.nomon-island-icon-btn-active',
+        '.nomon-island-workspace-pill-active',
+        '.nomon-island-mini-action-btn-active',
+        '.nomon-island-focus-btn-active',
+        '.nomon-island-ctrl-btn-primary',
+        '.nomon-island-output-toggle-btn-active',
+        '.nomon-island-input-toggle-btn-active',
+        '.nomon-island-app-mixer-toggle-btn-active',
+        '.nomon-island-wifi-toggle-btn-active',
+        '.nomon-island-power-profile-toggle-btn-active',
+        '.nomon-island-bluetooth-toggle-btn-active',
+        '.nomon-island-bluetooth-power-btn-active',
+        '.nomon-island-wifi-power-btn-active',
+        '.nomon-island-audio-device-btn-active',
+        '.nomon-island-night-light-btn-active',
+    ]),
+    activeRowChildren: Object.freeze([
+        '.nomon-island-audio-device-btn-active .nomon-island-audio-device-icon',
+        '.nomon-island-audio-device-btn-active .nomon-island-audio-device-check',
+    ]),
+    accentTintedSurfaces: Object.freeze([
+        '.nomon-island-inset-btn-active',
+        '.nomon-island-salah-slot-active',
+        '.nomon-island-shelf-drop-slot-hover',
+        '.nomon-island-editor-chip-selected',
+        '.nomon-island-activity-pill-done',
+        '.nomon-island-shelf-status-success',
+    ]),
+    accentSolidDots: Object.freeze([
+        '.nomon-island-micro-status-notification',
+        '.nomon-island-notif-badge-dot',
+        '.nomon-island-micro-status-media',
+        '.nomon-island-focus-pill-dot-break',
+    ]),
+    accentTextIcons: Object.freeze([
+        '.nomon-island-shelf-slot-pin-active',
+        '.nomon-island-audio-device-check',
+    ]),
+    semanticWarningText: Object.freeze([
+        '.nomon-island-power-profile-degraded-label',
+        '.nomon-island-stat-hot',
+    ]),
+    semanticWarningSurfaces: Object.freeze([
+        '.nomon-island-shelf-status-warning',
+        '.nomon-island-editor-count-full',
+    ]),
+    semanticWarningBorders: Object.freeze([
+        '.nomon-island-shelf-slot-missing',
+    ]),
+    semanticDangerSurfaces: Object.freeze([
+        '.nomon-island-mic-mute-btn-muted',
+        '.nomon-island-app-mixer-mute-btn-muted',
+        '.nomon-island-bluetooth-error-bar',
+        '.nomon-island-shelf-status-error',
+        '.nomon-island-shelf-drop-slot-rejected',
+        '.nomon-island-activity-pill-error',
+    ]),
+    semanticDangerDots: Object.freeze([
+        '.nomon-island-micro-status-recording',
+    ]),
+    focusRings: Object.freeze([
+        '.nomon-island-pill-quick-btn:focus',
+        '.nomon-island-workspace-badge:focus',
+        '.nomon-island-icon-btn:focus',
+        '.nomon-island-workspace-pill:focus',
+        '.nomon-island-mini-action-btn:focus',
+        '.nomon-island-chip:focus',
+        '.nomon-island-ctrl-btn:focus',
+        '.nomon-island-notif-row:focus',
+        '.nomon-island-notif-child-row:focus',
+        '.nomon-island-notif-action-btn:focus',
+        '.nomon-island-notif-clear:focus',
+        '.nomon-island-notif-clear-group:focus',
+        '.nomon-island-notif-count:focus',
+        '.nomon-island-shelf-slot-main:focus',
+        '.nomon-island-shelf-window-main:focus',
+        '.nomon-island-shelf-clear-btn:focus',
+        '.nomon-island-shelf-action-btn:focus',
+        '.nomon-island-focus-extend-btn:focus',
+        '.nomon-island-focus-icon-btn:focus',
+        '.nomon-island-audio-device-btn:focus',
+        '.nomon-island-wifi-power-btn:focus',
+        '.nomon-island-bluetooth-power-btn:focus',
+        '.nomon-island-header-cap-btn:focus',
+        '.nomon-island-header-date-btn:focus',
+        '.nomon-island-capsule-icon-btn:focus',
+        '.nomon-island-player-switch:focus',
+        '.nomon-island-push-action-btn:focus',
+        '.nomon-island-push-dismiss:focus',
+        '.nomon-island-push-main:focus',
+        '.nomon-island-media-raisable:focus',
+        '.nomon-island-rec-btn:focus',
+        '.nomon-island-salah-setup-btn:focus',
+        '.nomon-island-editor-chip-main:focus',
+        '.nomon-island-editor-chip-remove:focus',
+        '.nomon-island-editor-nudge-btn:focus',
+        '.nomon-island-editor-picker-item:focus',
+        '.nomon-island-editor-reset-btn:focus',
+    ]),
+    highContrastBorders: Object.freeze([
+        '.nomon-island-pill',
+        '.nomon-island-pill-expanded',
+        '.nomon-island-shelf-section',
+        '.nomon-island-media-card',
+        '.nomon-island-quick-row',
+        '.nomon-island-salah-card',
+        '.nomon-island-app-mixer-row',
+        '.nomon-island-bluetooth-error-bar',
+        '.nomon-island-shelf-status',
+    ]),
+});
+
+function formatCssRule(selectors, declarations) {
+    return `${selectors.join(',\n')} {\n${declarations.map(d => `    ${d}`).join('\n')}\n}`;
+}
+
 function buildIslandOverrideCss(resolvedTheme) {
     if (!resolvedTheme?.hasCustomColors)
         return '';
@@ -82,27 +475,28 @@ function buildIslandOverrideCss(resolvedTheme) {
     const borderWidth = isHc ? '2px' : '1px';
     const focusShadow = `inset 0 0 0 2px ${c.focusRing}`;
     const accentTint = accentAlpha(c, isLight ? 0.16 : 0.22);
+    const accentHoverTint = accentAlpha(c, isLight ? 0.24 : 0.30);
     const accentBorder = accentAlpha(c, isLight ? 0.55 : 0.65);
+    const warningTint = rgbaString(hexToRgb(c.semanticWarning), isLight ? 0.14 : 0.20);
+    const warningBorder = rgbaString(hexToRgb(c.semanticWarning), isLight ? 0.45 : 0.55);
+    const dangerTint = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.14 : 0.22);
+    const dangerHoverTint = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.22 : 0.32);
+    const dangerBorder = rgbaString(hexToRgb(c.semanticDanger), isLight ? 0.45 : 0.55);
     const sliderTrack = isLight ? 'rgba(0, 0, 0, 0.16)' : 'rgba(255, 255, 255, 0.16)';
+    const r = ISLAND_SEMANTIC_ROLES;
 
     const blocks = [
         `/* Generated runtime theme overrides for Nomon Island */`,
-        `.nomon-island-pill,
-.nomon-island-pill-expanded,
-.nomon-island-pill-micro {
-    background-color: ${c.surfaceBase};
-    border-color: ${c.borderExpanded};
-    color: ${c.inkPrimary};
-}`,
-        `.nomon-island-tooltip,
-.nomon-island-osd-droplet,
-.nomon-island-shelf-drop-drawer,
-.nomon-island-shelf-preview-popover,
-.nomon-island-shelf-drag-ghost {
-    background-color: ${c.surfaceMenu};
-    border-color: ${c.borderExpanded};
-    color: ${c.inkPrimary};
-}`,
+        formatCssRule(r.surfacesBase, [
+            `background-color: ${c.surfaceBase};`,
+            `border-color: ${c.borderExpanded};`,
+            `color: ${c.inkPrimary};`,
+        ]),
+        formatCssRule(r.surfacesOverlay, [
+            `background-color: ${c.surfaceMenu};`,
+            `border-color: ${c.borderExpanded};`,
+            `color: ${c.inkPrimary};`,
+        ]),
         `.nomon-island-themed-menu,
 .nomon-island-themed-menu .popup-menu-content {
     background-color: ${c.surfaceMenu};
@@ -138,173 +532,145 @@ function buildIslandOverrideCss(resolvedTheme) {
         `.nomon-island-themed-menu .slider {
     -barlevel-active-background-color: ${c.focusAccent};
 }`,
-        `.nomon-island-unified-bar,
-.nomon-island-media-card,
-.nomon-island-shelf-section,
-.nomon-island-quick-row,
-.nomon-island-quick-row-split,
-.nomon-island-inset-card,
-.nomon-island-focus-card,
-.nomon-island-salah-card {
-    background-color: ${c.surfaceCard};
-    border-color: ${c.borderCard};
-    color: ${c.inkPrimary};
-}`,
-        `.nomon-island-unified-divider,
-.nomon-island-quick-divider {
-    background-color: ${c.borderCard};
-}`,
-        `.nomon-island-clock,
-.nomon-island-battery-icon,
-.nomon-island-battery-label,
-.nomon-island-header-date,
-.nomon-island-workspace-badge-label,
-.nomon-island-media-title,
-.nomon-island-notif-heading,
-.nomon-island-notif-title,
-.nomon-island-shelf-title,
-.nomon-island-shelf-slot-label,
-.nomon-island-shelf-preview-title,
-.nomon-island-shelf-preview-body,
-.nomon-island-osd-droplet-icon,
-.nomon-island-osd-droplet-pct,
-.nomon-island-osd-droplet-status,
-.nomon-island-quick-icon,
-.nomon-island-quick-pct,
-.nomon-island-salah-hijri,
-.nomon-island-salah-time {
-    color: ${c.inkPrimary};
-}`,
-        `.nomon-island-media-artist,
-.nomon-island-media-time,
-.nomon-island-notif-body,
-.nomon-island-shelf-count,
-.nomon-island-shelf-preview-footer,
-.nomon-island-salah-name {
-    color: ${c.inkMuted};
-}`,
-        `.nomon-island-workspace-badge,
-.nomon-island-icon-btn,
-.nomon-island-ctrl-btn,
-.nomon-island-salah-slot,
-.nomon-island-salah-countdown {
-    background-color: ${c.surfaceControl};
-    border-color: ${c.borderCard};
-    color: ${c.inkPrimary};
-}`,
-        `.nomon-island-workspace-badge:hover,
-.nomon-island-icon-btn:hover,
-.nomon-island-ctrl-btn:hover,
-.nomon-island-workspace-pill:hover,
-.nomon-island-inset-btn:hover {
-    background-color: ${c.surfaceControlHover};
-    color: ${c.inkHighlight};
-}`,
-        `.nomon-island-workspace-dot {
-    background-color: ${c.inkDisabled};
-}`,
-        `.nomon-island-workspace-pill,
-.nomon-island-inset-btn {
-    color: ${c.inkSecondary};
-}`,
-        `.nomon-island-inset-btn-active {
-    background-color: ${accentTint};
-    border-color: ${accentBorder};
-    color: ${c.inkHighlight};
-}`,
+        formatCssRule(r.surfacesCard, [
+            `background-color: ${c.surfaceCard};`,
+            `border-color: ${c.borderCard};`,
+            `color: ${c.inkPrimary};`,
+        ]),
+        formatCssRule(r.dividers, [
+            `background-color: ${c.borderCard};`,
+        ]),
+        formatCssRule(r.topBorders, [
+            `border-top-color: ${c.borderCard};`,
+        ]),
+        formatCssRule(r.leftBorders, [
+            `border-left-color: ${c.borderCard};`,
+        ]),
+        formatCssRule(r.textPrimary, [
+            `color: ${c.inkPrimary};`,
+        ]),
+        formatCssRule(r.textSecondary, [
+            `color: ${c.inkSecondary};`,
+        ]),
+        formatCssRule(r.textMuted, [
+            `color: ${c.inkMuted};`,
+        ]),
+        formatCssRule(r.controlsNeutral, [
+            `background-color: ${c.surfaceControl};`,
+            `border-color: ${c.borderCard};`,
+            `color: ${c.inkPrimary};`,
+        ]),
+        formatCssRule(
+            r.controlsNeutralHover.map(sel => `${sel}:hover`),
+            [
+                `background-color: ${c.surfaceControlHover};`,
+                `color: ${c.inkHighlight};`,
+            ]
+        ),
+        formatCssRule(r.controlsDisabled, [
+            `background-color: ${c.surfaceDisabled};`,
+            `color: ${c.inkDisabled};`,
+        ]),
+        formatCssRule(r.dotsNeutral, [
+            `background-color: ${c.inkDisabled};`,
+        ]),
+        formatCssRule(r.progressTracks, [
+            `background-color: ${sliderTrack};`,
+        ]),
+        formatCssRule(r.progressFills, [
+            `background-color: ${c.activeBg};`,
+        ]),
+        formatCssRule(r.accentTintedSurfaces, [
+            `background-color: ${accentTint};`,
+            `border-color: ${accentBorder};`,
+            `color: ${c.inkHighlight};`,
+        ]),
         `.nomon-island-inset-btn-active:hover {
-    background-color: ${accentAlpha(c, isLight ? 0.24 : 0.30)};
+    background-color: ${accentHoverTint};
     color: ${c.inkHighlight};
-}`,
-        `.nomon-island-salah-slot-active {
-    background-color: ${accentTint};
-    border-color: ${accentBorder};
 }`,
         `.nomon-island-salah-slot-active .nomon-island-salah-name,
 .nomon-island-salah-slot-active .nomon-island-salah-time {
     color: ${c.inkHighlight};
 }`,
-        `.nomon-island-micro-dot-active,
-.nomon-island-workspace-dot-active,
-.nomon-island-icon-btn-active,
-.nomon-island-workspace-pill-active,
-.nomon-island-mini-action-btn-active,
-.nomon-island-focus-btn-active,
-.nomon-island-ctrl-btn-primary,
-.nomon-island-output-toggle-btn-active,
-.nomon-island-bluetooth-toggle-btn-active,
-.nomon-island-bluetooth-power-btn-active,
-.nomon-island-audio-device-btn-active {
-    background-color: ${c.activeBg};
-    color: ${c.inkOnActive};
-}`,
-        `.nomon-island-icon-btn-active:hover,
-.nomon-island-workspace-pill-active:hover,
-.nomon-island-mini-action-btn-active:hover,
-.nomon-island-focus-btn-active:hover,
-.nomon-island-ctrl-btn-primary:hover,
-.nomon-island-output-toggle-btn-active:hover,
-.nomon-island-bluetooth-toggle-btn-active:hover,
-.nomon-island-audio-device-btn-active:hover {
-    background-color: ${c.activeBgHover};
-    color: ${c.inkOnActive};
-}`,
+        formatCssRule(r.accentSolidDots, [
+            `background-color: ${c.focusAccent};`,
+        ]),
+        formatCssRule(r.accentTextIcons, [
+            `color: ${c.focusAccent};`,
+        ]),
         `.nomon-island-pill-quick-btn-active {
     background-color: ${accentTint};
     color: ${c.focusAccent};
     border-color: ${accentBorder};
 }`,
-        `.nomon-island-micro-status-notification,
-.nomon-island-notif-badge-dot {
-    background-color: ${c.focusAccent};
-}`,
         `.nomon-island-shelf-slot-pinned {
     border-color: ${accentBorder};
-}`,
-        `.nomon-island-shelf-slot-pin-active {
-    color: ${c.focusAccent};
-}`,
-        `.nomon-island-shelf-drop-slot-hover {
-    background-color: ${accentTint};
-    border-color: ${accentBorder};
-}`,
-        `.nomon-island-slider {
-    color: ${c.inkPrimary};
-    -barlevel-background-color: ${sliderTrack};
-    -barlevel-active-background-color: ${c.activeBg};
-}`,
-        `.nomon-island-slider:focus,
-.nomon-island-media-seek-slider {
-    -barlevel-active-background-color: ${c.focusAccent};
-}`,
-        `.nomon-island-pill-quick-btn:focus,
-.nomon-island-workspace-badge:focus,
-.nomon-island-icon-btn:focus,
-.nomon-island-workspace-pill:focus,
-.nomon-island-mini-action-btn:focus,
-.nomon-island-chip:focus,
-.nomon-island-ctrl-btn:focus,
-.nomon-island-notif-row:focus,
-.nomon-island-notif-action-btn:focus,
-.nomon-island-shelf-slot-main:focus {
-    box-shadow: ${focusShadow};
 }`,
         `.nomon-island-bt-badge {
     border-color: ${accentBorder};
     color: ${c.focusAccent};
 }`,
+        formatCssRule(r.activeButtons, [
+            `background-color: ${c.activeBg};`,
+            `color: ${c.inkOnActive};`,
+        ]),
+        formatCssRule(
+            r.activeButtonsHover.map(sel => `${sel}:hover`),
+            [
+                `background-color: ${c.activeBgHover};`,
+                `color: ${c.inkOnActive};`,
+            ]
+        ),
+        formatCssRule(r.activeRowChildren, [
+            `color: ${c.inkOnActive};`,
+        ]),
+        formatCssRule(r.semanticWarningText, [
+            `color: ${c.semanticWarning};`,
+        ]),
+        formatCssRule(r.semanticWarningSurfaces, [
+            `background-color: ${warningTint};`,
+            `border-color: ${warningBorder};`,
+            `color: ${c.semanticWarning};`,
+        ]),
+        formatCssRule(r.semanticWarningBorders, [
+            `border-color: ${warningBorder};`,
+        ]),
+        formatCssRule(r.semanticDangerSurfaces, [
+            `background-color: ${dangerTint};`,
+            `border-color: ${dangerBorder};`,
+            `color: ${c.semanticDanger};`,
+        ]),
+        `.nomon-island-mic-mute-btn-muted:hover,
+.nomon-island-app-mixer-mute-btn-muted:hover {
+    background-color: ${dangerHoverTint};
+    color: ${c.semanticDanger};
+}`,
+        formatCssRule(r.semanticDangerDots, [
+            `background-color: ${c.semanticDanger};`,
+        ]),
+        `.nomon-island-slider,
+.nomon-island-capsule-slider,
+.nomon-island-app-mixer-slider {
+    color: ${c.inkPrimary};
+    -barlevel-background-color: ${sliderTrack};
+    -barlevel-active-background-color: ${c.activeBg};
+}`,
+        `.nomon-island-slider:focus,
+.nomon-island-capsule-slider:focus,
+.nomon-island-media-seek-slider {
+    -barlevel-active-background-color: ${c.focusAccent};
+}`,
+        formatCssRule(r.focusRings, [
+            `box-shadow: ${focusShadow};`,
+        ]),
     ];
 
     if (isHc) {
-        blocks.push(`.nomon-island-pill,
-.nomon-island-pill-expanded,
-.nomon-island-shelf-section,
-.nomon-island-media-card,
-.nomon-island-quick-row,
-.nomon-island-salah-card {
-    border-width: ${borderWidth};
-    border-color: ${c.borderExpanded};
-}`);
+        blocks.push(formatCssRule(r.highContrastBorders, [
+            `border-width: ${borderWidth};`,
+            `border-color: ${c.borderExpanded};`,
+        ]));
     }
 
     return `${blocks.join('\n\n')}\n`;
