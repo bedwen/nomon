@@ -669,6 +669,14 @@ describe('Part B - Focus & Manager Live Accessible Labels and Widget Integration
             assertEqual(setAccessibleLabelledBy(realBtn, realLabel), false);
             assertEqual(setAccessibleSelected(realBtn, true), true);
             assertEqual(setAccessiblePressed(realBtn, true), true);
+
+            // Verify setAccessibleLabelledBy wraps real Gtk.Widget/Gtk.Accessible in Gtk.AccessibleList
+            const relationSpy = createMockA11yWidget();
+            assertEqual(setAccessibleLabelledBy(relationSpy, realLabel), true);
+            const wrapped = relationSpy.relations.get(Gtk.AccessibleRelation.LABELLED_BY);
+            assert(wrapped instanceof Gtk.AccessibleList,
+                'LABELLED_BY relation value must be wrapped in Gtk.AccessibleList for real GTK widgets');
+            assertEqual(wrapped.get_objects().length, 1);
         } finally {
             tracker.dispose();
         }

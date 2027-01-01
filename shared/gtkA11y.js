@@ -109,12 +109,18 @@ export function setAccessibleLabelledBy(widget, labelWidget) {
         return false;
     cache.labelledBy = labelWidget;
     if (typeof widget.update_relation === 'function' && Gtk.AccessibleRelation?.LABELLED_BY !== undefined) {
-        const relationValue =
-            typeof Gtk.AccessibleList?.new_from_list === 'function' &&
-            typeof Gtk.Widget === 'function' &&
-            labelWidget instanceof Gtk.Widget
-                ? Gtk.AccessibleList.new_from_list([labelWidget])
-                : labelWidget;
+        const isRealAccessible =
+            (typeof Gtk.Widget === 'function' && labelWidget instanceof Gtk.Widget) ||
+            (typeof Gtk.Accessible === 'function' && labelWidget instanceof Gtk.Accessible);
+        let relationValue = labelWidget;
+        if (isRealAccessible) {
+            // Prefer new_from_list over new_from_array: GTK 4.14 has an inverted precondition
+            // in gtk_accessible_list_new_from_array() that fails with Gtk-CRITICAL for non-empty arrays.
+            if (typeof Gtk.AccessibleList?.new_from_list === 'function')
+                relationValue = Gtk.AccessibleList.new_from_list([labelWidget]);
+            else if (typeof Gtk.AccessibleList?.new_from_array === 'function')
+                relationValue = Gtk.AccessibleList.new_from_array([labelWidget]);
+        }
         widget.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [relationValue]);
         return true;
     }
