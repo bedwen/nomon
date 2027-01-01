@@ -40,9 +40,10 @@ const RAW_CITY_PRESETS = [
     {id: 'tripoli', name: 'Tripoli', country: 'Libya', continent: 'Africa', latitude: 32.8872, longitude: 13.1913, elevationMeters: 81},
     {id: 'tunis', name: 'Tunis', country: 'Tunisia', continent: 'Africa', latitude: 36.8065, longitude: 10.1815, elevationMeters: 4},
 
-    // Asia (34)
+    // Asia (35)
     {id: 'almaty', name: 'Almaty', country: 'Kazakhstan', continent: 'Asia', latitude: 43.2220, longitude: 76.8512, elevationMeters: 850},
     {id: 'amman', name: 'Amman', country: 'Jordan', continent: 'Asia', latitude: 31.9539, longitude: 35.9106, elevationMeters: 773},
+    {id: 'ankara', name: 'Ankara', country: 'Turkey', continent: 'Asia', latitude: 39.9334, longitude: 32.8597, elevationMeters: 850},
     {id: 'baghdad', name: 'Baghdad', country: 'Iraq', continent: 'Asia', latitude: 33.3152, longitude: 44.3661, elevationMeters: 34},
     {id: 'baku', name: 'Baku', country: 'Azerbaijan', continent: 'Asia', latitude: 40.4093, longitude: 49.8671, elevationMeters: 0},
     {id: 'bangkok', name: 'Bangkok', country: 'Thailand', continent: 'Asia', latitude: 13.7563, longitude: 100.5018, elevationMeters: 2},
@@ -76,7 +77,7 @@ const RAW_CITY_PRESETS = [
     {id: 'tehran', name: 'Tehran', country: 'Iran', continent: 'Asia', latitude: 35.6892, longitude: 51.3890, elevationMeters: 1189},
     {id: 'tokyo', name: 'Tokyo', country: 'Japan', continent: 'Asia', latitude: 35.6762, longitude: 139.6503, elevationMeters: 40},
 
-    // Europe (28)
+    // Europe (29)
     {id: 'amsterdam', name: 'Amsterdam', country: 'Netherlands', continent: 'Europe', latitude: 52.3676, longitude: 4.9041, elevationMeters: 2},
     {id: 'athens', name: 'Athens', country: 'Greece', continent: 'Europe', latitude: 37.9838, longitude: 23.7275, elevationMeters: 70},
     {id: 'barcelona', name: 'Barcelona', country: 'Spain', continent: 'Europe', latitude: 41.3874, longitude: 2.1686, elevationMeters: 12},
@@ -88,6 +89,7 @@ const RAW_CITY_PRESETS = [
     {id: 'dublin', name: 'Dublin', country: 'Ireland', continent: 'Europe', latitude: 53.3498, longitude: -6.2603, elevationMeters: 20},
     {id: 'edinburgh', name: 'Edinburgh', country: 'United Kingdom', continent: 'Europe', latitude: 55.9533, longitude: -3.1883, elevationMeters: 47},
     {id: 'helsinki', name: 'Helsinki', country: 'Finland', continent: 'Europe', latitude: 60.1699, longitude: 24.9384, elevationMeters: 17},
+    {id: 'istanbul', name: 'Istanbul', country: 'Turkey', continent: 'Europe', latitude: 41.0082, longitude: 28.9784, elevationMeters: 40},
     {id: 'lisbon', name: 'Lisbon', country: 'Portugal', continent: 'Europe', latitude: 38.7223, longitude: -9.1393, elevationMeters: 2},
     {id: 'london', name: 'London', country: 'United Kingdom', continent: 'Europe', latitude: 51.5074, longitude: -0.1278, elevationMeters: 11},
     {id: 'madrid', name: 'Madrid', country: 'Spain', continent: 'Europe', latitude: 40.4168, longitude: -3.7038, elevationMeters: 667},

@@ -1757,6 +1757,15 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
                 `Global catalog must stay balanced without single-country bias (${country} has ${count})`
             );
         }
+
+        // Major countries including Turkey are treated neutrally with balanced representation
+        assert(ids.has('istanbul'), 'Expected Istanbul, Turkey in global catalog');
+        assert(ids.has('ankara'), 'Expected Ankara, Turkey in global catalog');
+        const turkeyCount = countries.get('Turkey') ?? 0;
+        assert(
+            turkeyCount >= 1 && turkeyCount <= 2,
+            `Expected Turkey to have balanced representation (1-2 cities), got ${turkeyCount}`
+        );
     });
 
     test('every city preset has unique coordinates and round-trips through findCityPresetByCoordinates', () => {
@@ -1845,6 +1854,8 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
 
         // Single-token city queries
         assert(searchCityPresets('tokyo').some(c => c.id === 'tokyo'), 'Search by city name (tokyo)');
+        assert(searchCityPresets('istanbul').some(c => c.id === 'istanbul'), 'Search by city name (istanbul)');
+        assert(searchCityPresets('ankara').some(c => c.id === 'ankara'), 'Search by city name (ankara)');
         assert(searchCityPresets('reykjavik').some(c => c.id === 'reykjavik'), 'Search by city name (reykjavik)');
         assert(searchCityPresets('ushuaia').some(c => c.id === 'ushuaia'), 'Search by city name (ushuaia)');
 
@@ -1858,6 +1869,9 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
 
         // Country queries
         assert(searchCityPresets('brazil').length >= 3, 'Search by country (brazil)');
+        assertEqual(searchCityPresets('turkey').length, 2, 'Search by country (turkey) returns balanced 2 cities');
+        assert(searchCityPresets('turkey').some(c => c.id === 'istanbul'), 'Search by country (turkey) includes istanbul');
+        assert(searchCityPresets('turkey').some(c => c.id === 'ankara'), 'Search by country (turkey) includes ankara');
         assert(searchCityPresets('saudi arabia').some(c => c.id === 'madinah'), 'Search by country (saudi arabia)');
         assert(searchCityPresets('new zealand').some(c => c.id === 'christchurch'), 'Search by country (new zealand)');
 
@@ -2074,6 +2088,10 @@ describe('Salah Extension: Offline Global City Presets & Consistent Onboarding',
             filter.set_search('La Paz');
             assertEqual(filteredModel.get_n_items(), 1, 'Filtering for La Paz must match 1 preset');
             assertEqual(filteredModel.get_item(0).get_string(), 'La Paz, Bolivia');
+
+            filter.set_search('Istanbul');
+            assertEqual(filteredModel.get_n_items(), 1, 'Filtering for Istanbul must match 1 preset');
+            assertEqual(filteredModel.get_item(0).get_string(), 'Istanbul, Turkey');
 
             filter.set_search('Australia');
             assertEqual(filteredModel.get_n_items(), 5, 'Filtering for Australia must match 5 presets');
