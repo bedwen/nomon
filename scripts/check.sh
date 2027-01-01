@@ -418,6 +418,13 @@ if [[ "${#SCAN_DIRS[@]}" -gt 0 ]]; then
             ERRORS=$((ERRORS + 1))
         fi
 
+        # Removed in GNOME 50/51: Clutter.Point / Vertex / Rect / Size (use actor.set_pivot_point(x, y) or Graphene types)
+        if grep -E '\bClutter\.(Point|Vertex|Rect|Size)\b' "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
+            echo "[ERROR] Removed Clutter geometry type detected ($rel). Use actor.set_pivot_point(x, y) or Graphene types:"
+            cat "$TMP_MATCHES"
+            ERRORS=$((ERRORS + 1))
+        fi
+
         # Layout-triggering .ease() properties (x, y, width, height) cause per-frame Clutter relayouts
         if find_layout_ease_calls "$TMP_STRIPPED" > "$TMP_MATCHES" 2>/dev/null; then
             echo "[ERROR] Layout-triggering .ease() property (x/y/width/height) detected ($rel). Use GPU-composited transforms instead:"

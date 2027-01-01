@@ -133,8 +133,8 @@ export class CommandPaletteView {
             reactive: true,
             can_focus: true,
             visible: false,
-            pivot_point: new Clutter.Point({x: 0.5, y: 0.15}),
         });
+        this._root.set_pivot_point(0.5, 0.15);
 
         // Search input row
         this._searchRow = new St.BoxLayout({

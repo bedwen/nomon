@@ -829,6 +829,8 @@ describe('Nomon Command — Manager Integration, Theme CSS, and Static/Lifecycle
         assert(viewSrc.includes('POPUP_CHROME_OPTIONS'), 'CommandPaletteView must use POPUP_CHROME_OPTIONS (affectsStruts: false)');
         assert(viewSrc.includes('animatePopupOpen') && viewSrc.includes('animatePopupClose'), 'CommandPaletteView must use GPU-only popup animations');
         assert(!viewSrc.includes('vertical: true'), 'CommandPaletteView must use Clutter.Orientation.VERTICAL');
+        assert(!/\bClutter\.(?:Point|Vertex|Rect|Size)\b/.test(viewSrc), 'CommandPaletteView must not use removed Clutter geometry constructors');
+        assert(viewSrc.includes('this._root.set_pivot_point(0.5, 0.15)'), 'CommandPaletteView must set root pivot point via set_pivot_point(0.5, 0.15)');
         assert(!/from\s+['"]\.\.\/services\//.test(viewSrc), 'CommandPaletteView must not import from ../services/');
         assert(viewSrc.includes("accessible_name: 'Nomon Command Palette'"), 'CommandPaletteView root must set accessible_name');
         assert(viewSrc.includes("accessible_name: 'Command search'"), 'CommandPaletteView search entry must set accessible_name');
