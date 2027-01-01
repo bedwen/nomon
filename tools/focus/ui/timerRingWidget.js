@@ -7,6 +7,7 @@
 
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {setAccessibleLabel} from '../../../shared/gtkA11y.js';
 import {
     FOCUS_PHASES,
     FOCUS_STATUS,
@@ -56,6 +57,24 @@ export function drawTabularTime(cr, cx, cy, timeText) {
     }
 }
 
+/**
+ * Formats a concise accessible summary of the current timer ring state.
+ *
+ * @param {object|null|undefined} state
+ * @returns {string}
+ */
+export function formatTimerRingAccessibleLabel(state) {
+    const phaseLabel = getPhaseLabel(state?.phase);
+    const statusLabel = state?.status === FOCUS_STATUS.RUNNING
+        ? 'Running'
+        : (state?.status === FOCUS_STATUS.PAUSED ? 'Paused' : 'Ready');
+    const total = Math.max(1, state?.totalSec || 1);
+    const remaining = Math.max(0, Math.min(total, state?.remainingSec ?? 0));
+    const timeText = formatTimeRemaining(remaining);
+    const tag = (state?.tag || 'Deep Work').trim() || 'Deep Work';
+    return `${phaseLabel}, ${statusLabel}, ${timeText} remaining, ${tag}`;
+}
+
 export class TimerRingWidget {
     constructor(themeState = null) {
         this._palette = getTimerRingPalette(themeState);
@@ -72,7 +91,9 @@ export class TimerRingWidget {
             content_height: 240,
             halign: Gtk.Align.CENTER,
             valign: Gtk.Align.CENTER,
+            accessible_role: Gtk.AccessibleRole.STATUS,
         });
+        setAccessibleLabel(this.widget, formatTimerRingAccessibleLabel(this._state));
 
         this.widget.set_draw_func((_area, cr, width, height) => {
             this._draw(cr, width, height);
@@ -88,6 +109,7 @@ export class TimerRingWidget {
         if (!state)
             return;
         this._state = {...this._state, ...state};
+        setAccessibleLabel(this.widget, formatTimerRingAccessibleLabel(this._state));
         this.widget.queue_draw();
     }
 

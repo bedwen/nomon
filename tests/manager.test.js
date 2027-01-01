@@ -2548,6 +2548,18 @@ describe('Nomon Manager - Polish (Light/HC Palettes, Narrow Nav & Shortcuts, Bus
             ['island@nomon.local', {row: islandRow}],
             ['file@nomon.local', {row: fileRow}],
         ]);
+        const mockRoot = {};
+        win._detailEnableSwitch = {
+            active: false,
+            state: false,
+            sensitive: true,
+            visible: true,
+            get_root: () => mockRoot,
+            get_parent: () => mockRoot,
+            grab_focus() {
+                focusedWidget = this;
+            },
+        };
         win._enableSwitchRow.grab_focus = () => {
             focusedWidget = win._enableSwitchRow;
         };
@@ -2564,10 +2576,10 @@ describe('Nomon Manager - Polish (Light/HC Palettes, Narrow Nav & Shortcuts, Bus
         assertEqual(win._splitView.show_content, false);
         assertDeepEqual(selectedCalls, ['file@nomon.local']);
 
-        // Pressing Enter / clicking row-activated opens detail pane and moves focus to detail
+        // Pressing Enter / clicking row-activated opens detail pane and moves focus to live narrow detail switch
         win._handleSidebarRowActivate(fileRow);
         assertEqual(win._splitView.show_content, true);
-        assertEqual(focusedWidget, win._enableSwitchRow);
+        assertEqual(focusedWidget, win._detailEnableSwitch);
 
         // Escape / Alt+Left back shortcut returns to sidebar and restores focus to selected row
         assertEqual(win._handleShortcutAction('back'), true);
@@ -2621,25 +2633,35 @@ describe('Nomon Manager - Polish (Light/HC Palettes, Narrow Nav & Shortcuts, Bus
         win.setTogglePending(ext.uuid, false);
         assertEqual(mockWindow.get_focus(), otherButton);
 
-        // 3. Detail switch row focus preservation
+        // 3. Narrow detail switch focus preservation (targets live _detailEnableSwitch, not off-tree _enableSwitchRow)
         const detailEnv = createMockWindowForDetailActions();
         let detailFocus = null;
+        const detailRoot = {};
         detailEnv.win._window = {get_focus: () => detailFocus};
-        detailEnv.win._enableSwitchRow.get_parent = () => null;
-        detailEnv.win._enableSwitchRow.grab_focus = () => {
-            detailFocus = detailEnv.win._enableSwitchRow;
+        detailEnv.win._detailEnableSwitch = {
+            active: false,
+            state: false,
+            sensitive: true,
+            visible: true,
+            get_root: () => detailRoot,
+            get_parent: () => detailRoot,
+            grab_focus() {
+                detailFocus = this;
+            },
         };
         detailEnv.win._extensions = [ext];
         detailEnv.win._selectedUuid = ext.uuid;
         detailEnv.win._syncSelectedDetail();
 
-        detailFocus = detailEnv.win._enableSwitchRow;
+        detailFocus = detailEnv.win._detailEnableSwitch;
         detailEnv.win.setTogglePending(ext.uuid, true, true);
+        assertEqual(detailEnv.win._detailEnableSwitch.sensitive, false);
         assertEqual(detailEnv.win._enableSwitchRow.sensitive, false);
         detailFocus = null;
         detailEnv.win.setTogglePending(ext.uuid, false);
+        assertEqual(detailEnv.win._detailEnableSwitch.sensitive, true);
         assertEqual(detailEnv.win._enableSwitchRow.sensitive, true);
-        assertEqual(detailFocus, detailEnv.win._enableSwitchRow);
+        assertEqual(detailFocus, detailEnv.win._detailEnableSwitch);
 
         detailEnv.tracker.dispose();
         tracker.dispose();

@@ -5,9 +5,10 @@
  * accessibility, and widget-tree helpers for Nomon Manager UI modules.
  */
 
-import Gtk from 'gi://Gtk?version=4.0';
-
+import {setButtonAccessibleLabel} from '../../../shared/gtkA11y.js';
 import {formatManagerDisplayName, shouldShowStatusPill} from '../logic/extensionModel.js';
+
+export {setButtonAccessibleLabel};
 
 export const PILL_TONE_CLASSES = [
     'nomon-manager-pill-error',
@@ -99,22 +100,6 @@ export function applyStatusPill(label, status) {
 
     setLabelIfChanged(label, status.label);
     applyToneClass(label, `nomon-manager-pill-${status.tone}`);
-}
-
-/**
- * Sets both tooltip text and accessible label property on a GTK 4 button.
- *
- * @param {Gtk.Button|null|undefined} button
- * @param {string|null|undefined} labelText
- * @param {string|null|undefined} [tooltipText=labelText]
- */
-export function setButtonAccessibleLabel(button, labelText, tooltipText = labelText) {
-    if (!button || !labelText)
-        return;
-    if (tooltipText && typeof button.set_tooltip_text === 'function')
-        button.set_tooltip_text(tooltipText);
-    if (typeof button.update_property === 'function' && Gtk.AccessibleProperty?.LABEL !== undefined)
-        button.update_property([Gtk.AccessibleProperty.LABEL], [labelText]);
 }
 
 /**

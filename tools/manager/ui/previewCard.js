@@ -9,6 +9,7 @@ import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {resolveThemeState} from '../../../shared/designTokens.js';
+import {setAccessibleLabel} from '../../../shared/gtkA11y.js';
 import {formatManagerDisplayName} from '../logic/extensionModel.js';
 
 function resolveInitialTheme(themeState) {
@@ -43,6 +44,7 @@ export class PreviewCard {
             content_height: 224,
             accessible_role: Gtk.AccessibleRole.IMG,
         });
+        setAccessibleLabel(this._drawingArea, 'Desktop preview');
 
         this._drawingArea.set_draw_func((_area, cr, width, height) => {
             const uuid = this._extension?.uuid ?? null;
@@ -99,6 +101,7 @@ export class PreviewCard {
         if (nextTooltip !== this._lastTooltip) {
             this._lastTooltip = nextTooltip;
             this._drawingArea.set_tooltip_text(nextTooltip);
+            setAccessibleLabel(this._drawingArea, nextTooltip);
         }
 
         if (nextRenderKey !== this._lastRenderKey) {

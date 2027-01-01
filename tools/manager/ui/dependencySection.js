@@ -9,7 +9,7 @@ import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {getDependenciesForExtension} from '../../../shared/packageUpdatesLogic.js';
-import {applyToneClass, setLabelIfChanged} from './uiHelpers.js';
+import {applyToneClass, setButtonAccessibleLabel, setLabelIfChanged} from './uiHelpers.js';
 
 /**
  * Builds the CLI Dependencies & Security Updates PreferencesGroup and its header buttons.
@@ -45,6 +45,7 @@ export function buildDependencySection({
         visible: false,
         css_classes: ['suggested-action', 'nomon-manager-action-btn'],
     });
+    setButtonAccessibleLabel(updatesBtn, 'Open Software Updates', 'Open system software updates');
     tracker.connect(updatesBtn, 'clicked', () => {
         onOpenSoftwareUpdates?.();
     });
@@ -56,6 +57,11 @@ export function buildDependencySection({
         tooltip_text: 'Re-check local package cache for CLI tool updates',
         css_classes: ['flat'],
     });
+    setButtonAccessibleLabel(
+        refreshBtn,
+        'Refresh CLI dependencies',
+        'Re-check local package cache for CLI tool updates'
+    );
     tracker.connect(refreshBtn, 'clicked', () => {
         const ext = getSelectedExtension();
         if (ext)

@@ -335,6 +335,7 @@ export function buildControlsSection({
         valign: Gtk.Align.CENTER,
         css_classes: ['nomon-manager-action-btn'],
     });
+    setButtonAccessibleLabel(openPrefsBtn, 'Open Preferences', 'Open extension preferences');
     tracker.connect(openPrefsBtn, 'clicked', () => {
         const ext = getSelectedExtension();
         if (ext)
@@ -454,10 +455,16 @@ export function syncControlsSection(widgets, ext, {
         setSuppressDetailSwitch(false);
     }
 
+    const displayName = getExtensionDisplayName(ext);
     const prefsState = resolvePrefsAvailability(ext, {shellConnected});
     const prefsSensitive = prefsState.sensitive && !isUninstalling;
     widgets.prefsRow.subtitle = prefsState.subtitle;
     widgets.prefsRow.sensitive = prefsSensitive;
+    setButtonAccessibleLabel(
+        widgets.openPrefsBtn,
+        displayName ? `Open Preferences for ${displayName}` : 'Open Preferences',
+        prefsState.subtitle
+    );
     syncButtonState(widgets.openPrefsBtn, {
         busy: isOpeningPrefs,
         loadingLabel: isOpeningPrefs ? busyActions.get('prefs') : null,
@@ -477,7 +484,6 @@ export function syncControlsSection(widgets, ext, {
     }
 
     if (widgets.resetSettingsRow && widgets.resetSettingsBtn) {
-        const displayName = getExtensionDisplayName(ext);
         const isResetting = Boolean(busyActions?.has('resetSettings'));
         const resetState = resolveResetSettingsAvailability(ext);
         const resetSensitive = resetState.sensitive && !isPackageBusy && !isResetting;

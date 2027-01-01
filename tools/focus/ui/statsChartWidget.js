@@ -7,6 +7,7 @@
 
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {setAccessibleLabel} from '../../../shared/gtkA11y.js';
 import {buildChartDataset, formatDurationShort} from '../logic/focusChartLogic.js';
 import {getStatsChartPalette} from '../logic/focusThemeLogic.js';
 
@@ -22,6 +23,26 @@ function roundedTopBar(cr, x, y, width, height, radius) {
     cr.closePath();
 }
 
+/**
+ * Formats a concise accessible summary of the daily or weekly focus chart dataset.
+ *
+ * @param {object|null|undefined} dataset
+ * @param {'daily'|'weekly'} [granularity='daily']
+ * @returns {string}
+ */
+export function formatStatsChartAccessibleLabel(dataset, granularity = 'daily') {
+    const period = granularity === 'weekly' ? 'Weekly' : 'Daily';
+    const bars = Array.isArray(dataset?.bars) ? dataset.bars : [];
+    const totalSec = bars.reduce((sum, bar) => sum + (bar?.totalSec || 0), 0);
+    const activeCount = bars.filter(bar => (bar?.totalSec || 0) > 0).length;
+    const unit = granularity === 'weekly'
+        ? (activeCount === 1 ? 'week' : 'weeks')
+        : (activeCount === 1 ? 'day' : 'days');
+    if (totalSec <= 0)
+        return `${period} focus history chart: no focus sessions recorded`;
+    return `${period} focus history chart: ${formatDurationShort(totalSec)} total across ${activeCount} active ${unit}`;
+}
+
 export class StatsChartWidget {
     constructor(themeState = null) {
         this._palette = getStatsChartPalette(themeState);
@@ -30,7 +51,9 @@ export class StatsChartWidget {
         this.widget = new Gtk.DrawingArea({
             content_height: 190,
             hexpand: true,
+            accessible_role: Gtk.AccessibleRole.IMG,
         });
+        setAccessibleLabel(this.widget, formatStatsChartAccessibleLabel(this._dataset, 'daily'));
         this.widget.set_draw_func((_area, cr, width, height) => {
             this._draw(cr, width, height);
         });
@@ -43,6 +66,7 @@ export class StatsChartWidget {
 
     update(sessions, granularity = 'daily') {
         this._dataset = buildChartDataset(sessions, granularity);
+        setAccessibleLabel(this.widget, formatStatsChartAccessibleLabel(this._dataset, granularity));
         this.widget.queue_draw();
     }
 
