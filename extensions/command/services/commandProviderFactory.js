@@ -118,6 +118,7 @@ export function createCommandProviderRegistry({
                     subtitle: `${win.appName} · Workspace ${win.workspaceIndex}`,
                     iconName: 'focus-windows-symbolic',
                     app: win.app,
+                    appId: win.app?.get_id?.() ?? null,
                     badge: 'Window',
                     score: parsed.term ? score : 220,
                     execute: () => {
@@ -156,6 +157,7 @@ export function createCommandProviderRegistry({
                     subtitle: entry.description || 'Launch application',
                     iconName: 'application-x-executable-symbolic',
                     app: entry.app,
+                    appId: entry.id,
                     badge: 'App',
                     score: parsed.term ? score : 120,
                     execute: () => {

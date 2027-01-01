@@ -19,6 +19,7 @@ import {normalizeExecutionResult} from '../logic/providerRegistryLogic.js';
 import {CommandPaletteView} from './commandPaletteView.js';
 
 const QUERY_DEBOUNCE_MS = 35;
+const INITIAL_QUERY_PREPARE_TIMEOUT_MS = 60;
 const AUTO_CLOSE_FEEDBACK_MS = 650;
 
 export class CommandController {
@@ -34,24 +35,32 @@ export class CommandController {
         this._tracker = tracker;
         this._deps = deps;
         this._query = '';
+        this._lastCompletedQuery = null;
         this._queryGeneration = 0;
         this._executeGeneration = 0;
+        this._activateGeneration = 0;
+        this._openGeneration = 0;
+        this._queryTimerId = 0;
+        this._prepareTimerId = 0;
         this._autoCloseTimerId = 0;
+        this._inFlightQueryPromise = null;
+        this._inFlightQueryText = null;
+        this._isOpening = false;
         this._activeCategories = null;
-
-        this._scheduleQuery = this._tracker.debounce(QUERY_DEBOUNCE_MS, () => {
-            this._runQuery().catch(() => {});
-        });
 
         this._view = new CommandPaletteView(tracker, {
             onQueryChanged: query => {
                 this._clearAutoCloseTimer();
+                this._activateGeneration += 1;
                 this._view.clearStatus();
                 this._query = query ?? '';
                 this._scheduleQuery();
             },
             onExecuteItem: item => {
                 this._executeItem(item);
+            },
+            onActivate: currentEntryText => {
+                this._handleActivate(currentEntryText).catch(() => {});
             },
             onDismiss: () => this.close(),
         });
@@ -73,9 +82,17 @@ export class CommandController {
 
         this._tracker.addCleanup(() => {
             this._clearAutoCloseTimer();
+            this._cancelScheduledQuery();
+            this._clearPrepareTimer();
             this._queryGeneration += 1;
             this._executeGeneration += 1;
+            this._activateGeneration += 1;
+            this._openGeneration += 1;
+            this._isOpening = false;
+            this._inFlightQueryPromise = null;
+            this._inFlightQueryText = null;
             this._query = '';
+            this._lastCompletedQuery = null;
             this._activeCategories = null;
         });
     }
@@ -87,8 +104,33 @@ export class CommandController {
         }
     }
 
+    _cancelScheduledQuery() {
+        if (this._queryTimerId) {
+            this._tracker.removeSource(this._queryTimerId);
+            this._queryTimerId = 0;
+        }
+    }
+
+    _clearPrepareTimer() {
+        if (this._prepareTimerId) {
+            this._tracker.removeSource(this._prepareTimerId);
+            this._prepareTimerId = 0;
+        }
+    }
+
+    _scheduleQuery() {
+        this._cancelScheduledQuery();
+        if (this._tracker.disposed)
+            return;
+        this._queryTimerId = this._tracker.timeout(QUERY_DEBOUNCE_MS, () => {
+            this._queryTimerId = 0;
+            this._runQuery().catch(() => {});
+            return false;
+        });
+    }
+
     get isOpen() {
-        return this._view.isVisible;
+        return this._view.isVisible || this._isOpening;
     }
 
     applyAppearance() {
@@ -120,6 +162,12 @@ export class CommandController {
             return;
 
         this._clearAutoCloseTimer();
+        this._cancelScheduledQuery();
+        this._clearPrepareTimer();
+        const openGen = ++this._openGeneration;
+        this._activateGeneration += 1;
+        this._isOpening = true;
+
         this.applyAppearance();
         this._activeCategories = Array.isArray(this._deps.getActiveCategories?.())
             ? this._deps.getActiveCategories()
@@ -127,6 +175,7 @@ export class CommandController {
         this._view.setAvailableCategories(this._activeCategories);
         this._view.clearStatus();
         this._query = '';
+        this._lastCompletedQuery = null;
         this._view.clearQuery();
         this._view.setActiveCategory(null);
 
@@ -137,20 +186,84 @@ export class CommandController {
             Mtk,
         });
 
-        this._view.open(workArea);
-        this._modal.acquire();
-        this._runQuery().catch(() => {});
+        let settled = false;
+        const finishOpen = () => {
+            if (settled)
+                return;
+            settled = true;
+            this._clearPrepareTimer();
+            if (this._tracker.disposed || openGen !== this._openGeneration) {
+                this._isOpening = false;
+                return;
+            }
+            this._isOpening = false;
+            this._view.open(workArea);
+            this._modal.acquire();
+        };
+
+        const initialQuery = this._runQuery().catch(() => false);
+        this._prepareTimerId = this._tracker.timeout(INITIAL_QUERY_PREPARE_TIMEOUT_MS, () => {
+            this._prepareTimerId = 0;
+            finishOpen();
+            return false;
+        });
+        initialQuery.then(() => finishOpen(), () => finishOpen());
     }
 
     close() {
         this._clearAutoCloseTimer();
-        if (!this.isOpen && !this._modal.isActive)
-            return;
+        this._cancelScheduledQuery();
+        this._clearPrepareTimer();
+        const wasOpening = this._isOpening;
+        this._isOpening = false;
+        this._openGeneration += 1;
         this._queryGeneration += 1;
         this._executeGeneration += 1;
+        this._activateGeneration += 1;
+        this._inFlightQueryPromise = null;
+        this._inFlightQueryText = null;
+        this._lastCompletedQuery = null;
+
+        if (!this._view.isVisible && !this._modal.isActive && !wasOpening)
+            return;
+
         this._view.clearStatus();
         this._modal.release();
         this._view.close();
+    }
+
+    async _handleActivate(currentEntryText) {
+        if (this._tracker.disposed || !this.isOpen)
+            return;
+
+        const activateGen = ++this._activateGeneration;
+        const latestQuery = typeof currentEntryText === 'string' ? currentEntryText : this._query;
+        const hasPendingDebounce = this._queryTimerId !== 0;
+        const queryChanged = latestQuery !== this._lastCompletedQuery;
+        const hasInFlight = this._inFlightQueryPromise !== null;
+
+        if (hasPendingDebounce || queryChanged || hasInFlight) {
+            this._cancelScheduledQuery();
+            this._query = latestQuery;
+
+            const completed = (!hasPendingDebounce && !queryChanged && hasInFlight &&
+                this._inFlightQueryText === latestQuery)
+                ? await this._inFlightQueryPromise
+                : await this._runQuery();
+
+            if (!completed || this._tracker.disposed || !this.isOpen ||
+                activateGen !== this._activateGeneration)
+                return;
+
+            const freshItem = this._view.getSelectedItem();
+            if (freshItem)
+                await this._executeItem(freshItem);
+            return;
+        }
+
+        const selected = this._view.getSelectedItem();
+        if (selected)
+            await this._executeItem(selected);
     }
 
     async _executeItem(item) {
@@ -198,22 +311,39 @@ export class CommandController {
         this.close();
     }
 
-    async _runQuery() {
+    _runQuery() {
         if (this._tracker.disposed || !this.isOpen)
-            return;
+            return Promise.resolve(false);
 
         const generation = ++this._queryGeneration;
         const activeQuery = this._query;
+        this._inFlightQueryText = activeQuery;
 
-        const response = await this._deps.onQuery?.(activeQuery);
-        if (this._tracker.disposed || !this.isOpen || generation !== this._queryGeneration)
-            return;
+        const promise = (async () => {
+            try {
+                const response = await this._deps.onQuery?.(activeQuery);
+                if (this._tracker.disposed || !this.isOpen || generation !== this._queryGeneration)
+                    return false;
 
-        this._view.setActiveCategory(response?.parsed?.category ?? null);
-        this._view.setResults(response?.results ?? [], {
-            query: activeQuery,
-            parsed: response?.parsed ?? null,
-            activeCategories: this._activeCategories,
-        });
+                this._lastCompletedQuery = activeQuery;
+                this._view.setActiveCategory(response?.parsed?.category ?? null);
+                this._view.setResults(response?.results ?? [], {
+                    query: activeQuery,
+                    parsed: response?.parsed ?? null,
+                    activeCategories: this._activeCategories,
+                });
+                return true;
+            } catch {
+                return false;
+            } finally {
+                if (this._inFlightQueryPromise === promise) {
+                    this._inFlightQueryPromise = null;
+                    this._inFlightQueryText = null;
+                }
+            }
+        })();
+
+        this._inFlightQueryPromise = promise;
+        return promise;
     }
 }

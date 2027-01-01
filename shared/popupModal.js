@@ -310,15 +310,25 @@ export function animatePopupOpen(
  * @param {number} [options.duration=120]
  * @param {number|null} [options.mode=null]
  * @param {() => boolean} [options.isVisible]
+ * @param {(() => void)|null} [options.onComplete=null]
  */
 export function animatePopupClose(
     actor,
-    {St = null, Clutter = null, closeScale = 0.90, duration = 120, mode = null, isVisible = null} = {}
+    {St = null, Clutter = null, closeScale = 0.90, duration = 120, mode = null, isVisible = null, onComplete = null} = {}
 ) {
     if (!actor)
         return;
 
     actor.remove_all_transitions?.();
+
+    const finish = () => {
+        const stillVisible = typeof isVisible === 'function' ? Boolean(isVisible()) : false;
+        if (!stillVisible && actor) {
+            actor.hide?.();
+            if (typeof onComplete === 'function')
+                onComplete();
+        }
+    };
 
     if (areAnimationsEnabled(St) && typeof actor.ease === 'function') {
         actor.ease({
@@ -327,16 +337,12 @@ export function animatePopupClose(
             scale_y: closeScale,
             duration,
             mode: mode ?? Clutter?.AnimationMode?.EASE_OUT_QUAD,
-            onComplete: () => {
-                const stillVisible = typeof isVisible === 'function' ? Boolean(isVisible()) : false;
-                if (!stillVisible && actor)
-                    actor.hide?.();
-            },
+            onComplete: finish,
         });
     } else {
         actor.opacity = 0;
         actor.set_scale?.(1, 1);
-        actor.hide?.();
+        finish();
     }
 }
 
