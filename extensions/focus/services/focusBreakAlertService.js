@@ -70,7 +70,7 @@ export class FocusBreakAlertService {
         try {
             return normalizeBreakAlertMode(this._settings?.get_string('break-alert-mode'));
         } catch {
-            return 'overlay';
+            return 'banner';
         }
     }
 
@@ -87,7 +87,7 @@ export class FocusBreakAlertService {
 
     _emitPresentation() {
         if (this._disposed)
-            return;
+            return {visible: false, mode: this._getBreakAlertMode(), suppressedReason: 'inactive'};
 
         const presentation = resolveBreakAlertPresentation({
             alertState: this._alertState,
@@ -101,11 +101,12 @@ export class FocusBreakAlertService {
             breakPhase: this._alertState.breakPhase,
             timerState: this._timerState,
         });
+        return presentation;
     }
 
     onPhaseFinished(info) {
         if (this._disposed || !info)
-            return;
+            return {visible: false, mode: this._getBreakAlertMode(), suppressedReason: 'inactive'};
 
         if (info.state)
             this._timerState = info.state;
@@ -116,14 +117,18 @@ export class FocusBreakAlertService {
             nextPhase: info.nextPhase,
             breakAlertMode: mode,
         })) {
-            return;
+            return {
+                visible: false,
+                mode,
+                suppressedReason: mode === 'none' ? 'none' : 'inactive',
+            };
         }
 
         this._cancelSnoozeTimer();
         this._alertState = activateBreakAlert(this._alertState, {
             breakPhase: info.nextPhase,
         });
-        this._emitPresentation();
+        return this._emitPresentation();
     }
 
     updateTimerState(timerState) {

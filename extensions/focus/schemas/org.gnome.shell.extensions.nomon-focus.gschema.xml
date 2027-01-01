@@ -85,7 +85,7 @@
     </key>
 
     <key name="break-alert-mode" enum="org.gnome.shell.extensions.nomon-focus.BreakAlertMode">
-      <default>'overlay'</default>
+      <default>'banner'</default>
       <summary>Break Alert Style</summary>
       <description>Choose how break alerts appear when a focus session finishes: full-screen overlay, compact banner, or off.</description>
     </key>

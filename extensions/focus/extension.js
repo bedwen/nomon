@@ -257,16 +257,24 @@ export default class NomonFocusExtension extends Extension {
             },
             onPhaseFinished: info => {
                 const locked = lockscreenService?.isLocked() ?? false;
-                feedbackService.notifyPhaseFinished(info, {locked});
-                breakAlertService?.onPhaseFinished(info);
+                const presentation = breakAlertService?.onPhaseFinished(info);
+                const suppressNotification = Boolean(presentation?.visible);
+                feedbackService.notifyPhaseFinished(info, {locked, suppressNotification});
             },
         });
+
+        const openCompanionApp = () => {
+            const opened = appLauncher.open();
+            if (!opened)
+                feedbackService.notifyAppUnavailable();
+            return opened;
+        };
 
         capsuleView = new FocusCapsuleView(this._tracker, this._settings, {
             onToggle: () => timerService.toggle(),
             onSkip: () => timerService.skip(),
             onExtend: deltaSec => timerService.extend(deltaSec),
-            onOpenApp: () => appLauncher.open(),
+            onOpenApp: () => openCompanionApp(),
             onToggleSound: () => {
                 const current = this._settings.get_boolean('sound-enabled');
                 timerService.setSoundEnabled(!current);
@@ -351,7 +359,7 @@ export default class NomonFocusExtension extends Extension {
             onSetTag: tag => timerService.setTag(tag),
             onSetPhase: phase => timerService.setPhase(phase),
             onSetSoundEnabled: enabled => timerService.setSoundEnabled(enabled),
-            onOpenApp: () => appLauncher.open(),
+            onOpenApp: () => openCompanionApp(),
             onHostAnchor: anchor => hostMonitor.setHostAnchor(anchor),
         });
     }

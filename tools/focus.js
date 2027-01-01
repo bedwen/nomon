@@ -38,11 +38,21 @@ import {
 import {AmbientAudioService} from './focus/services/ambientAudioService.js';
 import {FocusDbusClient} from './focus/services/focusDbusClient.js';
 import {FocusSessionFileService} from './focus/services/focusSessionFileService.js';
+import {FocusTagStoreService} from './focus/services/focusTagStoreService.js';
 import {LocalFocusTimerService} from './focus/services/localFocusTimerService.js';
 import {querySalahStateJson} from './focus/services/salahFocusBridgeClient.js';
 import {NomonFocusWindow} from './focus/ui/focusWindow.js';
 
 const FOCUS_SETTINGS_SCHEMA = 'org.gnome.shell.extensions.nomon-focus';
+
+function resolveRepoRootDir() {
+    try {
+        const [selfFile] = GLib.filename_from_uri(import.meta.url);
+        return selfFile ? GLib.path_get_dirname(GLib.path_get_dirname(selfFile)) : null;
+    } catch {
+        return null;
+    }
+}
 
 function loadFocusSettings() {
     try {
@@ -101,12 +111,15 @@ export class NomonFocusApp {
         this._dbus = null;
         this._localTimer = null;
         this._sessionStore = null;
+        this._tagStore = null;
         this._audio = null;
         this._settings = null;
         this._soundEnabled = false;
         this._dailyGoalSessions = DEFAULT_DAILY_GOAL_SESSIONS;
         this._lastGoalNotifiedDateKey = null;
         this._currentTimerStatus = FOCUS_STATUS.IDLE;
+        this._holdingLocalTimer = false;
+        this._lastDbusState = null;
         this._reloadCancellable = null;
         this._reloadCoalesceId = 0;
 
@@ -172,8 +185,11 @@ export class NomonFocusApp {
                     window.dismissTagPopover();
                     return true;
                 }
-                window.close();
-                return true;
+                if (window.getActiveTab?.() === 'stats') {
+                    window.setActiveTab('timer');
+                    return true;
+                }
+                return false;
             }
 
             if (keyval === Gdk.KEY_space) {
@@ -193,8 +209,84 @@ export class NomonFocusApp {
         gtkWin.add_controller(keyController);
     }
 
+    _isUsingDbus() {
+        return Boolean(this._dbus?.isConnected) && !this._holdingLocalTimer;
+    }
+
     get _activeTimer() {
-        return this._dbus?.isConnected ? this._dbus : this._localTimer;
+        return this._isUsingDbus() ? this._dbus : this._localTimer;
+    }
+
+    _runDbusAction(actionLabel, callFn) {
+        return Promise.resolve()
+            .then(() => callFn())
+            .then(result => {
+                if (result === false && !this._tracker?.disposed)
+                    this._window?.showToast(`Failed to ${actionLabel} on Shell timer`);
+                return result;
+            })
+            .catch(() => {
+                if (!this._tracker?.disposed)
+                    this._window?.showToast(`Failed to ${actionLabel} on Shell timer`);
+                return false;
+            });
+    }
+
+    _invokeTimerAction(actionLabel, callFn) {
+        if (this._isUsingDbus())
+            return this._runDbusAction(actionLabel, callFn);
+        try {
+            return callFn();
+        } catch {
+            return false;
+        }
+    }
+
+    _syncHeaderStatus() {
+        if (!this._window)
+            return;
+        if (this._isUsingDbus())
+            this._window.setSyncStatus('synced');
+        else if (this._dbus?.isConnected && this._holdingLocalTimer)
+            this._window.setSyncStatus('pending');
+        else
+            this._window.setSyncStatus('local');
+    }
+
+    _switchToShellTimer() {
+        if (!this._dbus?.isConnected) {
+            this._holdingLocalTimer = false;
+            this._window?.setHandoffBannerVisible(false);
+            this._syncHeaderStatus();
+            return;
+        }
+
+        this._holdingLocalTimer = false;
+        this._window?.setHandoffBannerVisible(false);
+        if (this._localTimer?.getState().status !== FOCUS_STATUS.IDLE)
+            this._localTimer?.stop();
+        this._syncHeaderStatus();
+
+        if (this._lastDbusState) {
+            this._currentTimerStatus = this._lastDbusState.status ?? FOCUS_STATUS.IDLE;
+            this._window?.updateTimerState(this._lastDbusState);
+        } else {
+            this._runDbusAction('sync state', () => this._dbus.getState().then(state => {
+                if (!state)
+                    return false;
+                this._lastDbusState = state;
+                if (this._isUsingDbus() && !this._tracker?.disposed) {
+                    this._currentTimerStatus = state.status ?? FOCUS_STATUS.IDLE;
+                    this._window?.updateTimerState(state);
+                }
+                return true;
+            }));
+        }
+    }
+
+    _keepLocalTimer() {
+        this._window?.setHandoffBannerVisible(false);
+        this._syncHeaderStatus();
     }
 
     _readSalahAwareSettings() {
@@ -241,8 +333,8 @@ export class NomonFocusApp {
     _acceptPrayerSuggestion(minutes, tag) {
         if (!Number.isFinite(minutes) || minutes <= 0)
             return;
-        if (this._dbus?.isConnected) {
-            this._dbus.startWithDurationMinutes(minutes, tag);
+        if (this._isUsingDbus()) {
+            this._runDbusAction('start timer', () => this._dbus.startWithDurationMinutes(minutes, tag));
         } else if (this._localTimer) {
             this._localTimer.startWithDurationMinutes(minutes, tag);
         }
@@ -264,35 +356,37 @@ export class NomonFocusApp {
                         this._window?.showPrayerSuggestion?.(suggestion);
                     } else {
                         this._window?.hidePrayerSuggestion?.();
-                        if (this._dbus?.isConnected)
-                            this._dbus.start(tag);
+                        if (this._isUsingDbus())
+                            this._runDbusAction('start timer', () => this._dbus.start(tag));
                         else
                             this._localTimer?.start(tag);
                     }
                 }).catch(() => {
-                    if (this._dbus?.isConnected)
-                        this._dbus.start(tag);
+                    if (this._isUsingDbus())
+                        this._runDbusAction('start timer', () => this._dbus.start(tag));
                     else
                         this._localTimer?.start(tag);
                 });
                 return;
             }
             this._window?.hidePrayerSuggestion?.();
-            if (this._dbus?.isConnected)
-                this._dbus.start(tag);
+            if (this._isUsingDbus())
+                this._runDbusAction('start timer', () => this._dbus.start(tag));
             else
                 this._localTimer?.start(tag);
         };
 
-        if (this._dbus?.isConnected) {
-            this._dbus.getState().then(state => {
-                if (state?.status === FOCUS_STATUS.RUNNING) {
+        if (this._isUsingDbus()) {
+            this._runDbusAction('toggle timer', () => this._dbus.getState().then(state => {
+                if (!state)
+                    return false;
+                if (state.status === FOCUS_STATUS.RUNNING) {
                     this._window?.hidePrayerSuggestion?.();
                     return this._dbus.pause();
                 }
                 startWithPrayerCheck(state);
                 return true;
-            }).catch(() => {});
+            }));
         } else if (this._localTimer) {
             const local = this._localTimer.getState();
             if (local.status === FOCUS_STATUS.RUNNING) {
@@ -384,11 +478,20 @@ export class NomonFocusApp {
         this._sessionStore = new FocusSessionFileService(this._tracker, {
             onChanged: () => this._reloadSessions(),
         });
+        this._tagStore = new FocusTagStoreService(this._tracker);
 
         this._localTimer = new LocalFocusTimerService(this._tracker, {
             config: this._readLocalTimerConfig(),
             onStateChanged: state => {
-                if (!this._dbus?.isConnected) {
+                if (!this._isUsingDbus()) {
+                    if (
+                        this._holdingLocalTimer &&
+                        this._dbus?.isConnected &&
+                        state?.status === FOCUS_STATUS.IDLE
+                    ) {
+                        this._switchToShellTimer();
+                        return;
+                    }
                     this._currentTimerStatus = state?.status ?? FOCUS_STATUS.IDLE;
                     this._window?.updateTimerState(state);
                 }
@@ -397,7 +500,7 @@ export class NomonFocusApp {
                 this._sessionStore?.recordSession(session).then(updated => {
                     if (Array.isArray(updated) && updated.length > 0) {
                         this._window?.updateSessions(updated);
-                        if (!this._dbus?.isConnected && session?.phase === FOCUS_PHASES.FOCUS) {
+                        if (!this._isUsingDbus() && session?.phase === FOCUS_PHASES.FOCUS) {
                             const nowDate = session?.endedAt ? new Date(session.endedAt) : new Date();
                             const todayDateKey = toLocalDateKey(nowDate);
                             const todaySessions = computeFocusStats(updated, nowDate).todaySessions;
@@ -426,7 +529,7 @@ export class NomonFocusApp {
                 });
             },
             onPhaseFinished: ({finishedPhase}) => {
-                if (!this._dbus?.isConnected) {
+                if (!this._isUsingDbus()) {
                     if (this._soundEnabled)
                         this._audio?.playCompletionChime();
                     this._window?.showToast(`${getPhaseLabel(finishedPhase)} complete`);
@@ -437,16 +540,30 @@ export class NomonFocusApp {
         this._dbus = new FocusDbusClient(this._tracker, {
             onConnectionChanged: connected => {
                 if (connected) {
-                    // Stop any local timer so the Shell timer is the single source of truth
-                    if (this._localTimer?.getState().status !== FOCUS_STATUS.IDLE)
-                        this._localTimer?.stop();
+                    const localStatus = this._localTimer?.getState().status;
+                    const localActive = localStatus === FOCUS_STATUS.RUNNING ||
+                        localStatus === FOCUS_STATUS.PAUSED;
+                    if (localActive) {
+                        this._holdingLocalTimer = true;
+                        this._window?.setHandoffBannerVisible(true);
+                    } else {
+                        this._holdingLocalTimer = false;
+                        this._window?.setHandoffBannerVisible(false);
+                    }
                 } else {
+                    this._holdingLocalTimer = false;
+                    this._lastDbusState = null;
+                    this._window?.setHandoffBannerVisible(false);
                     const localState = this._localTimer?.getState();
                     this._currentTimerStatus = localState?.status ?? FOCUS_STATUS.IDLE;
                     this._window?.updateTimerState(localState);
                 }
+                this._syncHeaderStatus();
             },
             onStateChanged: state => {
+                this._lastDbusState = state;
+                if (!this._isUsingDbus())
+                    return;
                 if (typeof state?.soundEnabled === 'boolean')
                     this._soundEnabled = state.soundEnabled;
                 this._currentTimerStatus = state?.status ?? FOCUS_STATUS.IDLE;
@@ -457,22 +574,44 @@ export class NomonFocusApp {
             },
         });
 
+        const rootDir = resolveRepoRootDir();
+        const iconSearchPath = rootDir
+            ? GLib.build_filenamev([rootDir, 'assets', 'icons'])
+            : null;
+
         this._window = new NomonFocusWindow({
             application: this._app,
             tracker: this._tracker,
+            iconSearchPath,
             callbacks: {
                 onToggle: tag => this._toggleTimer(tag),
                 onAcceptPrayerSuggestion: (minutes, tag) => this._acceptPrayerSuggestion(minutes, tag),
                 onStop: () => {
                     this._window?.hidePrayerSuggestion?.();
-                    this._activeTimer?.stop();
+                    this._invokeTimerAction('stop timer', () => this._activeTimer?.stop());
                 },
-                onSkip: () => this._activeTimer?.skip(),
-                onExtend: (deltaSec = 300) => this._activeTimer?.extend?.(deltaSec),
-                onSetPhase: phase => this._activeTimer?.setPhase(phase),
-                onSetTag: tag => this._activeTimer?.setTag(tag),
+                onSkip: () => this._invokeTimerAction('skip phase', () => this._activeTimer?.skip()),
+                onExtend: (deltaSec = 300) => this._invokeTimerAction(
+                    'extend timer',
+                    () => this._activeTimer?.extend?.(deltaSec)
+                ),
+                onSetPhase: phase => this._invokeTimerAction(
+                    'switch phase',
+                    () => this._activeTimer?.setPhase(phase)
+                ),
+                onSetTag: tag => this._invokeTimerAction(
+                    'update tag',
+                    () => this._activeTimer?.setTag(tag)
+                ),
                 onTagFilterChanged: () => {},
                 onTagRemoved: () => {},
+                onTagsChanged: tags => {
+                    this._tagStore?.saveTags(tags);
+                },
+                onSwitchToShellTimer: () => this._switchToShellTimer(),
+                onKeepLocalTimer: () => this._keepLocalTimer(),
+                onOpenSetup: () => this.openSetupWizard(),
+                onDismissFirstRunSetup: () => this._markSetupCompleted(),
                 onApplyDurations: durations => this._applyDurationPreset(durations),
                 onSetDailyGoal: goal => this._setDailyGoalSessions(goal),
                 onExportHistory: (targetPath, format, sessions, cancellable) =>
@@ -483,8 +622,8 @@ export class NomonFocusApp {
                     this._window?.setSoundEnabled(next);
                     if (this._settings && this._settings.get_boolean('sound-enabled') !== next)
                         this._settings.set_boolean('sound-enabled', next);
-                    if (this._dbus?.isConnected)
-                        this._dbus.setSoundEnabled(next);
+                    if (this._isUsingDbus())
+                        this._runDbusAction('update sound setting', () => this._dbus.setSoundEnabled(next));
                 },
                 onSelectPreset: async presetId => {
                     const ok = await this._audio.setPreset(presetId);
@@ -499,6 +638,7 @@ export class NomonFocusApp {
         });
 
         this._attachWindowShortcuts(this._window);
+        this._syncHeaderStatus();
         this._window.setSoundEnabled(this._soundEnabled);
         this._window.setDailyGoalSessions(this._dailyGoalSessions);
         this._window.setDurationConfig(this._readLocalTimerConfig());
@@ -506,17 +646,30 @@ export class NomonFocusApp {
         this._currentTimerStatus = initialState?.status ?? FOCUS_STATUS.IDLE;
         this._window.updateTimerState(initialState);
         this._reloadSessions({immediate: true});
-        this._window.present();
+        this._loadCustomTags();
 
         const setupCompleted = this._settings
             ? Boolean(this._settings.get_boolean('setup-completed'))
             : true;
-        if (shouldShowFirstRunSetup({setupCompleted, hasSettings: Boolean(this._settings)})) {
-            this._tracker.idle(() => {
-                this.openSetupWizard();
-                return false;
+        this._window.setFirstRunBannerVisible(
+            shouldShowFirstRunSetup({setupCompleted, hasSettings: Boolean(this._settings)})
+        );
+        this._window.present();
+    }
+
+    _loadCustomTags() {
+        if (!this._tagStore || this._tracker.disposed)
+            return;
+        const cancellable = this._tracker.createCancellable();
+        this._tagStore.loadTags(cancellable)
+            .then(tags => {
+                if (!this._tracker.disposed && !cancellable.is_cancelled() && Array.isArray(tags) && tags.length > 0)
+                    this._window?.setCustomTags(tags);
+            })
+            .catch(() => {})
+            .finally(() => {
+                this._tracker.releaseCancellable(cancellable);
             });
-        }
     }
 
     _setDailyGoalSessions(rawGoal) {
@@ -590,6 +743,7 @@ export class NomonFocusApp {
     _markSetupCompleted() {
         if (this._settings && !this._settings.get_boolean('setup-completed'))
             this._settings.set_boolean('setup-completed', true);
+        this._window?.setFirstRunBannerVisible(false);
     }
 
     _applySetupValues(rawValues) {
@@ -617,8 +771,8 @@ export class NomonFocusApp {
             this._markSetupCompleted();
         }
 
-        if (this._dbus?.isConnected)
-            this._dbus.setSoundEnabled(values.soundEnabled);
+        if (this._isUsingDbus())
+            this._runDbusAction('update sound setting', () => this._dbus.setSoundEnabled(values.soundEnabled));
 
         this._localTimer?.updateConfig({
             focusDurationMin: values.focusDurationMin,
@@ -639,6 +793,8 @@ export class NomonFocusApp {
 
         this._window.presentSetupDialog({
             initialValues: this._readSetupValues(),
+            shellConnected: Boolean(this._dbus?.isConnected),
+            hasSettings: Boolean(this._settings),
             onComplete: values => this._applySetupValues(values),
             onSkip: () => this._markSetupCompleted(),
         });
