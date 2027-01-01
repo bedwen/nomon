@@ -355,10 +355,70 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         };
     }
 
-    const page = new Adw.PreferencesPage({
-        title: PAGE_TITLE,
-        icon_name: 'preferences-system-symbolic',
+    const disableNestedScroll = prefPage => {
+        const innerScroll = prefPage.get_first_child?.();
+        if (innerScroll && typeof innerScroll.set_policy === 'function') {
+            innerScroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER);
+            innerScroll.set_propagate_natural_height?.(true);
+        }
+    };
+
+    const container = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+        hexpand: true,
     });
+
+    const viewStack = new Adw.ViewStack({
+        hexpand: true,
+        vhomogeneous: false,
+    });
+
+    if (Adw.ViewSwitcher) {
+        const switcher = new Adw.ViewSwitcher({
+            stack: viewStack,
+            policy: Adw.ViewSwitcherPolicy?.AUTO ?? 0,
+            halign: Gtk.Align.CENTER,
+            margin_bottom: 4,
+        });
+        container.append(switcher);
+    }
+    container.append(viewStack);
+
+    const layoutPage = new Adw.PreferencesPage({
+        title: 'Layout & Gaps',
+        icon_name: 'view-grid-symbolic',
+    });
+    const profilesPage = new Adw.PreferencesPage({
+        title: 'Profiles & Floating Apps',
+        icon_name: 'view-list-symbolic',
+    });
+    const shortcutsPage = new Adw.PreferencesPage({
+        title: 'Shortcuts',
+        icon_name: 'preferences-desktop-keyboard-shortcuts-symbolic',
+    });
+    disableNestedScroll(layoutPage);
+    disableNestedScroll(profilesPage);
+    disableNestedScroll(shortcutsPage);
+
+    viewStack.add_titled_with_icon(
+        layoutPage,
+        'layout',
+        'Layout & Gaps',
+        'view-grid-symbolic'
+    );
+    viewStack.add_titled_with_icon(
+        profilesPage,
+        'profiles',
+        'Profiles & Floating Apps',
+        'view-list-symbolic'
+    );
+    viewStack.add_titled_with_icon(
+        shortcutsPage,
+        'shortcuts',
+        'Shortcuts',
+        'preferences-desktop-keyboard-shortcuts-symbolic'
+    );
 
     let initialized = false;
     let syncSensitivity = () => {};
@@ -368,7 +428,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         title: 'Behavior &amp; Clearances',
         description: 'Configure Inset framing, edge-to-edge tiling, and clearances without reserving workspace struts.',
     });
-    page.add(behaviorGroup);
+    layoutPage.add(behaviorGroup);
 
     const insetEnabledRow = createBoundSwitchRow({
         tracker,
@@ -464,7 +524,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         title: 'Gaps',
         description: 'Adjust outer work-area insets and spacing between adjacent tiled windows.',
     });
-    page.add(gapsGroup);
+    layoutPage.add(gapsGroup);
 
     const topGapRow = createIntSpinRow({
         tracker,
@@ -536,7 +596,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         title: 'Drag &amp; Snap',
         description: 'Configure live edge and corner snap previews, modifier-triggered multi-zone overlays, and smart BSP drag-to-tile.',
     });
-    page.add(dragSnapGroup);
+    layoutPage.add(dragSnapGroup);
 
     const dragSnapEnabledRow = createBoundSwitchRow({
         tracker,
@@ -572,7 +632,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         title: 'Focus Border',
         description: 'Highlight the active focused window with a lightweight non-interactive border overlay.',
     });
-    page.add(focusBorderGroup);
+    layoutPage.add(focusBorderGroup);
 
     const focusBorderEnabledRow = createBoundSwitchRow({
         tracker,
@@ -662,7 +722,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         title: 'Workspace Profiles',
         description: 'Save reusable BSP layout templates, apply them instantly, or bind them to workspaces.',
     });
-    page.add(profilesGroup);
+    profilesPage.add(profilesGroup);
 
     const profilesListBox = new Gtk.ListBox({
         selection_mode: Gtk.SelectionMode.NONE,
@@ -928,7 +988,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         title: 'Floating Applications',
         description: 'Exclude specific applications from automatic BSP tiling. Changes apply immediately.',
     });
-    page.add(floatingAppsGroup);
+    profilesPage.add(floatingAppsGroup);
 
     const availableApps = loadAvailableApps();
     const appPickerRow = new Adw.ComboRow({
@@ -1128,7 +1188,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
         title: 'Keyboard Shortcuts',
         description: 'Click any shortcut button to record a new key combination (Esc cancels, Backspace clears).',
     });
-    page.add(shortcutsGroup);
+    shortcutsPage.add(shortcutsGroup);
 
     const onShortcutChanged = typeof callbacks?.onShortcutChanged === 'function'
         ? callbacks.onShortcutChanged
@@ -1186,7 +1246,7 @@ export function buildInsetSettingsPage({extension, settings, tracker, callbacks 
     shortcutsGroup.add(profileShortcutsExpander);
 
     return {
-        widget: page,
+        widget: container,
         title: PAGE_TITLE,
     };
 }
