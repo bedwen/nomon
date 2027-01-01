@@ -469,26 +469,8 @@ describe('Release Extension Zips Workflow Security', () => {
             !wf.includes('updates-changelog-main'),
             'updates-changelog.yml must not serialize all PRs into a single updates-changelog-main concurrency group'
         );
-        assert(/timeout-minutes:\s*\d+/.test(jobBody), 'update-changelog job must declare timeout-minutes');
-        assert(jobBody.includes('contents: write'), 'update-changelog job must scope contents: write');
-        assert(jobBody.includes('pull-requests: read'), 'update-changelog job must scope pull-requests: read');
-        assert(
-            jobBody.includes("github.actor != 'github-actions[bot]'"),
-            'update-changelog-direct-push job must skip github-actions[bot] to prevent infinite push loops'
-        );
-
-        const maxAttemptsMatch = jobBody.match(/MAX_ATTEMPTS=(\d+)/);
-        assert(
-            maxAttemptsMatch && Number(maxAttemptsMatch[1]) >= 8,
-            'update-changelog push retry loop must configure MAX_ATTEMPTS >= 8'
-        );
-        assert(
-            jobBody.includes('RANDOM') && /backoff=\$\(\([^)]*jitter[^)]*\)\)/.test(jobBody),
-            'update-changelog push retry loop must apply randomized backoff jitter'
-        );
-
         const runBlocks = extractWorkflowRunBlocks(wf);
-        assert(runBlocks.length >= 2, 'Expected multiple run: blocks in updates-changelog.yml');
+        assert(runBlocks.length >= 4, 'Expected multiple run: blocks across both jobs in updates-changelog.yml');
         for (const block of runBlocks) {
             assert(
                 !block.includes('${{'),
@@ -498,11 +480,32 @@ describe('Release Extension Zips Workflow Security', () => {
 
         const directJobIdx = jobBody.indexOf('\n  update-changelog-direct-push:');
         assert(directJobIdx > 0, 'Expected update-changelog-direct-push job in updates-changelog.yml');
+        const prJobBody = jobBody.slice(0, directJobIdx);
+        const directJobBody = jobBody.slice(directJobIdx);
+        assert(
+            directJobBody.includes("github.actor != 'github-actions[bot]'"),
+            'update-changelog-direct-push job must skip github-actions[bot] to prevent infinite push loops'
+        );
+
         const jobSections = [
-            {name: 'update-changelog', body: jobBody.slice(0, directJobIdx)},
-            {name: 'update-changelog-direct-push', body: jobBody.slice(directJobIdx)},
+            {name: 'update-changelog', body: prJobBody},
+            {name: 'update-changelog-direct-push', body: directJobBody},
         ];
         for (const {name, body} of jobSections) {
+            assert(/timeout-minutes:\s*\d+/.test(body), `${name} job must declare timeout-minutes`);
+            assert(body.includes('contents: write'), `${name} job must scope contents: write`);
+            assert(body.includes('pull-requests: read'), `${name} job must scope pull-requests: read`);
+
+            const maxAttemptsMatch = body.match(/MAX_ATTEMPTS=(\d+)/);
+            assert(
+                maxAttemptsMatch && Number(maxAttemptsMatch[1]) >= 8,
+                `${name} push retry loop must configure MAX_ATTEMPTS >= 8`
+            );
+            assert(
+                body.includes('RANDOM') && /backoff=\$\(\([^)]*jitter[^)]*\)\)/.test(body),
+                `${name} push retry loop must apply randomized backoff jitter`
+            );
+
             const jqIdx = body.indexOf("jq -e 'type == \"object\" and (.entries | type == \"array\") and (.totalCount | type == \"number\")' docs/updates.json");
             const archiveJqIdx = body.indexOf("jq -e 'type == \"array\"' docs/updates-archive.json");
             const validateIdx = body.search(/node scripts\/update-changelog\.mjs --validate (?:--file )?docs\/updates\.json/);
