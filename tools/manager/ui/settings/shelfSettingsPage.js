@@ -13,6 +13,7 @@
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {createExtensionDependencyBanner} from '../../../../shared/prefsBridge.js';
 import {
     bindComboRow,
     bindSpinRow,
@@ -56,10 +57,35 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
         };
     }
 
+    const container = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 8,
+        hexpand: true,
+    });
+
+    const {banner: islandBanner} = createExtensionDependencyBanner({
+        dependency: {
+            uuid: 'island@nomon.local',
+            name: 'Nomon Island',
+            dependentName: 'Nomon Shelf',
+        },
+        tracker,
+        onToast: message => callbacks?.onToast?.(message),
+        queryDependencyFn: callbacks?.queryDependencyFn,
+        enableExtensionFn: callbacks?.enableExtensionFn,
+    });
+    container.append(islandBanner);
+
     const page = new Adw.PreferencesPage({
         title: PAGE_TITLE,
         icon_name: 'folder-drag-accept-symbolic',
     });
+    const innerScroll = page.get_first_child?.();
+    if (innerScroll && typeof innerScroll.set_policy === 'function') {
+        innerScroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER);
+        innerScroll.set_propagate_natural_height?.(true);
+    }
+    container.append(page);
 
     // 1. Capacity & Overflow
     const capacityGroup = new Adw.PreferencesGroup({
@@ -187,7 +213,7 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
     // 3. Keyboard Shortcut (owned visually by Shelf; stored on Nomon Island schema)
     const shortcutGroup = new Adw.PreferencesGroup({
         title: 'Keyboard Shortcut',
-        description: 'Click the shortcut button to record a new key combination (Esc cancels, Backspace clears).',
+        description: 'Use Set, Reset, or Clear to configure the global Shelf shortcut.',
     });
 
     const islandSettings = callbacks?.onGetExtensionSettings?.({uuid: 'island@nomon.local'}) ?? null;
@@ -207,6 +233,8 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
             settings: islandSettings,
             key: 'toggle-shelf-shortcut',
             defaultBinding: '<Super><Alt>s',
+            excludeSchemaId: 'org.gnome.shell.extensions.nomon-island',
+            excludeKey: 'toggle-shelf-shortcut',
             onShortcutChanged: callbacks?.onShortcutChanged ?? null,
         }));
     } else {
@@ -244,7 +272,7 @@ export function buildShelfSettingsPage({extension, settings, tracker, callbacks 
     page.add(synergyGroup);
 
     return {
-        widget: page,
+        widget: container,
         title: PAGE_TITLE,
     };
 }

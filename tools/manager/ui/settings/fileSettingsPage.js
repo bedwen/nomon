@@ -481,6 +481,7 @@ export function buildFileSettingsPage({extension, settings, tracker, callbacks =
         settings,
         key: 'toggle-file-shortcut',
         defaultBinding: '<Super><Shift>f',
+        excludeSchemaId: 'org.gnome.shell.extensions.nomon-file',
     });
     triggerGroup.add(shortcutRow);
 

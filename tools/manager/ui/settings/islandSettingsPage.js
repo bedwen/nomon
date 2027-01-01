@@ -551,6 +551,8 @@ export function buildIslandSettingsPage({extension, settings, tracker, callbacks
         settings,
         key: 'toggle-island-shortcut',
         defaultBinding: '<Super><Alt>i',
+        excludeSchemaId: 'org.gnome.shell.extensions.nomon-island',
+        excludeKey: 'toggle-island-shortcut',
     }));
 
     shortcutsGroup.add(new Adw.ActionRow({

@@ -270,6 +270,95 @@ export async function launchNomonManager(target, {
 }
 
 /**
+ * Creates a live Libadwaita `Adw.Banner` that asynchronously queries GNOME Shell
+ * for a required companion extension (e.g. `island@nomon.local` for Nomon Shelf)
+ * and offers one-click `EnableExtension` with cancellable lifecycle cleanup.
+ *
+ * @param {object} options
+ * @param {{uuid: string, name?: string, dependentName?: string}} options.dependency
+ * @param {ResourceTracker} options.tracker
+ * @param {(message: string) => void} [options.onToast=null]
+ * @param {typeof queryExtensionDependencyStatus} [options.queryDependencyFn=queryExtensionDependencyStatus]
+ * @param {typeof enableShellExtensionAsync} [options.enableExtensionFn=enableShellExtensionAsync]
+ * @returns {{banner: Adw.Banner, refresh: () => void}}
+ */
+export function createExtensionDependencyBanner({
+    dependency,
+    tracker,
+    onToast = null,
+    queryDependencyFn = queryExtensionDependencyStatus,
+    enableExtensionFn = enableShellExtensionAsync,
+}) {
+    const banner = new Adw.Banner({
+        use_markup: false,
+        revealed: false,
+    });
+
+    const depUuid = dependency.uuid.trim();
+    const depName = dependency.name || depUuid;
+    const dependentName = dependency.dependentName || 'This extension';
+    const depScope = tracker.createScope();
+    let enableInFlight = false;
+
+    const applyBanner = (status, enableFailed = false) => {
+        if (tracker.disposed)
+            return;
+        const state = buildDependencyBannerState(status, {
+            dependencyName: depName,
+            dependentName,
+            enableFailed,
+        });
+        banner.set_title(state.title);
+        banner.set_button_label(state.buttonLabel);
+        banner.set_revealed(state.revealed);
+    };
+
+    const refresh = () => {
+        if (tracker.disposed)
+            return;
+        const cancellable = depScope.createCancellable();
+        queryDependencyFn(depUuid, {cancellable})
+            .then(status => {
+                if (!tracker.disposed && !cancellable.is_cancelled())
+                    applyBanner(status, false);
+            })
+            .catch(() => {
+                if (!tracker.disposed)
+                    applyBanner(DEPENDENCY_STATUS.UNAVAILABLE, false);
+            });
+    };
+
+    tracker.connect(banner, 'button-clicked', () => {
+        if (enableInFlight || tracker.disposed)
+            return;
+        enableInFlight = true;
+        const cancellable = depScope.createCancellable();
+        enableExtensionFn(depUuid, {cancellable})
+            .then(enabled => {
+                if (tracker.disposed || cancellable.is_cancelled())
+                    return;
+                if (enabled) {
+                    applyBanner(DEPENDENCY_STATUS.ENABLED, false);
+                    onToast?.(`Enabled ${depName}`);
+                    refresh();
+                } else {
+                    applyBanner(DEPENDENCY_STATUS.DISABLED, true);
+                }
+            })
+            .catch(() => {
+                if (!tracker.disposed)
+                    applyBanner(DEPENDENCY_STATUS.DISABLED, true);
+            })
+            .finally(() => {
+                enableInFlight = false;
+            });
+    });
+
+    refresh();
+    return {banner, refresh};
+}
+
+/**
  * Populates a GNOME Extensions preferences window with a clean, lightweight
  * Libadwaita bridge pointing to the extension's embedded settings page in
  * Nomon Manager.
@@ -308,14 +397,24 @@ export function fillManagerBridgePreferencesWindow({
         icon_name: iconName,
     });
 
-    let dependencyBanner = null;
     if (hasDependency) {
-        dependencyBanner = new Adw.Banner({
-            use_markup: false,
-            revealed: false,
+        const {banner} = createExtensionDependencyBanner({
+            dependency: {
+                ...dependency,
+                dependentName: dependency.dependentName || title,
+            },
+            tracker,
+            onToast: message => {
+                window.add_toast?.(new Adw.Toast({
+                    title: message,
+                    use_markup: false,
+                }));
+            },
+            queryDependencyFn,
+            enableExtensionFn,
         });
         const bannerGroup = new Adw.PreferencesGroup();
-        bannerGroup.add(dependencyBanner);
+        bannerGroup.add(banner);
         page.add(bannerGroup);
     }
 
@@ -365,73 +464,6 @@ export function fillManagerBridgePreferencesWindow({
         noticeLabel.label = message;
         noticeLabel.visible = Boolean(message);
     };
-
-    if (dependencyBanner && dependency) {
-        const depUuid = dependency.uuid.trim();
-        const depName = dependency.name || depUuid;
-        const dependentName = dependency.dependentName || title;
-        const depScope = tracker.createScope();
-        let enableInFlight = false;
-
-        const applyBanner = (status, enableFailed = false) => {
-            if (tracker.disposed)
-                return;
-            const state = buildDependencyBannerState(status, {
-                dependencyName: depName,
-                dependentName,
-                enableFailed,
-            });
-            dependencyBanner.set_title(state.title);
-            dependencyBanner.set_button_label(state.buttonLabel);
-            dependencyBanner.set_revealed(state.revealed);
-        };
-
-        const refreshDependencyStatus = () => {
-            if (tracker.disposed)
-                return;
-            const cancellable = depScope.createCancellable();
-            queryDependencyFn(depUuid, {cancellable})
-                .then(status => {
-                    if (!tracker.disposed && !cancellable.is_cancelled())
-                        applyBanner(status, false);
-                })
-                .catch(() => {
-                    if (!tracker.disposed)
-                        applyBanner(DEPENDENCY_STATUS.UNAVAILABLE, false);
-                });
-        };
-
-        tracker.connect(dependencyBanner, 'button-clicked', () => {
-            if (enableInFlight || tracker.disposed)
-                return;
-            enableInFlight = true;
-            const cancellable = depScope.createCancellable();
-            enableExtensionFn(depUuid, {cancellable})
-                .then(enabled => {
-                    if (tracker.disposed || cancellable.is_cancelled())
-                        return;
-                    if (enabled) {
-                        applyBanner(DEPENDENCY_STATUS.ENABLED, false);
-                        window.add_toast?.(new Adw.Toast({
-                            title: `Enabled ${depName}`,
-                            use_markup: false,
-                        }));
-                        refreshDependencyStatus();
-                    } else {
-                        applyBanner(DEPENDENCY_STATUS.DISABLED, true);
-                    }
-                })
-                .catch(() => {
-                    if (!tracker.disposed)
-                        applyBanner(DEPENDENCY_STATUS.DISABLED, true);
-                })
-                .finally(() => {
-                    enableInFlight = false;
-                });
-        });
-
-        refreshDependencyStatus();
-    }
 
     const launchScope = tracker.createScope();
     let launchInFlight = false;

@@ -15,8 +15,11 @@
  *   and distinct plain-language handoff notifications)
  */
 
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk?version=4.0';
 
 import {
     assert,
@@ -56,6 +59,7 @@ import {
 } from '../shared/prefsBridge.js';
 import {DbusTriggerService} from '../extensions/file/services/dbusTriggerService.js';
 import {formatNomonFileHandoffNotice} from '../extensions/clip/logic/clipClassifier.js';
+import {buildExtensionSettingsPage} from '../tools/manager/ui/settings/index.js';
 
 const REPO_ROOT = GLib.path_get_dirname(
     GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0])
@@ -465,5 +469,210 @@ describe('File Keybinding POPUP Mode & Structured Clip->File D-Bus Handoff', () 
             assert(typeof msg === 'string' && msg.length > 10, 'message must be non-empty plain language');
             assert(!/GDBus|D-Bus|org\.nomon|Error:/i.test(msg), 'message must not expose raw D-Bus errors');
         }
+    });
+});
+
+function ensureAdwDisplayReady() {
+    if (!Gtk.init_check() || !Gdk.Display.get_default())
+        return false;
+    if (typeof Adw.init === 'function')
+        Adw.init();
+    return true;
+}
+
+function createMockGSettings(initial = {}) {
+    const store = new Map(Object.entries(initial));
+    const listeners = new Map();
+    let nextId = 1;
+    const emit = key => {
+        for (const entry of listeners.values()) {
+            if (entry.signal === `changed::${key}`)
+                entry.cb();
+        }
+    };
+    return {
+        settings_schema: {has_key: () => true},
+        get_boolean: key => Boolean(store.get(key) ?? false),
+        set_boolean: (key, val) => {
+            store.set(key, Boolean(val));
+            emit(key);
+        },
+        get_int: key => Number(store.get(key) ?? 0),
+        set_int: (key, val) => {
+            store.set(key, Math.round(Number(val)));
+            emit(key);
+        },
+        get_double: key => Number(store.get(key) ?? 0),
+        set_double: (key, val) => {
+            store.set(key, Number(val));
+            emit(key);
+        },
+        get_string: key => String(store.get(key) ?? ''),
+        set_string: (key, val) => {
+            store.set(key, String(val));
+            emit(key);
+        },
+        get_strv: key => {
+            const val = store.get(key);
+            return Array.isArray(val) ? [...val] : [];
+        },
+        set_strv: (key, val) => {
+            store.set(key, Array.isArray(val) ? [...val] : []);
+            emit(key);
+        },
+        reset: key => {
+            store.delete(key);
+            emit(key);
+        },
+        connect: (signal, cb) => {
+            const id = nextId++;
+            listeners.set(id, {signal, cb});
+            return id;
+        },
+        disconnect: id => {
+            listeners.delete(id);
+        },
+        _listenerCount: () => listeners.size,
+    };
+}
+
+function findWidgets(root, predicate, out = []) {
+    if (!root)
+        return out;
+    if (predicate(root))
+        out.push(root);
+    let child = root.get_first_child?.();
+    while (child) {
+        findWidgets(child, predicate, out);
+        child = child.get_next_sibling?.();
+    }
+    return out;
+}
+
+describe('Manager Settings Pages - Shared Shortcut Prefs, Plain Language, KB/MB Units & Shelf Banner', () => {
+    test('Manager settings pages wire shared/shortcutPrefs.js, plain copy, KB/MB units, and Shelf Island banner', () => {
+        const helpersSrc = readRepoFile('tools/manager/ui/settings/settingsHelpers.js');
+        assert(
+            helpersSrc.includes("from '../../../../shared/shortcutPrefs.js'"),
+            'settingsHelpers.js must import from shared/shortcutPrefs.js'
+        );
+        assert(
+            helpersSrc.includes('createShortcutRow(') && helpersSrc.includes('createShortcutGroupController('),
+            'settingsHelpers.js must delegate shortcut rows to createShortcutRow and createShortcutGroupController'
+        );
+
+        const clipSrc = readRepoFile('tools/manager/ui/settings/clipSettingsPage.js');
+        assert(
+            clipSrc.includes("from '../../../../shared/shortcutConflictLogic.js'"),
+            'clipSettingsPage.js must import byte/KB/MB helpers from shared/shortcutConflictLogic.js'
+        );
+        assert(
+            clipSrc.includes('Maximum Text Size (KB)') && clipSrc.includes('Maximum Image Size (MB)'),
+            'clipSettingsPage.js must display text size in KB and image size in MB'
+        );
+        assert(
+            !clipSrc.includes('x-kde-passwordManagerHint') &&
+            !clipSrc.includes('WM_CLASS') &&
+            !clipSrc.includes('Application Class ID'),
+            'clipSettingsPage.js must use plain user-facing copy free of jargon'
+        );
+
+        const insetSrc = readRepoFile('tools/manager/ui/settings/insetSettingsPage.js');
+        assert(
+            !insetSrc.includes('workspace struts') && !/\bBSP\b/.test(insetSrc),
+            'insetSettingsPage.js must replace workspace struts and BSP with plain user-facing language'
+        );
+        assert(
+            insetSrc.includes('createShortcutGroupController('),
+            'insetSettingsPage.js must cross-check sibling shortcuts via createShortcutGroupController'
+        );
+        assert(
+            insetSrc.includes('new Adw.ViewStack') && insetSrc.includes('Adw.ViewSwitcher'),
+            'insetSettingsPage.js must preserve the 3-tab ViewStack layout'
+        );
+
+        const touchpadSrc = readRepoFile('tools/manager/ui/settings/touchpadSettingsPage.js');
+        assert(
+            touchpadSrc.includes('new Adw.ViewStack') && touchpadSrc.includes('Adw.ViewSwitcher'),
+            'touchpadSettingsPage.js must preserve the 3-tab ViewStack layout'
+        );
+        assert(
+            touchpadSrc.includes("excludeSchemaId: 'org.gnome.shell.extensions.nomon-touchpad'"),
+            'touchpadSettingsPage.js must exclude its own schema during conflict checks'
+        );
+
+        const shelfSrc = readRepoFile('tools/manager/ui/settings/shelfSettingsPage.js');
+        assert(
+            shelfSrc.includes('createExtensionDependencyBanner(') &&
+            shelfSrc.includes("uuid: 'island@nomon.local'"),
+            'shelfSettingsPage.js must mount the live Nomon Island status banner via shared/prefsBridge.js'
+        );
+    });
+
+    test('Clip KB/MB spin rows round-trip exact bytes and Shelf page mounts live Island banner in GTK 4', async () => {
+        if (!ensureAdwDisplayReady())
+            return;
+
+        // 1. Clip KB/MB spin rows
+        const clipTracker = new ResourceTracker();
+        const clipSettings = createMockGSettings({
+            'toggle-clip-shortcut': ['<Super>v'],
+            'max-history-items': 100,
+            'max-text-bytes': 65536,
+            'max-image-bytes': 5242880,
+            'ignore-password-managers': true,
+            'ignored-wm-classes': [],
+        });
+        const clipBuilt = buildExtensionSettingsPage({
+            uuid: 'clip@nomon.local',
+            extension: {uuid: 'clip@nomon.local', name: 'Nomon Clip'},
+            settings: clipSettings,
+            tracker: clipTracker,
+        });
+        const spinRows = findWidgets(clipBuilt.widget, w => w instanceof Adw.SpinRow);
+        const textRow = spinRows.find(r => r.title === 'Maximum Text Size (KB)');
+        const imageRow = spinRows.find(r => r.title === 'Maximum Image Size (MB)');
+        assert(Boolean(textRow) && Boolean(imageRow), 'Expected KB and MB SpinRows in Clip settings');
+        assertEqual(textRow.get_value(), 64, '65536 bytes should display as 64 KB');
+        assertEqual(imageRow.get_value(), 5, '5242880 bytes should display as 5 MB');
+
+        textRow.set_value(128);
+        assertEqual(clipSettings.get_int('max-text-bytes'), 131072, '128 KB should write exact 131072 bytes');
+        imageRow.set_value(0.25);
+        assertEqual(clipSettings.get_int('max-image-bytes'), 262144, '0.25 MB should write exact 262144 bytes');
+
+        clipTracker.dispose();
+        assertEqual(clipSettings._listenerCount(), 0);
+
+        // 2. Shelf live Nomon Island status banner
+        const shelfTracker = new ResourceTracker();
+        const shelfSettings = createMockGSettings({
+            'slot-count': 5,
+            'overflow-policy': 'fifo',
+            'max-image-size-mb': 10,
+            'auto-expire-minutes': 0,
+        });
+        const shelfBuilt = buildExtensionSettingsPage({
+            uuid: 'shelf@nomon.local',
+            extension: {uuid: 'shelf@nomon.local', name: 'Nomon Shelf'},
+            settings: shelfSettings,
+            tracker: shelfTracker,
+            callbacks: {
+                queryDependencyFn: async () => DEPENDENCY_STATUS.DISABLED,
+                enableExtensionFn: async () => true,
+            },
+        });
+        // Wait a microtask tick for async banner query to settle
+        await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        }));
+        const banners = findWidgets(shelfBuilt.widget, w => w instanceof Adw.Banner);
+        assertEqual(banners.length, 1, 'Expected live Nomon Island Adw.Banner in Shelf settings');
+        assertEqual(banners[0].get_revealed(), true, 'Banner should reveal when Nomon Island is disabled');
+        assertEqual(banners[0].get_button_label(), 'Enable Nomon Island');
+
+        shelfTracker.dispose();
+        assertEqual(shelfSettings._listenerCount(), 0);
     });
 });

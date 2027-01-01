@@ -43,6 +43,24 @@ export const NOMON_EXTENSION_SHORTCUT_SCHEMAS = Object.freeze([
         source: 'Nomon Inset',
         keys: [
             'toggle-auto-tile',
+            'toggle-floating',
+            'toggle-floating-app',
+            'rotate-split',
+            'swap-left',
+            'swap-right',
+            'swap-up',
+            'swap-down',
+            'focus-left',
+            'focus-right',
+            'focus-up',
+            'focus-down',
+            'resize-grow-width',
+            'resize-shrink-width',
+            'resize-grow-height',
+            'resize-shrink-height',
+            'equalize-splits',
+            'toggle-zoom',
+            'promote-primary',
             'tile-fill',
             'tile-left',
             'tile-right',
@@ -57,6 +75,11 @@ export const NOMON_EXTENSION_SHORTCUT_SCHEMAS = Object.freeze([
             'tile-right-third',
             'tile-left-two-thirds',
             'tile-right-two-thirds',
+            'cycle-workspace-profile',
+            'apply-profile-1',
+            'apply-profile-2',
+            'apply-profile-3',
+            'apply-profile-4',
         ],
     }),
     Object.freeze({
@@ -126,6 +149,7 @@ function safeReadStrv(settings, key) {
  */
 export function collectExternalShortcutBindings({
     excludeSchemaId = null,
+    excludeKey = null,
     schemaSource = null,
     createSettings = schema => new Gio.Settings({settings_schema: schema}),
 } = {}) {
@@ -136,7 +160,7 @@ export function collectExternalShortcutBindings({
     const collected = [];
 
     for (const entry of SYSTEM_SHORTCUT_SCHEMAS) {
-        if (entry.schemaId === excludeSchemaId)
+        if (entry.schemaId === excludeSchemaId && !excludeKey)
             continue;
         let schema;
         try {
@@ -156,6 +180,8 @@ export function collectExternalShortcutBindings({
 
         const keys = typeof schema.list_keys === 'function' ? schema.list_keys() : [];
         for (const key of keys) {
+            if (entry.schemaId === excludeSchemaId && key === excludeKey)
+                continue;
             try {
                 const schemaKey = schema.get_key?.(key);
                 const typeStr = schemaKey?.get_value_type?.()?.dup_string?.();
@@ -171,7 +197,7 @@ export function collectExternalShortcutBindings({
     }
 
     for (const entry of NOMON_EXTENSION_SHORTCUT_SCHEMAS) {
-        if (entry.schemaId === excludeSchemaId)
+        if (entry.schemaId === excludeSchemaId && !excludeKey)
             continue;
         let schema;
         try {
@@ -190,6 +216,8 @@ export function collectExternalShortcutBindings({
         }
 
         for (const key of entry.keys) {
+            if (entry.schemaId === excludeSchemaId && key === excludeKey)
+                continue;
             if (typeof schema.has_key === 'function' && !schema.has_key(key))
                 continue;
             const accels = safeReadStrv(settings, key);
@@ -339,9 +367,11 @@ export function createShortcutRow({
     subtitle = '',
     tracker,
     parentWindow = null,
+    defaultBinding = null,
     onChanged = null,
+    row: existingRow = null,
 }) {
-    const row = new Adw.ActionRow({use_markup: false});
+    const row = existingRow || new Adw.ActionRow({use_markup: false});
     row.set_title(title);
     row.set_subtitle(subtitle);
 
@@ -413,7 +443,7 @@ export function createShortcutRow({
             // Ignore read-only GSettings key
         }
         updateVisuals();
-        onChanged?.();
+        onChanged?.(getAccelerators());
     };
 
     tracker.connect(setBtn, 'clicked', () => {
@@ -427,12 +457,15 @@ export function createShortcutRow({
 
     tracker.connect(resetBtn, 'clicked', () => {
         try {
-            settings.reset(key);
+            if (typeof settings.reset === 'function')
+                settings.reset(key);
+            else if (defaultBinding && typeof settings.set_strv === 'function')
+                settings.set_strv(key, [defaultBinding]);
         } catch {
             // Ignore reset failure
         }
         updateVisuals();
-        onChanged?.();
+        onChanged?.(getAccelerators());
     });
 
     tracker.connect(clearBtn, 'clicked', () => {
@@ -444,7 +477,7 @@ export function createShortcutRow({
             if (tracker.disposed)
                 return;
             updateVisuals();
-            onChanged?.();
+            onChanged?.(getAccelerators());
         });
     }
 
@@ -478,11 +511,12 @@ export function createShortcutGroupController({
     entries = [],
     externalBindings = null,
     excludeSchemaId = null,
+    excludeKey = null,
 }) {
     const getExternal = () => (
         Array.isArray(externalBindings)
             ? externalBindings
-            : collectExternalShortcutBindings({excludeSchemaId})
+            : collectExternalShortcutBindings({excludeSchemaId, excludeKey})
     );
 
     const refreshConflicts = () => {

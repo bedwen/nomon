@@ -54,6 +54,7 @@ export function buildCommandSettingsPage({extension, settings, tracker, callback
         settings,
         key: 'toggle-command-shortcut',
         defaultBinding: '<Super>space',
+        excludeSchemaId: 'org.gnome.shell.extensions.nomon-command',
         onShortcutChanged: callbacks?.onShortcutChanged ?? null,
     });
     shortcutGroup.add(toggleShortcutRow);
