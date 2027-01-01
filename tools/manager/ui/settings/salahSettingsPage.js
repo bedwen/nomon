@@ -16,6 +16,12 @@ import {ResourceTracker} from '../../../../shared/lifecycle.js';
 import {formatGregorianDate, gregorianToHijri} from '../../../../shared/salah/hijriCalendar.js';
 import {SALAH_NAMES, calculateSalahTimes} from '../../../../shared/salah/salahCalculator.js';
 import {
+    CUSTOM_CITY_ID,
+    buildCitySelectorOptions,
+    findCityPresetByCoordinates,
+} from '../../../../shared/salah/salahCityPresets.js';
+import {
+    evaluateEnableToggleState,
     formatCoordinateText,
     hasConfiguredCoordinates,
     validateCoordinatePair,
@@ -76,24 +82,24 @@ const METHOD_OPTIONS = Object.values(CALCULATION_METHODS).map(method => ({
 }));
 
 const MADHAB_OPTIONS = [
-    {id: 'STANDARD', label: 'Standard (Shafi\'i / Maliki / Hanbali)'},
-    {id: 'HANAFI', label: 'Hanafi (2x shadow)'},
+    {id: 'STANDARD', label: 'Standard (Shafi\'i, Maliki, Hanbali)'},
+    {id: 'HANAFI', label: 'Hanafi'},
 ];
 
 const HIGH_LAT_OPTIONS = [
-    {id: 'AUTO', label: 'Auto (1/7 above 48 deg, else Midnight)'},
+    {id: 'AUTO', label: 'Automatic (Recommended)'},
     {id: 'SEVENTH_OF_THE_NIGHT', label: 'Seventh of the Night'},
     {id: 'MIDDLE_OF_THE_NIGHT', label: 'Middle of the Night'},
-    {id: 'TWILIGHT_ANGLE', label: 'Twilight Angle (angle / 60)'},
-    {id: 'NEAREST_LATITUDE', label: 'Nearest Latitude (48.5 deg)'},
-    {id: 'NONE', label: 'None (pure angle)'},
+    {id: 'TWILIGHT_ANGLE', label: 'Angle-Based'},
+    {id: 'NEAREST_LATITUDE', label: 'Nearest Latitude'},
+    {id: 'NONE', label: 'None (Standard Calculation)'},
 ];
 
 const ROUNDING_OPTIONS = [
     {id: 'NEAREST', label: 'Nearest Minute'},
-    {id: 'UP', label: 'Round Up (Ceiling)'},
-    {id: 'DOWN', label: 'Round Down (Floor)'},
-    {id: 'NONE', label: 'None (Exact)'},
+    {id: 'UP', label: 'Round Up'},
+    {id: 'DOWN', label: 'Round Down'},
+    {id: 'NONE', label: 'Exact (No Rounding)'},
 ];
 
 const OFFSET_ROWS = [
@@ -415,7 +421,7 @@ function openMonthlyTimetableDialog({parentWidget, settings, interfaceSettings, 
             scrolled.set_child(new Adw.StatusPage({
                 icon_name: 'find-location-symbolic',
                 title: 'Location Not Configured',
-                description: 'Enter valid coordinates and click Apply to generate a monthly prayer timetable.',
+                description: 'Select a city or apply valid coordinates to generate a monthly prayer timetable.',
             }));
             updateExportSensitivity();
             return;
@@ -718,13 +724,13 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         icon_name: 'preferences-system-time-symbolic',
     });
 
-    // 1. Offline Accuracy & Privacy Notice
+    // 1. Offline Privacy & Accuracy Notice
     const noticeGroup = new Adw.PreferencesGroup({
-        title: 'Offline Accuracy &amp; Privacy Notice',
+        title: 'Offline Privacy &amp; Accuracy',
     });
     const noticeRow = new Adw.ActionRow({
-        title: 'Offline Astronomical Calculation (Zero Network)',
-        subtitle: 'Prayer times are computed locally using solar ephemeris math with zero network access and zero automatic geolocation. Times may vary by 1–2 minutes; verify against your local authority when exact timetables are required.',
+        title: 'Calculated Locally on Your Device',
+        subtitle: 'Prayer times are calculated offline with no internet access and no automatic location tracking. Times may differ by 1–2 minutes from local mosque timetables.',
         subtitle_lines: 0,
         use_markup: false,
     });
@@ -733,23 +739,73 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         valign: Gtk.Align.CENTER,
     }));
     noticeGroup.add(noticeRow);
+
+    const technicalDetailsRow = new Adw.ExpanderRow({
+        title: 'Technical & Calculation Details',
+        subtitle: 'Astronomical model, twilight rules, and calendar notes.',
+        expanded: false,
+        use_markup: false,
+    });
+    const ephemerisNoteRow = new Adw.ActionRow({
+        title: 'Solar Position Model',
+        subtitle: 'Uses offline Jean Meeus astronomical algorithms (solar coordinates, equation of time, and rise/set transit) with zero network requests.',
+        subtitle_lines: 0,
+        use_markup: false,
+    });
+    const twilightNoteRow = new Adw.ActionRow({
+        title: 'Twilight & High-Latitude Fallbacks',
+        subtitle: 'Calculation methods define Fajr and Isha twilight depression angles. Automatic mode uses Seventh of the Night above 48° and Middle of the Night otherwise; Angle-Based uses angle / 60 and Nearest Latitude clamps at 48.5°.',
+        subtitle_lines: 0,
+        use_markup: false,
+    });
+    const calendarNoteRow = new Adw.ActionRow({
+        title: 'Elevation, Asr & Calendar Notes',
+        subtitle: 'Elevation adjusts sunrise and sunset horizon dip only. Asr uses 1x (Standard) or 2x (Hanafi) shadow length, and Hijri dates use a tabular calendar with optional -1 to +1 day adjustment.',
+        subtitle_lines: 0,
+        use_markup: false,
+    });
+    technicalDetailsRow.add_row(ephemerisNoteRow);
+    technicalDetailsRow.add_row(twilightNoteRow);
+    technicalDetailsRow.add_row(calendarNoteRow);
+    noticeGroup.add(technicalDetailsRow);
     page.add(noticeGroup);
 
     // 2. Location Setup
     const locationGroup = new Adw.PreferencesGroup({
         title: 'Location',
-        description: 'Coordinates are stored locally only and never detected automatically.',
+        description: 'Pick a built-in city or enter custom coordinates. Your location stays on this device.',
     });
+
+    const cityOptions = buildCitySelectorOptions();
+    const cityModel = typeof Gtk.StringList?.new === 'function'
+        ? Gtk.StringList.new(cityOptions.map(opt => opt.label))
+        : null;
+    const cityExpression =
+        typeof Gtk.PropertyExpression?.new === 'function' && Gtk.StringObject
+            ? Gtk.PropertyExpression.new(Gtk.StringObject, null, 'string')
+            : null;
+    const cityRowProps = {
+        title: 'City',
+        subtitle: 'Search built-in world cities or select Custom Coordinates.',
+        enable_search: true,
+        use_markup: false,
+    };
+    if (cityModel)
+        cityRowProps.model = cityModel;
+    if (cityExpression)
+        cityRowProps.expression = cityExpression;
+    const cityRow = new Adw.ComboRow(cityRowProps);
+    locationGroup.add(cityRow);
 
     const enabledRow = new Adw.SwitchRow({
         title: 'Enable Prayer Time Calculation',
-        subtitle: 'Activate offline calculations and reminders using the coordinates below.',
+        subtitle: '',
         use_markup: false,
     });
-    bindSwitchRow(tracker, enabledRow, settings, 'location-configured');
     locationGroup.add(enabledRow);
 
     let syncingCoords = false;
+    let syncingEnabled = false;
     const latRow = new Adw.EntryRow({
         title: 'Latitude (-90 to +90, positive North)',
         text: formatCoordinateText(safeGetDouble(settings, 'latitude', 0)),
@@ -782,6 +838,47 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
             row.set_text(val);
         else
             row.text = val;
+    };
+    const getSelectedCityIndex = () => (
+        typeof cityRow.get_selected === 'function' ? cityRow.get_selected() : Number(cityRow.selected ?? 0)
+    );
+    const setSelectedCityIndex = idx => {
+        if (typeof cityRow.set_selected === 'function')
+            cityRow.set_selected(idx);
+        else
+            cityRow.selected = idx;
+    };
+    const setCustomCoordinateRowsVisible = isCustom => {
+        latRow.visible = isCustom;
+        lonRow.visible = isCustom;
+        applyRow.visible = isCustom;
+    };
+
+    const syncEnabledRow = () => {
+        const configured = safeGetBoolean(settings, 'location-configured', false);
+        const savedLat = safeGetDouble(settings, 'latitude', 0);
+        const savedLon = safeGetDouble(settings, 'longitude', 0);
+        const toggleState = evaluateEnableToggleState(configured, savedLat, savedLon);
+
+        syncingEnabled = true;
+        try {
+            enabledRow.sensitive = toggleState.sensitive;
+            enabledRow.subtitle = toggleState.subtitle;
+            if (enabledRow.active !== toggleState.active)
+                enabledRow.active = toggleState.active;
+        } finally {
+            syncingEnabled = false;
+        }
+    };
+
+    const syncCityRowFromCoords = (latitude, longitude) => {
+        const matchedCity = findCityPresetByCoordinates(latitude, longitude);
+        const targetIndex = matchedCity
+            ? Math.max(0, cityOptions.findIndex(opt => opt.id === matchedCity.id))
+            : 0;
+        if (getSelectedCityIndex() !== targetIndex)
+            setSelectedCityIndex(targetIndex);
+        setCustomCoordinateRowsVisible(targetIndex === 0);
     };
 
     const updateCoordinateValidation = () => {
@@ -829,36 +926,101 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
             return;
         }
 
+        const isOrigin = validation.latitude === 0 && validation.longitude === 0;
         syncingCoords = true;
         try {
             if (Math.abs(safeGetDouble(settings, 'latitude', 0) - validation.latitude) > 1e-9)
                 settings.set_double?.('latitude', validation.latitude);
             if (Math.abs(safeGetDouble(settings, 'longitude', 0) - validation.longitude) > 1e-9)
                 settings.set_double?.('longitude', validation.longitude);
-            if (!(validation.latitude === 0 && validation.longitude === 0) &&
-                !safeGetBoolean(settings, 'location-configured', false)) {
+            if (isOrigin) {
+                if (safeGetBoolean(settings, 'location-configured', false))
+                    settings.set_boolean?.('location-configured', false);
+            } else if (!safeGetBoolean(settings, 'location-configured', false)) {
                 settings.set_boolean?.('location-configured', true);
             }
             setRowText(latRow, formatCoordinateText(validation.latitude));
             setRowText(lonRow, formatCoordinateText(validation.longitude));
+            syncCityRowFromCoords(validation.latitude, validation.longitude);
         } finally {
             syncingCoords = false;
         }
+        syncEnabledRow();
         updateCoordinateValidation();
     };
 
     const syncCoordsFromSettings = () => {
         if (syncingCoords)
             return;
+        const savedLat = safeGetDouble(settings, 'latitude', 0);
+        const savedLon = safeGetDouble(settings, 'longitude', 0);
         syncingCoords = true;
         try {
-            setRowText(latRow, formatCoordinateText(safeGetDouble(settings, 'latitude', 0)));
-            setRowText(lonRow, formatCoordinateText(safeGetDouble(settings, 'longitude', 0)));
+            setRowText(latRow, formatCoordinateText(savedLat));
+            setRowText(lonRow, formatCoordinateText(savedLon));
+            syncCityRowFromCoords(savedLat, savedLon);
         } finally {
             syncingCoords = false;
         }
+        syncEnabledRow();
         updateCoordinateValidation();
     };
+
+    tracker.connect(cityRow, 'notify::selected', () => {
+        if (syncingCoords)
+            return;
+        const chosen = cityOptions[getSelectedCityIndex()];
+        if (!chosen)
+            return;
+        if (chosen.id === CUSTOM_CITY_ID || !chosen.city) {
+            setCustomCoordinateRowsVisible(true);
+            updateCoordinateValidation();
+            return;
+        }
+
+        const {latitude, longitude, elevationMeters} = chosen.city;
+        syncingCoords = true;
+        try {
+            if (Math.abs(safeGetDouble(settings, 'latitude', 0) - latitude) > 1e-9)
+                settings.set_double?.('latitude', latitude);
+            if (Math.abs(safeGetDouble(settings, 'longitude', 0) - longitude) > 1e-9)
+                settings.set_double?.('longitude', longitude);
+            if (typeof elevationMeters === 'number' && Number.isFinite(elevationMeters)) {
+                const clampedElev = Math.min(9000, Math.max(0, Math.round(elevationMeters)));
+                if (safeGetInt(settings, 'elevation-meters', 0) !== clampedElev)
+                    settings.set_int?.('elevation-meters', clampedElev);
+            }
+            if (!safeGetBoolean(settings, 'location-configured', false))
+                settings.set_boolean?.('location-configured', true);
+            setRowText(latRow, formatCoordinateText(latitude));
+            setRowText(lonRow, formatCoordinateText(longitude));
+            setCustomCoordinateRowsVisible(false);
+        } finally {
+            syncingCoords = false;
+        }
+        syncEnabledRow();
+        updateCoordinateValidation();
+    });
+
+    tracker.connect(enabledRow, 'notify::active', () => {
+        if (syncingEnabled)
+            return;
+        const savedLat = safeGetDouble(settings, 'latitude', 0);
+        const savedLon = safeGetDouble(settings, 'longitude', 0);
+        const nextState = evaluateEnableToggleState(Boolean(enabledRow.active), savedLat, savedLon);
+        if (!nextState.canEnable) {
+            syncEnabledRow();
+            return;
+        }
+        if (typeof settings.set_boolean === 'function') {
+            try {
+                settings.set_boolean('location-configured', nextState.active);
+            } catch {
+                // Read-only key
+            }
+        }
+        syncEnabledRow();
+    });
 
     tracker.connect(latRow, 'changed', () => {
         if (!syncingCoords)
@@ -882,11 +1044,13 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
                 syncCoordsFromSettings();
         });
         tracker.connect(settings, 'changed::location-configured', () => {
-            if (!tracker.disposed)
+            if (!tracker.disposed) {
+                syncEnabledRow();
                 updateCoordinateValidation();
+            }
         });
     }
-    updateCoordinateValidation();
+    syncCoordsFromSettings();
 
     locationGroup.add(latRow);
     locationGroup.add(lonRow);
@@ -896,7 +1060,7 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         settings,
         key: 'elevation-meters',
         title: 'Elevation (Meters)',
-        subtitle: 'Applied to sunrise and sunset horizon dip only.',
+        subtitle: 'Height above sea level used to adjust sunrise and sunset times.',
         min: 0,
         max: 9000,
         step: 10,
@@ -906,12 +1070,12 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
     // 3. Today's Prayer Times Preview
     const previewGroup = new Adw.PreferencesGroup({
         title: 'Today\'s Prayer Times Preview',
-        description: 'Calculated offline for today using your saved coordinates and settings.',
+        description: 'Calculated offline for today using your saved location and settings.',
     });
 
     const previewStatusRow = new Adw.ActionRow({
         title: 'Location Not Configured',
-        subtitle: 'Enter valid coordinates above and click Apply to preview today\'s prayer times.',
+        subtitle: 'Select a city or apply valid coordinates above to preview today\'s prayer times.',
         use_markup: false,
     });
     previewGroup.add(previewStatusRow);
@@ -1057,16 +1221,16 @@ export function buildSalahSettingsPage({extension, settings, tracker} = {}) {
         calcGroup.add(row);
     };
 
-    addCombo('calculation-method', 'Calculation Method', 'Twilight angles and standard method adjustments.', METHOD_OPTIONS);
-    addCombo('madhab', 'Asr Rule (Madhab)', 'Shadow ratio used to compute Asr prayer time.', MADHAB_OPTIONS);
-    addCombo('high-latitude-rule', 'High-Latitude Rule', 'Fallback strategy when twilight angles are unreachable.', HIGH_LAT_OPTIONS);
-    addCombo('rounding-mode', 'Rounding Mode', 'How seconds are rounded to displayed minutes.', ROUNDING_OPTIONS);
+    addCombo('calculation-method', 'Calculation Method', 'Regional convention used to calculate daily prayer times.', METHOD_OPTIONS);
+    addCombo('madhab', 'Asr Calculation', 'School of thought used for Asr prayer time.', MADHAB_OPTIONS);
+    addCombo('high-latitude-rule', 'High-Latitude Adjustment', 'Method used during long summer days at northern or southern latitudes.', HIGH_LAT_OPTIONS);
+    addCombo('rounding-mode', 'Time Rounding', 'How calculated times are rounded to displayed minutes.', ROUNDING_OPTIONS);
     calcGroup.add(createIntSpinRow({
         tracker,
         settings,
         key: 'hijri-adjustment',
         title: 'Hijri Date Adjustment (Days)',
-        subtitle: 'Shift the tabular Hijri calendar date by -1 to +1 day.',
+        subtitle: 'Shift the displayed Hijri date by -1 to +1 day to match local sighting.',
         min: -1,
         max: 1,
     }));

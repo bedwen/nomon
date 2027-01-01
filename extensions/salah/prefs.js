@@ -15,7 +15,7 @@ export default class NomonSalahPreferences extends ExtensionPreferences {
             window,
             slug: 'salah',
             title: 'Nomon Salah Settings',
-            description: 'Configure location coordinates, calculation method, live prayer preview, reminders, and offsets in Nomon Manager.',
+            description: 'Choose a built-in city or custom coordinates, calculation method, live prayer preview, reminders, and offsets in Nomon Manager.',
             iconName: 'preferences-system-time-symbolic',
             extensionPath: this.path,
         });

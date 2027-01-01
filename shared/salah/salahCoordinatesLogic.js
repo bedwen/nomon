@@ -15,6 +15,26 @@ export const LONGITUDE_MAX = 180;
 const DECIMAL_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 
 /**
+ * Returns true if the given latitude and longitude are finite numbers within
+ * valid geographic bounds and not the unconfigured `(0, 0)` default.
+ *
+ * @param {number} latitude
+ * @param {number} longitude
+ * @returns {boolean}
+ */
+export function hasValidNonZeroCoordinates(latitude, longitude) {
+    if (typeof latitude !== 'number' || !Number.isFinite(latitude))
+        return false;
+    if (typeof longitude !== 'number' || !Number.isFinite(longitude))
+        return false;
+    if (latitude < LATITUDE_MIN || latitude > LATITUDE_MAX)
+        return false;
+    if (longitude < LONGITUDE_MIN || longitude > LONGITUDE_MAX)
+        return false;
+    return !(latitude === 0 && longitude === 0);
+}
+
+/**
  * Returns true if location calculation is enabled with valid, non-default
  * coordinates. Treats `(0, 0)` or `configured === false` as unconfigured so
  * idle periodic timers are skipped.
@@ -27,15 +47,36 @@ const DECIMAL_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 export function hasConfiguredCoordinates(configured, latitude, longitude) {
     if (!configured)
         return false;
-    if (typeof latitude !== 'number' || !Number.isFinite(latitude))
-        return false;
-    if (typeof longitude !== 'number' || !Number.isFinite(longitude))
-        return false;
-    if (latitude < LATITUDE_MIN || latitude > LATITUDE_MAX)
-        return false;
-    if (longitude < LONGITUDE_MIN || longitude > LONGITUDE_MAX)
-        return false;
-    return !(latitude === 0 && longitude === 0);
+    return hasValidNonZeroCoordinates(latitude, longitude);
+}
+
+/**
+ * Evaluates the consistent UI state of the "Enable Prayer Time Calculation"
+ * toggle so it cannot be turned on while saved coordinates are invalid or
+ * `(0, 0)`.
+ *
+ * @param {boolean} configured
+ * @param {number} latitude
+ * @param {number} longitude
+ * @returns {{canEnable: boolean, active: boolean, sensitive: boolean, subtitle: string}}
+ */
+export function evaluateEnableToggleState(configured, latitude, longitude) {
+    const canEnable = hasValidNonZeroCoordinates(latitude, longitude);
+    if (!canEnable) {
+        return {
+            canEnable: false,
+            active: false,
+            sensitive: false,
+            subtitle: 'Select a city or apply valid non-zero coordinates below to enable prayer time calculation.',
+        };
+    }
+
+    return {
+        canEnable: true,
+        active: Boolean(configured),
+        sensitive: true,
+        subtitle: 'Calculate offline prayer times and reminders for your saved location.',
+    };
 }
 
 /**
