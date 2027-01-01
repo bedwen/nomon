@@ -353,26 +353,18 @@ build_one() {
             sync_focus_app_launcher --install
         fi
     elif [[ "$MODE" == "pack" ]]; then
-        local pack_out="$DIST_DIR/${uuid}.shell-extension.zip"
+        local pack_dir pack_out
+        pack_dir="$(cd -- "$DIST_DIR" && pwd -P)"
+        pack_out="$pack_dir/${uuid}.shell-extension.zip"
         rm -f -- "$pack_out"
-        local extra_args=()
-        for entry in "$out_dir"/*; do
-            [[ -e "$entry" ]] || continue
-            local entry_name
-            entry_name="$(basename -- "$entry")"
-            if [[ -d "$entry" ]]; then
-                if [[ "$entry_name" != "schemas" && "$entry_name" != "po" ]]; then
-                    extra_args+=(--extra-source="$entry_name")
-                fi
-            elif [[ -f "$entry" && "$entry_name" == *.js && "$entry_name" != "extension.js" && "$entry_name" != "prefs.js" ]]; then
-                extra_args+=(--extra-source="$entry_name")
-            fi
-        done
-        gnome-extensions pack "$out_dir" \
-            --force \
-            --out-dir="$DIST_DIR" \
-            "${extra_args[@]}"
-        echo "Packaged: $pack_out"
+        (
+            cd -- "$out_dir"
+            LC_ALL=C find . -mindepth 1 \( -type f -o -type l \) \
+                | sed 's|^\./||' \
+                | LC_ALL=C sort \
+                | zip -q -X -@ "$pack_out"
+        )
+        echo "Packaged: $DIST_DIR/${uuid}.shell-extension.zip"
     fi
 }
 
@@ -410,7 +402,7 @@ for raw in "${RAW_TARGETS[@]}"; do
 done
 
 if [[ "$MODE" == "pack" ]]; then
-    nomon_require_cmd "gnome-extensions" "Install gnome-shell to package extensions." || exit 1
+    nomon_require_cmd "zip" "Install zip to package extensions." || exit 1
 fi
 
 if [[ "$INCLUDE_ALL" -eq 1 ]]; then

@@ -13,12 +13,13 @@ Run these commands locally before opening or updating a pull request to match Gi
 make check
 
 # Run the headless GJS unit and contract test suite
+# Per-test timeout defaults to 15000 ms via NOMON_TEST_TIMEOUT_MS (e.g. NOMON_TEST_TIMEOUT_MS=5000 make test)
 make test
 
 # Build all extensions into dist/ and compile GSettings schemas
 make build
 
-# Package all extensions as .shell-extension.zip archives (requires gnome-shell)
+# Package all extensions as .shell-extension.zip archives (requires zip and glib-compile-schemas)
 make pack
 ```
 
@@ -30,7 +31,7 @@ Enable the repository's zero-dependency native pre-commit hook once per clone:
 git config core.hooksPath .githooks
 ```
 
-The hook validates staged shell scripts (`bash -n` and `shellcheck` when installed), staged JavaScript/ESM syntax (`gjs` or `node`), and staged OPSEC/secret hygiene before every commit.
+The hook snapshots staged Git index content into an isolated temporary directory and validates it independently of unstaged working tree edits, checking staged shell scripts (`bash -n` and `shellcheck` when installed), staged JavaScript/ESM syntax (`gjs` or `node`), and staged OPSEC/secret hygiene before every commit.
 
 ## Architecture Boundaries
 
