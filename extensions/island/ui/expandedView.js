@@ -18,6 +18,7 @@ import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.
 const HEADER_BASE_HEIGHT = 64;
 const SECTION_SPACING = 10;
 const SPLIT_ROW_SPACING = 8;
+const UNIFIED_LEFT_MAX_WIDTH_PX = 156;
 
 /**
  * Composes two equal half-width cards side by side in a symmetric 50/50
@@ -156,6 +157,18 @@ export class ExpandedUnifiedBar {
             this._rightSection.actor.y_align = Clutter.ActorAlign.CENTER;
             this.actor.add_child(this._rightSection.actor);
         }
+
+        const syncScale = () => {
+            if (this._isAlive())
+                this.syncVisibility();
+        };
+        const themeContext = !isObjectDisposed(global.stage)
+            ? St.ThemeContext.get_for_stage(global.stage)
+            : null;
+        if (themeContext)
+            this._tracker.connect(themeContext, 'notify::scale-factor', syncScale);
+        if (Main.layoutManager)
+            this._tracker.connect(Main.layoutManager, 'monitors-changed', syncScale);
     }
 
     _isAlive() {
@@ -182,8 +195,15 @@ export class ExpandedUnifiedBar {
         if (!isObjectDisposed(this._divider))
             this._divider.visible = bothVisible;
 
-        if (this._leftSection?.actor && isActorAlive(this._leftSection.actor))
+        if (this._leftSection?.actor && isActorAlive(this._leftSection.actor)) {
             this._leftSection.actor.x_expand = leftVisible && !rightVisible;
+            if (bothVisible) {
+                const maxWidthPx = Math.round(UNIFIED_LEFT_MAX_WIDTH_PX * getScaleFactor(this.actor));
+                this._leftSection.actor.set_style(`max-width: ${maxWidthPx}px;`);
+            } else {
+                this._leftSection.actor.set_style(null);
+            }
+        }
 
         const changed = this.actor.visible !== anyVisible;
         this.actor.visible = anyVisible;

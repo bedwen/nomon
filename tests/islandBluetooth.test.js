@@ -21,6 +21,7 @@ import {ResourceTracker} from '../shared/lifecycle.js';
 import {
     buildBluetoothDeviceAccessibleName,
     buildBluetoothToggleAccessibleName,
+    mapBluezError,
     preparePairedBluetoothDevices,
     resolveBluetoothDeviceIcon,
 } from '../extensions/island/logic/bluetoothLogic.js';
@@ -76,7 +77,7 @@ function createFakeBlueZBus({failCalls = false} = {}) {
         },
         call_finish(res) {
             if (res?.fail)
-                throw new Error('D-Bus write failed');
+                throw new Error(typeof res.fail === 'string' ? res.fail : 'D-Bus write failed');
             return res?.reply ?? null;
         },
         resolveLastCall(fail = false) {
@@ -197,6 +198,116 @@ describe('Island BluetoothService async writes and contracts', () => {
             extSrc.includes('quickControlsSection.collapseOutputDrawer({notify: false})') &&
             extSrc.includes('quickControlsSection.collapseBluetoothDrawer({notify: false})'),
             'Expanded card close must collapse both drawers'
+        );
+    });
+
+    test('mapBluezError returns user-friendly messages without leaking D-Bus names or object paths', () => {
+        const cases = [
+            {
+                err: new Error('GDBus.Error:org.bluez.Error.Failed: br-connection-page-timeout on /org/bluez/hci0/dev_AA_BB'),
+                opts: {action: 'connect', deviceName: 'Headphones'},
+                expectIncludes: 'Headphones',
+            },
+            {
+                err: new Error('GDBus.Error:org.bluez.Error.InProgress: Operation already in progress'),
+                opts: {action: 'connect', deviceName: 'Headphones'},
+                expectIncludes: 'already in progress',
+            },
+            {
+                err: new Error('GDBus.Error:org.bluez.Error.NotReady: Resource Not Ready'),
+                opts: {action: 'connect', deviceName: 'Speaker'},
+                expectIncludes: 'not ready',
+            },
+            {
+                err: new Error('GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: org.bluez'),
+                opts: {action: 'power', powered: true},
+                expectIncludes: 'unavailable',
+            },
+            {
+                err: new Error('GDBus.Error:org.bluez.Error.Failed: Operation failed'),
+                opts: {action: 'power', powered: false},
+                expectIncludes: 'turn bluetooth off',
+            },
+            {
+                err: new Error('GDBus.Error:org.bluez.Error.Failed: Unknown failure at /org/bluez/hci0/dev_CC'),
+                opts: {action: 'disconnect', deviceName: 'Mouse'},
+                expectIncludes: 'disconnect from Mouse',
+            },
+        ];
+
+        for (const tc of cases) {
+            const msg = mapBluezError(tc.err, tc.opts);
+            assert(msg.toLowerCase().includes(tc.expectIncludes.toLowerCase()),
+                `Expected "${msg}" to include "${tc.expectIncludes}"`);
+            assert(!msg.includes('org.bluez'), `Must not leak org.bluez in "${msg}"`);
+            assert(!msg.includes('org.freedesktop'), `Must not leak org.freedesktop in "${msg}"`);
+            assert(!msg.includes('/org/bluez'), `Must not leak object path in "${msg}"`);
+            assert(!msg.includes('GDBus.Error'), `Must not leak GDBus.Error in "${msg}"`);
+        }
+    });
+
+    test('BluetoothService emits mapped lastError on failure and clears it on next action or success', () => {
+        const tracker = new ResourceTracker();
+        const bus = createFakeBlueZBus();
+        let onAppeared = null;
+
+        const service = new BluetoothService(tracker, () => {}, {
+            bus,
+            watchName: (_type, _name, _flags, appeared) => {
+                onAppeared = appeared;
+                return 99;
+            },
+            unwatchName: () => {},
+            onControlChange: () => {},
+        });
+
+        onAppeared?.();
+        assertEqual(service.getControlState().lastError, null);
+
+        // Device connect failure emits mapped lastError
+        assertEqual(service.connectDevice('/org/bluez/hci0/dev_AA'), true);
+        bus.resolveLastCall('GDBus.Error:org.bluez.Error.Failed: br-connection-page-timeout');
+        const errAfterConnect = service.getControlState().lastError;
+        assert(errAfterConnect !== null, 'lastError must be populated on connect failure');
+        assertEqual(errAfterConnect.devicePath, '/org/bluez/hci0/dev_AA');
+        assert(errAfterConnect.message.includes('Headphones'), 'lastError message must name device');
+        assert(!errAfterConnect.message.includes('org.bluez'), 'lastError must not leak raw D-Bus name');
+        assert(typeof errAfterConnect.timestamp === 'number' && errAfterConnect.timestamp > 0);
+
+        // Next action clears lastError immediately, and success keeps it null
+        assertEqual(service.connectDevice('/org/bluez/hci0/dev_AA'), true);
+        assertEqual(service.getControlState().lastError, null, 'Starting next action must clear lastError');
+        bus.resolveLastCall(false);
+        assertEqual(service.getControlState().lastError, null);
+
+        // Adapter power toggle failure emits mapped lastError with empty devicePath
+        assertEqual(service.setPowered(false), true);
+        bus.resolveLastCall('GDBus.Error:org.bluez.Error.Failed: Blocked by rfkill');
+        const errAfterPower = service.getControlState().lastError;
+        assert(errAfterPower !== null, 'lastError must be populated on setPowered failure');
+        assertEqual(errAfterPower.devicePath, '');
+        assert(errAfterPower.message.toLowerCase().includes('turn bluetooth off'));
+
+        tracker.dispose();
+    });
+
+    test('QuickControlsSectionView and stylesheet.css render and style inline Bluetooth error bar', async () => {
+        const [viewSrc, cssSrc] = await Promise.all([
+            readTextFile('extensions/island/ui/quickControlsSectionView.js'),
+            readTextFile('extensions/island/stylesheet.css'),
+        ]);
+        assert(
+            viewSrc.includes('nomon-island-bluetooth-error-bar') &&
+            viewSrc.includes('_scheduleBluetoothErrorClear(') &&
+            viewSrc.includes('_cancelBluetoothErrorTimer(') &&
+            viewSrc.includes('this._tracker.timeout('),
+            'QuickControlsSectionView must render a ResourceTracker-managed inline Bluetooth error bar'
+        );
+        assert(
+            cssSrc.includes('.nomon-island-bluetooth-error-bar') &&
+            cssSrc.includes('.nomon-island-theme-light .nomon-island-bluetooth-error-bar') &&
+            cssSrc.includes('.nomon-island-theme-high-contrast .nomon-island-bluetooth-error-bar'),
+            'Island stylesheet.css must style the Bluetooth inline error bar across dark, light, and HC themes'
         );
     });
 });

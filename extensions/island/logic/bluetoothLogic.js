@@ -120,3 +120,89 @@ export function preparePairedBluetoothDevices(devices = []) {
             return a.name.localeCompare(b.name, undefined, {sensitivity: 'base'});
         });
 }
+
+/**
+ * Maps a raw BlueZ / D-Bus error into a concise, user-friendly message without
+ * ever leaking raw D-Bus exception names or internal object paths.
+ *
+ * @param {unknown} error
+ * @param {object} [context]
+ * @param {'connect'|'disconnect'|'power'} [context.action='connect']
+ * @param {string} [context.deviceName='']
+ * @param {boolean} [context.powered=false]
+ * @returns {string}
+ */
+export function mapBluezError(error, {
+    action = 'connect',
+    deviceName = '',
+    powered = false,
+} = {}) {
+    const raw = typeof error === 'string'
+        ? error
+        : String(error?.message ?? error ?? '');
+    const lower = raw.toLowerCase();
+    const safeName = typeof deviceName === 'string' ? deviceName.trim() : '';
+
+    if (lower.includes('notready') || lower.includes('not ready'))
+        return 'Bluetooth adapter is not ready.';
+
+    if (lower.includes('serviceunknown') || lower.includes('namehasnoowner'))
+        return 'Bluetooth service is unavailable.';
+
+    if (lower.includes('inprogress') || lower.includes('in progress'))
+        return 'Another Bluetooth operation is already in progress.';
+
+    if (
+        lower.includes('authenticationfailed') ||
+        lower.includes('authenticationrejected') ||
+        lower.includes('authenticationcanceled') ||
+        lower.includes('authentication failed')
+    ) {
+        return safeName
+            ? `Authentication failed for ${safeName}.`
+            : 'Bluetooth authentication failed.';
+    }
+
+    if (lower.includes('doesnotexist') || lower.includes('unknownobject')) {
+        return safeName
+            ? `${safeName} is no longer available.`
+            : 'Bluetooth device is no longer available.';
+    }
+
+    if (lower.includes('notauthorized') || lower.includes('accessdenied') || lower.includes('permissiondenied'))
+        return 'Bluetooth action was not authorized.';
+
+    if (lower.includes('notsupported') || lower.includes('notpermitted'))
+        return 'This Bluetooth action is not supported.';
+
+    if (
+        lower.includes('timeout') ||
+        lower.includes('timedout') ||
+        lower.includes('timed out') ||
+        lower.includes('noreply')
+    ) {
+        if (action === 'power')
+            return powered ? 'Timed out turning Bluetooth on.' : 'Timed out turning Bluetooth off.';
+        if (action === 'disconnect') {
+            return safeName
+                ? `Timed out disconnecting from ${safeName}.`
+                : 'Timed out disconnecting Bluetooth device.';
+        }
+        return safeName
+            ? `Could not connect to ${safeName}. Check that it is powered on.`
+            : 'Could not connect to device. Check that it is powered on.';
+    }
+
+    if (action === 'power')
+        return powered ? 'Could not turn Bluetooth on.' : 'Could not turn Bluetooth off.';
+
+    if (action === 'disconnect') {
+        return safeName
+            ? `Could not disconnect from ${safeName}.`
+            : 'Could not disconnect Bluetooth device.';
+    }
+
+    return safeName
+        ? `Could not connect to ${safeName}. Check that it is powered on.`
+        : 'Could not connect to device. Check that it is powered on.';
+}

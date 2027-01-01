@@ -67,6 +67,7 @@ import {
     computeShelfSlotSignature,
     dispatchDndPayload,
     dispatchInternalDndSource,
+    formatShelfActionStatus,
     isPointerInShelfDropZone,
     MAX_SHELF_SLOTS,
     normalizeShelfRemoteState,
@@ -2119,12 +2120,12 @@ describe('Nomon Shelf - batch Send to File and Copy All', () => {
             manager.addText('copied snippet');
 
             const sendRes = await manager.sendAllToNomonFile();
-            assertDeepEqual(sendRes, {ok: true, count: 1, reason: ''});
+            assertDeepEqual(sendRes, {ok: true, count: 1, skippedCount: 1, reason: ''});
             assertDeepEqual(sentBatches, [['file:///tmp/keep.txt']]);
             assertEqual(manager.getState().items.length, 3, 'sendAllToNomonFile must not delete shelf items');
 
             const copyRes = await manager.copyAll();
-            assertDeepEqual(copyRes, {ok: true, count: 2, reason: ''});
+            assertDeepEqual(copyRes, {ok: true, count: 2, skippedCount: 1, reason: ''});
             assertEqual(copied[0], '/tmp/keep.txt\ncopied snippet');
         } finally {
             tracker.dispose();
@@ -2305,7 +2306,7 @@ describe('Nomon Shelf - Native File Clipboard Copy & AddFromClipboard', () => {
 
             // copyAll on file + cached image shelf uses native file clipboard copy
             const batchNative = await manager.copyAll();
-            assertDeepEqual(batchNative, {ok: true, count: 2, reason: ''});
+            assertDeepEqual(batchNative, {ok: true, count: 2, skippedCount: 1, reason: ''});
             assertEqual(copiedFiles.length, 2);
             assertEqual(copiedFiles[1][0], 'file:///tmp/report.pdf');
             assert(copiedFiles[1][1].startsWith('file://') && copiedFiles[1][1].endsWith(cachedImg.imageFile),
@@ -2317,7 +2318,7 @@ describe('Nomon Shelf - Native File Clipboard Copy & AddFromClipboard', () => {
             assertEqual(copiedTexts[copiedTexts.length - 1], '/tmp/report.pdf');
 
             const batchFallback = await manager.copyAll();
-            assertDeepEqual(batchFallback, {ok: true, count: 2, reason: ''});
+            assertDeepEqual(batchFallback, {ok: true, count: 2, skippedCount: 1, reason: ''});
             assert(copiedTexts[copiedTexts.length - 1].includes('/tmp/report.pdf'),
                 'copyAll fallback should write newline-separated paths');
 
@@ -2326,7 +2327,7 @@ describe('Nomon Shelf - Native File Clipboard Copy & AddFromClipboard', () => {
             const fileCallsBeforeMixed = copiedFiles.length;
             manager.addText('summary note');
             const batchMixed = await manager.copyAll();
-            assertDeepEqual(batchMixed, {ok: true, count: 3, reason: ''});
+            assertDeepEqual(batchMixed, {ok: true, count: 3, skippedCount: 1, reason: ''});
             assertEqual(copiedFiles.length, fileCallsBeforeMixed);
             assert(copiedTexts[copiedTexts.length - 1].endsWith('\nsummary note'),
                 'mixed shelf copyAll must preserve newline-separated text fallback');
@@ -3209,5 +3210,113 @@ describe('Nomon Shelf - Bounded Batch Concurrency & Single Persist/Emit', () => 
         } finally {
             removeDirRecursive(tmpDir);
         }
+    });
+});
+
+describe('Nomon Shelf - Skipped Count & Inline Status Feedback', () => {
+    test('formatShelfActionStatus formats success, partial-skip, and error messages for batch actions', () => {
+        assertDeepEqual(
+            formatShelfActionStatus('copyAll', {ok: true, count: 2, skippedCount: 0, reason: ''}),
+            {text: 'Copied 2 items', tone: 'success'}
+        );
+        assertDeepEqual(
+            formatShelfActionStatus('copyAll', {ok: true, count: 2, skippedCount: 1, reason: ''}),
+            {text: 'Copied 2 items (1 missing file skipped)', tone: 'warning'}
+        );
+        assertDeepEqual(
+            formatShelfActionStatus('copyAll', {ok: false, count: 0, skippedCount: 2, reason: 'empty'}),
+            {text: 'All shelf files are missing', tone: 'error'}
+        );
+
+        assertDeepEqual(
+            formatShelfActionStatus('sendToFile', {ok: true, count: 1, skippedCount: 0, reason: ''}),
+            {text: 'Sent 1 file to File', tone: 'success'}
+        );
+        assertDeepEqual(
+            formatShelfActionStatus('sendToFile', {ok: true, count: 2, skippedCount: 1, reason: ''}),
+            {text: 'Sent 2 files to File (1 missing file skipped)', tone: 'warning'}
+        );
+        assertDeepEqual(
+            formatShelfActionStatus('sendToFile', {ok: false, count: 0, skippedCount: 0, reason: 'file-unavailable'}),
+            {text: 'Nomon File is unavailable', tone: 'error'}
+        );
+
+        assertDeepEqual(
+            formatShelfActionStatus('addFromClipboard', {ok: true, count: 1, reason: ''}),
+            {text: 'Added 1 item from clipboard', tone: 'success'}
+        );
+        assertDeepEqual(
+            formatShelfActionStatus('addFromClipboard', {ok: false, count: 0, reason: 'empty'}),
+            {text: 'Clipboard is empty', tone: 'warning'}
+        );
+        assertDeepEqual(
+            formatShelfActionStatus('addFromClipboard', {ok: false, count: 0, reason: 'shelf-full'}),
+            {text: 'Shelf is full', tone: 'warning'}
+        );
+    });
+
+    test('ShelfManagerService reports skippedCount for all-missing and zero-missing batches', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-shelf-skip-count-XXXXXX');
+        const tracker = new ResourceTracker();
+        try {
+            const storage = new ShelfStorageService({baseDir: tmpDir});
+            storage.checkFileExistsAsync = async path => ({
+                exists: path === '/tmp/present.txt',
+                isDirectory: false,
+            });
+            const settings = {
+                get_int: key => (key === 'slot-count' ? 6 : 5),
+                get_string: () => 'fifo',
+                get_boolean: key => key !== 'persist-items',
+            };
+            const manager = new ShelfManagerService(tracker, settings, storage, {
+                setClipboardText: () => {},
+                openInNomonFile: async uris => ({ok: true, count: uris.length}),
+            });
+
+            await manager.addFileUri('file:///tmp/gone-a.txt');
+            await manager.addFileUri('file:///tmp/gone-b.txt');
+
+            const allMissingCopy = await manager.copyAll();
+            assertDeepEqual(allMissingCopy, {ok: false, count: 0, skippedCount: 2, reason: 'empty'});
+
+            const allMissingSend = await manager.sendAllToNomonFile();
+            assertDeepEqual(allMissingSend, {ok: false, count: 0, skippedCount: 2, reason: 'no-files'});
+
+            manager.clear({keepPinned: false});
+            await manager.addFileUri('file:///tmp/present.txt');
+            const zeroMissingSend = await manager.sendAllToNomonFile();
+            assertDeepEqual(zeroMissingSend, {ok: true, count: 1, skippedCount: 0, reason: ''});
+        } finally {
+            tracker.dispose();
+            removeDirRecursive(tmpDir);
+        }
+    });
+
+    test('ShelfSectionView, ShelfExtensionService, extension.js, and stylesheet.css wire inline status feedback', () => {
+        const serviceSrc = readRepoFile('extensions', 'island', 'services', 'shelfExtensionService.js');
+        const sectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        const extSrc = readRepoFile('extensions', 'island', 'extension.js');
+        const cssSrc = readRepoFile('extensions', 'island', 'stylesheet.css');
+
+        assert(serviceSrc.includes('skippedCount'), 'ShelfExtensionService must forward skippedCount from D-Bus responses');
+        assert(
+            sectionSrc.includes('nomon-island-shelf-status') &&
+            sectionSrc.includes('showStatus(') &&
+            sectionSrc.includes('clearStatus(') &&
+            sectionSrc.includes('this._tracker.timeout('),
+            'ShelfSectionView must render a ResourceTracker-managed inline status bar'
+        );
+        assert(
+            extSrc.includes('formatShelfActionStatus') &&
+            extSrc.includes("companions?.getView('shelf')?.showStatus?.("),
+            'extensions/island/extension.js must display inline feedback for shelf batch actions'
+        );
+        assert(
+            cssSrc.includes('.nomon-island-shelf-status') &&
+            cssSrc.includes('.nomon-island-shelf-status-warning') &&
+            cssSrc.includes('.nomon-island-shelf-status-error'),
+            'Island stylesheet.css must style shelf inline status tones'
+        );
     });
 });

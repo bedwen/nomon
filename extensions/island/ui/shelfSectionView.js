@@ -46,6 +46,8 @@ import {ISLAND_THEME_CLASSES} from '../logic/themeLogic.js';
 import {getScaleFactor, isActorAlive, measurePreferredHeight} from './viewUtils.js';
 
 const SHELF_SECTION_FALLBACK_HEIGHT = 104;
+const SHELF_STATUS_FALLBACK_HEIGHT = 24;
+const SHELF_STATUS_TIMEOUT_MS = 4000;
 const PREVIEW_FADE_MS = 110;
 
 function iconNameForItem(item) {
@@ -71,6 +73,7 @@ export class ShelfSectionView {
         onDropImageBase64 = null,
         onDragOutStarted = null,
         onDragOutEnded = null,
+        onStatusVisibilityChanged = null,
     } = {}) {
         this._tracker = tracker;
         this._tooltip = tooltip;
@@ -90,6 +93,8 @@ export class ShelfSectionView {
         this._onDropImageBase64 = onDropImageBase64;
         this._onDragOutStarted = onDragOutStarted;
         this._onDragOutEnded = onDragOutEnded;
+        this._onStatusVisibilityChanged = onStatusVisibilityChanged;
+        this._statusTimerId = 0;
 
         this._state = {
             available: false,
@@ -218,6 +223,16 @@ export class ShelfSectionView {
 
         this.actor.add_child(header);
 
+        this._statusLabel = new St.Label({
+            style_class: 'nomon-island-shelf-status',
+            text: '',
+            accessible_name: '',
+            x_expand: true,
+            visible: false,
+        });
+        this._statusLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this.actor.add_child(this._statusLabel);
+
         this._slotsRow = new St.BoxLayout({
             style_class: 'nomon-island-shelf-slots-row nomon-island-shelf-window-row',
             x_expand: true,
@@ -233,7 +248,9 @@ export class ShelfSectionView {
 
         this._tracker.addCleanup(() => {
             this._destroyed = true;
+            this._cancelStatusTimer();
             this._onAddFromClipboard = null;
+            this._onStatusVisibilityChanged = null;
             if (this.actor)
                 this.actor._delegate = null;
             if (this._slotsRow)
@@ -365,6 +382,66 @@ export class ShelfSectionView {
         }
     }
 
+    _cancelStatusTimer() {
+        if (this._statusTimerId) {
+            this._tracker.removeSource(this._statusTimerId);
+            this._statusTimerId = 0;
+        }
+    }
+
+    showStatus(status, {durationMs = SHELF_STATUS_TIMEOUT_MS} = {}) {
+        if (!this._isAlive() || isObjectDisposed(this._statusLabel))
+            return false;
+
+        const text = typeof status?.text === 'string' ? status.text.trim() : '';
+        if (!text)
+            return this.clearStatus({notify: true});
+
+        const tone = status?.tone === 'error'
+            ? 'error'
+            : (status?.tone === 'warning' ? 'warning' : 'success');
+
+        this._cancelStatusTimer();
+        const wasVisible = this._statusLabel.visible;
+        this._statusLabel.text = text;
+        this._statusLabel.accessible_name = text;
+        this._statusLabel.remove_style_class_name('nomon-island-shelf-status-success');
+        this._statusLabel.remove_style_class_name('nomon-island-shelf-status-warning');
+        this._statusLabel.remove_style_class_name('nomon-island-shelf-status-error');
+        this._statusLabel.add_style_class_name(`nomon-island-shelf-status-${tone}`);
+        this._statusLabel.visible = true;
+
+        const timeoutMs = Number.isFinite(durationMs) && durationMs > 0
+            ? Math.round(durationMs)
+            : SHELF_STATUS_TIMEOUT_MS;
+        this._statusTimerId = this._tracker.timeout(timeoutMs, () => {
+            this._statusTimerId = 0;
+            this.clearStatus({notify: true});
+            return false;
+        });
+
+        if (!wasVisible)
+            this._onStatusVisibilityChanged?.();
+        return !wasVisible;
+    }
+
+    clearStatus({notify = true} = {}) {
+        this._cancelStatusTimer();
+        if (this._destroyed || isObjectDisposed(this._statusLabel))
+            return false;
+
+        const wasVisible = this._statusLabel.visible;
+        this._statusLabel.visible = false;
+        this._statusLabel.text = '';
+        this._statusLabel.accessible_name = '';
+        this._statusLabel.remove_style_class_name('nomon-island-shelf-status-success');
+        this._statusLabel.remove_style_class_name('nomon-island-shelf-status-warning');
+        this._statusLabel.remove_style_class_name('nomon-island-shelf-status-error');
+        if (wasVisible && notify)
+            this._onStatusVisibilityChanged?.();
+        return wasVisible;
+    }
+
     setVisible(visible) {
         const next = Boolean(visible);
         if (this._expandedVisible === next)
@@ -373,6 +450,7 @@ export class ShelfSectionView {
         if (!next) {
             this.setHoveredDropSlot(-1);
             this.hideQuickPreview();
+            this.clearStatus({notify: false});
             for (const slot of this._slotPool) {
                 if (slot.thumbScope !== null) {
                     const inFlightItem = slot.item;
@@ -418,6 +496,7 @@ export class ShelfSectionView {
 
         if (!shouldShow) {
             this.hideQuickPreview();
+            this.clearStatus({notify: false});
             if (!isObjectDisposed(this._pasteBtn))
                 this._pasteBtn.visible = false;
             this._hideAllSlots();
@@ -1275,9 +1354,12 @@ export class ShelfSectionView {
         if (!this._isAlive() || !this.actor.visible)
             return 0;
 
+        const statusExtra = isActorAlive(this._statusLabel) && this._statusLabel.visible
+            ? SHELF_STATUS_FALLBACK_HEIGHT
+            : 0;
         return measurePreferredHeight(
             this.actor,
-            scaleFactor => Math.round(SHELF_SECTION_FALLBACK_HEIGHT * scaleFactor),
+            scaleFactor => Math.round((SHELF_SECTION_FALLBACK_HEIGHT + statusExtra) * scaleFactor),
             {forWidth}
         );
     }

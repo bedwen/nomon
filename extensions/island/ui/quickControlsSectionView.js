@@ -146,11 +146,15 @@ export class QuickControlsSectionView {
             powered: false,
             adapterPending: false,
             devices: [],
+            lastError: null,
         };
         this._btPairedDevices = [];
         this._bluetoothDrawerExpanded = false;
         this._btDrawerItemsScope = null;
         this._lastBtKey = '';
+        this._btErrorMessage = '';
+        this._btErrorTimestamp = 0;
+        this._btErrorTimerId = 0;
 
         this._wifiControlState = {
             available: false,
@@ -199,6 +203,7 @@ export class QuickControlsSectionView {
             this._disposeInputDrawerItems();
             this._disposeAppMixerDrawerItems();
             this._disposeBluetoothDrawerItems();
+            this._clearBluetoothError({rebuild: false, notify: false});
             this._disposeWifiDrawerItems();
             this._disposePowerProfileDrawerItems();
         });
@@ -578,7 +583,38 @@ export class QuickControlsSectionView {
         this._onBluetoothDrawerChanged?.(this._bluetoothDrawerExpanded);
     }
 
+    _cancelBluetoothErrorTimer() {
+        if (this._btErrorTimerId) {
+            this._tracker.removeSource(this._btErrorTimerId);
+            this._btErrorTimerId = 0;
+        }
+    }
+
+    _clearBluetoothError({rebuild = false, notify = false} = {}) {
+        this._cancelBluetoothErrorTimer();
+        if (!this._btErrorMessage)
+            return false;
+        this._btErrorMessage = '';
+        this._lastBtKey = '';
+        if (rebuild && !this._destroyed && isActorAlive(this._bluetoothDrawer)) {
+            this._rebuildBluetoothDrawer();
+            if (notify && this._bluetoothDrawerExpanded)
+                this._onBluetoothDrawerChanged?.(true);
+        }
+        return true;
+    }
+
+    _scheduleBluetoothErrorClear() {
+        this._cancelBluetoothErrorTimer();
+        this._btErrorTimerId = this._tracker.timeout(5000, () => {
+            this._btErrorTimerId = 0;
+            this._clearBluetoothError({rebuild: true, notify: true});
+            return false;
+        });
+    }
+
     collapseBluetoothDrawer({notify = false} = {}) {
+        this._clearBluetoothError({rebuild: false, notify: false});
         if (!this._bluetoothDrawerExpanded)
             return false;
 
@@ -1202,6 +1238,17 @@ export class QuickControlsSectionView {
         headerRow.add_child(powerBtn);
         this._bluetoothDrawer.add_child(headerRow);
 
+        if (this._btErrorMessage) {
+            const errorLabel = new St.Label({
+                style_class: 'nomon-island-bluetooth-error-bar',
+                text: this._btErrorMessage,
+                accessible_name: `Bluetooth error: ${this._btErrorMessage}`,
+                x_expand: true,
+            });
+            errorLabel.clutter_text.line_wrap = true;
+            this._bluetoothDrawer.add_child(errorLabel);
+        }
+
         if (this._btPairedDevices.length === 0) {
             this._bluetoothDrawer.add_child(new St.Label({
                 style_class: 'nomon-island-bluetooth-empty-label',
@@ -1270,13 +1317,34 @@ export class QuickControlsSectionView {
         const powered = Boolean(controlState?.powered);
         const adapterPending = Boolean(controlState?.adapterPending);
         const pairedDevices = preparePairedBluetoothDevices(controlState?.devices ?? []);
+        const rawError = controlState?.lastError;
+        const incomingErrorMsg = typeof rawError?.message === 'string' ? rawError.message.trim() : '';
+        const incomingErrorTs = Number.isFinite(rawError?.timestamp) ? rawError.timestamp : 0;
 
         const prevRowCount = this._btPairedDevices.length;
+        const prevHasError = Boolean(this._btErrorMessage);
+        if (incomingErrorMsg) {
+            const isNewError = incomingErrorMsg !== this._btErrorMessage ||
+                (incomingErrorTs > 0 && incomingErrorTs !== this._btErrorTimestamp);
+            if (isNewError) {
+                this._btErrorMessage = incomingErrorMsg;
+                this._btErrorTimestamp = incomingErrorTs;
+                this._scheduleBluetoothErrorClear();
+            }
+        } else if (rawError === null && this._btErrorMessage) {
+            this._cancelBluetoothErrorTimer();
+            this._btErrorMessage = '';
+        }
+        const nextHasError = Boolean(this._btErrorMessage);
+
         this._btControlState = {
             hasAdapter,
             powered,
             adapterPending,
             devices: Array.isArray(controlState?.devices) ? controlState.devices : [],
+            lastError: incomingErrorMsg
+                ? {message: incomingErrorMsg, devicePath: rawError?.devicePath || '', timestamp: incomingErrorTs}
+                : null,
         };
         this._btPairedDevices = pairedDevices;
 
@@ -1292,12 +1360,12 @@ export class QuickControlsSectionView {
         if (!hasAdapter && this._bluetoothDrawerExpanded)
             layoutChanged = this.collapseBluetoothDrawer({notify: false});
 
-        const btKey = `${hasAdapter ? 1 : 0}|${powered ? 1 : 0}|${adapterPending ? 1 : 0}|` +
+        const btKey = `${hasAdapter ? 1 : 0}|${powered ? 1 : 0}|${adapterPending ? 1 : 0}|${this._btErrorMessage}|` +
             pairedDevices.map(d => `${d.path}:${d.name}:${d.iconName}:${d.connected ? 1 : 0}:${d.pending ? 1 : 0}`).join(';');
         if (btKey !== this._lastBtKey) {
             this._lastBtKey = btKey;
             this._rebuildBluetoothDrawer();
-            if (this._bluetoothDrawerExpanded && prevRowCount !== pairedDevices.length)
+            if (this._bluetoothDrawerExpanded && (prevRowCount !== pairedDevices.length || prevHasError !== nextHasError))
                 layoutChanged = true;
         }
 
@@ -2049,7 +2117,7 @@ export class QuickControlsSectionView {
             fallback += FALLBACK_DRAWER_HEADER_GAP +
                 Math.max(1, this._appStreams.length) * FALLBACK_APP_MIXER_ITEM_HEIGHT;
         } else if (this._bluetoothDrawerExpanded && this._bluetoothDrawer.visible) {
-            const btRows = Math.max(1, this._btPairedDevices.length) + 1;
+            const btRows = Math.max(1, this._btPairedDevices.length) + 1 + (this._btErrorMessage ? 1 : 0);
             fallback += FALLBACK_DRAWER_HEADER_GAP + btRows * FALLBACK_DRAWER_ITEM_HEIGHT;
         } else if (this._wifiDrawerExpanded && this._wifiDrawer.visible) {
             const wifiRows = Math.max(1, Math.min(8, this._wifiNetworks.length)) + 1;

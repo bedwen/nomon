@@ -791,3 +791,93 @@ export function resolveShelfBatchActionsState(shelfState) {
 
     return {showSendToFile, showCopyAll};
 }
+
+/**
+ * Formats a Shelf batch action result (`copyAll`, `sendToFile`, or
+ * `addFromClipboard`) into a concise status message and semantic tone for the
+ * inline Shelf status bar.
+ *
+ * @param {'copyAll'|'sendToFile'|'addFromClipboard'} action
+ * @param {{ok?: boolean, count?: number, skippedCount?: number, reason?: string}|null|undefined} result
+ * @returns {{text: string, tone: 'success'|'warning'|'error'}|null}
+ */
+export function formatShelfActionStatus(action, result) {
+    if (typeof action !== 'string' || !action)
+        return null;
+
+    const ok = Boolean(result?.ok);
+    const count = Number.isInteger(result?.count) && result.count > 0 ? result.count : 0;
+    const skipped = Number.isInteger(result?.skippedCount) && result.skippedCount > 0
+        ? result.skippedCount
+        : 0;
+    const reason = typeof result?.reason === 'string' ? result.reason.trim().toLowerCase() : '';
+    const skippedWord = skipped === 1 ? 'missing file' : 'missing files';
+
+    if (action === 'copyAll') {
+        if (ok) {
+            const itemWord = count === 1 ? 'item' : 'items';
+            if (skipped > 0) {
+                return {
+                    text: `Copied ${count} ${itemWord} (${skipped} ${skippedWord} skipped)`,
+                    tone: 'warning',
+                };
+            }
+            return {
+                text: `Copied ${count} ${itemWord}`,
+                tone: 'success',
+            };
+        }
+        if (reason === 'clipboard-unavailable')
+            return {text: 'Clipboard unavailable', tone: 'error'};
+        if (reason === 'empty' && skipped > 0)
+            return {text: 'All shelf files are missing', tone: 'error'};
+        if (reason === 'empty')
+            return {text: 'Nothing to copy', tone: 'warning'};
+        return {text: 'Could not copy shelf items', tone: 'error'};
+    }
+
+    if (action === 'sendToFile') {
+        if (ok) {
+            const fileWord = count === 1 ? 'file' : 'files';
+            if (skipped > 0) {
+                return {
+                    text: `Sent ${count} ${fileWord} to File (${skipped} ${skippedWord} skipped)`,
+                    tone: 'warning',
+                };
+            }
+            return {
+                text: `Sent ${count} ${fileWord} to File`,
+                tone: 'success',
+            };
+        }
+        if (reason === 'no-files' && skipped > 0)
+            return {text: 'All shelf files are missing', tone: 'error'};
+        if (reason === 'no-files')
+            return {text: 'No files to send', tone: 'warning'};
+        if (reason === 'file-unavailable')
+            return {text: 'Nomon File is unavailable', tone: 'error'};
+        if (reason === 'disabled')
+            return {text: 'File bridge is disabled', tone: 'warning'};
+        return {text: 'Could not send files to File', tone: 'error'};
+    }
+
+    if (action === 'addFromClipboard') {
+        if (ok) {
+            const added = count > 0 ? count : 1;
+            const itemWord = added === 1 ? 'item' : 'items';
+            return {
+                text: `Added ${added} ${itemWord} from clipboard`,
+                tone: 'success',
+            };
+        }
+        if (reason === 'empty')
+            return {text: 'Clipboard is empty', tone: 'warning'};
+        if (reason === 'full' || reason === 'shelf-full' || reason === 'rejected')
+            return {text: 'Shelf is full', tone: 'warning'};
+        if (reason === 'clipboard-unavailable')
+            return {text: 'Clipboard unavailable', tone: 'error'};
+        return {text: 'Could not paste from clipboard', tone: 'error'};
+    }
+
+    return null;
+}

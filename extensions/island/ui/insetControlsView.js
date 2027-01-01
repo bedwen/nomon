@@ -8,6 +8,7 @@
  */
 
 import Clutter from 'gi://Clutter';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import {isObjectDisposed} from '../lib/shared/lifecycle.js';
@@ -20,8 +21,10 @@ export class InsetControlsView {
     constructor(tracker, {
         onToggleInset,
         onToggleAutoTile,
+        tooltip = null,
     } = {}) {
         this._tracker = tracker;
+        this._tooltip = tooltip;
         this._destroyed = false;
         this._installed = false;
         this._sectionEnabled = false;
@@ -75,6 +78,7 @@ export class InsetControlsView {
             text: labelText,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
 
         content.add_child(icon);
         content.add_child(label);
@@ -93,6 +97,7 @@ export class InsetControlsView {
                 return;
             onClick?.();
         });
+        this._tooltip?.attach(btn);
 
         return btn;
     }
