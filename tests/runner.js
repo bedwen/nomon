@@ -80,6 +80,7 @@ import './commandExtension.test.js';
 import './tabbedSettingsAndFallback.test.js';
 import './sharedShortcutAndHandoff.test.js';
 import './i18n.test.js';
+import './managerSettingsCoverage.test.js';
 import './uiAccessibilityAndFocus.test.js';
 
 const loop = new GLib.MainLoop(null, false);
