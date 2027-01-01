@@ -262,8 +262,12 @@ describe('Docs Interactive Preview Keyboard Accessibility & ARIA', () => {
         ]) {
             assert(Boolean(match && match[1]), `Expected ${label} in docs/index.html`);
             assert(
-                match[1].includes('Eight GNOME Shell extensions'),
-                `${label} must advertise Eight GNOME Shell extensions`
+                match[1].includes('Nine GNOME Shell extensions'),
+                `${label} must advertise Nine GNOME Shell extensions`
+            );
+            assert(
+                /command palette/i.test(match[1]),
+                `${label} must mention command palette`
             );
             assert(
                 /touchpad/i.test(match[1]),

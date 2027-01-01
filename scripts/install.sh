@@ -86,7 +86,7 @@ INSTALL_BASE="$(nomon_install_base)"
 RELEASE_DIR="${NOMON_RELEASE_DIR:-}"
 GNOME_EXTENSIONS_BIN="${NOMON_GNOME_EXTENSIONS_BIN:-gnome-extensions}"
 
-CORE_SLUGS=(clip file focus inset island shelf)
+CORE_SLUGS=(clip command file focus inset island shelf)
 TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'
 ZIP_NAME_REGEX='^[a-z][a-z0-9-]*@nomon\.local\.shell-extension\.zip$'
 REPO_REGEX='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
@@ -106,7 +106,7 @@ with SHA-256 checksum verification (no git or make required).
 Options:
   --update                 Update only currently installed @nomon.local extensions
   --ext <slug[,slug2...]>  Install or update specific extension(s) (repeatable)
-  --core                   Install or update the 6 core extensions (${CORE_SLUGS[*]})
+  --core                   Install or update the 7 core extensions (${CORE_SLUGS[*]})
   --all                    Install or update all available extensions in the release
   --tag <vX.Y.Z>           Pin a specific GitHub Release tag (default: latest release)
   --dry-run                Verify release manifest and print planned actions without installing

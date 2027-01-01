@@ -657,6 +657,20 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{o
 .qs-cli-block{margin-top:28px;padding:20px 22px;border-radius:14px;border:1px solid var(--border-soft);background-color:var(--surface-elevated);display:flex;flex-direction:column;gap:10px}
 .qs-cli-block h3{margin:0;font-size:15px;font-weight:600;color:var(--ink-highlight)}
 .qs-cli-block p{margin:0;font-size:13.5px;color:var(--ink-muted);max-width:68ch}
+.island-awake-icon{display:none;color:var(--focus-accent)}
+.island-awake-icon.is-visible{display:inline-flex}
+.exp-inset-chips .exp-chip{padding:0 7px;white-space:nowrap}
+.exp-icon-btn.is-active,.exp-icon-btn.is-active:hover{background-color:var(--active-bg);color:var(--ink-on-active)}
+.cmd-search{width:100%;padding:8px 11px;border-radius:10px;border:1px solid var(--border-soft);background:rgba(255,255,255,.06);color:var(--ink-highlight);font:inherit;font-size:12.5px}
+.cmd-search:focus-visible{outline:2px solid var(--focus-accent);outline-offset:1px}
+.cmd-list{display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto}
+.cmd-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:1px solid rgba(255,255,255,.08);border-radius:10px;background:rgba(255,255,255,.04);color:var(--ink-primary);text-align:left;cursor:pointer}
+.cmd-row:hover{background:rgba(255,255,255,.08)}
+.cmd-row.is-selected{background:rgba(120,174,237,.16);border-color:rgba(120,174,237,.5)}
+.cmd-row-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.cmd-row-copy strong,.cmd-row-copy small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmd-row-copy strong{font-size:12.5px;color:var(--ink-highlight)}
+.cmd-row-copy small{font-size:11px;color:var(--ink-subtle)}
 @media (max-width: 860px) {
 .qs-grid{grid-template-columns:1fr}
 }
@@ -665,6 +679,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{o
 .tp-surface{grid-template-columns:1fr;grid-template-rows:auto}
 .mgr-extensions-pane{grid-template-columns:1fr;grid-template-rows:auto 1fr}
 .mgr-topbar{flex-wrap:wrap;padding:6px 8px}
-.overlay-ext-preview{inset:46px 10px 62px}
+.overlay-ext-preview{inset:58px 10px 62px}
+.cmd-list{max-height:132px}
 .exp-status-capsule{display:none}
 }

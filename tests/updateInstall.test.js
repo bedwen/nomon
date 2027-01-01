@@ -393,7 +393,7 @@ describe('Standalone Release Zip Installer / Updater (scripts/install.sh)', () =
         const mockBin = GLib.build_filenamev([tmpBase, 'mock-gnome-extensions']);
         const logFile = GLib.build_filenamev([tmpBase, 'install.log']);
         try {
-            await createReleaseFixture(releaseDir, ['clip', 'file', 'focus', 'inset', 'island', 'shelf', 'salah']);
+            await createReleaseFixture(releaseDir, ['clip', 'command', 'file', 'focus', 'inset', 'island', 'shelf', 'salah']);
             createMockGnomeExtensions(mockBin, logFile);
 
             const baseEnv = {
@@ -412,20 +412,21 @@ describe('Standalone Release Zip Installer / Updater (scripts/install.sh)', () =
             assert(calls[1].endsWith('/inset@nomon.local.shell-extension.zip'));
             assert(calls[2].endsWith('/salah@nomon.local.shell-extension.zip'));
 
-            // --core installs the 6 core extensions (excludes salah)
+            // --core installs the 7 core extensions (excludes salah)
             writeTextFile(logFile, '');
             const coreRes = await runInstallSh(baseEnv, '--core');
             assertEqual(coreRes.ok, true, `install.sh --core failed: ${coreRes.stderr}`);
             calls = readTextFile(logFile).trim().split('\n').filter(Boolean);
-            assertEqual(calls.length, 6);
+            assertEqual(calls.length, 7);
+            assert(calls.some(line => line.includes('command@nomon.local')));
             assert(!calls.some(line => line.includes('salah@nomon.local')));
 
-            // --all installs all 7 available extensions
+            // --all installs all 8 available extensions
             writeTextFile(logFile, '');
             const allRes = await runInstallSh(baseEnv, '--all');
             assertEqual(allRes.ok, true, `install.sh --all failed: ${allRes.stderr}`);
             calls = readTextFile(logFile).trim().split('\n').filter(Boolean);
-            assertEqual(calls.length, 7);
+            assertEqual(calls.length, 8);
             assert(calls.some(line => line.includes('salah@nomon.local')));
         } finally {
             removeDirRecursive(tmpBase);

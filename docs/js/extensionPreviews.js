@@ -1,9 +1,10 @@
 import {
+ COMMAND_PREVIEW_ITEMS,
  SALAH_SCHEDULE,
  SHELF_TTL_OPTIONS,
  TOUCHPAD_EDGES,
  TOUCHPAD_GRID_ACTIONS,
-} from './presets.js?v=18';
+} from './presets.js?v=19';
 function formatTtlBadge(minutes) {
  if (minutes === -1)
   return 'On Logout';
@@ -381,9 +382,105 @@ export function renderTouchpadInteractive(container, state, {onChange, showToast
  root.appendChild(readout);
  container.appendChild(root);
 }
+export function renderCommandInteractive(container, state, {onChange, showToast, compact = false} = {}) {
+ if (!container) return;
+ container.textContent = '';
+ const root = document.createElement('div');
+ root.className = `ext-preview ext-preview-command${compact ? ' is-compact' : ''}`;
+ const header = document.createElement('div');
+ header.className = 'ext-preview-head';
+ const titleWrap = document.createElement('div');
+ titleWrap.className = 'ext-preview-title-wrap';
+ const title = document.createElement('strong');
+ title.textContent = 'Nomon Command';
+ const badge = document.createElement('span');
+ badge.className = 'ext-preview-badge';
+ badge.textContent = 'Super + Space';
+ titleWrap.append(title, badge);
+ const filters = document.createElement('div');
+ filters.className = 'shelf-ttl-group';
+ filters.setAttribute('role', 'group');
+ filters.setAttribute('aria-label', 'Command categories');
+ const list = document.createElement('div');
+ list.className = 'cmd-list';
+ list.setAttribute('role', 'group');
+ list.setAttribute('aria-label', 'Command palette results');
+ const renderRows = () => {
+  list.textContent = '';
+  const q = (state.commandQuery || '').trim().toLowerCase();
+  const cat = state.commandFilter || 'All';
+  const items = COMMAND_PREVIEW_ITEMS.filter(it => (cat === 'All' || it.kind === cat) && (!q || `${it.title} ${it.meta} ${it.kind} ${it.query}`.toLowerCase().includes(q)));
+  if (!items.length) {
+   const empty = document.createElement('div');
+   empty.className = 'ext-preview-note';
+   empty.textContent = 'No matches. Try "24*15", "km", "editor", or "focus".';
+   list.appendChild(empty);
+   return;
+  }
+  for (const it of items) {
+   const active = state.commandSelectedId === it.id;
+   const row = document.createElement('button');
+   row.type = 'button';
+   row.className = `cmd-row${active ? ' is-selected' : ''}`;
+   row.setAttribute('aria-pressed', String(active));
+   const tag = document.createElement('span');
+   tag.className = 'ext-preview-badge';
+   tag.textContent = it.kind;
+   const copy = document.createElement('span');
+   copy.className = 'cmd-row-copy';
+   const main = document.createElement('strong');
+   main.textContent = it.title;
+   const sub = document.createElement('small');
+   sub.textContent = it.meta;
+   copy.append(main, sub);
+   row.append(tag, copy);
+   row.addEventListener('click', e => {
+    e.stopPropagation();
+    state.commandSelectedId = it.id;
+    showToast?.(`Command: ${it.title}`);
+    renderRows();
+   });
+   list.appendChild(row);
+  }
+ };
+ for (const cat of ['All', 'Calc', 'Units', 'App', 'Bridge']) {
+  const active = (state.commandFilter || 'All') === cat;
+  filters.appendChild(makeButton(`shelf-ttl-btn${active ? ' is-active' : ''}`, cat, e => {
+   e.stopPropagation();
+   state.commandFilter = cat;
+   onChange?.();
+  }, {'aria-pressed': active}));
+ }
+ header.append(titleWrap, filters);
+ const input = document.createElement('input');
+ input.type = 'search';
+ input.className = 'cmd-search';
+ input.value = state.commandQuery || '';
+ input.placeholder = 'Search apps, windows, 24*15, 12 km to mi…';
+ input.setAttribute('aria-label', 'Filter Nomon Command preview');
+ input.addEventListener('input', () => {
+  state.commandQuery = input.value;
+  renderRows();
+ });
+ const footer = document.createElement('div');
+ footer.className = 'ext-preview-actions';
+ const note = document.createElement('span');
+ note.className = 'ext-preview-note';
+ note.textContent = 'Offline palette · apps, windows, math, units & D-Bus bridges';
+ footer.appendChild(note);
+ root.append(header, input, list, footer);
+ renderRows();
+ container.appendChild(root);
+}
 export function createExtensionPreviewsController({state, elements, showToast, render}) {
- const {shelfStageHost, salahStageHost, touchpadStageHost} = elements;
+ const {commandStageHost, shelfStageHost, salahStageHost, touchpadStageHost} = elements;
  function renderStageOverlays() {
+  if (state.scene === 'command' && commandStageHost) {
+   renderCommandInteractive(commandStageHost, state, {
+    onChange: () => renderStageOverlays(),
+    showToast,
+   });
+  }
   if (state.scene === 'shelf' && shelfStageHost) {
    renderShelfInteractive(shelfStageHost, state, {
     onChange: () => renderStageOverlays(),

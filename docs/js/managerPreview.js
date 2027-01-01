@@ -4,13 +4,13 @@ import {
  PROFILE_PRESETS,
  SHORTCUT_OVERVIEW_ITEMS,
  SYNERGY_PRESETS,
-} from './presets.js?v=18';
-import {replaceWithSvgMarkup} from './domHelpers.js?v=18';
+} from './presets.js?v=19';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=19';
 import {
  renderSalahInteractive,
  renderShelfInteractive,
  renderTouchpadInteractive,
-} from './extensionPreviews.js?v=18';
+} from './extensionPreviews.js?v=19';
 export function buildManagerPreviewSvg(kind, isActive) {
  const a = isActive ? '1' : '0.42';
  const accent = isActive ? '#78aeed' : 'rgba(245,245,247,0.45)';
@@ -54,6 +54,9 @@ export function buildManagerPreviewSvg(kind, isActive) {
    <rect x="190" y="72" width="60" height="20" rx="10" fill="#0a0a0c" stroke="${pillStroke}"/>
    <rect x="204" y="80" width="32" height="4" rx="2" fill="#f5f5f7" opacity="${a}"/>
   </svg>`;
+ }
+ if (kind === 'command') {
+  return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}<rect x="112" y="24" width="216" height="114" rx="14" fill="#0a0a0c" stroke="${pillStroke}"/><rect x="124" y="36" width="192" height="22" rx="7" fill="rgba(255,255,255,.08)" stroke="${isActive ? 'rgba(120,174,237,.55)' : 'rgba(255,255,255,.12)'}"/><circle cx="136" cy="47" r="4" fill="none" stroke="${accent}" stroke-width="1.5"/><rect x="146" y="45" width="72" height="4" rx="2" fill="#f5f5f7" opacity="${a}"/><rect x="124" y="66" width="192" height="20" rx="6" fill="#fff" opacity="${a}"/><rect x="132" y="72" width="24" height="8" rx="4" fill="#0a0a0c" opacity=".22"/><rect x="162" y="74" width="96" height="4" rx="2" fill="#0a0a0c" opacity=".82"/><rect x="124" y="92" width="192" height="18" rx="6" fill="rgba(255,255,255,.06)"/><rect x="132" y="97" width="24" height="8" rx="4" fill="${accent}" opacity=".45"/><rect x="162" y="99" width="84" height="4" rx="2" fill="#f5f5f7" opacity=".7"/><rect x="124" y="114" width="192" height="16" rx="6" fill="rgba(255,255,255,.05)"/></svg>`;
  }
  if (kind === 'clip') {
   return `<svg viewBox="0 0 440 176" xmlns="http://www.w3.org/2000/svg">${base}
@@ -206,7 +209,7 @@ export function createManagerController({
    list.appendChild(row);
   }
   mgrHubPanel.appendChild(list);
-  if (ext.id === 'shelf' || ext.id === 'salah' || ext.id === 'touchpad') {
+  if (ext.id === 'command' || ext.id === 'shelf' || ext.id === 'salah' || ext.id === 'touchpad') {
    const jumpRow = document.createElement('div');
    jumpRow.className = 'mgr-hub-actions';
    const jumpBtn = document.createElement('button');
@@ -612,7 +615,7 @@ export function createManagerController({
     state.managerHubTab = 'shortcuts';
     state.managerSettingsExtId = null;
     renderManager();
-    showToast('Keyboard Shortcuts (Ctrl + ? / F1): 0 conflicts across 8 extensions');
+    showToast(`Keyboard Shortcuts (Ctrl + ? / F1): 0 conflicts across ${extensions.length} extensions`);
    });
   }
   mgrCloseBtn.addEventListener('click', () => {
