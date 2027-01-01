@@ -56,7 +56,7 @@ export function buildManagerCss(tokens = NOMON_DESIGN_TOKENS, themeState = null)
 
     const accentRgb = hexToRgb(colors.focusAccent);
     const swatchPresetRules = ACCENT_PRESETS
-        .map(preset => `button.nomon-manager-swatch-${preset.id} {\n    background-color: ${preset.dark};\n}`)
+        .map(preset => `button.nomon-manager-swatch-${preset.id} {\n    background-color: ${dark ? preset.dark : preset.light};\n}`)
         .join('\n\n');
     const badgePillBg = highContrast
         ? rgbaString(accentRgb, dark ? 0.24 : 0.14)

@@ -21,6 +21,9 @@ import {
     test,
 } from './harness.js';
 import {execCommand, readTextFile} from '../shared/async.js';
+import {ResourceTracker} from '../shared/lifecycle.js';
+import {ThemeConfigService, getThemeConfigPath} from '../shared/themeConfigService.js';
+import {DEFAULT_THEME_CONFIG, THEME_ACCENT_MODES, THEME_MODES, THEME_SURFACE_PRESETS} from '../shared/themeLogic.js';
 import {
     NOMON_SCHEMA_PREFIX,
     isValidNomonSchemaId,
@@ -2425,5 +2428,133 @@ describe('Nomon Manager - Shortcuts & Backup App/UI Contracts', () => {
         assertEqual(disposeCalls, 1);
 
         app._onShutdown();
+    });
+
+    test('SettingsBackupService exports, previews, and restores theme.json appearance via ThemeConfigService while preserving legacy v1 compatibility', async () => {
+        const tmpRoot = GLib.dir_make_tmp('nomon-appearance-backup-XXXXXX');
+        const configDir = GLib.build_filenamev([tmpRoot, 'nomon']);
+        const backupPath = GLib.build_filenamev([tmpRoot, 'appearance-backup.json']);
+        const legacyPath = GLib.build_filenamev([tmpRoot, 'legacy-v1-backup.json']);
+        const tracker = new ResourceTracker();
+
+        const makeFakeGSettings = initial => ({
+            settings_schema: {
+                has_key: key => Object.prototype.hasOwnProperty.call(initial, key),
+            },
+            get_string: key => String(initial[key] ?? ''),
+            get_boolean: key => Boolean(initial[key]),
+            connect: () => 1,
+            disconnect: () => {},
+        });
+
+        try {
+            const themeService = new ThemeConfigService(tracker, {
+                baseDir: configDir,
+                interfaceSettings: makeFakeGSettings({'color-scheme': 'prefer-dark', 'accent-color': 'blue'}),
+                a11ySettings: makeFakeGSettings({'high-contrast': false}),
+                autoLoad: false,
+                watchFile: false,
+            });
+
+            const exportedTheme = {
+                ...DEFAULT_THEME_CONFIG,
+                mode: THEME_MODES.LIGHT,
+                surfacePreset: THEME_SURFACE_PRESETS.MIDNIGHT,
+                accentMode: THEME_ACCENT_MODES.CUSTOM,
+                customAccentHex: '#ff9f43',
+                accentActiveControls: true,
+            };
+            await themeService.save(exportedTheme);
+
+            const backupService = new SettingsBackupService({
+                installBase: tmpRoot,
+                loadSchemaFn: () => null,
+                themeConfigService: themeService,
+            });
+
+            // 1. Export includes optional appearance payload from theme.json
+            const exported = await backupService.exportToFile(backupPath, []);
+            assertEqual(exported.payload.appearance.mode, THEME_MODES.LIGHT);
+            assertEqual(exported.payload.appearance.surfacePreset, THEME_SURFACE_PRESETS.MIDNIGHT);
+            assertEqual(exported.payload.appearance.customAccentHex, '#ff9f43');
+
+            // 2. Mutate live theme.json and verify preview + restore through ThemeConfigService.save()
+            await themeService.save({
+                ...DEFAULT_THEME_CONFIG,
+                mode: THEME_MODES.DARK,
+                surfacePreset: THEME_SURFACE_PRESETS.OBSIDIAN,
+            });
+
+            const preview = await backupService.previewImportFromFile(backupPath, []);
+            assertEqual(preview.ok, true);
+            assertEqual(preview.plan.summary.appearanceChanged, true);
+            assertEqual(preview.plan.appearanceUpdate.changed, true);
+            assertEqual(preview.plan.appearanceUpdate.incoming.customAccentHex, '#ff9f43');
+
+            const applied = await backupService.applyRestorePlan(preview.plan);
+            assertEqual(applied.appearanceApplied, true);
+            assertEqual(applied.themeApplied, true);
+            assertEqual(applied.failedKeys, 0);
+
+            const reloaded = await themeService.load();
+            assertEqual(reloaded.mode, THEME_MODES.LIGHT);
+            assertEqual(reloaded.surfacePreset, THEME_SURFACE_PRESETS.MIDNIGHT);
+            assertEqual(reloaded.customAccentHex, '#ff9f43');
+
+            // Verify ThemeConfigService.save() preserved 0700 dir and 0600 file permissions
+            const dirInfo = await Gio.File.new_for_path(configDir).query_info_async(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                null
+            );
+            const fileInfo = await Gio.File.new_for_path(getThemeConfigPath(configDir)).query_info_async(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                GLib.PRIORITY_DEFAULT,
+                null
+            );
+            assertEqual(dirInfo.get_attribute_uint32('unix::mode') & 0o777, 0o700);
+            assertEqual(fileInfo.get_attribute_uint32('unix::mode') & 0o777, 0o600);
+
+            // 3. Legacy v1 backup without appearance/theme imports cleanly without modifying theme.json
+            const legacyPayload = buildBackupPayload([], {exportedAt: '2026-01-01T00:00:00.000Z'});
+            assertEqual(Object.prototype.hasOwnProperty.call(legacyPayload, 'appearance'), false);
+            assertEqual(Object.prototype.hasOwnProperty.call(legacyPayload, 'theme'), false);
+            const legacyFile = Gio.File.new_for_path(legacyPath);
+            await new Promise((resolve, reject) => {
+                legacyFile.replace_contents_bytes_async(
+                    new GLib.Bytes(new TextEncoder().encode(serializeBackupPayload(legacyPayload))),
+                    null,
+                    false,
+                    Gio.FileCreateFlags.REPLACE_DESTINATION,
+                    null,
+                    (f, res) => {
+                        try {
+                            f.replace_contents_finish(res);
+                            resolve();
+                        } catch (e) {
+                            reject(e);
+                        }
+                    }
+                );
+            });
+
+            const legacyPreview = await backupService.previewImportFromFile(legacyPath, []);
+            assertEqual(legacyPreview.ok, true);
+            assertEqual(legacyPreview.plan.appearanceUpdate, null);
+            assertEqual(legacyPreview.plan.summary.appearanceChanged, false);
+
+            const legacyApplied = await backupService.applyRestorePlan(legacyPreview.plan);
+            assertEqual(legacyApplied.appearanceApplied, false);
+            assertEqual(legacyApplied.failedKeys, 0);
+
+            const unchangedTheme = await themeService.load();
+            assertEqual(unchangedTheme.mode, THEME_MODES.LIGHT);
+            assertEqual(unchangedTheme.customAccentHex, '#ff9f43');
+        } finally {
+            tracker.dispose();
+            await execCommand(['rm', '-rf', tmpRoot]);
+        }
     });
 });

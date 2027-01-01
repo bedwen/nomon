@@ -732,26 +732,20 @@ export class NomonManagerWindow {
             return this._appearanceDialog;
         }
 
-        const handle = showAppearanceDialog(this._window, {
+        let handle = null;
+        handle = showAppearanceDialog(this._window, {
             tracker: this._tracker,
             config: config ?? this._themeConfig,
             resolvedTheme: this._themeState,
             gnomeTheme: gnomeTheme ?? this._gnomeTheme,
             onUpdateConfig: nextCfg => onUpdateConfig?.(nextCfg),
             onResetConfig: () => onResetConfig?.(),
+            onClosed: () => {
+                if (this._appearanceDialog === handle)
+                    this._appearanceDialog = null;
+            },
         });
         this._appearanceDialog = handle;
-        const clearIfSame = () => {
-            if (this._appearanceDialog === handle)
-                this._appearanceDialog = null;
-        };
-        if (handle?.dialog && this._tracker) {
-            this._tracker.connect(handle.dialog, 'closed', clearIfSame);
-            this._tracker.connect(handle.dialog, 'close-request', () => {
-                clearIfSame();
-                return false;
-            });
-        }
         return handle;
     }
 

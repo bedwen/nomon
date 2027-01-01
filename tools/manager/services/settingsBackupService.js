@@ -141,6 +141,7 @@ export class SettingsBackupService {
      * @param {typeof loadLocalExtensionSchema} [options.loadSchemaFn=loadLocalExtensionSchema]
      * @param {number} [options.maxImportBytes=MAX_BACKUP_FILE_BYTES]
      * @param {number} [options.inspectConcurrency=DEFAULT_INSPECT_CONCURRENCY]
+     * @param {import('../../../shared/themeConfigService.js').ThemeConfigService|null} [options.themeConfigService=null]
      */
     constructor({
         installBase = INSTALL_BASE,
@@ -149,6 +150,7 @@ export class SettingsBackupService {
         loadSchemaFn = loadLocalExtensionSchema,
         maxImportBytes = MAX_BACKUP_FILE_BYTES,
         inspectConcurrency = DEFAULT_INSPECT_CONCURRENCY,
+        themeConfigService = null,
     } = {}) {
         this._installBase = installBase;
         this._readTextFile = readTextFileFn;
@@ -158,6 +160,17 @@ export class SettingsBackupService {
         this._inspectConcurrency = Number.isInteger(inspectConcurrency) && inspectConcurrency > 0
             ? inspectConcurrency
             : DEFAULT_INSPECT_CONCURRENCY;
+        this._themeConfigService = themeConfigService;
+    }
+
+    async _readCurrentThemeConfig() {
+        if (!this._themeConfigService)
+            return null;
+        if (typeof this._themeConfigService.load === 'function')
+            return this._themeConfigService.load();
+        if (typeof this._themeConfigService.getConfig === 'function')
+            return this._themeConfigService.getConfig();
+        return null;
     }
 
     /**
@@ -734,7 +747,7 @@ export class SettingsBackupService {
         filePath,
         extensions = [],
         cancellable = null,
-        {themeConfig = null, enabledExtensions = null} = {}
+        {themeConfig = null, appearanceConfig = null, enabledExtensions = null} = {}
     ) {
         if (typeof filePath !== 'string' || !filePath.trim())
             throw new TypeError('Export file path must be a non-empty string.');
@@ -753,8 +766,10 @@ export class SettingsBackupService {
             });
         }
 
+        const effectiveTheme = appearanceConfig ?? themeConfig ?? (await this._readCurrentThemeConfig());
         const payload = buildBackupPayload(snapshots, {
-            theme: themeConfig,
+            theme: effectiveTheme,
+            appearance: effectiveTheme,
             enabledExtensions,
         });
         const serialized = serializeBackupPayload(payload);
@@ -783,7 +798,7 @@ export class SettingsBackupService {
         filePath,
         extensions = [],
         cancellable = null,
-        {includeCustomCommands = false, currentTheme = null} = {}
+        {includeCustomCommands = false, currentTheme = null, currentAppearance = null} = {}
     ) {
         if (typeof filePath !== 'string' || !filePath.trim())
             return {ok: false, filePath: '', error: 'Import file path is missing.'};
@@ -809,9 +824,11 @@ export class SettingsBackupService {
             return {ok: false, filePath, error: parsed.error};
 
         const installedSchemas = await this.inspectInstalledSchemas(extensions, cancellable);
+        const effectiveCurrentTheme = currentAppearance ?? currentTheme ?? (await this._readCurrentThemeConfig());
         const plan = planSettingsRestore(parsed.payload, installedSchemas, {
             includeCustomCommands,
-            currentTheme,
+            currentTheme: effectiveCurrentTheme,
+            currentAppearance: effectiveCurrentTheme,
             extensions,
         });
 
@@ -917,12 +934,20 @@ export class SettingsBackupService {
         }
 
         let themeApplied = false;
-        if (plan?.themeUpdate?.changed && typeof options?.applyThemeFn === 'function') {
-            try {
-                await options.applyThemeFn(plan.themeUpdate.incoming);
-                themeApplied = true;
-            } catch {
-                failedKeys += 1;
+        const appearancePlan = plan?.appearanceUpdate ?? plan?.themeUpdate ?? null;
+        if (appearancePlan?.changed) {
+            const saveTheme = typeof options?.applyThemeFn === 'function'
+                ? options.applyThemeFn
+                : (typeof this._themeConfigService?.save === 'function'
+                    ? nextTheme => this._themeConfigService.save(nextTheme)
+                    : null);
+            if (saveTheme) {
+                try {
+                    await saveTheme(appearancePlan.incoming);
+                    themeApplied = true;
+                } catch {
+                    failedKeys += 1;
+                }
             }
         }
 
@@ -959,6 +984,7 @@ export class SettingsBackupService {
             failedKeys,
             blockedCommandKeys,
             themeApplied,
+            appearanceApplied: themeApplied,
             enabledChangedCount,
             enabledFailedCount,
             skippedExtensionsCount: plan?.summary?.skippedExtensionsCount ?? 0,
