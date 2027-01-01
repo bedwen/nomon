@@ -23,7 +23,7 @@ export const DEFAULT_SETUP_VALUES = Object.freeze({
     soundEnabled: false,
     pauseOnLockscreen: false,
     autoResumeAfterUnlock: false,
-    breakAlertMode: 'overlay',
+    breakAlertMode: 'banner',
     displayMode: 'companion',
 });
 
@@ -109,4 +109,17 @@ export function normalizeSetupValues(raw = {}) {
  */
 export function shouldShowFirstRunSetup({setupCompleted = false, hasSettings = true} = {}) {
     return Boolean(hasSettings) && !setupCompleted;
+}
+
+/**
+ * Determines whether Shell-extension-only settings should be displayed in the
+ * Focus setup dialog.
+ *
+ * @param {object} [params]
+ * @param {boolean} [params.shellConnected=false]
+ * @param {boolean} [params.hasSettings=true]
+ * @returns {boolean}
+ */
+export function shouldShowShellSetupControls({shellConnected = false, hasSettings = true} = {}) {
+    return Boolean(shellConnected) && Boolean(hasSettings);
 }

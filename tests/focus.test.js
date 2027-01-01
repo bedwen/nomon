@@ -46,7 +46,16 @@ import {
     clampDuration,
     normalizeSetupValues,
     shouldShowFirstRunSetup,
+    shouldShowShellSetupControls,
 } from '../tools/focus/logic/focusSetupLogic.js';
+import {
+    DEFAULT_FOCUS_TAGS,
+    deserializeCustomTags,
+    isDefaultFocusTag,
+    normalizeCustomTags,
+    serializeCustomTags,
+} from '../tools/focus/logic/focusTagLogic.js';
+import {FocusTagStoreService} from '../tools/focus/services/focusTagStoreService.js';
 import {
     CUSTOM_DURATION_PRESET_ID,
     DEFAULT_DURATION_PRESET_VALUES,
@@ -1616,7 +1625,7 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
         assertEqual(normalizeBreakAlertMode('overlay'), BREAK_ALERT_MODES.OVERLAY);
         assertEqual(normalizeBreakAlertMode('banner'), BREAK_ALERT_MODES.BANNER);
         assertEqual(normalizeBreakAlertMode('none'), BREAK_ALERT_MODES.NONE);
-        assertEqual(normalizeBreakAlertMode('invalid'), BREAK_ALERT_MODES.OVERLAY);
+        assertEqual(normalizeBreakAlertMode('invalid'), BREAK_ALERT_MODES.BANNER);
         assertEqual(SNOOZE_DURATION_SEC, 300);
 
         // Triggers only when focus finishes into a break and mode !== none
@@ -1731,7 +1740,7 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
             assertEqual(schema.get_key('sound-enabled').get_default_value().deepUnpack(), false);
             assertEqual(schema.get_key('pause-on-lockscreen').get_default_value().deepUnpack(), false);
             assertEqual(schema.get_key('auto-resume-after-unlock').get_default_value().deepUnpack(), false);
-            assertEqual(schema.get_key('break-alert-mode').get_default_value().deepUnpack(), 'overlay');
+            assertEqual(schema.get_key('break-alert-mode').get_default_value().deepUnpack(), 'banner');
             assertEqual(schema.get_key('setup-completed').get_default_value().deepUnpack(), false);
         } finally {
             try {
@@ -1830,7 +1839,7 @@ describe('Nomon Focus lockscreen, sound toggle, and break alert logic', () => {
         });
         assertEqual(withLockAutoResume.pauseOnLockscreen, true);
         assertEqual(withLockAutoResume.autoResumeAfterUnlock, true);
-        assertEqual(withLockAutoResume.breakAlertMode, 'overlay');
+        assertEqual(withLockAutoResume.breakAlertMode, 'banner');
         assertEqual(withLockAutoResume.displayMode, 'companion');
 
         assertEqual(SETUP_BREAK_ALERT_OPTIONS.length, 3);
@@ -3029,5 +3038,272 @@ describe('extensions/focus/logic/dailyGoalLogic & FocusDailyGoalService', () => 
 
         assert(extSrc.includes('FocusDailyGoalService'), 'extension.js must wire FocusDailyGoalService');
         assert(feedbackSrc.includes('notifyDailyGoalReached('), 'focusFeedbackService.js must expose notifyDailyGoalReached');
+    });
+});
+
+describe('Focus UX Harmony, Persistent Custom Tags & Break Notification Coordination', () => {
+    test('focusTagLogic and FocusTagStoreService persist custom tags asynchronously with owner-only permissions', async () => {
+        assertEqual(isDefaultFocusTag('Deep Work'), true);
+        assertEqual(isDefaultFocusTag('deep work'), true);
+        assertEqual(isDefaultFocusTag('Research'), false);
+
+        const normalized = normalizeCustomTags([
+            'Deep Work',
+            '  Research\u0007  ',
+            'research',
+            'Writing',
+            '',
+            null,
+            'A'.repeat(50),
+        ]);
+        assertDeepEqual(normalized, ['Research', 'Writing', 'A'.repeat(32)]);
+        assertDeepEqual(deserializeCustomTags(serializeCustomTags(normalized)), normalized);
+        assertDeepEqual(deserializeCustomTags('{"tags": ["Alpha", "Coding", "alpha"]}'), ['Alpha']);
+        assertDeepEqual(deserializeCustomTags('not-json'), []);
+        assert(DEFAULT_FOCUS_TAGS.includes('Deep Work'));
+
+        const tmpRoot = GLib.dir_make_tmp('nomon-focus-tags-XXXXXX');
+        const storeDir = GLib.build_filenamev([tmpRoot, 'nomon-focus']);
+        const tracker = new ResourceTracker();
+        try {
+            const store = new FocusTagStoreService(tracker, {baseDir: storeDir});
+            assertEqual(store.path, GLib.build_filenamev([storeDir, 'tags.json']));
+            assertDeepEqual(await store.loadTags(), []);
+
+            const saved = await store.saveTags(['Research', 'Deep Work', 'Writing', 'research']);
+            assertDeepEqual(saved, ['Research', 'Writing']);
+
+            const reloaded = await store.loadTags();
+            assertDeepEqual(reloaded, ['Research', 'Writing']);
+
+            // Verify 0o700 directory mode and owner-only file mode
+            const dirInfo = Gio.File.new_for_path(storeDir).query_info(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            assertEqual(dirInfo.get_attribute_uint32('unix::mode') & 0o777, 0o700);
+
+            const fileInfo = Gio.File.new_for_path(store.path).query_info(
+                'unix::mode',
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                null
+            );
+            assertEqual(fileInfo.get_attribute_uint32('unix::mode') & 0o077, 0);
+
+            // Corrupt JSON falls back cleanly to []
+            GLib.file_set_contents(store.path, '{bad-json');
+            assertDeepEqual(await store.loadTags(), []);
+
+            // Symlinked directory is refused safely
+            const linkDir = GLib.build_filenamev([tmpRoot, 'symlink-focus']);
+            Gio.File.new_for_path(linkDir).make_symbolic_link(storeDir, null);
+            const symlinkStore = new FocusTagStoreService(tracker, {baseDir: linkDir});
+            assertDeepEqual(await symlinkStore.loadTags(), []);
+        } finally {
+            tracker.dispose();
+            try {
+                for (const rel of ['nomon-focus/tags.json', 'nomon-focus', 'symlink-focus']) {
+                    const f = Gio.File.new_for_path(GLib.build_filenamev([tmpRoot, rel]));
+                    if (f.query_exists(null))
+                        f.delete(null);
+                }
+                Gio.File.new_for_path(tmpRoot).delete(null);
+            } catch {
+                // Best-effort temp cleanup
+            }
+        }
+    });
+
+    test('FocusBreakAlertService and FocusFeedbackService coordinate break banner visibility with desktop notifications', async () => {
+        const tmpDir = GLib.dir_make_tmp('nomon-focus-feedback-XXXXXX');
+        const runtime = await loadBreakAlertRuntimeModules();
+        const tracker = new ResourceTracker();
+        try {
+            const feedbackSrc = await readTextFile('extensions/focus/services/focusFeedbackService.js');
+            const timerLogicPath = GLib.build_filenamev([
+                GLib.path_get_dirname(GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0])),
+                'shared',
+                'focusTimerLogic.js',
+            ]);
+            const mockMainPath = GLib.build_filenamev([tmpDir, 'mockMain.js']);
+            const patchedFeedbackPath = GLib.build_filenamev([tmpDir, 'focusFeedbackService.js']);
+
+            GLib.file_set_contents(mockMainPath, `
+export const notifications = [];
+export function notify(title, body) {
+    notifications.push({title, body});
+}
+`);
+            const patchedSrc = feedbackSrc
+                .replace(
+                    "import * as Main from 'resource:///org/gnome/shell/ui/main.js';",
+                    `import * as Main from 'file://${mockMainPath}';`
+                )
+                .replace(
+                    "from '../lib/shared/focusTimerLogic.js'",
+                    `from 'file://${timerLogicPath}'`
+                );
+            GLib.file_set_contents(patchedFeedbackPath, patchedSrc);
+
+            const [mockMain, feedbackMod] = await Promise.all([
+                import(`file://${mockMainPath}`),
+                import(`file://${patchedFeedbackPath}`),
+            ]);
+
+            const soundCalls = [];
+            const prevGlobalDisplay = globalThis.global;
+            globalThis.global = {
+                display: {
+                    get_sound_player: () => ({
+                        play_from_theme: (name, desc) => soundCalls.push({name, desc}),
+                    }),
+                },
+            };
+
+            try {
+                class CoordMockSettings extends runtime.MockSignalSource {
+                    constructor(initial = {}) {
+                        super();
+                        this._values = {...initial};
+                    }
+
+                    get_string(key) {
+                        return this._values[key];
+                    }
+
+                    get_boolean(key) {
+                        return Boolean(this._values[key]);
+                    }
+
+                    setValue(key, value) {
+                        this._values[key] = value;
+                        this.emit(`changed::${key}`);
+                    }
+                }
+
+                const settings = new CoordMockSettings({
+                    'break-alert-mode': 'banner',
+                    'sound-enabled': true,
+                    'notifications-enabled': true,
+                });
+                const breakAlertService = new runtime.FocusBreakAlertService(tracker, settings, {});
+                const feedbackService = new feedbackMod.FocusFeedbackService(settings);
+
+                // 1. Focus ends with default 'banner' visible -> suppress Main.notify, still play sound
+                const focusDoneInfo = {
+                    finishedPhase: FOCUS_PHASES.FOCUS,
+                    nextPhase: FOCUS_PHASES.SHORT_BREAK,
+                    state: {phase: FOCUS_PHASES.SHORT_BREAK, status: FOCUS_STATUS.IDLE, remainingSec: 300},
+                };
+                const bannerPres = breakAlertService.onPhaseFinished(focusDoneInfo);
+                assertEqual(bannerPres.visible, true);
+                assertEqual(bannerPres.mode, 'banner');
+                feedbackService.notifyPhaseFinished(focusDoneInfo, {
+                    locked: false,
+                    suppressNotification: Boolean(bannerPres?.visible),
+                });
+                assertEqual(mockMain.notifications.length, 0, 'Visible break banner suppresses duplicate Main.notify');
+                assertEqual(soundCalls.length, 1, 'Completion sound still plays when break banner is visible');
+
+                // 2. Break ends -> break alert not shown -> Main.notify fires
+                const breakDoneInfo = {
+                    finishedPhase: FOCUS_PHASES.SHORT_BREAK,
+                    nextPhase: FOCUS_PHASES.FOCUS,
+                    state: {phase: FOCUS_PHASES.FOCUS, status: FOCUS_STATUS.IDLE, remainingSec: 1500},
+                };
+                const breakEndPres = breakAlertService.onPhaseFinished(breakDoneInfo);
+                assertEqual(breakEndPres.visible, false);
+                feedbackService.notifyPhaseFinished(breakDoneInfo, {
+                    locked: false,
+                    suppressNotification: Boolean(breakEndPres?.visible),
+                });
+                assertEqual(mockMain.notifications.length, 1, 'Break completion sends Main.notify');
+
+                // 3. Fullscreen suppresses banner -> Main.notify fires as fallback
+                breakAlertService.updateFullscreen(true);
+                const fsPres = breakAlertService.onPhaseFinished(focusDoneInfo);
+                assertEqual(fsPres.visible, false);
+                assertEqual(fsPres.suppressedReason, 'fullscreen');
+                feedbackService.notifyPhaseFinished(focusDoneInfo, {
+                    locked: false,
+                    suppressNotification: Boolean(fsPres?.visible),
+                });
+                assertEqual(mockMain.notifications.length, 2, 'Fullscreen suppression falls back to Main.notify');
+
+                // 4. 'none' mode -> break alert disabled -> Main.notify fires
+                breakAlertService.updateFullscreen(false);
+                settings.setValue('break-alert-mode', 'none');
+                const nonePres = breakAlertService.onPhaseFinished(focusDoneInfo);
+                assertEqual(nonePres.visible, false);
+                feedbackService.notifyPhaseFinished(focusDoneInfo, {
+                    locked: false,
+                    suppressNotification: Boolean(nonePres?.visible),
+                });
+                assertEqual(mockMain.notifications.length, 3, 'None mode still sends Main.notify');
+
+                // 5. Missing nomon-focus companion app notification
+                feedbackService.notifyAppUnavailable();
+                assertEqual(mockMain.notifications.length, 4);
+                assert(
+                    mockMain.notifications[3].body.includes('nomon-focus'),
+                    'Missing app notification must mention nomon-focus'
+                );
+            } finally {
+                globalThis.global = prevGlobalDisplay;
+            }
+        } finally {
+            tracker.dispose();
+            runtime.cleanup();
+            try {
+                for (const name of ['mockMain.js', 'focusFeedbackService.js']) {
+                    const f = Gio.File.new_for_path(GLib.build_filenamev([tmpDir, name]));
+                    if (f.query_exists(null))
+                        f.delete(null);
+                }
+                Gio.File.new_for_path(tmpDir).delete(null);
+            } catch {
+                // Best-effort temp cleanup
+            }
+        }
+    });
+
+    test('shouldShowShellSetupControls and Focus UI/app/extension UX harmony contracts hold', async () => {
+        assertEqual(shouldShowShellSetupControls({shellConnected: true, hasSettings: true}), true);
+        assertEqual(shouldShowShellSetupControls({shellConnected: false, hasSettings: true}), false);
+        assertEqual(shouldShowShellSetupControls({shellConnected: true, hasSettings: false}), false);
+        assertEqual(shouldShowShellSetupControls({shellConnected: false, hasSettings: false}), false);
+
+        const [appSrc, winSrc, setupSrc, extSrc] = await Promise.all([
+            readTextFile('tools/focus.js'),
+            readTextFile('tools/focus/ui/focusWindow.js'),
+            readTextFile('tools/focus/ui/focusSetupDialog.js'),
+            readTextFile('extensions/focus/extension.js'),
+        ]);
+
+        // Part A: Adw.ViewSwitcher, app icon registration, Escape non-closing, safe D-Bus handoff, error toasts, tag store
+        assert(winSrc.includes('new Adw.ViewSwitcher('), 'focusWindow.js must use Adw.ViewSwitcher');
+        assert(!winSrc.includes("label: '|'"), 'focusWindow.js must remove custom |-separated header nav');
+        assert(winSrc.includes('_registerAppIcon()'), 'focusWindow.js must register app icon');
+        assert(winSrc.includes('Gtk.Window.set_default_icon_name('), 'focusWindow.js must set default window icon');
+        assert(winSrc.includes('setSyncStatus('), 'focusWindow.js must expose setSyncStatus indicator');
+        assert(winSrc.includes('setHandoffBannerVisible('), 'focusWindow.js must expose D-Bus handoff Adw.Banner');
+        assert(winSrc.includes('new Adw.Banner('), 'focusWindow.js must use Adw.Banner');
+
+        assert(!appSrc.includes('window.close();\n                return true;'), 'Escape must not close window');
+        assert(appSrc.includes("window.getActiveTab?.() === 'stats'"), 'Escape must return from Statistics to Timer');
+        assert(appSrc.includes('_runDbusAction('), 'tools/focus.js must route D-Bus calls through error helper');
+        assert(appSrc.includes('_holdingLocalTimer'), 'tools/focus.js must hold local timer on D-Bus connect');
+        assert(appSrc.includes('FocusTagStoreService'), 'tools/focus.js must wire FocusTagStoreService');
+
+        // Part B: Inline first-run banner (no auto modal), Shell-aware setup dialog, extension coordination
+        assert(winSrc.includes('setFirstRunBannerVisible('), 'focusWindow.js must expose inline first-run banner');
+        assert(
+            !appSrc.includes('this._tracker.idle(() => {\n                this.openSetupWizard();'),
+            'tools/focus.js must not auto-open blocking setup modal on first launch'
+        );
+        assert(setupSrc.includes('shouldShowShellSetupControls('), 'focusSetupDialog.js must hide Shell-only controls when disconnected');
+        assert(extSrc.includes('suppressNotification'), 'extension.js must pass suppressNotification to feedbackService');
+        assert(extSrc.includes('notifyAppUnavailable()'), 'extension.js must notify when nomon-focus fails to launch');
     });
 });

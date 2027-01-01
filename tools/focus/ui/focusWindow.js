@@ -8,6 +8,7 @@
  */
 
 import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk?version=4.0';
 
@@ -42,14 +43,21 @@ import {
     matchDurationPreset,
     normalizeDurationPresetValues,
 } from '../logic/focusDurationPresetLogic.js';
+import {
+    DEFAULT_FOCUS_TAGS,
+    isDefaultFocusTag,
+    normalizeCustomTags,
+} from '../logic/focusTagLogic.js';
 import {FocusSetupDialog} from './focusSetupDialog.js';
 import {HeatmapWidget} from './heatmapWidget.js';
 import {StatsChartWidget} from './statsChartWidget.js';
 import {buildFocusAppCss, installFocusAppStyles} from './styles.js';
 import {TimerRingWidget} from './timerRingWidget.js';
 
-const QUICK_TAGS = ['Deep Work', 'Coding', 'Reading', 'Design', 'Planning'];
+const QUICK_TAGS = [...DEFAULT_FOCUS_TAGS];
 const ALL_TAGS_LABEL = 'All Tags';
+const DEFAULT_APP_ICON_NAME = 'local.nomon.Focus';
+const FALLBACK_APP_ICON_NAME = 'preferences-system-time-symbolic';
 
 function createHistoryExportFilters() {
     if (typeof Gtk.FileFilter !== 'function' || typeof Gio.ListStore !== 'function')
@@ -86,9 +94,11 @@ function isFileDialogCancelled(err) {
 }
 
 export class NomonFocusWindow {
-    constructor({application, tracker, callbacks = {}}) {
+    constructor({application, tracker, iconSearchPath = null, callbacks = {}}) {
         this._tracker = tracker;
         this._callbacks = callbacks;
+        this._iconSearchPath = iconSearchPath;
+        this._iconName = application?.application_id || DEFAULT_APP_ICON_NAME;
         this._sessions = [];
         this._chartGranularity = 'daily';
         this._phaseButtons = new Map();
@@ -132,6 +142,12 @@ export class NomonFocusWindow {
         this._prayerBannerBox = null;
         this._prayerBannerLabel = null;
         this._prayerAcceptBtn = null;
+        this._syncIndicatorBox = null;
+        this._syncIndicatorLabel = null;
+        this._handoffBannerRow = null;
+        this._handoffBanner = null;
+        this._firstRunBannerRow = null;
+        this._firstRunBanner = null;
 
         this._styleManager = Adw.StyleManager.get_default();
         this._themeConfig = DEFAULT_THEME_CONFIG;
@@ -139,6 +155,7 @@ export class NomonFocusWindow {
         this._applyingColorScheme = false;
         this._themeState = resolveThemeState(this._styleManager);
         this._lastThemeFingerprint = getThemeFingerprint(this._themeState);
+        this._registerAppIcon();
         const initialCss = buildFocusAppCss(this._themeState);
         this._cssProvider = installFocusAppStyles(this._themeState, this._tracker, initialCss);
         this._lastAppliedCss = this._cssProvider ? initialCss : null;
@@ -166,29 +183,34 @@ export class NomonFocusWindow {
 
         this._stack = new Adw.ViewStack();
         const headerBar = new Adw.HeaderBar();
-        const navBox = new Gtk.Box({
+
+        // Sync status indicator (Shell D-Bus connection state)
+        this._syncIndicatorBox = new Gtk.Box({
             orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 10,
-            halign: Gtk.Align.CENTER,
+            spacing: 6,
             valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-focus-sync-indicator', 'nomon-focus-sync-local'],
         });
-        this._timerNavBtn = new Gtk.Button({
-            label: 'Timer',
-            css_classes: ['nomon-focus-nav-btn', 'nomon-focus-nav-btn-active'],
+        const syncDot = new Gtk.Box({
+            valign: Gtk.Align.CENTER,
+            css_classes: ['nomon-focus-sync-dot'],
         });
-        this._statsNavBtn = new Gtk.Button({
-            label: 'Statistics',
-            css_classes: ['nomon-focus-nav-btn'],
+        this._syncIndicatorLabel = new Gtk.Label({
+            label: 'Local',
+            css_classes: ['nomon-focus-sync-label'],
         });
-        this._tracker.connect(this._timerNavBtn, 'clicked', () => this._setActiveTab('timer'));
-        this._tracker.connect(this._statsNavBtn, 'clicked', () => this._setActiveTab('stats'));
-        navBox.append(this._timerNavBtn);
-        navBox.append(new Gtk.Label({
-            label: '|',
-            css_classes: ['nomon-focus-nav-sep'],
-        }));
-        navBox.append(this._statsNavBtn);
-        headerBar.set_title_widget(navBox);
+        this._syncIndicatorBox.append(syncDot);
+        this._syncIndicatorBox.append(this._syncIndicatorLabel);
+        this.setSyncStatus('local');
+        headerBar.pack_start(this._syncIndicatorBox);
+
+        if (Adw.ViewSwitcher) {
+            this._viewSwitcher = new Adw.ViewSwitcher({
+                stack: this._stack,
+                policy: Adw.ViewSwitcherPolicy?.WIDE ?? 1,
+            });
+            headerBar.set_title_widget(this._viewSwitcher);
+        }
 
         const appMenu = new Gio.Menu();
         appMenu.append('Run Setup Wizard', 'app.open-setup');
@@ -203,15 +225,132 @@ export class NomonFocusWindow {
 
         toolbarView.add_top_bar(headerBar);
 
+        // Safe D-Bus handoff banner (shown when Shell connects while a local timer is active)
+        this._handoffBannerRow = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 4,
+            visible: false,
+            css_classes: ['nomon-focus-banner-row'],
+        });
+        this._handoffBanner = new Adw.Banner({
+            title: 'Shell timer is ready',
+            button_label: 'Switch to Shell',
+            revealed: false,
+            use_markup: false,
+            hexpand: true,
+            css_classes: ['nomon-focus-inline-banner'],
+        });
+        this._tracker.connect(this._handoffBanner, 'button-clicked', () => {
+            this._callbacks.onSwitchToShellTimer?.();
+        });
+        const keepLocalBtn = new Gtk.Button({
+            label: 'Keep Local',
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Keep local timer running without switching to Shell',
+            css_classes: ['flat', 'nomon-focus-banner-secondary-btn'],
+        });
+        keepLocalBtn.update_property([Gtk.AccessibleProperty.LABEL], ['Keep local timer running']);
+        this._tracker.connect(keepLocalBtn, 'clicked', () => {
+            this._callbacks.onKeepLocalTimer?.();
+        });
+        this._handoffBannerRow.append(this._handoffBanner);
+        this._handoffBannerRow.append(keepLocalBtn);
+        toolbarView.add_top_bar(this._handoffBannerRow);
+
         const timerPage = this._buildTimerPage();
         const statsPage = this._buildStatsPage();
 
-        this._stack.add_named(timerPage, 'timer');
-        this._stack.add_named(statsPage, 'stats');
+        if (typeof this._stack.add_titled_with_icon === 'function') {
+            this._stack.add_titled_with_icon(timerPage, 'timer', 'Timer', 'alarm-symbolic');
+            this._stack.add_titled_with_icon(
+                statsPage,
+                'stats',
+                'Statistics',
+                'view-grid-symbolic'
+            );
+        } else {
+            this._stack.add_titled(timerPage, 'timer', 'Timer');
+            this._stack.add_titled(statsPage, 'stats', 'Statistics');
+        }
+
+        this._tracker.connect(this._stack, 'notify::visible-child-name', () => {
+            if (this.getActiveTab() !== 'timer') {
+                this._tagPopover?.popdown();
+                this._customDurationPopover?.popdown();
+            }
+        });
 
         toolbarView.set_content(this._stack);
 
         this._bindStyleManager();
+    }
+
+    _registerAppIcon() {
+        try {
+            const display = Gdk.Display.get_default();
+            if (!display || !Gtk.IconTheme?.get_for_display)
+                return;
+            const theme = Gtk.IconTheme.get_for_display(display);
+            if (this._iconSearchPath)
+                theme.add_search_path(this._iconSearchPath);
+            const resolvedIconName = theme.has_icon?.(this._iconName)
+                ? this._iconName
+                : FALLBACK_APP_ICON_NAME;
+            Gtk.Window.set_default_icon_name(resolvedIconName);
+        } catch {
+            // Optional icon path unavailable in headless environments
+        }
+    }
+
+    setSyncStatus(mode = 'local') {
+        if (!this._syncIndicatorBox || !this._syncIndicatorLabel)
+            return;
+
+        this._syncIndicatorBox.remove_css_class('nomon-focus-sync-synced');
+        this._syncIndicatorBox.remove_css_class('nomon-focus-sync-local');
+        this._syncIndicatorBox.remove_css_class('nomon-focus-sync-pending');
+
+        if (mode === 'synced') {
+            this._syncIndicatorBox.add_css_class('nomon-focus-sync-synced');
+            this._syncIndicatorLabel.set_label('Synced');
+            this._syncIndicatorBox.set_tooltip_text('Synced with GNOME Shell Focus extension');
+            this._syncIndicatorBox.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                ['Timer synced with GNOME Shell extension']
+            );
+        } else if (mode === 'pending') {
+            this._syncIndicatorBox.add_css_class('nomon-focus-sync-pending');
+            this._syncIndicatorLabel.set_label('Local');
+            this._syncIndicatorBox.set_tooltip_text(
+                'Running local timer while GNOME Shell extension is available'
+            );
+            this._syncIndicatorBox.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                ['Running local timer while GNOME Shell extension is available']
+            );
+        } else {
+            this._syncIndicatorBox.add_css_class('nomon-focus-sync-local');
+            this._syncIndicatorLabel.set_label('Local');
+            this._syncIndicatorBox.set_tooltip_text('Running locally (Shell extension not connected)');
+            this._syncIndicatorBox.update_property(
+                [Gtk.AccessibleProperty.LABEL],
+                ['Running local timer without Shell extension']
+            );
+        }
+    }
+
+    setHandoffBannerVisible(visible) {
+        const show = Boolean(visible);
+        if (this._handoffBanner)
+            this._handoffBanner.revealed = show;
+        this._handoffBannerRow?.set_visible(show);
+    }
+
+    setFirstRunBannerVisible(visible) {
+        const show = Boolean(visible);
+        if (this._firstRunBanner)
+            this._firstRunBanner.revealed = show;
+        this._firstRunBannerRow?.set_visible(show);
     }
 
     _bindStyleManager() {
@@ -350,7 +489,13 @@ export class NomonFocusWindow {
         return Boolean(this._setupDialog?.isOpen);
     }
 
-    presentSetupDialog({initialValues = {}, onComplete = null, onSkip = null} = {}) {
+    presentSetupDialog({
+        initialValues = {},
+        shellConnected = false,
+        hasSettings = true,
+        onComplete = null,
+        onSkip = null,
+    } = {}) {
         if (this._setupDialog?.isOpen)
             return;
 
@@ -359,6 +504,8 @@ export class NomonFocusWindow {
         this._setupDialog = new FocusSetupDialog({
             tracker: this._tracker,
             initialValues,
+            shellConnected,
+            hasSettings,
             onComplete,
             onSkip,
             onClosed: () => {
@@ -385,8 +532,50 @@ export class NomonFocusWindow {
     }
 
     _buildTimerPage() {
+        const pageBox = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            vexpand: true,
+        });
+
+        // Inline dismissible first-run setup banner (hidden by default)
+        this._firstRunBannerRow = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 4,
+            visible: false,
+            css_classes: ['nomon-focus-banner-row'],
+        });
+        this._firstRunBanner = new Adw.Banner({
+            title: 'Set up focus durations and alerts',
+            button_label: 'Customize',
+            revealed: false,
+            use_markup: false,
+            hexpand: true,
+            css_classes: ['nomon-focus-inline-banner'],
+        });
+        this._tracker.connect(this._firstRunBanner, 'button-clicked', () => {
+            this._callbacks.onOpenSetup?.();
+        });
+        const dismissSetupBtn = new Gtk.Button({
+            icon_name: 'window-close-symbolic',
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Dismiss setup banner',
+            css_classes: ['flat', 'nomon-focus-banner-secondary-btn'],
+        });
+        dismissSetupBtn.update_property(
+            [Gtk.AccessibleProperty.LABEL],
+            ['Dismiss first-run setup banner']
+        );
+        this._tracker.connect(dismissSetupBtn, 'clicked', () => {
+            this.setFirstRunBannerVisible(false);
+            this._callbacks.onDismissFirstRunSetup?.();
+        });
+        this._firstRunBannerRow.append(this._firstRunBanner);
+        this._firstRunBannerRow.append(dismissSetupBtn);
+        pageBox.append(this._firstRunBannerRow);
+
         const scroller = new Gtk.ScrolledWindow({
             hscrollbar_policy: Gtk.PolicyType.NEVER,
+            vexpand: true,
         });
         const clamp = new Adw.Clamp({maximum_size: 460});
         const root = new Gtk.Box({
@@ -876,7 +1065,8 @@ export class NomonFocusWindow {
 
         clamp.set_child(root);
         scroller.set_child(clamp);
-        return scroller;
+        pageBox.append(scroller);
+        return pageBox;
     }
 
     _buildStatsPage() {
@@ -1201,17 +1391,21 @@ export class NomonFocusWindow {
         return {box, value};
     }
 
-    _setActiveTab(tab) {
-        this._stack.set_visible_child_name(tab);
-        if (tab === 'timer') {
-            this._timerNavBtn.add_css_class('nomon-focus-nav-btn-active');
-            this._statsNavBtn.remove_css_class('nomon-focus-nav-btn-active');
-        } else {
-            this._statsNavBtn.add_css_class('nomon-focus-nav-btn-active');
-            this._timerNavBtn.remove_css_class('nomon-focus-nav-btn-active');
+    getActiveTab() {
+        return this._stack?.get_visible_child_name?.() || 'timer';
+    }
+
+    setActiveTab(tab) {
+        const target = tab === 'stats' ? 'stats' : 'timer';
+        this._stack?.set_visible_child_name(target);
+        if (target !== 'timer') {
             this._tagPopover?.popdown();
             this._customDurationPopover?.popdown();
         }
+    }
+
+    _setActiveTab(tab) {
+        this.setActiveTab(tab);
     }
 
     _syncCustomDurationSpins() {
@@ -1296,18 +1490,41 @@ export class NomonFocusWindow {
             this._callbacks.onSetTag?.(resolved);
     }
 
+    getCustomTags() {
+        return normalizeCustomTags(this._tags);
+    }
+
+    setCustomTags(tags) {
+        const customTags = normalizeCustomTags(tags);
+        let changed = false;
+        for (const tag of customTags) {
+            if (!this._findExistingTag(tag)) {
+                this._tags.push(tag);
+                changed = true;
+            }
+        }
+        if (changed) {
+            this._rebuildTagMenu();
+            this._syncTagFilterDropdown();
+        }
+    }
+
     _addCustomTag() {
         const raw = this._newTagEntry?.get_text().trim() || '';
         if (!raw)
             return;
+        const hadTag = Boolean(this._findExistingTag(raw));
         this._newTagEntry.set_text('');
         this._selectTag(raw, true);
+        if (!hadTag) {
+            this._syncTagFilterDropdown();
+            this._callbacks.onTagsChanged?.(this.getCustomTags());
+        }
         this._tagPopover?.popdown();
     }
 
     _isDefaultTag(tag) {
-        const needle = String(tag || '').toLowerCase();
-        return QUICK_TAGS.some(item => item.toLowerCase() === needle);
+        return isDefaultFocusTag(tag);
     }
 
     _removeCustomTag(tag) {
@@ -1322,7 +1539,9 @@ export class NomonFocusWindow {
             this._callbacks.onSetTag?.(this._selectedTag);
         }
         this._rebuildTagMenu();
+        this._syncTagFilterDropdown();
         this._callbacks.onTagRemoved?.(tag);
+        this._callbacks.onTagsChanged?.(this.getCustomTags());
     }
 
     _rebuildQuickTagPills() {

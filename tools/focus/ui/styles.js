@@ -25,12 +25,12 @@ export function buildFocusAppCss(themeState = null) {
     const dividerColor = highContrast
         ? colors.borderSubtle
         : (dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.08)');
-    const navMutedColor = highContrast
+    const syncMutedBg = highContrast
+        ? colors.surfaceCard
+        : (dark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)');
+    const syncDotLocal = highContrast
         ? colors.inkMuted
-        : (dark ? 'rgba(245, 245, 247, 0.48)' : 'rgba(28, 28, 30, 0.56)');
-    const navSepColor = highContrast
-        ? colors.borderSubtle
-        : (dark ? 'rgba(245, 245, 247, 0.22)' : 'rgba(28, 28, 30, 0.26)');
+        : (dark ? 'rgba(245, 245, 247, 0.45)' : 'rgba(28, 28, 30, 0.42)');
     const dropdownHoverBorder = highContrast
         ? colors.borderExpanded
         : (dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.22)');
@@ -72,33 +72,48 @@ window.nomon-focus-window {
     margin: 4px 0;
 }
 
-button.nomon-focus-nav-btn {
-    background: none;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    padding: 4px 2px;
-    min-height: 0;
-    min-width: 0;
-    font-size: 13px;
-    font-weight: 500;
-    color: ${navMutedColor};
-    transition: color 120ms ease;
+.nomon-focus-sync-indicator {
+    background-color: ${syncMutedBg};
+    border: ${borderWidth} solid ${colors.borderSubtle};
+    border-radius: 999px;
+    padding: 3px 9px;
 }
 
-button.nomon-focus-nav-btn:hover {
-    background: none;
+.nomon-focus-sync-dot {
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+    background-color: ${syncDotLocal};
+}
+
+.nomon-focus-sync-indicator.nomon-focus-sync-synced .nomon-focus-sync-dot {
+    background-color: ${colors.focusAccent};
+}
+
+.nomon-focus-sync-indicator.nomon-focus-sync-pending .nomon-focus-sync-dot {
+    background-color: ${colors.activeBg};
+}
+
+.nomon-focus-sync-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: ${colors.inkSecondary};
+}
+
+.nomon-focus-banner-row {
+    background-color: ${colors.surfaceCard};
+    border-bottom: ${borderWidth} solid ${colors.borderCard};
+}
+
+banner.nomon-focus-inline-banner > revealer > widget {
+    background-color: transparent;
     color: ${colors.inkPrimary};
 }
 
-button.nomon-focus-nav-btn-active {
-    color: ${colors.inkHighlight};
-    font-weight: 600;
-}
-
-.nomon-focus-nav-sep {
-    color: ${navSepColor};
+button.nomon-focus-banner-secondary-btn {
+    margin-right: 8px;
     font-size: 12px;
+    font-weight: 600;
 }
 
 menubutton.nomon-focus-dropdown-btn > button {

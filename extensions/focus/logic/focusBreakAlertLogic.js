@@ -26,7 +26,7 @@ const BREAK_PHASES = new Set(['short_break', 'long_break']);
 export function normalizeBreakAlertMode(mode) {
     if (typeof mode === 'string' && VALID_MODES.has(mode))
         return mode;
-    return BREAK_ALERT_MODES.OVERLAY;
+    return BREAK_ALERT_MODES.BANNER;
 }
 
 /**
@@ -49,13 +49,13 @@ export function createBreakAlertState() {
  * @param {object} params
  * @param {string|null} [params.finishedPhase=null]
  * @param {string|null} [params.nextPhase=null]
- * @param {string} [params.breakAlertMode='overlay']
+ * @param {string} [params.breakAlertMode='banner']
  * @returns {boolean}
  */
 export function shouldTriggerBreakAlert({
     finishedPhase = null,
     nextPhase = null,
-    breakAlertMode = BREAK_ALERT_MODES.OVERLAY,
+    breakAlertMode = BREAK_ALERT_MODES.BANNER,
 } = {}) {
     if (normalizeBreakAlertMode(breakAlertMode) === BREAK_ALERT_MODES.NONE)
         return false;
@@ -147,14 +147,14 @@ export function isSnoozeExpired(alertState, nowMs) {
  *
  * @param {object} params
  * @param {object|null} [params.alertState=null]
- * @param {string} [params.breakAlertMode='overlay']
+ * @param {string} [params.breakAlertMode='banner']
  * @param {boolean} [params.inFullscreen=false]
  * @param {boolean} [params.locked=false]
  * @returns {{visible: boolean, mode: 'overlay'|'banner'|'none', suppressedReason: string|null}}
  */
 export function resolveBreakAlertPresentation({
     alertState = null,
-    breakAlertMode = BREAK_ALERT_MODES.OVERLAY,
+    breakAlertMode = BREAK_ALERT_MODES.BANNER,
     inFullscreen = false,
     locked = false,
 } = {}) {

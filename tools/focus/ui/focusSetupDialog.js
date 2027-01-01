@@ -13,18 +13,22 @@ import {
     SETUP_BREAK_ALERT_OPTIONS,
     SETUP_DISPLAY_MODE_OPTIONS,
     normalizeSetupValues,
+    shouldShowShellSetupControls,
 } from '../logic/focusSetupLogic.js';
 
 export class FocusSetupDialog {
     constructor({
         tracker,
         initialValues = {},
+        shellConnected = false,
+        hasSettings = true,
         onComplete = null,
         onSkip = null,
         onClosed = null,
     }) {
         this._scope = tracker ? tracker.createScope() : null;
         this._values = normalizeSetupValues(initialValues);
+        this._showShellControls = shouldShowShellSetupControls({shellConnected, hasSettings});
         this._onComplete = onComplete;
         this._onSkip = onSkip;
         this._onClosed = onClosed;
@@ -34,7 +38,7 @@ export class FocusSetupDialog {
         this._dialog = new Adw.Dialog({
             title: 'Welcome to Nomon Focus',
             content_width: 480,
-            content_height: 620,
+            content_height: this._showShellControls ? 620 : 460,
             follows_content_size: false,
             can_close: true,
         });
@@ -137,7 +141,9 @@ export class FocusSetupDialog {
         // 2. Alerts & Sound
         const alertsGroup = new Adw.PreferencesGroup({
             title: 'Alerts &amp; Sound',
-            description: 'Control completion sound and break alert presentation.',
+            description: this._showShellControls
+                ? 'Control completion sound and break alert presentation.'
+                : 'Control completion sound when a phase finishes.',
         });
 
         this._soundSwitch = new Adw.SwitchRow({
@@ -155,28 +161,32 @@ export class FocusSetupDialog {
                 0,
                 SETUP_BREAK_ALERT_OPTIONS.findIndex(opt => opt.id === this._values.breakAlertMode)
             ),
+            visible: this._showShellControls,
         });
         alertsGroup.add(this._breakAlertRow);
         content.append(alertsGroup);
 
-        // 3. Lockscreen Behavior
-        const lockscreenGroup = new Adw.PreferencesGroup({
+        // 3. Lockscreen Behavior (Shell extension only)
+        this._lockscreenGroup = new Adw.PreferencesGroup({
             title: 'Lockscreen Behavior',
             description: 'By default, timers keep running in the background while visual overlays stay hidden.',
+            visible: this._showShellControls,
         });
 
         this._pauseLockSwitch = new Adw.SwitchRow({
             title: 'Pause Timer on Lockscreen',
             subtitle: 'Pause a running timer automatically when locking the screen.',
             active: this._values.pauseOnLockscreen,
+            visible: this._showShellControls,
         });
-        lockscreenGroup.add(this._pauseLockSwitch);
+        this._lockscreenGroup.add(this._pauseLockSwitch);
 
         this._autoResumeSwitch = new Adw.SwitchRow({
             title: 'Auto-resume After Unlock',
             subtitle: 'Resume after unlocking only if the timer was paused by the lockscreen.',
             active: this._values.autoResumeAfterUnlock,
             sensitive: this._values.pauseOnLockscreen,
+            visible: this._showShellControls,
         });
         this._connect(this._pauseLockSwitch, 'notify::active', () => {
             const active = Boolean(this._pauseLockSwitch.get_active());
@@ -184,13 +194,14 @@ export class FocusSetupDialog {
             if (!active)
                 this._autoResumeSwitch.set_active(false);
         });
-        lockscreenGroup.add(this._autoResumeSwitch);
-        content.append(lockscreenGroup);
+        this._lockscreenGroup.add(this._autoResumeSwitch);
+        content.append(this._lockscreenGroup);
 
-        // 4. Shell Integration
-        const shellGroup = new Adw.PreferencesGroup({
+        // 4. Shell Integration (Shell extension only)
+        this._shellGroup = new Adw.PreferencesGroup({
             title: 'Shell Integration',
             description: 'Choose how Focus appears alongside Nomon Island.',
+            visible: this._showShellControls,
         });
 
         this._displayModeRow = new Adw.ComboRow({
@@ -201,9 +212,10 @@ export class FocusSetupDialog {
                 0,
                 SETUP_DISPLAY_MODE_OPTIONS.findIndex(opt => opt.id === this._values.displayMode)
             ),
+            visible: this._showShellControls,
         });
-        shellGroup.add(this._displayModeRow);
-        content.append(shellGroup);
+        this._shellGroup.add(this._displayModeRow);
+        content.append(this._shellGroup);
 
         clamp.set_child(content);
         scroller.set_child(clamp);
@@ -233,18 +245,30 @@ export class FocusSetupDialog {
         return this._open;
     }
 
+    get showShellControls() {
+        return this._showShellControls;
+    }
+
     collectValues() {
-        const breakChoice = SETUP_BREAK_ALERT_OPTIONS[this._breakAlertRow.get_selected()];
-        const displayChoice = SETUP_DISPLAY_MODE_OPTIONS[this._displayModeRow.get_selected()];
+        const breakChoice = this._showShellControls
+            ? SETUP_BREAK_ALERT_OPTIONS[this._breakAlertRow.get_selected()]?.id
+            : this._values.breakAlertMode;
+        const displayChoice = this._showShellControls
+            ? SETUP_DISPLAY_MODE_OPTIONS[this._displayModeRow.get_selected()]?.id
+            : this._values.displayMode;
         return normalizeSetupValues({
             focusDurationMin: this._focusSpin.get_value(),
             shortBreakMin: this._shortBreakSpin.get_value(),
             longBreakMin: this._longBreakSpin.get_value(),
             soundEnabled: this._soundSwitch.get_active(),
-            pauseOnLockscreen: this._pauseLockSwitch.get_active(),
-            autoResumeAfterUnlock: this._autoResumeSwitch.get_active(),
-            breakAlertMode: breakChoice?.id,
-            displayMode: displayChoice?.id,
+            pauseOnLockscreen: this._showShellControls
+                ? this._pauseLockSwitch.get_active()
+                : this._values.pauseOnLockscreen,
+            autoResumeAfterUnlock: this._showShellControls
+                ? this._autoResumeSwitch.get_active()
+                : this._values.autoResumeAfterUnlock,
+            breakAlertMode: breakChoice,
+            displayMode: displayChoice,
         });
     }
 

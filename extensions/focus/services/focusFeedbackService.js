@@ -14,12 +14,23 @@ export class FocusFeedbackService {
         this._settings = settings;
     }
 
-    notifyPhaseFinished({finishedPhase, nextPhase}, {locked = false} = {}) {
+    notifyPhaseFinished({finishedPhase, nextPhase}, {locked = false, suppressNotification = false} = {}) {
         if (this._settings.get_boolean('sound-enabled'))
             this._playCompletionSound();
 
-        if (!locked && this._settings.get_boolean('notifications-enabled'))
+        if (!locked && !suppressNotification && this._settings.get_boolean('notifications-enabled'))
             this._showNotification(finishedPhase, nextPhase);
+    }
+
+    notifyAppUnavailable() {
+        const title = 'Nomon Focus app unavailable';
+        const body = 'The nomon-focus companion app is not installed. Run "make install-focus-app" to install it.';
+
+        try {
+            Main.notify(title, body);
+        } catch {
+            // Notification daemon unavailable
+        }
     }
 
     notifyDailyGoalReached(progress, {locked = false} = {}) {
