@@ -154,7 +154,7 @@ describe('Docs Phase 6 — UX, Interactive Previews, Brand Neutrality & CSP', ()
         assert(stylesCss.includes('transform: scaleX('), 'docs/styles.css must style Live Activity fill with transform: scaleX()');
     });
 
-    test('updates Manager Hub with top-level nav, exact Synergy defaults, and embedded settings for all 8 extensions', () => {
+    test('updates Manager Hub with top-level nav, exact Synergy defaults, and embedded settings for all 9 extensions', () => {
         for (const label of ['Extensions', 'Integrations', 'Appearance', 'Shortcuts', 'Profiles & Backup', 'Pill Editor']) {
             assert(presetsJs.includes(`label: '${label}'`), `MANAGER_HUB_TABS must include "${label}"`);
         }
@@ -165,8 +165,8 @@ describe('Docs Phase 6 — UX, Interactive Previews, Brand Neutrality & CSP', ()
         assert(/id:\s*'focus-inset'[\s\S]{0,220}defaultEnabled:\s*false/.test(presetsJs), 'Focus ↔ Inset Synergy must default OFF');
         assert(/id:\s*'salah-focus'[\s\S]{0,220}defaultEnabled:\s*false/.test(presetsJs), 'Salah ↔ Focus Synergy must default OFF');
 
-        // Embedded settings definitions for all 8 extensions
-        for (const slug of ['island', 'inset', 'file', 'clip', 'focus', 'shelf', 'salah', 'touchpad']) {
+        // Embedded settings definitions for all 9 extensions
+        for (const slug of ['island', 'inset', 'file', 'clip', 'command', 'focus', 'shelf', 'salah', 'touchpad']) {
             assert(new RegExp(`\\b${slug}:\\s*\\[`).test(presetsJs), `MANAGER_SETTINGS_DEFS must define embedded settings for ${slug}`);
         }
         assert(managerPreviewJs.includes('renderEmbeddedSettingsPage'), 'managerPreview.js must render embedded per-extension settings pages');
@@ -230,8 +230,51 @@ describe('Docs Phase 6 — UX, Interactive Previews, Brand Neutrality & CSP', ()
             assert(!rawGtkPattern.test(src), `docs/${rel} must not contain raw GTK accelerator strings`);
         }
 
-        for (const readable of ['Super + Alt + I', 'Super + Alt + T', 'Super + Shift + F', 'Super + V', 'Super + Alt + F', 'Super + Alt + S', 'Super + Z']) {
+        for (const readable of ['Super + Alt + I', 'Super + Alt + T', 'Super + Shift + F', 'Super + V', 'Super + Space', 'Super + Alt + F', 'Super + Alt + S', 'Super + Z']) {
             assert(indexHtml.includes(readable), `docs/index.html must display human-readable shortcut "${readable}"`);
         }
+    });
+
+    test('includes Command showcase, interactive preview, dedicated Manager SVG, shortcut overview, and Island Keep-Awake', () => {
+        assert(indexHtml.includes('<h3>Command</h3>'), 'The suite must include a Command showcase card');
+        assert(indexHtml.includes('data-try="command"'), 'Command showcase card must trigger command preview');
+        assert(indexHtml.includes('id="commandOverlay"') && indexHtml.includes('id="commandStageHost"'), 'Missing interactive Command stage preview containers');
+        assert(indexHtml.includes('data-scene="command"'), 'Scene tabs must include Command tab');
+        assert(extensionPreviewsJs.includes('renderCommandInteractive'), 'extensionPreviews.js must export renderCommandInteractive');
+        assert(managerPreviewJs.includes("if (kind === 'command')"), 'buildManagerPreviewSvg must render a dedicated Command SVG');
+        assert(/id:\s*'command'[\s\S]{0,360}preview:\s*'command'/.test(presetsJs), 'MANAGER_EXTS command entry must use dedicated command preview');
+        assert(/module:\s*'Command'[\s\S]{0,80}Super \+ Space/.test(presetsJs), 'SHORTCUT_OVERVIEW_ITEMS must include Command Super + Space');
+
+        // Island Keep-Awake showcase copy and interactive preview controls
+        assert(/Keep-Awake/.test(indexHtml), 'Island showcase card must mention Keep-Awake');
+        assert(indexHtml.includes('id="expKeepAwakeBtn"'), 'Expanded Island preview must include #expKeepAwakeBtn');
+        assert(indexHtml.includes('id="compactKeepAwakeIcon"'), 'Compact Island bar must include #compactKeepAwakeIcon');
+        assert(stagePreviewJs.includes('state.keepAwake'), 'stagePreview.js must toggle and render state.keepAwake');
+    });
+
+    test('keeps 7 core / 9 total counts, scripts/install.sh CORE_SLUGS, and standalone install command in parity', () => {
+        const installSelectorJs = readRepoFile('docs', 'js', 'installSelector.js');
+        const installSh = readRepoFile('scripts', 'install.sh');
+
+        assert(installSelectorJs.includes('${CORE_INSTALL_EXTS.length} core extensions selected'), 'installSelector.js must compute core count from CORE_INSTALL_EXTS.length');
+        assert(indexHtml.includes('all 9 extensions'), 'Manager showcase card must advertise all 9 extensions');
+        assert(indexHtml.includes('core 7 extensions'), 'Quick Start must advertise core 7 extensions');
+        assert(indexHtml.includes('7 core extensions selected (default)'), 'Initial installSummary must advertise 7 core extensions');
+        assert(indexHtml.includes('the seven core extensions'), 'Install steps must advertise the seven core extensions');
+        assert(presetsJs.includes('Core 7 extensions') && presetsJs.includes('all 9 modules'), 'PROFILE_PRESETS must advertise 7 core / 9 total');
+
+        // scripts/install.sh CORE_SLUGS parity
+        const coreSlugsMatch = installSh.match(/\bCORE_SLUGS=\(([^)]+)\)/);
+        assert(Boolean(coreSlugsMatch), 'scripts/install.sh must define CORE_SLUGS');
+        const shSlugs = coreSlugsMatch[1].trim().split(/\s+/).sort();
+        const presetsCoreMatch = presetsJs.match(/CORE_INSTALL_EXTS\s*=\s*\[([^\]]+)\]/);
+        assert(Boolean(presetsCoreMatch), 'docs/js/presets.js must define CORE_INSTALL_EXTS');
+        const jsSlugs = Array.from(presetsCoreMatch[1].matchAll(/'([^']+)'/g), m => m[1]).sort();
+        assertEqual(shSlugs.join(','), jsSlugs.join(','), 'scripts/install.sh CORE_SLUGS must match CORE_INSTALL_EXTS');
+        assert(installSh.includes('7 core extensions'), 'scripts/install.sh --help must advertise 7 core extensions');
+
+        // Standalone install command must not depend on a local ./scripts/install.sh path
+        assert(!/\.\/scripts\/install\.sh\b/.test(indexHtml), 'docs/index.html standalone install block must not rely on local ./scripts/install.sh');
+        assert(indexHtml.includes('https://raw.githubusercontent.com/bedwen/nomon/main/scripts/install.sh'), 'Standalone install block must download install.sh from GitHub');
     });
 });

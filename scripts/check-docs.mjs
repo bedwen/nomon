@@ -862,6 +862,76 @@ export function validateDocs(rootDir) {
             expectedAllSlugs,
             allList.source
         );
+
+        // 8c. #suite showcase card presence for all tracked extensions
+        const suiteMatch = /<section\b[^>]*\bid\s*=\s*(?:"suite"|'suite')[^>]*>([\s\S]*?)<\/section>/i.exec(indexHtml);
+        if (suiteMatch) {
+            const suiteHeadings = new Set();
+            const h3Regex = /<h3\b[^>]*>([\s\S]*?)<\/h3>/gi;
+            let h3Match;
+            while ((h3Match = h3Regex.exec(suiteMatch[1])) !== null) {
+                const plain = h3Match[1].replace(/<[^>]*>/g, ' ').trim();
+                const firstWord = plain.split(/\s+/)[0]?.toLowerCase() || '';
+                if (firstWord)
+                    suiteHeadings.add(firstWord);
+            }
+            for (const ext of trackedExtensions) {
+                if (!suiteHeadings.has(ext.slug)) {
+                    errors.push(
+                        `Extension parity mismatch: missing showcase card for "${ext.slug}" in docs/index.html #suite.`
+                    );
+                }
+            }
+        }
+
+        // 8d. MANAGER_SETTINGS_DEFS coverage for all tracked extensions
+        let settingsDefsBody = null;
+        let settingsDefsSource = 'docs/js/presets.js';
+        for (const mod of jsModules) {
+            const defsMatch = /\bMANAGER_SETTINGS_DEFS\s*=\s*\{([\s\S]*?)\n\};/.exec(mod.content);
+            if (defsMatch) {
+                settingsDefsBody = defsMatch[1];
+                settingsDefsSource = mod.relPath;
+                break;
+            }
+        }
+        if (settingsDefsBody !== null) {
+            for (const ext of trackedExtensions) {
+                const keyRe = new RegExp(`\\b${ext.slug}\\s*:\\s*\\[`);
+                if (!keyRe.test(settingsDefsBody)) {
+                    errors.push(
+                        `Extension parity mismatch: missing MANAGER_SETTINGS_DEFS.${ext.slug} in ${settingsDefsSource}.`
+                    );
+                }
+            }
+        }
+
+        // 8e. scripts/install.sh CORE_SLUGS parity with tracked core extensions
+        const installShPath = path.join(rootDir, 'scripts', 'install.sh');
+        if (fs.existsSync(installShPath)) {
+            const installShSrc = fs.readFileSync(installShPath, 'utf8');
+            const coreSlugsMatch = /\bCORE_SLUGS\s*=\s*\(([^)]*)\)/.exec(installShSrc);
+            const parsedCoreSlugs = coreSlugsMatch
+                ? {
+                    items: coreSlugsMatch[1].trim().split(/\s+/).filter(Boolean),
+                    unresolved: [],
+                }
+                : null;
+            validateSlugListParity(
+                errors,
+                'CORE_SLUGS',
+                parsedCoreSlugs,
+                expectedCoreSlugs,
+                'scripts/install.sh'
+            );
+        }
+    }
+
+    // 9. Standalone install block must not rely on a local ./scripts/install.sh path
+    if (/\.\/scripts\/install\.sh\b/.test(indexHtml)) {
+        errors.push(
+            'Standalone install parity error: docs/index.html must not rely on a local ./scripts/install.sh path.'
+        );
     }
 
     return {

@@ -11,13 +11,13 @@ import {
  MEDIA_TRACKS,
  POWER_PROFILES,
  SCENE_HINTS,
-} from './presets.js?v=18';
+} from './presets.js?v=19';
 import {
  replaceSvgChildren,
  setOverlayInteractivity,
  updateSvgIcon,
-} from './domHelpers.js?v=18';
-import {getPhaseLabelText} from './focusPreview.js?v=18';
+} from './domHelpers.js?v=19';
+import {getPhaseLabelText} from './focusPreview.js?v=19';
 export function createStageController({
  state,
  elements,
@@ -41,6 +41,7 @@ export function createStageController({
   compactNotifWrap,
   compactBattery,
   compactDndIcon,
+  compactKeepAwakeIcon,
   islandClock,
   expandedDate,
   expCalendarCard,
@@ -53,6 +54,7 @@ export function createStageController({
   expOverviewBtn,
   expCalendarBtn,
   expEditPillBtn,
+  expKeepAwakeBtn,
   expPillEditor,
   expPillResetBtn,
   expEditorChips,
@@ -112,6 +114,7 @@ export function createStageController({
   fappTagTrigger,
   fappAudioBtns,
   managerOverlay,
+  commandOverlay,
   shelfOverlay,
   salahOverlay,
   touchpadOverlay,
@@ -448,6 +451,12 @@ export function createStageController({
   compactNotifWrap.classList.toggle('is-clear', state.notifCount === 0);
   compactBattery.style.display = isItemOn('battery') ? '' : 'none';
   compactDndIcon.classList.toggle('is-visible', autoDndOn);
+  if (compactKeepAwakeIcon)
+   compactKeepAwakeIcon.classList.toggle('is-visible', state.keepAwake);
+  if (expKeepAwakeBtn) {
+   expKeepAwakeBtn.classList.toggle('is-active', state.keepAwake);
+   expKeepAwakeBtn.setAttribute('aria-pressed', String(state.keepAwake));
+  }
   expandedDate.setAttribute('aria-expanded', String(state.calendarOpen));
   if (expCalendarCard) {
    expCalendarCard.hidden = !state.calendarOpen;
@@ -620,6 +629,11 @@ export function createStageController({
   setOverlayInteractivity(managerOverlay, managerOpen);
   if (managerOpen)
    controllers.manager.renderManager();
+  const commandOpen = state.scene === 'command';
+  if (commandOverlay) {
+   commandOverlay.classList.toggle('is-open', commandOpen);
+   setOverlayInteractivity(commandOverlay, commandOpen);
+  }
   const shelfOpen = state.scene === 'shelf';
   if (shelfOverlay) {
    shelfOverlay.classList.toggle('is-open', shelfOpen);
@@ -635,7 +649,7 @@ export function createStageController({
    touchpadOverlay.classList.toggle('is-open', touchpadOpen);
    setOverlayInteractivity(touchpadOverlay, touchpadOpen);
   }
-  if ((shelfOpen || salahOpen || touchpadOpen) && controllers.extensions)
+  if ((commandOpen || shelfOpen || salahOpen || touchpadOpen) && controllers.extensions)
    controllers.extensions.renderStageOverlays();
   radialOverlay.classList.toggle('is-open', radialOpen);
   setOverlayInteractivity(radialOverlay, radialOpen);
@@ -667,6 +681,7 @@ export function createStageController({
    state.focusMode === 'companion' &&
    !state.fullscreen &&
    !state.micro &&
+   !commandOpen &&
    !shelfOpen &&
    !salahOpen &&
    !touchpadOpen;
@@ -882,6 +897,14 @@ export function createStageController({
    state.editPillOpen = !state.editPillOpen;
    render();
   });
+  if (expKeepAwakeBtn) {
+   expKeepAwakeBtn.addEventListener('click', event => {
+    event.stopPropagation();
+    state.keepAwake = !state.keepAwake;
+    showToast(state.keepAwake ? 'Keep-Awake active (session only)' : 'Keep-Awake off');
+    render();
+   });
+  }
   expPillResetBtn.addEventListener('click', () => {
    state.pillItems = DEFAULT_PILL_ITEMS.map(item => ({...item}));
    showToast('Compact pill reset to default');
@@ -968,6 +991,7 @@ export function createStageController({
    } else if (
     state.scene === 'tools' ||
     state.scene === 'manager' ||
+    state.scene === 'command' ||
     state.scene === 'shelf' ||
     state.scene === 'salah' ||
     state.scene === 'touchpad' ||
@@ -992,6 +1016,8 @@ export function createStageController({
      applyScene('tools', {tool: 'radial'});
     } else if (target === 'clip') {
      applyScene('tools', {tool: 'clip'});
+    } else if (target === 'command') {
+     applyScene('command');
     } else if (target === 'manager') {
      state.managerHubTab = 'extensions';
      state.managerSettingsExtId = null;

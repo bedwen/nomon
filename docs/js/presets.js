@@ -41,6 +41,7 @@ export const SCENE_HINTS = {
  workspace: 'Inset tiles windows cleanly between Nomon Island and the dock (micro-capsule paused).',
  tools: 'Hover Convert, Compress, or Archive for sub-arcs, or switch to Clip Palette.',
  clip: 'Search, filter, pin, or copy clipboard entries, or toggle incognito pause.',
+ command: 'Type to filter apps, windows, math, unit conversions, or system actions.',
  shelf: 'Select a slot to stage, pin, run Drop & Transform, or preview optional TTL expiration.',
  salah: 'Preview local offline prayer times, countdown, and opt-in Silent Prayer Mode.',
  touchpad: 'Hover or click perimeter edges and center tiles to preview zone mappings and grid layouts.',
@@ -49,7 +50,7 @@ export const SCENE_HINTS = {
 };
 export const MANAGER_EXTS = [
  {id: 'clip', name: 'Clip', uuid: 'clip@nomon.local', enabled: true, desc: 'Local clipboard palette with search, category filters, pinned snippets, smart text and color transforms, expandable inline preview/editor, Ctrl + 1–9 quick select, incognito pause, and color swatches.', preview: 'clip'},
- {id: 'command', name: 'Command', uuid: 'command@nomon.local', enabled: true, desc: 'Offline keyboard command palette and launcher for installed apps, open windows, inline recursive calculator, universal unit conversion, system actions, and optional Clip, Shelf, Focus, and File D-Bus bridges.', preview: 'clip'},
+ {id: 'command', name: 'Command', uuid: 'command@nomon.local', enabled: true, desc: 'Offline keyboard command palette and launcher for installed apps, open windows, inline recursive calculator, universal unit conversion, system actions, and optional Clip, Shelf, Focus, and File D-Bus bridges.', preview: 'command'},
  {id: 'file', name: 'File', uuid: 'file@nomon.local', enabled: true, desc: 'Cursor radial wheel for non-destructive Convert, Clean, Compress, Archive, safe two-stage Extract, chained workflows, Merge and Split PDF, 90°/180° Rotate, SHA-256 checksums, and interactive notifications.', preview: 'file'},
  {id: 'focus', name: 'Focus', uuid: 'focus@nomon.local', enabled: true, desc: 'Pomodoro timer with companion capsule or integrated Island mode, lockscreen pause/auto-resume, +5m extension, quick mute, break alerts, automatic DND, and GTK 4 app with tag heatmap and CSV/JSON export.', preview: 'focus'},
  {id: 'inset', name: 'Inset', uuid: 'inset@nomon.local', enabled: true, desc: 'Automatic BSP tiling and maximized window padding with custom gaps, Smart Gaps, saveable workspace profiles, three-column and drag-snap layouts, multi-zone overlay, four-way directional focus, and floating rules.', preview: 'inset'},
@@ -107,6 +108,7 @@ export const SHORTCUT_OVERVIEW_ITEMS = [
  {module: 'Inset', action: 'Focus adjacent tile', shortcut: 'Super + Ctrl + H / L / K / J'},
  {module: 'File', action: 'Open radial menu at pointer', shortcut: 'Super + Shift + F'},
  {module: 'Clip', action: 'Toggle clipboard palette', shortcut: 'Super + V'},
+ {module: 'Command', action: 'Toggle command palette', shortcut: 'Super + Space'},
  {module: 'Focus', action: 'Start or pause timer', shortcut: 'Super + Alt + F'},
  {module: 'Shelf', action: 'Open staging shelf', shortcut: 'Super + Alt + S'},
  {module: 'Touchpad', action: 'Toggle zone overlay', shortcut: 'Super + Z'},
@@ -137,6 +139,12 @@ export const MANAGER_SETTINGS_DEFS = {
   {key: 'incognito-pause', label: 'Incognito pause toggle', desc: 'Stop recording history until turned back off.', value: false},
   {key: 'quick-stage', label: 'Quick Stage to Shelf', desc: 'Allow sending entries directly to Nomon Shelf.', value: true},
  ],
+ command: [
+  {key: 'inline-calc', label: 'Inline recursive calculator', desc: 'Evaluate math expressions and copy results offline.', value: true},
+  {key: 'unit-convert', label: 'Universal unit conversion', desc: 'Convert length, mass, temperature, and data units locally.', value: true},
+  {key: 'window-switch', label: 'Open window switcher', desc: 'Jump directly to running windows across workspaces.', value: true},
+  {key: 'nomon-bridges', label: 'Nomon D-Bus bridges', desc: 'Query Clip, Shelf, Focus, and File actions in one palette.', value: true},
+ ],
  focus: [
   {key: 'auto-dnd', label: 'Automatic Do Not Disturb', desc: 'Silence alerts while a focus phase is running.', value: true},
   {key: 'lockscreen-pause', label: 'Pause on screen lock', desc: 'Pause timer on lock and resume on unlock.', value: true},
@@ -164,8 +172,8 @@ export const MANAGER_SETTINGS_DEFS = {
 };
 export const PROFILE_PRESETS = [
  {id: 'minimal', label: 'Minimal', desc: 'Island + Inset only for a distraction-free bar and tiling.'},
- {id: 'productivity', label: 'Productivity', desc: 'Core 6 extensions with Shelf ↔ File and Clip ↔ Shelf ready.'},
- {id: 'full', label: 'Full Suite', desc: 'Enable all 8 modules including Salah and Touchpad.'},
+ {id: 'productivity', label: 'Productivity', desc: 'Core 7 extensions with Shelf ↔ File and Clip ↔ Shelf ready.'},
+ {id: 'full', label: 'Full Suite', desc: 'Enable all 9 modules including Salah and Touchpad.'},
 ];
 export const FILE_SLICES = [
  {id: 'convert', label: 'Convert', subs: ['PNG', 'JPG', 'WEBP', 'PDF']},
@@ -219,6 +227,14 @@ export const TOUCHPAD_GRID_ACTIONS = [
  {id: 'overview', label: 'Overview'},
  {id: 'lock-screen', label: 'Lock Screen'},
 ];
+export const COMMAND_PREVIEW_ITEMS = [
+ {id: 'calc', kind: 'Calc', title: '24 * 15 + 40 = 400', meta: 'Inline calculator · Enter to copy', query: '24*15+40'},
+ {id: 'unit', kind: 'Units', title: '12 km → 7.46 mi', meta: 'Unit conversion · Enter to copy', query: '12 km to mi'},
+ {id: 'app', kind: 'App', title: 'Text Editor', meta: 'Launch installed application', query: 'editor'},
+ {id: 'win', kind: 'Window', title: 'notes.md — Workspace 1', meta: 'Switch to open window', query: 'notes'},
+ {id: 'bridge', kind: 'Bridge', title: 'Focus · Start 25m sprint', meta: 'Nomon Focus D-Bus bridge', query: 'focus'},
+ {id: 'sys', kind: 'Action', title: 'Toggle Keep-Awake', meta: 'System & Island session action', query: 'awake'},
+];
 export const INSTALL_CLONE_PREFIX = 'git clone https://github.com/bedwen/nomon.git && cd nomon && ';
 export const CORE_INSTALL_EXTS = ['island', 'inset', 'file', 'clip', 'command', 'focus', 'shelf'];
 export const EXPERIMENTAL_INSTALL_EXTS = ['salah', 'touchpad'];
@@ -248,6 +264,7 @@ export function createInitialState() {
   liveActivityProgress: 64,
   liveActivityLabel: 'Archive assets.tar.zst',
   dnd: false,
+  keepAwake: false,
   nightLight: false,
   mediaPlaying: true,
   mediaPosition: 42,
@@ -296,5 +313,8 @@ export function createInitialState() {
   salahMuted: false,
   touchpadActiveZone: 'right',
   touchpadLayout: '2x3',
+  commandQuery: '',
+  commandFilter: 'All',
+  commandSelectedId: 'calc',
  };
 }

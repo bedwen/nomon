@@ -3,7 +3,7 @@ import {
  CORE_INSTALL_EXTS,
  EXPERIMENTAL_INSTALL_EXTS,
  INSTALL_CLONE_PREFIX,
-} from './presets.js?v=18';
+} from './presets.js?v=19';
 export function initInstallSelector() {
  const selector = document.getElementById('installSelector');
  const cmdEl = document.getElementById('installCmd');
@@ -48,7 +48,7 @@ export function initInstallSelector() {
   copyBtn.disabled = false;
   installLine.classList.remove('is-empty');
   if (isExactCore) {
-   summaryEl.textContent = '6 core extensions selected (default). Experimental extensions are opt-in.';
+   summaryEl.textContent = `${CORE_INSTALL_EXTS.length} core extensions selected (default). Experimental extensions are opt-in.`;
   } else if (isAll) {
    summaryEl.textContent = `All ${ALL_INSTALL_EXTS.length} extensions selected, including experimental ${expListText}.`;
   } else {

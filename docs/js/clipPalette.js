@@ -1,4 +1,4 @@
-import {replaceWithSvgMarkup} from './domHelpers.js?v=18';
+import {replaceWithSvgMarkup} from './domHelpers.js?v=19';
 function kindIconSvg(kind) {
  if (kind === 'link')
   return '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M6.5 9.5l3-3M5 11.5l-1 1a2.5 2.5 0 0 1-3.5-3.5l2-2A2.5 2.5 0 0 1 6 7M11 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-2 2A2.5 2.5 0 0 1 10 9"/></svg>';
