@@ -180,10 +180,20 @@ export class ShelfExtensionService {
         return this._invokeBool('Clear');
     }
 
-    activateItem(id) {
-        if (typeof id !== 'string' || !id)
+    async activateItem(id) {
+        if (this._disposed || typeof id !== 'string' || !id)
             return false;
-        return this._invokeBool('ActivateItem', new GLib.Variant('(s)', [id]));
+        try {
+            const reply = await this._bridge.call('ActivateItem', {
+                parameters: new GLib.Variant('(s)', [id]),
+                replyType: '(b)',
+                timeoutMs: 2500,
+            });
+            const [ok] = reply?.deepUnpack?.() ?? [false];
+            return Boolean(ok);
+        } catch {
+            return false;
+        }
     }
 
     refreshFileStatus() {

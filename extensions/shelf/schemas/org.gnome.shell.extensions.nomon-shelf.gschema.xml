@@ -18,8 +18,8 @@
     </key>
     <key name="remove-on-drag-out" type="b">
       <default>true</default>
-      <summary>Remove item on drag-out</summary>
-      <description>Automatically remove unpinned items after dragging them out to another app. Holding Shift always copies without removing.</description>
+      <summary>Remove item after Shell drag-out</summary>
+      <description>Automatically remove unpinned items after dropping them onto a GNOME Shell target. Holding Shift keeps the item on the shelf. Clicking a text or image slot copies it to the clipboard without removing it.</description>
     </key>
     <key name="max-image-size-mb" type="i">
       <default>10</default>

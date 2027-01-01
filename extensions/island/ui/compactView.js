@@ -105,6 +105,7 @@ export class CompactView {
         this._mediaTrackText = '';
         this._mediaAmbientRunning = false;
         this._mediaAccentColor = DEFAULT_MEDIA_ACCENT_COLOR;
+        this._mediaAccentStyleKey = null;
         this._isDarkTheme = true;
         this._showWorkspaceIndicator = true;
         this._workspaceCount = 0;
@@ -349,6 +350,11 @@ export class CompactView {
 
     _syncMediaAccentStyles() {
         const paused = Boolean(this._mediaHasPlayer && !this._mediaPlaying);
+        const styleKey = `${this._mediaAccentColor}|${this._isDarkTheme ? 1 : 0}|${paused ? 1 : 0}|${this._volumeMuted ? 1 : 0}`;
+        if (styleKey === this._mediaAccentStyleKey)
+            return;
+        this._mediaAccentStyleKey = styleKey;
+
         const styles = buildMediaAccentStyles(this._mediaAccentColor, {
             dark: this._isDarkTheme,
             paused,

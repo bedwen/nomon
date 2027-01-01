@@ -3319,4 +3319,69 @@ describe('Nomon Shelf - Skipped Count & Inline Status Feedback', () => {
             'Island stylesheet.css must style shelf inline status tones'
         );
     });
+
+    test('ShelfExtensionService.activateItem returns D-Bus (b) result and Shelf prefs/schema/UI uphold honest copy-focused contracts', () => {
+        const serviceSrc = readRepoFile('extensions', 'island', 'services', 'shelfExtensionService.js');
+        const sectionSrc = readRepoFile('extensions', 'island', 'ui', 'shelfSectionView.js');
+        const extSrc = readRepoFile('extensions', 'island', 'extension.js');
+        const cssSrc = readRepoFile('extensions', 'island', 'stylesheet.css');
+        const schemaSrc = readRepoFile('extensions', 'shelf', 'schemas', 'org.gnome.shell.extensions.nomon-shelf.gschema.xml');
+        const prefsSrc = readRepoFile('extensions', 'shelf', 'prefs.js');
+        const managerPageSrc = readRepoFile('tools', 'manager', 'ui', 'settings', 'shelfSettingsPage.js');
+
+        // Honest copy: no misleading promises of dragging out to external apps
+        assert(
+            !schemaSrc.toLowerCase().includes('dragging them out to another app') &&
+            !schemaSrc.toLowerCase().includes('another app'),
+            'Shelf gschema must not promise dragging items out to another app'
+        );
+        assert(
+            !managerPageSrc.toLowerCase().includes('dragging out to another app') &&
+            !managerPageSrc.toLowerCase().includes('another app'),
+            'Manager shelfSettingsPage must not promise dragging items out to another app'
+        );
+        assert(
+            !prefsSrc.toLowerCase().includes('another app'),
+            'Shelf prefs.js must not promise dragging items out to another app'
+        );
+
+        // ShelfExtensionService.activateItem awaits D-Bus (b) reply instead of fire-and-forget invoke
+        const activateMatch = serviceSrc.match(/async activateItem\(id\)\s*\{[\s\S]*?\n    \}/);
+        assert(activateMatch !== null, 'ShelfExtensionService.activateItem must be async');
+        assert(
+            activateMatch[0].includes("this._bridge.call('ActivateItem'") &&
+            activateMatch[0].includes("replyType: '(b)'") &&
+            activateMatch[0].includes('deepUnpack'),
+            'ShelfExtensionService.activateItem must await D-Bus (b) reply via _bridge.call'
+        );
+
+        // ShelfSectionView visual Copied confirmation (~1200ms, ResourceTracker-managed, cleaned on redraw/hide/dispose)
+        assert(
+            sectionSrc.includes('SHELF_COPIED_FEEDBACK_MS = 1200') &&
+            sectionSrc.includes('showCopiedFeedback(') &&
+            sectionSrc.includes('_clearSlotCopiedFeedback(') &&
+            sectionSrc.includes("slot.copiedBadge.text = 'Copied'") &&
+            sectionSrc.includes('nomon-island-shelf-slot-copied-badge') &&
+            sectionSrc.includes('this._tracker.timeout(timeoutMs,'),
+            'ShelfSectionView must provide a ResourceTracker-managed 1200ms Copied confirmation'
+        );
+
+        // extension.js shows Copied confirmation only when ActivateItem resolves true for non-missing text/image
+        assert(
+            extSrc.includes('Promise.resolve(svc.activateItem(id)).then(ok =>') &&
+            extSrc.includes("if (ok && !isFile && !item?.missing)") &&
+            extSrc.includes("companions?.getView('shelf')?.showCopiedFeedback?.(id)"),
+            'extension.js must show Copied visual confirmation only when ActivateItem returns true'
+        );
+
+        // Dark, light, and high-contrast styles for Copied badge
+        assert(
+            cssSrc.includes('.nomon-island-shelf-slot-copied') &&
+            cssSrc.includes('.nomon-island-shelf-slot-copied-badge') &&
+            cssSrc.includes('.nomon-island-theme-light .nomon-island-shelf-slot-copied-badge') &&
+            cssSrc.includes('.nomon-island-theme-high-contrast .nomon-island-shelf-slot-copied-badge') &&
+            cssSrc.includes('.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-shelf-slot-copied-badge'),
+            'Island stylesheet.css must style shelf slot Copied confirmation across dark, light, and high-contrast themes'
+        );
+    });
 });

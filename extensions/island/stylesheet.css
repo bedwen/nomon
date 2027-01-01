@@ -2253,6 +2253,14 @@
     spacing: 6px;
 }
 
+.nomon-island-app-mixer-scroll {
+    max-height: 260px;
+}
+
+.nomon-island-app-mixer-list {
+    spacing: 6px;
+}
+
 .nomon-island-app-mixer-row {
     spacing: 4px;
     padding: 4px 6px;
@@ -2274,6 +2282,18 @@
     font-weight: 600;
     color: rgba(245, 245, 247, 0.92);
     text-align: left;
+}
+
+.nomon-island-app-mixer-pct {
+    font-size: 8pt;
+    font-weight: 600;
+    color: rgba(245, 245, 247, 0.78);
+    min-width: 30px;
+    text-align: right;
+}
+
+.nomon-island-app-mixer-pct-muted {
+    color: rgba(245, 245, 247, 0.48);
 }
 
 .nomon-island-app-mixer-mute-btn {
@@ -2824,6 +2844,14 @@
     color: #1d1d1f;
 }
 
+.nomon-island-theme-light .nomon-island-app-mixer-pct {
+    color: rgba(29, 29, 31, 0.76);
+}
+
+.nomon-island-theme-light .nomon-island-app-mixer-pct-muted {
+    color: rgba(29, 29, 31, 0.48);
+}
+
 .nomon-island-theme-light .nomon-island-app-mixer-mute-btn-muted {
     background-color: rgba(224, 27, 36, 0.14);
 }
@@ -2890,6 +2918,8 @@
 }
 
 .nomon-island-theme-high-contrast .nomon-island-app-mixer-label,
+.nomon-island-theme-high-contrast .nomon-island-app-mixer-pct,
+.nomon-island-theme-high-contrast .nomon-island-app-mixer-pct-muted,
 .nomon-island-theme-high-contrast .nomon-island-app-mixer-icon,
 .nomon-island-theme-high-contrast .nomon-island-app-mixer-mute-icon {
     color: #ffffff;
@@ -2945,6 +2975,8 @@
 }
 
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-label,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-pct,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-pct-muted,
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-icon,
 .nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-app-mixer-mute-icon {
     color: #000000;
@@ -3125,6 +3157,19 @@
 
 .nomon-island-shelf-slot-missing {
     border-color: rgba(255, 69, 58, 0.55);
+}
+
+.nomon-island-shelf-slot-copied {
+    border-color: rgba(48, 209, 88, 0.72);
+}
+
+.nomon-island-shelf-slot-copied-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: rgba(24, 128, 56, 0.94);
+    color: #ffffff;
+    font-size: 7.5pt;
+    font-weight: 700;
 }
 
 .nomon-island-shelf-slot-top,
@@ -3389,13 +3434,24 @@
     border-color: rgba(215, 0, 21, 0.28);
 }
 
-.nomon-island-theme-high-contrast .nomon-island-shelf-status {
+.nomon-island-theme-light .nomon-island-shelf-slot-copied {
+    border-color: rgba(20, 94, 41, 0.65);
+}
+
+.nomon-island-theme-light .nomon-island-shelf-slot-copied-badge {
+    background-color: #145e29;
+    color: #ffffff;
+}
+
+.nomon-island-theme-high-contrast .nomon-island-shelf-status,
+.nomon-island-theme-high-contrast .nomon-island-shelf-slot-copied-badge {
     color: #ffffff;
     background-color: #000000;
     border: 1px solid #ffffff;
 }
 
-.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-shelf-status {
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-shelf-status,
+.nomon-island-theme-light.nomon-island-theme-high-contrast .nomon-island-shelf-slot-copied-badge {
     color: #000000;
     background-color: #ffffff;
     border: 1px solid #000000;

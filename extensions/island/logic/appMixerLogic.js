@@ -153,16 +153,18 @@ export function buildAppStreamList(rawStreams) {
         return [];
 
     const byId = new Map();
+    const rawDescriptions = new Map();
     for (const raw of rawStreams) {
         if (!isValidAppStream(raw))
             continue;
 
         const id = raw.id;
-        const name = normalizeAppStreamName(raw.name ?? '', raw.description ?? '');
+        const cleanDesc = cleanLabel(raw.description ?? '');
+        const name = normalizeAppStreamName(raw.name ?? '', cleanDesc);
         const iconName = resolveAppStreamIcon({
             iconName: raw.iconName ?? raw.icon_name ?? '',
             name,
-            description: raw.description ?? '',
+            description: cleanDesc,
         });
         const muted = Boolean(raw.muted ?? raw.isMuted ?? raw.is_muted);
         const rawLevel = clampAppStreamLevel(raw.level);
@@ -170,9 +172,11 @@ export function buildAppStreamList(rawStreams) {
         const percentage = Math.round(level * 100);
         const volumeIconName = resolveAppStreamVolumeIcon(level, muted);
 
+        rawDescriptions.set(id, cleanDesc);
         byId.set(id, {
             id,
             name,
+            displayName: name,
             iconName,
             level,
             percentage,
@@ -191,6 +195,57 @@ export function buildAppStreamList(rawStreams) {
         return a.id - b.id;
     });
 
+    // Post-normalization disambiguation pass for streams sharing the same normalized name
+    const groupsByName = new Map();
+    for (const entry of list) {
+        const key = entry.name.toLowerCase();
+        let group = groupsByName.get(key);
+        if (!group) {
+            group = [];
+            groupsByName.set(key, group);
+        }
+        group.push(entry);
+    }
+
+    for (const group of groupsByName.values()) {
+        if (group.length <= 1)
+            continue;
+
+        const descCounts = new Map();
+        const meaningfulDescs = new Map();
+        for (const entry of group) {
+            const desc = rawDescriptions.get(entry.id) ?? '';
+            const lowerDesc = desc.toLowerCase();
+            const isMeaningful = Boolean(
+                desc &&
+                lowerDesc !== entry.name.toLowerCase() &&
+                !GENERIC_STREAM_NAMES.has(lowerDesc)
+            );
+            if (isMeaningful) {
+                meaningfulDescs.set(entry.id, desc);
+                descCounts.set(lowerDesc, (descCounts.get(lowerDesc) ?? 0) + 1);
+            }
+        }
+
+        const fallbackIndices = new Map();
+        for (const entry of group) {
+            const desc = meaningfulDescs.get(entry.id) ?? '';
+            if (desc && descCounts.get(desc.toLowerCase()) === 1) {
+                entry.displayName = `${entry.name} — ${desc}`;
+            } else if (desc) {
+                const baseKey = `desc:${desc.toLowerCase()}`;
+                const idx = (fallbackIndices.get(baseKey) ?? 0) + 1;
+                fallbackIndices.set(baseKey, idx);
+                entry.displayName = `${entry.name} — ${desc} (${idx})`;
+            } else {
+                const baseKey = 'plain';
+                const idx = (fallbackIndices.get(baseKey) ?? 0) + 1;
+                fallbackIndices.set(baseKey, idx);
+                entry.displayName = `${entry.name} (${idx})`;
+            }
+        }
+    }
+
     return list;
 }
 
@@ -202,6 +257,6 @@ export function buildAppStreamStructureKey(streams) {
     if (!Array.isArray(streams) || streams.length === 0)
         return '';
     return streams
-        .map(s => `${s.id}:${s.name}:${s.iconName}`)
+        .map(s => `${s.id}:${s.displayName ?? s.name}:${s.iconName}`)
         .join('|');
 }

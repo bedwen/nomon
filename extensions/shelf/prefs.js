@@ -15,7 +15,7 @@ export default class NomonShelfPreferences extends ExtensionPreferences {
             window,
             slug: 'shelf',
             title: 'Nomon Shelf Settings',
-            description: 'Configure staging slots, overflow policy, drag-out removal, offline storage, and the Shelf shortcut in Nomon Manager.',
+            description: 'Configure staging slots, overflow policy, slot usage behavior, offline storage, and the Shelf shortcut in Nomon Manager.',
             iconName: 'folder-drag-accept-symbolic',
             extensionPath: this.path,
             dependency: {
